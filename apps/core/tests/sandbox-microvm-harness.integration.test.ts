@@ -85,18 +85,23 @@ describe.skipIf(!ENABLED)(
           compute: compute,
           harnessSettings: { startupTimeoutMs: 240_000 },
         });
+        let sandboxSession: Awaited<
+          ReturnType<typeof created.sandbox.createSession>
+        > | null = null;
         let session: Awaited<
           ReturnType<typeof created.agent.createSession>
         > | null = null;
 
         try {
+          sandboxSession = await created.sandbox.createSession();
           session = await created.agent.createSession({
             sessionId: `live-${type}-${randomUUID()}`,
-            sandboxSession: await created.sandbox.createSession(),
+            sandboxSession: sandboxSession,
           });
           expect(session.sessionId).toStartWith(`live-${type}-`);
         } finally {
-          if (session) await session.destroy();
+          await session?.destroy();
+          if (sandboxSession) await sandboxSession.destroy();
           else {
             await createSandboxExecutor(compute).release?.({
               reservationKey: created.reservationKey,

@@ -72,7 +72,6 @@ describe("BroodsSandboxProvider", () => {
     const provider = createBroodsSandbox({
       driver: driver,
       providerId: "broods-test",
-      bridgePorts: [4_321, 4_322],
     });
     const signal = new AbortController().signal;
 
@@ -95,7 +94,6 @@ describe("BroodsSandboxProvider", () => {
     });
 
     expect(provider.providerId).toBe("broods-test");
-    expect(provider.bridgePorts).toEqual([4_321, 4_322]);
     expect(networkSession.id).toBe("sandbox-1");
     expect(networkSession.description).toBe("Fake Broods sandbox");
     expect(networkSession.defaultWorkingDirectory).toBe("/workspace");

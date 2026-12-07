@@ -116,7 +116,6 @@ export interface BroodsSandboxDriver {
 export interface BroodsSandboxProviderOptions {
   driver: BroodsSandboxDriver;
   providerId?: string;
-  bridgePorts?: ReadonlyArray<number>;
 }
 
 type CreateSessionOptions = {
@@ -137,7 +136,6 @@ export function createBroodsSandbox(
 
 export class BroodsSandboxProvider {
   readonly providerId: string;
-  readonly bridgePorts?: ReadonlyArray<number>;
   readonly resumeSession?: (
     options: BroodsSandboxDriverResumeOptions,
   ) => Promise<HarnessV1NetworkSandboxSession>;
@@ -147,8 +145,6 @@ export class BroodsSandboxProvider {
   constructor(options: BroodsSandboxProviderOptions) {
     this.#driver = options.driver;
     this.providerId = options.providerId ?? "broods-sandbox";
-    if (options.bridgePorts?.length)
-      this.bridgePorts = [...options.bridgePorts];
 
     const resumeSession = options.driver.resumeSession?.bind(options.driver);
     if (resumeSession) {

@@ -97,7 +97,6 @@ describe.each([
 
       expect(runtime.harnessId).toBe(type);
       expect(runtime.bridgePort).toBe(4_567);
-      expect(runtime.bridgePorts).toEqual([4_567]);
       expect(runtime.reservationKey).toBe(runtime.versionedReservationKey);
     },
   );

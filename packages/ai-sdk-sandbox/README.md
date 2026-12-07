@@ -29,7 +29,8 @@ const driver: BroodsSandboxDriver = createCoreHarnessDriver(
 );
 const sandbox = createBroodsSandbox({ driver });
 
-// Core passes `sandbox` to the selected AI SDK Harness adapter.
+// Core opens a session with `sandbox.createSession()`, passes it to
+// `agent.createSession({ sandboxSession })`, and destroys it itself.
 ```
 
 The driver creates or resumes a `BroodsSandboxDriverSession`. A create result
@@ -51,6 +52,8 @@ alone.
 
 - `createSession` returns an adapter-owned session. `stop` and `destroy` are
   idempotent at the adapter boundary and invoke each driver operation at most once.
+- The caller owns that session: destroying the Harness agent session does not
+  destroy it, so destroy it after the agent session.
 - Driver `destroy`, when present, must work for either a running or an already
   stopped resource. Without it, the adapter falls back to `stop`.
 - Harness `onFirstCreate` receives a restricted view with command and file access,
