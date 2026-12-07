@@ -284,7 +284,7 @@ async function coreReadiness(): Promise<Checks> {
   const nats = getSharedNatsConn();
   const [natsState, convex] = await Promise.all([
     nats ? checkNats(nats) : undefined,
-    checkUrl(new URL("/version", requireEnv("CONVEX_URL")).href),
+    checkUrl(`${requireEnv("CONVEX_URL").replace(/\/+$/, "")}/version`),
   ]);
 
   return { ...(natsState && { nats: natsState }), convex: convex };

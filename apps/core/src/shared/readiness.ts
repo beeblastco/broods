@@ -21,7 +21,7 @@ export function readinessResponse(checks: Checks): Response {
 
 // A flush is a server round trip, so a connection stuck reconnecting reads as down.
 export function checkNats(
-  connection: Promise<NatsConnection>,
+  connection: Promise<Pick<NatsConnection, "flush">>,
 ): Promise<CheckState> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<CheckState>((resolve): void => {
@@ -41,7 +41,11 @@ export function checkNats(
 
 export function checkUrl(url: string): Promise<CheckState> {
   return fetch(url, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) }).then(
-    (response): CheckState => (response.ok ? "ok" : "down"),
+    async (response): Promise<CheckState> => {
+      await response.body?.cancel();
+
+      return response.ok ? "ok" : "down";
+    },
     (): CheckState => "down",
   );
 }

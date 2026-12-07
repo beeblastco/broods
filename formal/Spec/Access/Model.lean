@@ -55,7 +55,7 @@ def configPath (m : String) (p : List String) : Bool :=
 def routeMatches (m path : String) (r : Route) : Bool :=
   let p := (normalized path).splitOn "/"
   match r with
-  | .health => m == "GET" && (["/", "/healthz"].contains (normalized path))
+  | .health => m == "GET" && (["/", "/healthz", "/readyz"].contains (normalized path))
   | .sockets => socketPath p
   | .downloads => match p with
     | ["", "v1", "downloads", a] => segment a && ["GET", "HEAD"].contains m

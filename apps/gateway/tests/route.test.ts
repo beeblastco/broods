@@ -13,7 +13,6 @@ import {
   type GatewayConfig,
   type GatewayData,
 } from "../src/main.ts";
-import type { NatsConnection } from "nats";
 import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
 import { RateLimiter } from "../src/rate-limiter.ts";
 import { gatewayReadiness } from "../src/upstream.ts";
@@ -84,7 +83,7 @@ test("readiness names each check by the side that ran it", async () => {
     "https://core.example",
     Promise.resolve({
       flush: async (): Promise<void> => {},
-    } as unknown as NatsConnection),
+    }),
     async (_input, init): Promise<Response> => {
       sent.push(init ?? {});
 

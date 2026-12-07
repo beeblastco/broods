@@ -73,7 +73,7 @@ export async function resolveSocketScope(
 // Each check is named by who ran it, so a stuck connection shows which side holds it.
 export async function gatewayReadiness(
   coreBaseUrl: string,
-  natsConnection: Promise<NatsConnection> | null,
+  natsConnection: Promise<Pick<NatsConnection, "flush">> | null,
   fetchImpl: FetchLike = fetch,
 ): Promise<Checks> {
   const [nats, core] = await Promise.all([

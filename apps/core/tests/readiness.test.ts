@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
-import type { NatsConnection } from "nats";
 import { checkNats } from "../src/shared/readiness.ts";
 
 test("a NATS round trip that answers is ok", async () => {
-  expect(await checkNats(natsWhoseFlush(async (): Promise<void> => {}))).toBe(
-    "ok",
-  );
+  const answering = Promise.resolve({ flush: async (): Promise<void> => {} });
+
+  expect(await checkNats(answering)).toBe("ok");
 });
 
 test("a NATS connection stuck reconnecting reads as down instead of hanging", async () => {
-  const hanging = natsWhoseFlush((): Promise<void> => new Promise(() => {}));
+  const hanging = Promise.resolve({
+    flush: (): Promise<void> => new Promise(() => {}),
+  });
 
   expect(await checkNats(hanging)).toBe("down");
 });
@@ -19,7 +20,3 @@ test("a NATS connection that never opens reads as down", async () => {
     "down",
   );
 });
-
-function natsWhoseFlush(flush: () => Promise<void>): Promise<NatsConnection> {
-  return Promise.resolve({ flush: flush } as unknown as NatsConnection);
-}
