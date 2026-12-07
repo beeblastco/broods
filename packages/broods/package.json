@@ -78,7 +78,7 @@
     "@typescript/typescript6": "6.0.2",
     "ai": "^7.0.181",
     "publint": "^0.3.25",
-    "rollup": "^4.68.7",
+    "rollup": "^4.70.0",
     "rollup-plugin-dts": "^6.5.1",
     "typescript": "^7.0.2",
     "zod": "^4.6.7"
