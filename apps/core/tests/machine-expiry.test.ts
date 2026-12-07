@@ -236,7 +236,7 @@ test("a daemon whose bearer stops resolving loses its socket at the next heartbe
   );
   const closed = closeOf(daemon);
 
-  // One heartbeat that cannot reach storage keeps the daemon: it still runs.
+  // A heartbeat that cannot reach storage keeps the daemon: it still runs.
   let lookups = 0;
   storage.accounts.getBySecretHash = async (): Promise<null> => {
     lookups += 1;

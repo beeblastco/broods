@@ -664,7 +664,7 @@ async function revalidate(
     const failures = (socket.data.revalidationFailures ?? 0) + 1;
     socket.data.revalidationFailures = failures;
     // 1011 is not fatal to the daemon: it reconnects and is judged at the upgrade.
-    if (failures >= MAX_REVALIDATION_FAILURES && !socket.data.closed) {
+    if (failures >= MAX_REVALIDATION_FAILURES) {
       socket.close(1011, "credential check unavailable");
     }
 

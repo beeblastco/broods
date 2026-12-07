@@ -381,14 +381,14 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
     },
     close: function (socket, code): void {
       sockets.delete(socket);
-      // Core judges the daemon's bearer after the upgrade, so its refusal is counted here.
-      if (
-        socket.data.kind === "machine" &&
-        code === MACHINE_CLOSE.unauthorized.code
-      ) {
-        config.authFailureLimiter.allow(socket.data.ip);
-      }
       if (socket.data.kind === "terminal" || socket.data.kind === "machine") {
+        // Core judges the daemon's bearer after the upgrade, so its refusal is counted here.
+        if (
+          socket.data.kind === "machine" &&
+          code === MACHINE_CLOSE.unauthorized.code
+        ) {
+          config.authFailureLimiter.allow(socket.data.ip);
+        }
         cleanupTerminalSocket(socket as Bun.ServerWebSocket<RelayGatewayData>);
 
         return;
