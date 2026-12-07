@@ -6,6 +6,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
+import { deleteMachineTokens } from "../account/machineTokens";
 import { type AuthUser, authKit } from "../auth";
 import {
   activePolicies,
@@ -221,6 +222,7 @@ export const remove = mutation({
 
     await ctx.db.delete(membershipId);
     await dropSentInvitations(ctx, membership);
+    await revokeMachineTokensOf(ctx, membership.orgId, targetUser?.authId);
     await recordMemberAudit(ctx, caller, targetUser?.email, "removed", {
       orgId: membership.orgId,
       id: membershipId,
@@ -248,6 +250,7 @@ export const leave = mutation({
 
     await ctx.db.delete(membership._id);
     await dropSentInvitations(ctx, membership);
+    await revokeMachineTokensOf(ctx, args.orgId, caller.authId);
     await recordMemberAudit(ctx, caller, caller.email, "left", {
       orgId: args.orgId,
       id: membership._id,
@@ -355,6 +358,27 @@ export async function signedInUser(
 }
 
 // A departing member's invitations go with them; a demoted one's are checked at accept.
+// A computer stays connected only while the person who registered it is in the org.
+async function revokeMachineTokensOf(
+  ctx: MutationCtx,
+  orgId: Id<"orgs">,
+  authId: string | undefined,
+): Promise<void> {
+  const account = await ctx.db
+    .query("accounts")
+    .withIndex("by_orgId", (q) => q.eq("orgId", orgId))
+    .unique();
+  if (!account || !authId) return;
+  const tokens = await ctx.db
+    .query("machineTokens")
+    .withIndex("by_accountId", (q) => q.eq("accountId", account._id))
+    .collect();
+  await deleteMachineTokens(
+    ctx,
+    tokens.filter((token) => token.createdByAuthId === authId),
+  );
+}
+
 async function dropSentInvitations(
   ctx: MutationCtx,
   membership: Doc<"orgMembers">,

@@ -300,6 +300,14 @@ interface AccountApiKeyStore {
   touchLastUsed(keyId: string, usedAt: number): Promise<void>;
 }
 
+interface MachineTokenStore {
+  resolveByTokenHash(tokenHash: string): Promise<{
+    accountId: string;
+    sandboxConfigId: string;
+    allowedAgents: string[];
+  } | null>;
+}
+
 export interface UsageSource {
   projectId?: string;
   agentId?: string;
@@ -330,17 +338,24 @@ interface TaskUsageStore {
 }
 
 // run.completed rides the usage write instead, so the per-turn path gains no Convex call.
-export interface AuditLedgerInput {
+export type AuditLedgerInput = {
   accountId: string;
-  agentId?: string;
-  chain?: PrincipalLink[];
   traceId?: string;
-  action: "tool.denied";
-  resource: { kind: "tool"; name: string };
   summary: string;
   /** Ids, names and counts only: never tool input or secrets. */
   details?: Record<string, JSONValue | undefined>;
-}
+} & (
+  | {
+      action: "tool.denied";
+      agentId?: string;
+      chain?: PrincipalLink[];
+      resource: { kind: "tool"; name: string };
+    }
+  | {
+      action: "machine.connected" | "machine.replaced";
+      resource: { kind: "sandbox"; id: string; name: string };
+    }
+);
 
 interface AuditLedgerStore {
   append(input: AuditLedgerInput): Promise<void>;
@@ -359,6 +374,7 @@ export interface Storage {
   workspaceConfigs: WorkspaceConfigStore;
   accountHooks: AccountHookStore;
   machineConnections: MachineConnectionStore;
+  machineTokens: MachineTokenStore;
   mcp: McpStore;
   agentPolicies: AgentPolicyStore;
   connections: ConnectionStore;

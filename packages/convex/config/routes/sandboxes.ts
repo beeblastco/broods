@@ -221,7 +221,7 @@ export async function handleSandboxConfigRoute(
   return methodNotAllowed(["GET", "PATCH", "DELETE"]);
 }
 
-async function decryptSandboxConfig(
+export async function decryptSandboxConfig(
   cipher: AccountCipher,
   doc: Doc<"sandboxConfigs">,
 ): Promise<SandboxConfig> {

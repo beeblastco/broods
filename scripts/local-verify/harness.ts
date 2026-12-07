@@ -126,6 +126,8 @@ export async function connectMachine(
   options: {
     computer: boolean;
     name: string;
+    /** Returns what the daemon connects with; the account key when left out. */
+    credential?: (sandboxId: string) => Promise<string>;
     envVars?: Record<string, string>;
     timeout?: number;
   },
@@ -145,7 +147,8 @@ export async function connectMachine(
   const daemon = runMachineDaemon({
     baseUrl: context.edgeUrl,
     computer: options.computer,
-    credential: async (): Promise<string> => context.accountSecret,
+    credential: async (): Promise<string> =>
+      (await options.credential?.(sandboxId)) ?? context.accountSecret,
     cwd: process.cwd(),
     log: (line: string): void => {
       output += `${line}\n`;

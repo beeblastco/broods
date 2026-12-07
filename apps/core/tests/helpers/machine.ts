@@ -22,9 +22,16 @@ export const MACHINE_ACCOUNT_SECRET = `bask_${crypto.randomUUID()}`;
 export const MACHINE_EMBEDDABLE_KEY = `bsk_${crypto.randomUUID()}`;
 export const MACHINE_READ_ONLY_ROLE_TOKEN = `bsts_${crypto.randomUUID()}`;
 export const MACHINE_SANDBOX_ID = "sbx_machine";
+export const MACHINE_TOKEN = `bmac_${crypto.randomUUID()}`;
 export const OTHER_MACHINE_SANDBOX_ID = "sbx_machine_other";
 export const DEV_STAGE_SANDBOX_ID = "sbx_stage_dev";
 export const PROD_STAGE_SANDBOX_ID = "sbx_stage_prod";
+
+/** The `bmac_` registration of my-mac; a test changes it to revoke or re-list. */
+export interface MachineTokenGrant {
+  allowedAgents: string[];
+  revoked?: boolean;
+}
 
 export type MachineConnectionWrite =
   | { kind: "connected"; ref: MachineConnectionRecord }
@@ -66,7 +73,10 @@ export function machineMcpRecord(): McpRecord {
   };
 }
 
-export function machineStorage(writes: MachineConnectionWrite[] = []): Storage {
+export function machineStorage(
+  writes: MachineConnectionWrite[] = [],
+  grant?: MachineTokenGrant,
+): Storage {
   const account: AccountRecord = {
     accountId: MACHINE_ACCOUNT_ID,
     username: "machine",
@@ -215,6 +225,16 @@ export function machineStorage(writes: MachineConnectionWrite[] = []): Storage {
       seen: async (ref: MachineConnectionRef): Promise<void> => {
         writes.push({ kind: "seen", ref: ref });
       },
+    },
+    machineTokens: {
+      resolveByTokenHash: async (hash: string) =>
+        grant && !grant.revoked && hash === hashAccountSecret(MACHINE_TOKEN)
+          ? {
+              accountId: MACHINE_ACCOUNT_ID,
+              sandboxConfigId: MACHINE_SANDBOX_ID,
+              allowedAgents: grant.allowedAgents,
+            }
+          : null,
     },
     sandboxConfigs: {
       getById: async (_accountId: string, sandboxId: string) =>

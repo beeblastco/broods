@@ -5,7 +5,9 @@ import {
   type ApiResource,
   type RolePrincipal,
 } from "@broods/convex/model/apiAuthorization";
-import { resolveBearerAuth } from "../../shared/auth.ts";
+import { MACHINE_TOKEN_PREFIX } from "@broods/convex/model/accountSecrets";
+import { extractBearerToken, resolveBearerAuth } from "../../shared/auth.ts";
+import { hashAccountSecret } from "../../shared/domain/accounts.ts";
 import type { McpRecord } from "../../shared/domain/mcp.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logInfo, logWarn } from "../../shared/log.ts";
@@ -67,6 +69,7 @@ interface MachineConnection {
   pending: Map<string, PendingReply>;
   ref: MachineConnectionRef;
   socket: Bun.ServerWebSocket<MachineSocketData>;
+  stageId?: string;
 }
 
 export interface MachineSocketData {
@@ -77,6 +80,8 @@ export interface MachineSocketData {
   expiresAt?: number;
   expiry?: ReturnType<typeof setTimeout>;
   key?: string;
+  /** Set for a `bmac_` token: the one record it may claim and the agents it serves. */
+  machine?: { sandboxConfigId: string; allowedAgents: ReadonlySet<string> };
   role?: RolePrincipal;
   claim?: ApiResource;
   stage?: { projectId: string; stageId: string };
@@ -261,9 +266,10 @@ export async function runMachineMcpCall(
   record: McpRecord,
   tool: string,
   args: Record<string, unknown>,
+  agentId: string | undefined,
 ): Promise<Record<string, unknown>> {
   const reply = await sendFrame(
-    machineServingMcp(record),
+    machineServingMcp(record, agentId),
     {
       type: "mcp-call",
       id: crypto.randomUUID(),
@@ -285,9 +291,10 @@ export async function runMachineMcpCall(
 
 export async function runMachineMcpList(
   record: McpRecord,
+  agentId: string | undefined,
 ): Promise<Record<string, unknown>[]> {
   const reply = await sendFrame(
-    machineServingMcp(record),
+    machineServingMcp(record, agentId),
     { type: "mcp-list", id: crypto.randomUUID(), server: record.name },
     MCP_REPLY_MS,
   );
@@ -308,14 +315,22 @@ export async function upgradeMachineSocket(
   request: Request,
   server: Bun.Server<MachineSocketData>,
 ): Promise<Response | undefined> {
-  const auth = await resolveBearerAuth({
-    authorization: request.headers.get("authorization") ?? "",
-  });
+  const authorization = request.headers.get("authorization") ?? "";
+  const machine = await resolveMachineToken(authorization);
+  // The general resolver never sees a machine token, so no other route accepts one.
+  const auth = machine
+    ? null
+    : await resolveBearerAuth({ authorization: authorization });
   // A claim gets every exec's env secrets: the frontend runtime key and a ticket without
   // sandboxWrite are refused, and each heartbeat re-resolves the bearer to drop a revoked one.
-  const authorization = request.headers.get("authorization") ?? "";
   let data: MachineSocketData = {};
-  if (auth?.kind === "account") {
+  if (machine) {
+    data = {
+      accountId: machine.accountId,
+      authorization: authorization,
+      machine: machine,
+    };
+  } else if (auth?.kind === "account") {
     data = { accountId: auth.account.accountId, authorization: authorization };
   } else if (auth?.kind === "role") {
     const { projectId, stageId } = auth.role;
@@ -364,9 +379,15 @@ async function claimSandbox(
   hello: MachineHelloFrame,
 ): Promise<void> {
   const stage = socket.data.stage;
-  const named = (await getStorage().sandboxConfigs.list(accountId)).filter(
-    (entry) =>
-      entry.name === hello.sandbox && entry.config.provider === "machine",
+  const pinned = socket.data.machine?.sandboxConfigId;
+  const named = (
+    pinned
+      ? [await getStorage().sandboxConfigs.getById(accountId, pinned)]
+      : await getStorage().sandboxConfigs.list(accountId)
+  ).flatMap((entry) =>
+    entry?.name === hello.sandbox && entry.config.provider === "machine"
+      ? [entry]
+      : [],
   );
   // Closed during the lookup: registering it now would leave a dead holder refusing the next one.
   if (socket.data.closed) return;
@@ -410,10 +431,11 @@ async function claimSandbox(
   }
   const key = registryKey(accountId, record.sandboxId);
   const previous = connections.get(key);
-  // Only the same daemon instance reclaims silently; any other needs --force.
+  // Only the same daemon instance reclaims silently; any other needs --force, which a machine
+  // token never gets: a stolen one must not evict the real computer.
   if (
     previous &&
-    hello.force !== true &&
+    (hello.force !== true || socket.data.machine !== undefined) &&
     !(hello.instance && hello.instance === previous.instance)
   ) {
     logWarn("Machine sandbox claim refused", {
@@ -452,8 +474,28 @@ async function claimSandbox(
     pending: new Map(),
     ref: ref,
     socket: socket,
+    ...(record.stageId ? { stageId: record.stageId } : {}),
   });
   sendReady(socket, record.sandboxId);
+  void getStorage().auditLedger.append({
+    accountId: accountId,
+    action: previous ? "machine.replaced" : "machine.connected",
+    resource: { kind: "sandbox", id: record.sandboxId, name: record.name },
+    summary: previous
+      ? `Machine ${record.name} was taken over by ${hello.hostname ?? "another computer"}`
+      : `Machine ${record.name} connected from ${hello.hostname ?? "a computer"}`,
+    details: {
+      hostname: hello.hostname,
+      previousHostname: previous?.hostname,
+      credential: socket.data.machine
+        ? "machineToken"
+        : socket.data.role
+          ? "role"
+          : socket.data.expiresAt === undefined
+            ? "accountKey"
+            : "stageTicket",
+    },
+  });
   mirrorConnection(() =>
     getStorage().machineConnections.connected({
       ...ref,
@@ -473,6 +515,15 @@ async function claimSandbox(
     host: hello.hostname,
     platform: hello.platform,
   });
+}
+
+/** Judges the credential of the daemon on this record now, not at its next heartbeat. */
+export async function recheckMachine(
+  accountId: string,
+  sandboxConfigId: string,
+): Promise<void> {
+  const connection = connections.get(registryKey(accountId, sandboxConfigId));
+  if (connection) await revalidate(connection.socket);
 }
 
 export function isMachineConnected(config: SandboxExecutorConfig): boolean {
@@ -498,23 +549,45 @@ function connectedMachine(config: SandboxExecutorConfig): MachineConnection {
       "conflict",
     );
   }
+  assertAgentAllowed(connection, plane.agentId);
 
   return connection;
 }
 
-function machineServingMcp(record: McpRecord): MachineConnection {
+// A registered computer serves only the agents on its list, which starts empty.
+function assertAgentAllowed(
+  connection: MachineConnection,
+  agentId: string | undefined,
+): void {
+  const allowed = connection.socket.data.machine?.allowedAgents;
+  if (!allowed || (agentId !== undefined && allowed.has(agentId))) return;
+  throw new ClientError(
+    `machine sandbox "${connection.name}" does not allow this agent. Add agent ${agentId ?? "(none)"} to its allow list.`,
+    "forbidden",
+  );
+}
+
+function machineServingMcp(
+  record: McpRecord,
+  agentId: string | undefined,
+): MachineConnection {
   const sandbox = record.sandbox ?? "";
-  const connection = [...connections.values()].find(
+  const named = [...connections.values()].filter(
     (entry) =>
       entry.socket.data.accountId === record.accountId &&
       entry.name === sandbox,
   );
+  // The row's own stage first, then the account-level record: never another stage's computer.
+  const connection =
+    named.find((entry) => entry.stageId === record.stageId) ??
+    named.find((entry) => entry.stageId === undefined);
   if (!connection) {
     throw new ClientError(
       `machine sandbox "${sandbox}" is not connected. Run \`broods machine ${sandbox} --mcp <file>\` on that computer.`,
       "conflict",
     );
   }
+  assertAgentAllowed(connection, agentId);
   if (!connection.mcp.has(record.name)) {
     throw new ClientError(
       `machine sandbox "${sandbox}" does not serve MCP server "${record.name}". Add it under mcpServers in its --mcp file.`,
@@ -650,9 +723,12 @@ async function revalidate(
   socket: Bun.ServerWebSocket<MachineSocketData>,
 ): Promise<void> {
   const authorization = socket.data.authorization ?? "";
-  let auth: Awaited<ReturnType<typeof resolveBearerAuth>>;
+  const pinned = socket.data.machine;
+  let auth: Awaited<ReturnType<typeof resolveBearerAuth>> = null;
+  let machine: MachineSocketData["machine"];
   try {
-    auth = await resolveBearerAuth({ authorization: authorization });
+    if (pinned) machine = await resolveMachineToken(authorization);
+    else auth = await resolveBearerAuth({ authorization: authorization });
   } catch (error: unknown) {
     logWarn("Machine sandbox revalidation failed", {
       accountId: socket.data.accountId,
@@ -663,6 +739,11 @@ async function revalidate(
   }
   // A refresh that landed meanwhile is the bearer to judge now, not this one.
   if (socket.data.closed || socket.data.authorization !== authorization) {
+    return;
+  }
+  if (pinned && machine?.sandboxConfigId === pinned.sandboxConfigId) {
+    socket.data.machine = machine;
+
     return;
   }
   const claim = socket.data.claim;
@@ -682,6 +763,25 @@ async function revalidate(
       ? MACHINE_CLOSE.expired
       : MACHINE_CLOSE.unauthorized;
   socket.close(close.code, close.reason);
+}
+
+// Undefined for any other credential, and for a token that was revoked or rotated away.
+async function resolveMachineToken(
+  authorization: string,
+): Promise<(MachineSocketData["machine"] & { accountId: string }) | undefined> {
+  const token = extractBearerToken(authorization);
+  if (!token?.startsWith(MACHINE_TOKEN_PREFIX)) return undefined;
+  const resolved = await getStorage().machineTokens.resolveByTokenHash(
+    hashAccountSecret(token),
+  );
+
+  return resolved
+    ? {
+        accountId: resolved.accountId,
+        sandboxConfigId: resolved.sandboxConfigId,
+        allowedAgents: new Set(resolved.allowedAgents),
+      }
+    : undefined;
 }
 
 function sendReady(

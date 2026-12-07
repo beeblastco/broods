@@ -140,6 +140,7 @@ describe("redact", () => {
       "buat_",
       "bdap_",
       "bdob_",
+      "bmac_",
     ]) {
       expect(redact(`key ${prefix}${BODY} column bsk_id`)).toBe(
         "key [redacted] column bsk_id",

@@ -24,6 +24,7 @@ import { mcpCommand } from "./mcp-command.ts";
 import { mcpHeaderEnv } from "./mcp-header-env.ts";
 import { mcpTasks } from "./mcp-tasks.ts";
 import { machineSandbox } from "./machine-sandbox.ts";
+import { machineToken } from "./machine-token.ts";
 import { modelPrices } from "./model-prices.ts";
 import { modelTimeout } from "./model-timeout.ts";
 import { orgSeatBilling } from "./org-seat-billing.ts";
@@ -79,6 +80,7 @@ export const verifyCases: readonly VerifyCase[] = [
   statusReadHandback,
   autoCompaction,
   machineSandbox,
+  machineToken,
   bashTimeout,
   providerTools,
   ownBucketSandbox,

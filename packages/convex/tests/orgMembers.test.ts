@@ -110,6 +110,57 @@ describe("owner role changes", () => {
   });
 });
 
+describe("removing a member", () => {
+  test("revokes the machine tokens that member registered, and no one else's", async () => {
+    vi.useFakeTimers();
+    const t = membersTest();
+    const org = await seedOrg(t);
+    await t.run(async (ctx) => {
+      const accountId = await ctx.db.insert("accounts", {
+        orgId: org.orgId,
+        username: "beeblast",
+        secretHash: "hash",
+        status: "active",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      for (const authId of ["auth_admin", "auth_owner"]) {
+        const sandboxConfigId = await ctx.db.insert("sandboxConfigs", {
+          accountId: accountId,
+          name: `${authId}-mac`,
+          managedBy: "api",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+        await ctx.db.insert("machineTokens", {
+          accountId: accountId,
+          sandboxConfigId: sandboxConfigId,
+          tokenHash: `hash-${authId}`,
+          tokenHint: "bmac_…abcd",
+          allowedAgents: [],
+          createdByAuthId: authId,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      }
+    });
+    caller.authId = "auth_owner";
+
+    await t.mutation(api.org.members.remove, {
+      membershipId: org.adminMembership,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    vi.useRealTimers();
+
+    const tokens = await t.run(async (ctx) =>
+      ctx.db.query("machineTokens").collect(),
+    );
+    expect(tokens.map((token) => token.createdByAuthId)).toEqual([
+      "auth_owner",
+    ]);
+  });
+});
+
 async function seedOrg(t: T): Promise<SeededOrg> {
   const orgId = await t.run(async (ctx) => {
     return await ctx.db.insert("orgs", {

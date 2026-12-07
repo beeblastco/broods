@@ -26,6 +26,7 @@ const BROODS_CREDENTIAL_PREFIXES = [
   "buat_",
   "bdap_",
   "bdob_",
+  "bmac_",
 ];
 const ORIGINAL_ENV = { ...process.env };
 const REAL_DATE = Date;

@@ -3471,6 +3471,7 @@ function usageStorage(writes: TaskUsageInput[]): Storage {
     agentPolicies: null as never,
     accountHooks: null as never,
     machineConnections: null as never,
+    machineTokens: null as never,
     mcp: null as never,
     connections: null as never,
     roleSessions: null as never,

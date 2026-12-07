@@ -337,6 +337,7 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Sandboxes  | `listSandboxes`, `createSandbox`, `getSandbox`, `updateSandbox`, `deleteSandbox`, `suspendSandbox`, `resumeSandbox`, `terminateSandbox`, `snapshotSandbox`, `openSandboxTerminal` |
 | MCP        | `listMcp(scope)`, `createMcp`, `uploadMcpBundle`, `getMcp`, `updateMcp`, `deleteMcp`                                                                                              |
 | Policies   | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                       |
+| Machines   | `listMachines`, `issueMachineToken`, `setMachineAgents`, `revokeMachineToken`                                                                                                     |
 | Roles      | `listRoles`, `createRole`, `getRole`, `updateRole`, `deleteRole`                                                                                                                  |
 | Audit      | `audit.list`, `audit.verify`, `audit.getSink`, `audit.setSink`, `audit.deleteSink`                                                                                                |
 | Channels   | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                   |

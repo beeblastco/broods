@@ -125,6 +125,17 @@ export interface WorkspaceFileEntry {
 }
 
 /** `config` secrets such as `envVars` come back redacted. */
+/** A computer registered with its own `bmac_` token, which opens only the machine socket. */
+export interface AccountMachine {
+  sandboxId: string;
+  name: string;
+  tokenHint: string;
+  /** Agent ids this computer serves. Starts empty: no agent may use it. */
+  allowedAgents: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AccountSandbox {
   accountId: string;
   sandboxId: string;
@@ -1116,6 +1127,54 @@ export class BroodsAccountClient {
     );
 
     return result?.deleted ?? false;
+  }
+
+  async listMachines(): Promise<AccountMachine[]> {
+    const result = await this.request<{ machines: AccountMachine[] }>(
+      "GET",
+      "/v1/machines",
+    );
+
+    return result?.machines ?? [];
+  }
+
+  /**
+   * Issues the token of an account-level machine sandbox, or rotates it: the old token
+   * stops working and the allow list stays. The token is returned only here.
+   */
+  async issueMachineToken(
+    sandboxId: string,
+  ): Promise<AccountMachine & { token: string }> {
+    const path = `/v1/machines/${encodeURIComponent(sandboxId)}`;
+    const result = await this.request<AccountMachine & { token: string }>(
+      "PUT",
+      path,
+    );
+    if (!result) throw new BroodsAccountApiError("PUT", path, 404, "Not found");
+
+    return result;
+  }
+
+  /** Replaces the list of agent ids a registered computer serves. */
+  async setMachineAgents(
+    sandboxId: string,
+    allowedAgents: string[],
+  ): Promise<AccountMachine | null> {
+    return await this.request<AccountMachine>(
+      "PATCH",
+      `/v1/machines/${encodeURIComponent(sandboxId)}`,
+      { allowedAgents: allowedAgents },
+    );
+  }
+
+  /** Revokes the token and disconnects the computer. The sandbox record stays. */
+  async revokeMachineToken(sandboxId: string): Promise<boolean> {
+    const result = await this.request<{ revoked: boolean }>(
+      "DELETE",
+      `/v1/machines/${encodeURIComponent(sandboxId)}`,
+    );
+
+    return result?.revoked ?? false;
   }
 
   async suspendSandbox(

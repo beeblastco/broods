@@ -908,6 +908,14 @@ const accountApiKeys: Storage["accountApiKeys"] = {
   },
 };
 
+const machineTokens: Storage["machineTokens"] = {
+  resolveByTokenHash: async function (tokenHash) {
+    return await adminQuery(internal.account.machineTokens.resolve, {
+      tokenHash: tokenHash,
+    });
+  },
+};
+
 export const convexStorage: Storage = {
   auditLedger: auditLedger,
   accounts: accounts,
@@ -922,6 +930,7 @@ export const convexStorage: Storage = {
   agentPolicies: agentPolicies,
   accountHooks: accountHooks,
   machineConnections: machineConnections,
+  machineTokens: machineTokens,
   mcp: mcp,
   connections: connections,
   roleSessions: roleSessions,

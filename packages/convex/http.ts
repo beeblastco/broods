@@ -305,6 +305,22 @@ http.route({
   method: "DELETE",
   handler: configHttp,
 });
+http.route({ path: "/v1/machines", method: "GET", handler: configHttp });
+http.route({
+  pathPrefix: "/v1/machines/",
+  method: "PUT",
+  handler: configHttp,
+});
+http.route({
+  pathPrefix: "/v1/machines/",
+  method: "PATCH",
+  handler: configHttp,
+});
+http.route({
+  pathPrefix: "/v1/machines/",
+  method: "DELETE",
+  handler: configHttp,
+});
 http.route({ path: "/v1/policies", method: "GET", handler: configHttp });
 http.route({ path: "/v1/policies", method: "POST", handler: configHttp });
 http.route({ pathPrefix: "/v1/policies/", method: "GET", handler: configHttp });

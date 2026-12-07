@@ -9,11 +9,10 @@ export const auditLedger: Storage["auditLedger"] = {
       await adminMutation(internal.audit.ledger.record, {
         accountId: input.accountId,
         traceId: input.traceId,
-        actor: {
-          kind: "agent",
-          agentId: input.agentId,
-          chain: input.chain,
-        },
+        actor:
+          input.action === "tool.denied"
+            ? { kind: "agent", agentId: input.agentId, chain: input.chain }
+            : { kind: "service" },
         action: input.action,
         resource: input.resource,
         summary: input.summary,

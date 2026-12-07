@@ -3157,6 +3157,64 @@ export declare const internal: {
         { isDone: boolean; patched: number }
       >;
     };
+    machineTokens: {
+      issue: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          createdByAuthId?: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+          tokenHash: string;
+          tokenHint: string;
+        },
+        { rotated: boolean }
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<{
+          allowedAgents: Array<string>;
+          createdAt: number;
+          sandboxConfigId: Id<"sandboxConfigs">;
+          tokenHint: string;
+          updatedAt: number;
+        }>
+      >;
+      recheck: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; sandboxConfigId: Id<"sandboxConfigs"> },
+        null
+      >;
+      resolve: FunctionReference<
+        "query",
+        "internal",
+        { tokenHash: string },
+        {
+          accountId: Id<"accounts">;
+          allowedAgents: Array<string>;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        } | null
+      >;
+      revoke: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; sandboxConfigId: Id<"sandboxConfigs"> },
+        boolean
+      >;
+      setAllowedAgents: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          allowedAgents: Array<string>;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        boolean
+      >;
+    };
     mcp: {
       agentEntries: FunctionReference<
         "query",

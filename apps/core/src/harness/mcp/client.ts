@@ -184,7 +184,12 @@ export async function callMcpToolResult(
           },
           options.abortSignal,
         )
-      : await runMachineMcpCall(connection.record, toolName, args);
+      : await runMachineMcpCall(
+          connection.record,
+          toolName,
+          args,
+          connection.agentId,
+        );
     if (!isCallToolResult(relayed)) {
       throw new Error(
         `MCP tool ${connection.record.name}.${toolName} answered with a result this SDK does not accept`,
@@ -234,7 +239,10 @@ export async function listMcpTools(
   }
   // A daemon answers live, uncached; a lambda VM's listing is cached so a run never wakes it.
   if (connection.record.transport === "machine" && !connection.sandbox) {
-    const tools = await runMachineMcpList(connection.record);
+    const tools = await runMachineMcpList(
+      connection.record,
+      connection.agentId,
+    );
     if (!tools.every((tool) => isSpecType.Tool(tool))) {
       throw new Error(
         `MCP server ${connection.record.name} listed a tool this SDK does not accept`,

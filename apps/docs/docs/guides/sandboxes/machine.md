@@ -47,6 +47,27 @@ broods machine my-mac --force   # take the record over from another daemon
 
 The record is released when the daemon exits, so a normal restart never needs `--force`. You need it only after a daemon was killed while its network was down, before the platform notices the dead socket. The daemon exits with the reason when the credential is invalid, the name has no `machine` record, the takeover is refused, or another daemon takes the record.
 
+## A computer with its own token
+
+A daemon on a login can do everything you can. To leave a computer connected for good, give it a machine token instead. The token starts with `bmac_`, opens only the machine socket for one sandbox record, and is refused everywhere else, so it cannot read or change your account.
+
+Register the computer on the account, with no project or stage, then issue its token and name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
+
+```ts
+const { sandboxId } = await account.createSandbox({
+  name: "my-mac",
+  config: { provider: "machine", network: { mode: "allow-all" } },
+});
+const { token } = await account.issueMachineToken(sandboxId); // shown once
+await account.setMachineAgents(sandboxId, [agentId]);
+```
+
+- The allow list starts empty, and a registered computer serves only the agents on it. An agent off the list gets a tool error and nothing runs. A change reaches a connected computer at once.
+- An agent in any project of the account reaches the computer by putting the sandbox id in its `sandboxes`.
+- `issueMachineToken` again rotates the token and keeps the list. `revokeMachineToken` deletes it. Both close the open socket, and the daemon exits instead of reconnecting.
+- A token daemon never takes the record from another daemon, so `--force` is refused for it.
+- Removing a member from the organization revokes the tokens they issued. Deleting the sandbox revokes its token.
+
 ## Computer use
 
 Start the daemon with `--computer` and agents on this sandbox also get a `computer` tool for screenshots of the main display, mouse and keyboard. It takes the action names of Anthropic's computer-use tool, such as `screenshot`, `left_click`, `type`, `key`, `scroll` and `zoom`, as a plain tool, so any model provider can call it.

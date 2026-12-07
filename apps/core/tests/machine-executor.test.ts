@@ -26,6 +26,7 @@ import {
 import {
   MachineSandboxExecutor,
   isMachineUpgrade,
+  recheckMachine,
   runMachineComputerAction,
   type MachineSocketData,
 } from "../src/harness/sandbox/machine-executor.ts";
@@ -63,6 +64,7 @@ import {
   MACHINE_ACCOUNT_SECRET,
   MACHINE_EMBEDDABLE_KEY,
   MACHINE_SANDBOX_ID,
+  MACHINE_TOKEN,
   machineExecutorConfig,
   machineMcpRecord,
   machineStorage,
@@ -71,6 +73,7 @@ import {
   startMachineCore,
   waitFor,
   type MachineConnectionWrite,
+  type MachineTokenGrant,
 } from "./helpers/machine.ts";
 
 const PNG_1X1 =
@@ -237,6 +240,112 @@ test("another daemon is refused naming the holder, even on the same host, and --
   expect((await holderClosed).code).toBe(MACHINE_CLOSE.replaced.code);
 });
 
+describe("a machine token", () => {
+  const allowed = (agentId: string | undefined): MachineSandboxExecutor => {
+    const config = machineExecutorConfig();
+
+    return new MachineSandboxExecutor({
+      ...config,
+      controlPlane: config.controlPlane && {
+        ...config.controlPlane,
+        agentId: agentId,
+      },
+    });
+  };
+  const run = { code: "id", timeoutSeconds: 5, outputLimitBytes: 1024 };
+  const answer = (frame: MachineExecFrame, socket: WebSocket): void =>
+    socket.send(JSON.stringify(result(frame.id, { stdout: "ran" })));
+  let grant: MachineTokenGrant;
+
+  beforeEach(() => {
+    grant = { allowedAgents: ["agent_ok"] };
+    setStorageForTests(machineStorage([], grant));
+  });
+
+  test("claims only the record it was issued for", async () => {
+    const server = core();
+    const other = openSocket(server, MACHINE_TOKEN);
+    other.onopen = (): void =>
+      other.send(JSON.stringify({ type: "hello", sandbox: "other-mac" }));
+
+    expect((await closeOf(other)).code).toBe(MACHINE_CLOSE.unknownSandbox.code);
+    const daemon = await connectDaemon(server, "my-mac", answer, {
+      token: MACHINE_TOKEN,
+    });
+    expect(daemon.ready.sandboxId).toBe(MACHINE_SANDBOX_ID);
+  });
+
+  test("serves only the agents on its allow list, and none when the caller names no agent", async () => {
+    await connectDaemon(core(), "my-mac", answer, { token: MACHINE_TOKEN });
+
+    expect((await allowed("agent_ok").run(run)).stdout).toBe("ran");
+    await expect(allowed("agent_other").run(run)).rejects.toThrow(
+      "does not allow this agent",
+    );
+    await expect(allowed(undefined).run(run)).rejects.toThrow(
+      "does not allow this agent",
+    );
+    await expect(
+      listMcpTools(mcpConnection(machineMcpRecord(), undefined)),
+    ).rejects.toThrow("does not allow this agent");
+  });
+
+  test("a daemon on the account key still serves every agent", async () => {
+    await connectDaemon(core(), "my-mac", answer);
+
+    expect((await allowed("agent_other").run(run)).stdout).toBe("ran");
+  });
+
+  test("cannot take the record from the computer that holds it, even with --force", async () => {
+    const server = core();
+    await connectDaemon(server, "my-mac", answer, {
+      token: MACHINE_TOKEN,
+      hostname: "office-mac",
+    });
+    const thief = openSocket(server, MACHINE_TOKEN);
+    thief.onopen = (): void =>
+      thief.send(
+        JSON.stringify({
+          type: "hello",
+          sandbox: "my-mac",
+          instance: "thief",
+          force: true,
+        }),
+      );
+
+    expect((await closeOf(thief)).code).toBe(MACHINE_CLOSE.occupied.code);
+    expect((await allowed("agent_ok").run(run)).stdout).toBe("ran");
+  });
+
+  test("a recheck applies a new allow list at once and closes a revoked token with 4401", async () => {
+    const daemon = await connectDaemon(core(), "my-mac", answer, {
+      token: MACHINE_TOKEN,
+    });
+    grant.allowedAgents = ["agent_other"];
+    await recheckMachine(MACHINE_ACCOUNT_ID, MACHINE_SANDBOX_ID);
+
+    expect((await allowed("agent_other").run(run)).stdout).toBe("ran");
+    await expect(allowed("agent_ok").run(run)).rejects.toThrow(
+      "does not allow this agent",
+    );
+
+    const closed = closeOf(daemon.socket);
+    grant.revoked = true;
+    await recheckMachine(MACHINE_ACCOUNT_ID, MACHINE_SANDBOX_ID);
+
+    expect((await closed).code).toBe(MACHINE_CLOSE.unauthorized.code);
+  });
+
+  test("is refused when it is revoked before it connects", async () => {
+    grant.revoked = true;
+    const socket = openSocket(core(), MACHINE_TOKEN);
+    socket.onopen = (): void =>
+      socket.send(JSON.stringify({ type: "hello", sandbox: "my-mac" }));
+
+    expect((await closeOf(socket)).code).toBe(MACHINE_CLOSE.unauthorized.code);
+  });
+});
+
 test("a role session without sandboxes:write cannot claim a machine", async () => {
   const server = core();
   const readOnly = openSocket(server, MACHINE_READ_ONLY_ROLE_TOKEN);
@@ -336,6 +445,27 @@ describe("a stage ticket", () => {
       instance: "prod-daemon",
     });
     expect(prod.ready.sandboxId).toBe(PROD_STAGE_SANDBOX_ID);
+  });
+
+  test("an MCP row reaches its own stage's computer, never another stage's of the same name", async () => {
+    const row = { ...machineMcpRecord(), sandbox: "stage-mac" };
+    await connectDaemon(core(), "stage-mac", () => {}, {
+      token: await ticket("stage_prod", true),
+      mcp: ["echo"],
+      onMcp: (frame, socket): void =>
+        socket.send(
+          JSON.stringify({ type: "mcp-tools", id: frame.id, tools: [] }),
+        ),
+    });
+
+    await expect(
+      listMcpTools(mcpConnection({ ...row, stageId: "stage_dev" }, undefined)),
+    ).rejects.toThrow("is not connected");
+    expect(
+      await listMcpTools(
+        mcpConnection({ ...row, stageId: "stage_prod" }, undefined),
+      ),
+    ).toEqual([]);
   });
 
   test("from broods login still claims an account-level record", async () => {
