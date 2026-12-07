@@ -1,5 +1,3 @@
-import type { NatsConnection } from "nats";
-
 export const CHECK_TIMEOUT_MS = 2_000;
 
 export type CheckState = "down" | "ok";
@@ -19,22 +17,22 @@ export function readinessResponse(checks: Checks): Response {
   return Response.json(body, { status: ok ? 200 : 503 });
 }
 
-// A flush is a server round trip, so a connection stuck reconnecting reads as down.
+// Asks JetStream for account info: core streams and gateway KV need JetStream, not just a socket.
 export function checkNats(
-  connection: Promise<Pick<NatsConnection, "flush">>,
+  connection: Promise<{ jetstreamManager(): Promise<unknown> }>,
 ): Promise<CheckState> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<CheckState>((resolve): void => {
     timer = setTimeout((): void => resolve("down"), CHECK_TIMEOUT_MS);
   });
-  const flushed = connection
-    .then((open): Promise<void> => open.flush())
+  const answered = connection
+    .then((open): Promise<unknown> => open.jetstreamManager())
     .then(
       (): CheckState => "ok",
       (): CheckState => "down",
     );
 
-  return Promise.race([flushed, timedOut]).finally((): void =>
+  return Promise.race([answered, timedOut]).finally((): void =>
     clearTimeout(timer),
   );
 }

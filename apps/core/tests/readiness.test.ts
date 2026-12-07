@@ -1,15 +1,27 @@
 import { expect, test } from "bun:test";
 import { checkNats } from "../src/shared/readiness.ts";
 
-test("a NATS round trip that answers is ok", async () => {
-  const answering = Promise.resolve({ flush: async (): Promise<void> => {} });
+test("a JetStream round trip that answers is ok", async () => {
+  const answering = Promise.resolve({
+    jetstreamManager: async (): Promise<unknown> => ({}),
+  });
 
   expect(await checkNats(answering)).toBe("ok");
 });
 
+test("NATS that answers without JetStream reads as down", async () => {
+  const noJetStream = Promise.resolve({
+    jetstreamManager: async (): Promise<unknown> => {
+      throw new Error("JETSTREAM_NOT_ENABLED");
+    },
+  });
+
+  expect(await checkNats(noJetStream)).toBe("down");
+});
+
 test("a NATS connection stuck reconnecting reads as down instead of hanging", async () => {
   const hanging = Promise.resolve({
-    flush: (): Promise<void> => new Promise(() => {}),
+    jetstreamManager: (): Promise<unknown> => new Promise(() => {}),
   });
 
   expect(await checkNats(hanging)).toBe("down");

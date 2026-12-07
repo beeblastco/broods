@@ -1,5 +1,4 @@
 import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
-import type { NatsConnection } from "nats";
 import {
   CHECK_TIMEOUT_MS,
   checkNats,
@@ -73,7 +72,7 @@ export async function resolveSocketScope(
 // Each check is named by who ran it, so a stuck connection shows which side holds it.
 export async function gatewayReadiness(
   coreBaseUrl: string,
-  natsConnection: Promise<Pick<NatsConnection, "flush">> | null,
+  natsConnection: Parameters<typeof checkNats>[0] | null,
   fetchImpl: FetchLike = fetch,
 ): Promise<Checks> {
   const [nats, core] = await Promise.all([

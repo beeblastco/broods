@@ -82,7 +82,7 @@ test("readiness names each check by the side that ran it", async () => {
   const checks = await gatewayReadiness(
     "https://core.example",
     Promise.resolve({
-      flush: async (): Promise<void> => {},
+      jetstreamManager: async (): Promise<unknown> => ({}),
     }),
     async (_input, init): Promise<Response> => {
       sent.push(init ?? {});
@@ -111,6 +111,17 @@ test("readiness marks core down when it does not answer", async () => {
     async (): Promise<Response> => {
       throw new TypeError("fetch failed");
     },
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
+});
+
+test("readiness marks core down when it answers without checks", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> =>
+      Response.json({ error: "Not found" }, { status: 404 }),
   );
 
   expect(checks).toEqual({ gateway: "ok", core: "down" });
