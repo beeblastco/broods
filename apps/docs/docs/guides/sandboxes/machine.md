@@ -51,7 +51,7 @@ The record is released when the daemon exits, so a normal restart never needs `-
 
 A daemon on a login can do everything you can. To leave a computer connected for good, give it a machine token instead. The token starts with `bmac_`, opens only the machine socket for one sandbox record, and is refused everywhere else, so it cannot read or change your account.
 
-Register the computer on the account, with no project or stage, then issue its token and name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
+The `broods machine` command does not take a machine token yet: this release has the API and the socket, for your own daemon or the SDK. Register the computer on the account, with no project or stage, then issue its token and name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
 
 ```ts
 const { sandboxId } = await account.createSandbox({

@@ -482,6 +482,8 @@ async function claimSandbox(
     ...(record.stageId ? { stageId: record.stageId } : {}),
   });
   sendReady(socket, record.sandboxId);
+  // A revoke or a new list between the upgrade and this claim found no connection to recheck.
+  if (socket.data.machine) void revalidate(socket);
   const replaced = previous !== undefined && !sameInstance;
   void getStorage().auditLedger.append({
     accountId: accountId,
