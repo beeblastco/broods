@@ -63,8 +63,8 @@ alone.
   `AggregateError`.
 - `resumeSession` is exposed only when the driver implements durable resume.
 - `setNetworkPolicy` and `setPorts` remain absent when the driver cannot enforce
-  them. `getPortUrl` reports a Harness capability error when port exposure is not
-  supported.
+  them. `getPortEndpoint({ port, protocol })` returns `{ url }` from the driver's
+  `getPortUrl`, and reports a Harness capability error when the driver has none.
 
 The live Workdir integration test creates real Firecracker guests, exercises the
 driver lifecycle, and bootstraps upstream bridges through Workdir's authenticated
@@ -73,7 +73,7 @@ WebSocket proxy.
 ## Lambda MicroVM bridge
 
 The upstream Harness sandbox contract exposes application ports only as
-`getPortUrl({ port, protocol }) => string`. AWS Lambda MicroVM WebSocket ingress
+`getPortEndpoint({ port, protocol }) => { url }`. AWS Lambda MicroVM WebSocket ingress
 also requires a short-lived authentication token and target port in
 `Sec-WebSocket-Protocol`, which a URL-only driver cannot express. Broods therefore
 owns a loopback-only WebSocket proxy:
