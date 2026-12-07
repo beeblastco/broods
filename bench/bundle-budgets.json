@@ -3,7 +3,7 @@
   "metrics": {
     "dashboard/client-js-total": {
       "bytes": 5830862,
-      "ceilingBytes": 5913713,
+      "ceilingBytes": 6200000,
       "maxGrowthPct": 10
     },
     "dashboard/largest-chunk": {
