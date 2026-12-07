@@ -39,7 +39,7 @@ export const ROUTERS: readonly EdgeRouter[] = [
     name: "health",
     upstream: "gateway",
     limit: "none",
-    rules: [{ path: "/(?:healthz)?", methods: ["GET"] }],
+    rules: [{ path: "/(?:healthz|readyz)?", methods: ["GET"] }],
   },
   {
     name: "sockets",

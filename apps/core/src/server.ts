@@ -16,8 +16,19 @@ import {
   withRequestId,
 } from "@broods/convex/model/requestId";
 import { logError, logInfo } from "./shared/log.ts";
-import { flushObservabilityNats, natsNames } from "./shared/nats.ts";
+import type { NatsConnection } from "nats";
+import {
+  flushObservabilityNats,
+  getSharedNatsConn,
+  natsNames,
+} from "./shared/nats.ts";
 import { emitPostHogLog, forceFlushOtel, initOtel } from "./shared/otel.ts";
+import {
+  checkNats,
+  checkUrl,
+  readinessResponse,
+  type Checks,
+} from "./shared/readiness.ts";
 
 const DEFAULT_REQUEST_BUDGET_MS = 10 * 60 * 1000;
 const INTERRUPT_BUDGET_MS = 3_000;
@@ -36,6 +47,7 @@ export interface CoreRouteHandlers {
     request: CoreRequest,
     ctx: RequestContext,
   ) => Promise<Response>;
+  readiness: () => Promise<Checks>;
   routesToMedia: (method: string, pathname: string) => boolean;
 }
 
@@ -49,6 +61,12 @@ export function createRoute(
     if (url.pathname === "/healthz" && request.method === "GET") {
       return withRequestId(
         Response.json({ status: "ok" }),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (url.pathname === "/readyz" && request.method === "GET") {
+      return withRequestId(
+        readinessResponse(await handlers.readiness()),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -177,6 +195,7 @@ if (import.meta.main) {
       accountHandler: accountHandler,
       handleMediaRequest: handleMediaRequest,
       harnessHandler: harnessHandler,
+      readiness: coreReadiness,
       routesToMedia: routesToMedia,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),
@@ -260,4 +279,15 @@ if (import.meta.main) {
       void shutdown(event, 1);
     });
   }
+}
+
+// NATS is optional for core, so a deployment without it reports Convex alone.
+async function coreReadiness(): Promise<Checks> {
+  const nats = getSharedNatsConn();
+  const [natsState, convex] = await Promise.all([
+    nats ? checkNats((): Promise<NatsConnection> => nats) : undefined,
+    checkUrl(new URL("/version", requireEnv("CONVEX_URL")).href),
+  ]);
+
+  return natsState ? { nats: natsState, convex: convex } : { convex: convex };
 }

@@ -1,4 +1,11 @@
 import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
+import type { NatsConnection } from "nats";
+import {
+  CHECK_TIMEOUT_MS,
+  checkNats,
+  type Checks,
+  type Readiness,
+} from "../../core/src/shared/readiness.ts";
 import { USER_TOKEN_HEADER } from "./utils.ts";
 
 export type CredentialScope = {
@@ -59,5 +66,42 @@ export async function resolveSocketScope(
       : { kind: "unavailable" };
   } catch {
     return { kind: "unavailable" };
+  }
+}
+
+// Core's checks ride along, so one public `/readyz` covers gateway, core, NATS and Convex.
+export async function gatewayReadiness(
+  coreBaseUrl: string,
+  natsConnection: (() => Promise<NatsConnection>) | null,
+  fetchImpl: FetchLike = fetch,
+): Promise<Checks> {
+  const [nats, core] = await Promise.all([
+    natsConnection ? checkNats(natsConnection) : undefined,
+    coreReadiness(coreBaseUrl, fetchImpl),
+  ]);
+  if (!nats) return { gateway: "ok", ...core };
+
+  return {
+    gateway: "ok",
+    ...core,
+    nats: core.nats === "down" ? "down" : nats,
+  };
+}
+
+async function coreReadiness(
+  coreBaseUrl: string,
+  fetchImpl: FetchLike,
+): Promise<Checks> {
+  try {
+    const response = await fetchImpl(`${coreBaseUrl}/readyz`, {
+      headers: { [VIA_GATEWAY_HEADER]: "1" },
+      // Core's own checks wait up to one timeout each, in parallel.
+      signal: AbortSignal.timeout(2 * CHECK_TIMEOUT_MS),
+    });
+    const body = (await response.json()) as Readiness;
+
+    return { core: "ok", ...body.checks };
+  } catch {
+    return { core: "down", convex: "unknown" };
   }
 }

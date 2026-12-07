@@ -1,3 +1,4 @@
+import type { Checks } from "../../core/src/shared/readiness.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
@@ -460,6 +461,7 @@ function gatewayConfig(coreBaseUrl: string): GatewayConfig {
     },
     natsConnection: async (): Promise<NatsConnection> =>
       fakeNats() as unknown as NatsConnection,
+    readiness: async (): Promise<Checks> => ({ gateway: "ok" }),
     spentTickets: {
       spend: async function (): Promise<boolean> {
         return false;

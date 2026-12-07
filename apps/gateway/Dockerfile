@@ -27,6 +27,7 @@ COPY packages/broods ./packages/broods
 COPY apps/core/src/shared/env.ts ./apps/core/src/shared/env.ts
 COPY apps/core/src/shared/machine-socket.ts ./apps/core/src/shared/machine-socket.ts
 COPY apps/core/src/shared/nats.ts ./apps/core/src/shared/nats.ts
+COPY apps/core/src/shared/readiness.ts ./apps/core/src/shared/readiness.ts
 COPY packages/convex/model/requestId.ts ./packages/convex/model/requestId.ts
 COPY packages/convex/model/apiError.ts ./packages/convex/model/apiError.ts
 COPY packages/convex/model/httpJson.ts ./packages/convex/model/httpJson.ts

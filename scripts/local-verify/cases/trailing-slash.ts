@@ -29,6 +29,22 @@ export async function trailingSlash(context: VerifyContext): Promise<void> {
   const health = await probeHttp(`${context.edgeUrl}/healthz/`);
   assertStep("/healthz/ is the health check", health === 200, String(health));
 
+  // The local stack runs no NATS, so the gateway and core report it nowhere.
+  const ready = await fetch(`${context.edgeUrl}/readyz`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  const readyBody = await ready.text();
+  assertStep(
+    "/readyz reaches the gateway, core and Convex through the edge",
+    ready.status === 200 &&
+      readyBody ===
+        JSON.stringify({
+          checks: { gateway: "ok", core: "ok", convex: "ok" },
+          status: "ok",
+        }),
+    `${ready.status} ${readyBody}`,
+  );
+
   // Only the in-cluster service token may call it, and never through the edge.
   const internal = await send("POST", "/v1/cron-runs//");
   assertStep(

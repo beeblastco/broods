@@ -1,3 +1,4 @@
+import type { Checks } from "../../core/src/shared/readiness.ts";
 import { afterEach, expect, jest, test } from "bun:test";
 import {
   openStageSessionTicket,
@@ -228,6 +229,7 @@ function gatewayConfig(coreBaseUrl: string): GatewayConfig {
     natsConnection: async function (): Promise<never> {
       throw new Error("NATS unavailable");
     },
+    readiness: async (): Promise<Checks> => ({ gateway: "ok" }),
     spentTickets: {
       spend: async function (): Promise<boolean> {
         return false;

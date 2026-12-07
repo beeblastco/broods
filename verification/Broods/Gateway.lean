@@ -62,7 +62,7 @@ def rootOrItem (root : String) (p : Path) : Bool :=
 with a matching rule wins: health, the sockets, downloads and the config rules
 (both the config plane), then webhooks, media and core (all core). -/
 def dispatch (m : Method) (p : Path) : Dest :=
-  if (p == [""] || p == ["healthz"]) && m == .get then .health
+  if (p == [""] || p == ["healthz"] || p == ["readyz"]) && m == .get then .health
   else match socket p with
     | some s => .socket s
     | none =>
@@ -173,6 +173,9 @@ example : route .delete ["v1", "account", ""] = .core := by decide
 
 /-- `/healthz/` is a health check. -/
 example : route .get ["healthz", ""] = .health := by decide
+
+/-- `/readyz` is the dependency check, on the gateway like `/healthz`. -/
+example : route .get ["readyz"] = .health := by decide
 
 /-- A socket path reaches the gateway for any method; the gateway refuses a
 non-upgrade itself. -/

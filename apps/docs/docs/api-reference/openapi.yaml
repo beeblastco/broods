@@ -101,6 +101,38 @@ paths:
                   value:
                     status: ok
 
+  /readyz:
+    get:
+      tags:
+        - Direct API
+      summary: Readiness probe
+      description: Unauthenticated dependency check for uptime monitors. The gateway pings NATS and asks core, which pings NATS and Convex. A deployment without NATS leaves it out. Answers are reused for 5 seconds. Keep Kubernetes probes on `/healthz`, so a dependency outage does not restart pods.
+      # checkov:skip=CKV_OPENAPI_5:Uptime monitors call it without credentials. It names dependencies and their state, nothing else.
+      security: []
+      responses:
+        "200":
+          description: Every check is ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+              examples:
+                ready:
+                  value:
+                    status: ok
+                    checks: { gateway: ok, core: ok, nats: ok, convex: ok }
+        "503":
+          description: At least one check is down. `unknown` means core did not answer, so its own checks could not run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+              examples:
+                natsDown:
+                  value:
+                    status: degraded
+                    checks: { gateway: ok, core: ok, nats: down, convex: ok }
+
   /v1/runs:
     post:
       tags:
@@ -4321,6 +4353,19 @@ components:
         maxLength: 64
 
   schemas:
+    Readiness:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        checks:
+          type: object
+          description: One entry per service or dependency.
+          additionalProperties:
+            type: string
+            enum: [ok, down, unknown]
     ConversationFiles:
       type: object
       required: [files]

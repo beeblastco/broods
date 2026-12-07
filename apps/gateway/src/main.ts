@@ -14,6 +14,10 @@ import {
   type TerminalTicket,
 } from "../../core/src/shared/terminal-ticket.ts";
 import {
+  readinessResponse,
+  type Checks,
+} from "../../core/src/shared/readiness.ts";
+import {
   handleAgentMessage,
   cleanupAgentSocket,
   watchUserTokenLifetime,
@@ -43,7 +47,7 @@ import {
 } from "./routes.ts";
 import { cursorKey } from "./observability-cursor.ts";
 import { RateLimiter } from "./rate-limiter.ts";
-import { resolveSocketScope } from "./upstream.ts";
+import { gatewayReadiness, resolveSocketScope } from "./upstream.ts";
 import {
   allowedOriginPatternsFromEnv,
   clientIp,
@@ -67,6 +71,9 @@ export type GatewayData =
   | ObservabilityGatewayData
   | TerminalGatewayData;
 
+// Caps what a burst of public `/readyz` calls can fan out to core, NATS and Convex.
+const READINESS_REUSE_MS = 5_000;
+
 let natsConnectionPromise: Promise<NatsConnection> | null = null;
 
 export interface GatewayConfig {
@@ -75,6 +82,7 @@ export interface GatewayConfig {
   coreBaseUrl: string;
   limits: GatewayLimits;
   natsConnection: () => Promise<NatsConnection>;
+  readiness: () => Promise<Checks>;
   spentTickets: SpentTickets;
   terminalTicketSecrets: string[];
 }
@@ -92,6 +100,15 @@ export interface GatewayRuntime {
 export function createGateway(config: GatewayConfig): GatewayRuntime {
   const sockets = new Set<Bun.ServerWebSocket<GatewayData>>();
   let pendingUpgrades = 0;
+  let lastReadiness: { at: number; checks: Promise<Checks> } | undefined;
+
+  function readiness(): Promise<Checks> {
+    if (!lastReadiness || Date.now() - lastReadiness.at > READINESS_REUSE_MS) {
+      lastReadiness = { at: Date.now(), checks: config.readiness() };
+    }
+
+    return lastReadiness.checks;
+  }
 
   async function route(
     request: Request,
@@ -105,6 +122,9 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
       request.method === "GET"
     ) {
       return json({ status: "ok" });
+    }
+    if (pathname === "/readyz" && request.method === "GET") {
+      return readinessResponse(await readiness());
     }
 
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
@@ -386,15 +406,20 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
 }
 
 export function gatewayConfigFromEnv(): GatewayConfig {
+  const coreBaseUrl = normalizeBaseUrl(process.env.BROODS_CORE_URL ?? "");
+  const natsConfigured = Boolean(process.env.NATS_URL?.trim());
+
   return {
     allowedOrigins: allowedOriginPatternsFromEnv(),
     authFailureLimiter: new RateLimiter(
       Number(process.env.GATEWAY_AUTH_FAILURES_PER_MINUTE ?? "") || 20,
       60_000,
     ),
-    coreBaseUrl: normalizeBaseUrl(process.env.BROODS_CORE_URL ?? ""),
+    coreBaseUrl: coreBaseUrl,
     limits: gatewayLimitsFromEnv(),
     natsConnection: getNatsConnection,
+    readiness: (): Promise<Checks> =>
+      gatewayReadiness(coreBaseUrl, natsConfigured ? getNatsConnection : null),
     spentTickets: natsSpentTickets(getNatsConnection),
     terminalTicketSecrets: requireSecretsEnv("TERMINAL_TICKET_SECRET"),
   };
