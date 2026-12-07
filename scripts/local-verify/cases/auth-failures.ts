@@ -39,17 +39,22 @@ export async function authFailures(context: VerifyContext): Promise<void> {
     `status ${valid}`,
   );
 
-  const refused = await new Promise<number>((resolve): void => {
+  const refused = await new Promise<number>((resolve, reject): void => {
     const socket = new WebSocket(
       machineSocketUrl(context.edgeUrl),
       webSocketSubprotocols(`bask_invalid${context.runId}`),
     );
-    socket.onopen = (): void =>
-      socket.send(JSON.stringify({ type: "hello", sandbox: "none" }));
-    socket.onclose = (event): void => resolve(event.code);
+    const deadline = setTimeout((): void => {
+      socket.close();
+      reject(new Error("the machine socket did not close within 10 seconds"));
+    }, 10_000);
+    socket.onclose = (event): void => {
+      clearTimeout(deadline);
+      resolve(event.code);
+    };
   });
   assertStep(
-    "a machine daemon with a bad key is refused through the gateway with 4401",
+    "a machine daemon with a bad key that stays silent is closed with 4401",
     refused === 4401,
     `close code ${refused}`,
   );

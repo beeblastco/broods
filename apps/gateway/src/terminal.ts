@@ -175,9 +175,10 @@ export function openTerminalUpstream(
 
   let firstFrame = true;
   upstream.onmessage = (event): void => {
+    const isFirstFrame = firstFrame;
+    firstFrame = false;
     if (socket.readyState !== WebSocket.OPEN) return;
-    if (firstFrame) {
-      firstFrame = false;
+    if (isFirstFrame) {
       if (typeof event.data === "string" && isSessionInitFrame(event.data))
         return;
     }

@@ -124,12 +124,17 @@ export async function runMachineDaemon(
     : null;
   const desktop = options.computer ? await openDesktop(options.log) : null;
   let delayMs = RECONNECT_MIN_MS;
+  const stopped = new Promise<null>((resolve): void =>
+    options.signal.addEventListener("abort", (): void => resolve(null), {
+      once: true,
+    }),
+  );
   try {
     while (!options.signal.aborted) {
       const startedAt = Date.now();
-      let token: string;
+      let token: string | null;
       try {
-        token = await options.credential();
+        token = await Promise.race([options.credential(), stopped]);
       } catch (error) {
         if (error instanceof StageSessionRefusedError) throw error;
         options.log(
@@ -140,7 +145,7 @@ export async function runMachineDaemon(
         continue;
       }
       // An abort during the mint fired before serveOnce could listen for it.
-      if (options.signal.aborted) return;
+      if (token === null || options.signal.aborted) return;
       const closed = await serveOnce(
         options,
         token,
