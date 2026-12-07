@@ -174,3 +174,14 @@ export async function getOwnedRole(
 
   return role && role.accountId === accountId ? role : null;
 }
+
+// Core's `/readyz`: one row read proves its deploy key, the function runtime and the database.
+export const readinessPing = internalQuery({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx): Promise<null> => {
+    await ctx.db.query("accounts").first();
+
+    return null;
+  },
+});

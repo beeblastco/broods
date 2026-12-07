@@ -22,9 +22,10 @@ import {
   natsNames,
 } from "./shared/nats.ts";
 import { emitPostHogLog, forceFlushOtel, initOtel } from "./shared/otel.ts";
+import { adminQuery, internal } from "./shared/convex/client.ts";
 import {
+  checkAnswer,
   checkNats,
-  checkUrl,
   readinessResponse,
   type Checks,
 } from "./shared/readiness.ts";
@@ -280,12 +281,14 @@ if (import.meta.main) {
 }
 
 // NATS is optional for core, so a deployment without it reports Convex alone.
+// Convex is read through core's own deploy key, so a bad key or a dead database reads as down.
 async function coreReadiness(): Promise<Checks> {
   const nats = getSharedNatsConn();
-  const convexUrl = optionalEnv("CONVEX_URL")?.replace(/\/+$/, "");
   const [natsState, convex] = await Promise.all([
     nats ? checkNats(nats) : undefined,
-    convexUrl ? checkUrl(`${convexUrl}/version`) : ("down" as const),
+    checkAnswer((): Promise<null> =>
+      adminQuery(internal.runtimeLookups.readinessPing, {}),
+    ),
   ]);
 
   return { ...(natsState && { nats: natsState }), convex: convex };
