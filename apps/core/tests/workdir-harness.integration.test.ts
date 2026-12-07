@@ -111,13 +111,16 @@ describe.skipIf(!URL)("Broods Workdir Harness integration (live)", () => {
         });
         expect(session.sessionId).toStartWith(`live-${type}-`);
       } finally {
-        await session?.destroy();
-        if (sandboxSession) {
-          await sandboxSession.destroy();
-        } else {
-          await createSandboxExecutor(compute).release?.({
-            reservationKey: created.reservationKey,
-          });
+        try {
+          await session?.destroy();
+        } finally {
+          if (sandboxSession) {
+            await sandboxSession.destroy();
+          } else {
+            await createSandboxExecutor(compute).release?.({
+              reservationKey: created.reservationKey,
+            });
+          }
         }
       }
 
