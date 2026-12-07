@@ -419,7 +419,10 @@ export function gatewayConfigFromEnv(): GatewayConfig {
     limits: gatewayLimitsFromEnv(),
     natsConnection: getNatsConnection,
     readiness: (): Promise<Checks> =>
-      gatewayReadiness(coreBaseUrl, natsConfigured ? getNatsConnection : null),
+      gatewayReadiness(
+        coreBaseUrl,
+        natsConfigured ? getNatsConnection() : null,
+      ),
     spentTickets: natsSpentTickets(getNatsConnection),
     terminalTicketSecrets: requireSecretsEnv("TERMINAL_TICKET_SECRET"),
   };

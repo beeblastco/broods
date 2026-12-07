@@ -54,7 +54,7 @@ test("readyz runs one check for a burst of calls", async () => {
       readiness: async (): Promise<Checks> => {
         runs += 1;
 
-        return { gateway: "ok", core: "down", convex: "unknown" };
+        return { gateway: "ok", core: "down" };
       },
     }),
   );
@@ -72,18 +72,19 @@ test("readyz runs one check for a burst of calls", async () => {
     503, 503, 503,
   ]);
   expect(await responses[0]!.json()).toEqual({
-    checks: { gateway: "ok", core: "down", convex: "unknown" },
+    checks: { gateway: "ok", core: "down" },
     status: "degraded",
   });
   expect(runs).toBe(1);
 });
 
-test("readiness keeps core's checks and NATS down when either side sees it down", async () => {
+test("readiness names each check by the side that ran it", async () => {
   const sent: RequestInit[] = [];
   const checks = await gatewayReadiness(
     "https://core.example",
-    async (): Promise<NatsConnection> =>
-      ({ flush: async (): Promise<void> => {} }) as unknown as NatsConnection,
+    Promise.resolve({
+      flush: async (): Promise<void> => {},
+    } as unknown as NatsConnection),
     async (_input, init): Promise<Response> => {
       sent.push(init ?? {});
 
@@ -96,14 +97,15 @@ test("readiness keeps core's checks and NATS down when either side sees it down"
 
   expect(checks).toEqual({
     gateway: "ok",
+    "gateway.nats": "ok",
     core: "ok",
-    nats: "down",
-    convex: "ok",
+    "core.nats": "down",
+    "core.convex": "ok",
   });
   expect(new Headers(sent[0]?.headers).get(VIA_GATEWAY_HEADER)).toBe("1");
 });
 
-test("readiness marks core down and Convex unknown when core does not answer", async () => {
+test("readiness marks core down when it does not answer", async () => {
   const checks = await gatewayReadiness(
     "https://core.example",
     null,
@@ -112,7 +114,7 @@ test("readiness marks core down and Convex unknown when core does not answer", a
     },
   );
 
-  expect(checks).toEqual({ gateway: "ok", core: "down", convex: "unknown" });
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
 });
 
 test("a disallowed origin is refused before the auth-failure budget is read", async () => {

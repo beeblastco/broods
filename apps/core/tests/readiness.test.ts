@@ -14,17 +14,12 @@ test("a NATS connection stuck reconnecting reads as down instead of hanging", as
   expect(await checkNats(hanging)).toBe("down");
 });
 
-test("a NATS connect that throws before returning a promise reads as down", async () => {
-  const unconfigured = (): Promise<NatsConnection> => {
-    throw new Error("Gateway requires NATS_URL");
-  };
-
-  expect(await checkNats(unconfigured)).toBe("down");
+test("a NATS connection that never opens reads as down", async () => {
+  expect(await checkNats(Promise.reject(new Error("CONNECTION_REFUSED")))).toBe(
+    "down",
+  );
 });
 
-function natsWhoseFlush(
-  flush: () => Promise<void>,
-): () => Promise<NatsConnection> {
-  return async (): Promise<NatsConnection> =>
-    ({ flush: flush }) as unknown as NatsConnection;
+function natsWhoseFlush(flush: () => Promise<void>): Promise<NatsConnection> {
+  return Promise.resolve({ flush: flush } as unknown as NatsConnection);
 }

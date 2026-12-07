@@ -39,7 +39,7 @@ export async function trailingSlash(context: VerifyContext): Promise<void> {
     ready.status === 200 &&
       readyBody ===
         JSON.stringify({
-          checks: { gateway: "ok", core: "ok", convex: "ok" },
+          checks: { gateway: "ok", core: "ok", "core.convex": "ok" },
           status: "ok",
         }),
     `${ready.status} ${readyBody}`,

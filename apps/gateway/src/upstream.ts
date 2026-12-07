@@ -3,6 +3,7 @@ import type { NatsConnection } from "nats";
 import {
   CHECK_TIMEOUT_MS,
   checkNats,
+  type CheckState,
   type Checks,
   type Readiness,
 } from "../../core/src/shared/readiness.ts";
@@ -69,26 +70,21 @@ export async function resolveSocketScope(
   }
 }
 
-// Core's checks ride along, so one public `/readyz` covers gateway, core, NATS and Convex.
+// Each check is named by who ran it, so a stuck connection shows which side holds it.
 export async function gatewayReadiness(
   coreBaseUrl: string,
-  natsConnection: (() => Promise<NatsConnection>) | null,
+  natsConnection: Promise<NatsConnection> | null,
   fetchImpl: FetchLike = fetch,
 ): Promise<Checks> {
   const [nats, core] = await Promise.all([
     natsConnection ? checkNats(natsConnection) : undefined,
-    coreReadiness(coreBaseUrl, fetchImpl),
+    coreChecks(coreBaseUrl, fetchImpl),
   ]);
-  if (!nats) return { gateway: "ok", ...core };
 
-  return {
-    gateway: "ok",
-    ...core,
-    nats: core.nats === "down" ? "down" : nats,
-  };
+  return { gateway: "ok", ...(nats && { "gateway.nats": nats }), ...core };
 }
 
-async function coreReadiness(
+async function coreChecks(
   coreBaseUrl: string,
   fetchImpl: FetchLike,
 ): Promise<Checks> {
@@ -99,9 +95,12 @@ async function coreReadiness(
       signal: AbortSignal.timeout(2 * CHECK_TIMEOUT_MS),
     });
     const body = (await response.json()) as Readiness;
+    const checks = Object.entries(body.checks).map(
+      ([name, state]): [string, CheckState] => [`core.${name}`, state],
+    );
 
-    return { core: "ok", ...body.checks };
+    return { core: "ok", ...Object.fromEntries(checks) };
   } catch {
-    return { core: "down", convex: "unknown" };
+    return { core: "down" };
   }
 }

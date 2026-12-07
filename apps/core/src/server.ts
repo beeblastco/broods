@@ -16,7 +16,6 @@ import {
   withRequestId,
 } from "@broods/convex/model/requestId";
 import { logError, logInfo } from "./shared/log.ts";
-import type { NatsConnection } from "nats";
 import {
   flushObservabilityNats,
   getSharedNatsConn,
@@ -58,15 +57,14 @@ export function createRoute(
 ): (request: Request, socketAddress: string | undefined) => Promise<Response> {
   return async function (request, socketAddress): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/healthz" && request.method === "GET") {
+    if (
+      (url.pathname === "/healthz" || url.pathname === "/readyz") &&
+      request.method === "GET"
+    ) {
       return withRequestId(
-        Response.json({ status: "ok" }),
-        resolveRequestId(request.headers.get("x-request-id")),
-      );
-    }
-    if (url.pathname === "/readyz" && request.method === "GET") {
-      return withRequestId(
-        readinessResponse(await handlers.readiness()),
+        url.pathname === "/healthz"
+          ? Response.json({ status: "ok" })
+          : readinessResponse(await handlers.readiness()),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -285,9 +283,9 @@ if (import.meta.main) {
 async function coreReadiness(): Promise<Checks> {
   const nats = getSharedNatsConn();
   const [natsState, convex] = await Promise.all([
-    nats ? checkNats((): Promise<NatsConnection> => nats) : undefined,
+    nats ? checkNats(nats) : undefined,
     checkUrl(new URL("/version", requireEnv("CONVEX_URL")).href),
   ]);
 
-  return natsState ? { nats: natsState, convex: convex } : { convex: convex };
+  return { ...(natsState && { nats: natsState }), convex: convex };
 }

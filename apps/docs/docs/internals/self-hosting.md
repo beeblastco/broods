@@ -422,7 +422,7 @@ broods dev
 curl https://gateway.example.com/healthz
 # {"status":"ok"}
 curl https://gateway.example.com/readyz
-# {"checks":{"gateway":"ok","core":"ok","nats":"ok","convex":"ok"},"status":"ok"}
+# {"checks":{"gateway":"ok","gateway.nats":"ok","core":"ok","core.nats":"ok","core.convex":"ok"},"status":"ok"}
 
 bun run --filter broods build
 cd packages/demos/basic-stream

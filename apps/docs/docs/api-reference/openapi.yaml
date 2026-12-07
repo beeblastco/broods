@@ -106,7 +106,7 @@ paths:
       tags:
         - Direct API
       summary: Readiness probe
-      description: Unauthenticated dependency check for uptime monitors. The gateway pings NATS and asks core, which pings NATS and Convex. A deployment without NATS leaves it out. Answers are reused for 5 seconds. Keep Kubernetes probes on `/healthz`, so a dependency outage does not restart pods.
+      description: Unauthenticated dependency check for uptime monitors. The gateway pings its NATS connection and asks core, which pings its own NATS connection and Convex. Each check is named by the side that ran it, so `core.nats` is core's connection. A deployment without NATS leaves those checks out. Answers are reused for 5 seconds. Keep Kubernetes probes on `/healthz`, so a dependency outage does not restart pods.
       # checkov:skip=CKV_OPENAPI_5:Uptime monitors call it without credentials. It names dependencies and their state, nothing else.
       security: []
       responses:
@@ -120,9 +120,16 @@ paths:
                 ready:
                   value:
                     status: ok
-                    checks: { gateway: ok, core: ok, nats: ok, convex: ok }
+                    checks:
+                      {
+                        gateway: ok,
+                        gateway.nats: ok,
+                        core: ok,
+                        core.nats: ok,
+                        core.convex: ok,
+                      }
         "503":
-          description: At least one check is down. `unknown` means core did not answer, so its own checks could not run.
+          description: At least one check is down. When core does not answer, `core` is down and its own checks are left out.
           content:
             application/json:
               schema:
@@ -131,7 +138,14 @@ paths:
                 natsDown:
                   value:
                     status: degraded
-                    checks: { gateway: ok, core: ok, nats: down, convex: ok }
+                    checks:
+                      {
+                        gateway: ok,
+                        gateway.nats: ok,
+                        core: ok,
+                        core.nats: down,
+                        core.convex: ok,
+                      }
 
   /v1/runs:
     post:
@@ -4365,7 +4379,7 @@ components:
           description: One entry per service or dependency.
           additionalProperties:
             type: string
-            enum: [ok, down, unknown]
+            enum: [ok, down]
     ConversationFiles:
       type: object
       required: [files]
