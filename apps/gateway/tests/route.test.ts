@@ -116,6 +116,16 @@ test("readiness marks core down when it does not answer", async () => {
   expect(checks).toEqual({ gateway: "ok", core: "down" });
 });
 
+test("readiness keeps a core 200 without checks down", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> => Response.json({ checks: {}, status: "ok" }),
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
+});
+
 test("readiness keeps a core 503 that names no failed check down", async () => {
   const checks = await gatewayReadiness(
     "https://core.example",

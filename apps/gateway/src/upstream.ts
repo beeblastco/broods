@@ -100,11 +100,13 @@ async function coreChecks(
         state === "ok" ? "ok" : "down",
       ],
     );
-    // A non-200 that names no failed check must still keep the public answer at 503.
-    const unexplained =
-      !response.ok && checks.every(([, state]): boolean => state === "ok");
+    const failed = checks.some(([, state]): boolean => state === "down");
+    // Core counts only when its answer agrees with itself, so a stray reply stays down.
+    const consistent = response.ok
+      ? body.status === "ok" && checks.length > 0 && !failed
+      : failed;
 
-    return { core: unexplained ? "down" : "ok", ...Object.fromEntries(checks) };
+    return { core: consistent ? "ok" : "down", ...Object.fromEntries(checks) };
   } catch {
     return { core: "down" };
   }

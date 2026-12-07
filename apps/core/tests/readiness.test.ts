@@ -19,7 +19,7 @@ test("NATS that answers without JetStream reads as down", async () => {
   expect(await checkNats(noJetStream)).toBe("down");
 });
 
-test("a NATS connection stuck reconnecting reads as down instead of hanging", async () => {
+test("a JetStream request that stalls reads as down instead of hanging", async () => {
   const hanging = Promise.resolve({
     jetstreamManager: (): Promise<unknown> => new Promise(() => {}),
   });
