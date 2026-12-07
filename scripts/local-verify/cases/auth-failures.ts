@@ -3,7 +3,8 @@ import { webSocketSubprotocols } from "../../../packages/broods/src/websocket.ts
 import { assertStep, type VerifyContext } from "../harness.ts";
 
 // Hits the Convex site directly from a forwarded address of its own, so the edge's address,
-// which other cases fail logins from, is never blocked. Runs last for the same reason.
+// which other cases fail logins from, is never blocked. Runs last for the same reason: its one
+// machine socket through the edge spends a single failed login there.
 export async function authFailures(context: VerifyContext): Promise<void> {
   const source = `198.18.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}`;
   const status = async (bearer: string): Promise<number> => {

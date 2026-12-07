@@ -124,17 +124,12 @@ export async function runMachineDaemon(
     : null;
   const desktop = options.computer ? await openDesktop(options.log) : null;
   let delayMs = RECONNECT_MIN_MS;
-  const stopped = new Promise<null>((resolve): void =>
-    options.signal.addEventListener("abort", (): void => resolve(null), {
-      once: true,
-    }),
-  );
   try {
     while (!options.signal.aborted) {
       const startedAt = Date.now();
       let token: string | null;
       try {
-        token = await Promise.race([options.credential(), stopped]);
+        token = await mintUnlessStopped(options);
       } catch (error) {
         if (error instanceof StageSessionRefusedError) throw error;
         options.log(
@@ -171,6 +166,22 @@ export async function runMachineDaemon(
     desktop?.stop();
     await mcp?.stop();
   }
+}
+
+// Resolves null on a stop, so a mint that never answers cannot hold the daemon.
+function mintUnlessStopped(
+  options: MachineDaemonOptions,
+): Promise<string | null> {
+  return new Promise((resolve, reject): void => {
+    const onAbort = (): void => resolve(null);
+    options.signal.addEventListener("abort", onAbort, { once: true });
+    void options
+      .credential()
+      .then(resolve, reject)
+      .finally((): void =>
+        options.signal.removeEventListener("abort", onAbort),
+      );
+  });
 }
 
 class OutputBuffer {
