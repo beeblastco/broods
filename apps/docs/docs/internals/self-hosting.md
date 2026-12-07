@@ -220,7 +220,9 @@ Without the OTel stack the dashboard shows only the live window NATS keeps.
 
 ## 4. Run the containers
 
-Every image listens on port 3000 and answers `GET /healthz`.
+Every image listens on port 3000 and answers `GET /healthz`. Point Kubernetes probes there: it only says the process is up.
+
+For an uptime monitor, use `GET /readyz` on the gateway. It answers `200` when the gateway, core, NATS and Convex all answer, and otherwise `503` naming the one that is down. NATS is checked with a JetStream request, and Convex with a fresh one-row query through core's deploy key on every check, so a bad key or a stuck function runtime shows as down. The checks are reused for 5 seconds.
 
 ### core
 
@@ -419,6 +421,8 @@ broods dev
 ```bash
 curl https://gateway.example.com/healthz
 # {"status":"ok"}
+curl https://gateway.example.com/readyz
+# {"checks":{"gateway":"ok","gateway.nats":"ok","core":"ok","core.nats":"ok","core.convex":"ok"},"status":"ok"}
 
 bun run --filter broods build
 cd packages/demos/basic-stream

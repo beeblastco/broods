@@ -16,8 +16,19 @@ import {
   withRequestId,
 } from "@broods/convex/model/requestId";
 import { logError, logInfo } from "./shared/log.ts";
-import { flushObservabilityNats, natsNames } from "./shared/nats.ts";
+import {
+  flushObservabilityNats,
+  getSharedNatsConn,
+  natsNames,
+} from "./shared/nats.ts";
 import { emitPostHogLog, forceFlushOtel, initOtel } from "./shared/otel.ts";
+import { adminQuery, internal } from "./shared/convex/client.ts";
+import {
+  checkAnswer,
+  checkNats,
+  readinessResponse,
+  type Checks,
+} from "./shared/readiness.ts";
 
 const DEFAULT_REQUEST_BUDGET_MS = 10 * 60 * 1000;
 const INTERRUPT_BUDGET_MS = 3_000;
@@ -36,6 +47,7 @@ export interface CoreRouteHandlers {
     request: CoreRequest,
     ctx: RequestContext,
   ) => Promise<Response>;
+  readiness: () => Promise<Checks>;
   routesToMedia: (method: string, pathname: string) => boolean;
 }
 
@@ -46,9 +58,14 @@ export function createRoute(
 ): (request: Request, socketAddress: string | undefined) => Promise<Response> {
   return async function (request, socketAddress): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/healthz" && request.method === "GET") {
+    if (
+      (url.pathname === "/healthz" || url.pathname === "/readyz") &&
+      request.method === "GET"
+    ) {
       return withRequestId(
-        Response.json({ status: "ok" }),
+        url.pathname === "/healthz"
+          ? Response.json({ status: "ok" })
+          : readinessResponse(await handlers.readiness()),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -177,6 +194,7 @@ if (import.meta.main) {
       accountHandler: accountHandler,
       handleMediaRequest: handleMediaRequest,
       harnessHandler: harnessHandler,
+      readiness: coreReadiness,
       routesToMedia: routesToMedia,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),
@@ -260,4 +278,18 @@ if (import.meta.main) {
       void shutdown(event, 1);
     });
   }
+}
+
+// NATS is optional for core, so a deployment without it reports Convex alone.
+// Convex runs a fresh query through core's own deploy key, so a bad key reads as down.
+async function coreReadiness(): Promise<Checks> {
+  const nats = getSharedNatsConn();
+  const [natsState, convex] = await Promise.all([
+    nats ? checkNats(nats) : undefined,
+    checkAnswer((): Promise<null> =>
+      adminQuery(internal.runtimeLookups.readinessPing, { nonce: Date.now() }),
+    ),
+  ]);
+
+  return { ...(natsState && { nats: natsState }), convex: convex };
 }

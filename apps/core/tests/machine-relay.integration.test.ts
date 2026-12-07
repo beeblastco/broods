@@ -8,6 +8,7 @@ import {
   relayTerminalInput,
   type MachineGatewayData,
 } from "../../gateway/src/terminal.ts";
+import { RateLimiter } from "../../gateway/src/rate-limiter.ts";
 import { runMachineDaemon } from "../../../packages/broods/src/cli/machine.ts";
 import {
   callMcpTool,
@@ -255,6 +256,8 @@ function startDoor(upstreamBaseUrl: string): string {
       }
       const data: MachineGatewayData = {
         kind: "machine",
+        authFailureLimiter: new RateLimiter(20, 60_000),
+        ip: "127.0.0.1",
         ticket: {
           url: machineSocketUrl(upstreamBaseUrl),
           authorization: `Bearer ${token}`,

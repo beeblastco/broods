@@ -691,7 +691,7 @@ private def router (name upstream limit : String) (rules : List Json) (secretPat
 
 /-- `ROUTERS` in `apps/edge/src/routes.ts`. First match wins. -/
 private def routers : List Json :=
-  [router "health" "gateway" "none" [rule "/(?:healthz)?" ["GET"]],
+  [router "health" "gateway" "none" [rule "/(?:healthz|readyz)?" ["GET"]],
    router "sockets" "gateway" "upgrade"
     [rule "/v1/sandboxes/terminal/ws", rule "/v1/machines/ws",
      rule s!"/v1/projects/{segment}/stages/{segment}/observability/ws",

@@ -170,6 +170,7 @@ describe("createRoute", () => {
 
           return new Response("harness");
         },
+        readiness: async () => ({ convex: "ok" }),
         routesToMedia: () => false,
         ...overrides,
       },
@@ -185,6 +186,21 @@ describe("createRoute", () => {
     const response = await route(new Request("http://core/healthz"), undefined);
 
     expect(await response.json()).toEqual({ status: "ok" });
+    expect(calls).toEqual([]);
+  });
+
+  it("answers readiness with 503 naming the check that is down", async () => {
+    const { route, calls } = routeWith({
+      readiness: async () => ({ nats: "down", convex: "ok" }),
+    });
+
+    const response = await route(new Request("http://core/readyz"), undefined);
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      checks: { nats: "down", convex: "ok" },
+      status: "degraded",
+    });
     expect(calls).toEqual([]);
   });
 

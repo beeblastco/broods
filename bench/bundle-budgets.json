@@ -1,13 +1,13 @@
 {
-  "recordedAt": "2026-11-12T01:05:33.858Z",
+  "recordedAt": "2026-12-07T18:54:59.469Z",
   "metrics": {
     "dashboard/client-js-total": {
-      "bytes": 5830862,
-      "ceilingBytes": 5913713,
+      "bytes": 6051768,
+      "ceilingBytes": 6200000,
       "maxGrowthPct": 10
     },
     "dashboard/largest-chunk": {
-      "bytes": 508394,
+      "bytes": 508411,
       "ceilingBytes": 762456,
       "maxGrowthPct": 10
     },

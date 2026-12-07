@@ -606,11 +606,11 @@ function CanvasInner({
   const lastRuntimeRefs = useRef(new Map<string, string>());
   const lastSubagentRefs = useRef(new Map<string, string>());
 
-  const scheduleSave = useCallback(() => {
+  // Sets no React state up front, so an effect may queue a save without a cascading render.
+  const queueSave = useCallback((): void => {
     hasLocalChanges.current = true;
     editGeneration.current += 1;
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    if (stageId) setSaveState("pending");
     const save = (): void => {
       debounceTimer.current = null;
       pendingSave.current = null;
@@ -756,6 +756,11 @@ function CanvasInner({
     updateSubagentRefs,
   ]);
 
+  const scheduleSave = useCallback((): void => {
+    if (stageId) setSaveState("pending");
+    queueSave();
+  }, [stageId, queueSave]);
+
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- flushes the save timer on exit
   useEffect(() => {
     const flush = (): void => {
@@ -897,8 +902,8 @@ function CanvasInner({
     if (settled === nodesRef.current) return;
     nodesRef.current = settled;
     setNodes(settled);
-    if (canWrite) scheduleSave();
-  }, [mcpServers, canWrite, setNodes, scheduleSave]);
+    if (canWrite) queueSave();
+  }, [mcpServers, canWrite, setNodes, queueSave]);
 
   // Waits out the panel's enter: a pan during it re-renders every card per frame.
   const lastFocusedNode = useRef<Node | null>(null);

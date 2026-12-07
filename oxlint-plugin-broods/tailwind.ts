@@ -13,7 +13,7 @@ export interface ArbitraryProperty {
 interface StyleDeclaration {
   readonly name: string;
   readonly value: string;
-  readonly node: ESTree.ObjectProperty;
+  readonly node: ESTree.ObjectProperty | ESTree.ObjectMethodProperty;
 }
 
 const ARBITRARY_PROPERTY_PATTERN = /^\[(-?[a-z][a-z-]*):(.+)\]$/u;

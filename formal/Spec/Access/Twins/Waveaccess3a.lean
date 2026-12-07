@@ -542,17 +542,19 @@ private def envOr (call : Json) (name fallback : String) : String :=
   | _ => fallback
 
 private def gatewayConfigFromEnv (call : Json) : Prog Json := do
+  let core ← Prog.effect "normalizeBaseUrl" [str (envOr call "BROODS_CORE_URL" "")]
   let origins ← Prog.effect "allowedOriginPatternsFromEnv"
   let parsed := numberOfString (envOr call "GATEWAY_AUTH_FAILURES_PER_MINUTE" "")
   let perMinute := if parsed.isNaN || parsed == 0.0 then toJson (20 : Nat) else floatJson parsed
   let limiter ← Prog.effect "new RateLimiter" [perMinute, toJson (60000 : Nat)]
-  let core ← Prog.effect "normalizeBaseUrl" [str (envOr call "BROODS_CORE_URL" "")]
   let limits ← Prog.effect "gatewayLimitsFromEnv"
   let spent ← Prog.effect "natsSpentTickets" [Json.mkObj [("$fn", str "getNatsConnection")]]
   let secrets ← Prog.effect "requireSecretsEnv" [str "TERMINAL_TICKET_SECRET"]
   return Json.mkObj
     [("allowedOrigins", origins), ("authFailureLimiter", limiter), ("coreBaseUrl", core),
-     ("limits", limits), ("spentTickets", spent), ("terminalTicketSecrets", secrets)]
+     ("limits", limits), ("natsConnection", Json.mkObj [("$fn", str "getNatsConnection")]),
+     ("readiness", Json.mkObj [("$fn", str "readiness")]), ("spentTickets", spent),
+     ("terminalTicketSecrets", secrets)]
 
 private def randomRoleToken (args : List Json) (_call : Json) : Prog Json :=
   Prog.effect "randomToken" args

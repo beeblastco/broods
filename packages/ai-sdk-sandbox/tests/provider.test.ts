@@ -72,7 +72,6 @@ describe("BroodsSandboxProvider", () => {
     const provider = createBroodsSandbox({
       driver: driver,
       providerId: "broods-test",
-      bridgePorts: [4_321, 4_322],
     });
     const signal = new AbortController().signal;
 
@@ -95,7 +94,6 @@ describe("BroodsSandboxProvider", () => {
     });
 
     expect(provider.providerId).toBe("broods-test");
-    expect(provider.bridgePorts).toEqual([4_321, 4_322]);
     expect(networkSession.id).toBe("sandbox-1");
     expect(networkSession.description).toBe("Fake Broods sandbox");
     expect(networkSession.defaultWorkingDirectory).toBe("/workspace");
@@ -133,9 +131,6 @@ describe("BroodsSandboxProvider", () => {
       input: { command: "pwd", workingDirectory: "/workspace" },
     });
 
-    expect(
-      await networkSession.getPortUrl({ port: 4_321, protocol: "ws" }),
-    ).toBe("wss://sandbox.example.test:4321");
     await expect(
       networkSession.getPortEndpoint({ port: 4_321, protocol: "ws" }),
     ).resolves.toEqual({ url: "wss://sandbox.example.test:4321" });
@@ -420,9 +415,6 @@ describe("BroodsSandboxProvider", () => {
     });
     const sandbox = await provider.createSession();
 
-    await expect(sandbox.getPortUrl({ port: 3_000 })).rejects.toBeInstanceOf(
-      HarnessCapabilityUnsupportedError,
-    );
     await expect(
       sandbox.getPortEndpoint({ port: 3_000 }),
     ).rejects.toBeInstanceOf(HarnessCapabilityUnsupportedError);

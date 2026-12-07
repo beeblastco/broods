@@ -151,7 +151,7 @@ Traefik's `broods-edge` IngressRoute is generated from `apps/edge/src/routes.ts`
 
 Over the limit answers `429` with CORS headers. Traefik binds the node's ports 80 and 443 (`hostPort`) to see each client's own address; behind a load balancer without PROXY protocol every client shares one bucket.
 
-The gateway has its own limit: `GATEWAY_AUTH_FAILURES_PER_MINUTE` (default 20) failed socket logins per address. A token core could not check, on a 5xx or timeout, gets `502` and does not count.
+The gateway has its own limit: `GATEWAY_AUTH_FAILURES_PER_MINUTE` (default 20) failed socket logins per address. A `broods machine` daemon's bearer is checked by core after the upgrade, so it counts when core closes the socket with `4401` before sending it any frame. An agent or observability token core could not check, on a 5xx or timeout, gets `502` and does not count. A machine socket core cannot be reached for closes with a reconnect code and does not count either.
 
 ## Service secrets
 

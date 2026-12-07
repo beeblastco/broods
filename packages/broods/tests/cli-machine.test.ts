@@ -120,7 +120,28 @@ test("the daemon says hello, answers an exec, and stops on a refusal", async ():
   ]);
 });
 
-test("the daemon never connects when it is stopped during the credential mint", async (): Promise<void> => {
+test("the daemon stops without connecting when it is stopped during a stalled credential mint", async (): Promise<void> => {
+  const core = startFakeCore((): MachineCoreFrame | null => null);
+  servers.push(core.server);
+  const controller = new AbortController();
+
+  await runMachineDaemon({
+    credential: (): Promise<string> => {
+      setTimeout((): void => controller.abort(), 10);
+
+      return new Promise<string>((): void => {});
+    },
+    baseUrl: core.url,
+    cwd: process.cwd(),
+    log: (): void => {},
+    sandbox: "my-mac",
+    signal: controller.signal,
+  });
+
+  expect(core.received).toEqual([]);
+});
+
+test("the daemon never connects when it is stopped during a credential mint that answers", async (): Promise<void> => {
   const core = startFakeCore((): MachineCoreFrame | null => null);
   servers.push(core.server);
   const controller = new AbortController();
@@ -139,6 +160,34 @@ test("the daemon never connects when it is stopped during the credential mint", 
   });
 
   expect(core.received).toEqual([]);
+});
+
+test("the daemon stops at once on a socket whose close is never answered", async (): Promise<void> => {
+  class SilentSocket {
+    readonly OPEN = 1;
+    readonly readyState = 1;
+    close(): void {}
+    send(): void {}
+  }
+  const realWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = SilentSocket as unknown as typeof WebSocket;
+  const controller = new AbortController();
+  setTimeout((): void => controller.abort(), 10);
+
+  try {
+    await runMachineDaemon({
+      credential: async (): Promise<string> => "key",
+      baseUrl: "http://127.0.0.1:1",
+      cwd: process.cwd(),
+      log: (): void => {},
+      sandbox: "my-mac",
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+  }
+
+  expect(controller.signal.aborted).toBe(true);
 });
 
 test("the daemon stops when the stage session is refused", async (): Promise<void> => {

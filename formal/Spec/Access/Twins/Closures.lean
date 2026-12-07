@@ -42,7 +42,7 @@ private def headerValue (request : Json) (name : String) : Json :=
     | none => Json.null
   | _ => Json.null
 
-/-- `createRoute`'s returned handler: health check, then media, account and harness routes. -/
+/-- `createRoute`'s returned handler: health, readiness, then media, account and harness routes. -/
 def createRouteReturn (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let method := field (field request "$request") "method"
@@ -55,6 +55,11 @@ def createRouteReturn (call : Json) : Prog Json := do
        ("headers", toJson [toJson ["content-type", "application/json;charset=utf-8"]]),
        ("body", toJson "{\"status\":\"ok\"}")])]
     return ← Prog.effect "withRequestId" [health, id]
+  if path == "/readyz" && method == toJson "GET" then
+    let checks ← Prog.effect "handlers.readiness" []
+    let ready ← Prog.effect "readinessResponse" [checks]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [ready, id]
   let coreRequest ← Prog.effect "toCoreRequest"
     [request, Json.mkObj [("$url", toJson url)], Twin.callArg call 1]
   let requestId ← Prog.effect "resolveRequestId"
