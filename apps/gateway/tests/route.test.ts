@@ -477,7 +477,8 @@ test("the env config resolves the core and limiter the router reads", () => {
 });
 
 test("a machine daemon upgrade needs a credential and is relayed to core's socket", async () => {
-  const gateway = createGateway(gatewayConfig());
+  const config = gatewayConfig();
+  const gateway = createGateway(config);
   const { server, upgrades } = fakeServer();
 
   const refused = await gateway.fetch(
@@ -494,12 +495,68 @@ test("a machine daemon upgrade needs a credential and is relayed to core's socke
   expect(upgrades).toEqual([
     {
       kind: "machine",
+      authFailureLimiter: config.authFailureLimiter,
+      ip: "10.0.0.1",
       ticket: {
         url: "wss://core.example/v1/machines/ws",
         authorization: "Bearer runtime-key",
       },
     },
   ]);
+});
+
+test("a machine bearer core refuses at connect spends auth budget; a 4401 after core answered does not", async () => {
+  const core = Bun.serve<{ accepted: boolean }>({
+    port: 0,
+    fetch: (request, self): Response | undefined =>
+      self.upgrade(request, {
+        data: {
+          accepted: request.headers.get("authorization") === "Bearer good",
+        },
+      })
+        ? undefined
+        : new Response("no", { status: 400 }),
+    websocket: {
+      message: (): void => {},
+      open: (socket): void => {
+        if (socket.data.accepted) socket.send("ready");
+        socket.close(4401, "Unauthorized");
+      },
+    },
+  });
+  const gateway = createGateway(
+    gatewayConfig({
+      authFailureLimiter: new RateLimiter(1, 60_000),
+      coreBaseUrl: `http://127.0.0.1:${core.port}`,
+    }),
+  );
+  const door = Bun.serve({
+    port: 0,
+    fetch: gateway.fetch,
+    websocket: gateway.websocket,
+  });
+  const url = `ws://127.0.0.1:${door.port}/v1/machines/ws`;
+  const closeCode = (token: string): Promise<number> =>
+    new Promise((resolve): void => {
+      const socket = new WebSocket(url, ["broods.v1", `broods.token.${token}`]);
+      socket.onclose = (event): void => resolve(event.code);
+    });
+  const nextUpgrade = async (): Promise<number> =>
+    (
+      await fetch(url.replace("ws:", "http:"), {
+        headers: { upgrade: "websocket" },
+      })
+    ).status;
+  try {
+    expect(await closeCode("good")).toBe(4401);
+    expect(await nextUpgrade()).toBe(401);
+
+    expect(await closeCode("stolen")).toBe(4401);
+    expect(await nextUpgrade()).toBe(429);
+  } finally {
+    await door.stop(true);
+    await core.stop(true);
+  }
 });
 
 test("a terminal ticket in the subprotocol opens one socket, and a replay spends auth budget", async () => {

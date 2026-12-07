@@ -181,6 +181,8 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
 
           data = {
             kind: "machine",
+            authFailureLimiter: config.authFailureLimiter,
+            ip: ip,
             ticket: {
               url: machineSocketUrl(config.coreBaseUrl),
               authorization: `Bearer ${token}`,

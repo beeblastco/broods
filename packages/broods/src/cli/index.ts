@@ -2777,8 +2777,10 @@ async function machine(args: string[]): Promise<void> {
   const mcpFile = optionValue(args, "--mcp");
   const force = hasFlag(args, "--force");
   const controller = new AbortController();
-  const onSigint = (): void => controller.abort();
-  process.on("SIGINT", onSigint);
+  // launchd, systemd and `kill` stop a process with SIGTERM, not SIGINT.
+  const onStop = (): void => controller.abort();
+  process.on("SIGINT", onStop);
+  process.on("SIGTERM", onStop);
   console.log(
     `Connecting ${sandbox} to ${baseUrl} (cwd ${cwd}${computer ? ", computer use on" : ""}), Ctrl+C to stop`,
   );
@@ -2799,8 +2801,11 @@ async function machine(args: string[]): Promise<void> {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   } finally {
-    process.off("SIGINT", onSigint);
+    process.off("SIGINT", onStop);
+    process.off("SIGTERM", onStop);
   }
+  // Node keeps the process alive on a socket whose close the peer never answered.
+  if (controller.signal.aborted) process.exit(process.exitCode ?? 0);
 }
 
 async function machineDoctor(request: boolean): Promise<void> {

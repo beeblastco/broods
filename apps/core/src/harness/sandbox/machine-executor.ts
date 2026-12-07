@@ -41,6 +41,7 @@ const HEARTBEAT_MS = 60_000;
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
 const REPLY_GRACE_MS = 5_000;
+const UNAUTHORIZED_GRACE_MS = 5_000;
 // Live daemon sockets exist only here; Convex just mirrors them for the dashboard.
 const connections = new Map<string, MachineConnection>();
 let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -143,7 +144,23 @@ export function isMachineUpgrade(request: Request): boolean {
 export const machineWebSocketHandler: Bun.WebSocketHandler<MachineSocketData> =
   {
     maxPayloadLength: MACHINE_MAX_FRAME_BYTES,
-    open: armExpiry,
+    open: function (socket): void {
+      if (socket.data.accountId) {
+        armExpiry(socket);
+
+        return;
+      }
+      // Closing here races the relay's first frame and reaches the daemon as 1006, so a refused
+      // bearer is closed on its first frame, or at this deadline when it sends none.
+      socket.data.expiry = setTimeout(
+        (): void =>
+          socket.close(
+            MACHINE_CLOSE.unauthorized.code,
+            MACHINE_CLOSE.unauthorized.reason,
+          ),
+        UNAUTHORIZED_GRACE_MS,
+      );
+    },
     message: function (socket, raw): void {
       const accountId = socket.data.accountId;
       if (!accountId) {

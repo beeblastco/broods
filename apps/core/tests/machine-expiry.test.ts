@@ -258,6 +258,20 @@ test("a daemon whose bearer stops resolving loses its socket at the next heartbe
   expect((await closed).code).toBe(MACHINE_CLOSE.unauthorized.code);
 });
 
+test("a bad bearer that never sends a frame is closed with 4401 instead of holding its socket", async (): Promise<void> => {
+  setStorageForTests(machineStorage());
+  jest.useFakeTimers();
+  const socket = openSocket(core(), "nope");
+  const closed = closeOf(socket);
+  await new Promise<void>((resolve): void => {
+    socket.onopen = (): void => resolve();
+  });
+
+  jest.advanceTimersByTime(5_000);
+
+  expect((await closed).code).toBe(MACHINE_CLOSE.unauthorized.code);
+});
+
 test("an older ticket that lands after a newer one never moves the deadline back", async (): Promise<void> => {
   setStorageForTests(machineStorage());
   const daemon = await connectDaemon(
