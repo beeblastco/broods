@@ -1,7 +1,7 @@
 # `@broods/ai-sdk-sandbox`
 
 This package adapts an injected Broods sandbox driver to the experimental
-`HarnessV1SandboxProvider` contract in `@ai-sdk/harness@1.0.47`. The bounded
+`HarnessV1NetworkSandboxSession` contract in `@ai-sdk/harness`. The bounded
 Workdir and Lambda MicroVM drivers in `apps/core/src/harness/sandbox/` import it,
 and `apps/core/src/harness/ai-sdk-harness/` constructs Claude Code, Codex, Deep
 Agents, OpenCode, and Pi `HarnessAgent` instances with those drivers. The Broods

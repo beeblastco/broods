@@ -92,6 +92,7 @@ describe.skipIf(!ENABLED)(
         try {
           session = await created.agent.createSession({
             sessionId: `live-${type}-${randomUUID()}`,
+            sandboxSession: await created.sandbox.createSession(),
           });
           expect(session.sessionId).toStartWith(`live-${type}-`);
         } finally {

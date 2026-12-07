@@ -47,22 +47,21 @@
     "docs:build": "bun run --filter @broods/docs build"
   },
   "devDependencies": {
-    "@noble/hashes": "2.4.0",
-    "@oxlint/plugins": "1.94.0",
+    "@noble/hashes": "2.5.0",
+    "@oxlint/plugins": "1.97.0",
     "@shadcn/lint": "^0.2.5",
     "@types/bun": "^1.4.5",
     "fast-check": "4.11.0",
-    "oxc-parser": "0.160.0",
-    "oxfmt": "^0.80.0",
-    "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.0.2007",
+    "oxc-parser": "0.162.0",
+    "oxfmt": "^0.82.0",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
     "tweetnacl": "1.0.3",
     "typescript": "^7.0.2"
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {
-      "minimatch": "11.0.10",
-      "undici": "8.12.3"
+      "minimatch": "11.0.10"
     },
     "@microsoft/signalr": {
       "ws": "7.5.14"
@@ -76,15 +75,9 @@
       "minimatch": "11.0.10"
     },
     "follow-redirects": "^1.16.2",
-    "guarded-fetch": {
-      "undici": "7.30.1"
-    },
     "http-proxy-middleware": "2.0.12",
     "joi": "^17.13.9",
     "launch-editor": "^2.14.2",
-    "miniflare": {
-      "undici": "7.30.1"
-    },
     "postcss": "^8.5.26",
     "serialize-javascript": "7.1.2",
     "stripe": "22.6.2",
@@ -102,10 +95,10 @@
     "bun": ">=1.4.2"
   },
   "patchedDependencies": {
-    "@ai-sdk/harness-claude-code@1.0.196": "patches/@ai-sdk%2Fharness-claude-code@1.0.196.patch",
-    "@ai-sdk/harness-codex@1.0.194": "patches/@ai-sdk%2Fharness-codex@1.0.194.patch",
-    "@ai-sdk/harness-deepagents@1.0.192": "patches/@ai-sdk%2Fharness-deepagents@1.0.192.patch",
-    "@ai-sdk/harness-opencode@1.0.195": "patches/@ai-sdk%2Fharness-opencode@1.0.195.patch"
+    "@ai-sdk/harness-claude-code@1.0.207": "patches/@ai-sdk%2Fharness-claude-code@1.0.207.patch",
+    "@ai-sdk/harness-codex@1.0.205": "patches/@ai-sdk%2Fharness-codex@1.0.205.patch",
+    "@ai-sdk/harness-deepagents@1.0.203": "patches/@ai-sdk%2Fharness-deepagents@1.0.203.patch",
+    "@ai-sdk/harness-opencode@1.0.206": "patches/@ai-sdk%2Fharness-opencode@1.0.206.patch"
   },
   "trustedDependencies": [
     "sharp"

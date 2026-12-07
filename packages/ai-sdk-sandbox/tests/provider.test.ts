@@ -133,9 +133,6 @@ describe("BroodsSandboxProvider", () => {
       input: { command: "pwd", workingDirectory: "/workspace" },
     });
 
-    expect(
-      await networkSession.getPortUrl({ port: 4_321, protocol: "ws" }),
-    ).toBe("wss://sandbox.example.test:4321");
     await expect(
       networkSession.getPortEndpoint({ port: 4_321, protocol: "ws" }),
     ).resolves.toEqual({ url: "wss://sandbox.example.test:4321" });
@@ -420,9 +417,6 @@ describe("BroodsSandboxProvider", () => {
     });
     const sandbox = await provider.createSession();
 
-    await expect(sandbox.getPortUrl({ port: 3_000 })).rejects.toBeInstanceOf(
-      HarnessCapabilityUnsupportedError,
-    );
     await expect(
       sandbox.getPortEndpoint({ port: 3_000 }),
     ).rejects.toBeInstanceOf(HarnessCapabilityUnsupportedError);

@@ -5,7 +5,6 @@ import {
   type HarnessV1PortEndpoint,
   type HarnessV1NetworkPolicy,
   type HarnessV1NetworkSandboxSession,
-  type HarnessV1SandboxProvider,
 } from "@ai-sdk/harness";
 import {
   extractLines,
@@ -136,8 +135,7 @@ export function createBroodsSandbox(
   return new BroodsSandboxProvider(options);
 }
 
-export class BroodsSandboxProvider implements HarnessV1SandboxProvider {
-  readonly specificationVersion = "harness-sandbox-v1" as const;
+export class BroodsSandboxProvider {
   readonly providerId: string;
   readonly bridgePorts?: ReadonlyArray<number>;
   readonly resumeSession?: (
@@ -457,10 +455,10 @@ class BroodsNetworkSandboxSession
     return [...this.session.ports];
   }
 
-  readonly getPortUrl = async (options: {
+  readonly getPortEndpoint = async (options: {
     port: number;
     protocol?: "http" | "https" | "ws";
-  }): Promise<string> => {
+  }): Promise<HarnessV1PortEndpoint> => {
     if (!this.session.getPortUrl) {
       throw new HarnessCapabilityUnsupportedError({
         harnessId: this.#providerId,
@@ -468,14 +466,7 @@ class BroodsNetworkSandboxSession
       });
     }
 
-    return await this.session.getPortUrl(options);
-  };
-
-  readonly getPortEndpoint = async (options: {
-    port: number;
-    protocol?: "http" | "https" | "ws";
-  }): Promise<HarnessV1PortEndpoint> => {
-    return { url: await this.getPortUrl(options) };
+    return { url: await this.session.getPortUrl(options) };
   };
 
   readonly stop = (): Promise<void> => {
