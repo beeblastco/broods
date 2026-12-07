@@ -1,4 +1,11 @@
 import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
+import {
+  CHECK_TIMEOUT_MS,
+  checkNats,
+  type CheckState,
+  type Checks,
+  type Readiness,
+} from "../../core/src/shared/readiness.ts";
 import { USER_TOKEN_HEADER } from "./utils.ts";
 
 export type CredentialScope = {
@@ -59,5 +66,49 @@ export async function resolveSocketScope(
       : { kind: "unavailable" };
   } catch {
     return { kind: "unavailable" };
+  }
+}
+
+// Each check is named by who ran it, so a stuck connection shows which side holds it.
+export async function gatewayReadiness(
+  coreBaseUrl: string,
+  natsConnection: Parameters<typeof checkNats>[0] | null,
+  fetchImpl: FetchLike = fetch,
+): Promise<Checks> {
+  const [nats, core] = await Promise.all([
+    natsConnection ? checkNats(natsConnection) : undefined,
+    coreChecks(coreBaseUrl, fetchImpl),
+  ]);
+
+  return { gateway: "ok", ...(nats && { "gateway.nats": nats }), ...core };
+}
+
+async function coreChecks(
+  coreBaseUrl: string,
+  fetchImpl: FetchLike,
+): Promise<Checks> {
+  try {
+    const response = await fetchImpl(`${coreBaseUrl}/readyz`, {
+      headers: { [VIA_GATEWAY_HEADER]: "1" },
+      // Core's own checks wait up to one timeout each, in parallel.
+      signal: AbortSignal.timeout(2 * CHECK_TIMEOUT_MS),
+    });
+    const body = (await response.json()) as Readiness;
+    const checks = Object.entries(body.checks).map(
+      ([name, state]): [string, CheckState] => [
+        `core.${name}`,
+        state === "ok" ? "ok" : "down",
+      ],
+    );
+    const failed = checks.some(([, state]): boolean => state === "down");
+    // Core counts only when its answer agrees with itself, so a stray reply stays down.
+    const consistent =
+      response.status === 200
+        ? body.status === "ok" && checks.length > 0 && !failed
+        : response.status === 503 && body.status === "degraded" && failed;
+
+    return { core: consistent ? "ok" : "down", ...Object.fromEntries(checks) };
+  } catch {
+    return { core: "down" };
   }
 }

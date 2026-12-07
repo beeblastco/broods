@@ -1,5 +1,6 @@
 // The order the upgrade checks run in is a security contract; the helpers are in gateway.test.ts.
 
+import type { Checks } from "../../core/src/shared/readiness.ts";
 import { afterEach, expect, test } from "bun:test";
 import {
   sealTerminalTicket,
@@ -12,7 +13,9 @@ import {
   type GatewayConfig,
   type GatewayData,
 } from "../src/main.ts";
+import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
 import { RateLimiter } from "../src/rate-limiter.ts";
+import { gatewayReadiness } from "../src/upstream.ts";
 import type { SpentTickets } from "../src/terminal.ts";
 import type { GatewayLimits } from "../src/utils.ts";
 
@@ -41,6 +44,108 @@ test("healthz says only that the gateway is up", async () => {
   );
 
   expect(await response!.json()).toEqual({ status: "ok" });
+});
+
+test("readyz runs one check for a burst of calls", async () => {
+  let runs = 0;
+  const gateway = createGateway(
+    gatewayConfig({
+      readiness: async (): Promise<Checks> => {
+        runs += 1;
+
+        return { gateway: "ok", core: "down" };
+      },
+    }),
+  );
+
+  const responses = await Promise.all(
+    [1, 2, 3].map(() =>
+      gateway.fetch(
+        new Request("https://gw.example/readyz"),
+        fakeServer().server,
+      ),
+    ),
+  );
+
+  expect(responses.map((response) => response!.status)).toEqual([
+    503, 503, 503,
+  ]);
+  expect(await responses[0]!.json()).toEqual({
+    checks: { gateway: "ok", core: "down" },
+    status: "degraded",
+  });
+  expect(runs).toBe(1);
+});
+
+test("readiness names each check by the side that ran it", async () => {
+  const sent: RequestInit[] = [];
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    Promise.resolve({
+      jetstreamManager: async (): Promise<unknown> => ({}),
+    }),
+    async (_input, init): Promise<Response> => {
+      sent.push(init ?? {});
+
+      return Response.json(
+        { checks: { nats: "down", convex: "ok" }, status: "degraded" },
+        { status: 503 },
+      );
+    },
+  );
+
+  expect(checks).toEqual({
+    gateway: "ok",
+    "gateway.nats": "ok",
+    core: "ok",
+    "core.nats": "down",
+    "core.convex": "ok",
+  });
+  expect(new Headers(sent[0]?.headers).get(VIA_GATEWAY_HEADER)).toBe("1");
+});
+
+test("readiness marks core down when it does not answer", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> => {
+      throw new TypeError("fetch failed");
+    },
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
+});
+
+test("readiness keeps a core 200 without checks down", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> => Response.json({ checks: {}, status: "ok" }),
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
+});
+
+test("readiness keeps a core 503 that names no failed check down", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> =>
+      Response.json({ checks: {}, status: "degraded" }, { status: 503 }),
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
+});
+
+test("readiness marks core down when it answers without checks", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> =>
+      Response.json({ error: "Not found" }, { status: 404 }),
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
 });
 
 test("a disallowed origin is refused before the auth-failure budget is read", async () => {
@@ -507,6 +612,7 @@ function gatewayConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
     natsConnection: async function (): Promise<never> {
       throw new Error("NATS unavailable");
     },
+    readiness: async (): Promise<Checks> => ({ gateway: "ok" }),
     spentTickets: memorySpentTickets(),
     terminalTicketSecrets: ["terminal-secret"],
     ...overrides,

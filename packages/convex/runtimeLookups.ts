@@ -120,6 +120,17 @@ export const policyById = internalQuery({
   },
 });
 
+// Core's `/readyz`. A fresh `nonce` per call keeps Convex from answering from its query cache.
+export const readinessPing = internalQuery({
+  args: { nonce: v.number() },
+  returns: v.null(),
+  handler: async (ctx): Promise<null> => {
+    await ctx.db.query("accounts").first();
+
+    return null;
+  },
+});
+
 // The caller must load the account and check its status.
 export const roleSessionByTokenHash = internalQuery({
   args: { tokenHash: v.string() },

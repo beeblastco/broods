@@ -101,6 +101,52 @@ paths:
                   value:
                     status: ok
 
+  /readyz:
+    get:
+      tags:
+        - Direct API
+      summary: Readiness probe
+      description: Unauthenticated dependency check for uptime monitors. The gateway asks JetStream over its NATS connection and asks core, which asks JetStream over its own connection and runs a fresh one-row Convex query with its deploy key. Each check is named by the side that ran it, so `core.nats` is core's connection. A deployment without NATS leaves those checks out. Answers are reused for 5 seconds. Keep Kubernetes probes on `/healthz`, so a dependency outage does not restart pods.
+      # checkov:skip=CKV_OPENAPI_5:Uptime monitors call it without credentials. It names dependencies and their state, nothing else.
+      security: []
+      responses:
+        "200":
+          description: Every check is ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+              examples:
+                ready:
+                  value:
+                    status: ok
+                    checks:
+                      {
+                        gateway: ok,
+                        gateway.nats: ok,
+                        core: ok,
+                        core.nats: ok,
+                        core.convex: ok,
+                      }
+        "503":
+          description: At least one check is down. When core does not answer, `core` is down and its own checks are left out.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+              examples:
+                natsDown:
+                  value:
+                    status: degraded
+                    checks:
+                      {
+                        gateway: ok,
+                        gateway.nats: ok,
+                        core: ok,
+                        core.nats: down,
+                        core.convex: ok,
+                      }
+
   /v1/runs:
     post:
       tags:
@@ -4321,6 +4367,19 @@ components:
         maxLength: 64
 
   schemas:
+    Readiness:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        checks:
+          type: object
+          description: One entry per service or dependency.
+          additionalProperties:
+            type: string
+            enum: [ok, down]
     ConversationFiles:
       type: object
       required: [files]
