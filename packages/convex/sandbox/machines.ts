@@ -90,7 +90,7 @@ export const listForActiveOrg = query({
       args.stageId,
     );
     if (!stage) return [];
-    const stageRows = await ctx.db
+    const rows = await ctx.db
       .query("machineConnections")
       .withIndex("by_accountId_projectId_and_stageId", (q) =>
         q
@@ -99,24 +99,12 @@ export const listForActiveOrg = query({
           .eq("stageId", stage._id),
       )
       .take(100);
-    // A computer registered to the account serves every stage, so each stage lists it.
-    const accountRows = await ctx.db
-      .query("machineConnections")
-      .withIndex("by_accountId_projectId_and_stageId", (q) =>
-        q
-          .eq("accountId", account._id)
-          .eq("projectId", undefined)
-          .eq("stageId", undefined),
-      )
-      .take(100);
     const named = await Promise.all(
-      [...stageRows, ...accountRows].map(
-        async (row): Promise<NamedConnection | null> => {
-          const config = await ctx.db.get(row.sandboxConfigId);
+      rows.map(async (row): Promise<NamedConnection | null> => {
+        const config = await ctx.db.get(row.sandboxConfigId);
 
-          return config ? { ...row, name: config.name } : null;
-        },
-      ),
+        return config ? { ...row, name: config.name } : null;
+      }),
     );
 
     return named.filter((row): row is NamedConnection => row !== null);

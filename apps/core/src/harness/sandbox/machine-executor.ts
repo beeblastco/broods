@@ -435,10 +435,13 @@ async function claimSandbox(
   const previous = connections.get(key);
   // Only the same daemon instance reclaims silently; any other needs --force, which a machine
   // token never gets: a stolen one must not evict the real computer.
+  const sameInstance = Boolean(
+    hello.instance && hello.instance === previous?.instance,
+  );
   if (
     previous &&
     (hello.force !== true || socket.data.machine !== undefined) &&
-    !(hello.instance && hello.instance === previous.instance)
+    !sameInstance
   ) {
     logWarn("Machine sandbox claim refused", {
       accountId: accountId,
@@ -479,7 +482,7 @@ async function claimSandbox(
     ...(record.stageId ? { stageId: record.stageId } : {}),
   });
   sendReady(socket, record.sandboxId);
-  const replaced = previous && previous.instance !== hello.instance;
+  const replaced = previous !== undefined && !sameInstance;
   void getStorage().auditLedger.append({
     accountId: accountId,
     action: replaced ? "machine.replaced" : "machine.connected",
