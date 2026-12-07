@@ -282,9 +282,10 @@ if (import.meta.main) {
 // NATS is optional for core, so a deployment without it reports Convex alone.
 async function coreReadiness(): Promise<Checks> {
   const nats = getSharedNatsConn();
+  const convexUrl = optionalEnv("CONVEX_URL")?.replace(/\/+$/, "");
   const [natsState, convex] = await Promise.all([
     nats ? checkNats(nats) : undefined,
-    checkUrl(`${requireEnv("CONVEX_URL").replace(/\/+$/, "")}/version`),
+    convexUrl ? checkUrl(`${convexUrl}/version`) : ("down" as const),
   ]);
 
   return { ...(natsState && { nats: natsState }), convex: convex };

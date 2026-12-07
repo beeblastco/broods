@@ -8,7 +8,7 @@ Traefik is the only public door. `apps/edge/src/routes.ts` is the route table, i
 
 ```mermaid
 flowchart LR
-  Req["request on the API host"] --> H{"GET / or /healthz"}
+  Req["request on the API host"] --> H{"GET /, /healthz or /readyz"}
   H -->|"yes"| GW["gateway"]
   H -->|"no"| S{"socket path<br/>agents/:id/ws, observability/ws,<br/>sandboxes/terminal/ws, machines/ws"}
   S -->|"yes, upgrade limit"| GW
@@ -25,7 +25,7 @@ flowchart LR
 
 - Config rules are method-aware. A method miss falls through to core, so `DELETE /v1/account` reaches core while `GET /v1/account` reaches Convex.
 - Every router stamps `x-broods-via-gateway` and strips `X-Account-Id`. Core and the config plane refuse the service token on a stamped request, so in-cluster paths such as `/v1/cron-runs` need no special route.
-- Core has no host of its own. `apps/core/src/server.ts` routes by path: `/healthz`, media, the account verbs (`routesToAccountManage`), then the harness handler.
+- Core has no host of its own. `apps/core/src/server.ts` routes by path: `/healthz` and `/readyz`, media, the account verbs (`routesToAccountManage`), then the harness handler.
 
 ## Request paths
 

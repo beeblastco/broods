@@ -37,11 +37,10 @@ export async function trailingSlash(context: VerifyContext): Promise<void> {
   assertStep(
     "/readyz reaches the gateway, core and Convex through the edge",
     ready.status === 200 &&
-      readyBody ===
-        JSON.stringify({
-          checks: { gateway: "ok", core: "ok", "core.convex": "ok" },
-          status: "ok",
-        }),
+      Bun.deepEquals(JSON.parse(readyBody), {
+        checks: { gateway: "ok", core: "ok", "core.convex": "ok" },
+        status: "ok",
+      }),
     `${ready.status} ${readyBody}`,
   );
 

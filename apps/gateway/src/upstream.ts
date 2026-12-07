@@ -95,10 +95,16 @@ async function coreChecks(
     });
     const body = (await response.json()) as Readiness;
     const checks = Object.entries(body.checks).map(
-      ([name, state]): [string, CheckState] => [`core.${name}`, state],
+      ([name, state]): [string, CheckState] => [
+        `core.${name}`,
+        state === "ok" ? "ok" : "down",
+      ],
     );
+    // A non-200 that names no failed check must still keep the public answer at 503.
+    const unexplained =
+      !response.ok && checks.every(([, state]): boolean => state === "ok");
 
-    return { core: "ok", ...Object.fromEntries(checks) };
+    return { core: unexplained ? "down" : "ok", ...Object.fromEntries(checks) };
   } catch {
     return { core: "down" };
   }

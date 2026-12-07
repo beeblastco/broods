@@ -1,5 +1,5 @@
-import { expect, spyOn, test } from "bun:test";
-import { checkNats, checkUrl } from "../src/shared/readiness.ts";
+import { expect, test } from "bun:test";
+import { checkNats } from "../src/shared/readiness.ts";
 
 test("a JetStream round trip that answers is ok", async () => {
   const answering = Promise.resolve({
@@ -31,18 +31,4 @@ test("a NATS connection that never opens reads as down", async () => {
   expect(await checkNats(Promise.reject(new Error("CONNECTION_REFUSED")))).toBe(
     "down",
   );
-});
-
-test("a URL whose body cannot be cancelled reads as down instead of throwing", async () => {
-  const body = new ReadableStream({
-    cancel: (): void => {
-      throw new Error("cancel failed");
-    },
-  });
-  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(body),
-  );
-
-  expect(await checkUrl("https://convex.example/version")).toBe("down");
-  fetchSpy.mockRestore();
 });

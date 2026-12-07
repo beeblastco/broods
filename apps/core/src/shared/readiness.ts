@@ -19,14 +19,18 @@ export function readinessResponse(checks: Checks): Response {
 
 // Asks JetStream for account info: core streams and gateway KV need JetStream, not just a socket.
 export function checkNats(
-  connection: Promise<{ jetstreamManager(): Promise<unknown> }>,
+  connection: Promise<{
+    jetstreamManager(opts: { timeout: number }): Promise<unknown>;
+  }>,
 ): Promise<CheckState> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<CheckState>((resolve): void => {
     timer = setTimeout((): void => resolve("down"), CHECK_TIMEOUT_MS);
   });
   const answered = connection
-    .then((open): Promise<unknown> => open.jetstreamManager())
+    .then((open): Promise<unknown> =>
+      open.jetstreamManager({ timeout: CHECK_TIMEOUT_MS }),
+    )
     .then(
       (): CheckState => "ok",
       (): CheckState => "down",
