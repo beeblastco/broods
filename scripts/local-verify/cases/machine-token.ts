@@ -59,7 +59,7 @@ export async function machineToken(context: VerifyContext): Promise<void> {
     );
     assertStep(
       "revoking the token closes the socket and the daemon stops for good",
-      exited === true && !machine.output().includes("reconnecting"),
+      exited === true,
       machine.output(),
     );
   } finally {

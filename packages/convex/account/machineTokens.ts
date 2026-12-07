@@ -8,6 +8,7 @@ import {
   internalMutation,
   internalQuery,
   type MutationCtx,
+  type QueryCtx,
 } from "../_generated/server";
 
 const resolvedTokenValidator = v.object({
@@ -18,6 +19,7 @@ const resolvedTokenValidator = v.object({
 
 const machineTokenValidator = v.object({
   sandboxConfigId: v.id("sandboxConfigs"),
+  name: v.string(),
   tokenHint: v.string(),
   allowedAgents: v.array(v.string()),
   createdAt: v.number(),
@@ -56,14 +58,11 @@ export const list = internalQuery({
       .query("machineTokens")
       .withIndex("by_accountId", (q) => q.eq("accountId", args.accountId))
       .collect();
+    const machines = await Promise.all(
+      tokens.map((token) => machineToken(ctx, token._id)),
+    );
 
-    return tokens.map((token): MachineToken => ({
-      sandboxConfigId: token.sandboxConfigId,
-      tokenHint: token.tokenHint,
-      allowedAgents: token.allowedAgents,
-      createdAt: token.createdAt,
-      updatedAt: token.updatedAt,
-    }));
+    return machines.filter((machine) => machine !== null);
   },
 });
 
@@ -76,8 +75,14 @@ export const issue = internalMutation({
     tokenHint: v.string(),
     createdByAuthId: v.optional(v.string()),
   },
-  returns: v.object({ rotated: v.boolean() }),
-  handler: async (ctx, args): Promise<{ rotated: boolean }> => {
+  returns: v.object({
+    rotated: v.boolean(),
+    machine: v.union(machineTokenValidator, v.null()),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ rotated: boolean; machine: MachineToken | null }> => {
     const now = Date.now();
     const existing = await ownedToken(ctx, args);
     if (existing) {
@@ -89,9 +94,9 @@ export const issue = internalMutation({
       });
       await scheduleRecheck(ctx, existing);
 
-      return { rotated: true };
+      return { rotated: true, machine: await machineToken(ctx, existing._id) };
     }
-    await ctx.db.insert("machineTokens", {
+    const id = await ctx.db.insert("machineTokens", {
       accountId: args.accountId,
       sandboxConfigId: args.sandboxConfigId,
       tokenHash: args.tokenHash,
@@ -104,7 +109,7 @@ export const issue = internalMutation({
       updatedAt: now,
     });
 
-    return { rotated: false };
+    return { rotated: false, machine: await machineToken(ctx, id) };
   },
 });
 
@@ -114,17 +119,17 @@ export const setAllowedAgents = internalMutation({
     sandboxConfigId: v.id("sandboxConfigs"),
     allowedAgents: v.array(v.string()),
   },
-  returns: v.boolean(),
-  handler: async (ctx, args): Promise<boolean> => {
+  returns: v.union(machineTokenValidator, v.null()),
+  handler: async (ctx, args): Promise<MachineToken | null> => {
     const existing = await ownedToken(ctx, args);
-    if (!existing) return false;
+    if (!existing) return null;
     await ctx.db.patch(existing._id, {
       allowedAgents: [...new Set(args.allowedAgents)],
       updatedAt: Date.now(),
     });
     await scheduleRecheck(ctx, existing);
 
-    return true;
+    return await machineToken(ctx, existing._id);
   },
 });
 
@@ -199,6 +204,25 @@ export async function revokeMachineTokensIssuedBy(
     ctx,
     tokens.filter((token) => token.createdByAuthId === authId),
   );
+}
+
+// Null when the row or its sandbox is gone.
+async function machineToken(
+  ctx: QueryCtx,
+  id: Id<"machineTokens">,
+): Promise<MachineToken | null> {
+  const token = await ctx.db.get(id);
+  const sandbox = token ? await ctx.db.get(token.sandboxConfigId) : null;
+  if (!token || !sandbox) return null;
+
+  return {
+    sandboxConfigId: token.sandboxConfigId,
+    name: sandbox.name,
+    tokenHint: token.tokenHint,
+    allowedAgents: token.allowedAgents,
+    createdAt: token.createdAt,
+    updatedAt: token.updatedAt,
+  };
 }
 
 async function ownedToken(

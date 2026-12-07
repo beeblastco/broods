@@ -3168,7 +3168,17 @@ export declare const internal: {
           tokenHash: string;
           tokenHint: string;
         },
-        { rotated: boolean }
+        {
+          machine: {
+            allowedAgents: Array<string>;
+            createdAt: number;
+            name: string;
+            sandboxConfigId: Id<"sandboxConfigs">;
+            tokenHint: string;
+            updatedAt: number;
+          } | null;
+          rotated: boolean;
+        }
       >;
       list: FunctionReference<
         "query",
@@ -3177,6 +3187,7 @@ export declare const internal: {
         Array<{
           allowedAgents: Array<string>;
           createdAt: number;
+          name: string;
           sandboxConfigId: Id<"sandboxConfigs">;
           tokenHint: string;
           updatedAt: number;
@@ -3212,7 +3223,14 @@ export declare const internal: {
           allowedAgents: Array<string>;
           sandboxConfigId: Id<"sandboxConfigs">;
         },
-        boolean
+        {
+          allowedAgents: Array<string>;
+          createdAt: number;
+          name: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+          tokenHint: string;
+          updatedAt: number;
+        } | null
       >;
     };
     mcp: {

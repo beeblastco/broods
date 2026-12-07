@@ -28,6 +28,7 @@ const ALLOW_INPUT = z.looseObject(
 
 type MachineToken = {
   sandboxConfigId: Id<"sandboxConfigs">;
+  name: string;
   tokenHint: string;
   allowedAgents: string[];
   createdAt: number;
@@ -49,19 +50,8 @@ export async function handleMachineRoute(
       internal.account.machineTokens.list,
       { accountId: accountId },
     );
-    const machines = await Promise.all(
-      tokens.map(async (token): Promise<Record<string, unknown> | null> => {
-        const sandbox = await sandboxRecord(
-          ctx,
-          accountId,
-          token.sandboxConfigId,
-        );
 
-        return sandbox ? machineResponse(sandbox, token) : null;
-      }),
-    );
-
-    return json({ machines: machines.filter((machine) => machine !== null) });
+    return json({ machines: tokens.map(machineResponse) });
   }
 
   const sandbox = await sandboxRecord(ctx, accountId, sandboxId);
@@ -88,15 +78,13 @@ export async function handleMachineRoute(
       return jsonError(409, 'Sandbox provider must be "machine"');
     }
     const token = randomToken(MACHINE_TOKEN_PREFIX);
-    const issued: { rotated: boolean } = await ctx.runMutation(
-      internal.account.machineTokens.issue,
-      {
+    const issued: { rotated: boolean; machine: MachineToken | null } =
+      await ctx.runMutation(internal.account.machineTokens.issue, {
         ...scope,
         tokenHash: await sha256Hex(token),
         tokenHint: keyHint(MACHINE_TOKEN_PREFIX, token),
         createdByAuthId: createdByAuthId,
-      },
-    );
+      });
     await writeAudit(ctx, {
       accountId: accountId,
       actor: actor,
@@ -107,11 +95,11 @@ export async function handleMachineRoute(
         : "Machine token issued",
       detailsJson: auditDetailsJson({ sandboxId: sandbox._id }),
     });
-    const current = await machineToken(ctx, scope);
+    if (!issued.machine) return jsonError(404, "Sandbox not found");
 
     // The token is shown once: only its SHA-256 hash is stored.
     return json(
-      { ...(current ? machineResponse(sandbox, current) : {}), token: token },
+      { ...machineResponse(issued.machine), token: token },
       issued.rotated ? 200 : 201,
     );
   }
@@ -124,7 +112,7 @@ export async function handleMachineRoute(
         `allowedAgents holds at most ${MAX_ALLOWED_AGENTS} agents`,
       );
     }
-    const updated: boolean = await ctx.runMutation(
+    const updated: MachineToken | null = await ctx.runMutation(
       internal.account.machineTokens.setAllowedAgents,
       { ...scope, allowedAgents: input.allowedAgents },
     );
@@ -140,11 +128,8 @@ export async function handleMachineRoute(
         allowedAgents: input.allowedAgents,
       }),
     });
-    const current = await machineToken(ctx, scope);
 
-    return current
-      ? json(machineResponse(sandbox, current))
-      : jsonError(404, "Machine is not registered");
+    return json(machineResponse(updated));
   }
 
   if (req.method === "DELETE") {
@@ -168,32 +153,15 @@ export async function handleMachineRoute(
   return methodNotAllowed(["PUT", "PATCH", "DELETE"]);
 }
 
-function machineResponse(
-  sandbox: Doc<"sandboxConfigs">,
-  token: MachineToken,
-): Record<string, unknown> {
+function machineResponse(token: MachineToken): Record<string, unknown> {
   return {
-    sandboxId: sandbox._id,
-    name: sandbox.name,
+    sandboxId: token.sandboxConfigId,
+    name: token.name,
     tokenHint: token.tokenHint,
     allowedAgents: token.allowedAgents,
     createdAt: new Date(token.createdAt).toISOString(),
     updatedAt: new Date(token.updatedAt).toISOString(),
   };
-}
-
-async function machineToken(
-  ctx: ActionCtx,
-  scope: { accountId: Id<"accounts">; sandboxConfigId: Id<"sandboxConfigs"> },
-): Promise<MachineToken | undefined> {
-  const tokens: MachineToken[] = await ctx.runQuery(
-    internal.account.machineTokens.list,
-    { accountId: scope.accountId },
-  );
-
-  return tokens.find(
-    (token) => token.sandboxConfigId === scope.sandboxConfigId,
-  );
 }
 
 function sandboxRecord(
