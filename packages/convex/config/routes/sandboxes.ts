@@ -157,6 +157,15 @@ export async function handleSandboxConfigRoute(
       encryptionIv: encrypted.iv,
       encryptionTag: encrypted.tag,
     });
+    if (
+      existingConfig.provider === "machine" &&
+      patch.config.provider !== "machine"
+    ) {
+      await ctx.runMutation(internal.account.machineTokens.revoke, {
+        accountId: accountId,
+        sandboxConfigId: existing._id,
+      });
+    }
     const updated: Doc<"sandboxConfigs"> | null = await ctx.runQuery(
       internal.runtimeLookups.sandboxConfigById,
       {

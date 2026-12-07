@@ -202,7 +202,10 @@ async function handleAccountRequest(request: CoreRequest): Promise<Response> {
       if (auth.kind !== "account" || auth.viaServiceToken !== true) {
         return errorResponse(403, "Forbidden");
       }
-      await recheckMachine(auth.account.accountId, recheck[1]);
+      await recheckMachine(
+        auth.account.accountId,
+        decodeURIComponent(recheck[1]),
+      );
 
       return jsonResponse(200, { rechecked: true });
     }

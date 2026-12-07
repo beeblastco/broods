@@ -84,6 +84,7 @@ export const issue = internalMutation({
       await ctx.db.patch(existing._id, {
         tokenHash: args.tokenHash,
         tokenHint: args.tokenHint,
+        createdByAuthId: args.createdByAuthId,
         updatedAt: now,
       });
       await scheduleRecheck(ctx, existing);
@@ -177,6 +178,27 @@ export async function deleteMachineTokens(
     await ctx.db.delete(token._id);
     await scheduleRecheck(ctx, token);
   }
+}
+
+/** A computer stays connected only while the person who holds its token is in the org. */
+export async function revokeMachineTokensIssuedBy(
+  ctx: MutationCtx,
+  orgId: Id<"orgs">,
+  authId: string | undefined,
+): Promise<void> {
+  const account = await ctx.db
+    .query("accounts")
+    .withIndex("by_orgId", (q) => q.eq("orgId", orgId))
+    .unique();
+  if (!account || !authId) return;
+  const tokens = await ctx.db
+    .query("machineTokens")
+    .withIndex("by_accountId", (q) => q.eq("accountId", account._id))
+    .collect();
+  await deleteMachineTokens(
+    ctx,
+    tokens.filter((token) => token.createdByAuthId === authId),
+  );
 }
 
 async function ownedToken(

@@ -124,7 +124,6 @@ export interface WorkspaceFileEntry {
   updatedAt?: string;
 }
 
-/** `config` secrets such as `envVars` come back redacted. */
 /** A computer registered with its own `bmac_` token, which opens only the machine socket. */
 export interface AccountMachine {
   sandboxId: string;
@@ -136,6 +135,7 @@ export interface AccountMachine {
   updatedAt: string;
 }
 
+/** `config` secrets such as `envVars` come back redacted. */
 export interface AccountSandbox {
   accountId: string;
   sandboxId: string;

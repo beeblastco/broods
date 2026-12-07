@@ -76,6 +76,8 @@ export interface MachineSocketData {
   accountId?: string;
   authorization?: string;
   claimed?: boolean;
+  /** Counts credential checks, so a slow older one never overwrites a newer answer. */
+  checks?: number;
   closed?: boolean;
   expiresAt?: number;
   expiry?: ReturnType<typeof setTimeout>;
@@ -477,11 +479,12 @@ async function claimSandbox(
     ...(record.stageId ? { stageId: record.stageId } : {}),
   });
   sendReady(socket, record.sandboxId);
+  const replaced = previous && previous.instance !== hello.instance;
   void getStorage().auditLedger.append({
     accountId: accountId,
-    action: previous ? "machine.replaced" : "machine.connected",
+    action: replaced ? "machine.replaced" : "machine.connected",
     resource: { kind: "sandbox", id: record.sandboxId, name: record.name },
-    summary: previous
+    summary: replaced
       ? `Machine ${record.name} was taken over by ${hello.hostname ?? "another computer"}`
       : `Machine ${record.name} connected from ${hello.hostname ?? "a computer"}`,
     details: {
@@ -724,6 +727,8 @@ async function revalidate(
 ): Promise<void> {
   const authorization = socket.data.authorization ?? "";
   const pinned = socket.data.machine;
+  const check = (socket.data.checks ?? 0) + 1;
+  socket.data.checks = check;
   let auth: Awaited<ReturnType<typeof resolveBearerAuth>> = null;
   let machine: MachineSocketData["machine"];
   try {
@@ -738,7 +743,11 @@ async function revalidate(
     return;
   }
   // A refresh that landed meanwhile is the bearer to judge now, not this one.
-  if (socket.data.closed || socket.data.authorization !== authorization) {
+  if (
+    socket.data.closed ||
+    socket.data.authorization !== authorization ||
+    socket.data.checks !== check
+  ) {
     return;
   }
   if (pinned && machine?.sandboxConfigId === pinned.sandboxConfigId) {

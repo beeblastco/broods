@@ -36,6 +36,7 @@ const INTERRUPTED_RUN_ERROR =
   "The run was interrupted by a core restart. Send the message again.";
 const ACCOUNT_RESOURCE_PATTERNS: RegExp[] = [
   /^\/v1\/sandboxes\/[^/]+\/(?:suspend|resume|terminate|snapshot|refresh|exec|terminal)$/,
+  /^\/v1\/sandboxes\/[^/]+\/machine\/recheck$/,
   /^\/v1\/mcp-service\/rpc$/,
 ];
 

@@ -66,7 +66,7 @@ await account.setMachineAgents(sandboxId, [agentId]);
 - An agent in any project of the account reaches the computer by putting the sandbox id in its `sandboxes`.
 - `issueMachineToken` again rotates the token and keeps the list. `revokeMachineToken` deletes it. Both close the open socket, and the daemon exits instead of reconnecting.
 - A token daemon never takes the record from another daemon, so `--force` is refused for it.
-- Removing a member from the organization revokes the tokens they issued. Deleting the sandbox revokes its token.
+- Removing a member from the organization revokes the tokens they issued or last rotated. Deleting the sandbox, or changing its provider, revokes its token.
 
 ## Computer use
 

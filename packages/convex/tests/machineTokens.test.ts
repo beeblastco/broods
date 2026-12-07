@@ -76,8 +76,43 @@ describe("a machine token", () => {
     });
   });
 
+  test("belongs to whoever rotated it last", async () => {
+    const t = await seeded();
+    const sandboxId = await machineSandbox(t, "my-mac");
+    await call(t, "PUT", `/v1/machines/${sandboxId}`);
+    const holder = async (): Promise<string> =>
+      await t.run(
+        async (ctx) =>
+          (await ctx.db.query("machineTokens").first())?.createdByAuthId ??
+          "the account key",
+      );
+    const rotate = async (authId?: string): Promise<void> => {
+      await t.run(async (ctx) => {
+        const row = await ctx.db.query("machineTokens").first();
+        if (!row) throw new Error("no machine token");
+        await ctx.runMutation(internal.account.machineTokens.issue, {
+          accountId: row.accountId,
+          sandboxConfigId: row.sandboxConfigId,
+          tokenHash: `hash-${authId}`,
+          tokenHint: "bmac_…abcd",
+          ...(authId ? { createdByAuthId: authId } : {}),
+        });
+      });
+    };
+
+    await rotate("auth_admin");
+    expect(await holder()).toBe("auth_admin");
+    await rotate();
+    expect(await holder()).toBe("the account key");
+  });
+
   test("stops resolving when it is revoked, its sandbox is deleted or its account is disabled", async () => {
-    for (const lapse of ["revoked", "sandbox deleted", "disabled"] as const) {
+    for (const lapse of [
+      "revoked",
+      "sandbox deleted",
+      "provider changed",
+      "disabled",
+    ] as const) {
       const t = await seeded();
       const sandboxId = await machineSandbox(t, "my-mac");
       const machine: Machine = await (
@@ -91,6 +126,12 @@ describe("a machine token", () => {
       if (lapse === "sandbox deleted") {
         const deleted = await call(t, "DELETE", `/v1/sandboxes/${sandboxId}`);
         expect(deleted.status).toBe(200);
+      }
+      if (lapse === "provider changed") {
+        const changed = await call(t, "PATCH", `/v1/sandboxes/${sandboxId}`, {
+          config: { provider: "e2b" },
+        });
+        expect(changed.status).toBe(200);
       }
       if (lapse === "disabled") {
         await t.run(async (ctx) => {

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest, type TestConvex } from "convex-test";
 import { describe, expect, test, vi } from "vitest";
-import { api } from "../_generated/api";
+import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { clientErrorData } from "../model/clientError";
 import type { OrgRole } from "../model/ownership/org";
@@ -111,54 +111,63 @@ describe("owner role changes", () => {
 });
 
 describe("removing a member", () => {
-  test("revokes the machine tokens that member registered, and no one else's", async () => {
-    vi.useFakeTimers();
-    const t = membersTest();
-    const org = await seedOrg(t);
-    await t.run(async (ctx) => {
-      const accountId = await ctx.db.insert("accounts", {
-        orgId: org.orgId,
-        username: "beeblast",
-        secretHash: "hash",
-        status: "active",
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      });
-      for (const authId of ["auth_admin", "auth_owner"]) {
-        const sandboxConfigId = await ctx.db.insert("sandboxConfigs", {
-          accountId: accountId,
-          name: `${authId}-mac`,
-          managedBy: "api",
+  test.each(["removed by the owner", "deleted as a user"] as const)(
+    "revokes the machine tokens that member registered, and no one else's: %s",
+    async (how) => {
+      vi.useFakeTimers();
+      const t = membersTest();
+      const org = await seedOrg(t);
+      await t.run(async (ctx) => {
+        const accountId = await ctx.db.insert("accounts", {
+          orgId: org.orgId,
+          username: "beeblast",
+          secretHash: "hash",
+          status: "active",
           createdAt: Date.now(),
           updatedAt: Date.now(),
         });
-        await ctx.db.insert("machineTokens", {
-          accountId: accountId,
-          sandboxConfigId: sandboxConfigId,
-          tokenHash: `hash-${authId}`,
-          tokenHint: "bmac_…abcd",
-          allowedAgents: [],
-          createdByAuthId: authId,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
+        for (const authId of ["auth_admin", "auth_owner"]) {
+          const sandboxConfigId = await ctx.db.insert("sandboxConfigs", {
+            accountId: accountId,
+            name: `${authId}-mac`,
+            managedBy: "api",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+          await ctx.db.insert("machineTokens", {
+            accountId: accountId,
+            sandboxConfigId: sandboxConfigId,
+            tokenHash: `hash-${authId}`,
+            tokenHint: "bmac_…abcd",
+            allowedAgents: [],
+            createdByAuthId: authId,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+        }
+      });
+      caller.authId = "auth_owner";
+
+      if (how === "removed by the owner") {
+        await t.mutation(api.org.members.remove, {
+          membershipId: org.adminMembership,
+        });
+      } else {
+        await t.mutation(internal.org.workosUserDeletion.finalize, {
+          authId: "auth_admin",
         });
       }
-    });
-    caller.authId = "auth_owner";
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      vi.useRealTimers();
 
-    await t.mutation(api.org.members.remove, {
-      membershipId: org.adminMembership,
-    });
-    await t.finishAllScheduledFunctions(vi.runAllTimers);
-    vi.useRealTimers();
-
-    const tokens = await t.run(async (ctx) =>
-      ctx.db.query("machineTokens").collect(),
-    );
-    expect(tokens.map((token) => token.createdByAuthId)).toEqual([
-      "auth_owner",
-    ]);
-  });
+      const tokens = await t.run(async (ctx) =>
+        ctx.db.query("machineTokens").collect(),
+      );
+      expect(tokens.map((token) => token.createdByAuthId)).toEqual([
+        "auth_owner",
+      ]);
+    },
+  );
 });
 
 async function seedOrg(t: T): Promise<SeededOrg> {
