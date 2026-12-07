@@ -38,12 +38,11 @@ export function checkNats(
 }
 
 export function checkUrl(url: string): Promise<CheckState> {
-  return fetch(url, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) }).then(
-    async (response): Promise<CheckState> => {
+  return fetch(url, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) })
+    .then(async (response): Promise<CheckState> => {
       await response.body?.cancel();
 
       return response.ok ? "ok" : "down";
-    },
-    (): CheckState => "down",
-  );
+    })
+    .catch((): CheckState => "down");
 }
