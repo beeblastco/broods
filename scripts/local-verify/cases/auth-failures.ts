@@ -1,3 +1,5 @@
+import { machineSocketUrl } from "../../../apps/core/src/shared/machine-socket.ts";
+import { webSocketSubprotocols } from "../../../packages/broods/src/websocket.ts";
 import { assertStep, type VerifyContext } from "../harness.ts";
 
 // Hits the Convex site directly from a forwarded address of its own, so the edge's address,
@@ -35,5 +37,20 @@ export async function authFailures(context: VerifyContext): Promise<void> {
     "a valid key still works from the blocked source",
     valid === 200,
     `status ${valid}`,
+  );
+
+  const refused = await new Promise<number>((resolve): void => {
+    const socket = new WebSocket(
+      machineSocketUrl(context.edgeUrl),
+      webSocketSubprotocols(`bask_invalid${context.runId}`),
+    );
+    socket.onopen = (): void =>
+      socket.send(JSON.stringify({ type: "hello", sandbox: "none" }));
+    socket.onclose = (event): void => resolve(event.code);
+  });
+  assertStep(
+    "a machine daemon with a bad key is refused through the gateway with 4401",
+    refused === 4401,
+    `close code ${refused}`,
   );
 }

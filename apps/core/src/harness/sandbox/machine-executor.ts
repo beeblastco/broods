@@ -38,8 +38,6 @@ import { configString, mergeSandboxEnv, truncateText } from "./utils.ts";
 
 const COMPUTER_REPLY_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
-// A revoked bearer must not outlive a storage outage by more than this many heartbeats.
-const MAX_REVALIDATION_FAILURES = 3;
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
 const REPLY_GRACE_MS = 5_000;
@@ -79,7 +77,6 @@ export interface MachineSocketData {
   expiresAt?: number;
   expiry?: ReturnType<typeof setTimeout>;
   key?: string;
-  revalidationFailures?: number;
   role?: RolePrincipal;
   claim?: ApiResource;
   stage?: { projectId: string; stageId: string };
@@ -661,16 +658,9 @@ async function revalidate(
       accountId: socket.data.accountId,
       error: toErrorMessage(error),
     });
-    const failures = (socket.data.revalidationFailures ?? 0) + 1;
-    socket.data.revalidationFailures = failures;
-    // 1011 is not fatal to the daemon: it reconnects and is judged at the upgrade.
-    if (failures >= MAX_REVALIDATION_FAILURES) {
-      socket.close(1011, "credential check unavailable");
-    }
 
     return;
   }
-  socket.data.revalidationFailures = 0;
   // A refresh that landed meanwhile is the bearer to judge now, not this one.
   if (socket.data.closed || socket.data.authorization !== authorization) {
     return;

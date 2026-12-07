@@ -272,26 +272,6 @@ test("a bad bearer that never sends a frame is closed with 4401 instead of holdi
   expect((await closed).code).toBe(MACHINE_CLOSE.unauthorized.code);
 });
 
-test("a daemon whose bearer cannot be checked for three heartbeats is dropped to reconnect", async (): Promise<void> => {
-  const storage = machineStorage();
-  setStorageForTests(storage);
-  jest.useFakeTimers();
-  const daemon = await connectDaemon(core(), MACHINE_ACCOUNT_SECRET, () => {});
-  const closed = closeOf(daemon);
-  storage.accounts.getBySecretHash = async (): Promise<null> => {
-    throw new Error("storage down");
-  };
-
-  for (let beat = 0; beat < 2; beat += 1) {
-    jest.advanceTimersByTime(60_000);
-    await Promise.resolve();
-  }
-  expect(isMachineConnected(machineExecutorConfig())).toBe(true);
-  jest.advanceTimersByTime(60_000);
-
-  expect((await closed).code).toBe(1011);
-});
-
 test("an older ticket that lands after a newer one never moves the deadline back", async (): Promise<void> => {
   setStorageForTests(machineStorage());
   const daemon = await connectDaemon(

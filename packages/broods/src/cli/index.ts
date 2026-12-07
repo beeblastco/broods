@@ -2804,6 +2804,8 @@ async function machine(args: string[]): Promise<void> {
     process.off("SIGINT", onStop);
     process.off("SIGTERM", onStop);
   }
+  // Node keeps the process alive on a socket whose close the peer never answered.
+  if (controller.signal.aborted) process.exit(0);
 }
 
 async function machineDoctor(request: boolean): Promise<void> {

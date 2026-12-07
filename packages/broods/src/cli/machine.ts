@@ -310,7 +310,11 @@ function serveOnce(
     );
     // Aborts on close: a result that can no longer be sent is not worth waiting for.
     const lifetime = new AbortController();
-    const onAbort = (): void => socket.close(1000, "daemon stopped");
+    // Finishes at once: a peer that never answers the close must not hold the stop.
+    const onAbort = (): void => {
+      socket.close(1000, "daemon stopped");
+      finish(1000, "daemon stopped");
+    };
     const send = (frame: MachineDaemonFrame): void => {
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame));
     };

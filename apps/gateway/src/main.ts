@@ -4,7 +4,6 @@ import {
   type NatsConnection,
 } from "../../core/src/shared/nats.ts";
 import {
-  MACHINE_CLOSE,
   MACHINE_MAX_FRAME_BYTES,
   MACHINE_WEBSOCKET_PATH,
   machineSocketUrl,
@@ -182,6 +181,7 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
 
           data = {
             kind: "machine",
+            authFailureLimiter: config.authFailureLimiter,
             ip: ip,
             ticket: {
               url: machineSocketUrl(config.coreBaseUrl),
@@ -379,16 +379,9 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
         config.natsConnection,
       );
     },
-    close: function (socket, code): void {
+    close: function (socket): void {
       sockets.delete(socket);
       if (socket.data.kind === "terminal" || socket.data.kind === "machine") {
-        // Core judges the daemon's bearer after the upgrade, so its refusal is counted here.
-        if (
-          socket.data.kind === "machine" &&
-          code === MACHINE_CLOSE.unauthorized.code
-        ) {
-          config.authFailureLimiter.allow(socket.data.ip);
-        }
         cleanupTerminalSocket(socket as Bun.ServerWebSocket<RelayGatewayData>);
 
         return;
