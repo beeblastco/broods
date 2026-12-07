@@ -5,7 +5,6 @@ import {
   type HarnessV1PortEndpoint,
   type HarnessV1NetworkPolicy,
   type HarnessV1NetworkSandboxSession,
-  type HarnessV1SandboxProvider,
 } from "@ai-sdk/harness";
 import {
   extractLines,
@@ -117,7 +116,6 @@ export interface BroodsSandboxDriver {
 export interface BroodsSandboxProviderOptions {
   driver: BroodsSandboxDriver;
   providerId?: string;
-  bridgePorts?: ReadonlyArray<number>;
 }
 
 type CreateSessionOptions = {
@@ -136,10 +134,8 @@ export function createBroodsSandbox(
   return new BroodsSandboxProvider(options);
 }
 
-export class BroodsSandboxProvider implements HarnessV1SandboxProvider {
-  readonly specificationVersion = "harness-sandbox-v1" as const;
+export class BroodsSandboxProvider {
   readonly providerId: string;
-  readonly bridgePorts?: ReadonlyArray<number>;
   readonly resumeSession?: (
     options: BroodsSandboxDriverResumeOptions,
   ) => Promise<HarnessV1NetworkSandboxSession>;
@@ -149,8 +145,6 @@ export class BroodsSandboxProvider implements HarnessV1SandboxProvider {
   constructor(options: BroodsSandboxProviderOptions) {
     this.#driver = options.driver;
     this.providerId = options.providerId ?? "broods-sandbox";
-    if (options.bridgePorts?.length)
-      this.bridgePorts = [...options.bridgePorts];
 
     const resumeSession = options.driver.resumeSession?.bind(options.driver);
     if (resumeSession) {
@@ -457,10 +451,10 @@ class BroodsNetworkSandboxSession
     return [...this.session.ports];
   }
 
-  readonly getPortUrl = async (options: {
+  readonly getPortEndpoint = async (options: {
     port: number;
     protocol?: "http" | "https" | "ws";
-  }): Promise<string> => {
+  }): Promise<HarnessV1PortEndpoint> => {
     if (!this.session.getPortUrl) {
       throw new HarnessCapabilityUnsupportedError({
         harnessId: this.#providerId,
@@ -468,14 +462,7 @@ class BroodsNetworkSandboxSession
       });
     }
 
-    return await this.session.getPortUrl(options);
-  };
-
-  readonly getPortEndpoint = async (options: {
-    port: number;
-    protocol?: "http" | "https" | "ws";
-  }): Promise<HarnessV1PortEndpoint> => {
-    return { url: await this.getPortUrl(options) };
+    return { url: await this.session.getPortUrl(options) };
   };
 
   readonly stop = (): Promise<void> => {

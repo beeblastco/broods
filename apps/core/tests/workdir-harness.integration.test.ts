@@ -96,22 +96,31 @@ describe.skipIf(!URL)("Broods Workdir Harness integration (live)", () => {
         compute: compute,
         harnessSettings: { startupTimeoutMs: 180_000 },
       });
+      let sandboxSession: Awaited<
+        ReturnType<typeof created.sandbox.createSession>
+      > | null = null;
       let session: Awaited<
         ReturnType<typeof created.agent.createSession>
       > | null = null;
 
       try {
+        sandboxSession = await created.sandbox.createSession();
         session = await created.agent.createSession({
           sessionId: `live-${type}-${randomUUID()}`,
+          sandboxSession: sandboxSession,
         });
         expect(session.sessionId).toStartWith(`live-${type}-`);
       } finally {
-        if (session) {
-          await session.destroy();
-        } else {
-          await createSandboxExecutor(compute).release?.({
-            reservationKey: created.reservationKey,
-          });
+        try {
+          await session?.destroy();
+        } finally {
+          if (sandboxSession) {
+            await sandboxSession.destroy();
+          } else {
+            await createSandboxExecutor(compute).release?.({
+              reservationKey: created.reservationKey,
+            });
+          }
         }
       }
 

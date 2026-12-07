@@ -67,7 +67,7 @@
     "esbuild": "^0.28.2"
   },
   "devDependencies": {
-    "@ai-sdk/tui": "1.0.182",
+    "@ai-sdk/tui": "1.0.192",
     "@arethetypeswrong/cli": "^0.18.5",
     "@chat-adapter/discord": "^4.44.0",
     "@chat-adapter/github": "^4.44.0",
@@ -76,9 +76,9 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@types/bun": "^1.4.5",
     "@typescript/typescript6": "6.0.2",
-    "ai": "^7.0.181",
+    "ai": "^7.1.1",
     "publint": "^0.3.25",
-    "rollup": "^4.68.7",
+    "rollup": "^4.70.0",
     "rollup-plugin-dts": "^6.5.1",
     "typescript": "^7.0.2",
     "zod": "^4.6.7"
