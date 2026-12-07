@@ -236,7 +236,7 @@ test("a daemon whose bearer stops resolving loses its socket at the next heartbe
   );
   const closed = closeOf(daemon);
 
-  // A heartbeat that cannot reach storage keeps the daemon: it still runs.
+  // One heartbeat that cannot reach storage keeps the daemon: it still runs.
   let lookups = 0;
   storage.accounts.getBySecretHash = async (): Promise<null> => {
     lookups += 1;
@@ -256,6 +256,40 @@ test("a daemon whose bearer stops resolving loses its socket at the next heartbe
   jest.advanceTimersByTime(60_000);
 
   expect((await closed).code).toBe(MACHINE_CLOSE.unauthorized.code);
+});
+
+test("a bad bearer that never sends a frame is closed with 4401 instead of holding its socket", async (): Promise<void> => {
+  setStorageForTests(machineStorage());
+  jest.useFakeTimers();
+  const socket = openSocket(core(), "nope");
+  const closed = closeOf(socket);
+  await new Promise<void>((resolve): void => {
+    socket.onopen = (): void => resolve();
+  });
+
+  jest.advanceTimersByTime(5_000);
+
+  expect((await closed).code).toBe(MACHINE_CLOSE.unauthorized.code);
+});
+
+test("a daemon whose bearer cannot be checked for three heartbeats is dropped to reconnect", async (): Promise<void> => {
+  const storage = machineStorage();
+  setStorageForTests(storage);
+  jest.useFakeTimers();
+  const daemon = await connectDaemon(core(), MACHINE_ACCOUNT_SECRET, () => {});
+  const closed = closeOf(daemon);
+  storage.accounts.getBySecretHash = async (): Promise<null> => {
+    throw new Error("storage down");
+  };
+
+  for (let beat = 0; beat < 2; beat += 1) {
+    jest.advanceTimersByTime(60_000);
+    await Promise.resolve();
+  }
+  expect(isMachineConnected(machineExecutorConfig())).toBe(true);
+  jest.advanceTimersByTime(60_000);
+
+  expect((await closed).code).toBe(1011);
 });
 
 test("an older ticket that lands after a newer one never moves the deadline back", async (): Promise<void> => {

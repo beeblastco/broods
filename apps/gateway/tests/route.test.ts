@@ -494,12 +494,52 @@ test("a machine daemon upgrade needs a credential and is relayed to core's socke
   expect(upgrades).toEqual([
     {
       kind: "machine",
+      ip: "10.0.0.1",
       ticket: {
         url: "wss://core.example/v1/machines/ws",
         authorization: "Bearer runtime-key",
       },
     },
   ]);
+});
+
+test("a machine daemon core refuses with 4401 spends auth budget, and the next upgrade is a 429", async () => {
+  const core = Bun.serve({
+    port: 0,
+    fetch: (request, self): Response | undefined =>
+      self.upgrade(request) ? undefined : new Response("no", { status: 400 }),
+    websocket: {
+      message: (): void => {},
+      open: (socket): void => socket.close(4401, "Unauthorized"),
+    },
+  });
+  const gateway = createGateway(
+    gatewayConfig({
+      authFailureLimiter: new RateLimiter(1, 60_000),
+      coreBaseUrl: `http://127.0.0.1:${core.port}`,
+    }),
+  );
+  const door = Bun.serve({
+    port: 0,
+    fetch: gateway.fetch,
+    websocket: gateway.websocket,
+  });
+  const url = `ws://127.0.0.1:${door.port}/v1/machines/ws`;
+  try {
+    const socket = new WebSocket(url, ["broods.v1", "broods.token.stolen"]);
+    const closed = await new Promise<CloseEvent>((resolve): void => {
+      socket.onclose = resolve;
+    });
+    expect(closed.code).toBe(4401);
+
+    const refused = await fetch(url.replace("ws:", "http:"), {
+      headers: { upgrade: "websocket" },
+    });
+    expect(refused.status).toBe(429);
+  } finally {
+    await door.stop(true);
+    await core.stop(true);
+  }
 });
 
 test("a terminal ticket in the subprotocol opens one socket, and a replay spends auth budget", async () => {

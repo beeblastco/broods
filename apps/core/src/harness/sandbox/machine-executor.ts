@@ -38,9 +38,12 @@ import { configString, mergeSandboxEnv, truncateText } from "./utils.ts";
 
 const COMPUTER_REPLY_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
+// A revoked bearer must not outlive a storage outage by more than this many heartbeats.
+const MAX_REVALIDATION_FAILURES = 3;
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
 const REPLY_GRACE_MS = 5_000;
+const UNAUTHORIZED_GRACE_MS = 5_000;
 // Live daemon sockets exist only here; Convex just mirrors them for the dashboard.
 const connections = new Map<string, MachineConnection>();
 let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -76,6 +79,7 @@ export interface MachineSocketData {
   expiresAt?: number;
   expiry?: ReturnType<typeof setTimeout>;
   key?: string;
+  revalidationFailures?: number;
   role?: RolePrincipal;
   claim?: ApiResource;
   stage?: { projectId: string; stageId: string };
@@ -143,7 +147,23 @@ export function isMachineUpgrade(request: Request): boolean {
 export const machineWebSocketHandler: Bun.WebSocketHandler<MachineSocketData> =
   {
     maxPayloadLength: MACHINE_MAX_FRAME_BYTES,
-    open: armExpiry,
+    open: function (socket): void {
+      if (socket.data.accountId) {
+        armExpiry(socket);
+
+        return;
+      }
+      // Closing here races the relay's first frame and reaches the daemon as 1006, so a refused
+      // bearer is closed on its first frame, or at this deadline when it sends none.
+      socket.data.expiry = setTimeout(
+        (): void =>
+          socket.close(
+            MACHINE_CLOSE.unauthorized.code,
+            MACHINE_CLOSE.unauthorized.reason,
+          ),
+        UNAUTHORIZED_GRACE_MS,
+      );
+    },
     message: function (socket, raw): void {
       const accountId = socket.data.accountId;
       if (!accountId) {
@@ -641,9 +661,16 @@ async function revalidate(
       accountId: socket.data.accountId,
       error: toErrorMessage(error),
     });
+    const failures = (socket.data.revalidationFailures ?? 0) + 1;
+    socket.data.revalidationFailures = failures;
+    // 1011 is not fatal to the daemon: it reconnects and is judged at the upgrade.
+    if (failures >= MAX_REVALIDATION_FAILURES && !socket.data.closed) {
+      socket.close(1011, "credential check unavailable");
+    }
 
     return;
   }
+  socket.data.revalidationFailures = 0;
   // A refresh that landed meanwhile is the bearer to judge now, not this one.
   if (socket.data.closed || socket.data.authorization !== authorization) {
     return;

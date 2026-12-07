@@ -28,6 +28,7 @@ export type TerminalGatewayData = {
 
 export type MachineGatewayData = {
   kind: "machine";
+  ip: string;
   ticket: Pick<TerminalTicket, "url" | "authorization" | "authorizationHeader">;
 };
 

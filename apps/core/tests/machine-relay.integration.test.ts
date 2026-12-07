@@ -255,6 +255,7 @@ function startDoor(upstreamBaseUrl: string): string {
       }
       const data: MachineGatewayData = {
         kind: "machine",
+        ip: "127.0.0.1",
         ticket: {
           url: machineSocketUrl(upstreamBaseUrl),
           authorization: `Bearer ${token}`,
