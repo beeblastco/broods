@@ -106,7 +106,7 @@ paths:
       tags:
         - Direct API
       summary: Readiness probe
-      description: Unauthenticated dependency check for uptime monitors. The gateway asks JetStream over its NATS connection and asks core, which asks JetStream over its own connection and runs a one-row Convex query with its deploy key. Each check is named by the side that ran it, so `core.nats` is core's connection. A deployment without NATS leaves those checks out. Answers are reused for 5 seconds. Keep Kubernetes probes on `/healthz`, so a dependency outage does not restart pods.
+      description: Unauthenticated dependency check for uptime monitors. The gateway asks JetStream over its NATS connection and asks core, which asks JetStream over its own connection and runs a fresh one-row Convex query with its deploy key. Each check is named by the side that ran it, so `core.nats` is core's connection. A deployment without NATS leaves those checks out. Answers are reused for 5 seconds. Keep Kubernetes probes on `/healthz`, so a dependency outage does not restart pods.
       # checkov:skip=CKV_OPENAPI_5:Uptime monitors call it without credentials. It names dependencies and their state, nothing else.
       security: []
       responses:

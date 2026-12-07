@@ -102,9 +102,10 @@ async function coreChecks(
     );
     const failed = checks.some(([, state]): boolean => state === "down");
     // Core counts only when its answer agrees with itself, so a stray reply stays down.
-    const consistent = response.ok
-      ? body.status === "ok" && checks.length > 0 && !failed
-      : failed;
+    const consistent =
+      response.status === 200
+        ? body.status === "ok" && checks.length > 0 && !failed
+        : response.status === 503 && body.status === "degraded" && failed;
 
     return { core: consistent ? "ok" : "down", ...Object.fromEntries(checks) };
   } catch {

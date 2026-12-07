@@ -281,13 +281,13 @@ if (import.meta.main) {
 }
 
 // NATS is optional for core, so a deployment without it reports Convex alone.
-// Convex is read through core's own deploy key, so a bad key or a dead database reads as down.
+// Convex runs a fresh query through core's own deploy key, so a bad key reads as down.
 async function coreReadiness(): Promise<Checks> {
   const nats = getSharedNatsConn();
   const [natsState, convex] = await Promise.all([
     nats ? checkNats(nats) : undefined,
     checkAnswer((): Promise<null> =>
-      adminQuery(internal.runtimeLookups.readinessPing, {}),
+      adminQuery(internal.runtimeLookups.readinessPing, { nonce: Date.now() }),
     ),
   ]);
 

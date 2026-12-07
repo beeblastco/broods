@@ -8335,7 +8335,12 @@ export declare const internal: {
         updatedAt: number;
       } | null
     >;
-    readinessPing: FunctionReference<"query", "internal", {}, null>;
+    readinessPing: FunctionReference<
+      "query",
+      "internal",
+      { nonce: number },
+      null
+    >;
     roleSessionByTokenHash: FunctionReference<
       "query",
       "internal",
