@@ -27,6 +27,8 @@ export interface SandboxControlPlane {
   projectId?: string;
   stageId?: string;
   sandboxConfigId?: string;
+  /** The agent this config was resolved for; a registered machine checks it against its list. */
+  agentId?: string;
   name: string;
   specs: SandboxSpecs;
   snapshotId?: string;

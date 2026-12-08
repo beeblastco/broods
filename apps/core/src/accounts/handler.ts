@@ -12,6 +12,7 @@ import {
 import { cloudflareConnection } from "../harness/sandbox/cloudflare-executor.ts";
 import { signTerminalToken } from "../../../cloudflare-sandbox/src/terminal-token.ts";
 import { createSandboxExecutor } from "../harness/sandbox/index.ts";
+import { recheckMachine } from "../harness/sandbox/machine-executor.ts";
 import type { SandboxExecutor } from "../harness/sandbox/types.ts";
 import {
   deleteSandboxInstance,
@@ -192,6 +193,22 @@ async function handleAccountRequest(request: CoreRequest): Promise<Response> {
       request,
     );
     if (mcpServiceResponse) return mcpServiceResponse;
+
+    // The config plane calls this after a computer is revoked, rotated or re-listed.
+    const recheck = rawPath.match(
+      /^\/v1\/sandboxes\/([^/]+)\/machine\/recheck$/,
+    );
+    if (method === "POST" && recheck?.[1]) {
+      if (auth.kind !== "account" || auth.viaServiceToken !== true) {
+        return errorResponse(403, "Forbidden");
+      }
+      await recheckMachine(
+        auth.account.accountId,
+        decodeURIComponent(recheck[1]),
+      );
+
+      return jsonResponse(200, { rechecked: true });
+    }
 
     const selfSandboxLifecycleMatch = rawPath.match(
       /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal)$/,

@@ -72,6 +72,9 @@ describe("routesToAccountManage", () => {
     expect(routesToAccountManage("DELETE", "/v1/accounts/acct_1")).toBe(true);
     expect(routesToAccountManage("DELETE", "/v1/account")).toBe(true);
     expect(routesToAccountManage("POST", "/v1/sandboxes/sbx/exec")).toBe(true);
+    expect(
+      routesToAccountManage("POST", "/v1/sandboxes/sbx/machine/recheck"),
+    ).toBe(true);
     expect(routesToAccountManage("POST", "/v1/sandboxes/sbx/terminate")).toBe(
       true,
     );

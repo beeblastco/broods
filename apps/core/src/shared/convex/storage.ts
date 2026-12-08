@@ -908,6 +908,19 @@ const accountApiKeys: Storage["accountApiKeys"] = {
   },
 };
 
+const machineKeys: Storage["machineKeys"] = {
+  registered: async function (sandboxConfigId) {
+    return await adminQuery(internal.account.machineKeys.registered, {
+      sandboxId: sandboxConfigId,
+    });
+  },
+  resolveByKeyHash: async function (keyHash) {
+    return await adminQuery(internal.account.machineKeys.resolve, {
+      keyHash: keyHash,
+    });
+  },
+};
+
 export const convexStorage: Storage = {
   auditLedger: auditLedger,
   accounts: accounts,
@@ -922,6 +935,7 @@ export const convexStorage: Storage = {
   agentPolicies: agentPolicies,
   accountHooks: accountHooks,
   machineConnections: machineConnections,
+  machineKeys: machineKeys,
   mcp: mcp,
   connections: connections,
   roleSessions: roleSessions,

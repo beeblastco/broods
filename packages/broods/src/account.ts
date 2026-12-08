@@ -124,6 +124,18 @@ export interface WorkspaceFileEntry {
   updatedAt?: string;
 }
 
+/** A computer registered with its own key, which opens only the machine socket. */
+export interface AccountMachine {
+  sandboxId: string;
+  name: string;
+  /** SHA-256 of the registered public key, in hex. */
+  keyId: string;
+  /** Agent ids this computer serves. Starts empty: no agent may use it. */
+  allowedAgents: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** `config` secrets such as `envVars` come back redacted. */
 export interface AccountSandbox {
   accountId: string;
@@ -1116,6 +1128,57 @@ export class BroodsAccountClient {
     );
 
     return result?.deleted ?? false;
+  }
+
+  async listMachines(): Promise<AccountMachine[]> {
+    const result = await this.request<{ machines: AccountMachine[] }>(
+      "GET",
+      "/v1/machines",
+    );
+
+    return result?.machines ?? [];
+  }
+
+  /**
+   * Registers a computer on an account-level machine sandbox with the public key it made
+   * (`createMachineKey`). A registered one is refused unless `rotate` is set, which replaces
+   * the key, keeps the allow list and disconnects the computer.
+   */
+  async registerMachine(
+    sandboxId: string,
+    publicKey: string,
+    options: { rotate?: boolean } = {},
+  ): Promise<AccountMachine> {
+    const path = `/v1/machines/${encodeURIComponent(sandboxId)}`;
+    const result = await this.request<AccountMachine>("PUT", path, {
+      publicKey: publicKey,
+      ...(options.rotate ? { rotate: true } : {}),
+    });
+    if (!result) throw new BroodsAccountApiError("PUT", path, 404, "Not found");
+
+    return result;
+  }
+
+  /** Replaces the list of agent ids a registered computer serves. */
+  async setMachineAgents(
+    sandboxId: string,
+    allowedAgents: string[],
+  ): Promise<AccountMachine | null> {
+    return await this.request<AccountMachine>(
+      "PATCH",
+      `/v1/machines/${encodeURIComponent(sandboxId)}`,
+      { allowedAgents: allowedAgents },
+    );
+  }
+
+  /** Removes the registration and disconnects the computer. The sandbox record stays. */
+  async revokeMachine(sandboxId: string): Promise<boolean> {
+    const result = await this.request<{ revoked: boolean }>(
+      "DELETE",
+      `/v1/machines/${encodeURIComponent(sandboxId)}`,
+    );
+
+    return result?.revoked ?? false;
   }
 
   async suspendSandbox(

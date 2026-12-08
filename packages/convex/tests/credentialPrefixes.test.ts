@@ -200,6 +200,9 @@ describe("a CLI login on the account API", () => {
       ["POST", "/v1/account/connections/chatgpt/start"],
       ["DELETE", "/v1/account/connections/chatgpt"],
       ["POST", "/v1/account/rotate-secret"],
+      ["PUT", "/v1/machines/sbx_missing"],
+      ["PATCH", "/v1/machines/sbx_missing"],
+      ["DELETE", "/v1/machines/sbx_missing"],
       ["PATCH", "/v1/account"],
       ["PUT", "/v1/audit/sink"],
     ] as const) {

@@ -245,6 +245,17 @@ export const accountApiKeysFields = {
   updatedAt: v.number(),
 };
 
+// One registered computer: its key opens only the machine socket, for this one sandbox record.
+export const machineKeysFields = {
+  accountId: v.id("accounts"),
+  sandboxConfigId: v.id("sandboxConfigs"),
+  publicKey: v.string(),
+  keyHash: v.string(),
+  allowedAgents: v.array(v.string()),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+};
+
 export const cliAuthCodesFields = {
   // Only on rows minted without an Approve click; a poll never collects those.
   codeHash: v.optional(v.string()),
@@ -1519,6 +1530,10 @@ export default defineSchema({
     .index("by_keyHash", ["keyHash"])
     .index("by_accountId", ["accountId"])
     .index("by_stageId", ["stageId"]),
+  machineKeys: defineTable(machineKeysFields)
+    .index("by_keyHash", ["keyHash"])
+    .index("by_accountId", ["accountId"])
+    .index("by_sandboxConfigId", ["sandboxConfigId"]),
   cliAuthCodes: defineTable(cliAuthCodesFields)
     .index("by_codeChallenge", ["codeChallenge"])
     .index("by_accountId", ["accountId"])

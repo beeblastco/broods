@@ -8,14 +8,14 @@ export const suite: Suite = {
     {
       name: "second daemon steals occupied slot",
       file: "apps/core/src/harness/sandbox/machine-executor.ts",
-      find: "hello.force !== true &&",
+      find: "(hello.force !== true || socket.data.machine !== undefined) &&",
       replace: "false &&",
     },
     {
       name: "same instance cannot reclaim",
       file: "apps/core/src/harness/sandbox/machine-executor.ts",
-      find: "!(hello.instance && hello.instance === previous.instance)",
-      replace: "true",
+      find: "hello.instance && hello.instance === previous?.instance",
+      replace: "false",
     },
     {
       name: "disk ignores persistence",

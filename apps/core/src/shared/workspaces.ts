@@ -145,6 +145,7 @@ export async function resolveAgentRuntime(
     sandboxId: string,
   ): Promise<ResolvedAgentSandbox> {
     const loaded = await loadSandbox(sandboxId);
+    const plane = loaded.sandbox.controlPlane;
 
     return {
       name: loaded.record.name,
@@ -152,7 +153,12 @@ export async function resolveAgentRuntime(
         ? { description: loaded.record.description }
         : {}),
       sandbox: reservedAgentSandbox(
-        loaded.sandbox,
+        loaded.sandbox.provider === "machine" && plane && identity.agentId
+          ? {
+              ...loaded.sandbox,
+              controlPlane: { ...plane, agentId: identity.agentId },
+            }
+          : loaded.sandbox,
         accountId,
         identity.agentId,
         sandboxId,

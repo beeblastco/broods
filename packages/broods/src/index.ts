@@ -6,6 +6,7 @@ export * from "./observability-contracts.ts";
 export * from "./client.ts";
 export * from "./user-token.ts";
 export * from "./account.ts";
+export * from "./machine-key.ts";
 export * from "./websocket.ts";
 export * from "./contracts.ts";
 export * from "./resources.ts";

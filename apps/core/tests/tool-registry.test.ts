@@ -1768,6 +1768,7 @@ function storageWithCronStore(crons: Partial<Storage["crons"]>): Storage {
     agentPolicies: {} as never,
     accountHooks: {} as never,
     machineConnections: {} as never,
+    machineKeys: {} as never,
     mcp: {} as never,
     connections: {} as never,
     roleSessions: {} as never,

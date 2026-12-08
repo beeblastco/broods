@@ -49,6 +49,34 @@ broods machine my-mac --force   # take the record over from another daemon
 
 The record is released when the daemon exits, so a normal restart never needs `--force`. You need it only after a daemon was killed while its network was down, before the platform notices the dead socket. The daemon exits with the reason when the credential is invalid, the name has no `machine` record, the takeover is refused, or another daemon takes the record.
 
+## A computer with its own key
+
+A daemon on a login can do everything you can. To leave a computer connected for good, register it with its own key instead. The computer makes a key pair and gives Broods only the public half. Each time it connects it signs a short proof that starts with `bmac_`, is good for a minute and for one use, and opens only the machine socket for one sandbox record. Nothing secret is stored on Broods, and a proof that was already used opens nothing.
+
+The `broods machine` command does not take a key yet: this release has the API and the socket, for your own daemon or the SDK. Register the computer on the account, with no project or stage, then name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
+
+```ts
+import { createMachineKey, machineProof } from "broods";
+
+const { sandboxId } = await account.createSandbox({
+  name: "my-mac",
+  config: { provider: "machine", network: { mode: "allow-all" } },
+});
+const key = await createMachineKey(); // keep key.privateKey in a file only you can read
+await account.registerMachine(sandboxId, key.publicKey);
+await account.setMachineAgents(sandboxId, [agentId]);
+const credential = await machineProof(key); // a fresh one for every connection
+```
+
+- The allow list starts empty, and a registered computer serves only the agents on it. An agent off the list gets a tool error and nothing runs. Broods applies a change to a connected computer right away. If that fails, the old list stays until the next check, which runs every minute.
+- An agent in any project of the account reaches the computer by putting the sandbox id in its `sandboxes`.
+- A registered record belongs to its computer. A daemon on a login or the account key is refused there, so nobody stands in for the computer and skips its list.
+- `registerMachine` on a registered computer is refused. Pass `{ rotate: true }` to replace the key and keep the list. `revokeMachine` removes the registration. Both close the open socket, and the daemon exits instead of reconnecting.
+- A registered computer never takes the record from another daemon, so `--force` is refused for it.
+- A registered sandbox cannot be switched to another provider. Revoke the computer first.
+- `createMachineKey` keeps the private key in software, so anyone who can read its file can copy it. A key held in hardware cannot be copied: implement `MachineKey` with a `sign` that asks the hardware, such as the Secure Enclave on a Mac, for a P-256 signature.
+- A registration belongs to the organization, not to the person who made it. It stays when that member leaves, so rotate or revoke a computer whose key a departing member could have copied. Deleting the sandbox, or changing its provider, revokes its registration.
+
 ## Computer use
 
 Start the daemon with `--computer` and agents on this sandbox also get a `computer` tool for screenshots of the main display, mouse and keyboard. It takes the action names of Anthropic's computer-use tool, such as `screenshot`, `left_click`, `type`, `key`, `scroll` and `zoom`, as a plain tool, so any model provider can call it.

@@ -121,7 +121,7 @@ private def listMcpTools (call : Json) : Prog Json := do
     return ← Prog.effect "testOverrides.listTools" [connection]
   let record := field connection "record"
   if field record "transport" == toJson "machine" && !truthy (field connection "sandbox") then
-    let tools ← Prog.effect "runMachineMcpList" [record]
+    let tools ← Prog.effect "runMachineMcpList" [record, field connection "agentId"]
     everyTool (str (field record "name")) (items tools)
     return tools
   let (listingFn, listingArgs) := listingCall connection onCpuUsec

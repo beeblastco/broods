@@ -42,13 +42,14 @@ These keys are yours to hold. Use the narrowest one that works.
 
 The rest are issued for you and expire or follow your membership:
 
-| Credential           | Prefix  | Use it for                                        | Never                                              |
-| -------------------- | ------- | ------------------------------------------------- | -------------------------------------------------- |
-| CLI login            | `bcli_` | Your own machine                                  | Share it                                           |
-| Role session         | `bsts_` | Handing a tool or agent narrow API access         | Expect it to outlive 12 hours                      |
-| Stage session ticket | `bdts_` | Minted for you by the dashboard and `broods logs` | Store it. It lasts 15 minutes.                     |
-| Run token            | `brt_`  | Sandbox code reading its agent's runs             | Start a run with it, or expect it past the run     |
-| User token           | `buat_` | Telling a run which of your users is calling      | Mint it in a browser. It lasts 60 minutes at most. |
+| Credential           | Prefix  | Use it for                                                                         | Never                                              |
+| -------------------- | ------- | ---------------------------------------------------------------------------------- | -------------------------------------------------- |
+| CLI login            | `bcli_` | Your own machine                                                                   | Share it                                           |
+| Role session         | `bsts_` | Handing a tool or agent narrow API access                                          | Expect it to outlive 12 hours                      |
+| Stage session ticket | `bdts_` | Minted for you by the dashboard and `broods logs`                                  | Store it. It lasts 15 minutes.                     |
+| Run token            | `brt_`  | Sandbox code reading its agent's runs                                              | Start a run with it, or expect it past the run     |
+| Machine proof        | `bmac_` | [Keeping one computer connected](sandboxes/machine.md#a-computer-with-its-own-key) | Use it as an API key. It opens one socket, once.   |
+| User token           | `buat_` | Telling a run which of your users is calling                                       | Mint it in a browser. It lasts 60 minutes at most. |
 
 Every Broods credential starts with `b`, so you and a secret scanner can tell it from another vendor's key.
 

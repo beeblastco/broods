@@ -32,6 +32,7 @@ import {
   MACHINE_ACCOUNT_SECRET,
   MACHINE_SANDBOX_ID,
   machineExecutorConfig,
+  machineKeyProof,
   machineMcpRecord,
   machineStorage,
   startMachineCore,
@@ -80,6 +81,41 @@ test("the CLI daemon runs bash on this machine through the gateway relay", async
   expect(result.ok).toBe(true);
   expect(result.stdout).toBe(`relay=yes host=${hostname()}\n`);
   expect(lines).toContain("$ echo relay=$RELAY host=$(hostname)");
+
+  controller.abort();
+  await daemon;
+});
+
+test("a registered computer's daemon connects on its own key and serves an agent on its list", async () => {
+  setStorageForTests(machineStorage([], { allowedAgents: ["agent_ok"] }));
+  const lines: string[] = [];
+  const controller = daemonController();
+  const daemon = runMachineDaemon({
+    credential: machineKeyProof,
+    baseUrl: startDoor(coreUrl()),
+    cwd: "/tmp",
+    log: (line) => lines.push(line),
+    sandbox: "my-mac",
+    signal: controller.signal,
+  });
+  await waitFor(() =>
+    lines.includes(`connected as my-mac (${MACHINE_SANDBOX_ID})`),
+  );
+  const config = machineExecutorConfig();
+
+  const result = await new MachineSandboxExecutor({
+    ...config,
+    controlPlane: config.controlPlane && {
+      ...config.controlPlane,
+      agentId: "agent_ok",
+    },
+  }).run({
+    code: "echo host=$(hostname)",
+    timeoutSeconds: 10,
+    outputLimitBytes: 4096,
+  });
+
+  expect(result.stdout).toBe(`host=${hostname()}\n`);
 
   controller.abort();
   await daemon;

@@ -3157,6 +3157,89 @@ export declare const internal: {
         { isDone: boolean; patched: number }
       >;
     };
+    machineKeys: {
+      issue: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          keyHash: string;
+          publicKey: string;
+          rotate: boolean;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        {
+          machine: {
+            allowedAgents: Array<string>;
+            createdAt: number;
+            keyId: string;
+            name: string;
+            sandboxConfigId: Id<"sandboxConfigs">;
+            updatedAt: number;
+          } | null;
+          outcome: "created" | "rotated" | "exists" | "taken";
+        }
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<{
+          allowedAgents: Array<string>;
+          createdAt: number;
+          keyId: string;
+          name: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+          updatedAt: number;
+        }>
+      >;
+      recheck: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; sandboxConfigId: Id<"sandboxConfigs"> },
+        null
+      >;
+      registered: FunctionReference<
+        "query",
+        "internal",
+        { sandboxId: string },
+        boolean
+      >;
+      resolve: FunctionReference<
+        "query",
+        "internal",
+        { keyHash: string },
+        {
+          accountId: Id<"accounts">;
+          allowedAgents: Array<string>;
+          publicKey: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        } | null
+      >;
+      revoke: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; sandboxConfigId: Id<"sandboxConfigs"> },
+        boolean
+      >;
+      setAllowedAgents: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          allowedAgents: Array<string>;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        {
+          allowedAgents: Array<string>;
+          createdAt: number;
+          keyId: string;
+          name: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+          updatedAt: number;
+        } | null
+      >;
+    };
     mcp: {
       agentEntries: FunctionReference<
         "query",

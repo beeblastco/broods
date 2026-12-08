@@ -356,7 +356,7 @@ private def callMcpToolResult (call : Json) : Prog Json := do
   if field record "transport" == toJson "machine" then
     let sandbox := field connection "sandbox"
     let relayed ← if nil sandbox then
-        Prog.effect "runMachineMcpCall" [record, toolName, args]
+        Prog.effect "runMachineMcpCall" [record, toolName, args, field connection "agentId"]
       else
         Prog.effect "sandboxMcpRequest"
           [sandbox, field record "name",

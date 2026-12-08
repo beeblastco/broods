@@ -40,6 +40,7 @@ import { handleHookRoute } from "./routes/hooks";
 import { handleMcpRoute, handleMcpUploadsRoute } from "./routes/mcp";
 import { handlePolicyConfigRoute } from "./routes/policies";
 import { handleAssumeRoleRoute, handleRoleRoute } from "./routes/roles";
+import { handleMachineRoute } from "./routes/machines";
 import { handleSandboxConfigRoute } from "./routes/sandboxes";
 import {
   auditActorForAuth,
@@ -75,9 +76,10 @@ type ConfigRoute =
   | { kind: "env"; name?: string }
   | { kind: "audit"; leaf: AuditLeaf }
   | { kind: "usage" }
-  | { kind: "roles"; roleId?: string };
+  | { kind: "roles"; roleId?: string }
+  | { kind: "machines"; sandboxId?: string };
 
-type ResourceRoute = Exclude<ConfigRoute, { kind: "roles" }>;
+type ResourceRoute = Exclude<ConfigRoute, { kind: "roles" | "machines" }>;
 
 export const handle = httpAction(async (ctx, req): Promise<Response> =>
   withRequestId(
@@ -135,6 +137,24 @@ async function handleConfigRequest(
       }
 
       return await handleRoleRoute(ctx, req, account._id, actor, route.roleId);
+    }
+
+    // Registering a computer hands out a shell on it.
+    if (route.kind === "machines") {
+      if (accountAuth.kind !== "account") {
+        return jsonError(
+          403,
+          "Registering a computer requires the account key",
+        );
+      }
+
+      return await handleMachineRoute(
+        ctx,
+        req,
+        account._id,
+        actor,
+        route.sandboxId,
+      );
     }
 
     // Carried to the routes whose writes must not point at another stage.
@@ -383,6 +403,7 @@ function managesCredentials(method: string, pathname: string): boolean {
     method !== "GET" &&
     (pathname === "/v1/roles" ||
       pathname.startsWith("/v1/roles/") ||
+      pathname.startsWith("/v1/machines/") ||
       pathname === "/v1/account/assume-role" ||
       pathname.startsWith("/v1/account/connections/") ||
       pathname === "/v1/account" ||
@@ -461,6 +482,13 @@ function parseCollectionRoute(pathname: string): ConfigRoute | null {
     return {
       kind: "policies",
       ...(policies[1] ? { policyId: decodeURIComponent(policies[1]) } : {}),
+    };
+
+  const machines = pathname.match(/^\/v1\/machines(?:\/([^/]+))?$/);
+  if (machines)
+    return {
+      kind: "machines",
+      ...(machines[1] ? { sandboxId: decodeURIComponent(machines[1]) } : {}),
     };
 
   const roles = pathname.match(/^\/v1\/roles(?:\/([^/]+))?$/);

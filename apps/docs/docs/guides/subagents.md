@@ -75,7 +75,7 @@ A parent can only message or stop children its conversation started, in this tur
 
 - The parent's policies and denied tools, on top of its own. A channel that withholds `bash` from the parent withholds it from every child.
 - The same channel and user identity for policy checks.
-- A predefined child keeps its own workspaces. A virtual child uses the parent's config, including its tools and hooks, on `subagent.model` when set.
+- A predefined child keeps its own workspaces. A virtual child uses the parent's config, including its tools and hooks, on `subagent.model` when set. A [registered computer](sandboxes/machine.md#a-computer-with-its-own-key) refuses a virtual child, which runs under its own id and is not on the allow list.
 - Tool approval settings. A child that inherits approval currently fails, so turn approval off on the parent's tools when you use subagents.
 
 ## Watching a child live

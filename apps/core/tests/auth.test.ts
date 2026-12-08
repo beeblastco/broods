@@ -160,6 +160,12 @@ describe("resolveBearerAuth", () => {
     expect(auth).toEqual({ kind: "admin" });
   });
 
+  it("refuses a machine proof: only the machine socket resolves one", async () => {
+    expect(
+      await resolveBearerAuth({ authorization: "Bearer bmac_some-machine" }),
+    ).toBeNull();
+  });
+
   it("resolves an account by secret hash", async () => {
     const auth = await resolveBearerAuth({
       authorization: "Bearer bask_known-secret",
