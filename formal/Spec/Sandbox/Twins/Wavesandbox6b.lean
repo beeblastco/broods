@@ -94,6 +94,28 @@ def armExpiry (call : Json) : Prog Json := do
     return undef
   | _, _ => Prog.unsupported "a clock that is not an integer"
 
+private def closeRegistered : List Json :=
+  [toJson (4401 : Nat), toJson "sandbox is registered to a computer, only its key connects"]
+
+/-- What `revalidate` learned before it judges the socket. -/
+private structure Lookup where
+  auth : Json := Json.null
+  machine : Json := undef
+  registered : Bool := false
+
+/-- The lookups of `revalidate`: a computer's key re-reads its row, a login re-resolves and asks
+whether its record was registered to a computer since. -/
+private def lookUp (data authorization : Json) : Prog Lookup := do
+  if !isUndef (field data "machine") then
+    let machine ← Prog.effect "resolveMachineKey" [authorization, toJson false]
+    return { machine := machine }
+  let auth ← Prog.effect "resolveBearerAuth" [Json.mkObj [("authorization", authorization)]]
+  let held := field (field data "claim") "id"
+  if isUndef held then return { auth := auth }
+  let _ ← Prog.effect "getStorage" []
+  let registered ← Prog.effect "getStorage().machineKeys.registered" [held]
+  return { auth := auth, registered := truthy registered }
+
 /-- `revalidate`. `closed` is read as the code read it, after the lookup. The other `socket.data`
 fields are as they stood at entry, so a credential refreshed during the lookup is not modelled. -/
 def revalidate (call : Json) : Prog Json := do
@@ -101,13 +123,26 @@ def revalidate (call : Json) : Prog Json := do
   let data := socketData socket
   let storedAuth := field data "authorization"
   let authorization := if isUndef storedAuth then toJson "" else storedAuth
-  match ← Prog.attempt "resolveBearerAuth" [Json.mkObj [("authorization", authorization)]] with
-  | .pending => Prog.unsupported "the lookup never finished"
-  | .threw error _ =>
-    let _ ← Prog.effect "toErrorMessage" [error]
-    return undef
-  | .ok auth =>
+  let pinned := field data "machine"
+  let checks := field data "checks"
+  let check := (asInt checks).getD 0 + 1
+  Prog.setChanged "args.0.data.checks" checks (toJson check)
+  let looked ← Prog.catchFail ((lookUp data authorization).bind fun found => pure (some found))
+    fun error => do
+      let _ ← Prog.effect "toErrorMessage" [error]
+      pure none
+  match looked with
+  | none => return undef
+  | some found =>
     if Twin.abortedRead call 0 then return undef
+    if !isUndef pinned &&
+        same (field found.machine "sandboxConfigId") (field pinned "sandboxConfigId") then
+      Prog.setChanged "args.0.data.machine" pinned found.machine
+      return undef
+    if found.registered then
+      let _ ← Prog.effect "socket.close" closeRegistered
+      return undef
+    let auth := found.auth
     let claim := field data "claim"
     let kind := field auth "kind"
     let accountMatches :=

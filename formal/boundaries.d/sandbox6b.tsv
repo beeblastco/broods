@@ -6,3 +6,5 @@ external	^response\.text$	Web Response body read; the text is passed to the pars
 external	^waitUntil$	Runtime hook that keeps a promise alive; the twin only checks it was handed the cleanup.
 external	^crypto\.randomUUID$	Random id supplied by the host; the twin composes the sandbox id from it.
 external	^reservePlatformSandbox$	Mocked in some executor tests; the twin checks provider, account and key and treats the id it returns as the reservation.
+external	^crypto\.subtle\.(importKey|verify)$	WebCrypto checks the signature; the twin checks the key bytes, the message and the signature it is handed.
+external	^getStorage\(\)\.machineKeys\.(resolveByKeyHash|registered)$	Storage is the database boundary; the twin checks the key hash or sandbox id asked for.

@@ -155,16 +155,22 @@ private def requestHeader (request : Json) (name : String) : String :=
   | some pair => str (Twin.arg pair 1)
   | none => ""
 
-/-- `upgradeMachineSocket`: what the socket may do is decided here, from the bearer alone. -/
+/-- `upgradeMachineSocket`: what the socket may do is decided here, from the bearer alone. A
+computer's key is tried first, and the general resolver is not asked about one that held. -/
 private def upgradeMachineSocket (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let authorization := toJson (requestHeader request "authorization")
-  let auth ← Prog.effect "resolveBearerAuth" [Json.mkObj [("authorization", authorization)]]
+  let machine ← Prog.effect "resolveMachineKey" [authorization, toJson true]
+  let auth ← if truthy machine then pure Json.null else
+    Prog.effect "resolveBearerAuth" [Json.mkObj [("authorization", authorization)]]
   let kind := str (field auth "kind")
   let accountId := field (field auth "account") "accountId"
   let ticket := field auth "stageTicket"
   let data : List (String × Json) :=
-    if kind == "account" then
+    if truthy machine then
+      [("accountId", field machine "accountId"), ("authorization", authorization),
+       ("machine", machine)]
+    else if kind == "account" then
       [("accountId", accountId), ("authorization", authorization)]
     else if kind == "role" then
       let role := field auth "role"

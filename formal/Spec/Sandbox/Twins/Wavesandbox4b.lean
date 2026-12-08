@@ -388,7 +388,10 @@ private def machineComputerAction (call : Json) : Prog Json := do
   let connection ← Prog.effect "connectedMachine" [Twin.callArg call 0]
   if !truthy (field connection "computer") then
     let name := str (field connection "name")
-    return ← fail s!"computer use is off on machine sandbox \"{name}\". Restart it with `broods machine {name} --computer`."
+    let error ← Prog.effect "new ClientError"
+      [jsStr s!"computer use is off on machine sandbox \"{name}\". Restart it with `broods machine {name} --computer`.",
+       jsStr "conflict"]
+    return ← Prog.fail error
   let id ← Prog.effect "crypto.randomUUID"
   let duration := field input "duration"
   let some seconds := (if nullish duration then some 0 else wholeNumber duration)
@@ -400,7 +403,7 @@ private def machineComputerAction (call : Json) : Prog Json := do
 
 private def machineMcpCall (call : Json) : Prog Json := do
   let record := Twin.callArg call 0
-  let connection ← Prog.effect "machineServingMcp" [record]
+  let connection ← Prog.effect "machineServingMcp" [record, Twin.callArg call 3]
   let id ← Prog.effect "crypto.randomUUID"
   let reply ← Prog.effect "sendFrame" [connection, Json.mkObj
     [("type", jsStr "mcp-call"), ("id", id), ("server", field record "name"),
@@ -413,7 +416,7 @@ private def machineMcpCall (call : Json) : Prog Json := do
 
 private def machineMcpList (call : Json) : Prog Json := do
   let record := Twin.callArg call 0
-  let connection ← Prog.effect "machineServingMcp" [record]
+  let connection ← Prog.effect "machineServingMcp" [record, Twin.callArg call 1]
   let id ← Prog.effect "crypto.randomUUID"
   let reply ← Prog.effect "sendFrame" [connection, Json.mkObj
     [("type", jsStr "mcp-list"), ("id", id), ("server", field record "name")], toJson (60000 : Nat)]

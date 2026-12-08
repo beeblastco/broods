@@ -181,6 +181,11 @@ private def sandboxNeighbours (call : Json) : Prog Json := do
 
 private def connections (call : Json) : Json := Twin.moduleValue call "connections"
 
+/-- Throws the `ClientError` a caller can act on: the computer is absent or does not serve this. -/
+private def conflict (message : String) : Prog Json := do
+  let error ← Prog.effect "new ClientError" [toJson message, toJson "conflict"]
+  throw error
+
 /-- `connectedMachine`. -/
 private def connectedMachine (call : Json) : Prog Json := do
   let plane := field (Twin.callArg call 0) "controlPlane"
@@ -190,10 +195,12 @@ private def connectedMachine (call : Json) : Prog Json := do
   else
     let key ← Prog.effect "registryKey" [field plane "accountId", sandboxConfigId]
     match mapGet (connections call) (str key) with
-    | some connection => pure connection
+    | some connection =>
+      let _ ← Prog.effect "assertAgentAllowed" [connection, field plane "agentId"]
+      pure connection
     | none =>
       let name := str (field plane "name")
-      Prog.throwError "Error"
+      conflict
         s!"machine sandbox \"{name}\" is not connected. Run `broods machine {name}` on that computer."
 
 /-- `isMachineConnected`. -/
@@ -206,24 +213,26 @@ private def isMachineConnected (call : Json) : Prog Json := do
     let key ← Prog.effect "registryKey" [field plane "accountId", sandboxConfigId]
     pure (toJson (mapGet (connections call) (str key)).isSome)
 
-/-- `machineServingMcp`. `socket.data.accountId` is not recorded; `claimSandbox` sets
-`ref.accountId` from the same value, so the twin reads that. -/
+/-- `machineServingMcp`: the row's own stage first, then the account-level record. -/
 private def machineServingMcp (call : Json) : Prog Json := do
   let record := Twin.callArg call 0
   let sandbox := if nullish (field record "sandbox") then "" else str (field record "sandbox")
-  let found := (mapEntries (connections call)).find? fun entry =>
-    field (field entry.2 "ref") "accountId" == field record "accountId" &&
-      str (field entry.2 "name") == sandbox
+  let named := ((mapEntries (connections call)).map (·.2)).filter fun entry =>
+    field (Twin.field (field entry "socket") "data") "accountId" == field record "accountId" &&
+      str (field entry "name") == sandbox
+  let found := (named.find? fun entry => field entry "stageId" == field record "stageId").orElse
+    fun _ => named.find? fun entry => undef (field entry "stageId")
   match found with
   | none =>
-    Prog.throwError "Error"
+    conflict
       s!"machine sandbox \"{sandbox}\" is not connected. Run `broods machine {sandbox} --mcp <file>` on that computer."
-  | some (_, connection) =>
+  | some connection =>
+    let _ ← Prog.effect "assertAgentAllowed" [connection, Twin.callArg call 1]
     let name := str (field record "name")
     if setHas (field connection "mcp") name then
       pure connection
     else
-      Prog.throwError "Error"
+      conflict
         s!"machine sandbox \"{sandbox}\" does not serve MCP server \"{name}\". Add it under mcpServers in its --mcp file."
 
 /-- `settleReply`: an unknown request only logs. -/

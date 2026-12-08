@@ -48,8 +48,8 @@ def configPath (m : String) (p : List String) : Bool :=
   | ["", "v1", "usage"] => m == "GET"
   | ["", "v1", "audit", "sink"] => ["GET", "PUT", "DELETE"].contains m
   | ["", "v1", "workspaces", a, "files"] | ["", "v1", "crons", a, "runs"] => segment a
-  | ["", "v1", r] => ["skills", "mcp", "hooks", "workspaces", "sandboxes", "policies", "roles", "channels", "crons"].contains r
-  | ["", "v1", r, a] => segment a && ["skills", "mcp", "hooks", "workspaces", "sandboxes", "policies", "roles", "channels", "crons"].contains r
+  | ["", "v1", r] => ["skills", "mcp", "hooks", "workspaces", "sandboxes", "machines", "policies", "roles", "channels", "crons"].contains r
+  | ["", "v1", r, a] => segment a && ["skills", "mcp", "hooks", "workspaces", "sandboxes", "machines", "policies", "roles", "channels", "crons"].contains r
   | _ => false
 
 def routeMatches (m path : String) (r : Route) : Bool :=
@@ -263,6 +263,7 @@ def coreAccountRoute (method path : String) : Bool :=
   | ["", "v1", "accounts", a] => segment a && m == "DELETE"
   | ["", "v1", "account"] => m == "DELETE"
   | ["", "v1", "mcp-service", "rpc"] => m == "POST"
+  | ["", "v1", "sandboxes", a, "machine", "recheck"] => segment a && m == "POST"
   | ["", "v1", "sandboxes", a, action] => segment a && m == "POST" &&
       ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal"].contains action
   | _ => false
