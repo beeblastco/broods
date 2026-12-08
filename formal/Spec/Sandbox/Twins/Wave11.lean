@@ -69,6 +69,14 @@ private def daytonaErrorClasses : List String :=
 /-- `V0_GONE_CODES`. -/
 private def v0GoneCodes : List String := ["V0_SANDBOX_NOT_FOUND", "V0_SANDBOX_NOT_IMPORTABLE"]
 
+/-- `isV0Gone`: a `DaytonaError` whose code is one of the v0 bridge answers. -/
+private def isV0Gone (error : Json) : Prog Bool := do
+  let thrown := field error "$error"
+  if !v0GoneCodes.contains (str (field (field thrown "fields") "code")) then return false
+  if !daytonaErrorClasses.contains (str (field thrown "$class")) then
+    return ← Prog.unsupported "whether this error class extends DaytonaError"
+  return true
+
 /-- `#create`: SDK capacity codes become a capacity error, anything else passes through. -/
 private def create (client createArg : Json) : Prog Json := do
   let registryImage := field createArg "registryImage"
@@ -200,19 +208,24 @@ already has an idle expiry. -/
 private def idleAfterJobs (cfg sandbox : Json) (dir : String) : Prog Unit := do
   let policy := field sandbox "lifecyclePolicy"
   if !nullish policy && !undef (field policy "idleExpirySeconds") then return
-  let script ← Prog.effect "liveJobCountScript" [jsStr dir]
-  let output ← shell script
-  let trimmed := (str output).trimAscii.toString
-  -- `Number(text) > 0`: empty is 0, and text with no digit is NaN unless it spells Infinity.
-  let positive ← if trimmed.isEmpty then pure false
-    else if trimmed.all Char.isDigit then pure (trimmed.toNat?.getD 0 > 0)
-    else if ["Infinity", "+Infinity"].contains trimmed then pure true
-    else if trimmed == "-Infinity" || !trimmed.any Char.isDigit then pure false
-    else Prog.unsupported "a job count that is not plain digits"
-  if positive then return
-  let idle ← Prog.effect "idleExpirySeconds" [cfg]
-  let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
-    [Json.mkObj [("idleExpirySeconds", idle), ("onIdleTimeout", jsStr "stop")]]
+  -- A failure is only logged: the next call tries again.
+  catching
+    (do
+      let script ← Prog.effect "liveJobCountScript" [jsStr dir]
+      let output ← shell script
+      let trimmed := (str output).trimAscii.toString
+      -- `Number(text) > 0`: empty is 0, and text with no digit is NaN unless it spells Infinity.
+      let positive ← if trimmed.isEmpty then pure false
+        else if trimmed.all Char.isDigit then pure (trimmed.toNat?.getD 0 > 0)
+        else if ["Infinity", "+Infinity"].contains trimmed then pure true
+        else if trimmed == "-Infinity" || !trimmed.any Char.isDigit then pure false
+        else Prog.unsupported "a job count that is not plain digits"
+      if positive then return
+      let idle ← Prog.effect "idleExpirySeconds" [cfg]
+      let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
+        [Json.mkObj [("idleExpirySeconds", idle), ("onIdleTimeout", jsStr "stop")]])
+    fun error => do
+      let _ ← Prog.effect "toErrorMessage" [error]
 
 /-- `#reconnect`: waits for a sandbox on its way up, resumes a paused or pausing one, refuses a dead
 one and starts any other, re-arms its wall-clock stop past halfway, then restores the idle stop if
@@ -221,12 +234,9 @@ private def reconnect (cfg externalId : Json) (dir : String) : Prog Json := do
   let sandbox ← match ← Prog.attempt "client .get" [externalId] with
     | .ok sandbox => pure sandbox
     | .threw error _ => do
-      let thrown := field error "$error"
-      if !v0GoneCodes.contains (str (field (field thrown "fields") "code")) then
-        return ← Prog.fail error
-      if !daytonaErrorClasses.contains (str (field thrown "$class")) then
-        return ← Prog.unsupported "whether this error class extends DaytonaError"
-      return ← Prog.fail (← Prog.effect "new SandboxGoneError" [field thrown "message"])
+      if !truthy (← Prog.effect "isV0Gone" [error]) then return ← Prog.fail error
+      let message ← Prog.effect "toErrorMessage" [error]
+      return ← Prog.fail (← Prog.effect "new SandboxGoneError" [message])
     | .pending => return ← Prog.unsupported "client.get never settled"
   -- A real SDK Sandbox serves state and lifecyclePolicy from getters that wait, start and resume
   -- refresh, so the recorded answer says nothing past the call; a plain double stays as recorded.
@@ -400,6 +410,8 @@ private def runBackground (call : Json) : Prog Json := do
     [script, Json.mkObj [("env", Tools.spread base extra)]]
   if !truthy (← Prog.effect "exitedCleanly" [response]) then
     return ← fail (printed response "failed to launch background job")
+  let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
+    [Json.mkObj [("idleExpirySeconds", toJson disabled)]]
   return Json.mkObj [("jobId", jobId), ("externalId", field sandbox "id")]
 
 /-- The `() => daytonaSpecs(sandbox)` callback, entered when the meter reads the specs. -/
@@ -494,7 +506,8 @@ private def release (call : Json) : Prog Json := do
         let _ ← Prog.effect "daytonaClient(this.#config).delete" [externalId])
       fun error => do
         let gone ← Prog.effect "isSandboxGoneError" [error]
-        if !truthy gone then Prog.fail error
+        if truthy gone then return
+        if !truthy (← Prog.effect "isV0Gone" [error]) then Prog.fail error
   ignoring "deleteSandboxInstance" [daytona, key, accountOf cfg, externalId]
   return nothing
 
@@ -653,6 +666,8 @@ def twins : List Spec.Twin :=
    Twin.traced (source "jobLogs") jobLogs,
    Twin.traced (source "stopJob") stopJob,
    Twin.traced (source "release") release,
+   Twin.traced "apps/core/src/harness/sandbox/daytona-executor.ts#isV0Gone"
+     (fun call => do return toJson (← isV0Gone (Twin.callArg call 0))),
    Twin.traced (source "snapshot") snapshot,
    Twin.traced (wdSource "jobStatus") wdJobStatus,
    Twin.traced (wdSource "jobLogs") wdJobLogs,
