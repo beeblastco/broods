@@ -822,7 +822,10 @@ private def formatEnvironmentPrompt (call : Json) : Prog Json :=
      s!"replies go to: {str (field env "channel")}"] ++
     (if targets.isEmpty then [] else
       "bash runs in exactly one place: pass workspace or sandbox, or neither for the default. A sandbox wins over a workspace." :: targets) ++
-    (arr (field env "machine")).map str ++ ["</environment>"])))
+    (arr (field env "machine")).map str ++
+    (if field env "toolCallsPruned" == Json.bool true then
+      ["history: earlier tool calls and their results are pruned to save tokens. Your earlier replies came from that real output, so they stand; run a tool again for the current state."]
+     else []) ++ ["</environment>"])))
 
 private def formatSubagentSystemPrompt (args : Json) : Json :=
   let agents := arr (Twin.arg args 0)

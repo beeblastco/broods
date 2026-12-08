@@ -361,6 +361,38 @@ describe("session system context", () => {
     expect(await environmentAfter(earlierTurn)).toContain(
       "earlier tool calls and their results are pruned",
     );
+    const providerExecuted: StoredRow = {
+      cursor: "2",
+      event: {
+        ...envelope,
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call_1",
+              toolName: "web_search",
+              input: { query: "time" },
+              providerExecuted: true,
+            },
+            {
+              type: "tool-result",
+              toolCallId: "call_1",
+              toolName: "web_search",
+              output: { type: "text", value: "17:30" },
+            },
+          ],
+        },
+      },
+    };
+    expect(
+      await environmentAfter([
+        earlierTurn[0]!,
+        providerExecuted,
+        earlierTurn[3]!,
+        earlierTurn[4]!,
+      ]),
+    ).toContain("earlier tool calls and their results are pruned");
     expect(
       await environmentAfter([earlierTurn[0]!, earlierTurn[3]!]),
     ).not.toContain("pruned");

@@ -105,7 +105,8 @@ def environmentText (call : Json) : Prog Json := do
       [("now", Json.mkObj [("$date", now)]),
        ("channel", channel),
        ("bashTargets", bashTargets),
-       ("machine", Twin.param call 0)]]
+       ("machine", Twin.param call 0),
+       ("toolCallsPruned", thisField call "historyToolCallsPruned")]]
 
 /-- `Session.secretValues` -/
 def secretValues (call : Json) : Prog Json := do

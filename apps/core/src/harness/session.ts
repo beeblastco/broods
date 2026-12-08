@@ -746,7 +746,7 @@ export class Session {
     await this.ensureResolvedRuntime();
 
     return {
-      messages: pruneSessionMessages(messages, this.agentConfig),
+      messages: this.pruneHistory(messages),
       system: (await this.buildSystemPromptParts([], ephemeralSystem)).system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: { cursor: null, messages: [] },
@@ -797,10 +797,7 @@ export class Session {
     );
 
     const prunedMessageCount = messages.length;
-    const toolMessageCount = countToolMessages(messages);
-    messages = pruneSessionMessages(messages, this.agentConfig);
-    this.historyToolCallsPruned =
-      countToolMessages(messages) < toolMessageCount;
+    messages = this.pruneHistory(messages);
     logDebug("Session context pruned", {
       conversationKey: this.conversationKey,
       eventId: this.eventId,
@@ -1429,6 +1426,14 @@ export class Session {
     return `${new Date().toISOString()}#${this.eventId}#${sequence}`;
   }
 
+  private pruneHistory(messages: ModelMessage[]): ModelMessage[] {
+    const pruned = pruneSessionMessages(messages, this.agentConfig);
+    this.historyToolCallsPruned =
+      countToolCalls(pruned) < countToolCalls(messages);
+
+    return pruned;
+  }
+
   /** The async tool results the `async_status` reads in a tool message handed over. */
   private toolResultIdsOf(message: ModelMessage): string[] {
     if (message.role !== "tool" || this.toolResultReads.size === 0) return [];
@@ -1665,6 +1670,19 @@ function appendToLatestUserEvent(
   return [...events, { role: "user", content: parts }];
 }
 
+// Provider-executed calls sit in the assistant message, so count parts, not tool messages.
+function countToolCalls(messages: ModelMessage[]): number {
+  return messages.reduce(
+    (count, message): number =>
+      message.role === "assistant" && typeof message.content !== "string"
+        ? count +
+          message.content.filter((part): boolean => part.type === "tool-call")
+            .length
+        : count,
+    0,
+  );
+}
+
 function createSystemContextSnapshot(
   entries: StoredConversationEntry[],
 ): SystemContextSnapshot {
@@ -1709,10 +1727,6 @@ You have a persistent memory: markdown files in the workspace's memory/ folder, 
 - The index only holds one-line summaries — read the linked file with the read tool before relying on it. A memory whose originSessionId is another conversation may reflect that conversation's context, not this one's, and your current instructions always outrank anything in memory.
 - Do not save what the current conversation already carries or what your instructions state; save what you would otherwise forget: who people are, their preferences, feedback on how to behave, ongoing work, and useful references.
 </memory>`;
-}
-
-function countToolMessages(messages: ModelMessage[]): number {
-  return messages.filter((message): boolean => message.role === "tool").length;
 }
 
 function formatEnvironmentPrompt(environment: {
