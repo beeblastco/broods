@@ -1,7 +1,7 @@
 # `@broods/ai-sdk-sandbox`
 
 This package adapts an injected Broods sandbox driver to the experimental
-`HarnessV1SandboxProvider` contract in `@ai-sdk/harness@1.0.47`. The bounded
+`HarnessV1NetworkSandboxSession` contract in `@ai-sdk/harness`. The bounded
 Workdir and Lambda MicroVM drivers in `apps/core/src/harness/sandbox/` import it,
 and `apps/core/src/harness/ai-sdk-harness/` constructs Claude Code, Codex, Deep
 Agents, OpenCode, and Pi `HarnessAgent` instances with those drivers. The Broods
@@ -29,7 +29,8 @@ const driver: BroodsSandboxDriver = createCoreHarnessDriver(
 );
 const sandbox = createBroodsSandbox({ driver });
 
-// Core passes `sandbox` to the selected AI SDK Harness adapter.
+// Core opens a session with `sandbox.createSession()`, passes it to
+// `agent.createSession({ sandboxSession })`, and destroys it itself.
 ```
 
 The driver creates or resumes a `BroodsSandboxDriverSession`. A create result
@@ -51,6 +52,8 @@ alone.
 
 - `createSession` returns an adapter-owned session. `stop` and `destroy` are
   idempotent at the adapter boundary and invoke each driver operation at most once.
+- The caller owns that session: destroying the Harness agent session does not
+  destroy it, so destroy it after the agent session.
 - Driver `destroy`, when present, must work for either a running or an already
   stopped resource. Without it, the adapter falls back to `stop`.
 - Harness `onFirstCreate` receives a restricted view with command and file access,
@@ -60,8 +63,8 @@ alone.
   `AggregateError`.
 - `resumeSession` is exposed only when the driver implements durable resume.
 - `setNetworkPolicy` and `setPorts` remain absent when the driver cannot enforce
-  them. `getPortUrl` reports a Harness capability error when port exposure is not
-  supported.
+  them. `getPortEndpoint({ port, protocol })` returns `{ url }` from the driver's
+  `getPortUrl`, and reports a Harness capability error when the driver has none.
 
 The live Workdir integration test creates real Firecracker guests, exercises the
 driver lifecycle, and bootstraps upstream bridges through Workdir's authenticated
@@ -70,7 +73,7 @@ WebSocket proxy.
 ## Lambda MicroVM bridge
 
 The upstream Harness sandbox contract exposes application ports only as
-`getPortUrl({ port, protocol }) => string`. AWS Lambda MicroVM WebSocket ingress
+`getPortEndpoint({ port, protocol }) => { url }`. AWS Lambda MicroVM WebSocket ingress
 also requires a short-lived authentication token and target port in
 `Sec-WebSocket-Protocol`, which a URL-only driver cannot express. Broods therefore
 owns a loopback-only WebSocket proxy:

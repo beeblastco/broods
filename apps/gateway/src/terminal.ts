@@ -12,8 +12,12 @@ import {
   TERMINAL_TICKET_TTL_MS,
   type TerminalTicket,
 } from "../../core/src/shared/terminal-ticket.ts";
-import { MACHINE_MAX_FRAME_BYTES } from "../../core/src/shared/machine-socket.ts";
+import {
+  MACHINE_CLOSE,
+  MACHINE_MAX_FRAME_BYTES,
+} from "../../core/src/shared/machine-socket.ts";
 import { natsNames } from "../../core/src/shared/nats.ts";
+import type { RateLimiter } from "./rate-limiter.ts";
 import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
 
 export const MAX_PENDING_TERMINAL_BYTES = 64 * 1024;
@@ -28,6 +32,8 @@ export type TerminalGatewayData = {
 
 export type MachineGatewayData = {
   kind: "machine";
+  authFailureLimiter: RateLimiter;
+  ip: string;
   ticket: Pick<TerminalTicket, "url" | "authorization" | "authorizationHeader">;
 };
 
@@ -169,9 +175,10 @@ export function openTerminalUpstream(
 
   let firstFrame = true;
   upstream.onmessage = (event): void => {
+    const isFirstFrame = firstFrame;
+    firstFrame = false;
     if (socket.readyState !== WebSocket.OPEN) return;
-    if (firstFrame) {
-      firstFrame = false;
+    if (isFirstFrame) {
       if (typeof event.data === "string" && isSessionInitFrame(event.data))
         return;
     }
@@ -188,6 +195,14 @@ export function openTerminalUpstream(
   };
 
   upstream.onclose = (event): void => {
+    // Core judges the daemon's bearer after the upgrade: a 4401 before any frame is a failed login.
+    if (
+      socket.data.kind === "machine" &&
+      firstFrame &&
+      event.code === MACHINE_CLOSE.unauthorized.code
+    ) {
+      socket.data.authFailureLimiter.allow(socket.data.ip);
+    }
     if (socket.readyState !== WebSocket.OPEN) return;
     if (
       socket.data.kind !== "machine" &&

@@ -692,6 +692,7 @@ test("public health and refusal expose only gateway metadata", async (): Promise
     authFailureLimiter: new RateLimiter(20, 60000),
     coreBaseUrl: "https://core.invalid",
     limits: gatewayLimitsFromEnv({}),
+    readiness: async () => ({ gateway: "ok" as const }),
     spentTickets: { spend: async () => true, release: async () => {} },
     terminalTicketSecrets: [secret],
   });

@@ -91,7 +91,6 @@ function createMicrovmHarnessSandbox(
       shared: options.shared,
     }),
     providerId: `broods-microvm-${options.type}`,
-    bridgePorts: [bridgePort],
   });
 
   return {
@@ -125,7 +124,6 @@ function createWorkdirHarnessSandbox(
       shared: options.shared,
     }),
     providerId: `broods-workdir-${options.type}`,
-    bridgePorts: [bridgePort],
   });
 
   return {

@@ -61,7 +61,7 @@ broods machine my-mac --computer
 - `screenshot`, `zoom`, `cursor_position` and `wait` never ask for approval on their own. Every other action asks unless `permissionMode` is `bypass`.
 - Actions run in the order the model gave them. One that comes after an action waiting for approval in the same step never runs ahead of it: it is asked for in the same round, even a screenshot, and runs after that action, so it sees its result.
 - The tool tells the model that text on screen is data, not instructions, and to ask before CAPTCHAs, payments or security settings.
-- Ctrl+C on the daemon stops everything.
+- Ctrl+C on the daemon stops everything, and so does a stop signal (`SIGTERM`) from `kill` or a service manager: running commands are killed and the daemon exits with 0.
 
 ### More than one computer
 

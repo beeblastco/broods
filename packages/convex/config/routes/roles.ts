@@ -62,11 +62,12 @@ export async function handleAssumeRoleRoute(
 
   const token = createRoleSessionToken();
   const expiresAt = Date.now() + input.ttlSeconds * 1000;
+  const tokenHash = await sha256Hex(token);
   await Promise.all([
     ctx.runMutation(internal.account.roles.createSession, {
       accountId: caller.accountId,
       roleId: role.roleId,
-      tokenHash: await sha256Hex(token),
+      tokenHash: tokenHash,
       expiresAt: expiresAt,
     }),
     writeAudit(ctx, {

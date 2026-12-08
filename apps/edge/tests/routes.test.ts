@@ -5,6 +5,7 @@ import { resolveRouter, type Upstream } from "../src/routes.ts";
 const CASES: [string, string, Upstream | null][] = [
   ["GET", "/", "gateway"],
   ["GET", "/healthz", "gateway"],
+  ["GET", "/readyz", "gateway"],
   ["HEAD", "/", null],
   ["GET", "/v2/agents", null],
 

@@ -66,7 +66,6 @@ export type OutcomeName =
 export interface RuntimeSummary {
   harnessId: string;
   bridgePort: number;
-  bridgePorts?: ReadonlyArray<number>;
   reservationKey: string;
   versionedReservationKey: string;
   activeTools?: ReadonlyArray<string>;
@@ -86,7 +85,6 @@ function attempt(type: HarnessType, build: () => AiSdkHarnessRuntime): Outcome {
       runtime: {
         harnessId: runtime.agent.harnessId,
         bridgePort: runtime.bridgePort,
-        bridgePorts: runtime.sandbox.bridgePorts,
         reservationKey: runtime.reservationKey,
         versionedReservationKey: `${RESERVATION}:${type}:${harnessAdapterVersion(type)}`,
         activeTools: settings.activeTools,

@@ -1,5 +1,6 @@
 // The order the upgrade checks run in is a security contract; the helpers are in gateway.test.ts.
 
+import type { Checks } from "../../core/src/shared/readiness.ts";
 import { afterEach, expect, test } from "bun:test";
 import {
   sealTerminalTicket,
@@ -12,7 +13,9 @@ import {
   type GatewayConfig,
   type GatewayData,
 } from "../src/main.ts";
+import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
 import { RateLimiter } from "../src/rate-limiter.ts";
+import { gatewayReadiness } from "../src/upstream.ts";
 import type { SpentTickets } from "../src/terminal.ts";
 import type { GatewayLimits } from "../src/utils.ts";
 
@@ -41,6 +44,108 @@ test("healthz says only that the gateway is up", async () => {
   );
 
   expect(await response!.json()).toEqual({ status: "ok" });
+});
+
+test("readyz runs one check for a burst of calls", async () => {
+  let runs = 0;
+  const gateway = createGateway(
+    gatewayConfig({
+      readiness: async (): Promise<Checks> => {
+        runs += 1;
+
+        return { gateway: "ok", core: "down" };
+      },
+    }),
+  );
+
+  const responses = await Promise.all(
+    [1, 2, 3].map(() =>
+      gateway.fetch(
+        new Request("https://gw.example/readyz"),
+        fakeServer().server,
+      ),
+    ),
+  );
+
+  expect(responses.map((response) => response!.status)).toEqual([
+    503, 503, 503,
+  ]);
+  expect(await responses[0]!.json()).toEqual({
+    checks: { gateway: "ok", core: "down" },
+    status: "degraded",
+  });
+  expect(runs).toBe(1);
+});
+
+test("readiness names each check by the side that ran it", async () => {
+  const sent: RequestInit[] = [];
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    Promise.resolve({
+      jetstreamManager: async (): Promise<unknown> => ({}),
+    }),
+    async (_input, init): Promise<Response> => {
+      sent.push(init ?? {});
+
+      return Response.json(
+        { checks: { nats: "down", convex: "ok" }, status: "degraded" },
+        { status: 503 },
+      );
+    },
+  );
+
+  expect(checks).toEqual({
+    gateway: "ok",
+    "gateway.nats": "ok",
+    core: "ok",
+    "core.nats": "down",
+    "core.convex": "ok",
+  });
+  expect(new Headers(sent[0]?.headers).get(VIA_GATEWAY_HEADER)).toBe("1");
+});
+
+test("readiness marks core down when it does not answer", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> => {
+      throw new TypeError("fetch failed");
+    },
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
+});
+
+test("readiness keeps a core 200 without checks down", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> => Response.json({ checks: {}, status: "ok" }),
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
+});
+
+test("readiness keeps a core 503 that names no failed check down", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> =>
+      Response.json({ checks: {}, status: "degraded" }, { status: 503 }),
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
+});
+
+test("readiness marks core down when it answers without checks", async () => {
+  const checks = await gatewayReadiness(
+    "https://core.example",
+    null,
+    async (): Promise<Response> =>
+      Response.json({ error: "Not found" }, { status: 404 }),
+  );
+
+  expect(checks).toEqual({ gateway: "ok", core: "down" });
 });
 
 test("a disallowed origin is refused before the auth-failure budget is read", async () => {
@@ -372,7 +477,8 @@ test("the env config resolves the core and limiter the router reads", () => {
 });
 
 test("a machine daemon upgrade needs a credential and is relayed to core's socket", async () => {
-  const gateway = createGateway(gatewayConfig());
+  const config = gatewayConfig();
+  const gateway = createGateway(config);
   const { server, upgrades } = fakeServer();
 
   const refused = await gateway.fetch(
@@ -389,12 +495,68 @@ test("a machine daemon upgrade needs a credential and is relayed to core's socke
   expect(upgrades).toEqual([
     {
       kind: "machine",
+      authFailureLimiter: config.authFailureLimiter,
+      ip: "10.0.0.1",
       ticket: {
         url: "wss://core.example/v1/machines/ws",
         authorization: "Bearer runtime-key",
       },
     },
   ]);
+});
+
+test("a machine bearer core refuses at connect spends auth budget; a 4401 after core answered does not", async () => {
+  const core = Bun.serve<{ accepted: boolean }>({
+    port: 0,
+    fetch: (request, self): Response | undefined =>
+      self.upgrade(request, {
+        data: {
+          accepted: request.headers.get("authorization") === "Bearer good",
+        },
+      })
+        ? undefined
+        : new Response("no", { status: 400 }),
+    websocket: {
+      message: (): void => {},
+      open: (socket): void => {
+        if (socket.data.accepted) socket.send("ready");
+        socket.close(4401, "Unauthorized");
+      },
+    },
+  });
+  const gateway = createGateway(
+    gatewayConfig({
+      authFailureLimiter: new RateLimiter(1, 60_000),
+      coreBaseUrl: `http://127.0.0.1:${core.port}`,
+    }),
+  );
+  const door = Bun.serve({
+    port: 0,
+    fetch: gateway.fetch,
+    websocket: gateway.websocket,
+  });
+  const url = `ws://127.0.0.1:${door.port}/v1/machines/ws`;
+  const closeCode = (token: string): Promise<number> =>
+    new Promise((resolve): void => {
+      const socket = new WebSocket(url, ["broods.v1", `broods.token.${token}`]);
+      socket.onclose = (event): void => resolve(event.code);
+    });
+  const nextUpgrade = async (): Promise<number> =>
+    (
+      await fetch(url.replace("ws:", "http:"), {
+        headers: { upgrade: "websocket" },
+      })
+    ).status;
+  try {
+    expect(await closeCode("good")).toBe(4401);
+    expect(await nextUpgrade()).toBe(401);
+
+    expect(await closeCode("stolen")).toBe(4401);
+    expect(await nextUpgrade()).toBe(429);
+  } finally {
+    await door.stop(true);
+    await core.stop(true);
+  }
 });
 
 test("a terminal ticket in the subprotocol opens one socket, and a replay spends auth budget", async () => {
@@ -507,6 +669,7 @@ function gatewayConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
     natsConnection: async function (): Promise<never> {
       throw new Error("NATS unavailable");
     },
+    readiness: async (): Promise<Checks> => ({ gateway: "ok" }),
     spentTickets: memorySpentTickets(),
     terminalTicketSecrets: ["terminal-secret"],
     ...overrides,

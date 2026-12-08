@@ -15,6 +15,7 @@ const UPSTREAMS = {
 const SAMPLES = [
   "/",
   "/healthz/",
+  "/readyz",
   "/v1",
   "/v1/account",
   "/v1/account//",

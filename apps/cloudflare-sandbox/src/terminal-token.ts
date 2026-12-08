@@ -23,12 +23,10 @@ export async function verifyTerminalToken(
     return false;
   const expiresAt = Number(expiry);
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) return false;
+  const computed = await mac(apiKey, sandboxId, expiresAt);
   const [given, expected] = await Promise.all([
     crypto.subtle.digest("SHA-256", encoder.encode(signature)),
-    crypto.subtle.digest(
-      "SHA-256",
-      encoder.encode(await mac(apiKey, sandboxId, expiresAt)),
-    ),
+    crypto.subtle.digest("SHA-256", encoder.encode(computed)),
   ]);
 
   return timingSafeEqual(new Uint8Array(given), new Uint8Array(expected));

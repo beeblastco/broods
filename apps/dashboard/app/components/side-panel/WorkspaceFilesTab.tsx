@@ -799,7 +799,6 @@ export function WorkspaceFilesView({
         ref={folderInputRef}
         type="file"
         multiple
-        /* @ts-expect-error webkitdirectory is not in React's typedefs */
         webkitdirectory=""
         className="hidden"
         onChange={handleFileInputChange}

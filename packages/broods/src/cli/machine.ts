@@ -127,9 +127,9 @@ export async function runMachineDaemon(
   try {
     while (!options.signal.aborted) {
       const startedAt = Date.now();
-      let token: string;
+      let token: string | null;
       try {
-        token = await options.credential();
+        token = await mintUnlessStopped(options);
       } catch (error) {
         if (error instanceof StageSessionRefusedError) throw error;
         options.log(
@@ -140,7 +140,7 @@ export async function runMachineDaemon(
         continue;
       }
       // An abort during the mint fired before serveOnce could listen for it.
-      if (options.signal.aborted) return;
+      if (token === null || options.signal.aborted) return;
       const closed = await serveOnce(
         options,
         token,
@@ -166,6 +166,22 @@ export async function runMachineDaemon(
     desktop?.stop();
     await mcp?.stop();
   }
+}
+
+// Resolves null on a stop, so a mint that never answers cannot hold the daemon.
+function mintUnlessStopped(
+  options: MachineDaemonOptions,
+): Promise<string | null> {
+  return new Promise((resolve, reject): void => {
+    const onAbort = (): void => resolve(null);
+    options.signal.addEventListener("abort", onAbort, { once: true });
+    void options
+      .credential()
+      .then(resolve, reject)
+      .finally((): void =>
+        options.signal.removeEventListener("abort", onAbort),
+      );
+  });
 }
 
 class OutputBuffer {
@@ -310,7 +326,11 @@ function serveOnce(
     );
     // Aborts on close: a result that can no longer be sent is not worth waiting for.
     const lifetime = new AbortController();
-    const onAbort = (): void => socket.close(1000, "daemon stopped");
+    // Finishes at once: a peer that never answers the close must not hold the stop.
+    const onAbort = (): void => {
+      socket.close(1000, "daemon stopped");
+      finish(1000, "daemon stopped");
+    };
     const send = (frame: MachineDaemonFrame): void => {
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame));
     };
