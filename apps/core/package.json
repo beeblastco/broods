@@ -72,7 +72,7 @@
     "@chat-adapter/telegram": "^4.44.0",
     "@chat-adapter/twilio": "^4.44.0",
     "@chat-adapter/whatsapp": "^4.44.0",
-    "@daytona/sdk": "^0.240.0",
+    "@daytona/sdk": "^2.8.0",
     "@linear/sdk": "^104.1.0",
     "@llmgateway/ai-sdk-provider": "^4.1.0",
     "@microsoft/teams.apps": "^2.2.0",
