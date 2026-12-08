@@ -2,6 +2,7 @@ node_modules
 dist/
 .sst/
 sst-env.d.ts
+resource.enc
 .env*
 !.env.example
 secrets.env

@@ -65,7 +65,7 @@ to `gateway.broods.app`), so this swaps only the base URL. See
 - `agent-hooks`: a code hook that runs in the isolate at `agent.started` and injects a system instruction.
 - `webhook`: deliver agent lifecycle events to your own HTTPS endpoint.
 - `harness-codex`: run an agent on the Codex harness in a persistent sandbox.
-- `provider-tools`: give an agent the model provider's own tools (web search, bash, text editor) beside a sandbox.
+- `provider-tools`: give an agent the model provider's own tools. Web search and fetch run at the provider, bash and the text editor run on a sandbox.
 - `sandbox-obscura`: browse the web from a lambda sandbox on the Obscura image with the `browse` tool. Exits 1 unless browse answers in markdown and links mode, so it smoke-tests a stage.
 - `channel-discord`, `channel-pancake`, `channel-zalo`: declare provider channels and receive generated webhook URLs.
 - `multi-channel`: one agent on Slack, Telegram and GitHub, with a register script that wires every webhook.
