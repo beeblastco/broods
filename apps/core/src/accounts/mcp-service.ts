@@ -69,9 +69,12 @@ export async function handleMcpServiceRpc(
     if (!record || record.status !== "active") {
       return errorResponse(404, "MCP server not found");
     }
+    const agents = await connectedAgents(accountId, record);
+    // Rows keep `${NAME}` refs; the agents carry them resolved at sync, as a run uses them.
+    const entry = agents[0]?.config.mcp?.[record.serverId];
     connection = {
-      ...mcpConnection(record, undefined),
-      sandbox: await explorerSandboxTarget(accountId, record),
+      ...mcpConnection(record, entry?.headers, entry?.oauth),
+      sandbox: await explorerSandboxTarget(accountId, record, agents),
     };
   } else {
     const probe = parseProbe(body.probe);
@@ -175,33 +178,44 @@ async function callerServerCall<T>(
   return respond(value);
 }
 
+// The stage's agents that use the server, by id.
+async function connectedAgents(
+  accountId: string,
+  record: McpRecord,
+): Promise<AgentRecord[]> {
+  const agents = await getStorage().agents.listForStage(
+    accountId,
+    record.projectId,
+    record.stageId,
+  );
+
+  return agents
+    .filter((agent): boolean =>
+      isToolEnabled(agent.config.mcp?.[record.serverId]),
+    )
+    .toSorted((left, right): number =>
+      left.agentId.localeCompare(right.agentId),
+    );
+}
+
 async function explorerSandboxTarget(
   accountId: string,
   record: McpRecord,
+  agents: AgentRecord[],
 ): Promise<SandboxMcpTarget | undefined> {
   if (record.transport !== "machine") return undefined;
-  const storage = getStorage();
-  const sandboxes = await storage.sandboxConfigs.list(accountId);
+  const sandboxes = await getStorage().sandboxConfigs.list(accountId);
   const host = sandboxes.find(
     (sandbox) =>
       sandbox.name === record.sandbox && sandbox.stageId === record.stageId,
   );
   if (host?.config.provider !== "lambda") return undefined;
-  const agents = await storage.agents.listForStage(
-    accountId,
-    record.projectId,
-    record.stageId,
-  );
   const candidates = (
     await Promise.all(
       agents
         .filter(
           (agent): boolean =>
-            agent.config.sandboxes?.includes(host.sandboxId) === true &&
-            isToolEnabled(agent.config.mcp?.[record.serverId]),
-        )
-        .toSorted((left, right): number =>
-          left.agentId.localeCompare(right.agentId),
+            agent.config.sandboxes?.includes(host.sandboxId) === true,
         )
         .map((agent): Promise<AgentSandboxCandidate | undefined> =>
           agentSandboxCandidate(accountId, record, agent, host),
