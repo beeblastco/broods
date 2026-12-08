@@ -59,6 +59,17 @@ interface StageAgent {
   reservation?: { claimedAt: number; expiresIn: number };
 }
 
+function agentRecord(agentId: string, config: AgentConfig): AgentRecord {
+  return {
+    accountId: "acct_test",
+    agentId: agentId,
+    name: agentId,
+    config: config,
+    createdAt: CREATED_AT,
+    updatedAt: CREATED_AT,
+  };
+}
+
 function rpcRequest(body: unknown): CoreRequest {
   return {
     method: "POST",
@@ -74,14 +85,9 @@ async function explorerReservation(
   const stubs: StorageStubs = {
     agents: {
       listForStage: async (): Promise<AgentRecord[]> =>
-        agents.map((agent): AgentRecord => ({
-          accountId: "acct_test",
-          agentId: agent.agentId,
-          name: agent.agentId,
-          config: agent.config,
-          createdAt: CREATED_AT,
-          updatedAt: CREATED_AT,
-        })),
+        agents.map((agent): AgentRecord =>
+          agentRecord(agent.agentId, agent.config),
+        ),
     },
     mcp: { getById: async (): Promise<McpRecord> => OBSCURA_ROW },
     sandboxConfigs: {
@@ -275,6 +281,49 @@ describe("mcp-service rpc", () => {
     ]);
 
     expect(reservation).toEqual(agentReservation("mcp-explorer"));
+  });
+
+  it("lists a row whose header is a ${NAME} ref with the first agent that resolves it", async () => {
+    const row: McpRecord = {
+      accountId: "acct_test",
+      serverId: "mcp_1",
+      projectId: "proj_1",
+      stageId: "stage_1",
+      name: "search",
+      transport: "http",
+      url: "https://example.com/mcp",
+      headers: { Authorization: "Bearer ${SEARCH_TOKEN}" },
+      status: "active",
+      createdAt: CREATED_AT,
+      updatedAt: CREATED_AT,
+    };
+    const resolved = (token: string): AgentConfig => ({
+      mcp: { mcp_1: { headers: { authorization: `Bearer ${token}` } } },
+    });
+    const stubs: StorageStubs = {
+      agents: {
+        listForStage: async (): Promise<AgentRecord[]> => [
+          agentRecord("agent_c", resolved("tok-c")),
+          agentRecord("agent_b", resolved("tok-b")),
+          agentRecord("agent_a", { mcp: { mcp_1: {} } }),
+        ],
+      },
+      mcp: { getById: async (): Promise<McpRecord> => row },
+    };
+    setStorageForTests(stubs as Storage);
+    setMcpForTests({
+      listTools: async function (connection) {
+        expect(connection.headers).toEqual({ authorization: "Bearer tok-b" });
+
+        return [{ name: "search", inputSchema: { type: "object" } }];
+      },
+    });
+
+    const response = await handleMcpServiceRpc(
+      "acct_test",
+      rpcRequest({ method: "tools/list", serverId: "mcp_1" }),
+    );
+    expect(response.status).toBe(200);
   });
 
   it("calls a tool and returns the raw result with isError", async () => {

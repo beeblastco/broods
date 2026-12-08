@@ -148,6 +148,7 @@ describe("account API error status", () => {
           status: "active",
         }),
       },
+      agents: { listForStage: async () => [] },
       sandboxConfigs: { list: async () => [] },
     } as never);
 
