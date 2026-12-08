@@ -79,6 +79,13 @@ const RETIRED_IMAGE_OPTIONS: Partial<
   e2b: ["template", "templateId"],
   vercel: ["image", "runtime"],
 };
+// Daytona SDK 2.x dropped these; a stored apiUrl must not send its key to Daytona Cloud.
+const RETIRED_DAYTONA_OPTIONS: Readonly<Record<string, string>> = {
+  apiUrl:
+    "Daytona SDK 2.x has no per-sandbox API URL; the deployment sets DAYTONA_V2_API_URL",
+  organizationId: "a Daytona API key already belongs to one project",
+  target: "set config.options.region instead",
+};
 
 const POSITIVE_INTEGER = z
   .number({ error: "must be a positive integer" })
@@ -294,6 +301,16 @@ export function assertNoRetiredImageOptions(
       throw new ClientError(
         `config.options.${key} was removed; set config.snapshot to pick what a ${provider} sandbox boots from`,
       );
+    }
+  }
+}
+
+export function assertNoRetiredDaytonaOptions(
+  options: Record<string, unknown>,
+): void {
+  for (const [key, reason] of Object.entries(RETIRED_DAYTONA_OPTIONS)) {
+    if (key in options) {
+      throw new ClientError(`config.options.${key} was removed: ${reason}`);
     }
   }
 }
@@ -702,6 +719,7 @@ function validateProviderOptions(
     );
   }
   assertNoRetiredImageOptions(provider, options);
+  if (provider === "daytona") assertNoRetiredDaytonaOptions(options);
   if (
     provider === "daytona" &&
     optionalString(options.image, "config.options.image") !== undefined &&

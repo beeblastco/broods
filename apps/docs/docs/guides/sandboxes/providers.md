@@ -61,7 +61,7 @@ The first exec after a resume can take 1 to 10 seconds while the VM restores.
 
 ## `daytona`
 
-Runs on a [Daytona](https://daytona.io/docs) sandbox and supports workspace mounts through a `mount-s3` snapshot.
+Runs on a [Daytona](https://daytona.io/docs) sandbox through Daytona's v2 API and supports workspace mounts through a `mount-s3` image.
 
 ```ts
 export const box = defineSandbox({
@@ -70,26 +70,27 @@ export const box = defineSandbox({
   permissionMode: "ask",
   snapshot: "fuse-s3",
   options: {
-    target: "default",
+    region: "eu",
     workspaceRoot: "/mnt/workspaces",
     mountAwsS3Buckets: true,
   },
 });
 ```
 
-- Set your Daytona credentials in `options.apiKey`, `organizationId`, `apiUrl` and `target`, with `env("NAME")` for the key. A self-hosted deployment can set fallbacks for every account. See [Self-hosting](../../internals/self-hosting.md).
-- Set `options.mountAwsS3Buckets: true` for workspace tools. The snapshot must include `mount-s3`.
-- `snapshot` names the Daytona snapshot to boot. `options.image` instead builds the sandbox from a Docker image when it is created. Set one or the other.
-- The Snapshot action captures a reserved sandbox's filesystem as a new Daytona snapshot, see [Images](index.md#images).
-- `network.mode` maps to Daytona's `networkBlockAll`. `restricted` applies the CIDR allowlist only; domain lists are ignored with a warning.
-- Idle and lifetime map to Daytona's `autoStopInterval` and `autoDeleteInterval`.
-- `size` does nothing here. The dashboard shows the vCPU, memory and disk Daytona reports for the sandbox.
+- Set your Daytona project API key in `options.apiKey` with `env("NAME")`, and `options.region` to pick a region. A self-hosted deployment can set fallbacks for every account, and `DAYTONA_V2_API_URL` to send every Daytona call to another v2 endpoint. See [Self-hosting](../../internals/self-hosting.md).
+- `options.apiUrl`, `organizationId` and `target` were removed with Daytona SDK 2.x, and a config that still sets them is refused. Sandboxes and snapshots made before the move are not reachable: Broods creates a new sandbox, and a snapshot has to be taken again.
+- Set `options.mountAwsS3Buckets: true` for workspace tools. The image must include `mount-s3`.
+- `snapshot` names the Daytona image to boot, by name or `img_` id. `options.image` instead pulls a registry image when the sandbox is created. Set one or the other.
+- The Snapshot action captures a reserved sandbox's filesystem as a new Daytona image, see [Images](index.md#images).
+- `network.mode` maps to Daytona's network policy. `restricted` applies the CIDR allowlist only; domain lists are ignored with a warning.
+- Idle maps to Daytona's idle timeout, which stops the sandbox and keeps its disk. Lifetime maps to its wall-clock timeout, which also stops it. Broods deletes the sandbox when it releases it.
+- `size` does nothing here. The dashboard shows the vCPU (Daytona cores times two), memory and disk Daytona reports for the sandbox.
 - TypeScript files are not transpiled. Run compiled JavaScript, and call `python3` explicitly.
 - `options.s3Endpoint` must be a public `https` URL.
 
-| Symptom                                                 | Fix                                                                                                                                                                 |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Daytona has no available runner for snapshot '<name>'` | The snapshot is pinned to one runner, or that runner is full. Rebuild it as a general snapshot, drop a `target` that does not match the snapshot's region, or retry |
+| Symptom                                                           | Fix                                                                                                 |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `Daytona cannot place a sandbox in the selected region right now` | Daytona is out of capacity there. Retry, pick another `options.region`, or set a `fallbackProvider` |
 
 ## `e2b`
 

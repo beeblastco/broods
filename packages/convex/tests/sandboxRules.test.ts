@@ -141,6 +141,18 @@ describe("sandbox config", () => {
     }
   });
 
+  it("refuses the Daytona options SDK 2.x dropped", () => {
+    for (const key of ["apiUrl", "organizationId", "target"]) {
+      expect(() =>
+        normalizeSandboxConfig({
+          provider: "daytona",
+          network: { mode: "allow-all" },
+          options: { [key]: "x" },
+        }),
+      ).toThrow(`config.options.${key} was removed`);
+    }
+  });
+
   it("builds a Daytona sandbox from options.image or boots a snapshot, never both", () => {
     expect(
       normalizeSandboxConfig({

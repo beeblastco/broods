@@ -139,18 +139,6 @@ export function configuredSandboxSpecs(
     : undefined;
 }
 
-export function isNoRunnersError(error: unknown): boolean {
-  const fields = parseOr(ERROR_FIELDS, error)?.message;
-  const message =
-    typeof fields === "string"
-      ? fields
-      : typeof error === "string"
-        ? error
-        : "";
-
-  return /no (available )?runners?/i.test(message);
-}
-
 export function isSandboxGoneError(error: unknown): boolean {
   if (error instanceof SandboxGoneError) return true;
   const fields = parseOr(ERROR_FIELDS, error);
