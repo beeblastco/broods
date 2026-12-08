@@ -94,6 +94,7 @@ describe("a registered computer", () => {
     expect(allowed.status).toBe(200);
 
     expect((await register(t, sandboxId, second)).status).toBe(409);
+    expect((await register(t, sandboxId, first, true)).status).toBe(409);
     expect(await resolve(t, first)).not.toBeNull();
     expect(await resolve(t, second)).toBeNull();
 

@@ -51,7 +51,7 @@ The record is released when the daemon exits, so a normal restart never needs `-
 
 ## A computer with its own key
 
-A daemon on a login can do everything you can. To leave a computer connected for good, register it with its own key instead. The computer makes a key pair and gives Broods only the public half. Each time it connects it signs a short proof that starts with `bmac_`, is good for a minute and for one use, and opens only the machine socket for one sandbox record. Nothing secret is stored on Broods, and a proof copied in transit opens nothing.
+A daemon on a login can do everything you can. To leave a computer connected for good, register it with its own key instead. The computer makes a key pair and gives Broods only the public half. Each time it connects it signs a short proof that starts with `bmac_`, is good for a minute and for one use, and opens only the machine socket for one sandbox record. Nothing secret is stored on Broods, and a proof that was already used opens nothing.
 
 The `broods machine` command does not take a key yet: this release has the API and the socket, for your own daemon or the SDK. Register the computer on the account, with no project or stage, then name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
 
@@ -68,7 +68,7 @@ await account.setMachineAgents(sandboxId, [agentId]);
 const credential = await machineProof(key); // a fresh one for every connection
 ```
 
-- The allow list starts empty, and a registered computer serves only the agents on it. An agent off the list gets a tool error and nothing runs. A change reaches a connected computer at once.
+- The allow list starts empty, and a registered computer serves only the agents on it. An agent off the list gets a tool error and nothing runs. A connected computer is told of a change right away, and picks it up within a minute if that call fails.
 - An agent in any project of the account reaches the computer by putting the sandbox id in its `sandboxes`.
 - A registered record belongs to its computer. A daemon on a login or the account key is refused there, so nobody stands in for the computer and skips its list.
 - `registerMachine` on a registered computer is refused. Pass `{ rotate: true }` to replace the key and keep the list. `revokeMachine` removes the registration. Both close the open socket, and the daemon exits instead of reconnecting.

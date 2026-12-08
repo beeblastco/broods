@@ -120,7 +120,7 @@ export const issue = internalMutation({
     if (holder && holder._id !== existing?._id) {
       return { outcome: "taken", machine: null };
     }
-    if (existing && !args.rotate) {
+    if (existing && (!args.rotate || existing.keyHash === args.keyHash)) {
       return {
         outcome: "exists",
         machine: await machineKey(ctx, existing._id),

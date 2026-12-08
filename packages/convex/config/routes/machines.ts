@@ -106,7 +106,7 @@ export async function handleMachineRoute(
     if (issued.outcome === "exists") {
       return jsonError(
         409,
-        "This computer is already registered. Send rotate: true to replace its key, which disconnects it.",
+        "This computer is already registered. Send rotate: true with a new key to replace its key, which disconnects it.",
       );
     }
     if (!issued.machine) return jsonError(404, "Sandbox not found");
