@@ -30,6 +30,13 @@ export interface StoredAuthConfig {
     id: string;
     username: string;
   };
+  /** What `broods machine` last connected to on this server, used outside a project folder. */
+  machine?: StoredMachineTarget;
+}
+
+export interface StoredMachineTarget {
+  project: string;
+  stage: string;
 }
 
 interface StoredAuthFile {
@@ -84,6 +91,31 @@ export async function writeStoredAuth(config: StoredAuthConfig): Promise<void> {
   await writePrivateFile(
     USER_CONFIG_PATH,
     `${JSON.stringify(file, null, 2)}\n`,
+  );
+}
+
+export async function rememberMachineTarget(
+  baseUrl: string,
+  target: StoredMachineTarget,
+): Promise<void> {
+  const file = readStoredAuthFile();
+  const login = file?.logins[baseUrl];
+  if (!file || !login) return;
+  if (
+    login.machine?.project === target.project &&
+    login.machine.stage === target.stage
+  )
+    return;
+  const logins = {
+    ...file.logins,
+    [baseUrl]: {
+      ...login,
+      machine: { project: target.project, stage: target.stage },
+    },
+  };
+  await writePrivateFile(
+    USER_CONFIG_PATH,
+    `${JSON.stringify({ current: file.current, logins: logins }, null, 2)}\n`,
   );
 }
 
