@@ -92,7 +92,7 @@ export async function handleMachineRoute(
       );
     }
     const issued: {
-      outcome: "created" | "rotated" | "exists" | "taken";
+      outcome: "created" | "rotated" | "exists" | "taken" | "named";
       machine: MachineKey | null;
     } = await ctx.runMutation(internal.account.machineKeys.issue, {
       ...scope,
@@ -102,6 +102,12 @@ export async function handleMachineRoute(
     });
     if (issued.outcome === "taken") {
       return jsonError(409, "This key is already registered to a computer");
+    }
+    if (issued.outcome === "named") {
+      return jsonError(
+        409,
+        `Another sandbox of this account is named "${sandbox.name}". A registered computer needs a name of its own.`,
+      );
     }
     if (issued.outcome === "exists") {
       return jsonError(

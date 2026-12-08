@@ -3655,6 +3655,8 @@ paths:
         then opens `/v1/machines/ws` with a `bmac_` proof signed by that key.
         A registered computer is refused with `409` unless `rotate` is true,
         which replaces the key, closes its socket and keeps the allow list.
+        A sandbox that shares its name with another sandbox of the account
+        is refused with `409`.
       security: [{ BearerAuth: [] }]
       parameters:
         - {

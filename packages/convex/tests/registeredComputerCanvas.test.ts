@@ -117,6 +117,51 @@ test("the stage reads a registered computer's connection and saves its card unto
   ).toBe(computerId);
 });
 
+test("revoking a computer takes its card off the canvas", async () => {
+  vi.useFakeTimers();
+  const t = convexTest(schema, modules);
+  const { accountId, computerId } = await seed(t);
+  await deploy(t, computerId);
+
+  await t.mutation(internal.account.machineKeys.revoke, {
+    accountId: accountId,
+    sandboxConfigId: computerId,
+  });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
+
+  const { nodes, edges } = await layout(t);
+  const agent = nodes.find((node) => node.type === "agent")!;
+  expect(nodes.map((node) => node.type)).toEqual(["agent"]);
+  expect(agent.data.sandboxOrder).toEqual([]);
+  expect(edges).toEqual([]);
+});
+
+test("a computer cannot register under a name another sandbox of the account holds", async () => {
+  const t = convexTest(schema, modules);
+  const { accountId } = await seed(t);
+  const twinId = await t.run(async (ctx) => {
+    const now = Date.now();
+
+    return await ctx.db.insert("sandboxConfigs", {
+      accountId: accountId,
+      name: "my-mac",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const issued = await t.mutation(internal.account.machineKeys.issue, {
+    accountId: accountId,
+    sandboxConfigId: twinId,
+    publicKey: "other-public-key",
+    keyHash: "other-key-hash",
+    rotate: false,
+  });
+
+  expect(issued).toEqual({ outcome: "named", machine: null });
+});
+
 async function seed(
   t: T,
 ): Promise<{ accountId: Id<"accounts">; computerId: Id<"sandboxConfigs"> }> {
