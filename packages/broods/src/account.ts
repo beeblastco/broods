@@ -124,11 +124,12 @@ export interface WorkspaceFileEntry {
   updatedAt?: string;
 }
 
-/** A computer registered with its own `bmac_` token, which opens only the machine socket. */
+/** A computer registered with its own key, which opens only the machine socket. */
 export interface AccountMachine {
   sandboxId: string;
   name: string;
-  tokenHint: string;
+  /** SHA-256 of the registered public key, in hex. */
+  keyId: string;
   /** Agent ids this computer serves. Starts empty: no agent may use it. */
   allowedAgents: string[];
   createdAt: string;
@@ -1139,17 +1140,20 @@ export class BroodsAccountClient {
   }
 
   /**
-   * Issues the token of an account-level machine sandbox, or rotates it: the old token
-   * stops working and the allow list stays. The token is returned only here.
+   * Registers a computer on an account-level machine sandbox with the public key it made
+   * (`createMachineKey`). A registered one is refused unless `rotate` is set, which replaces
+   * the key, keeps the allow list and disconnects the computer.
    */
-  async issueMachineToken(
+  async registerMachine(
     sandboxId: string,
-  ): Promise<AccountMachine & { token: string }> {
+    publicKey: string,
+    options: { rotate?: boolean } = {},
+  ): Promise<AccountMachine> {
     const path = `/v1/machines/${encodeURIComponent(sandboxId)}`;
-    const result = await this.request<AccountMachine & { token: string }>(
-      "PUT",
-      path,
-    );
+    const result = await this.request<AccountMachine>("PUT", path, {
+      publicKey: publicKey,
+      ...(options.rotate ? { rotate: true } : {}),
+    });
     if (!result) throw new BroodsAccountApiError("PUT", path, 404, "Not found");
 
     return result;
@@ -1167,8 +1171,8 @@ export class BroodsAccountClient {
     );
   }
 
-  /** Revokes the token and disconnects the computer. The sandbox record stays. */
-  async revokeMachineToken(sandboxId: string): Promise<boolean> {
+  /** Removes the registration and disconnects the computer. The sandbox record stays. */
+  async revokeMachine(sandboxId: string): Promise<boolean> {
     const result = await this.request<{ revoked: boolean }>(
       "DELETE",
       `/v1/machines/${encodeURIComponent(sandboxId)}`,

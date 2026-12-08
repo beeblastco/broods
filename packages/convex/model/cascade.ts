@@ -3,7 +3,7 @@
 import type { Doc, Id, TableNames } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { revokeMachineTokensIssuedBy } from "../account/machineTokens";
+import { revokeMachineKeysIssuedBy } from "../account/machineKeys";
 import { deleteStageContents } from "../stage";
 import { deleteRunWaits, unregisterSchedule } from "./cronSchedules";
 import { takeHarnessEntryBatch } from "./harnessSessionEntries";
@@ -61,7 +61,7 @@ const accountScopedReads: ReadonlyArray<
       .take(ACCOUNT_DELETE_BATCH_SIZE),
   (ctx, accountId) =>
     ctx.db
-      .query("machineTokens")
+      .query("machineKeys")
       .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
       .take(ACCOUNT_DELETE_BATCH_SIZE),
   (ctx, accountId) =>
@@ -433,7 +433,7 @@ export async function purgeUser(
   );
   for (const row of held) await ctx.db.delete(row._id);
   for (const row of memberships.filter((m) => !purgedOrgIds.has(m.orgId))) {
-    await revokeMachineTokensIssuedBy(ctx, row.orgId, user.authId);
+    await revokeMachineKeysIssuedBy(ctx, row.orgId, user.authId);
   }
   // An invitation claimed by its own sender is in both lists.
   await dropInvitations(

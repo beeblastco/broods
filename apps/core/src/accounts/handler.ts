@@ -194,7 +194,7 @@ async function handleAccountRequest(request: CoreRequest): Promise<Response> {
     );
     if (mcpServiceResponse) return mcpServiceResponse;
 
-    // The config plane calls this after a machine token is revoked, rotated or re-listed.
+    // The config plane calls this after a computer is revoked, rotated or re-listed.
     const recheck = rawPath.match(
       /^\/v1\/sandboxes\/([^/]+)\/machine\/recheck$/,
     );

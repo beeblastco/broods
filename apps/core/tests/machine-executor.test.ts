@@ -57,14 +57,19 @@ import {
 } from "../src/shared/storage.ts";
 import type { ResolvedAgentSandbox } from "../src/shared/workspaces.ts";
 import {
+  createMachineKey,
+  machineProof,
+} from "../../../packages/broods/src/machine-key.ts";
+import {
   closeOf,
   DEV_STAGE_SANDBOX_ID,
   MACHINE_ACCOUNT_ID,
   MACHINE_READ_ONLY_ROLE_TOKEN,
   MACHINE_ACCOUNT_SECRET,
   MACHINE_EMBEDDABLE_KEY,
+  MACHINE_KEY,
   MACHINE_SANDBOX_ID,
-  MACHINE_TOKEN,
+  machineKeyProof,
   machineExecutorConfig,
   machineMcpRecord,
   machineStorage,
@@ -73,7 +78,7 @@ import {
   startMachineCore,
   waitFor,
   type MachineConnectionWrite,
-  type MachineTokenGrant,
+  type MachineKeyGrant,
 } from "./helpers/machine.ts";
 
 const PNG_1X1 =
@@ -240,7 +245,7 @@ test("another daemon is refused naming the holder, even on the same host, and --
   expect((await holderClosed).code).toBe(MACHINE_CLOSE.replaced.code);
 });
 
-describe("a machine token", () => {
+describe("a registered computer", () => {
   const allowed = (agentId: string | undefined): MachineSandboxExecutor => {
     const config = machineExecutorConfig();
 
@@ -255,7 +260,7 @@ describe("a machine token", () => {
   const run = { code: "id", timeoutSeconds: 5, outputLimitBytes: 1024 };
   const answer = (frame: MachineExecFrame, socket: WebSocket): void =>
     socket.send(JSON.stringify(result(frame.id, { stdout: "ran" })));
-  let grant: MachineTokenGrant;
+  let grant: MachineKeyGrant;
 
   beforeEach(() => {
     grant = { allowedAgents: ["agent_ok"] };
@@ -264,19 +269,21 @@ describe("a machine token", () => {
 
   test("claims only the record it was issued for", async () => {
     const server = core();
-    const other = openSocket(server, MACHINE_TOKEN);
+    const other = openSocket(server, await machineKeyProof());
     other.onopen = (): void =>
       other.send(JSON.stringify({ type: "hello", sandbox: "other-mac" }));
 
     expect((await closeOf(other)).code).toBe(MACHINE_CLOSE.unknownSandbox.code);
     const daemon = await connectDaemon(server, "my-mac", answer, {
-      token: MACHINE_TOKEN,
+      token: await machineKeyProof(),
     });
     expect(daemon.ready.sandboxId).toBe(MACHINE_SANDBOX_ID);
   });
 
   test("serves only the agents on its allow list, and none when the caller names no agent", async () => {
-    await connectDaemon(core(), "my-mac", answer, { token: MACHINE_TOKEN });
+    await connectDaemon(core(), "my-mac", answer, {
+      token: await machineKeyProof(),
+    });
 
     expect((await allowed("agent_ok").run(run)).stdout).toBe("ran");
     await expect(allowed("agent_other").run(run)).rejects.toThrow(
@@ -290,19 +297,48 @@ describe("a machine token", () => {
     ).rejects.toThrow("does not allow this agent");
   });
 
-  test("a daemon on the account key still serves every agent", async () => {
-    await connectDaemon(core(), "my-mac", answer);
+  test("a login cannot stand in for it and skip its allow list", async () => {
+    const socket = openSocket(core());
+    socket.onopen = (): void =>
+      socket.send(JSON.stringify({ type: "hello", sandbox: "my-mac" }));
 
-    expect((await allowed("agent_other").run(run)).stdout).toBe("ran");
+    expect((await closeOf(socket)).code).toBe(MACHINE_CLOSE.unauthorized.code);
+  });
+
+  test("a proof opens one socket: replayed, stale or signed by another key it is refused", async () => {
+    const server = core();
+    const proof = await machineKeyProof();
+    const [keyHash] = proof.slice("bmac_".length).split(".");
+    const stale = `bmac_${keyHash}.${Date.now() - 5 * 60_000}.${crypto.randomUUID()}`;
+    const signature = await MACHINE_KEY.sign(stale);
+    const forged = (await machineProof(await createMachineKey())).replace(
+      /^bmac_[0-9a-f]+/,
+      `bmac_${keyHash}`,
+    );
+    await connectDaemon(server, "my-mac", answer, { token: proof });
+
+    for (const refused of [
+      proof,
+      `${stale}.${Buffer.from(signature).toString("base64url")}`,
+      forged,
+    ]) {
+      const socket = openSocket(server, refused);
+      socket.onopen = (): void =>
+        socket.send(JSON.stringify({ type: "hello", sandbox: "my-mac" }));
+
+      expect((await closeOf(socket)).code).toBe(
+        MACHINE_CLOSE.unauthorized.code,
+      );
+    }
   });
 
   test("cannot take the record from the computer that holds it, even with --force", async () => {
     const server = core();
     await connectDaemon(server, "my-mac", answer, {
-      token: MACHINE_TOKEN,
+      token: await machineKeyProof(),
       hostname: "office-mac",
     });
-    const thief = openSocket(server, MACHINE_TOKEN);
+    const thief = openSocket(server, await machineKeyProof());
     thief.onopen = (): void =>
       thief.send(
         JSON.stringify({
@@ -317,9 +353,9 @@ describe("a machine token", () => {
     expect((await allowed("agent_ok").run(run)).stdout).toBe("ran");
   });
 
-  test("a recheck applies a new allow list at once and closes a revoked token with 4401", async () => {
+  test("a recheck applies a new allow list at once and closes a revoked computer with 4401", async () => {
     const daemon = await connectDaemon(core(), "my-mac", answer, {
-      token: MACHINE_TOKEN,
+      token: await machineKeyProof(),
     });
     grant.allowedAgents = ["agent_other"];
     await recheckMachine(MACHINE_ACCOUNT_ID, MACHINE_SANDBOX_ID);
@@ -338,7 +374,7 @@ describe("a machine token", () => {
 
   test("is refused when it is revoked before it connects", async () => {
     grant.revoked = true;
-    const socket = openSocket(core(), MACHINE_TOKEN);
+    const socket = openSocket(core(), await machineKeyProof());
     socket.onopen = (): void =>
       socket.send(JSON.stringify({ type: "hello", sandbox: "my-mac" }));
 

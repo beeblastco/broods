@@ -248,7 +248,10 @@ function fakeStorage(): Storage {
       seen: async () => undefined,
     },
     sandboxConfigs: { getById: none, list: empty, removeAllForAccount: zero },
-    machineTokens: { resolveByTokenHash: none },
+    machineKeys: {
+      registered: async (): Promise<boolean> => false,
+      resolveByKeyHash: none,
+    },
     workspaceConfigs: {
       getById: none,
       list: empty,

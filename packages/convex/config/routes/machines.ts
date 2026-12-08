@@ -2,12 +2,7 @@ import { z } from "zod/mini";
 import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import { type ActionCtx } from "../../_generated/server";
-import {
-  keyHint,
-  MACHINE_TOKEN_PREFIX,
-  randomToken,
-  sha256Hex,
-} from "../../model/accountSecrets";
+import { sha256Hex } from "../../model/accountSecrets";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import { nonEmptyStrings, parseInput } from "../../model/inputSchema";
 import { decryptSandboxConfig } from "./sandboxes";
@@ -21,21 +16,28 @@ import {
 } from "./shared";
 
 const MAX_ALLOWED_AGENTS = 200;
+// The fixed DER header of a P-256 public key: 26 bytes, then the 65-byte point.
+const P256_SPKI_PREFIX = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE";
+const P256_SPKI_LENGTH = 124;
+const REGISTER_INPUT = z.looseObject(
+  { publicKey: z.string(), rotate: z.optional(z.boolean()) },
+  { error: "Request body must be an object" },
+);
 const ALLOW_INPUT = z.looseObject(
   { allowedAgents: nonEmptyStrings },
   { error: "Request body must be an object" },
 );
 
-type MachineToken = {
+type MachineKey = {
   sandboxConfigId: Id<"sandboxConfigs">;
   name: string;
-  tokenHint: string;
+  keyId: string;
   allowedAgents: string[];
   createdAt: number;
   updatedAt: number;
 };
 
-/** `/v1/machines`: the token and the agent allow list of each registered computer. */
+/** `/v1/machines`: the public key and the agent allow list of each registered computer. */
 export async function handleMachineRoute(
   ctx: ActionCtx,
   req: Request,
@@ -46,8 +48,8 @@ export async function handleMachineRoute(
 ): Promise<Response> {
   if (!sandboxId) {
     if (req.method !== "GET") return methodNotAllowed(["GET"]);
-    const tokens: MachineToken[] = await ctx.runQuery(
-      internal.account.machineTokens.list,
+    const tokens: MachineKey[] = await ctx.runQuery(
+      internal.account.machineKeys.list,
       { accountId: accountId },
     );
 
@@ -67,7 +69,7 @@ export async function handleMachineRoute(
     if (sandbox.projectId || sandbox.stageId) {
       return jsonError(
         409,
-        "A machine token needs an account-level sandbox, one created with POST /v1/sandboxes",
+        "A registered computer needs an account-level sandbox, one created with POST /v1/sandboxes",
       );
     }
     const config = await decryptSandboxConfig(
@@ -77,31 +79,44 @@ export async function handleMachineRoute(
     if (config.provider !== "machine") {
       return jsonError(409, 'Sandbox provider must be "machine"');
     }
-    const token = randomToken(MACHINE_TOKEN_PREFIX);
-    const issued: { rotated: boolean; machine: MachineToken | null } =
-      await ctx.runMutation(internal.account.machineTokens.issue, {
-        ...scope,
-        tokenHash: await sha256Hex(token),
-        tokenHint: keyHint(MACHINE_TOKEN_PREFIX, token),
-        createdByAuthId: createdByAuthId,
-      });
+    const input = parseInput(REGISTER_INPUT, await parseJsonRequest(req), "");
+    if (
+      input.publicKey.length !== P256_SPKI_LENGTH ||
+      !input.publicKey.startsWith(P256_SPKI_PREFIX)
+    ) {
+      return jsonError(
+        400,
+        "publicKey must be a P-256 public key, SPKI in base64",
+      );
+    }
+    const issued: {
+      outcome: "created" | "rotated" | "exists";
+      machine: MachineKey | null;
+    } = await ctx.runMutation(internal.account.machineKeys.issue, {
+      ...scope,
+      publicKey: input.publicKey,
+      keyHash: await sha256Hex(input.publicKey),
+      rotate: input.rotate === true,
+      createdByAuthId: createdByAuthId,
+    });
+    if (issued.outcome === "exists") {
+      return jsonError(
+        409,
+        "This computer is already registered. Send rotate: true to replace its key, which disconnects it.",
+      );
+    }
+    const rotated = issued.outcome === "rotated";
     await writeAudit(ctx, {
       accountId: accountId,
       actor: actor,
-      action: issued.rotated ? "machine-token-rotated" : "machine-token-issued",
+      action: rotated ? "machine-key-rotated" : "machine-registered",
       resource: resource,
-      summary: issued.rotated
-        ? "Machine token rotated"
-        : "Machine token issued",
+      summary: rotated ? "Machine key rotated" : "Machine registered",
       detailsJson: auditDetailsJson({ sandboxId: sandbox._id }),
     });
     if (!issued.machine) return jsonError(404, "Sandbox not found");
 
-    // The token is shown once: only its SHA-256 hash is stored.
-    return json(
-      { ...machineResponse(issued.machine), token: token },
-      issued.rotated ? 200 : 201,
-    );
+    return json(machineResponse(issued.machine), rotated ? 200 : 201);
   }
 
   if (req.method === "PATCH") {
@@ -112,8 +127,8 @@ export async function handleMachineRoute(
         `allowedAgents holds at most ${MAX_ALLOWED_AGENTS} agents`,
       );
     }
-    const updated: MachineToken | null = await ctx.runMutation(
-      internal.account.machineTokens.setAllowedAgents,
+    const updated: MachineKey | null = await ctx.runMutation(
+      internal.account.machineKeys.setAllowedAgents,
       { ...scope, allowedAgents: input.allowedAgents },
     );
     if (!updated) return jsonError(404, "Machine is not registered");
@@ -134,16 +149,16 @@ export async function handleMachineRoute(
 
   if (req.method === "DELETE") {
     const revoked: boolean = await ctx.runMutation(
-      internal.account.machineTokens.revoke,
+      internal.account.machineKeys.revoke,
       scope,
     );
     if (!revoked) return jsonError(404, "Machine is not registered");
     await writeAudit(ctx, {
       accountId: accountId,
       actor: actor,
-      action: "machine-token-revoked",
+      action: "machine-revoked",
       resource: resource,
-      summary: "Machine token revoked",
+      summary: "Machine registration revoked",
       detailsJson: auditDetailsJson({ sandboxId: sandbox._id }),
     });
 
@@ -153,11 +168,11 @@ export async function handleMachineRoute(
   return methodNotAllowed(["PUT", "PATCH", "DELETE"]);
 }
 
-function machineResponse(token: MachineToken): Record<string, unknown> {
+function machineResponse(token: MachineKey): Record<string, unknown> {
   return {
     sandboxId: token.sandboxConfigId,
     name: token.name,
-    tokenHint: token.tokenHint,
+    keyId: token.keyId,
     allowedAgents: token.allowedAgents,
     createdAt: new Date(token.createdAt).toISOString(),
     updatedAt: new Date(token.updatedAt).toISOString(),

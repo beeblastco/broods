@@ -112,7 +112,7 @@ describe("owner role changes", () => {
 
 describe("removing a member", () => {
   test.each(["removed by the owner", "deleted as a user"] as const)(
-    "revokes the machine tokens that member registered, and no one else's: %s",
+    "revokes the computers that member registered, and no one else's: %s",
     async (how) => {
       vi.useFakeTimers();
       const t = membersTest();
@@ -134,11 +134,11 @@ describe("removing a member", () => {
             createdAt: Date.now(),
             updatedAt: Date.now(),
           });
-          await ctx.db.insert("machineTokens", {
+          await ctx.db.insert("machineKeys", {
             accountId: accountId,
             sandboxConfigId: sandboxConfigId,
-            tokenHash: `hash-${authId}`,
-            tokenHint: "bmac_…abcd",
+            publicKey: `key-${authId}`,
+            keyHash: `hash-${authId}`,
             allowedAgents: [],
             createdByAuthId: authId,
             createdAt: Date.now(),
@@ -161,7 +161,7 @@ describe("removing a member", () => {
       vi.useRealTimers();
 
       const tokens = await t.run(async (ctx) =>
-        ctx.db.query("machineTokens").collect(),
+        ctx.db.query("machineKeys").collect(),
       );
       expect(tokens.map((token) => token.createdByAuthId)).toEqual([
         "auth_owner",

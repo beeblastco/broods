@@ -1,6 +1,15 @@
 import { hostname } from "node:os";
 
+import {
+  MACHINE_CLOSE,
+  machineSocketUrl,
+} from "../../../apps/core/src/shared/machine-socket.ts";
+import {
+  createMachineKey,
+  machineProof,
+} from "../../../packages/broods/src/machine-key.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
+import { webSocketSubprotocols } from "../../../packages/broods/src/websocket.ts";
 import {
   MODEL_KEY_HINT,
   assertStep,
@@ -12,27 +21,56 @@ import {
 
 const REVOKE_TIMEOUT_MS = 15_000;
 
-// A computer registered on the account with no project, connected on its own token.
-export async function machineToken(context: VerifyContext): Promise<void> {
-  const name = `machine-token-${context.runId}`;
-  let token = "";
+// A computer registered on the account with no project, connected on its own key.
+export async function machineKey(context: VerifyContext): Promise<void> {
+  const name = `machine-key-${context.runId}`;
+  const key = await createMachineKey();
+  let firstProof = "";
   const machine = await connectMachine(context, {
     computer: false,
     credential: async (sandboxId: string): Promise<string> => {
-      token ||= (await context.account.issueMachineToken(sandboxId)).token;
+      if (!firstProof) {
+        await context.account.registerMachine(sandboxId, key.publicKey);
+      }
+      const proof = await machineProof(key);
+      firstProof ||= proof;
 
-      return token;
+      return proof;
     },
     name: name,
   });
   try {
     const rest = await fetch(`${context.edgeUrl}/v1/agents`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${await machineProof(key)}` },
     });
     assertStep(
-      "a machine token is refused on the REST API",
-      token.startsWith("bmac_") && rest.status === 401,
+      "a machine proof is refused on the REST API",
+      rest.status === 401,
       `${rest.status} ${await rest.text()}`,
+    );
+    const replayed = await claimCloseCode(context, name, firstProof);
+    assertStep(
+      "the proof the computer connected with opens nothing a second time",
+      replayed === MACHINE_CLOSE.unauthorized.code,
+      String(replayed),
+    );
+    const login = await claimCloseCode(context, name, context.accountSecret);
+    assertStep(
+      "the account key cannot stand in for the registered computer",
+      login === MACHINE_CLOSE.unauthorized.code,
+      String(login),
+    );
+    const again = await context.account
+      .registerMachine(machine.sandboxId, (await createMachineKey()).publicKey)
+      .then(
+        (): string => "registered",
+        (error: unknown): string => String(error),
+      );
+    assertStep(
+      "registering a second time is refused and leaves the computer connected",
+      again.includes("already registered") &&
+        !machine.output().includes("daemon exited"),
+      `${again}\n${machine.output()}`,
     );
     const listed = await context.account.listMachines();
     assertStep(
@@ -47,7 +85,7 @@ export async function machineToken(context: VerifyContext): Promise<void> {
     if (context.hasModelKey) await agentsOnThisMachine(context, name, machine);
     else console.log(`  skip agents on this machine (${MODEL_KEY_HINT})`);
 
-    await context.account.revokeMachineToken(machine.sandboxId);
+    await context.account.revokeMachine(machine.sandboxId);
     const exited = await pollUntil(
       {
         initialIntervalMs: 100,
@@ -58,13 +96,31 @@ export async function machineToken(context: VerifyContext): Promise<void> {
         machine.output().includes("daemon exited") ? true : null,
     );
     assertStep(
-      "revoking the token closes the socket and the daemon stops for good",
+      "revoking the computer closes the socket and the daemon stops for good",
       exited === true,
       machine.output(),
     );
   } finally {
     await machine.stop();
   }
+}
+
+// Says hello on a new socket with this credential and returns the code core closes it with.
+function claimCloseCode(
+  context: VerifyContext,
+  sandbox: string,
+  credential: string,
+): Promise<number> {
+  const socket = new WebSocket(
+    machineSocketUrl(context.edgeUrl),
+    webSocketSubprotocols(credential),
+  );
+  socket.onopen = (): void =>
+    socket.send(JSON.stringify({ type: "hello", sandbox: sandbox }));
+
+  return new Promise((resolve): void => {
+    socket.onclose = (event: CloseEvent): void => resolve(event.code);
+  });
 }
 
 async function agentsOnThisMachine(

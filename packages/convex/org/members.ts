@@ -6,7 +6,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
-import { revokeMachineTokensIssuedBy } from "../account/machineTokens";
+import { revokeMachineKeysIssuedBy } from "../account/machineKeys";
 import { type AuthUser, authKit } from "../auth";
 import {
   activePolicies,
@@ -222,11 +222,7 @@ export const remove = mutation({
 
     await ctx.db.delete(membershipId);
     await dropSentInvitations(ctx, membership);
-    await revokeMachineTokensIssuedBy(
-      ctx,
-      membership.orgId,
-      targetUser?.authId,
-    );
+    await revokeMachineKeysIssuedBy(ctx, membership.orgId, targetUser?.authId);
     await recordMemberAudit(ctx, caller, targetUser?.email, "removed", {
       orgId: membership.orgId,
       id: membershipId,
@@ -254,7 +250,7 @@ export const leave = mutation({
 
     await ctx.db.delete(membership._id);
     await dropSentInvitations(ctx, membership);
-    await revokeMachineTokensIssuedBy(ctx, args.orgId, caller.authId);
+    await revokeMachineKeysIssuedBy(ctx, args.orgId, caller.authId);
     await recordMemberAudit(ctx, caller, caller.email, "left", {
       orgId: args.orgId,
       id: membership._id,

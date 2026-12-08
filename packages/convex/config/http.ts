@@ -139,10 +139,13 @@ async function handleConfigRequest(
       return await handleRoleRoute(ctx, req, account._id, actor, route.roleId);
     }
 
-    // A machine token gives a shell on someone's computer to whoever holds it.
+    // Registering a computer hands out a shell on it.
     if (route.kind === "machines") {
       if (accountAuth.kind !== "account") {
-        return jsonError(403, "Machine tokens require the account key");
+        return jsonError(
+          403,
+          "Registering a computer requires the account key",
+        );
       }
 
       return await handleMachineRoute(

@@ -17,7 +17,7 @@ info:
 
     Observability history subscribes accept an optional `range` with inclusive `from` and exclusive `to` in epoch milliseconds (at most 30 days). Bounded pages search at most one hour and their closing backfill frame includes `nextTo` when older coverage remains. Continue with the original `from` and `nextTo` as `to`; retry the same range after an error.
 
-    WebSocket endpoints are not expressible here. The gateway, behind the same host, terminates `/v1/agents/{endpointId}/ws`, `/v1/projects/{projectSlug}/stages/{stageSlug}/agents/{endpointId}/ws`, `/v1/projects/{projectSlug}/stages/{stageSlug}/observability/ws`, `/v1/sandboxes/terminal/ws` and `/v1/machines/ws`; the credential rides the `broods.token.<key>` subprotocol. The agent sockets take the stage's runtime key or a stage session ticket for their own stage, and check every frame like the matching HTTP call, so a runtime key reaches only agents with `publicAccess: true` there. The observability socket takes only a stage session ticket (`bdts_...`, see `POST /v1/account/stage-session`), never the runtime key, because logs and traces carry every end user's chats and tool payloads. `/v1/machines/ws` is the `broods machine` daemon's socket; it takes the account key, a role session, a stage session ticket from `POST /v1/account/stage-session` (which claims only its own stage's or an account-level record) or a machine token from `PUT /v1/machines/{sandboxId}` (which claims only its own record), never the runtime key or a dashboard member's ticket. A socket opened with a stage session ticket closes when the ticket expires, with close code `4419` (`Stage session expired` on the observability socket, `Credential expired` on the machine socket); reconnect with a fresh ticket. The machine socket can instead be kept open: its `ready` frame carries `expiresInMs`, and a daemon that sends `{ "type": "credential", "token": "bdts_..." }` with a fresh ticket for the same account and stage before then moves the deadline (core answers with another `ready`); a ticket for anything else closes it with `4401`. A credential that stops resolving while the socket is open (account suspended, key rotated, role session ended) closes it with `4401` within a minute.
+    WebSocket endpoints are not expressible here. The gateway, behind the same host, terminates `/v1/agents/{endpointId}/ws`, `/v1/projects/{projectSlug}/stages/{stageSlug}/agents/{endpointId}/ws`, `/v1/projects/{projectSlug}/stages/{stageSlug}/observability/ws`, `/v1/sandboxes/terminal/ws` and `/v1/machines/ws`; the credential rides the `broods.token.<key>` subprotocol. The agent sockets take the stage's runtime key or a stage session ticket for their own stage, and check every frame like the matching HTTP call, so a runtime key reaches only agents with `publicAccess: true` there. The observability socket takes only a stage session ticket (`bdts_...`, see `POST /v1/account/stage-session`), never the runtime key, because logs and traces carry every end user's chats and tool payloads. `/v1/machines/ws` is the `broods machine` daemon's socket; it takes the account key, a role session, a stage session ticket from `POST /v1/account/stage-session` (which claims only its own stage's or an account-level record) or a proof signed with the key registered at `PUT /v1/machines/{sandboxId}` (which claims only its own record), never the runtime key or a dashboard member's ticket. A socket opened with a stage session ticket closes when the ticket expires, with close code `4419` (`Stage session expired` on the observability socket, `Credential expired` on the machine socket); reconnect with a fresh ticket. The machine socket can instead be kept open: its `ready` frame carries `expiresInMs`, and a daemon that sends `{ "type": "credential", "token": "bdts_..." }` with a fresh ticket for the same account and stage before then moves the deadline (core answers with another `ready`); a ticket for anything else closes it with `4401`. A credential that stops resolving while the socket is open (account suspended, key rotated, role session ended) closes it with `4401` within a minute.
 
     **End-user tokens.** The runtime key (`bsk_...`) is embeddable, so on its own it cannot say which of your users is calling, and any visitor who guesses another user's `conversationKey` could read and steer that conversation. Your backend signs a short-lived user token (`buat_...`) with the stage's signing secret (`bsig_...`, shown once: `broods dev` and `broods deploy` write it through `POST /v1/account/projects/{project}/stages/{stage}/user-token-secret`, and the dashboard's Runtime key tab rotates it too) and your frontend sends it beside the runtime key in the `X-Broods-User-Token` header, or as a `broods.user.<token>` subprotocol entry on an agent socket. The SDK's `signUserToken` signs one. A request with a valid token runs every conversation key and event id it names under that user's namespace (`bsu:<userId>:<key>`, answered back in `conversationKey` and `eventId`), so one user can never name another's conversation; runs, steering, approvals, `continue` and run reads all go through the same check. A forged or expired token is a 401 like a bad key. An agent with the user-token requirement on (every agent created since this shipped; an existing agent once its owner turns it on) refuses the runtime key without a token with 403 `user_token_required`. Account keys and stage session tickets are not affected.
 
@@ -3626,7 +3626,7 @@ paths:
       tags: [Sandboxes]
       summary: List registered computers
       description: >-
-        Computers that hold their own machine token. Accepts the account key
+        Computers registered with their own key. Accepts the account key
         or a CLI login, never a scoped key or a role session.
       security: [{ BearerAuth: [] }]
       responses:
@@ -3644,12 +3644,13 @@ paths:
   /v1/machines/{sandboxId}:
     put:
       tags: [Sandboxes]
-      summary: Issue or rotate a machine token
+      summary: Register a computer or rotate its key
       description: >-
-        Issues the `bmac_` token of an account-level sandbox whose provider is
-        `machine`. A second call rotates it: the old token stops working, its
-        socket is closed, and the allow list stays. The token opens only
-        `/v1/machines/ws` for that one sandbox and is returned only here.
+        Registers a computer on an account-level sandbox whose provider is
+        `machine`, with the P-256 public key the computer made. The computer
+        then opens `/v1/machines/ws` with a `bmac_` proof signed by that key.
+        A registered computer is refused with `409` unless `rotate` is true,
+        which replaces the key, closes its socket and keeps the allow list.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -3658,22 +3659,38 @@ paths:
             required: true,
             schema: { type: string },
           }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publicKey]
+              properties:
+                publicKey:
+                  type: string
+                  description: P-256 public key, SPKI in base64.
+                rotate:
+                  type: boolean
       responses:
         "200":
-          description: Token rotated
+          description: Key rotated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountMachineToken"
+                $ref: "#/components/schemas/AccountMachine"
         "201":
-          description: Token issued
+          description: Computer registered
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountMachineToken"
+                $ref: "#/components/schemas/AccountMachine"
+        "400": { description: Not a P-256 public key }
         "404": { description: Not found }
         "409":
-          description: The sandbox belongs to a stage or is not a machine
+          description: >-
+            Already registered, or the sandbox belongs to a stage or is not a
+            machine
     patch:
       tags: [Sandboxes]
       summary: Set the agents a computer serves
@@ -3711,9 +3728,9 @@ paths:
         "404": { description: Not registered }
     delete:
       tags: [Sandboxes]
-      summary: Revoke a machine token
+      summary: Remove a computer's registration
       description: >-
-        Deletes the token and closes the computer's socket with `4401`. The
+        Deletes the key and closes the computer's socket with `4401`. The
         sandbox record stays.
       security: [{ BearerAuth: [] }]
       parameters:
@@ -5998,22 +6015,14 @@ components:
       properties:
         sandboxId: { type: string }
         name: { type: string }
-        tokenHint:
+        keyId:
           type: string
-          description: The last characters of the token.
+          description: SHA-256 of the registered public key, in hex.
         allowedAgents:
           type: array
           items: { type: string }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
-    AccountMachineToken:
-      allOf:
-        - $ref: "#/components/schemas/AccountMachine"
-        - type: object
-          properties:
-            token:
-              type: string
-              description: Shown once. Starts with `bmac_`.
     AccountRole:
       allOf:
         - $ref: "#/components/schemas/AccountRoleCreate"

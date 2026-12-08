@@ -47,27 +47,32 @@ broods machine my-mac --force   # take the record over from another daemon
 
 The record is released when the daemon exits, so a normal restart never needs `--force`. You need it only after a daemon was killed while its network was down, before the platform notices the dead socket. The daemon exits with the reason when the credential is invalid, the name has no `machine` record, the takeover is refused, or another daemon takes the record.
 
-## A computer with its own token
+## A computer with its own key
 
-A daemon on a login can do everything you can. To leave a computer connected for good, give it a machine token instead. The token starts with `bmac_`, opens only the machine socket for one sandbox record, and is refused everywhere else, so it cannot read or change your account.
+A daemon on a login can do everything you can. To leave a computer connected for good, register it with its own key instead. The computer makes a key pair and gives Broods only the public half. Each time it connects it signs a short proof that starts with `bmac_`, is good for a minute and for one use, and opens only the machine socket for one sandbox record. Nothing secret is stored on Broods, and a proof copied in transit opens nothing.
 
-The `broods machine` command does not take a machine token yet: this release has the API and the socket, for your own daemon or the SDK. Register the computer on the account, with no project or stage, then issue its token and name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
+The `broods machine` command does not take a key yet: this release has the API and the socket, for your own daemon or the SDK. Register the computer on the account, with no project or stage, then name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
 
 ```ts
+import { createMachineKey, machineProof } from "broods";
+
 const { sandboxId } = await account.createSandbox({
   name: "my-mac",
   config: { provider: "machine", network: { mode: "allow-all" } },
 });
-const { token } = await account.issueMachineToken(sandboxId); // shown once
+const key = await createMachineKey(); // keep key.privateKey in a file only you can read
+await account.registerMachine(sandboxId, key.publicKey);
 await account.setMachineAgents(sandboxId, [agentId]);
+const credential = await machineProof(key); // a fresh one for every connection
 ```
 
 - The allow list starts empty, and a registered computer serves only the agents on it. An agent off the list gets a tool error and nothing runs. A change reaches a connected computer at once.
 - An agent in any project of the account reaches the computer by putting the sandbox id in its `sandboxes`.
-- `issueMachineToken` again rotates the token and keeps the list. `revokeMachineToken` deletes it. Both close the open socket, and the daemon exits instead of reconnecting.
-- A token daemon never takes the record from another daemon, so `--force` is refused for it.
-- The list limits the computer connected on the token. A daemon started on the same record with a login or the account key serves every agent, as before.
-- Removing a member from the organization revokes the tokens they issued or last rotated. Deleting the sandbox, or changing its provider, revokes its token.
+- A registered record belongs to its computer. A daemon on a login or the account key is refused there, so nobody stands in for the computer and skips its list.
+- `registerMachine` on a registered computer is refused. Pass `{ rotate: true }` to replace the key and keep the list. `revokeMachine` removes the registration. Both close the open socket, and the daemon exits instead of reconnecting.
+- A registered computer never takes the record from another daemon, so `--force` is refused for it.
+- `createMachineKey` keeps the private key in software, so anyone who can read its file can copy it. A key held in hardware cannot be copied: implement `MachineKey` with a `sign` that asks the hardware, such as the Secure Enclave on a Mac, for a P-256 signature.
+- Removing a member from the organization revokes the computers they registered or last rotated. Deleting the sandbox, or changing its provider, revokes its registration.
 
 ## Computer use
 

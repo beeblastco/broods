@@ -161,7 +161,7 @@ export async function handleSandboxConfigRoute(
       existingConfig.provider === "machine" &&
       patch.config.provider !== "machine"
     ) {
-      await ctx.runMutation(internal.account.machineTokens.revoke, {
+      await ctx.runMutation(internal.account.machineKeys.revoke, {
         accountId: accountId,
         sandboxConfigId: existing._id,
       });

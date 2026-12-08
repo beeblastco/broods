@@ -16,9 +16,8 @@ type T = ReturnType<typeof tokenTest>;
 
 interface Machine {
   sandboxId: string;
-  tokenHint: string;
+  keyId: string;
   allowedAgents: string[];
-  token?: string;
 }
 
 beforeEach(() => {
@@ -31,19 +30,24 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("a machine token", () => {
-  test("is issued once, pins one account-level machine sandbox and starts with no agents", async () => {
+describe("a registered computer", () => {
+  test("is registered with its public key, pins one account-level machine sandbox and starts with no agents", async () => {
     const t = await seeded();
     const sandboxId = await machineSandbox(t, "my-mac");
+    const key = await publicKey();
 
-    const issued = await call(t, "PUT", `/v1/machines/${sandboxId}`);
+    const issued = await register(t, sandboxId, key);
     const machine: Machine = await issued.json();
 
     expect(issued.status).toBe(201);
-    expect(machine.token).toMatch(/^bmac_[A-Za-z0-9_-]{43}$/);
-    expect(machine).toMatchObject({ sandboxId: sandboxId, allowedAgents: [] });
-    expect(await resolve(t, machine.token)).toMatchObject({
+    expect(machine).toMatchObject({
+      sandboxId: sandboxId,
+      keyId: await sha256Hex(key),
+      allowedAgents: [],
+    });
+    expect(await resolve(t, key)).toMatchObject({
       sandboxConfigId: sandboxId,
+      publicKey: key,
       allowedAgents: [],
     });
     const listed: { machines: Machine[] } = await (
@@ -52,26 +56,37 @@ describe("a machine token", () => {
     expect(listed.machines).toEqual([
       expect.objectContaining({ sandboxId: sandboxId, name: "my-mac" }),
     ]);
-    expect(JSON.stringify(listed)).not.toContain(machine.token ?? "");
   });
 
-  test("rotates on a second issue: the old token dies, the allow list stays", async () => {
+  test("refuses a key that is not a P-256 public key", async () => {
     const t = await seeded();
     const sandboxId = await machineSandbox(t, "my-mac");
-    const first: Machine = await (
-      await call(t, "PUT", `/v1/machines/${sandboxId}`)
-    ).json();
+
+    for (const key of ["", "bmac_secret", (await publicKey()).slice(4)]) {
+      expect((await register(t, sandboxId, key)).status, key).toBe(400);
+    }
+  });
+
+  test("refuses a second registration, and rotates only when asked: the old key dies, the allow list stays", async () => {
+    const t = await seeded();
+    const sandboxId = await machineSandbox(t, "my-mac");
+    const first = await publicKey();
+    const second = await publicKey();
+    await register(t, sandboxId, first);
     const allowed = await call(t, "PATCH", `/v1/machines/${sandboxId}`, {
       allowedAgents: ["agent_a", "agent_a", "agent_b"],
     });
     expect(allowed.status).toBe(200);
 
-    const rotated = await call(t, "PUT", `/v1/machines/${sandboxId}`);
-    const second: Machine = await rotated.json();
+    expect((await register(t, sandboxId, second)).status).toBe(409);
+    expect(await resolve(t, first)).not.toBeNull();
+    expect(await resolve(t, second)).toBeNull();
+
+    const rotated = await register(t, sandboxId, second, true);
 
     expect(rotated.status).toBe(200);
-    expect(await resolve(t, first.token)).toBeNull();
-    expect(await resolve(t, second.token)).toMatchObject({
+    expect(await resolve(t, first)).toBeNull();
+    expect(await resolve(t, second)).toMatchObject({
       allowedAgents: ["agent_a", "agent_b"],
     });
   });
@@ -79,22 +94,23 @@ describe("a machine token", () => {
   test("belongs to whoever rotated it last", async () => {
     const t = await seeded();
     const sandboxId = await machineSandbox(t, "my-mac");
-    await call(t, "PUT", `/v1/machines/${sandboxId}`);
+    await register(t, sandboxId, await publicKey());
     const holder = async (): Promise<string> =>
       await t.run(
         async (ctx) =>
-          (await ctx.db.query("machineTokens").first())?.createdByAuthId ??
+          (await ctx.db.query("machineKeys").first())?.createdByAuthId ??
           "the account key",
       );
     const rotate = async (authId?: string): Promise<void> => {
       await t.run(async (ctx) => {
-        const row = await ctx.db.query("machineTokens").first();
-        if (!row) throw new Error("no machine token");
-        await ctx.runMutation(internal.account.machineTokens.issue, {
+        const row = await ctx.db.query("machineKeys").first();
+        if (!row) throw new Error("no registered computer");
+        await ctx.runMutation(internal.account.machineKeys.issue, {
           accountId: row.accountId,
           sandboxConfigId: row.sandboxConfigId,
-          tokenHash: `hash-${authId}`,
-          tokenHint: "bmac_…abcd",
+          publicKey: `key-${authId}`,
+          keyHash: `hash-${authId}`,
+          rotate: true,
           ...(authId ? { createdByAuthId: authId } : {}),
         });
       });
@@ -115,9 +131,8 @@ describe("a machine token", () => {
     ] as const) {
       const t = await seeded();
       const sandboxId = await machineSandbox(t, "my-mac");
-      const machine: Machine = await (
-        await call(t, "PUT", `/v1/machines/${sandboxId}`)
-      ).json();
+      const key = await publicKey();
+      await register(t, sandboxId, key);
 
       if (lapse === "revoked") {
         const revoked = await call(t, "DELETE", `/v1/machines/${sandboxId}`);
@@ -141,7 +156,7 @@ describe("a machine token", () => {
       }
       await t.finishAllScheduledFunctions(vi.runAllTimers);
 
-      expect(await resolve(t, machine.token), lapse).toBeNull();
+      expect(await resolve(t, key), lapse).toBeNull();
     }
   });
 
@@ -180,11 +195,11 @@ describe("a machine token", () => {
       [staged, 409],
       ["missing", 404],
     ] as const) {
-      const refused = await call(t, "PUT", `/v1/machines/${sandboxId}`);
+      const refused = await register(t, sandboxId, await publicKey());
       expect(refused.status, sandboxId).toBe(status);
     }
     expect(
-      await t.run(async (ctx) => ctx.db.query("machineTokens").collect()),
+      await t.run(async (ctx) => ctx.db.query("machineKeys").collect()),
     ).toEqual([]);
   });
 
@@ -229,12 +244,12 @@ describe("a machine token", () => {
     const t = await seeded();
     const sandboxId = await machineSandbox(t, "my-mac");
     const machine: Machine = await (
-      await call(t, "PUT", `/v1/machines/${sandboxId}`)
+      await register(t, sandboxId, await publicKey())
     ).json();
 
     for (const path of ["/v1/agents", "/v1/machines", "/v1/sandboxes"]) {
       const refused = await t.fetch(path, {
-        headers: { Authorization: `Bearer ${machine.token}` },
+        headers: { Authorization: `Bearer bmac_${machine.keyId}.1.n.sig` },
       });
       expect(refused.status, path).toBe(401);
     }
@@ -267,9 +282,33 @@ async function machineSandbox(t: T, name: string): Promise<string> {
   return sandbox.sandboxId;
 }
 
-async function resolve(t: T, token: string | undefined): Promise<unknown> {
-  return await t.query(internal.account.machineTokens.resolve, {
-    tokenHash: await sha256Hex(token ?? ""),
+async function publicKey(): Promise<string> {
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign"],
+  );
+
+  return Buffer.from(
+    await crypto.subtle.exportKey("spki", pair.publicKey),
+  ).toString("base64");
+}
+
+function register(
+  t: T,
+  sandboxId: string,
+  key: string,
+  rotate?: boolean,
+): Promise<Response> {
+  return call(t, "PUT", `/v1/machines/${sandboxId}`, {
+    publicKey: key,
+    ...(rotate ? { rotate: true } : {}),
+  });
+}
+
+async function resolve(t: T, key: string): Promise<unknown> {
+  return await t.query(internal.account.machineKeys.resolve, {
+    keyHash: await sha256Hex(key),
   });
 }
 

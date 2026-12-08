@@ -268,7 +268,7 @@ stateDiagram-v2
 | Account key          | `bask_` | core and the config plane                                          |
 | Role session         | `bsts_` | core and the config plane, then the role's policy, up to 12 h      |
 | CLI login            | `bcli_` | Convex `cli/http.ts`                                               |
-| Machine token        | `bmac_` | core `machine-executor.ts`, on the machine socket only             |
+| Machine proof        | `bmac_` | core `machine-executor.ts`, on the machine socket only             |
 | Project key          | `bpdk_` | Convex `cli/http.ts`                                               |
 | Admin secret         | none    | core, `ADMIN_ACCOUNT_SECRET`, self-hosted account creation         |
 | Service token        | none    | core, only with `X-Account-Id` and no `x-broods-via-gateway`       |

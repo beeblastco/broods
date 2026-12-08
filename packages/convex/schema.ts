@@ -245,12 +245,12 @@ export const accountApiKeysFields = {
   updatedAt: v.number(),
 };
 
-// One registered computer: the token opens only the machine socket, for this one sandbox record.
-export const machineTokensFields = {
+// One registered computer: its key opens only the machine socket, for this one sandbox record.
+export const machineKeysFields = {
   accountId: v.id("accounts"),
   sandboxConfigId: v.id("sandboxConfigs"),
-  tokenHash: v.string(),
-  tokenHint: v.string(),
+  publicKey: v.string(),
+  keyHash: v.string(),
   allowedAgents: v.array(v.string()),
   createdByAuthId: v.optional(v.string()),
   createdAt: v.number(),
@@ -1531,8 +1531,8 @@ export default defineSchema({
     .index("by_keyHash", ["keyHash"])
     .index("by_accountId", ["accountId"])
     .index("by_stageId", ["stageId"]),
-  machineTokens: defineTable(machineTokensFields)
-    .index("by_tokenHash", ["tokenHash"])
+  machineKeys: defineTable(machineKeysFields)
+    .index("by_keyHash", ["keyHash"])
     .index("by_accountId", ["accountId"])
     .index("by_sandboxConfigId", ["sandboxConfigId"]),
   cliAuthCodes: defineTable(cliAuthCodesFields)

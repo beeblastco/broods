@@ -9,6 +9,10 @@ import {
   hashAccountSecret,
   type AccountRecord,
 } from "../../src/shared/domain/accounts.ts";
+import {
+  createMachineKey,
+  machineProof,
+} from "../../../../packages/broods/src/machine-key.ts";
 import type { McpRecord } from "../../src/shared/domain/mcp.ts";
 import type { SandboxConfigRecord } from "../../src/shared/domain/sandbox-config.ts";
 import type {
@@ -22,15 +26,20 @@ export const MACHINE_ACCOUNT_SECRET = `bask_${crypto.randomUUID()}`;
 export const MACHINE_EMBEDDABLE_KEY = `bsk_${crypto.randomUUID()}`;
 export const MACHINE_READ_ONLY_ROLE_TOKEN = `bsts_${crypto.randomUUID()}`;
 export const MACHINE_SANDBOX_ID = "sbx_machine";
-export const MACHINE_TOKEN = `bmac_${crypto.randomUUID()}`;
+export const MACHINE_KEY = await createMachineKey();
 export const OTHER_MACHINE_SANDBOX_ID = "sbx_machine_other";
 export const DEV_STAGE_SANDBOX_ID = "sbx_stage_dev";
 export const PROD_STAGE_SANDBOX_ID = "sbx_stage_prod";
 
-/** The `bmac_` registration of my-mac; a test changes it to revoke or re-list. */
-export interface MachineTokenGrant {
+/** The registration of my-mac; a test changes it to revoke or re-list. */
+export interface MachineKeyGrant {
   allowedAgents: string[];
   revoked?: boolean;
+}
+
+/** A fresh proof from my-mac's key: each one opens a single socket. */
+export function machineKeyProof(): Promise<string> {
+  return machineProof(MACHINE_KEY);
 }
 
 export type MachineConnectionWrite =
@@ -75,7 +84,7 @@ export function machineMcpRecord(): McpRecord {
 
 export function machineStorage(
   writes: MachineConnectionWrite[] = [],
-  grant?: MachineTokenGrant,
+  grant?: MachineKeyGrant,
 ): Storage {
   const account: AccountRecord = {
     accountId: MACHINE_ACCOUNT_ID,
@@ -226,12 +235,19 @@ export function machineStorage(
         writes.push({ kind: "seen", ref: ref });
       },
     },
-    machineTokens: {
-      resolveByTokenHash: async (hash: string) =>
-        grant && !grant.revoked && hash === hashAccountSecret(MACHINE_TOKEN)
+    machineKeys: {
+      registered: async (sandboxConfigId: string) =>
+        grant !== undefined &&
+        !grant.revoked &&
+        sandboxConfigId === MACHINE_SANDBOX_ID,
+      resolveByKeyHash: async (hash: string) =>
+        grant &&
+        !grant.revoked &&
+        hash === hashAccountSecret(MACHINE_KEY.publicKey)
           ? {
               accountId: MACHINE_ACCOUNT_ID,
               sandboxConfigId: MACHINE_SANDBOX_ID,
+              publicKey: MACHINE_KEY.publicKey,
               allowedAgents: grant.allowedAgents,
             }
           : null,

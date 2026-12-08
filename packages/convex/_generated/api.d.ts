@@ -3157,27 +3157,28 @@ export declare const internal: {
         { isDone: boolean; patched: number }
       >;
     };
-    machineTokens: {
+    machineKeys: {
       issue: FunctionReference<
         "mutation",
         "internal",
         {
           accountId: Id<"accounts">;
           createdByAuthId?: string;
+          keyHash: string;
+          publicKey: string;
+          rotate: boolean;
           sandboxConfigId: Id<"sandboxConfigs">;
-          tokenHash: string;
-          tokenHint: string;
         },
         {
           machine: {
             allowedAgents: Array<string>;
             createdAt: number;
+            keyId: string;
             name: string;
             sandboxConfigId: Id<"sandboxConfigs">;
-            tokenHint: string;
             updatedAt: number;
           } | null;
-          rotated: boolean;
+          outcome: "created" | "rotated" | "exists";
         }
       >;
       list: FunctionReference<
@@ -3187,9 +3188,9 @@ export declare const internal: {
         Array<{
           allowedAgents: Array<string>;
           createdAt: number;
+          keyId: string;
           name: string;
           sandboxConfigId: Id<"sandboxConfigs">;
-          tokenHint: string;
           updatedAt: number;
         }>
       >;
@@ -3199,13 +3200,20 @@ export declare const internal: {
         { accountId: Id<"accounts">; sandboxConfigId: Id<"sandboxConfigs"> },
         null
       >;
+      registered: FunctionReference<
+        "query",
+        "internal",
+        { sandboxId: string },
+        boolean
+      >;
       resolve: FunctionReference<
         "query",
         "internal",
-        { tokenHash: string },
+        { keyHash: string },
         {
           accountId: Id<"accounts">;
           allowedAgents: Array<string>;
+          publicKey: string;
           sandboxConfigId: Id<"sandboxConfigs">;
         } | null
       >;
@@ -3226,9 +3234,9 @@ export declare const internal: {
         {
           allowedAgents: Array<string>;
           createdAt: number;
+          keyId: string;
           name: string;
           sandboxConfigId: Id<"sandboxConfigs">;
-          tokenHint: string;
           updatedAt: number;
         } | null
       >;

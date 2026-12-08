@@ -5,9 +5,8 @@ import {
   type ApiResource,
   type RolePrincipal,
 } from "@broods/convex/model/apiAuthorization";
-import { MACHINE_TOKEN_PREFIX } from "@broods/convex/model/accountSecrets";
+import { MACHINE_KEY_PREFIX } from "@broods/convex/model/accountSecrets";
 import { extractBearerToken, resolveBearerAuth } from "../../shared/auth.ts";
-import { hashAccountSecret } from "../../shared/domain/accounts.ts";
 import type { McpRecord } from "../../shared/domain/mcp.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logInfo, logWarn } from "../../shared/log.ts";
@@ -40,12 +39,15 @@ import { configString, mergeSandboxEnv, truncateText } from "./utils.ts";
 
 const COMPUTER_REPLY_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
+const MACHINE_PROOF_WINDOW_MS = 60_000;
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
 const REPLY_GRACE_MS = 5_000;
 const UNAUTHORIZED_GRACE_MS = 5_000;
 // Live daemon sockets exist only here; Convex just mirrors them for the dashboard.
 const connections = new Map<string, MachineConnection>();
+// Proofs already spent, by expiry: one captured in transit opens nothing.
+const usedProofs = new Map<string, number>();
 let heartbeat: ReturnType<typeof setInterval> | undefined;
 
 type MachineReply =
@@ -82,7 +84,7 @@ export interface MachineSocketData {
   expiresAt?: number;
   expiry?: ReturnType<typeof setTimeout>;
   key?: string;
-  /** Set for a `bmac_` token: the one record it may claim and the agents it serves. */
+  /** Set for a `bmac_` proof: the one record it may claim and the agents it serves. */
   machine?: { sandboxConfigId: string; allowedAgents: ReadonlySet<string> };
   role?: RolePrincipal;
   claim?: ApiResource;
@@ -318,8 +320,8 @@ export async function upgradeMachineSocket(
   server: Bun.Server<MachineSocketData>,
 ): Promise<Response | undefined> {
   const authorization = request.headers.get("authorization") ?? "";
-  const machine = await resolveMachineToken(authorization);
-  // The general resolver never sees a machine token, so no other route accepts one.
+  const machine = await resolveMachineKey(authorization, true);
+  // The general resolver never sees a machine proof, so no other route accepts one.
   const auth = machine
     ? null
     : await resolveBearerAuth({ authorization: authorization });
@@ -391,8 +393,6 @@ async function claimSandbox(
       ? [entry]
       : [],
   );
-  // Closed during the lookup: registering it now would leave a dead holder refusing the next one.
-  if (socket.data.closed) return;
   // A ticket claims its own stage's record or an account-level one, never another stage's.
   const record = stage
     ? (named.find(
@@ -404,6 +404,22 @@ async function claimSandbox(
         (entry) => entry.projectId === undefined && entry.stageId === undefined,
       ))
     : named[0];
+  // A registered computer's record is its own: a login cannot stand in for it and skip its list.
+  const registered =
+    record !== undefined &&
+    pinned === undefined &&
+    record.stageId === undefined &&
+    (await getStorage().machineKeys.registered(record.sandboxId));
+  // Closed during the lookups: registering it now would leave a dead holder refusing the next one.
+  if (socket.data.closed) return;
+  if (registered) {
+    socket.close(
+      MACHINE_CLOSE.unauthorized.code,
+      "sandbox is registered to a computer, only its key connects",
+    );
+
+    return;
+  }
   // Checked here, not at upgrade: the sandbox name only arrives in the hello.
   const claim: ApiResource | undefined = record && {
     type: "sandboxes",
@@ -496,7 +512,7 @@ async function claimSandbox(
       hostname: hello.hostname,
       previousHostname: previous?.hostname,
       credential: socket.data.machine
-        ? "machineToken"
+        ? "machineKey"
         : socket.data.role
           ? "role"
           : socket.data.expiresAt === undefined
@@ -737,7 +753,7 @@ async function revalidate(
   let auth: Awaited<ReturnType<typeof resolveBearerAuth>> = null;
   let machine: MachineSocketData["machine"];
   try {
-    if (pinned) machine = await resolveMachineToken(authorization);
+    if (pinned) machine = await resolveMachineKey(authorization, false);
     else auth = await resolveBearerAuth({ authorization: authorization });
   } catch (error: unknown) {
     logWarn("Machine sandbox revalidation failed", {
@@ -780,22 +796,72 @@ async function revalidate(
 }
 
 // Undefined for any other credential, and for a token that was revoked or rotated away.
-async function resolveMachineToken(
+// `bmac_<key hash>.<issued at>.<nonce>.<signature>`. The heartbeat re-reads the row only: the
+// proof was checked once at upgrade and is too short-lived to check again.
+async function resolveMachineKey(
   authorization: string,
+  prove: boolean,
 ): Promise<(MachineSocketData["machine"] & { accountId: string }) | undefined> {
   const token = extractBearerToken(authorization);
-  if (!token?.startsWith(MACHINE_TOKEN_PREFIX)) return undefined;
-  const resolved = await getStorage().machineTokens.resolveByTokenHash(
-    hashAccountSecret(token),
-  );
+  if (!token?.startsWith(MACHINE_KEY_PREFIX)) return undefined;
+  const signed = token.slice(0, token.lastIndexOf("."));
+  const [keyHash = "", issuedAt = "", nonce = ""] = signed
+    .slice(MACHINE_KEY_PREFIX.length)
+    .split(".");
+  const resolved = await getStorage().machineKeys.resolveByKeyHash(keyHash);
+  if (!resolved) return undefined;
+  if (prove) {
+    const used = `${keyHash}.${nonce}`;
+    const fresh =
+      Math.abs(Date.now() - Number(issuedAt)) <= MACHINE_PROOF_WINDOW_MS &&
+      nonce !== "" &&
+      !usedProofs.has(used);
+    if (
+      !fresh ||
+      !(await signedBy(
+        resolved.publicKey,
+        signed,
+        token.slice(signed.length + 1),
+      ))
+    ) {
+      return undefined;
+    }
+    for (const [proof, expiresAt] of usedProofs) {
+      if (expiresAt < Date.now()) usedProofs.delete(proof);
+    }
+    usedProofs.set(used, Date.now() + 2 * MACHINE_PROOF_WINDOW_MS);
+  }
 
-  return resolved
-    ? {
-        accountId: resolved.accountId,
-        sandboxConfigId: resolved.sandboxConfigId,
-        allowedAgents: new Set(resolved.allowedAgents),
-      }
-    : undefined;
+  return {
+    accountId: resolved.accountId,
+    sandboxConfigId: resolved.sandboxConfigId,
+    allowedAgents: new Set(resolved.allowedAgents),
+  };
+}
+
+async function signedBy(
+  publicKey: string,
+  message: string,
+  signature: string,
+): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey(
+      "spki",
+      Buffer.from(publicKey, "base64"),
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+
+    return await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      Buffer.from(signature, "base64url"),
+      new TextEncoder().encode(message),
+    );
+  } catch {
+    return false;
+  }
 }
 
 function sendReady(

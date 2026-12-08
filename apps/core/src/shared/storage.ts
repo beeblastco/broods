@@ -300,10 +300,13 @@ interface AccountApiKeyStore {
   touchLastUsed(keyId: string, usedAt: number): Promise<void>;
 }
 
-interface MachineTokenStore {
-  resolveByTokenHash(tokenHash: string): Promise<{
+interface MachineKeyStore {
+  /** True when a computer is registered on this sandbox record. */
+  registered(sandboxConfigId: string): Promise<boolean>;
+  resolveByKeyHash(keyHash: string): Promise<{
     accountId: string;
     sandboxConfigId: string;
+    publicKey: string;
     allowedAgents: string[];
   } | null>;
 }
@@ -374,7 +377,7 @@ export interface Storage {
   workspaceConfigs: WorkspaceConfigStore;
   accountHooks: AccountHookStore;
   machineConnections: MachineConnectionStore;
-  machineTokens: MachineTokenStore;
+  machineKeys: MachineKeyStore;
   mcp: McpStore;
   agentPolicies: AgentPolicyStore;
   connections: ConnectionStore;

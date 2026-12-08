@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internalMutation, internalQuery } from "../_generated/server";
-import { deleteMachineTokens } from "../account/machineTokens";
+import { deleteMachineKeys } from "../account/machineKeys";
 import { paginationCursorFields } from "../schema";
 import { assertSealedUnderCurrentKey } from "../model/accountKeys";
 import { ClientError } from "../model/clientError";
@@ -145,10 +145,10 @@ export const remove = internalMutation({
       );
     }
 
-    await deleteMachineTokens(
+    await deleteMachineKeys(
       ctx,
       await ctx.db
-        .query("machineTokens")
+        .query("machineKeys")
         .withIndex("by_sandboxConfigId", (q) =>
           q.eq("sandboxConfigId", normalized),
         )
