@@ -2,6 +2,7 @@ node_modules
 dist/
 .sst/
 sst-env.d.ts
+resource.enc
 .env*
 !.env.example
 secrets.env
@@ -17,14 +18,11 @@ kubeconfig*
 *.log
 .generated/
 
-na_tmp/
-
 # Written by scripts/jittest.ts, never committed
 .jittest/
 **/tests/jittest/
 .docusaurus/
 build/
-.docusaurus.d
 .next/
 .wrangler/
 wrangler.deploy.json
@@ -35,9 +33,6 @@ wrangler.deploy.json
 !.claude/skills
 .agents/*
 !.agents/skills
-resource.enc
-.env.local
-.env
 
 # Coverage written by CI test runs
 coverage/
