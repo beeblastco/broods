@@ -437,6 +437,11 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         idleExpirySeconds: idleExpirySeconds(this.#config),
         onIdleTimeout: "stop",
       });
+      // A launch that started after the count may have switched idle off before this restore.
+      const since = await this.#shell(sandbox, liveJobCountScript(jobsDir));
+      if (Number(since.trim()) > 0) {
+        await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
+      }
     } catch (error) {
       // The next call tries again, so the caller's own work is not failed for it.
       logWarn("daytona idle stop not restored", {

@@ -3087,6 +3087,39 @@ describe("createSandboxExecutor", () => {
     });
   });
 
+  it("switches Daytona's idle stop off again when a job launched during the restore", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaIdleExpiry = undefined;
+    const answer = (stdout: string) => async () => ({
+      reason: "exited",
+      exitCode: 0,
+      stdout: stdout,
+      stderr: "",
+      output: stdout,
+    });
+    daytonaRunMock
+      .mockImplementationOnce(answer("0\n"))
+      .mockImplementationOnce(answer("1\n"));
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    }).run({
+      code: "echo ok",
+      reservationKey: "reservation-1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(daytonaUpdateLifecycleMock.mock.calls).toEqual([
+      [{ idleExpirySeconds: 900, onIdleTimeout: "stop" }],
+      [{ idleExpirySeconds: -1 }],
+    ]);
+  });
+
   it("still runs the command when restoring Daytona's idle stop fails", async () => {
     const {
       createSandboxExecutor,
