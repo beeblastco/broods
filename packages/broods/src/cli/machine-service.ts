@@ -22,7 +22,11 @@ import { readStoredLogin } from "../config.ts";
 import enclaveSource from "../desktop/broods-enclave.swift" with { type: "text" };
 import menuSource from "../desktop/broods-menubar.swift" with { type: "text" };
 import { machineProof, type MachineKey } from "../machine-key.ts";
-import { buildSwiftHelper } from "./desktop.ts";
+import {
+  buildSwiftHelper,
+  startDesktop,
+  type DesktopPermissions,
+} from "./desktop.ts";
 import { runMachineDaemon, type MachineAuditEntry } from "./machine.ts";
 import { printSuccess, printWarning } from "./output.ts";
 import {
@@ -58,6 +62,7 @@ const STATUS_FILE = join(SERVICE_DIR, "status.json");
 export interface MachineServiceConfig {
   baseUrl: string;
   bash: boolean;
+  computer: boolean;
   cwd: string;
   instance: string;
   lidClosed: boolean;
@@ -74,6 +79,8 @@ interface ServiceStatus {
   sandbox: string;
   detail?: string;
   since: string;
+  /** The macOS grants screen control needs, as the service itself sees them. */
+  screen?: DesktopPermissions;
 }
 
 /** Lists, adds to or removes from the agents this computer serves, with the saved login. */
@@ -128,19 +135,28 @@ export async function machineServe(): Promise<void> {
   const onStop = (): void => stop.abort();
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
+  let screen: DesktopPermissions | undefined;
   const status = (state: ServiceStatus["state"], detail?: string): void =>
     writePrivate(
       STATUS_FILE,
       JSON.stringify({
         state: state,
         sandbox: config.sandbox,
-        detail: detail,
+        detail: detail ?? missingGrants(screen),
         since: new Date().toISOString(),
+        screen: screen,
       }),
     );
   const log = (line: string): void =>
     console.log(`${new Date().toISOString()} ${line}`);
   const profile = shellSandboxProfile(homedir());
+  if (config.computer) {
+    // Asked from inside the service, so macOS lists the grants under Broods, not a terminal.
+    const desktop = await startDesktop(true);
+    desktop.driver.stop();
+    screen = desktop.permissions;
+    if (missingGrants(screen)) log(missingGrants(screen) ?? "");
+  }
   let awake: ChildProcess | undefined;
   const power = config.lidClosed ? watchPower(log) : undefined;
   // The helper that started this died without stopping it; its successor starts a new one.
@@ -181,6 +197,7 @@ export async function machineServe(): Promise<void> {
           },
           baseUrl: config.baseUrl,
           bash: config.bash,
+          computer: config.computer,
           credential: (): Promise<string> => machineProof(key),
           cwd: config.cwd,
           instance: config.instance,
@@ -250,6 +267,7 @@ export async function machineSetup(
   const config: MachineServiceConfig = {
     baseUrl: auth.baseUrl,
     bash: !hasFlag(args, "--no-bash"),
+    computer: hasFlag(args, "--computer"),
     cwd: resolve(optionValue(args, "--cwd") ?? homedir()),
     instance: previous?.instance ?? crypto.randomUUID(),
     lidClosed: hasFlag(args, "--lid-closed"),
@@ -307,6 +325,7 @@ export function machineStatus(): void {
       `  state     ${state}${status?.detail ? ` (${status.detail})` : ""}${status ? `, since ${status.since}` : ""}`,
       `  service   ${loaded ? "loaded" : "not loaded, run `broods machine start`"}`,
       `  bash      ${config.bash ? (config.sandboxShell ? "on, sandboxed away from ~/.broods" : "on, not sandboxed") : "off"}`,
+      `  screen    ${config.computer ? (missingGrants(status?.screen) ?? "agents can see and control it") : "off"}`,
       `  lid       ${config.lidClosed ? "stays awake when closed, on power only" : "sleeps when closed"}`,
       `  folder    ${config.cwd}`,
       `  audit log ${AUDIT_FILE}`,
@@ -529,6 +548,20 @@ function launchctl(args: string[]): { status: number | null; stderr: string } {
 }
 
 // Resolves when the paused file appears or goes, or on a stop.
+// What to tell the user while screen control lacks a macOS grant, or nothing when it has both.
+function missingGrants(
+  screen: DesktopPermissions | undefined,
+): string | undefined {
+  const missing = [
+    ...(screen?.screenRecording === false ? ["Screen Recording"] : []),
+    ...(screen?.accessibility === false ? ["Accessibility"] : []),
+  ];
+
+  return missing.length > 0
+    ? `screen control needs ${missing.join(" and ")} for Broods in System Settings > Privacy & Security, then \`broods machine start\``
+    : undefined;
+}
+
 function pausedChange(signal: AbortSignal): Promise<void> {
   return new Promise((done): void => {
     const paused = existsSync(PAUSED_FILE);

@@ -314,6 +314,8 @@ keeps the Mac awake on power. Agents reach it once they are on its list
   --cwd <dir>           Working directory for commands (default: your home folder)
   --agents <ids>        Comma-separated agent ids to serve, replacing the list
   --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
+  --computer            Also let agents see and control the screen. macOS asks you
+                        to allow Screen Recording and Accessibility for Broods
   --lid-closed          Also stay awake with the lid closed, on power only.
                         Asks for your password once to install the sleep rule
   --no-bash             Refuse bash commands, for a Mac that only hosts MCP servers
