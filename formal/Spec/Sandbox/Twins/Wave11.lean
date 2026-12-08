@@ -203,6 +203,23 @@ private def shell (code : Json) : Prog Json := do
   let response ← Prog.effect "sandbox.process.run" [code]
   return field response "stdout"
 
+/-- A character that can appear in a JavaScript numeric literal: decimal, hex, octal, binary,
+exponent, sign, point, or a letter of `Infinity`. -/
+private def numericChar (c : Char) : Bool :=
+  c.isDigit || "+-.xXoObBaAcCdDeEfFInity".contains c
+
+/-- `Number((await #shell(sandbox, liveJobCountScript(jobsDir))).trim()) > 0`: empty is 0, and text
+with no digit, or with a character no numeric literal has, is NaN unless it spells Infinity. -/
+private def liveJobs (dir : String) : Prog Bool := do
+  let script ← Prog.effect "liveJobCountScript" [jsStr dir]
+  let trimmed := (str (← shell script)).trimAscii.toString
+  if trimmed.isEmpty then return false
+  if trimmed.all Char.isDigit then return trimmed.toNat?.getD 0 > 0
+  if ["Infinity", "+Infinity"].contains trimmed then return true
+  if trimmed == "-Infinity" || !trimmed.any Char.isDigit || !trimmed.all numericChar then
+    return false
+  Prog.unsupported "a job count that is not plain digits"
+
 /-- `#idleAfterJobs`: turns Daytona's idle stop back on once no job is alive, unless the sandbox
 already has an idle expiry. -/
 private def idleAfterJobs (cfg sandbox : Json) (dir : String) : Prog Unit := do
@@ -211,19 +228,14 @@ private def idleAfterJobs (cfg sandbox : Json) (dir : String) : Prog Unit := do
   -- A failure is only logged: the next call tries again.
   catching
     (do
-      let script ← Prog.effect "liveJobCountScript" [jsStr dir]
-      let output ← shell script
-      let trimmed := (str output).trimAscii.toString
-      -- `Number(text) > 0`: empty is 0, and text with no digit is NaN unless it spells Infinity.
-      let positive ← if trimmed.isEmpty then pure false
-        else if trimmed.all Char.isDigit then pure (trimmed.toNat?.getD 0 > 0)
-        else if ["Infinity", "+Infinity"].contains trimmed then pure true
-        else if trimmed == "-Infinity" || !trimmed.any Char.isDigit then pure false
-        else Prog.unsupported "a job count that is not plain digits"
-      if positive then return
+      if ← liveJobs dir then return
       let idle ← Prog.effect "idleExpirySeconds" [cfg]
       let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
-        [Json.mkObj [("idleExpirySeconds", idle), ("onIdleTimeout", jsStr "stop")]])
+        [Json.mkObj [("idleExpirySeconds", idle), ("onIdleTimeout", jsStr "stop")]]
+      -- A launch after the first count may have switched idle off before the restore.
+      if ← liveJobs dir then
+        let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
+          [Json.mkObj [("idleExpirySeconds", toJson disabled)]])
     fun error => do
       let _ ← Prog.effect "toErrorMessage" [error]
 
