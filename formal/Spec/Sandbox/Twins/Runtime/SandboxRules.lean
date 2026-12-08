@@ -306,6 +306,17 @@ def assertNoRetiredImageOptions (provider : String) (options : Json) : R Unit :=
     if has options key then
       fail s!"config.options.{key} was removed; set config.snapshot to pick what a {provider} sandbox boots from"
 
+/-- `RETIRED_DAYTONA_OPTIONS`, in `Object.entries` order. -/
+def retiredDaytonaOptions : List (String × String) :=
+  [("apiUrl", "Daytona SDK 2.x has no per-sandbox API URL; the deployment sets DAYTONA_V2_API_URL"),
+   ("organizationId", "a Daytona API key already belongs to one project"),
+   ("target", "set config.options.region instead")]
+
+/-- `assertNoRetiredDaytonaOptions`. -/
+def assertNoRetiredDaytonaOptions (options : Json) : R Unit := do
+  for (key, reason) in retiredDaytonaOptions do
+    if has options key then fail s!"config.options.{key} was removed: {reason}"
+
 /-- `validateProviderOptions`. `Object.keys` order is lost in Lean's JSON, so two refused keys are not
 decided here. -/
 def validateProviderOptions (provider : String) (options snapshot : Json) : R Unit := do
@@ -334,6 +345,7 @@ def validateProviderOptions (provider : String) (options snapshot : Json) : R Un
     let endpoint ← requireString (get options "s3Endpoint") "config.options.s3Endpoint"
     assertStorageEndpoint endpoint "config.options.s3Endpoint"
   assertNoRetiredImageOptions provider options
+  if provider == "daytona" then assertNoRetiredDaytonaOptions options
   if provider == "daytona" then
     let image ← optionalString (opt options "image") "config.options.image"
     if image.isSome && snapshot != .null then
@@ -652,6 +664,9 @@ def sandboxRulesTwins : List Spec.Twin :=
       pure .null,
     twin (sandboxRules "assertNoRetiredImageOptions") fun args => do
       assertNoRetiredImageOptions (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1)
+      pure .null,
+    twin (sandboxRules "assertNoRetiredDaytonaOptions") fun args => do
+      assertNoRetiredDaytonaOptions (Spec.Twin.arg args 0)
       pure .null,
     twin (sandboxRules "assertEnvVarsAndOptions") fun args => do
       assertEnvVarsAndOptions (Spec.Twin.arg args 0) (← providerArg (Spec.Twin.arg args 1))

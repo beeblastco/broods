@@ -4,7 +4,8 @@ import Spec.Sandbox.Twins.Wavesandbox8a
 
 /-!
 Twins of the Daytona executor's reserved-sandbox paths: acquire with its claim race, background
-jobs, job status, logs and stop, and `run` for both reserved and ephemeral sandboxes. The private
+jobs, job status, logs and stop, release, snapshot, and `run` for both reserved and ephemeral
+sandboxes. The private
 helpers (`#acquire`, `#reconnect`, `#reserved`, `#runLifecycle`, `#shell`) are inlined.
 -/
 
@@ -55,31 +56,52 @@ private def persistent (cfg request : Json) : Prog Bool := do
   let key ← Prog.effect "sandboxReservationKey" [request]
   return truthy key
 
-/-- `#create`: a runner shortage becomes a capacity error, anything else passes through. -/
-private def create (cfg options : Json) : Prog Json := do
-  match ← Prog.attempt "client.create" [options] with
-  | .ok sandbox => return sandbox
-  | .threw error _ =>
-    let noRunners ← Prog.effect "isNoRunnersError" [error]
-    if !truthy noRunners then return ← Prog.fail error
-    let snapshot := field cfg "snapshot"
-    let subject := if truthy snapshot then s!"snapshot '{str snapshot}'" else "the request"
-    let capacity ← Prog.effect "new SandboxCapacityError"
-      [jsStr (s!"Daytona has no available runner for {subject} in the " ++
-        "selected region. The snapshot may be non-general (pinned to one runner) or the " ++
-        "runner is at capacity. Rebuild it as a general snapshot or retry.")]
-    Prog.fail capacity
-  | .pending => Prog.unsupported "client.create never finished"
+/-- `CAPACITY_ERROR_CODES`. -/
+private def capacityCodes : List String := ["OVERLOADED", "PLACEMENT_UNAVAILABLE", "REGION_UNAVAILABLE"]
 
-/-- `#reconnect`: a sandbox that is not running is started. -/
+/-- The SDK 2.x classes that carry a capacity code, and their `DaytonaError` ancestors
+(`@daytona/sdk/v2` `errors/DaytonaError.js`: OVERLOADED, PLACEMENT_UNAVAILABLE, REGION_UNAVAILABLE). -/
+private def daytonaErrorClasses : List String :=
+  ["DaytonaError", "OverloadedError", "RateLimitError", "ServiceUnavailableError", "ConflictError"]
+
+/-- `#create`: SDK capacity codes become a capacity error, anything else passes through. -/
+private def create (client createArg : Json) : Prog Json := do
+  let image := field createArg "image"
+  catching
+    (do
+      let name ← if truthy image then Prog.effect "daytonaImageName" [client, image]
+        else pure nothing
+      let sandbox ← Prog.effect "client.create" [name, field createArg "options"]
+      if field sandbox "state" != jsStr "started" then
+        let _ ← Prog.effect "sandbox.wait"
+      pure sandbox)
+    fun error => do
+      let thrown := field error "$error"
+      let code := field (field thrown "fields") "code"
+      if !capacityCodes.contains (str code) then return ← Prog.fail error
+      if !daytonaErrorClasses.contains (str (field thrown "$class")) then
+        return ← Prog.unsupported "whether this error class extends DaytonaError"
+      let capacity ← Prog.effect "new SandboxCapacityError"
+        [jsStr s!"Daytona cannot place a sandbox in the selected region right now ({str code}). Retry, or pick another region."]
+      Prog.fail capacity
+
+/-- `#reconnect`: waits for a sandbox on its way up, resumes a paused one, refuses a dead one and
+starts any other. -/
 private def reconnect (externalId : Json) : Prog Json := do
   let sandbox ← Prog.effect "client.get" [externalId]
   let state := field sandbox "state"
-  let text ← if nullish state then pure "" else
-    match state with
-    | .str text => pure text
-    | _ => Prog.unsupported "a sandbox state that is not a string"
-  if text != "" && text != "started" && text != "starting" then
+  let name := if state.getStr?.isOk then str state else ""
+  if name == "started" then return sandbox
+  if ["starting", "creating", "queued"].contains name then
+    let _ ← Prog.effect "sandbox.wait"
+  else if name == "paused" then
+    let _ ← Prog.effect "sandbox.resume"
+  else if ["destroying", "destroyed", "error"].contains name then
+    let gone ← Prog.effect "new SandboxGoneError" [jsStr s!"daytona sandbox {str externalId} is {name}"]
+    return ← Prog.fail gone
+  else
+    if name == "stopping" then
+      let _ ← Prog.effect "sandbox.wait" [Json.mkObj [("until", jsStr "stopped")]]
     let _ ← Prog.effect "sandbox.start"
   return sandbox
 
@@ -91,11 +113,10 @@ private def specsUpsert (cfg request sandbox ns id : Json) : Prog Unit := do
 
 /-- `#acquire`: reconnects to the stored sandbox, or creates one and settles the claim race. -/
 private def acquire (cfg request : Json) : Prog Json := do
-  let clientOptions ← Prog.effect "daytonaClientOptions" [cfg]
-  let _ ← Prog.effect "new Daytona" [clientOptions]
+  let client ← Prog.effect "daytonaClient" [cfg]
   if !(← persistent cfg request) then
     let options ← Prog.effect "daytonaCreateOptions" [cfg, request, toJson false]
-    return ← create cfg options
+    return ← create client options
   let ns ← Prog.effect "sandboxReservationKey" [request]
   let externalId ← Prog.effect "getSandboxExternalId" [daytona, ns]
   let account := accountOf cfg
@@ -115,7 +136,7 @@ private def acquire (cfg request : Json) : Prog Json := do
     else pure none
   if let some sandbox := reused then return sandbox
   let options ← Prog.effect "daytonaCreateOptions" [cfg, request, toJson true]
-  let sandbox ← create cfg options
+  let sandbox ← create client options
   let id := field sandbox "id"
   let claimed ← catching
     (do
@@ -145,37 +166,36 @@ private def workDir (cfg : Json) (ns : String) : Prog String := do
 private def jobsDir (cfg : Json) (ns : String) : Prog String := do
   return (← workspaceRoot cfg) ++ "/.fp-jobs/" ++ ns
 
-/-- The message of a failed command: what it printed, or the caller's fallback. -/
+/-- `response.output || fallback`. -/
 private def printed (response : Json) (fallback : String) : String :=
-  str (orElse (field response "result")
-    (orElse (field (field response "artifacts") "stdout") (jsStr fallback)))
-
-private def exitedNonZero (response : Json) : Bool :=
-  (orElse (field response "exitCode") (toJson (0 : Nat))).compress != "0"
+  let output := field response "output"
+  if truthy output then str output else fallback
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg sandbox : Json) (dir : String) : Prog Unit := do
   let script ← Prog.effect "lifecycleScript"
     [jsStr dir, field cfg "onCreate", field cfg "onResume"]
   if !truthy script then return
-  let response ← Prog.effect "sandbox.process.executeCommand" [script]
-  if exitedNonZero response then
+  let response ← Prog.effect "sandbox.process.run" [script]
+  if !truthy (← Prog.effect "exitedCleanly" [response]) then
     return ← fail (printed response "daytona lifecycle hook failed")
 
 /-- `#shell`. -/
 private def shell (code : Json) : Prog Json := do
-  let response ← Prog.effect "sandbox.process.executeCommand" [code]
-  return orElse (field response "result")
-    (orElse (field (field response "artifacts") "stdout") (jsStr ""))
+  let response ← Prog.effect "sandbox.process.run" [code]
+  return field response "stdout"
 
 /-- `#reserved`: the reservation's sandbox, reconnected, and its jobs directory. -/
 private def reserved (cfg request : Json) : Prog (Json × String) := do
   let key ← Prog.effect "sandboxReservationKey" [request]
-  if !truthy key then return ← fail "a persistent sandbox reservation key is required"
+  if !truthy key then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [jsStr "a persistent sandbox reservation key is required"])
   let externalId ← Prog.effect "getSandboxExternalId" [daytona, key]
-  if !truthy externalId then return ← fail "no reserved daytona sandbox for this reservation"
-  let clientOptions ← Prog.effect "daytonaClientOptions" [cfg]
-  let _ ← Prog.effect "new Daytona" [clientOptions]
+  if !truthy externalId then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [jsStr "no reserved daytona sandbox for this reservation", jsStr "not_found"])
+  let _ ← Prog.effect "daytonaClient" [cfg]
   let sandbox ← reconnect externalId
   return (sandbox, ← jobsDir cfg (str key))
 
@@ -226,9 +246,11 @@ private def runBackground (call : Json) : Prog Json := do
     [jsStr jobs, jobId, jsStr work, field request "code",
      Json.mkObj ([("maxConcurrentJobs", toJson maxConcurrentJobs)] ++
        (if truthy callback then [("callback", callback)] else []))]
-  let env ← Prog.effect "callbackEnv" [callback]
-  let response ← Prog.effect "sandbox.process.executeCommand" [script, nothing, env]
-  if exitedNonZero response then
+  let base ← Prog.effect "mergeSandboxEnv" [field cfg "envVars"]
+  let extra ← Prog.effect "callbackEnv" [callback]
+  let response ← Prog.effect "sandbox.process.run"
+    [script, Json.mkObj [("env", Tools.spread base extra)]]
+  if !truthy (← Prog.effect "exitedCleanly" [response]) then
     return ← fail (printed response "failed to launch background job")
   return Json.mkObj [("jobId", jobId), ("externalId", field sandbox "id")]
 
@@ -257,22 +279,24 @@ private def execute (cfg request sandbox startedAt : Json) (isPersistent : Bool)
   let cwd ← Prog.effect "workspacePath" [request]
   let env ← Prog.effect "mergeSandboxEnv"
     [field cfg "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
-  let response ← Prog.effect "sandbox.process.executeCommand"
-    [field request "code", cwd, if isEmptyObject env then nothing else env,
-     field request "timeoutSeconds"]
-  let exitCode := field response "exitCode"
-  let text := orElse (field response "result")
-    (orElse (field (field response "artifacts") "stdout") (jsStr ""))
-  let stdout ← Prog.effect "truncateText" [text, field request "outputLimitBytes"]
+  let response ← Prog.effect "sandbox.process.run"
+    [field request "code", Json.mkObj (([("cwd", cwd), ("env", if isEmptyObject env then nothing else env),
+      ("executionTimeoutSeconds", field request "timeoutSeconds")]).filter (!undef ·.2))]
+  let limit := field request "outputLimitBytes"
+  let stdout ← Prog.effect "truncateText" [field response "stdout", limit]
+  let stderr ← Prog.effect "truncateText" [field response "stderr", limit]
+  let ok ← Prog.effect "exitedCleanly" [response]
   let finished ← Prog.effect "Date.now"
+  let cut := field stdout "truncated"
   return Json.mkObj
-    [("ok", toJson (!exitedNonZero response)),
+    [("ok", ok),
      ("runtime", jsStr "bash"),
-     ("exitCode", orElse exitCode Json.null),
+     ("exitCode", orElse (field response "exitCode") Json.null),
      ("stdout", field stdout "value"),
-     ("stderr", jsStr ""),
+     ("stderr", field stderr "value"),
      ("durationMs", elapsed finished startedAt),
-     ("truncated", field stdout "truncated"),
+     ("timedOut", toJson (field response "reason" == jsStr "timed_out")),
+     ("truncated", if truthy cut then cut else field stderr "truncated"),
      ("provider", daytona)]
 
 private def run (call : Json) : Prog Json := do
@@ -302,6 +326,42 @@ private def run (call : Json) : Prog Json := do
     Prog.fail error
   cleanup
   return result
+
+/-- `release`: only a gone sandbox is forgotten; the row goes either way. -/
+private def release (call : Json) : Prog Json := do
+  let cfg := config call
+  let request := Twin.callArg call 0
+  let key ← Prog.effect "sandboxReservationKey" [request]
+  if !truthy key then return nothing
+  let expected := field request "expectedExternalId"
+  let externalId ← if nullish expected then Prog.effect "getSandboxExternalId" [daytona, key]
+    else pure expected
+  if !truthy externalId then return nothing
+  catching
+    (do
+      let _ ← Prog.effect "daytonaClient" [cfg]
+      let _ ← Prog.effect "daytonaClient(this.#config).delete" [externalId])
+    fun error => do
+      let gone ← Prog.effect "isSandboxGoneError" [error]
+      if !truthy gone then Prog.fail error
+  ignoring "deleteSandboxInstance" [daytona, key, accountOf cfg, externalId]
+  return nothing
+
+/-- `SNAPSHOT_TIMEOUT_SECONDS`. -/
+private def snapshotTimeoutSeconds : Nat := 300
+
+/-- `snapshot`: captures the reserved sandbox as a named image and waits until it is ready. -/
+private def snapshot (call : Json) : Prog Json := do
+  let cfg := config call
+  let uuid ← Prog.effect "randomUUID"
+  let name := jsStr ("broods-" ++ str uuid)
+  let _ ← reserved cfg (Twin.callArg call 0)
+  let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
+  let _ ← Prog.effect "daytonaClient" [cfg]
+  let _ ← Prog.effect "daytonaClient(this.#config).images.get"
+    [field image "id",
+     Json.mkObj [("wait", jsStr "ready"), ("timeoutSeconds", toJson snapshotTimeoutSeconds)]]
+  return Json.mkObj [("snapshotId", name)]
 
 private def staticAwsKeys (call : Json) : Prog Json := do
   let env := Twin.callArg call 0
@@ -427,6 +487,8 @@ def twins : List Spec.Twin :=
    Twin.traced (source "jobStatus") jobStatus,
    Twin.traced (source "jobLogs") jobLogs,
    Twin.traced (source "stopJob") stopJob,
+   Twin.traced (source "release") release,
+   Twin.traced (source "snapshot") snapshot,
    Twin.traced (wdSource "jobStatus") wdJobStatus,
    Twin.traced (wdSource "jobLogs") wdJobLogs,
    Twin.traced (wdSource "stopJob") wdStopJob]

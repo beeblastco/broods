@@ -134,7 +134,7 @@ private def assertSnapshotBootable (call : Json) : Prog Json := do
     let scope ← Prog.effect "sandboxScope" [cp]
     Prog.effect "snapshotBootRefusal" [row, Json.mkObj [("accountId", get cp "accountId"), ("scope", scope)]]
   else pure (toJson "config.snapshot names a snapshot, which boots only from a sandbox config of its own account and stage")
-  if truthy refusal then return ← Prog.throwError "Error" (text refusal)
+  if truthy refusal then return ← Prog.fail (← Prog.effect "new ClientError" [refusal])
   return row
 
 private def orphanPages : Nat → Json → List Json → Prog Json
@@ -238,13 +238,21 @@ private def isExecResponse (args : Json) : Json :=
     | .bool _, "boolean" | .str _, "string" | .num _, "number" => true
     | _, _ => false)
 
-private def daytonaNetworkOptions (args : Json) : Json :=
+/-- `daytonaNetworkPolicy`: a missing network denies all; restricted keeps only the CIDRs. -/
+private def daytonaNetworkPolicy (args : Json) : Json :=
   let network := get (Twin.arg args 0) "network"
-  let mode := text (fallback (get network "mode") (toJson "deny-all"))
-  let cidrs := items (get network "allowCidrs")
-  Json.mkObj ([("networkBlockAll", toJson (mode != "allow-all"))] ++
-    if mode != "allow-all" && mode != "deny-all" && !cidrs.isEmpty
-      then [("networkAllowList", toJson (String.intercalate "," (cidrs.map text)))] else [])
+  let mode := if nullish network then toJson "deny-all" else get network "mode"
+  if mode == toJson "allow-all" then Json.mkObj [("blockAll", toJson false)]
+  else if mode == toJson "deny-all" then Json.mkObj [("blockAll", toJson true)]
+  else
+    let cidrs := get network "allowCidrs"
+    Json.mkObj ([("blockAll", toJson true)] ++
+      if (items cidrs).isEmpty then [] else [("allowCidrs", cidrs)])
+
+/-- `exitedCleanly`: the process exited by itself with code 0. -/
+private def exitedCleanly (args : Json) : Json :=
+  let result := Twin.arg args 0
+  toJson (get result "reason" == toJson "exited" && get result "exitCode" == toJson (0 : Nat))
 
 private def microvmShellConnection (call : Json) : Prog Json := do
   let id := Twin.callArg call 0
@@ -414,9 +422,10 @@ private def isReservedStandalone (call : Json) : Prog Json := do
 
 private def executeDaytonaSetupCommand (call : Json) : Prog Json := do
   let command := Twin.callArg call 1
-  let response ← Prog.effect "sandbox.process.executeCommand" [command]
-  if fallback (get response "exitCode") (toJson (0 : Nat)) != toJson (0 : Nat) then
-    return ← Prog.throwError "Error" s!"Daytona setup command failed: {text command}\n{text (fallback (get response "result") (toJson ""))}"
+  let response ← Prog.effect "sandbox.process.run" [command]
+  let clean ← Prog.effect "exitedCleanly" [response]
+  if !truthy clean then
+    return ← Prog.throwError "Error" s!"Daytona setup command failed: {text command}\n{text (get response "output")}"
   return Twin.undefinedJson
 
 private def deleteSandboxInstance (call : Json) : Prog Json := do
@@ -898,7 +907,6 @@ private def fileOperationScript (call : Json) : Prog Json := do
 
 private def zodSchema (name : String) : Json := Json.mkObj [("$opaque", toJson name)]
 
-private def errorFieldsSchema : Json := zodSchema "ZodMiniObject"
 private def recordSchema : Json := zodSchema "ZodMiniRecord"
 private def factorySchema : Json := zodSchema "ZodMiniCustom"
 
@@ -1119,18 +1127,6 @@ private def providerToolArgs (call : Json) : Prog Json := do
   if get config "type" == toJson "provider" || get config "type" == toJson "provider-defined" then
     Prog.effect "parseOr" [recordSchema, get config "args", Json.mkObj []]
   else pure config
-
-/-- `/no (available )?runners?/i` over the error's message, or the error if it is a string. -/
-private def isNoRunnersError (call : Json) : Prog Json := do
-  let error := Twin.callArg call 0
-  let fields ← Prog.effect "parseOr" [errorFieldsSchema, error]
-  let message :=
-    match get fields "message", error with
-    | .str m, _ => m
-    | _, .str m => m
-    | _, _ => ""
-  let lowered := Rt.lowerAscii message
-  return toJson (Tools.contains lowered "no runner" || Tools.contains lowered "no available runner")
 
 private def backgroundNote (call : Json) : Prog Json := do
   if !truthy (← Prog.effect "backgroundAvailable" [Twin.callArg call 0]) then return toJson ""
@@ -1422,11 +1418,6 @@ private def budgetedCall (call : Json) : Prog Json := do
   let _ ← Prog.effect "assertSandboxBudget" [Twin.moduleValue call "accountId"]
   Prog.effect "call" [Twin.callArg call 0]
 
-/-- `configString(key) ?? optionalEnv(env)`, asked in that order. -/
-private def configOrEnv (options : Json) (key env : String) : Prog Json := do
-  let value ← Prog.effect "configString" [get options key]
-  if nullish value then Prog.effect "optionalEnv" [toJson env] else pure value
-
 private def workdirConnection (call : Json) : Prog Json := do
   let options := get (Twin.callArg call 0) "options"
   let customUrl ← Prog.effect "configString" [get options "workdirUrl"]
@@ -1442,21 +1433,14 @@ private def workdirConnection (call : Json) : Prog Json := do
   let apiKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "WORKDIR_API_KEY"] else pure customKey
   return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson ""))]
 
-private def daytonaClientOptions (call : Json) : Prog Json := do
+/-- `daytonaClient`: the v2 client on the config's own key, else the deployment's. -/
+private def daytonaClient (call : Json) : Prog Json := do
   let options := get (Twin.callArg call 0) "options"
-  let customUrl ← Prog.effect "configString" [get options "apiUrl"]
-  if truthy customUrl then
-    let _ ← Prog.effect "assertPublicHttpsUrl" [customUrl, toJson "config.options.apiUrl"]
+  let _ ← Prog.effect "assertNoRetiredDaytonaOptions" [fallback options (Json.mkObj [])]
   let customKey ← Prog.effect "configString" [get options "apiKey"]
-  if truthy customUrl && !truthy customKey then
-    return ← Prog.throwError "Error" "config.options.apiKey is required when config.options.apiUrl is set"
   let apiKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "DAYTONA_API_KEY"] else pure customKey
-  let organizationId ← configOrEnv options "organizationId" "DAYTONA_ORGANIZATION_ID"
-  let apiUrl ← if nullish customUrl then Prog.effect "optionalEnv" [toJson "DAYTONA_API_URL"] else pure customUrl
-  let target ← configOrEnv options "target" "DAYTONA_TARGET"
-  return Json.mkObj
-    (whenTruthy "apiKey" apiKey ++ whenTruthy "organizationId" organizationId ++
-     whenTruthy "apiUrl" apiUrl ++ whenTruthy "target" target)
+  let client ← Prog.effect "new Daytona" [Json.mkObj (whenTruthy "apiKey" apiKey)]
+  return Twin.field client "v2"
 
 private def timeoutNote (call : Json) : Prog Json := do
   let context := Twin.callArg call 0
@@ -1518,8 +1502,15 @@ private def daytonaEnvVars (call : Json) : Prog Json := do
   return Json.mkObj (Tools.entries baseEnv ++ (if missing credentials then [] else Tools.entries credentials) ++
     (if truthy region then [("AWS_REGION", region), ("AWS_DEFAULT_REGION", region)] else []))
 
-private def minutes (seconds : Json) : Json :=
-  numberJson (max 1.0 ((numeric seconds / 60 + 0.5).floor))
+/-- `EPHEMERAL_SETUP_SECONDS`. -/
+private def ephemeralSetupSeconds : Float := 300
+
+/-- `PERSISTENT_TIMEOUT_SECONDS`. -/
+private def persistentTimeoutSeconds : Nat := 86400
+
+/-- `a + b` on JSON numbers, `NaN` (`null`) when either is not one. -/
+private def plus (a : Json) (b : Float) : Json :=
+  match a with | .num _ => numberJson (numeric a + b) | _ => .null
 
 private def daytonaCreateOptions (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
@@ -1529,19 +1520,54 @@ private def daytonaCreateOptions (call : Json) : Prog Json := do
   let baseEnv ← Prog.effect "mergeSandboxEnv" [get config "envVars"]
   let envVars ← Prog.effect "daytonaEnvVars" [config, request, baseEnv]
   let lifecycle ← Prog.effect "resolveSandboxLifecycle" [get config "lifecycle"]
-  let imageOnce ← Prog.effect "configString" [get options "image"]
-  let image ← if truthy imageOnce then
-      (fun i => [("image", i)]) <$> Prog.effect "configString" [get options "image"]
-    else pure []
-  let network ← Prog.effect "daytonaNetworkOptions" [config]
-  let grace := fallback (get lifecycle "maxLifetimeSeconds") (toJson (604800 : Nat))
-  return Json.mkObj
-    ([("language", toJson "typescript")] ++ whenTruthy "snapshot" (get config "snapshot") ++ image ++
-     (if (Tools.entries envVars).isEmpty then [] else [("envVars", envVars)]) ++ Tools.entries network ++
-     (if truthy (Twin.callArg call 2) then
-       [("autoStopInterval", minutes (get lifecycle "idleTimeoutSeconds")),
-        ("autoDeleteInterval", minutes grace)]
-      else []))
+  let customRegion ← Prog.effect "configString" [get options "region"]
+  let region ← if nullish customRegion then Prog.effect "optionalEnv" [toJson "DAYTONA_REGION"]
+    else pure customRegion
+  let snapshot := get config "snapshot"
+  let image ← if nullish snapshot then Prog.effect "configString" [get options "image"] else pure snapshot
+  let network ← Prog.effect "daytonaNetworkPolicy" [config]
+  let idle := get lifecycle "idleTimeoutSeconds"
+  let policy :=
+    if truthy (Twin.callArg call 2) then
+      [("persistent", toJson true),
+       ("lifecyclePolicy", Json.mkObj
+         [("idleExpirySeconds", match idle with | .num _ => numberJson (max 60 (numeric idle)) | _ => .null),
+          ("onIdleTimeout", toJson "stop"),
+          ("timeoutSeconds", fallback (get lifecycle "maxLifetimeSeconds") (toJson persistentTimeoutSeconds)),
+          ("onTimeout", toJson "stop")])]
+    else
+      [("lifecyclePolicy", Json.mkObj
+         [("timeoutSeconds", plus (get request "timeoutSeconds") ephemeralSetupSeconds),
+          ("onTimeout", toJson "delete")])]
+  return Json.mkObj (whenTruthy "image" image ++
+    [("options", Json.mkObj (whenTruthy "region" region ++
+      (if (Tools.entries envVars).isEmpty then [] else [("env", envVars)]) ++
+      [("networkPolicy", network)] ++ policy))])
+
+/-- `daytonaSpecs`: Daytona counts cores of 2 vCPUs, and memory and disk in GiB. -/
+private def daytonaSpecs (call : Json) : Prog Json := do
+  let sandbox := Twin.callArg call 0
+  if missing (get sandbox "cpu") then
+    return ← Prog.unsupported "refreshData rewrites the sandbox, which the trace does not show"
+  let cpu := get sandbox "cpu"
+  let memory := get sandbox "memory"
+  if missing memory then return Twin.undefinedJson
+  let disk := get sandbox "disk"
+  let scaled (value : Json) (by_ : Float) : Json :=
+    match value with | .num _ => numberJson (numeric value * by_) | _ => .null
+  return Json.mkObj ([("vcpu", scaled cpu 2), ("memoryMb", scaled memory 1024)] ++
+    if missing disk then [] else [("storageGb", disk)])
+
+/-- `daytonaImageName`: a registry ref is pulled under a name hashed from it; a plain name is kept. -/
+private def daytonaImageName (call : Json) : Prog Json := do
+  let image := Twin.callArg call 1
+  if !(text image).any (fun c => c == ':' || c == '/' || c == '@') then return image
+  let _ ← Prog.effect "createHash" [toJson "sha256"]
+  let _ ← Prog.effect "createHash(\"sha256\").update" [image]
+  let digest ← Prog.effect "createHash(\"sha256\").update(image).digest" [toJson "hex"]
+  let name := toJson s!"broods-{String.ofList ((text digest).toList.take 24)}"
+  let _ ← Prog.effect "client.images.pull" [image, Json.mkObj [("name", name)]]
+  return name
 
 private def mountAwsS3Buckets (call : Json) : Prog Json := do
   let request := Twin.callArg call 1
@@ -1603,7 +1629,7 @@ private def postToChannel (call : Json) : Prog Json := do
 def twins : List Twin :=
   [Twin.traced (sandbox "workdir-executor" "workdirConnection") workdirConnection,
    Twin.traced (sandbox "workdir-executor" "workdirClient") workdirClient,
-   Twin.traced (sandbox "daytona-executor" "daytonaClientOptions") daytonaClientOptions,
+   Twin.traced (sandbox "daytona-executor" "daytonaClient") daytonaClient,
    Twin.traced (sandbox "daytona-executor" "daytonaEnvVars") daytonaEnvVars,
    Twin.traced (sandbox "daytona-executor" "daytonaCreateOptions") daytonaCreateOptions,
    Twin.traced (sandbox "daytona-executor" "mountAwsS3Buckets") mountAwsS3Buckets,
@@ -1624,7 +1650,6 @@ Twin.traced (sandbox "live-status" "parseSandboxUsage") parseSandboxUsage,
    Twin.traced "apps/core/src/harness/tools/provider-tool.ts#factoryId" factoryIdTwin,
    Twin.traced "apps/core/src/harness/tools/provider-tool.ts#providerToolArgs" providerToolArgs,
    Twin.traced "apps/core/src/harness/tools/provider-tool.ts#providerToolBuild" providerToolBuild,
-   Twin.traced (sandbox "utils" "isNoRunnersError") isNoRunnersError,
    Twin.traced (sandbox "utils" "stringRecord") stringRecord,
    Twin.traced (sandbox "utils" "mergeSandboxEnv") mergeSandboxEnv,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#backgroundNote" backgroundNote,
@@ -1693,9 +1718,8 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
      let cfg := Twin.arg a 0
      if ["cloudflare", "lambda", "sandbox"].contains (text (get cfg "provider")) then
        fallback (get (get cfg "controlPlane") "specs") .null else .null),
-   Twin.traced (sandbox "daytona-executor" "daytonaSpecs") (fun c =>
-     let cfg := Twin.callArg c 0
-     pure (Json.mkObj [("vcpu", get cfg "cpu"), ("memoryMb", toJson ((get cfg "memory").getNat?.toOption.getD 0 * 1024)), ("storageGb", get cfg "disk")])),
+   Twin.traced (sandbox "daytona-executor" "daytonaSpecs") daytonaSpecs,
+   Twin.traced (sandbox "daytona-executor" "daytonaImageName") daytonaImageName,
    plain (sandbox "live-status" "isReading") (fun a => toJson (match Twin.arg a 0 with | .num _ => true | _ => false)),
    Twin.traced (sandbox "microvm-executor" "microvmShellConnection") microvmShellConnection,
    Twin.traced (sandbox "microvm-executor" "managedIngressConnectorArn") managedIngressConnectorArn,
@@ -1759,7 +1783,8 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    plain (sandbox "utils" "truncateText") truncateText,
    plain (sandbox "utils" "workspacePath") workspacePath,
    plain (sandbox "utils" "isExecResponse") isExecResponse,
-   plain (sandbox "daytona-executor" "daytonaNetworkOptions") daytonaNetworkOptions,
+   plain (sandbox "daytona-executor" "daytonaNetworkPolicy") daytonaNetworkPolicy,
+   plain (sandbox "daytona-executor" "exitedCleanly") exitedCleanly,
    plain "apps/cloudflare-worker/src/vfs-state.ts#samePacked"
      (fun args => toJson (Twin.arg args 0 == Twin.arg args 1))]
 
