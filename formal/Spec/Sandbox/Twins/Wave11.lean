@@ -72,6 +72,8 @@ private def create (client createArg : Json) : Prog Json := do
       let name ← if truthy registryImage then Prog.effect "pulledImageName" [client, registryImage]
         else pure (field createArg "snapshot")
       let sandbox ← Prog.effect "client.create" [name, field createArg "options"]
+      if (sandbox.getObjVal? "$opaque").isOk then
+        return ← Prog.unsupported "an SDK Sandbox whose state is behind getters"
       if field sandbox "state" != jsStr "started" then
         match ← Prog.attempt "sandbox.wait" with
         | .ok _ => pure ()
@@ -93,9 +95,6 @@ private def create (client createArg : Json) : Prog Json := do
 /-- `PERSISTENT_TIMEOUT_SECONDS`. -/
 private def persistentTimeoutSeconds : Nat := 86400
 
-private def digits (text : String) : Option Nat :=
-  if !text.isEmpty && text.all Char.isDigit then text.toNat? else none
-
 /-- Days from 1970-01-01 to a civil date, by Hinnant's `days_from_civil` (years from 1 on). -/
 private def daysFromCivil (year month day : Nat) : Int :=
   let y : Int := year - (if month <= 2 then 1 else 0)
@@ -106,21 +105,51 @@ private def daysFromCivil (year month day : Nat) : Int :=
   let doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
   era * 146097 + doe - 719468
 
-/-- `Date.parse` of the `toISOString` shape `YYYY-MM-DDTHH:MM:SS.sssZ`; anything else is `none`. -/
+/-- Exactly `n` ASCII digits at the front of `cs`, and what follows them. -/
+private def takeDigits (n : Nat) (cs : List Char) : Option (Nat × List Char) := do
+  let head := cs.take n
+  guard (head.length == n && head.all Char.isDigit)
+  return (head.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0, cs.drop n)
+
+/-- `Date.parse` of an RFC 3339 instant as Bun reads one: `YYYY-MM-DD`, `T` or `t`, `HH:MM`, optional
+`:SS` with an optional fraction of any length (cut to milliseconds), then `Z`, `z` or `±HH:MM`. A day
+past its month rolls over, as in Bun. Any other text is `none`, which the caller leaves unsupported. -/
 private def isoMillis (text : String) : Option Int := do
-  let cs := text.toList
-  guard (cs.length == 24 && cs[4]? == some '-' && cs[7]? == some '-' && cs[10]? == some 'T' &&
-    cs[13]? == some ':' && cs[16]? == some ':' && cs[19]? == some '.' && cs[23]? == some 'Z')
-  let part (from_ len : Nat) : Option Nat := digits (String.ofList ((cs.drop from_).take len))
-  let year ← part 0 4
-  let month ← part 5 2
-  let day ← part 8 2
-  let hour ← part 11 2
-  let minute ← part 14 2
-  let second ← part 17 2
-  let milli ← part 20 3
-  guard (1 <= month && month <= 12 && 1 <= day && day <= 31 && hour < 24 && minute < 60 && second < 60)
-  return daysFromCivil year month day * 86400000 + ((hour * 60 + minute) * 60 + second) * 1000 + milli
+  let (year, cs) ← takeDigits 4 text.toList
+  guard (cs.head? == some '-')
+  let (month, cs) ← takeDigits 2 (cs.drop 1)
+  guard (cs.head? == some '-')
+  let (day, cs) ← takeDigits 2 (cs.drop 1)
+  guard (cs.head? == some 'T' || cs.head? == some 't')
+  let (hour, cs) ← takeDigits 2 (cs.drop 1)
+  guard (cs.head? == some ':')
+  let (minute, cs) ← takeDigits 2 (cs.drop 1)
+  let (second, milli, cs) ← match cs with
+    | ':' :: rest => do
+      let (second, rest) ← takeDigits 2 rest
+      match rest with
+      | '.' :: frac =>
+        let digits := frac.takeWhile Char.isDigit
+        guard !digits.isEmpty
+        let (milli, _) ← takeDigits 3 ((digits ++ ['0', '0', '0']).take 3)
+        pure (second, milli, frac.drop digits.length)
+      | _ => pure (second, 0, rest)
+    | _ => pure (0, 0, cs)
+  let offset ← match cs with
+    | ['Z'] | ['z'] => pure (0 : Int)
+    | sign :: rest => do
+      guard (sign == '+' || sign == '-')
+      let (oh, rest) ← takeDigits 2 rest
+      guard (rest.head? == some ':')
+      let (om, rest) ← takeDigits 2 (rest.drop 1)
+      guard (rest.isEmpty && oh < 24 && om < 60)
+      let minutes : Int := oh * 60 + om
+      pure (if sign == '+' then minutes else -minutes)
+    | [] => none
+  guard (1 <= month && month <= 12 && 1 <= day && day <= 31 && hour < 24 && minute < 60 &&
+    second < 60)
+  return daysFromCivil year month day * 86400000 +
+    ((hour * 60 + minute) * 60 + second) * 1000 + milli - offset * 60000
 
 /-- The re-arm after `#reconnect`'s switch: an empty `timeoutAt` parses to NaN and never re-arms. -/
 private def rearm (sandbox : Json) : Prog Unit := do
@@ -130,7 +159,7 @@ private def rearm (sandbox : Json) : Prog Unit := do
     | .str text => if text.isEmpty then pure none else
         match isoMillis text with
         | some at_ => pure (some at_)
-        | none => Prog.unsupported "a timeoutAt that is not in toISOString form"
+        | none => Prog.unsupported "a timeoutAt that is not an RFC 3339 instant"
     | _ => if nullish raw then pure none else Prog.unsupported "a timeoutAt that is not a string"
   let now ← Prog.effect "Date.now"
   let nowMs ← match now.getInt? with
@@ -145,11 +174,23 @@ private def rearm (sandbox : Json) : Prog Unit := do
 one and starts any other, then re-arms its wall-clock stop past halfway. -/
 private def reconnect (externalId : Json) : Prog Json := do
   let sandbox ← Prog.effect "client.get" [externalId]
+  -- A real SDK Sandbox serves state and lifecyclePolicy from getters that wait, start and resume
+  -- refresh, so the recorded answer says nothing past the call; a plain double stays as recorded.
+  if (sandbox.getObjVal? "$opaque").isOk then
+    return ← Prog.unsupported "an SDK Sandbox whose state is behind getters"
   let state := field sandbox "state"
   let name := if state.getStr?.isOk then str state else ""
   if name == "started" then pure ()
   else if ["starting", "creating", "queued"].contains name then
-    let _ ← Prog.effect "sandbox.wait"
+    match ← Prog.attempt "sandbox.wait" with
+    | .ok _ => pure ()
+    | .threw error _ =>
+      let thrown := field error "$error"
+      if str (field thrown "$class") == "SandboxTerminalStateError" then
+        let gone ← Prog.effect "new SandboxGoneError" [field thrown "message"]
+        return ← Prog.fail gone
+      return ← Prog.fail error
+    | .pending => return ← Prog.unsupported "sandbox.wait never settled"
   else if name == "pausing" then
     let _ ← Prog.effect "sandbox.wait" [Json.mkObj [("until", jsStr "paused")]]
     let _ ← Prog.effect "sandbox.resume"
@@ -423,6 +464,8 @@ private def snapshot (call : Json) : Prog Json := do
      Json.mkObj [("wait", jsStr "ready"), ("timeoutSeconds", toJson snapshotTimeoutSeconds)]]
   let status := field captured "status"
   if status != jsStr "ready" then
+    let _ ← Prog.effect "daytonaClient" [cfg]
+    ignoring "daytonaClient(this.#config) .images.delete" [field image "id"]
     let shown := match status with
       | .str text => text
       | _ => if undef status then "undefined" else status.compress

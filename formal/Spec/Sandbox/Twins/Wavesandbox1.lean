@@ -1447,7 +1447,9 @@ private def daytonaClient (call : Json) : Prog Json := do
   if let some (_, cached) := entries.find? (·.1 == apiKey) then
     if truthy cached then return cached
   let made ← Prog.effect "new Daytona" [Json.mkObj (whenTruthy "apiKey" apiKey)]
+  -- SDK 2.x serves `v2` from a prototype getter, which a recording of the instance does not hold.
   let client := Twin.field made "v2"
+  if missing client then return ← Prog.unsupported "Daytona.v2 is a getter the recording cannot read"
   let next := (entries.filter (·.1 != apiKey)) ++ [(apiKey, client)]
   Prog.setState "module.clients"
     (Json.mkObj [("$map", .arr (next.map fun (key, value) => Json.arr #[key, value]).toArray)])
@@ -1575,7 +1577,8 @@ private def pulledImageName (call : Json) : Prog Json := do
   let _ ← Prog.effect "createHash(\"sha256\").update" [image]
   let digest ← Prog.effect "createHash(\"sha256\").update(image).digest" [toJson "hex"]
   let name := toJson s!"broods-{String.ofList ((text digest).toList.take 24)}"
-  let _ ← Prog.effect "client.images.pull" [image, Json.mkObj [("name", name)]]
+  let _ ← Prog.effect "client.images.pull"
+    [image, Json.mkObj [("name", name), ("timeoutSeconds", toJson (600 : Nat))]]
   return name
 
 private def mountAwsS3Buckets (call : Json) : Prog Json := do
