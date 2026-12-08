@@ -8,6 +8,8 @@ import {
   createMachineKey,
   machineProof,
 } from "../../../packages/broods/src/machine-key.ts";
+import type { CliManifest } from "../../../packages/broods/src/contracts.ts";
+import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
 import { webSocketSubprotocols } from "../../../packages/broods/src/websocket.ts";
 import {
@@ -82,6 +84,7 @@ export async function machineKey(context: VerifyContext): Promise<void> {
       ),
       JSON.stringify(listed),
     );
+    await listedByProject(context, name, machine.sandboxId);
     if (context.hasModelKey) await agentsOnThisMachine(context, name, machine);
     else console.log(`  skip agents on this machine (${MODEL_KEY_HINT})`);
 
@@ -121,6 +124,44 @@ function claimCloseCode(
   return new Promise((resolve): void => {
     socket.onclose = (event: CloseEvent): void => resolve(event.code);
   });
+}
+
+// A project names the computer by its sandbox id, and a deploy neither moves nor drops it.
+async function listedByProject(
+  context: VerifyContext,
+  name: string,
+  sandboxId: string,
+): Promise<void> {
+  const client = new BroodsSyncClient({
+    baseUrl: context.edgeUrl,
+    token: context.accountSecret,
+  });
+  const manifest: CliManifest = {
+    version: 1,
+    project: name,
+    stage: "development",
+    resources: [
+      {
+        kind: "agent",
+        name: "helper",
+        config: {
+          model: context.model.model,
+          agent: { system: "You are a helper." },
+          sandboxes: [sandboxId],
+        },
+      },
+    ],
+  };
+  await client.putManifest(manifest, true);
+  await client.putManifest(manifest, true);
+  const remote = await client.getManifest(name, "development");
+  const listed = await context.account.listMachines();
+  assertStep(
+    "a project that lists the computer by id deploys twice and keeps it registered",
+    JSON.stringify(remote?.manifest.resources).includes(sandboxId) &&
+      listed.some((entry): boolean => entry.sandboxId === sandboxId),
+    JSON.stringify({ remote: remote?.manifest, listed: listed }),
+  );
 }
 
 async function agentsOnThisMachine(

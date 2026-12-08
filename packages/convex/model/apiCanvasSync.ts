@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import type { CanvasEdge, CanvasNode } from "./canvasShapes";
+import { registeredComputer } from "./registeredComputers";
 import { accountCipher, hasEncryptionSecret } from "./accountKeys";
 import { applyTidyLayout } from "./canvasLayout";
 import { loadMcpServersByNode } from "./mcp";
@@ -123,7 +124,8 @@ function addMountEdge(
   });
 }
 
-// An account-scoped API row joins the stage, or the next dashboard save rejects it.
+// An account-scoped API row joins the stage, or the next dashboard save rejects it. A registered
+// computer stays account-level: it serves other stages too.
 async function adoptResourceRow(
   sync: ApiWiringSync,
   row: Doc<"workspaceConfigs"> | Doc<"sandboxConfigs">,
@@ -132,6 +134,7 @@ async function adoptResourceRow(
   if (row.accountId !== ownerAccountId) {
     return false;
   }
+  if (await registeredComputer(sync.ctx, ownerAccountId, row._id)) return true;
   if (row.stageId === undefined) {
     await sync.ctx.db.patch(row._id, {
       projectId: sync.projectId,

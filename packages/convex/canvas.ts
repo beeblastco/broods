@@ -18,6 +18,7 @@ import { stableJson } from "./model/objects";
 import { assertNoAccountScopedResourceConflict } from "./model/cliSync";
 import { hasReservation } from "./model/cliSyncResources";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
+import { registeredComputer } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
 import {
@@ -391,6 +392,9 @@ async function materializeSandboxNode(
     ? ctx.db.normalizeId("sandboxConfigs", resourceId)
     : null;
   const byId = normalized ? await ctx.db.get(normalized) : null;
+  if (byId && (await registeredComputer(ctx, account._id, byId._id))) {
+    return sandboxLayoutNode(node, data, byId._id, previousData.config);
+  }
   if (
     byId &&
     byId.accountId === account._id &&

@@ -99,12 +99,24 @@ export const listForActiveOrg = query({
           .eq("stageId", stage._id),
       )
       .take(100);
+    // A registered computer is account-level and serves any stage that lists it.
+    const accountLevel = await ctx.db
+      .query("machineConnections")
+      .withIndex("by_accountId_projectId_and_stageId", (q) =>
+        q
+          .eq("accountId", account._id)
+          .eq("projectId", undefined)
+          .eq("stageId", undefined),
+      )
+      .take(100);
     const named = await Promise.all(
-      rows.map(async (row): Promise<NamedConnection | null> => {
-        const config = await ctx.db.get(row.sandboxConfigId);
+      [...rows, ...accountLevel].map(
+        async (row): Promise<NamedConnection | null> => {
+          const config = await ctx.db.get(row.sandboxConfigId);
 
-        return config ? { ...row, name: config.name } : null;
-      }),
+          return config ? { ...row, name: config.name } : null;
+        },
+      ),
     );
 
     return named.filter((row): row is NamedConnection => row !== null);

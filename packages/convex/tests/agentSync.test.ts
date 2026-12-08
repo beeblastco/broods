@@ -340,6 +340,48 @@ describe("syncApiAgentCanvasWiring", () => {
     });
   });
 
+  test("draws a registered computer without moving it into the stage", async () => {
+    vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
+    const tt = t();
+    const { accountId } = await seedOrg(tt, {
+      orgName: "beeblast",
+      slug: "beeblast",
+      username: "service-dev",
+      email: "owner@example.com",
+    });
+    const { sandboxId } = await seedWiringFixtures(tt, accountId);
+    await tt.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.insert("machineKeys", {
+        accountId: accountId,
+        sandboxConfigId: sandboxId,
+        publicKey: "public-key",
+        keyHash: "key-hash",
+        allowedAgents: [],
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    const agentId = await createAgent(tt, accountId, "agent-one");
+    await seedConfig(tt, {
+      agentId: agentId,
+      config: { sandboxes: [sandboxId] },
+    });
+
+    const layout = await layoutFor(tt, (await configFor(tt, agentId))!);
+    const nodes = layout!.nodes as Array<{
+      type: string;
+      data: Record<string, unknown>;
+    }>;
+    expect(nodes.find((node) => node.type === "sandbox")?.data.resourceId).toBe(
+      sandboxId,
+    );
+    const row = await tt.run(async (ctx) => await ctx.db.get(sandboxId));
+    expect(row?.stageId).toBeUndefined();
+    expect(row?.managedBy).toBeUndefined();
+  });
+
   test("re-sync prunes wiring the API config no longer declares", async () => {
     vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
     const tt = t();
