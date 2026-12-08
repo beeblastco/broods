@@ -59,6 +59,17 @@ interface StageAgent {
   reservation?: { claimedAt: number; expiresIn: number };
 }
 
+function agentRecord(agentId: string, config: AgentConfig): AgentRecord {
+  return {
+    accountId: "acct_test",
+    agentId: agentId,
+    name: agentId,
+    config: config,
+    createdAt: CREATED_AT,
+    updatedAt: CREATED_AT,
+  };
+}
+
 function rpcRequest(body: unknown): CoreRequest {
   return {
     method: "POST",
@@ -74,14 +85,9 @@ async function explorerReservation(
   const stubs: StorageStubs = {
     agents: {
       listForStage: async (): Promise<AgentRecord[]> =>
-        agents.map((agent): AgentRecord => ({
-          accountId: "acct_test",
-          agentId: agent.agentId,
-          name: agent.agentId,
-          config: agent.config,
-          createdAt: CREATED_AT,
-          updatedAt: CREATED_AT,
-        })),
+        agents.map((agent): AgentRecord =>
+          agentRecord(agent.agentId, agent.config),
+        ),
     },
     mcp: { getById: async (): Promise<McpRecord> => OBSCURA_ROW },
     sandboxConfigs: {
@@ -279,35 +285,34 @@ describe("mcp-service rpc", () => {
 
   it("lists a row whose header is a ${NAME} ref with the agent's resolved header", async () => {
     const row: McpRecord = {
-      ...OBSCURA_ROW,
+      accountId: "acct_test",
+      serverId: "mcp_1",
+      projectId: "proj_1",
+      stageId: "stage_1",
+      name: "search",
       transport: "http",
       url: "https://example.com/mcp",
       headers: { Authorization: "Bearer ${SEARCH_TOKEN}" },
-    };
-    const agent = (agentId: string, token: string): AgentRecord => ({
-      accountId: "acct_test",
-      agentId: agentId,
-      name: agentId,
-      config: {
-        mcp: { mcp_1: { headers: { authorization: `Bearer ${token}` } } },
-      },
+      status: "active",
       createdAt: CREATED_AT,
       updatedAt: CREATED_AT,
+    };
+    const resolved = (token: string): AgentConfig => ({
+      mcp: { mcp_1: { headers: { authorization: `Bearer ${token}` } } },
     });
     const stubs: StorageStubs = {
       agents: {
         listForStage: async (): Promise<AgentRecord[]> => [
-          agent("agent_b", "tok-b"),
-          agent("agent_a", "tok-a"),
+          agentRecord("agent_b", resolved("tok-b")),
+          agentRecord("agent_a", resolved("tok-a")),
         ],
       },
       mcp: { getById: async (): Promise<McpRecord> => row },
     };
     setStorageForTests(stubs as Storage);
-    const sent: Array<Record<string, string>> = [];
     setMcpForTests({
       listTools: async function (connection) {
-        sent.push(connection.headers);
+        expect(connection.headers).toEqual({ authorization: "Bearer tok-a" });
 
         return [{ name: "search", inputSchema: { type: "object" } }];
       },
@@ -318,7 +323,6 @@ describe("mcp-service rpc", () => {
       rpcRequest({ method: "tools/list", serverId: "mcp_1" }),
     );
     expect(response.status).toBe(200);
-    expect(sent).toEqual([{ authorization: "Bearer tok-a" }]);
   });
 
   it("calls a tool and returns the raw result with isError", async () => {

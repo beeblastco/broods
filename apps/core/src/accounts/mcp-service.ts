@@ -178,7 +178,6 @@ async function callerServerCall<T>(
   return respond(value);
 }
 
-// The stage's agents that use the server, by id.
 async function connectedAgents(
   accountId: string,
   record: McpRecord,
