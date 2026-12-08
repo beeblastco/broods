@@ -83,7 +83,15 @@ const daytonaCaptureImageMock = mock(
   async (_id: string, _options?: { name?: string }) => ({ id: "img_1" }),
 );
 const daytonaStartMock = mock(async () => {});
+const daytonaPullMock = mock(
+  async (_ref: string, _options: { name: string }) => ({ id: "img_pulled" }),
+);
+const daytonaUpdateLifecycleMock = mock(
+  async (_policy: Record<string, unknown>) => ({}),
+);
 let daytonaState = "started";
+let daytonaImageStatus = "ready";
+let daytonaTimeoutAt: string | undefined;
 let daytonaClientOptionsSeen: Record<string, unknown>[] = [];
 const daytonaCreateMock = mock(
   async (_image: string | undefined, _options: Record<string, unknown>) => ({
@@ -369,11 +377,16 @@ await mock.module("@daytona/sdk", () => ({
         state: daytonaState,
         ...DAYTONA_SIZE,
         start: daytonaStartMock,
+        lifecyclePolicy: { timeoutAt: daytonaTimeoutAt },
+        updateLifecyclePolicy: daytonaUpdateLifecycleMock,
         process: { run: daytonaRunMock },
         captureImage: (options?: { name?: string }) =>
           daytonaCaptureImageMock(id, options),
       }),
-      images: { get: async (id: string) => ({ id: id }) },
+      images: {
+        get: async (id: string) => ({ id: id, status: daytonaImageStatus }),
+        pull: daytonaPullMock,
+      },
     };
   },
 }));
@@ -472,6 +485,10 @@ beforeEach(() => {
   daytonaCaptureImageMock.mockClear();
   daytonaStartMock.mockClear();
   daytonaState = "started";
+  daytonaImageStatus = "ready";
+  daytonaTimeoutAt = undefined;
+  daytonaPullMock.mockClear();
+  daytonaUpdateLifecycleMock.mockClear();
   vercelSnapshotMock.mockClear();
   daytonaCreateMock.mockClear();
   daytonaClientOptionsSeen = [];
@@ -3052,6 +3069,23 @@ describe("createSandboxExecutor", () => {
     expect(daytonaCreateMock).not.toHaveBeenCalled();
   });
 
+  it("still tears down a Daytona sandbox whose config kept organizationId", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+      options: { apiKey: "legacy-key", organizationId: "org-id" },
+    }).release({
+      reservationKey: "reservation-1",
+      expectedExternalId: "old-1",
+    });
+
+    expect(daytonaDeleteMock).toHaveBeenCalledWith("old-1");
+  });
+
   it("creates a Daytona sandbox with the config's own key and region", async () => {
     const {
       createSandboxExecutor,
@@ -3418,6 +3452,81 @@ describe("createSandboxExecutor", () => {
     });
     // A pinned snapshot must outlive Vercel's 30-day default.
     expect(vercelSnapshotMock).toHaveBeenCalledWith({ expiration: 0 });
+  });
+
+  it("refuses a Daytona capture that did not end ready", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaImageStatus = "failed";
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona", persistent: true }).snapshot(
+        { reservationKey: "reservation-1" },
+      ),
+    ).rejects.toThrow("is failed, not ready");
+  });
+
+  it("re-arms a Daytona sandbox's wall-clock stop once half of it is spent", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    const executor = createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    });
+
+    daytonaTimeoutAt = new Date(Date.now() + 20 * 3600_000).toISOString();
+    await executor.snapshot({ reservationKey: "reservation-1" });
+    expect(daytonaUpdateLifecycleMock).not.toHaveBeenCalled();
+
+    daytonaTimeoutAt = new Date(Date.now() + 3600_000).toISOString();
+    await executor.snapshot({ reservationKey: "reservation-1" });
+    expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
+      timeoutSeconds: 86400,
+    });
+  });
+
+  it("deletes a Daytona sandbox that never starts", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    daytonaCreateMock.mockImplementationOnce(async () => ({
+      id: "daytona-stuck",
+      state: "creating",
+      ...DAYTONA_SIZE,
+      process: { run: daytonaRunMock },
+      delete: daytonaDeleteMock,
+      wait: async () => {
+        throw new Error("never started");
+      },
+    }));
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona" }).run({
+        code: "echo ok",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("never started");
+    expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("pulls a Daytona options.image even when it is a bare name", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      options: { image: "ubuntu" },
+    }).run({ code: "echo ok", timeoutSeconds: 30, outputLimitBytes: 4096 });
+
+    const [ref, pulled] = daytonaPullMock.mock.calls[0]!;
+    expect(ref).toBe("ubuntu");
+    expect(daytonaCreateMock.mock.calls[0]?.[0]).toBe(pulled.name);
   });
 
   it("starts an auto-stopped Daytona reservation before capturing it", async () => {

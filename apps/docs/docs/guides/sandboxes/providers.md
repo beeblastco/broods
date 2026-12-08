@@ -83,7 +83,7 @@ export const box = defineSandbox({
 - `snapshot` names the Daytona image to boot, by name or `img_` id. `options.image` instead pulls a registry image when the sandbox is created. Set one or the other.
 - The Snapshot action captures a reserved sandbox's filesystem as a new Daytona image, see [Images](index.md#images).
 - `network.mode` maps to Daytona's network policy. `restricted` applies the CIDR allowlist only; domain lists are ignored with a warning.
-- Idle maps to Daytona's idle timeout, which stops the sandbox and keeps its disk. Lifetime maps to its wall-clock timeout, which also stops it. Broods deletes the sandbox when it releases it.
+- Idle maps to Daytona's idle timeout, which stops the sandbox and keeps its disk. Daytona also stops a sandbox 24 h after it starts; each call re-arms that once half of it is spent, so a sandbox in use keeps running. `maxLifetimeSeconds` is not mapped. Broods deletes the sandbox when it releases it.
 - `size` does nothing here. The dashboard shows the vCPU (Daytona cores times two), memory and disk Daytona reports for the sandbox.
 - TypeScript files are not transpiled. Run compiled JavaScript, and call `python3` explicitly.
 - `options.s3Endpoint` must be a public `https` URL.

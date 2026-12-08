@@ -71,7 +71,7 @@ import {
 const SNAPSHOT_TIMEOUT_SECONDS = 300;
 // Covers create and setup around the command; the platform deletes a leaked ephemeral sandbox.
 const EPHEMERAL_SETUP_SECONDS = 300;
-// Daytona caps the wall-clock timeout per plan (24 h on the plan tested); it re-arms on each start.
+// Daytona caps its wall-clock stop per plan (24 h on the plan tested); a busy sandbox re-arms it.
 const PERSISTENT_TIMEOUT_SECONDS = 24 * 60 * 60;
 const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "OVERLOADED",
@@ -81,7 +81,8 @@ const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
 const clients = new Map<string, DaytonaV2Client>();
 
 interface DaytonaCreate {
-  image?: string;
+  snapshot?: string;
+  registryImage?: string;
   options: CreateSandboxOptions;
 }
 
@@ -245,10 +246,13 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     const { sandbox } = await this.#reserved(request);
     const image = await sandbox.captureImage({ name: name });
     // Waits here: a poller holds no account key, so it could not read an own-key account's image.
-    await daytonaClient(this.#config).images.get(image.id, {
+    const captured = await daytonaClient(this.#config).images.get(image.id, {
       wait: "ready",
       timeoutSeconds: SNAPSHOT_TIMEOUT_SECONDS,
     });
+    if (captured.status !== "ready") {
+      throw new Error(`Daytona image ${name} is ${captured.status}, not ready`);
+    }
 
     return { snapshotId: name };
   }
@@ -406,15 +410,21 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
   async #create(
     client: DaytonaV2Client,
-    { image, options }: DaytonaCreate,
+    { snapshot, registryImage, options }: DaytonaCreate,
   ): Promise<Sandbox> {
     try {
       const sandbox = await client.create(
-        image ? await daytonaImageName(client, image) : undefined,
+        registryImage ? await pulledImageName(client, registryImage) : snapshot,
         options,
       );
       // create() hands back the sandbox even when its wait ends before it started.
-      if (sandbox.state !== "started") await sandbox.wait();
+      if (sandbox.state !== "started") {
+        // No row names it yet, so a sandbox that never starts would outlive this call.
+        await sandbox.wait().catch(async (error: unknown): Promise<never> => {
+          await sandbox.delete().catch(() => {});
+          throw error;
+        });
+      }
 
       return sandbox;
     } catch (err) {
@@ -443,6 +453,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       case "queued":
         await sandbox.wait();
         break;
+      case "pausing":
+        await sandbox.wait({ until: "paused" });
+        await sandbox.resume();
+        break;
       case "paused":
         await sandbox.resume();
         break;
@@ -458,6 +472,13 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         break;
       default:
         await sandbox.start();
+    }
+    // The wall-clock stop would hit a sandbox still in use, so each call re-arms it past halfway.
+    const timeoutAt = Date.parse(sandbox.lifecyclePolicy?.timeoutAt ?? "");
+    if (timeoutAt - Date.now() < (PERSISTENT_TIMEOUT_SECONDS * 1000) / 2) {
+      await sandbox.updateLifecyclePolicy({
+        timeoutSeconds: PERSISTENT_TIMEOUT_SECONDS,
+      });
     }
 
     return sandbox;
@@ -483,8 +504,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
 // One client per key: each holds a share of the SDK's events socket for as long as it lives.
 function daytonaClient(config: SandboxExecutorConfig): DaytonaV2Client {
-  // Cleanup builds executors from stored configs without the load-time check.
-  assertNoRetiredOptions("daytona", config.options ?? {});
+  // Teardown skips the load-time check; a stored apiUrl must still never reach Daytona Cloud.
+  if (config.options && "apiUrl" in config.options) {
+    assertNoRetiredOptions("daytona", config.options);
+  }
   const apiKey =
     configString(config.options?.apiKey) ??
     optionalEnv("DAYTONA_API_KEY") ??
@@ -510,10 +533,11 @@ async function daytonaCreateOptions(
   const env = await daytonaEnvVars(config, request, baseEnv);
   const lifecycle = resolveSandboxLifecycle(config.lifecycle);
   const region = configString(options.region) ?? optionalEnv("DAYTONA_REGION");
-  const image = config.snapshot ?? configString(options.image);
+  const registryImage = configString(options.image);
 
   return {
-    ...(image ? { image: image } : {}),
+    ...(config.snapshot ? { snapshot: config.snapshot } : {}),
+    ...(registryImage ? { registryImage: registryImage } : {}),
     options: {
       ...(region ? { region: region } : {}),
       ...(Object.keys(env).length > 0 ? { env: env } : {}),
@@ -524,8 +548,7 @@ async function daytonaCreateOptions(
             lifecyclePolicy: {
               idleExpirySeconds: Math.max(60, lifecycle.idleTimeoutSeconds),
               onIdleTimeout: "stop",
-              timeoutSeconds:
-                lifecycle.maxLifetimeSeconds ?? PERSISTENT_TIMEOUT_SECONDS,
+              timeoutSeconds: PERSISTENT_TIMEOUT_SECONDS,
               onTimeout: "stop",
             },
           }
@@ -586,19 +609,6 @@ function daytonaNetworkPolicy(
       ? { allowCidrs: network.allowCidrs }
       : {}),
   };
-}
-
-// A config's image is a registry ref or a registered image name; pulling the same ref under the
-// same name returns the image already there.
-async function daytonaImageName(
-  client: DaytonaV2Client,
-  image: string,
-): Promise<string> {
-  if (!/[:/@]/.test(image)) return image;
-  const name = `broods-${createHash("sha256").update(image).digest("hex").slice(0, 24)}`;
-  await client.images.pull(image, { name: name });
-
-  return name;
 }
 
 // Daytona reports CPU in cores (2 vCPUs each), memory and disk in GiB.
@@ -685,6 +695,17 @@ async function mountS3Bucket(
     sandbox,
     `mountpoint -q ${shellQuote(mountPath)} || sudo -E mount-s3 --uid "$(id -u)" --gid "$(id -g)" ${mountArgs}`,
   );
+}
+
+// Pulling a ref under the name it already has returns that image, so every create can pull.
+async function pulledImageName(
+  client: DaytonaV2Client,
+  image: string,
+): Promise<string> {
+  const name = `broods-${createHash("sha256").update(image).digest("hex").slice(0, 24)}`;
+  await client.images.pull(image, { name: name });
+
+  return name;
 }
 
 function staticAwsKeys(env: Record<string, string>): Record<string, string> {

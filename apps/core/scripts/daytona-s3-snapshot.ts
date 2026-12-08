@@ -24,11 +24,14 @@ try {
       process.stdout.write(chunk);
     },
   });
-  const ready = await daytona.v2.images.get(image.id, {
+  const built = await daytona.v2.images.get(image.id, {
     wait: "ready",
-    timeoutSeconds: 0,
+    timeoutSeconds: 1800,
   });
-  console.log(`\nDaytona image ready: ${ready.name ?? ready.id}`);
+  if (built.status !== "ready") {
+    throw new Error(`Daytona image ${imageName} is ${built.status}, not ready`);
+  }
+  console.log(`\nDaytona image ready: ${built.name ?? built.id}`);
 } finally {
   await daytona.close();
 }
