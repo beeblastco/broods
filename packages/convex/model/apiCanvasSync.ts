@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import type { CanvasEdge, CanvasNode } from "./canvasShapes";
+import { registeredComputer } from "./registeredComputers";
 import { accountCipher, hasEncryptionSecret } from "./accountKeys";
 import { applyTidyLayout } from "./canvasLayout";
 import { loadMcpServersByNode } from "./mcp";
@@ -231,7 +232,16 @@ async function resolveSandboxNode(
     return null;
   }
   const row = await sync.ctx.db.get(normalized);
-  if (!row || !(await adoptResourceRow(sync, row, ownerAccountId))) {
+  // A registered computer stays account-level: it serves other stages too.
+  const computer = await registeredComputer(
+    sync.ctx,
+    ownerAccountId,
+    sandboxRef,
+  );
+  if (
+    !row ||
+    !(computer || (await adoptResourceRow(sync, row, ownerAccountId)))
+  ) {
     return null;
   }
   const node = upsertWiringNode(
@@ -246,6 +256,7 @@ async function resolveSandboxNode(
       mountName: row.name,
       description: row.description,
       managedBy: "api",
+      ...(computer ? { config: { provider: "machine" } } : {}),
     },
   );
   sync.desiredWiringNodeIds.add(node.id);

@@ -17,6 +17,7 @@ import {
 import { loadMcpServersByNode } from "./mcp";
 import { configObject, parseOr } from "./storedJson";
 import { stableJson } from "./objects";
+import { registeredComputer } from "./registeredComputers";
 import { sandboxDisplayConfig } from "./sandboxDisplayConfig";
 
 type CanvasCliResource = CliResource & {
@@ -62,8 +63,8 @@ export async function syncCanvasLayoutForManifest(
     sandboxIds: Record<string, string>;
   },
 ): Promise<void> {
-  const { account, projectId, stageId, resources, workspaceIds, sandboxIds } =
-    options;
+  const { account, projectId, stageId, workspaceIds } = options;
+  const { resources, sandboxIds } = await withRegisteredComputers(ctx, options);
   const layout = await ctx.db
     .query("canvasLayouts")
     .withIndex("by_projectId_and_stageId", (q) =>
@@ -414,6 +415,56 @@ function indexExistingCanvas(
     byResourceId: byResourceId,
     byId: byId,
   };
+}
+
+// An agent lists a registered computer by its sandbox id. The canvas draws it as a sandbox of
+// that name, unless the project declares one with the same name.
+async function withRegisteredComputers(
+  ctx: MutationCtx,
+  options: {
+    account: Doc<"accounts">;
+    resources: CliResource[];
+    sandboxIds: Record<string, string>;
+  },
+): Promise<{ resources: CliResource[]; sandboxIds: Record<string, string> }> {
+  const sandboxIds = { ...options.sandboxIds };
+  const computers: CliResource[] = [];
+  const nameById = new Map<string, string>();
+  for (const agent of options.resources) {
+    const listed = parseOr(configObject, agent.config)?.sandboxes;
+    if (agent.kind !== "agent" || !Array.isArray(listed)) continue;
+    for (const ref of listed) {
+      if (typeof ref !== "string" || nameById.has(ref)) continue;
+      const row = await registeredComputer(ctx, options.account._id, ref);
+      if (!row || sandboxIds[row.name]) continue;
+      nameById.set(ref, row.name);
+      sandboxIds[row.name] = row._id;
+      computers.push({
+        kind: "sandbox",
+        name: row.name,
+        description: row.description,
+        config: { provider: "machine" },
+      });
+    }
+  }
+  const resources = options.resources.map((entry): CliResource => {
+    const config = parseOr(configObject, entry.config);
+    if (entry.kind !== "agent" || !Array.isArray(config?.sandboxes)) {
+      return entry;
+    }
+
+    return {
+      ...entry,
+      config: {
+        ...config,
+        sandboxes: config.sandboxes.map((ref: unknown): unknown =>
+          typeof ref === "string" ? (nameById.get(ref) ?? ref) : ref,
+        ),
+      },
+    };
+  });
+
+  return { resources: [...resources, ...computers], sandboxIds: sandboxIds };
 }
 
 function materializeCanvasNodes(options: {

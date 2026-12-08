@@ -18,6 +18,7 @@ import { stableJson } from "./model/objects";
 import { assertNoAccountScopedResourceConflict } from "./model/cliSync";
 import { hasReservation } from "./model/cliSyncResources";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
+import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
 import {
@@ -259,14 +260,25 @@ export const saveLayout = mutation({
       await pruneOrphanedDashboardRows(ctx, account, stageId, persistedNodes);
     }
 
+    const kept = new Set(persistedNodes.map((node): string => node.id));
+    const persistedEdges =
+      kept.size === nodes.length
+        ? edges
+        : edges.filter(
+            (edge): boolean => kept.has(edge.source) && kept.has(edge.target),
+          );
     if (existing) {
       await ctx.db.patch(existing._id, {
         nodes: persistedNodes,
-        edges: edges,
+        edges: persistedEdges,
         updatedAt: now,
       });
 
-      return { layoutId: existing._id, nodes: persistedNodes, edges: edges };
+      return {
+        layoutId: existing._id,
+        nodes: persistedNodes,
+        edges: persistedEdges,
+      };
     }
 
     const layoutId = await ctx.db.insert("canvasLayouts", {
@@ -274,11 +286,11 @@ export const saveLayout = mutation({
       projectId: projectId,
       stageId: stageId,
       nodes: persistedNodes,
-      edges: edges,
+      edges: persistedEdges,
       updatedAt: now,
     });
 
-    return { layoutId: layoutId, nodes: persistedNodes, edges: edges };
+    return { layoutId: layoutId, nodes: persistedNodes, edges: persistedEdges };
   },
 });
 
@@ -346,6 +358,15 @@ async function materializeRuntimeNodes(
       typeof data.description === "string" ? data.description : undefined;
     const resourceId =
       typeof data.resourceId === "string" ? data.resourceId.trim() : "";
+    // Only a sync draws an account-level sandbox. One the layout lost came from a stale tab.
+    const sandboxId =
+      node.type === "sandbox" && !previousById.has(node.id)
+        ? ctx.db.normalizeId("sandboxConfigs", resourceId)
+        : null;
+    const sandbox = sandboxId ? await ctx.db.get(sandboxId) : null;
+    if (sandbox?.accountId === account._id && sandbox.stageId === undefined) {
+      continue;
+    }
     const now = Date.now();
     const previousData = asRecord(previousById.get(node.id)?.data);
     const changed = resourceFieldsChanged(data, previousData);
@@ -391,6 +412,10 @@ async function materializeSandboxNode(
     ? ctx.db.normalizeId("sandboxConfigs", resourceId)
     : null;
   const byId = normalized ? await ctx.db.get(normalized) : null;
+  // An account-level record serves other stages too: its card is shown, never adopted.
+  if (byId && byId.accountId === account._id && byId.stageId === undefined) {
+    return sandboxLayoutNode(node, data, byId._id, previousData.config);
+  }
   if (
     byId &&
     byId.accountId === account._id &&
@@ -420,6 +445,9 @@ async function materializeSandboxNode(
         { projectId: projectId, stageId: stageId },
         sandboxConfig.snapshot,
       );
+      if (name !== existing.name) {
+        await assertComputerNameFree(ctx, account._id, name, existing._id);
+      }
       await ctx.db.patch(existing._id, {
         projectId: projectId,
         stageId: stageId,

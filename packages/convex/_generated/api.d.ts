@@ -3158,6 +3158,16 @@ export declare const internal: {
       >;
     };
     machineKeys: {
+      dropCards: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          projectId?: Id<"projects">;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        null
+      >;
       issue: FunctionReference<
         "mutation",
         "internal",
@@ -3177,7 +3187,7 @@ export declare const internal: {
             sandboxConfigId: Id<"sandboxConfigs">;
             updatedAt: number;
           } | null;
-          outcome: "created" | "rotated" | "exists" | "taken";
+          outcome: "created" | "rotated" | "exists" | "taken" | "named";
         }
       >;
       list: FunctionReference<

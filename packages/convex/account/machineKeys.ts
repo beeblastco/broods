@@ -10,6 +10,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
+import type { CanvasEdge, CanvasNode } from "../model/canvasShapes";
 
 const resolvedKeyValidator = v.object({
   accountId: v.id("accounts"),
@@ -30,7 +31,7 @@ const machineKeyValidator = v.object({
 type ResolvedKey = Infer<typeof resolvedKeyValidator>;
 type MachineKey = Infer<typeof machineKeyValidator>;
 type IssuedMachine = {
-  outcome: "created" | "rotated" | "exists" | "taken";
+  outcome: "created" | "rotated" | "exists" | "taken" | "named";
   machine: MachineKey | null;
 };
 
@@ -107,6 +108,7 @@ export const issue = internalMutation({
       v.literal("rotated"),
       v.literal("exists"),
       v.literal("taken"),
+      v.literal("named"),
     ),
     machine: v.union(machineKeyValidator, v.null()),
   }),
@@ -139,8 +141,17 @@ export const issue = internalMutation({
         machine: await machineKey(ctx, existing._id),
       };
     }
-    if (!(await ctx.db.get(args.sandboxConfigId))) {
-      return { outcome: "created", machine: null };
+    const sandbox = await ctx.db.get(args.sandboxConfigId);
+    if (!sandbox) return { outcome: "created", machine: null };
+    // A canvas shows a computer by name, so no other sandbox of the account may share it.
+    const sameName = await ctx.db
+      .query("sandboxConfigs")
+      .withIndex("by_accountId_and_name", (q) =>
+        q.eq("accountId", args.accountId).eq("name", sandbox.name),
+      )
+      .take(2);
+    if (sameName.some((row): boolean => row._id !== sandbox._id)) {
+      return { outcome: "named", machine: null };
     }
     const id = await ctx.db.insert("machineKeys", {
       accountId: args.accountId,
@@ -220,7 +231,82 @@ export const recheck = internalAction({
   },
 });
 
-/** Deletes the registrations and has core drop the sockets they hold. */
+// Takes a computer that is no longer registered off every canvas of the account. Without
+// `projectId` it fans out, one run per project, so no run reads a whole org's canvases.
+export const dropCards = internalMutation({
+  args: {
+    accountId: v.id("accounts"),
+    sandboxConfigId: v.id("sandboxConfigs"),
+    projectId: v.optional(v.id("projects")),
+  },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const projectId = args.projectId;
+    if (!projectId) {
+      const account = await ctx.db.get(args.accountId);
+      const orgId = account ? ctx.db.normalizeId("orgs", account.orgId) : null;
+      if (!orgId) return null;
+      const projects = await ctx.db
+        .query("projects")
+        .withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId))
+        .collect();
+      for (const project of projects) {
+        await ctx.scheduler.runAfter(
+          0,
+          internal.account.machineKeys.dropCards,
+          { ...args, projectId: project._id },
+        );
+      }
+
+      return null;
+    }
+    const layouts = await ctx.db
+      .query("canvasLayouts")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId),
+      )
+      .collect();
+    for (const layout of layouts) {
+      const nodes = layout.nodes as CanvasNode[];
+      const dropped = new Set(
+        nodes
+          .filter(
+            (node): boolean => node.data.resourceId === args.sandboxConfigId,
+          )
+          .map((node): string => node.id),
+      );
+      if (dropped.size === 0) continue;
+      await ctx.db.patch(layout._id, {
+        nodes: nodes
+          .filter((node): boolean => !dropped.has(node.id))
+          .map((node): CanvasNode => {
+            const order = node.data.sandboxOrder;
+            if (!Array.isArray(order)) return node;
+
+            return {
+              ...node,
+              data: {
+                ...node.data,
+                sandboxOrder: order.filter(
+                  (id: unknown): boolean =>
+                    typeof id !== "string" || !dropped.has(id),
+                ),
+              },
+            };
+          }),
+        edges: (layout.edges as CanvasEdge[]).filter(
+          (edge): boolean =>
+            !dropped.has(edge.source) && !dropped.has(edge.target),
+        ),
+        updatedAt: Date.now(),
+      });
+    }
+
+    return null;
+  },
+});
+
+/** Deletes the registrations, has core drop their sockets and clears their canvas cards. */
 export async function deleteMachineKeys(
   ctx: MutationCtx,
   tokens: Doc<"machineKeys">[],
@@ -228,6 +314,10 @@ export async function deleteMachineKeys(
   for (const token of tokens) {
     await ctx.db.delete(token._id);
     await scheduleRecheck(ctx, token);
+    await ctx.scheduler.runAfter(0, internal.account.machineKeys.dropCards, {
+      accountId: token.accountId,
+      sandboxConfigId: token.sandboxConfigId,
+    });
   }
 }
 
