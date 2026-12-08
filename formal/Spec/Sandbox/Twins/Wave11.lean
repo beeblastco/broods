@@ -97,6 +97,9 @@ private def create (client createArg : Json) : Prog Json := do
         [jsStr s!"Daytona cannot place a sandbox in the selected region right now ({str code}). Retry, or pick another region."]
       Prog.fail capacity
 
+/-- `DISABLED` from `@daytona/sdk/v2`, which turns a lifecycle timer off. -/
+private def disabled : Int := -1
+
 /-- `PERSISTENT_TIMEOUT_SECONDS`. -/
 private def persistentTimeoutSeconds : Nat := 86400
 
@@ -314,13 +317,38 @@ private def reserved (cfg request : Json) : Prog (Json × String) := do
   let sandbox ← reconnect externalId
   return (sandbox, ← jobsDir cfg (str key))
 
+/-- `#idleAfterJobs`: turns Daytona's idle stop back on once no job's running marker is left, unless
+the sandbox already has an idle expiry. -/
+private def idleAfterJobs (cfg sandbox : Json) (dir : String) : Prog Unit := do
+  let policy := field sandbox "lifecyclePolicy"
+  if !nullish policy && !undef (field policy "idleExpirySeconds") then return
+  let quoted ← Prog.effect "shellQuote" [jsStr dir]
+  let output ← shell (jsStr s!"ls {str quoted}/*.running 2>/dev/null | wc -l")
+  let trimmed := (str output).trimAscii.toString
+  -- `Number(text) > 0`: empty is 0, and text with no digit is NaN unless it spells Infinity.
+  let positive ← if trimmed.isEmpty then pure false
+    else if trimmed.all Char.isDigit then pure (trimmed.toNat?.getD 0 > 0)
+    else if ["Infinity", "+Infinity"].contains trimmed then pure true
+    else if trimmed == "-Infinity" || !trimmed.any Char.isDigit then pure false
+    else Prog.unsupported "a job count that is not plain digits"
+  if positive then return
+  let idle ← Prog.effect "idleExpirySeconds" [cfg]
+  let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
+    [Json.mkObj [("idleExpirySeconds", idle), ("onIdleTimeout", jsStr "stop")]]
+
+/-- A job status, after which a finished job hands the sandbox back to the idle stop. -/
+private def settledStatus (cfg sandbox request : Json) (dir : String) (stdout : Json) : Prog Json := do
+  let status ← Prog.effect "parseJobStatus" [field request "jobId", stdout]
+  if field status "state" != jsStr "running" then idleAfterJobs cfg sandbox dir
+  return status
+
 private def jobStatus (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let (_, dir) ← reserved cfg request
+  let (sandbox, dir) ← reserved cfg request
   let script ← Prog.effect "statusScript" [jsStr dir, field request "jobId"]
   let stdout ← shell script
-  Prog.effect "parseJobStatus" [field request "jobId", stdout]
+  settledStatus cfg sandbox request dir stdout
 
 private def jobLogs (call : Json) : Prog Json := do
   let cfg := config call
@@ -337,12 +365,12 @@ private def jobLogs (call : Json) : Prog Json := do
 private def stopJob (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let (_, dir) ← reserved cfg request
+  let (sandbox, dir) ← reserved cfg request
   let stop ← Prog.effect "stopScript" [jsStr dir, field request "jobId"]
   let _ ← shell stop
   let script ← Prog.effect "statusScript" [jsStr dir, field request "jobId"]
   let stdout ← shell script
-  Prog.effect "parseJobStatus" [field request "jobId", stdout]
+  settledStatus cfg sandbox request dir stdout
 
 private def runBackground (call : Json) : Prog Json := do
   let cfg := config call
@@ -367,6 +395,8 @@ private def runBackground (call : Json) : Prog Json := do
     [script, Json.mkObj [("env", Tools.spread base extra)]]
   if !truthy (← Prog.effect "exitedCleanly" [response]) then
     return ← fail (printed response "failed to launch background job")
+  let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
+    [Json.mkObj [("idleExpirySeconds", toJson disabled)]]
   return Json.mkObj [("jobId", jobId), ("externalId", field sandbox "id")]
 
 /-- The `() => daytonaSpecs(sandbox)` callback, entered when the meter reads the specs. -/

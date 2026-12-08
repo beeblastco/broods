@@ -1532,29 +1532,34 @@ private def daytonaCreateOptions (call : Json) : Prog Json := do
   let _ ← Prog.effect "assertSnapshotBootable" [get config "controlPlane", get config "snapshot"]
   let baseEnv ← Prog.effect "mergeSandboxEnv" [get config "envVars"]
   let envVars ← Prog.effect "daytonaEnvVars" [config, request, baseEnv]
-  let lifecycle ← Prog.effect "resolveSandboxLifecycle" [get config "lifecycle"]
   let customRegion ← Prog.effect "configString" [get options "region"]
   let region ← if nullish customRegion then Prog.effect "optionalEnv" [toJson "DAYTONA_REGION"]
     else pure customRegion
   let registryImage ← Prog.effect "configString" [get options "image"]
   let network ← Prog.effect "daytonaNetworkPolicy" [config]
-  let idle := get lifecycle "idleTimeoutSeconds"
-  let policy :=
-    if truthy (Twin.callArg call 2) then
-      [("persistent", toJson true),
+  let policy ←
+    if truthy (Twin.callArg call 2) then do
+      let idle ← Prog.effect "idleExpirySeconds" [config]
+      pure [("persistent", toJson true),
        ("lifecyclePolicy", Json.mkObj
-         [("idleExpirySeconds", match idle with | .num _ => numberJson (max 60 (numeric idle)) | _ => .null),
+         [("idleExpirySeconds", idle),
           ("onIdleTimeout", toJson "stop"),
           ("timeoutSeconds", toJson persistentTimeoutSeconds),
           ("onTimeout", toJson "stop")])]
     else
-      [("lifecyclePolicy", Json.mkObj
+      pure [("lifecyclePolicy", Json.mkObj
          [("timeoutSeconds", plus (get request "timeoutSeconds") ephemeralSetupSeconds),
           ("onTimeout", toJson "delete")])]
   return Json.mkObj (whenTruthy "snapshot" (get config "snapshot") ++
     whenTruthy "registryImage" registryImage ++ [("options", Json.mkObj (whenTruthy "region" region ++
       (if (Tools.entries envVars).isEmpty then [] else [("env", envVars)]) ++
       [("networkPolicy", network)] ++ policy))])
+
+/-- `idleExpirySeconds`: the config's idle timeout, raised to Daytona's 60 s floor. -/
+private def idleExpirySeconds (call : Json) : Prog Json := do
+  let lifecycle ← Prog.effect "resolveSandboxLifecycle" [get (Twin.callArg call 0) "lifecycle"]
+  let idle := get lifecycle "idleTimeoutSeconds"
+  return match idle with | .num _ => numberJson (max 60 (numeric idle)) | _ => .null
 
 /-- `daytonaSpecs`: Daytona counts cores of 2 vCPUs, and memory and disk in GiB. -/
 private def daytonaSpecs (call : Json) : Prog Json := do
@@ -1731,6 +1736,7 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
      if ["cloudflare", "lambda", "sandbox"].contains (text (get cfg "provider")) then
        fallback (get (get cfg "controlPlane") "specs") .null else .null),
    Twin.traced (sandbox "daytona-executor" "daytonaSpecs") daytonaSpecs,
+   Twin.traced (sandbox "daytona-executor" "idleExpirySeconds") idleExpirySeconds,
    Twin.traced (sandbox "daytona-executor" "pulledImageName") pulledImageName,
    plain (sandbox "live-status" "isReading") (fun a => toJson (match Twin.arg a 0 with | .num _ => true | _ => false)),
    Twin.traced (sandbox "microvm-executor" "microvmShellConnection") microvmShellConnection,
