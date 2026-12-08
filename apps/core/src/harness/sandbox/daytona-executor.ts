@@ -5,6 +5,7 @@ import { Daytona, type DaytonaV2Client } from "@daytona/sdk";
 import {
   type CreateSandboxOptions,
   DaytonaError,
+  DISABLED,
   type NetworkPolicyInput,
   type ProcessResult,
   type Sandbox,
@@ -186,17 +187,21 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     if (!exitedCleanly(response)) {
       throw new Error(response.output || "failed to launch background job");
     }
+    // Daytona's idle timer does not see a detached job, so it is off until the jobs end.
+    await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
 
     return { jobId: jobId, externalId: sandbox.id };
   }
 
   async jobStatus(request: SandboxJobRequest): Promise<SandboxJobStatus> {
     const { sandbox, jobsDir } = await this.#reserved(request);
-
-    return parseJobStatus(
+    const status = parseJobStatus(
       request.jobId,
       await this.#shell(sandbox, statusScript(jobsDir, request.jobId)),
     );
+    if (status.state !== "running") await this.#idleAfterJobs(sandbox, jobsDir);
+
+    return status;
   }
 
   async jobLogs(request: SandboxJobRequest): Promise<SandboxJobLogs> {
@@ -217,11 +222,13 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   async stopJob(request: SandboxJobRequest): Promise<SandboxJobStatus> {
     const { sandbox, jobsDir } = await this.#reserved(request);
     await this.#shell(sandbox, stopScript(jobsDir, request.jobId));
-
-    return parseJobStatus(
+    const status = parseJobStatus(
       request.jobId,
       await this.#shell(sandbox, statusScript(jobsDir, request.jobId)),
     );
+    if (status.state !== "running") await this.#idleAfterJobs(sandbox, jobsDir);
+
+    return status;
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
@@ -415,6 +422,20 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     return Object.keys(env).length > 0 ? env : undefined;
   }
 
+  // Hands the sandbox back to Daytona's idle stop once no background job is left running.
+  async #idleAfterJobs(sandbox: Sandbox, jobsDir: string): Promise<void> {
+    if (sandbox.lifecyclePolicy?.idleExpirySeconds !== undefined) return;
+    const running = await this.#shell(
+      sandbox,
+      `ls ${shellQuote(jobsDir)}/*.running 2>/dev/null | wc -l`,
+    );
+    if (Number(running.trim()) > 0) return;
+    await sandbox.updateLifecyclePolicy({
+      idleExpirySeconds: idleExpirySeconds(this.#config),
+      onIdleTimeout: "stop",
+    });
+  }
+
   async #reserved(
     request: SandboxReservationRef,
   ): Promise<{ sandbox: Sandbox; jobsDir: string }> {
@@ -574,7 +595,6 @@ async function daytonaCreateOptions(
   // No run identity: the sandbox outlives this run, and each exec lays its own over this env.
   const baseEnv = mergeSandboxEnv(config.envVars);
   const env = await daytonaEnvVars(config, request, baseEnv);
-  const lifecycle = resolveSandboxLifecycle(config.lifecycle);
   const region = configString(options.region) ?? optionalEnv("DAYTONA_REGION");
   const registryImage = configString(options.image);
 
@@ -589,7 +609,7 @@ async function daytonaCreateOptions(
         ? {
             persistent: true,
             lifecyclePolicy: {
-              idleExpirySeconds: Math.max(60, lifecycle.idleTimeoutSeconds),
+              idleExpirySeconds: idleExpirySeconds(config),
               onIdleTimeout: "stop",
               timeoutSeconds: PERSISTENT_TIMEOUT_SECONDS,
               onTimeout: "stop",
@@ -684,6 +704,14 @@ async function executeDaytonaSetupCommand(
 // exitCode is missing when the process timed out or was killed, which is a failure.
 function exitedCleanly(result: ProcessResult): boolean {
   return result.reason === "exited" && result.exitCode === 0;
+}
+
+// Daytona raises anything under 60 s to 60 s.
+function idleExpirySeconds(config: SandboxExecutorConfig): number {
+  return Math.max(
+    60,
+    resolveSandboxLifecycle(config.lifecycle).idleTimeoutSeconds,
+  );
 }
 
 async function mountAwsS3Buckets(

@@ -107,6 +107,8 @@ const daytonaCreateMock = mock(
     state: "started",
     ...DAYTONA_SIZE,
     process: { run: daytonaRunMock },
+    updateLifecyclePolicy: (policy: Record<string, unknown>) =>
+      daytonaUpdateLifecycleMock(policy),
     delete: daytonaDeleteMock,
   }),
 );
@@ -3045,6 +3047,42 @@ describe("createSandboxExecutor", () => {
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
   });
 
+  it("turns Daytona's idle stop back on only once no job is running", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    const executor = createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    });
+    const ref = { jobId: "job_1", reservationKey: "reservation-1" };
+    const answer = (stdout: string) => async () => ({
+      reason: "exited",
+      exitCode: 0,
+      stdout: stdout,
+      stderr: "",
+      output: stdout,
+    });
+
+    daytonaRunMock.mockImplementationOnce(answer("running\n"));
+    await executor.jobStatus(ref);
+    daytonaRunMock
+      .mockImplementationOnce(answer("done 0\n"))
+      .mockImplementationOnce(answer("1\n"));
+    await executor.jobStatus(ref);
+    expect(daytonaUpdateLifecycleMock).not.toHaveBeenCalled();
+
+    daytonaRunMock
+      .mockImplementationOnce(answer("done 0\n"))
+      .mockImplementationOnce(answer("0\n"));
+    await executor.jobStatus(ref);
+    expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
+      idleExpirySeconds: 900,
+      onIdleTimeout: "stop",
+    });
+  });
+
   it("gives a Daytona background job the current env, not the one from creation", async () => {
     const { DaytonaSandboxExecutor } =
       await import("../src/harness/sandbox/daytona-executor.ts");
@@ -3068,6 +3106,10 @@ describe("createSandboxExecutor", () => {
         MY_API_BASE: "https://edited.example.com",
         __CB_TOKEN: "cb-token",
       },
+    });
+    // Daytona's idle timer cannot see the detached job, so it is switched off.
+    expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
+      idleExpirySeconds: -1,
     });
   });
 

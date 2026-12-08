@@ -34,6 +34,7 @@ interface FakeDaytona {
   disk: number;
   start: () => Promise<void>;
   delete: () => Promise<void>;
+  updateLifecyclePolicy: (policy: object) => Promise<object>;
   process: { run: (...args: unknown[]) => Promise<Ran> };
 }
 
@@ -50,6 +51,7 @@ let createImpl: () => Promise<FakeDaytona> = async (): Promise<FakeDaytona> =>
   box("fresh");
 let made: FakeDaytona[] = [];
 let starts: string[] = [];
+let policies: object[] = [];
 let deletes: string[] = [];
 let creates: unknown[] = [];
 
@@ -65,6 +67,11 @@ function box(id: string, state = "started"): FakeDaytona {
     },
     delete: async (): Promise<void> => {
       deletes.push(id);
+    },
+    updateLifecyclePolicy: async (policy: object): Promise<object> => {
+      policies.push(policy);
+
+      return {};
     },
     process: {
       run: async (...args: unknown[]): Promise<Ran> => {
@@ -101,6 +108,7 @@ class SandboxTerminalStateError extends Error {}
 
 await mock.module("@daytona/sdk/v2", () => ({
   DaytonaError: DaytonaError,
+  DISABLED: -1,
   SandboxTerminalStateError: SandboxTerminalStateError,
 }));
 
@@ -184,6 +192,7 @@ beforeEach((): void => {
   commands = [];
   made = [];
   starts = [];
+  policies = [];
   deletes = [];
   creates = [];
   getImpl = async (id: string): Promise<FakeDaytona> => box(id);
@@ -217,6 +226,7 @@ describe("daytona acquire", () => {
 
     expect(handle).toEqual({ jobId: "job_1", externalId: "ext-1" });
     expect(starts).toEqual(["ext-1"]);
+    expect(policies).toEqual([{ idleExpirySeconds: -1 }]);
     expect(upsert).toHaveBeenCalledTimes(1);
   });
 
