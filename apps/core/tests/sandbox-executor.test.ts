@@ -88,6 +88,7 @@ const daytonaPullMock = mock(
 );
 const daytonaImageDeleteMock = mock(async (_id: string) => {});
 let daytonaWaitError: Error | undefined;
+let daytonaImageGetError: Error | undefined;
 const daytonaUpdateLifecycleMock = mock(
   async (_policy: Record<string, unknown>) => ({}),
 );
@@ -389,7 +390,11 @@ await mock.module("@daytona/sdk", () => ({
           daytonaCaptureImageMock(id, options),
       }),
       images: {
-        get: async (id: string) => ({ id: id, status: daytonaImageStatus }),
+        get: async (id: string) => {
+          if (daytonaImageGetError) throw daytonaImageGetError;
+
+          return { id: id, status: daytonaImageStatus };
+        },
         pull: daytonaPullMock,
         delete: daytonaImageDeleteMock,
       },
@@ -496,6 +501,7 @@ beforeEach(() => {
   daytonaPullMock.mockClear();
   daytonaImageDeleteMock.mockClear();
   daytonaWaitError = undefined;
+  daytonaImageGetError = undefined;
   daytonaUpdateLifecycleMock.mockClear();
   vercelSnapshotMock.mockClear();
   daytonaCreateMock.mockClear();
@@ -3474,6 +3480,21 @@ describe("createSandboxExecutor", () => {
         { reservationKey: "reservation-1" },
       ),
     ).rejects.toThrow("is failed, not ready");
+    expect(daytonaImageDeleteMock).toHaveBeenCalledWith("img_1");
+  });
+
+  it("deletes a Daytona capture whose readiness read fails", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaImageGetError = new Error("read timed out");
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona", persistent: true }).snapshot(
+        { reservationKey: "reservation-1" },
+      ),
+    ).rejects.toThrow("read timed out");
     expect(daytonaImageDeleteMock).toHaveBeenCalledWith("img_1");
   });
 

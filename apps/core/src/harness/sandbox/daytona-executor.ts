@@ -248,16 +248,25 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     const { sandbox } = await this.#reserved(request);
     const image = await sandbox.captureImage({ name: name });
     // Waits here: a poller holds no account key, so it could not read an own-key account's image.
-    const captured = await daytonaClient(this.#config).images.get(image.id, {
-      wait: "ready",
-      timeoutSeconds: SNAPSHOT_TIMEOUT_SECONDS,
-    });
-    if (captured.status !== "ready") {
+    const client = daytonaClient(this.#config);
+    const failure = await client.images
+      .get(image.id, {
+        wait: "ready",
+        timeoutSeconds: SNAPSHOT_TIMEOUT_SECONDS,
+      })
+      .then(
+        (captured): Error | undefined =>
+          captured.status === "ready"
+            ? undefined
+            : new Error(
+                `Daytona image ${name} is ${captured.status}, not ready`,
+              ),
+        (error: unknown): unknown => error,
+      );
+    if (failure) {
       // Nothing records an image that is not ready, so nothing else would delete it.
-      await daytonaClient(this.#config)
-        .images.delete(image.id)
-        .catch(() => {});
-      throw new Error(`Daytona image ${name} is ${captured.status}, not ready`);
+      await client.images.delete(image.id).catch(() => {});
+      throw failure;
     }
 
     return { snapshotId: name };
