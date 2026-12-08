@@ -1,7 +1,7 @@
 // Synchronous and dependency-free: the BroodsClient constructor calls it without awaiting.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { readStoredAuth } from "./config.ts";
 
 export interface BroodsRuntimeConfig {
@@ -36,6 +36,22 @@ export function loadBroodsRuntimeConfig(
     project: process.env.BROODS_PROJECT,
     stage: process.env.BROODS_STAGE,
   };
+}
+
+// The nearest folder, from `start` up, whose .env.local or .env sets BROODS_PROJECT.
+export function findProjectRoot(start: string): string | undefined {
+  let dir = resolve(start);
+  while (true) {
+    for (const file of [".env.local", ".env"]) {
+      const path = join(dir, file);
+      if (!existsSync(path)) continue;
+      if (parseEnv(readFileSync(path, "utf8")).BROODS_PROJECT !== undefined)
+        return dir;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
 }
 
 // An agent shell that could `echo $BROODS_API_KEY` could call the stage as the developer.

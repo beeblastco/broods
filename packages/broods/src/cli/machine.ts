@@ -21,6 +21,7 @@ import {
   resolveWebSocket,
   StageSessionRefusedError,
 } from "../observability-client.ts";
+import type { StoredMachineTarget } from "../config.ts";
 import { agentEnv } from "../runtime-config.ts";
 import { webSocketSubprotocols } from "../websocket.ts";
 import type { DesktopDriver } from "./desktop.ts";
@@ -48,6 +49,28 @@ export interface MachineDaemonOptions {
   mcpFile?: string;
   sandbox: string;
   signal: AbortSignal;
+}
+
+/** Falls back to the remembered target only when no flag, env or project folder names a project. */
+export function resolveMachineTarget(
+  found: Partial<StoredMachineTarget>,
+  remembered: StoredMachineTarget | undefined,
+): StoredMachineTarget & { remembered: boolean } {
+  const fallback = found.project === undefined ? remembered : undefined;
+  const project = found.project ?? fallback?.project;
+  if (!project) {
+    throw new Error(
+      "Project name is required. No .env.local or .env in this folder or its parents sets BROODS_PROJECT, and broods machine has not connected before. Run it once inside the project folder, or pass --project <name> --stage <name>.",
+    );
+  }
+  const stage = found.stage ?? fallback?.stage;
+  if (!stage) {
+    throw new Error(
+      "Stage name is required. Pass --stage <name> or set BROODS_STAGE in .env.local.",
+    );
+  }
+
+  return { project: project, stage: stage, remembered: fallback !== undefined };
 }
 
 export function runExec(
