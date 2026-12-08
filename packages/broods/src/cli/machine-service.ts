@@ -22,7 +22,11 @@ import { readStoredLogin } from "../config.ts";
 import enclaveSource from "../desktop/broods-enclave.swift" with { type: "text" };
 import menuSource from "../desktop/broods-menubar.swift" with { type: "text" };
 import { machineProof, type MachineKey } from "../machine-key.ts";
-import { buildSwiftHelper } from "./desktop.ts";
+import {
+  buildSwiftHelper,
+  startDesktop,
+  type DesktopPermissions,
+} from "./desktop.ts";
 import { runMachineDaemon, type MachineAuditEntry } from "./machine.ts";
 import { printSuccess, printWarning } from "./output.ts";
 import {
@@ -52,12 +56,15 @@ const CONFIG_FILE = join(SERVICE_DIR, "service.json");
 const KEY_FILE = join(SERVICE_DIR, "machine.key");
 const LOG_FILE = join(SERVICE_DIR, "service.log");
 const PAUSED_FILE = join(SERVICE_DIR, "paused");
+const SCREEN_ASKED_FILE = join(SERVICE_DIR, "screen-asked");
 const STATUS_FILE = join(SERVICE_DIR, "status.json");
 
 /** What `setup` decided, read back by the service on every start. */
 export interface MachineServiceConfig {
   baseUrl: string;
   bash: boolean;
+  /** Absent in a setup written before screen control existed. */
+  computer?: boolean;
   cwd: string;
   instance: string;
   lidClosed: boolean;
@@ -74,6 +81,8 @@ interface ServiceStatus {
   sandbox: string;
   detail?: string;
   since: string;
+  /** The macOS grants screen control needs, as the service itself sees them. */
+  screen?: DesktopPermissions;
 }
 
 /** Lists, adds to or removes from the agents this computer serves, with the saved login. */
@@ -128,14 +137,16 @@ export async function machineServe(): Promise<void> {
   const onStop = (): void => stop.abort();
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
+  let screen: DesktopPermissions | undefined;
   const status = (state: ServiceStatus["state"], detail?: string): void =>
     writePrivate(
       STATUS_FILE,
       JSON.stringify({
         state: state,
         sandbox: config.sandbox,
-        detail: detail,
+        detail: detail ?? missingGrants(screen),
         since: new Date().toISOString(),
+        screen: screen,
       }),
     );
   const log = (line: string): void =>
@@ -164,6 +175,7 @@ export async function machineServe(): Promise<void> {
         stdio: "ignore",
       });
       power?.pause(false);
+      screen = config.computer ? await screenGrants(log) : undefined;
       status("connecting");
       const run = new AbortController();
       const onAbort = (): void => run.abort();
@@ -181,6 +193,7 @@ export async function machineServe(): Promise<void> {
           },
           baseUrl: config.baseUrl,
           bash: config.bash,
+          computer: screen?.screenRecording && screen.accessibility,
           credential: (): Promise<string> => machineProof(key),
           cwd: config.cwd,
           instance: config.instance,
@@ -250,6 +263,7 @@ export async function machineSetup(
   const config: MachineServiceConfig = {
     baseUrl: auth.baseUrl,
     bash: !hasFlag(args, "--no-bash"),
+    computer: hasFlag(args, "--computer"),
     cwd: resolve(optionValue(args, "--cwd") ?? homedir()),
     instance: previous?.instance ?? crypto.randomUUID(),
     lidClosed: hasFlag(args, "--lid-closed"),
@@ -264,6 +278,7 @@ export async function machineSetup(
   else if (previous?.lidClosed) removeSleepRule();
   writePrivate(CONFIG_FILE, JSON.stringify(config, null, 2));
   rmSync(PAUSED_FILE, { force: true });
+  rmSync(SCREEN_ASKED_FILE, { force: true });
   installAgent(config.menu);
   printSuccess(`${name} is registered and its service is installed`);
   const state = await waitForState("connected");
@@ -277,6 +292,10 @@ export async function machineSetup(
       "It serves no agent yet. Allow one with `broods machine agents add <agentId>`, and list its name in the agent's sandboxes.",
     );
   }
+  const grants = config.computer
+    ? missingGrants(readStatus()?.screen)
+    : undefined;
+  if (grants) printWarning(`${grants[0]?.toUpperCase()}${grants.slice(1)}.`);
   if (!config.lidClosed) {
     console.log(
       "It stays awake on power with the lid open. Add --lid-closed to keep it reachable with the lid closed while charging.",
@@ -307,6 +326,7 @@ export function machineStatus(): void {
       `  state     ${state}${status?.detail ? ` (${status.detail})` : ""}${status ? `, since ${status.since}` : ""}`,
       `  service   ${loaded ? "loaded" : "not loaded, run `broods machine start`"}`,
       `  bash      ${config.bash ? (config.sandboxShell ? "on, sandboxed away from ~/.broods" : "on, not sandboxed") : "off"}`,
+      `  screen    ${config.computer ? (missingGrants(status?.screen) ?? "agents can see and control it, outside the bash sandbox") : "off"}`,
       `  lid       ${config.lidClosed ? "stays awake when closed, on power only" : "sleeps when closed"}`,
       `  folder    ${config.cwd}`,
       `  audit log ${AUDIT_FILE}`,
@@ -528,6 +548,20 @@ function launchctl(args: string[]): { status: number | null; stderr: string } {
   return { status: run.status, stderr: run.stderr ?? "" };
 }
 
+// What to tell the user while screen control lacks a macOS grant, or nothing when it has both.
+function missingGrants(
+  screen: DesktopPermissions | undefined,
+): string | undefined {
+  const missing = [
+    ...(screen?.screenRecording === false ? ["Screen Recording"] : []),
+    ...(screen?.accessibility === false ? ["Accessibility"] : []),
+  ];
+
+  return missing.length > 0
+    ? `screen control needs ${missing.join(" and ")} for Broods in System Settings > Privacy & Security, then Pause and Resume in the menu or \`broods machine start\``
+    : undefined;
+}
+
 // Resolves when the paused file appears or goes, or on a stop.
 function pausedChange(signal: AbortSignal): Promise<void> {
   return new Promise((done): void => {
@@ -610,6 +644,28 @@ async function registerComputer(
     publicKey: publicKey,
     sandboxId: sandbox.sandboxId,
   };
+}
+
+// Asked from inside the service, so macOS lists the grants under Broods, not a terminal.
+// The prompts show once per setup. A helper that cannot start leaves screen control off.
+async function screenGrants(
+  log: (line: string) => void,
+): Promise<DesktopPermissions> {
+  try {
+    const desktop = await startDesktop(!existsSync(SCREEN_ASKED_FILE));
+    desktop.driver.stop();
+    writePrivate(SCREEN_ASKED_FILE, "");
+    const missing = missingGrants(desktop.permissions);
+    if (missing) log(missing);
+
+    return desktop.permissions;
+  } catch (error) {
+    log(
+      `screen control is off: ${error instanceof Error ? error.message : String(error)}`,
+    );
+
+    return { screenRecording: false, accessibility: false };
+  }
 }
 
 function removeSleepRule(): void {
