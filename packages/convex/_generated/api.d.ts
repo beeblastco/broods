@@ -3161,7 +3161,11 @@ export declare const internal: {
       dropCards: FunctionReference<
         "mutation",
         "internal",
-        { accountId: Id<"accounts">; sandboxConfigId: Id<"sandboxConfigs"> },
+        {
+          accountId: Id<"accounts">;
+          projectId?: Id<"projects">;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
         null
       >;
       issue: FunctionReference<

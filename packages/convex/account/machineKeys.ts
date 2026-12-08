@@ -231,63 +231,75 @@ export const recheck = internalAction({
   },
 });
 
-// Takes a computer that is no longer registered off every canvas of the account.
+// Takes a computer that is no longer registered off every canvas of the account. Without
+// `projectId` it fans out, one run per project, so no run reads a whole org's canvases.
 export const dropCards = internalMutation({
   args: {
     accountId: v.id("accounts"),
     sandboxConfigId: v.id("sandboxConfigs"),
+    projectId: v.optional(v.id("projects")),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const account = await ctx.db.get(args.accountId);
-    const orgId = account ? ctx.db.normalizeId("orgs", account.orgId) : null;
-    if (!orgId) return null;
-    const projects = await ctx.db
-      .query("projects")
-      .withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId))
-      .collect();
-    for (const project of projects) {
-      const layouts = await ctx.db
-        .query("canvasLayouts")
-        .withIndex("by_projectId_and_stageId", (q) =>
-          q.eq("projectId", project._id),
-        )
+    const projectId = args.projectId;
+    if (!projectId) {
+      const account = await ctx.db.get(args.accountId);
+      const orgId = account ? ctx.db.normalizeId("orgs", account.orgId) : null;
+      if (!orgId) return null;
+      const projects = await ctx.db
+        .query("projects")
+        .withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId))
         .collect();
-      for (const layout of layouts) {
-        const nodes = layout.nodes as CanvasNode[];
-        const dropped = new Set(
-          nodes
-            .filter(
-              (node): boolean => node.data.resourceId === args.sandboxConfigId,
-            )
-            .map((node): string => node.id),
+      for (const project of projects) {
+        await ctx.scheduler.runAfter(
+          0,
+          internal.account.machineKeys.dropCards,
+          { ...args, projectId: project._id },
         );
-        if (dropped.size === 0) continue;
-        await ctx.db.patch(layout._id, {
-          nodes: nodes
-            .filter((node): boolean => !dropped.has(node.id))
-            .map((node): CanvasNode => {
-              const order = node.data.sandboxOrder;
-              if (!Array.isArray(order)) return node;
-
-              return {
-                ...node,
-                data: {
-                  ...node.data,
-                  sandboxOrder: order.filter(
-                    (id: unknown): boolean =>
-                      typeof id !== "string" || !dropped.has(id),
-                  ),
-                },
-              };
-            }),
-          edges: (layout.edges as CanvasEdge[]).filter(
-            (edge): boolean =>
-              !dropped.has(edge.source) && !dropped.has(edge.target),
-          ),
-          updatedAt: Date.now(),
-        });
       }
+
+      return null;
+    }
+    const layouts = await ctx.db
+      .query("canvasLayouts")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId),
+      )
+      .collect();
+    for (const layout of layouts) {
+      const nodes = layout.nodes as CanvasNode[];
+      const dropped = new Set(
+        nodes
+          .filter(
+            (node): boolean => node.data.resourceId === args.sandboxConfigId,
+          )
+          .map((node): string => node.id),
+      );
+      if (dropped.size === 0) continue;
+      await ctx.db.patch(layout._id, {
+        nodes: nodes
+          .filter((node): boolean => !dropped.has(node.id))
+          .map((node): CanvasNode => {
+            const order = node.data.sandboxOrder;
+            if (!Array.isArray(order)) return node;
+
+            return {
+              ...node,
+              data: {
+                ...node.data,
+                sandboxOrder: order.filter(
+                  (id: unknown): boolean =>
+                    typeof id !== "string" || !dropped.has(id),
+                ),
+              },
+            };
+          }),
+        edges: (layout.edges as CanvasEdge[]).filter(
+          (edge): boolean =>
+            !dropped.has(edge.source) && !dropped.has(edge.target),
+        ),
+        updatedAt: Date.now(),
+      });
     }
 
     return null;

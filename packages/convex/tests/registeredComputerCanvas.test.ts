@@ -99,7 +99,7 @@ test("the stage reads a registered computer's connection and saves its card unto
   expect(connections).toMatchObject([
     { name: "my-mac", hostname: "office-mbp" },
   ]);
-  // A revoked computer's card stays until the next deploy and must not block a save.
+  // A card the layout still holds must not block a save once the key is gone.
   await t.run(async (ctx) => {
     const key = await ctx.db.query("machineKeys").unique();
     await ctx.db.delete(key!._id);
@@ -110,11 +110,22 @@ test("the stage reads a registered computer's connection and saves its card unto
     nodes: saved.nodes,
     edges: saved.edges,
   });
+  // A tab opened before the card was removed must not save it back.
+  const agentOnly = (saved.nodes as CanvasNode[]).filter(
+    (node) => node.type === "agent",
+  );
+  await t.run(async (ctx) => {
+    await ctx.db.patch(saved._id, { nodes: agentOnly, edges: [] });
+  });
+  const stale = await caller.mutation(api.canvas.saveLayout, {
+    projectId: saved.projectId,
+    stageId: saved.stageId,
+    nodes: saved.nodes,
+    edges: saved.edges,
+  });
+  expect(stale.nodes.map((node) => node.type)).toEqual(["agent"]);
+  expect(stale.edges).toEqual([]);
   expect((await computerRow(t, computerId))?.stageId).toBeUndefined();
-  expect(
-    (await layout(t)).nodes.find((node) => node.data.label === "my-mac")?.data
-      .resourceId,
-  ).toBe(computerId);
 });
 
 test("revoking a computer takes its card off the canvas", async () => {

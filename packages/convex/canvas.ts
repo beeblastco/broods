@@ -260,14 +260,25 @@ export const saveLayout = mutation({
       await pruneOrphanedDashboardRows(ctx, account, stageId, persistedNodes);
     }
 
+    const kept = new Set(persistedNodes.map((node): string => node.id));
+    const persistedEdges =
+      kept.size === nodes.length
+        ? edges
+        : edges.filter(
+            (edge): boolean => kept.has(edge.source) && kept.has(edge.target),
+          );
     if (existing) {
       await ctx.db.patch(existing._id, {
         nodes: persistedNodes,
-        edges: edges,
+        edges: persistedEdges,
         updatedAt: now,
       });
 
-      return { layoutId: existing._id, nodes: persistedNodes, edges: edges };
+      return {
+        layoutId: existing._id,
+        nodes: persistedNodes,
+        edges: persistedEdges,
+      };
     }
 
     const layoutId = await ctx.db.insert("canvasLayouts", {
@@ -275,11 +286,11 @@ export const saveLayout = mutation({
       projectId: projectId,
       stageId: stageId,
       nodes: persistedNodes,
-      edges: edges,
+      edges: persistedEdges,
       updatedAt: now,
     });
 
-    return { layoutId: layoutId, nodes: persistedNodes, edges: edges };
+    return { layoutId: layoutId, nodes: persistedNodes, edges: persistedEdges };
   },
 });
 
@@ -347,6 +358,15 @@ async function materializeRuntimeNodes(
       typeof data.description === "string" ? data.description : undefined;
     const resourceId =
       typeof data.resourceId === "string" ? data.resourceId.trim() : "";
+    // Only a sync draws an account-level sandbox. One the layout lost came from a stale tab.
+    const sandboxId =
+      node.type === "sandbox" && !previousById.has(node.id)
+        ? ctx.db.normalizeId("sandboxConfigs", resourceId)
+        : null;
+    const sandbox = sandboxId ? await ctx.db.get(sandboxId) : null;
+    if (sandbox?.accountId === account._id && sandbox.stageId === undefined) {
+      continue;
+    }
     const now = Date.now();
     const previousData = asRecord(previousById.get(node.id)?.data);
     const changed = resourceFieldsChanged(data, previousData);
