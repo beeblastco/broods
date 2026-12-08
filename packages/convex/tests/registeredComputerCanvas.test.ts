@@ -160,6 +160,26 @@ test("a computer cannot register under a name another sandbox of the account hol
   });
 
   expect(issued).toEqual({ outcome: "named", machine: null });
+  await expect(
+    t.mutation(internal.sandbox.configs.create, {
+      accountId: accountId,
+      name: "my-mac",
+    }),
+  ).rejects.toThrow("needs a name of its own");
+  await expect(
+    t.mutation(internal.sandbox.configs.update, {
+      accountId: accountId,
+      sandboxId: twinId,
+      name: "my-mac-2",
+    }),
+  ).resolves.toBeNull();
+  await expect(
+    t.mutation(internal.sandbox.configs.update, {
+      accountId: accountId,
+      sandboxId: twinId,
+      name: "my-mac",
+    }),
+  ).rejects.toThrow("needs a name of its own");
 });
 
 async function seed(

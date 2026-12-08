@@ -6,6 +6,7 @@ import { deleteMachineKeys } from "../account/machineKeys";
 import { paginationCursorFields } from "../schema";
 import { assertSealedUnderCurrentKey } from "../model/accountKeys";
 import { ClientError } from "../model/clientError";
+import { assertComputerNameFree } from "../model/registeredComputers";
 import { sandboxConfigDoc } from "../model/sandboxConfigDoc";
 
 export const list = internalQuery({
@@ -61,6 +62,7 @@ export const create = internalMutation({
     await assertSealedUnderCurrentKey(ctx, args.accountId, [
       args.encryptedConfig,
     ]);
+    await assertComputerNameFree(ctx, args.accountId, args.name);
 
     const now = Date.now();
 
@@ -103,6 +105,9 @@ export const update = internalMutation({
       );
     }
     await assertSealedUnderCurrentKey(ctx, accountId, [patch.encryptedConfig]);
+    if (patch.name !== undefined && patch.name !== doc.name) {
+      await assertComputerNameFree(ctx, accountId, patch.name, normalized);
+    }
 
     await ctx.db.patch(normalized, {
       ...(patch.name !== undefined && { name: patch.name }),

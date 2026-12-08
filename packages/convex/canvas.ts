@@ -18,6 +18,7 @@ import { stableJson } from "./model/objects";
 import { assertNoAccountScopedResourceConflict } from "./model/cliSync";
 import { hasReservation } from "./model/cliSyncResources";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
+import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
 import {
@@ -424,6 +425,9 @@ async function materializeSandboxNode(
         { projectId: projectId, stageId: stageId },
         sandboxConfig.snapshot,
       );
+      if (name !== existing.name) {
+        await assertComputerNameFree(ctx, account._id, name, existing._id);
+      }
       await ctx.db.patch(existing._id, {
         projectId: projectId,
         stageId: stageId,

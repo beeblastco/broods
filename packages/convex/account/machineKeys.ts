@@ -275,7 +275,8 @@ export const dropCards = internalMutation({
                 data: {
                   ...node.data,
                   sandboxOrder: order.filter(
-                    (id: string): boolean => !dropped.has(id),
+                    (id: unknown): boolean =>
+                      typeof id !== "string" || !dropped.has(id),
                   ),
                 },
               };
