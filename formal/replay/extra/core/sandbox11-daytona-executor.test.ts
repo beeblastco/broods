@@ -35,6 +35,7 @@ interface FakeDaytona {
   start: () => Promise<void>;
   delete: () => Promise<void>;
   updateLifecyclePolicy: (policy: object) => Promise<object>;
+  lifecyclePolicy: { idleExpirySeconds?: number };
   process: { run: (...args: unknown[]) => Promise<Ran> };
 }
 
@@ -68,6 +69,7 @@ function box(id: string, state = "started"): FakeDaytona {
     delete: async (): Promise<void> => {
       deletes.push(id);
     },
+    lifecyclePolicy: { idleExpirySeconds: 900 },
     updateLifecyclePolicy: async (policy: object): Promise<object> => {
       policies.push(policy);
 

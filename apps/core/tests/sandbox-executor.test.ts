@@ -100,6 +100,7 @@ const daytonaUpdateLifecycleMock = mock(
 let daytonaState = "started";
 let daytonaImageStatus = "ready";
 let daytonaTimeoutAt: string | undefined;
+let daytonaIdleExpiry: number | undefined = 900;
 let daytonaClientOptionsSeen: Record<string, unknown>[] = [];
 const daytonaCreateMock = mock(
   async (_image: string | undefined, _options: Record<string, unknown>) => ({
@@ -390,7 +391,10 @@ await mock.module("@daytona/sdk", () => ({
           state: daytonaState,
           ...DAYTONA_SIZE,
           start: daytonaStartMock,
-          lifecyclePolicy: { timeoutAt: daytonaTimeoutAt },
+          lifecyclePolicy: {
+            timeoutAt: daytonaTimeoutAt,
+            idleExpirySeconds: daytonaIdleExpiry,
+          },
           wait: async () => {
             if (daytonaWaitError) throw daytonaWaitError;
           },
@@ -509,6 +513,7 @@ beforeEach(() => {
   daytonaState = "started";
   daytonaImageStatus = "ready";
   daytonaTimeoutAt = undefined;
+  daytonaIdleExpiry = 900;
   daytonaPullMock.mockClear();
   daytonaImageDeleteMock.mockClear();
   daytonaWaitError = undefined;
@@ -3047,11 +3052,12 @@ describe("createSandboxExecutor", () => {
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
   });
 
-  it("turns Daytona's idle stop back on only once no job is running", async () => {
+  it("turns Daytona's idle stop back on at the first call with no live job", async () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
     storedSandboxExternalId = "daytona-1";
+    daytonaIdleExpiry = undefined;
     const executor = createSandboxExecutor({
       provider: "daytona",
       persistent: true,
@@ -3065,17 +3071,15 @@ describe("createSandboxExecutor", () => {
       output: stdout,
     });
 
-    daytonaRunMock.mockImplementationOnce(answer("running\n"));
-    await executor.jobStatus(ref);
     daytonaRunMock
-      .mockImplementationOnce(answer("done 0\n"))
-      .mockImplementationOnce(answer("1\n"));
+      .mockImplementationOnce(answer("1\n"))
+      .mockImplementationOnce(answer("running\n"));
     await executor.jobStatus(ref);
     expect(daytonaUpdateLifecycleMock).not.toHaveBeenCalled();
 
     daytonaRunMock
-      .mockImplementationOnce(answer("done 0\n"))
-      .mockImplementationOnce(answer("0\n"));
+      .mockImplementationOnce(answer("0\n"))
+      .mockImplementationOnce(answer("done 0\n"));
     await executor.jobStatus(ref);
     expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
       idleExpirySeconds: 900,

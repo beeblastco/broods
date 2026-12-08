@@ -30,6 +30,7 @@ import {
   callbackEnv,
   launchScript,
   lifecycleScript,
+  liveJobCountScript,
   logsScript,
   parseJobStatus,
   statusScript,
@@ -178,6 +179,8 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         ...(request.callback ? { callback: request.callback } : {}),
       },
     );
+    // Daytona's idle timer does not see a detached job, so it is off until the jobs end.
+    await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
     const response = await sandbox.process.run(script, {
       env: {
         ...mergeSandboxEnv(this.#config.envVars),
@@ -187,21 +190,17 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     if (!exitedCleanly(response)) {
       throw new Error(response.output || "failed to launch background job");
     }
-    // Daytona's idle timer does not see a detached job, so it is off until the jobs end.
-    await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
 
     return { jobId: jobId, externalId: sandbox.id };
   }
 
   async jobStatus(request: SandboxJobRequest): Promise<SandboxJobStatus> {
     const { sandbox, jobsDir } = await this.#reserved(request);
-    const status = parseJobStatus(
+
+    return parseJobStatus(
       request.jobId,
       await this.#shell(sandbox, statusScript(jobsDir, request.jobId)),
     );
-    if (status.state !== "running") await this.#idleAfterJobs(sandbox, jobsDir);
-
-    return status;
   }
 
   async jobLogs(request: SandboxJobRequest): Promise<SandboxJobLogs> {
@@ -341,7 +340,11 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     const externalId = await getSandboxExternalId("daytona", ns);
     if (externalId) {
       try {
-        const sandbox = await this.#reconnect(client, externalId);
+        const sandbox = await this.#reconnect(
+          client,
+          externalId,
+          this.#jobsDir(ns),
+        );
         await saveSandboxInstance(
           "daytona",
           ns,
@@ -411,7 +414,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     if (!winner)
       throw new Error("failed to reserve daytona sandbox (lost create race)");
 
-    return this.#reconnect(client, winner);
+    return this.#reconnect(client, winner, this.#jobsDir(ns));
   }
 
   #execEnvVars(request: SandboxRunRequest): Record<string, string> | undefined {
@@ -425,10 +428,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   // Hands the sandbox back to Daytona's idle stop once no background job is left running.
   async #idleAfterJobs(sandbox: Sandbox, jobsDir: string): Promise<void> {
     if (sandbox.lifecyclePolicy?.idleExpirySeconds !== undefined) return;
-    const running = await this.#shell(
-      sandbox,
-      `ls ${shellQuote(jobsDir)}/*.running 2>/dev/null | wc -l`,
-    );
+    const running = await this.#shell(sandbox, liveJobCountScript(jobsDir));
     if (Number(running.trim()) > 0) return;
     await sandbox.updateLifecyclePolicy({
       idleExpirySeconds: idleExpirySeconds(this.#config),
@@ -448,12 +448,14 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         "no reserved daytona sandbox for this reservation",
         "not_found",
       );
+    const jobsDir = this.#jobsDir(key);
     const sandbox = await this.#reconnect(
       daytonaClient(this.#config),
       externalId,
+      jobsDir,
     );
 
-    return { sandbox: sandbox, jobsDir: this.#jobsDir(key) };
+    return { sandbox: sandbox, jobsDir: jobsDir };
   }
 
   async #create(
@@ -491,6 +493,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   async #reconnect(
     client: DaytonaV2Client,
     externalId: string,
+    jobsDir: string,
   ): Promise<Sandbox> {
     const sandbox = await client
       .get(externalId)
@@ -544,6 +547,8 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         timeoutSeconds: PERSISTENT_TIMEOUT_SECONDS,
       });
     }
+    // A job callback settles its status without a call here, so any later call may be the first.
+    await this.#idleAfterJobs(sandbox, jobsDir);
 
     return sandbox;
   }
