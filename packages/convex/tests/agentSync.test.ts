@@ -376,7 +376,7 @@ describe("syncApiAgentCanvasWiring", () => {
     }>;
     expect(nodes.find((node) => node.type === "sandbox")?.data).toMatchObject({
       resourceId: sandboxId,
-      config: { provider: "machine" },
+      config: { provider: "machine", network: { mode: "allow-all" } },
     });
     const row = await tt.run(async (ctx) => await ctx.db.get(sandboxId));
     expect(row?.stageId).toBeUndefined();

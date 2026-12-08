@@ -17,7 +17,10 @@ import {
 import { loadMcpServersByNode } from "./mcp";
 import { configObject, parseOr } from "./storedJson";
 import { stableJson } from "./objects";
-import { registeredComputer } from "./registeredComputers";
+import {
+  REGISTERED_COMPUTER_CARD,
+  registeredComputer,
+} from "./registeredComputers";
 import { sandboxDisplayConfig } from "./sandboxDisplayConfig";
 
 type CanvasCliResource = CliResource & {
@@ -443,7 +446,7 @@ async function withRegisteredComputers(
         kind: "sandbox",
         name: row.name,
         description: row.description,
-        config: { provider: "machine" },
+        config: REGISTERED_COMPUTER_CARD,
       });
     }
   }
