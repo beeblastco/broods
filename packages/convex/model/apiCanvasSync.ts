@@ -1,7 +1,10 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import type { CanvasEdge, CanvasNode } from "./canvasShapes";
-import { registeredComputer } from "./registeredComputers";
+import {
+  REGISTERED_COMPUTER_CARD,
+  registeredComputer,
+} from "./registeredComputers";
 import { accountCipher, hasEncryptionSecret } from "./accountKeys";
 import { applyTidyLayout } from "./canvasLayout";
 import { loadMcpServersByNode } from "./mcp";
@@ -256,7 +259,7 @@ async function resolveSandboxNode(
       mountName: row.name,
       description: row.description,
       managedBy: "api",
-      ...(computer ? { config: { provider: "machine" } } : {}),
+      ...(computer ? { config: REGISTERED_COMPUTER_CARD } : {}),
     },
   );
   sync.desiredWiringNodeIds.add(node.id);

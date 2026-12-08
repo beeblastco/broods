@@ -2,6 +2,12 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { ClientError } from "./clientError";
 
+/** What a canvas card shows for a registered computer: a machine always has its own network. */
+export const REGISTERED_COMPUTER_CARD = {
+  provider: "machine",
+  network: { mode: "allow-all" },
+};
+
 /**
  * The account-level machine sandbox behind `ref`, when a computer registered its key on it.
  * Such a record serves agents in any stage, so a canvas shows it and never moves it.
