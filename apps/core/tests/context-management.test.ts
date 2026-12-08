@@ -287,6 +287,85 @@ describe("session system context", () => {
     );
   });
 
+  it("says earlier tool output was pruned only when pruning dropped some", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const envelope = { version: 1 as const, sourceEventId: "event" };
+    const earlierTurn: StoredConversationEventPage["page"] = [
+      {
+        cursor: "1",
+        event: { ...envelope, message: { role: "user", content: "run date" } },
+      },
+      {
+        cursor: "2",
+        event: {
+          ...envelope,
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "tool-call",
+                toolCallId: "call_1",
+                toolName: "bash",
+                input: { command: "date" },
+              },
+            ],
+          },
+        },
+      },
+      {
+        cursor: "3",
+        event: {
+          ...envelope,
+          message: {
+            role: "tool",
+            content: [
+              {
+                type: "tool-result",
+                toolCallId: "call_1",
+                toolName: "bash",
+                output: { type: "text", value: "17:30" },
+              },
+            ],
+          },
+        },
+      },
+      {
+        cursor: "4",
+        event: {
+          ...envelope,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "It is 17:30." }],
+          },
+        },
+      },
+      {
+        cursor: "5",
+        event: { ...envelope, message: { role: "user", content: "next ask" } },
+      },
+    ];
+    const environmentAfter = async (
+      page: StoredConversationEventPage["page"],
+    ): Promise<string> => {
+      const history = await stubHistory(page);
+      try {
+        const session = await newSession(compactingAgentConfig);
+        await session.createTurnContext();
+
+        return session.environmentText();
+      } finally {
+        history.restore();
+      }
+    };
+
+    expect(await environmentAfter(earlierTurn)).toContain(
+      "earlier tool calls and their results are pruned",
+    );
+    expect(
+      await environmentAfter([earlierTurn[0]!, earlierTurn[3]!]),
+    ).not.toContain("pruned");
+  });
+
   it("withholds the scheduling clock until the agent opts in", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
     const session = await newSession({});

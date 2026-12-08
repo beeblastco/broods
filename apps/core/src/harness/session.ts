@@ -325,6 +325,7 @@ export class Session {
   readonly unsavedToolResults = new Set<string>();
   private hasLoggedMissingMemoryFile = false;
   private loadedSkillPrompts: SystemModelMessage[] = [];
+  private historyToolCallsPruned = false;
   private subagentMetadataPromise: Promise<SubagentMetadata[]> | undefined;
   // Read once per run: a memory_save goes through the mount and reaches S3 minutes later.
   private memoryFilesPromise: Promise<MemoryFile[]> | undefined;
@@ -796,7 +797,10 @@ export class Session {
     );
 
     const prunedMessageCount = messages.length;
+    const toolMessageCount = countToolMessages(messages);
     messages = pruneSessionMessages(messages, this.agentConfig);
+    this.historyToolCallsPruned =
+      countToolMessages(messages) < toolMessageCount;
     logDebug("Session context pruned", {
       conversationKey: this.conversationKey,
       eventId: this.eventId,
@@ -896,6 +900,7 @@ export class Session {
         ? bashTargetLines({ workspaces: workspaces, sandboxes: sandboxes })
         : [],
       machine: machine,
+      toolCallsPruned: this.historyToolCallsPruned,
     });
   }
 
@@ -1706,11 +1711,16 @@ You have a persistent memory: markdown files in the workspace's memory/ folder, 
 </memory>`;
 }
 
+function countToolMessages(messages: ModelMessage[]): number {
+  return messages.filter((message): boolean => message.role === "tool").length;
+}
+
 function formatEnvironmentPrompt(environment: {
   now: Date;
   channel: string;
   bashTargets: string[];
   machine: string[];
+  toolCallsPruned: boolean;
 }): string {
   const weekday = environment.now.toLocaleDateString("en-US", {
     weekday: "long",
@@ -1728,6 +1738,11 @@ function formatEnvironmentPrompt(environment: {
         ]
       : []),
     ...environment.machine,
+    ...(environment.toolCallsPruned
+      ? [
+          "history: earlier tool calls and their results are pruned to save tokens. Your earlier replies came from that real output, so they stand; run a tool again for the current state.",
+        ]
+      : []),
     "</environment>",
   ].join("\n");
 }
