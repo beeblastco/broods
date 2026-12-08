@@ -4,7 +4,7 @@ export const redirectUri =
 
 export const appOrigin = new URL(redirectUri).origin;
 
-// Not a prefix check: the URL parser folds "//x", "/\x" and tab tricks the way browsers do.
+// Parses like a browser ("//x", "/\x", tabs), then refuses a normalised path that starts with "//".
 export function parseReturnTo(value: string | null): string | null {
   if (!value?.startsWith("/")) {
     return null;
@@ -15,7 +15,9 @@ export function parseReturnTo(value: string | null): string | null {
       return null;
     }
 
-    return url.pathname + url.search + url.hash;
+    const path = url.pathname + url.search + url.hash;
+
+    return path.startsWith("//") ? null : path;
   } catch {
     return null;
   }
