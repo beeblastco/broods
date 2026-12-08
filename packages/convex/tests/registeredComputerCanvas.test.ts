@@ -99,6 +99,17 @@ test("the stage reads a registered computer's connection and saves its card unto
   expect(connections).toMatchObject([
     { name: "my-mac", hostname: "office-mbp" },
   ]);
+  // A revoked computer's card stays until the next deploy and must not block a save.
+  await t.run(async (ctx) => {
+    const key = await ctx.db.query("machineKeys").unique();
+    await ctx.db.delete(key!._id);
+  });
+  await caller.mutation(api.canvas.saveLayout, {
+    projectId: saved.projectId,
+    stageId: saved.stageId,
+    nodes: saved.nodes,
+    edges: saved.edges,
+  });
   expect((await computerRow(t, computerId))?.stageId).toBeUndefined();
   expect(
     (await layout(t)).nodes.find((node) => node.data.label === "my-mac")?.data

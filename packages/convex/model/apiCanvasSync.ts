@@ -124,8 +124,7 @@ function addMountEdge(
   });
 }
 
-// An account-scoped API row joins the stage, or the next dashboard save rejects it. A registered
-// computer stays account-level: it serves other stages too.
+// An account-scoped API row joins the stage, or the next dashboard save rejects it.
 async function adoptResourceRow(
   sync: ApiWiringSync,
   row: Doc<"workspaceConfigs"> | Doc<"sandboxConfigs">,
@@ -134,7 +133,6 @@ async function adoptResourceRow(
   if (row.accountId !== ownerAccountId) {
     return false;
   }
-  if (await registeredComputer(sync.ctx, ownerAccountId, row._id)) return true;
   if (row.stageId === undefined) {
     await sync.ctx.db.patch(row._id, {
       projectId: sync.projectId,
@@ -234,7 +232,16 @@ async function resolveSandboxNode(
     return null;
   }
   const row = await sync.ctx.db.get(normalized);
-  if (!row || !(await adoptResourceRow(sync, row, ownerAccountId))) {
+  // A registered computer stays account-level: it serves other stages too.
+  const computer = await registeredComputer(
+    sync.ctx,
+    ownerAccountId,
+    sandboxRef,
+  );
+  if (
+    !row ||
+    !(computer || (await adoptResourceRow(sync, row, ownerAccountId)))
+  ) {
     return null;
   }
   const node = upsertWiringNode(
@@ -249,6 +256,7 @@ async function resolveSandboxNode(
       mountName: row.name,
       description: row.description,
       managedBy: "api",
+      ...(computer ? { config: { provider: "machine" } } : {}),
     },
   );
   sync.desiredWiringNodeIds.add(node.id);
