@@ -260,10 +260,10 @@ export async function machineSetup(
     sandboxId: sandboxId,
     sandboxShell: !hasFlag(args, "--no-sandbox"),
   };
-  writePrivate(CONFIG_FILE, JSON.stringify(config, null, 2));
-  rmSync(PAUSED_FILE, { force: true });
   if (config.lidClosed) installSleepRule();
   else if (previous?.lidClosed) removeSleepRule();
+  writePrivate(CONFIG_FILE, JSON.stringify(config, null, 2));
+  rmSync(PAUSED_FILE, { force: true });
   installAgent(config.menu);
   printSuccess(`${name} is registered and its service is installed`);
   const state = await waitForState("connected");
