@@ -48,34 +48,37 @@ test("a deploy draws a registered computer the agent lists by id and leaves it a
   expect((await computerRow(t, computerId))?.stageId).toBeUndefined();
 });
 
-test("a deploy that lists a registered computer by name stores its id and draws it", async () => {
-  const t = convexTest(schema, modules);
-  const { accountId, computerId } = await seed(t);
+test.each(["my-mac", "constructor", "__proto__"])(
+  "a deploy that lists a registered computer by the name %s stores its id and draws it",
+  async (name) => {
+    const t = convexTest(schema, modules);
+    const { accountId, computerId } = await seed(t, name);
 
-  await deploy(t, "my-mac");
+    await deploy(t, name);
 
-  const stored = await t.run(
-    async (ctx) => (await ctx.db.query("agentConfigs").first())!,
-  );
-  const { nodes } = await layout(t);
-  expect(JSON.stringify(stored)).toContain(computerId);
-  expect(
-    nodes.find((node) => node.data.label === "my-mac")?.data.resourceId,
-  ).toBe(computerId);
-  expect((await computerRow(t, computerId))?.stageId).toBeUndefined();
-  const readBack = await t.run(
-    async (ctx) =>
-      await resourcesForStage(
-        ctx,
-        accountId,
-        stored.projectId!,
-        stored.stageId!,
-      ),
-  );
-  expect(
-    readBack.find((resource) => resource.kind === "agent")?.config,
-  ).toMatchObject({ sandboxes: ["my-mac"] });
-});
+    const stored = await t.run(
+      async (ctx) => (await ctx.db.query("agentConfigs").first())!,
+    );
+    const { nodes } = await layout(t);
+    expect(JSON.stringify(stored)).toContain(computerId);
+    expect(
+      nodes.find((node) => node.data.label === name)?.data.resourceId,
+    ).toBe(computerId);
+    expect((await computerRow(t, computerId))?.stageId).toBeUndefined();
+    const readBack = await t.run(
+      async (ctx) =>
+        await resourcesForStage(
+          ctx,
+          accountId,
+          stored.projectId!,
+          stored.stageId!,
+        ),
+    );
+    expect(
+      readBack.find((resource) => resource.kind === "agent")?.config,
+    ).toMatchObject({ sandboxes: [name] });
+  },
+);
 
 test("the stage reads a registered computer's connection and saves its card untouched", async () => {
   const t = convexTest(schema, modules);
@@ -225,6 +228,7 @@ test("a computer cannot register under a name another sandbox of the account hol
 
 async function seed(
   t: T,
+  name = "my-mac",
 ): Promise<{ accountId: Id<"accounts">; computerId: Id<"sandboxConfigs"> }> {
   return await t.run(async (ctx) => {
     const now = Date.now();
@@ -257,7 +261,7 @@ async function seed(
     });
     const computerId = await ctx.db.insert("sandboxConfigs", {
       accountId: accountId,
-      name: "my-mac",
+      name: name,
       createdAt: now,
       updatedAt: now,
     });

@@ -48,7 +48,8 @@ export async function registeredComputerIds(
   accountId: Id<"accounts">,
   resources: ReadonlyArray<{ kind: string; config?: unknown }>,
 ): Promise<Record<string, string>> {
-  const ids: Record<string, string> = {};
+  // No prototype, so a computer named `constructor` or `__proto__` is an ordinary key.
+  const ids: Record<string, string> = Object.create(null);
   for (const resource of resources) {
     const listed = parseOr(configObject, resource.config)?.sandboxes;
     if (resource.kind !== "agent" || !Array.isArray(listed)) continue;
