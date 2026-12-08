@@ -1,18 +1,79 @@
 import { afterEach, expect, test } from "bun:test";
-import { hostname } from "node:os";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   MachineExecFrame,
   MachineCoreFrame,
   MachineDaemonFrame,
 } from "../../../apps/core/src/shared/machine-socket.ts";
-import { runExec, runMachineDaemon } from "../src/cli/machine.ts";
+import {
+  resolveMachineTarget,
+  runExec,
+  runMachineDaemon,
+} from "../src/cli/machine.ts";
 import { StageSessionRefusedError } from "../src/observability-client.ts";
+import { findProjectRoot } from "../src/runtime-config.ts";
 import { startFakeCore } from "./fixtures/fake-core.ts";
 
+const REMEMBERED = { project: "remembered-app", stage: "staging" };
+
 const servers: Bun.Server<undefined>[] = [];
+const workdirs: string[] = [];
 
 afterEach(async (): Promise<void> => {
   for (const server of servers.splice(0)) await server.stop(true);
+  for (const dir of workdirs.splice(0))
+    await rm(dir, { recursive: true, force: true });
+});
+
+test("findProjectRoot walks up past env files that name no project", async (): Promise<void> => {
+  const root = await mkdtemp(join(tmpdir(), "broods-project-"));
+  workdirs.push(root);
+  const nested = join(root, "apps", "web", "src");
+  await mkdir(nested, { recursive: true });
+  await writeFile(join(root, ".env.local"), "BROODS_PROJECT=demo-app\n");
+  await writeFile(join(root, "apps", "web", ".env.local"), "PORT=3000\n");
+
+  expect(findProjectRoot(nested)).toBe(root);
+  expect(findProjectRoot(root)).toBe(root);
+});
+
+test("findProjectRoot finds nothing outside a project", async (): Promise<void> => {
+  const dir = await mkdtemp(join(tmpdir(), "broods-empty-"));
+  workdirs.push(dir);
+
+  expect(findProjectRoot(dir)).toBeUndefined();
+});
+
+test("resolveMachineTarget prefers a named project over the remembered one", (): void => {
+  expect(
+    resolveMachineTarget({ project: "demo-app", stage: "dev" }, REMEMBERED),
+  ).toEqual({ project: "demo-app", stage: "dev", remembered: false });
+});
+
+test("resolveMachineTarget falls back to the remembered target outside a project", (): void => {
+  expect(resolveMachineTarget({}, REMEMBERED)).toEqual({
+    ...REMEMBERED,
+    remembered: true,
+  });
+  expect(resolveMachineTarget({ stage: "qa" }, REMEMBERED)).toEqual({
+    project: REMEMBERED.project,
+    stage: "qa",
+    remembered: true,
+  });
+});
+
+test("resolveMachineTarget never borrows the remembered stage for another project", (): void => {
+  expect((): unknown =>
+    resolveMachineTarget({ project: "demo-app" }, REMEMBERED),
+  ).toThrow("Stage name is required");
+});
+
+test("resolveMachineTarget says how to fix a missing project", (): void => {
+  expect((): unknown => resolveMachineTarget({}, undefined)).toThrow(
+    "Run it once inside the project folder, or pass --project <name> --stage <name>.",
+  );
 });
 
 test("runExec runs bash on this machine with the frame's cwd and env", async (): Promise<void> => {
