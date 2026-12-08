@@ -100,7 +100,6 @@ export const issue = internalMutation({
     publicKey: v.string(),
     keyHash: v.string(),
     rotate: v.boolean(),
-    createdByAuthId: v.optional(v.string()),
   },
   returns: v.object({
     outcome: v.union(
@@ -131,7 +130,6 @@ export const issue = internalMutation({
       await ctx.db.patch(existing._id, {
         publicKey: args.publicKey,
         keyHash: args.keyHash,
-        createdByAuthId: args.createdByAuthId,
         updatedAt: now,
       });
       await scheduleRecheck(ctx, existing);
@@ -147,9 +145,6 @@ export const issue = internalMutation({
       publicKey: args.publicKey,
       keyHash: args.keyHash,
       allowedAgents: [],
-      ...(args.createdByAuthId
-        ? { createdByAuthId: args.createdByAuthId }
-        : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -228,27 +223,6 @@ export async function deleteMachineKeys(
     await ctx.db.delete(token._id);
     await scheduleRecheck(ctx, token);
   }
-}
-
-/** A computer stays connected only while the person who registered it is in the org. */
-export async function revokeMachineKeysIssuedBy(
-  ctx: MutationCtx,
-  orgId: Id<"orgs">,
-  authId: string | undefined,
-): Promise<void> {
-  const account = await ctx.db
-    .query("accounts")
-    .withIndex("by_orgId", (q) => q.eq("orgId", orgId))
-    .unique();
-  if (!account || !authId) return;
-  const tokens = await ctx.db
-    .query("machineKeys")
-    .withIndex("by_accountId", (q) => q.eq("accountId", account._id))
-    .collect();
-  await deleteMachineKeys(
-    ctx,
-    tokens.filter((token) => token.createdByAuthId === authId),
-  );
 }
 
 // Null when the row or its sandbox is gone.

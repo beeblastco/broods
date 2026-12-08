@@ -3,7 +3,6 @@
 import type { Doc, Id, TableNames } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { revokeMachineKeysIssuedBy } from "../account/machineKeys";
 import { deleteStageContents } from "../stage";
 import { deleteRunWaits, unregisterSchedule } from "./cronSchedules";
 import { takeHarnessEntryBatch } from "./harnessSessionEntries";
@@ -432,9 +431,6 @@ export async function purgeUser(
     (row) => !purgedOrgIds.has(row.orgId),
   );
   for (const row of held) await ctx.db.delete(row._id);
-  for (const row of memberships.filter((m) => !purgedOrgIds.has(m.orgId))) {
-    await revokeMachineKeysIssuedBy(ctx, row.orgId, user.authId);
-  }
   // An invitation claimed by its own sender is in both lists.
   await dropInvitations(
     ctx,

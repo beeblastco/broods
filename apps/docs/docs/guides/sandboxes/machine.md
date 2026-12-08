@@ -72,7 +72,7 @@ const credential = await machineProof(key); // a fresh one for every connection
 - `registerMachine` on a registered computer is refused. Pass `{ rotate: true }` to replace the key and keep the list. `revokeMachine` removes the registration. Both close the open socket, and the daemon exits instead of reconnecting.
 - A registered computer never takes the record from another daemon, so `--force` is refused for it.
 - `createMachineKey` keeps the private key in software, so anyone who can read its file can copy it. A key held in hardware cannot be copied: implement `MachineKey` with a `sign` that asks the hardware, such as the Secure Enclave on a Mac, for a P-256 signature.
-- Removing a member from the organization revokes the computers they registered or last rotated. Deleting the sandbox, or changing its provider, revokes its registration.
+- A registration belongs to the organization, not to the person who made it. It stays when that member leaves, so rotate or revoke a computer whose key a departing member could have copied. Deleting the sandbox, or changing its provider, revokes its registration.
 
 ## Computer use
 

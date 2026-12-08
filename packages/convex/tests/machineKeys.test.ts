@@ -103,37 +103,6 @@ describe("a registered computer", () => {
     });
   });
 
-  test("belongs to whoever rotated it last", async () => {
-    const t = await seeded();
-    const sandboxId = await machineSandbox(t, "my-mac");
-    await register(t, sandboxId, await publicKey());
-    const holder = async (): Promise<string> =>
-      await t.run(
-        async (ctx) =>
-          (await ctx.db.query("machineKeys").first())?.createdByAuthId ??
-          "the account key",
-      );
-    const rotate = async (authId?: string): Promise<void> => {
-      await t.run(async (ctx) => {
-        const row = await ctx.db.query("machineKeys").first();
-        if (!row) throw new Error("no registered computer");
-        await ctx.runMutation(internal.account.machineKeys.issue, {
-          accountId: row.accountId,
-          sandboxConfigId: row.sandboxConfigId,
-          publicKey: `key-${authId}`,
-          keyHash: `hash-${authId}`,
-          rotate: true,
-          ...(authId ? { createdByAuthId: authId } : {}),
-        });
-      });
-    };
-
-    await rotate("auth_admin");
-    expect(await holder()).toBe("auth_admin");
-    await rotate();
-    expect(await holder()).toBe("the account key");
-  });
-
   test("stops resolving when it is revoked, its sandbox is deleted or its account is disabled", async () => {
     for (const lapse of [
       "revoked",

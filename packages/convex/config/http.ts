@@ -153,7 +153,6 @@ async function handleConfigRequest(
         req,
         account._id,
         actor,
-        accountAuth.cliLogin?.authId,
         route.sandboxId,
       );
     }

@@ -3163,7 +3163,6 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
-          createdByAuthId?: string;
           keyHash: string;
           publicKey: string;
           rotate: boolean;

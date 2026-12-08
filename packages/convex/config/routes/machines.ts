@@ -40,7 +40,6 @@ export async function handleMachineRoute(
   req: Request,
   accountId: Id<"accounts">,
   actor: AuditActor,
-  createdByAuthId: string | undefined,
   sandboxId?: string,
 ): Promise<Response> {
   if (!sandboxId) {
@@ -91,7 +90,6 @@ export async function handleMachineRoute(
       publicKey: input.publicKey,
       keyHash: await sha256Hex(input.publicKey),
       rotate: input.rotate === true,
-      createdByAuthId: createdByAuthId,
     });
     if (issued.outcome === "taken") {
       return jsonError(409, "This key is already registered to a computer");

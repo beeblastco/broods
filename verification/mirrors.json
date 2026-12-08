@@ -168,7 +168,7 @@
       "observabilityTicketScope": "3eac80fc162f9f97"
     },
     "packages/convex/config/http.ts": {
-      "handleConfigRequest": "dcb44da556efaeb5"
+      "handleConfigRequest": "cf45c3df572dae75"
     },
     "apps/core/src/shared/auth.ts": {
       "resolveBearerAuth": "511e000d58faf2cc"

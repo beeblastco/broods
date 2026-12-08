@@ -252,7 +252,6 @@ export const machineKeysFields = {
   publicKey: v.string(),
   keyHash: v.string(),
   allowedAgents: v.array(v.string()),
-  createdByAuthId: v.optional(v.string()),
   createdAt: v.number(),
   updatedAt: v.number(),
 };
