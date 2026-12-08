@@ -59,10 +59,15 @@ private def persistent (cfg request : Json) : Prog Bool := do
 /-- `CAPACITY_ERROR_CODES`. -/
 private def capacityCodes : List String := ["OVERLOADED", "PLACEMENT_UNAVAILABLE", "REGION_UNAVAILABLE"]
 
-/-- The SDK 2.x classes that carry a capacity code, and their `DaytonaError` ancestors
-(`@daytona/sdk/v2` `errors/DaytonaError.js`: OVERLOADED, PLACEMENT_UNAVAILABLE, REGION_UNAVAILABLE). -/
+/-- The SDK 2.x classes that carry a code the executor reads, and their `DaytonaError` ancestors
+(`@daytona/sdk/v2` `errors/DaytonaError.js`: OVERLOADED, PLACEMENT_UNAVAILABLE, REGION_UNAVAILABLE,
+V0_SANDBOX_NOT_FOUND, V0_SANDBOX_NOT_IMPORTABLE). -/
 private def daytonaErrorClasses : List String :=
-  ["DaytonaError", "OverloadedError", "RateLimitError", "ServiceUnavailableError", "ConflictError"]
+  ["DaytonaError", "OverloadedError", "RateLimitError", "ServiceUnavailableError", "ConflictError",
+   "NotFoundError"]
+
+/-- `V0_GONE_CODES`. -/
+private def v0GoneCodes : List String := ["V0_SANDBOX_NOT_FOUND", "V0_SANDBOX_NOT_IMPORTABLE"]
 
 /-- `#create`: SDK capacity codes become a capacity error, anything else passes through. -/
 private def create (client createArg : Json) : Prog Json := do
@@ -173,7 +178,16 @@ private def rearm (sandbox : Json) : Prog Unit := do
 /-- `#reconnect`: waits for a sandbox on its way up, resumes a paused or pausing one, refuses a dead
 one and starts any other, then re-arms its wall-clock stop past halfway. -/
 private def reconnect (externalId : Json) : Prog Json := do
-  let sandbox ← Prog.effect "client.get" [externalId]
+  let sandbox ← match ← Prog.attempt "client .get" [externalId] with
+    | .ok sandbox => pure sandbox
+    | .threw error _ => do
+      let thrown := field error "$error"
+      if !v0GoneCodes.contains (str (field (field thrown "fields") "code")) then
+        return ← Prog.fail error
+      if !daytonaErrorClasses.contains (str (field thrown "$class")) then
+        return ← Prog.unsupported "whether this error class extends DaytonaError"
+      return ← Prog.fail (← Prog.effect "new SandboxGoneError" [field thrown "message"])
+    | .pending => return ← Prog.unsupported "client.get never settled"
   -- A real SDK Sandbox serves state and lifecyclePolicy from getters that wait, start and resume
   -- refresh, so the recorded answer says nothing past the call; a plain double stays as recorded.
   if (sandbox.getObjVal? "$opaque").isOk then
@@ -428,7 +442,8 @@ private def run (call : Json) : Prog Json := do
   cleanup
   return result
 
-/-- `release`: only a gone sandbox is forgotten; the row goes either way. -/
+/-- `release`: a sandbox on a removed `apiUrl` is forgotten without asking Daytona; otherwise only a
+gone sandbox is forgotten. The row goes either way. -/
 private def release (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
@@ -438,13 +453,15 @@ private def release (call : Json) : Prog Json := do
   let externalId ← if nullish expected then Prog.effect "getSandboxExternalId" [daytona, key]
     else pure expected
   if !truthy externalId then return nothing
-  catching
-    (do
-      let _ ← Prog.effect "daytonaClient" [cfg]
-      let _ ← Prog.effect "daytonaClient(this.#config).delete" [externalId])
-    fun error => do
-      let gone ← Prog.effect "isSandboxGoneError" [error]
-      if !truthy gone then Prog.fail error
+  let options := field cfg "options"
+  if !(truthy options && (options.getObjVal? "apiUrl").isOk) then
+    catching
+      (do
+        let _ ← Prog.effect "daytonaClient" [cfg]
+        let _ ← Prog.effect "daytonaClient(this.#config).delete" [externalId])
+      fun error => do
+        let gone ← Prog.effect "isSandboxGoneError" [error]
+        if !truthy gone then Prog.fail error
   ignoring "deleteSandboxInstance" [daytona, key, accountOf cfg, externalId]
   return nothing
 
