@@ -450,7 +450,7 @@ async function claimSandbox(
   const key = registryKey(accountId, record.sandboxId);
   const previous = connections.get(key);
   // Only the same daemon instance reclaims silently; any other needs --force, which a machine
-  // token never gets: a stolen one must not evict the real computer.
+  // key never gets: a stolen one must not evict the real computer.
   const sameInstance = Boolean(
     hello.instance && hello.instance === previous?.instance,
   );
@@ -816,20 +816,16 @@ async function resolveMachineKey(
       Math.abs(Date.now() - Number(issuedAt)) <= MACHINE_PROOF_WINDOW_MS &&
       nonce !== "" &&
       !usedProofs.has(used);
-    if (
-      !fresh ||
-      !(await signedBy(
-        resolved.publicKey,
-        signed,
-        token.slice(signed.length + 1),
-      ))
-    ) {
-      return undefined;
-    }
+    if (!fresh) return undefined;
     for (const [proof, expiresAt] of usedProofs) {
       if (expiresAt < Date.now()) usedProofs.delete(proof);
     }
+    // Spent before the signature check awaits, so two upgrades cannot share one proof.
     usedProofs.set(used, Date.now() + 2 * MACHINE_PROOF_WINDOW_MS);
+    const signature = token.slice(signed.length + 1);
+    if (!(await signedBy(resolved.publicKey, signed, signature))) {
+      return undefined;
+    }
   }
 
   return {

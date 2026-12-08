@@ -62,9 +62,21 @@ describe("a registered computer", () => {
     const t = await seeded();
     const sandboxId = await machineSandbox(t, "my-mac");
 
-    for (const key of ["", "bmac_secret", (await publicKey()).slice(4)]) {
+    const offCurve = `${(await publicKey()).slice(0, 40)}${"A".repeat(82)}==`;
+    for (const key of ["", "bmac_secret", offCurve]) {
       expect((await register(t, sandboxId, key)).status, key).toBe(400);
     }
+  });
+
+  test("refuses a key another computer already registered", async () => {
+    const t = await seeded();
+    const key = await publicKey();
+    await register(t, await machineSandbox(t, "my-mac"), key);
+
+    const taken = await register(t, await machineSandbox(t, "other-mac"), key);
+
+    expect(taken.status).toBe(409);
+    expect(await resolve(t, key)).toMatchObject({ publicKey: key });
   });
 
   test("refuses a second registration, and rotates only when asked: the old key dies, the allow list stays", async () => {

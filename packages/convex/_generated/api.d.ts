@@ -3178,7 +3178,7 @@ export declare const internal: {
             sandboxConfigId: Id<"sandboxConfigs">;
             updatedAt: number;
           } | null;
-          outcome: "created" | "rotated" | "exists";
+          outcome: "created" | "rotated" | "exists" | "taken";
         }
       >;
       list: FunctionReference<

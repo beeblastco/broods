@@ -11,7 +11,7 @@ import {
   type QueryCtx,
 } from "../_generated/server";
 
-const resolvedTokenValidator = v.object({
+const resolvedKeyValidator = v.object({
   accountId: v.id("accounts"),
   sandboxConfigId: v.id("sandboxConfigs"),
   publicKey: v.string(),
@@ -27,17 +27,17 @@ const machineKeyValidator = v.object({
   updatedAt: v.number(),
 });
 
-type ResolvedToken = Infer<typeof resolvedTokenValidator>;
+type ResolvedKey = Infer<typeof resolvedKeyValidator>;
 type MachineKey = Infer<typeof machineKeyValidator>;
 type IssuedMachine = {
-  outcome: "created" | "rotated" | "exists";
+  outcome: "created" | "rotated" | "exists" | "taken";
   machine: MachineKey | null;
 };
 
 export const resolve = internalQuery({
   args: { keyHash: v.string() },
-  returns: v.union(resolvedTokenValidator, v.null()),
-  handler: async (ctx, args): Promise<ResolvedToken | null> => {
+  returns: v.union(resolvedKeyValidator, v.null()),
+  handler: async (ctx, args): Promise<ResolvedKey | null> => {
     const token = await ctx.db
       .query("machineKeys")
       .withIndex("by_keyHash", (q) => q.eq("keyHash", args.keyHash))
@@ -107,12 +107,20 @@ export const issue = internalMutation({
       v.literal("created"),
       v.literal("rotated"),
       v.literal("exists"),
+      v.literal("taken"),
     ),
     machine: v.union(machineKeyValidator, v.null()),
   }),
   handler: async (ctx, args): Promise<IssuedMachine> => {
     const now = Date.now();
     const existing = await ownedToken(ctx, args);
+    const holder = await ctx.db
+      .query("machineKeys")
+      .withIndex("by_keyHash", (q) => q.eq("keyHash", args.keyHash))
+      .unique();
+    if (holder && holder._id !== existing?._id) {
+      return { outcome: "taken", machine: null };
+    }
     if (existing && !args.rotate) {
       return {
         outcome: "exists",
@@ -185,7 +193,7 @@ export const revoke = internalMutation({
   },
 });
 
-// Tells core to re-read the token now; without it the socket's own check runs within a minute.
+// Tells core to re-read the registration now; otherwise its own check runs within a minute.
 export const recheck = internalAction({
   args: {
     accountId: v.id("accounts"),
@@ -211,7 +219,7 @@ export const recheck = internalAction({
   },
 });
 
-/** Deletes the tokens and has core drop the sockets they hold. */
+/** Deletes the registrations and has core drop the sockets they hold. */
 export async function deleteMachineKeys(
   ctx: MutationCtx,
   tokens: Doc<"machineKeys">[],

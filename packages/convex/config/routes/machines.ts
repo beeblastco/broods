@@ -16,9 +16,6 @@ import {
 } from "./shared";
 
 const MAX_ALLOWED_AGENTS = 200;
-// The fixed DER header of a P-256 public key: 26 bytes, then the 65-byte point.
-const P256_SPKI_PREFIX = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE";
-const P256_SPKI_LENGTH = 124;
 const REGISTER_INPUT = z.looseObject(
   { publicKey: z.string(), rotate: z.optional(z.boolean()) },
   { error: "Request body must be an object" },
@@ -80,17 +77,14 @@ export async function handleMachineRoute(
       return jsonError(409, 'Sandbox provider must be "machine"');
     }
     const input = parseInput(REGISTER_INPUT, await parseJsonRequest(req), "");
-    if (
-      input.publicKey.length !== P256_SPKI_LENGTH ||
-      !input.publicKey.startsWith(P256_SPKI_PREFIX)
-    ) {
+    if (!(await isP256PublicKey(input.publicKey))) {
       return jsonError(
         400,
         "publicKey must be a P-256 public key, SPKI in base64",
       );
     }
     const issued: {
-      outcome: "created" | "rotated" | "exists";
+      outcome: "created" | "rotated" | "exists" | "taken";
       machine: MachineKey | null;
     } = await ctx.runMutation(internal.account.machineKeys.issue, {
       ...scope,
@@ -99,6 +93,9 @@ export async function handleMachineRoute(
       rotate: input.rotate === true,
       createdByAuthId: createdByAuthId,
     });
+    if (issued.outcome === "taken") {
+      return jsonError(409, "This key is already registered to a computer");
+    }
     if (issued.outcome === "exists") {
       return jsonError(
         409,
@@ -166,6 +163,26 @@ export async function handleMachineRoute(
   }
 
   return methodNotAllowed(["PUT", "PATCH", "DELETE"]);
+}
+
+// The same import core runs on every connect, so a key that registers can also connect.
+async function isP256PublicKey(publicKey: string): Promise<boolean> {
+  try {
+    const bytes = Uint8Array.from(atob(publicKey), (char) =>
+      char.charCodeAt(0),
+    );
+    await crypto.subtle.importKey(
+      "spki",
+      bytes,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function machineResponse(token: MachineKey): Record<string, unknown> {

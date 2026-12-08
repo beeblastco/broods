@@ -315,7 +315,25 @@ describe("a registered computer", () => {
       /^bmac_[0-9a-f]+/,
       `bmac_${keyHash}`,
     );
-    await connectDaemon(server, "my-mac", answer, { token: proof });
+    const twins = [openSocket(server, proof), openSocket(server, proof)];
+    const opened = await Promise.all(
+      twins.map(
+        (socket): Promise<boolean> =>
+          new Promise((resolve): void => {
+            socket.onmessage = (): void => resolve(true);
+            socket.onclose = (): void => resolve(false);
+            socket.onopen = (): void =>
+              socket.send(
+                JSON.stringify({
+                  type: "hello",
+                  sandbox: "my-mac",
+                  instance: "i",
+                }),
+              );
+          }),
+      ),
+    );
+    expect(opened.filter(Boolean)).toHaveLength(1);
 
     for (const refused of [
       proof,

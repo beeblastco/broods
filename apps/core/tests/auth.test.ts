@@ -160,7 +160,7 @@ describe("resolveBearerAuth", () => {
     expect(auth).toEqual({ kind: "admin" });
   });
 
-  it("refuses a machine token: only the machine socket resolves one", async () => {
+  it("refuses a machine proof: only the machine socket resolves one", async () => {
     expect(
       await resolveBearerAuth({ authorization: "Bearer bmac_some-machine" }),
     ).toBeNull();
