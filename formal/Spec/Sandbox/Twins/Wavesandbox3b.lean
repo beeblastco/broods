@@ -403,6 +403,18 @@ private def logsScript (call : Json) : Prog Json := do
   let quoted ← Prog.effect "shellQuote" [toJson s!"{dir}/{str jobId}.log"]
   pure (toJson s!"tail -c {((intOf (Twin.callArg call 2)).getD 0)} {str quoted} 2>/dev/null || true")
 
+/-- `liveJobCountScript`: counts running markers whose pid file is missing or names a live process. -/
+private def liveJobCountScript (call : Json) : Prog Json := do
+  let quoted ← Prog.effect "shellQuote" [Twin.callArg call 0]
+  pure (toJson ("\n".intercalate
+    ["n=0",
+     s!"for r in {str quoted}/*.running; do",
+     "  [ -e \"$r\" ] || continue",
+     "  p=\"${r%.running}.pid\"",
+     "  if [ ! -f \"$p\" ] || kill -0 \"$(cat \"$p\")\" 2>/dev/null; then n=$((n + 1)); fi",
+     "done",
+     "echo \"$n\""]))
+
 /-- `stopScript`. -/
 private def stopScript (call : Json) : Prog Json := do
   let dir := str (Twin.callArg call 0)
@@ -649,6 +661,7 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#generateJobId" generateJobId,
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#logsScript" logsScript,
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#stopScript" stopScript,
+   Twin.traced "apps/core/src/harness/sandbox/jobs.ts#liveJobCountScript" liveJobCountScript,
    Twin.traced "apps/core/src/harness/tools/utils.ts#webpSize" webpSize,
    Twin.traced "apps/core/src/harness/sandbox/harness-shell-process.ts#delay" delay,
    Twin.traced "apps/core/src/harness/sandbox/harness-shell-process.ts#shellProcessError"
