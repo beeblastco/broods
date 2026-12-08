@@ -139,6 +139,9 @@ export const issue = internalMutation({
         machine: await machineKey(ctx, existing._id),
       };
     }
+    if (!(await ctx.db.get(args.sandboxConfigId))) {
+      return { outcome: "created", machine: null };
+    }
     const id = await ctx.db.insert("machineKeys", {
       accountId: args.accountId,
       sandboxConfigId: args.sandboxConfigId,
@@ -148,6 +151,9 @@ export const issue = internalMutation({
       createdAt: now,
       updatedAt: now,
     });
+
+    // A daemon already on this record with a login is dropped now, not at its next heartbeat.
+    await scheduleRecheck(ctx, args);
 
     return { outcome: "created", machine: await machineKey(ctx, id) };
   },

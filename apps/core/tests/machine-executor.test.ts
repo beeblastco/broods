@@ -297,6 +297,17 @@ describe("a registered computer", () => {
     ).rejects.toThrow("does not allow this agent");
   });
 
+  test("a login already on the record is dropped when the computer is registered", async () => {
+    setStorageForTests(machineStorage());
+    const daemon = await connectDaemon(core(), "my-mac", answer);
+    const closed = closeOf(daemon.socket);
+    setStorageForTests(machineStorage([], grant));
+
+    await recheckMachine(MACHINE_ACCOUNT_ID, MACHINE_SANDBOX_ID);
+
+    expect((await closed).code).toBe(MACHINE_CLOSE.unauthorized.code);
+  });
+
   test("a login cannot stand in for it and skip its allow list", async () => {
     const socket = openSocket(core());
     socket.onopen = (): void =>
@@ -318,10 +329,10 @@ describe("a registered computer", () => {
     const twins = [openSocket(server, proof), openSocket(server, proof)];
     const opened = await Promise.all(
       twins.map(
-        (socket): Promise<boolean> =>
+        (socket): Promise<number> =>
           new Promise((resolve): void => {
-            socket.onmessage = (): void => resolve(true);
-            socket.onclose = (): void => resolve(false);
+            socket.onmessage = (): void => resolve(0);
+            socket.onclose = (event: CloseEvent): void => resolve(event.code);
             socket.onopen = (): void =>
               socket.send(
                 JSON.stringify({
@@ -333,7 +344,10 @@ describe("a registered computer", () => {
           }),
       ),
     );
-    expect(opened.filter(Boolean)).toHaveLength(1);
+    expect(opened.toSorted((a, b) => a - b)).toEqual([
+      0,
+      MACHINE_CLOSE.unauthorized.code,
+    ]);
 
     for (const refused of [
       proof,

@@ -100,6 +100,7 @@ export async function handleMachineRoute(
         "This computer is already registered. Send rotate: true to replace its key, which disconnects it.",
       );
     }
+    if (!issued.machine) return jsonError(404, "Sandbox not found");
     const rotated = issued.outcome === "rotated";
     await writeAudit(ctx, {
       accountId: accountId,
@@ -109,7 +110,6 @@ export async function handleMachineRoute(
       summary: rotated ? "Machine key rotated" : "Machine registered",
       detailsJson: auditDetailsJson({ sandboxId: sandbox._id }),
     });
-    if (!issued.machine) return jsonError(404, "Sandbox not found");
 
     return json(machineResponse(issued.machine), rotated ? 200 : 201);
   }
@@ -177,7 +177,8 @@ async function isP256PublicKey(publicKey: string): Promise<boolean> {
       ["verify"],
     );
 
-    return true;
+    // One spelling per key: padding or whitespace would hash to a second registration.
+    return btoa(String.fromCharCode(...bytes)) === publicKey;
   } catch {
     return false;
   }

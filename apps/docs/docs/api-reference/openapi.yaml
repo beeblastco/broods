@@ -3689,8 +3689,8 @@ paths:
         "404": { description: Not found }
         "409":
           description: >-
-            Already registered, or the sandbox belongs to a stage or is not a
-            machine
+            Already registered, the key is registered to another computer, or
+            the sandbox belongs to a stage or is not a machine
     patch:
       tags: [Sandboxes]
       summary: Set the agents a computer serves

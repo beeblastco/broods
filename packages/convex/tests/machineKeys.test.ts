@@ -63,7 +63,8 @@ describe("a registered computer", () => {
     const sandboxId = await machineSandbox(t, "my-mac");
 
     const offCurve = `${(await publicKey()).slice(0, 40)}${"A".repeat(82)}==`;
-    for (const key of ["", "bmac_secret", offCurve]) {
+    const padded = ` ${await publicKey()}`;
+    for (const key of ["", "bmac_secret", offCurve, padded]) {
       expect((await register(t, sandboxId, key)).status, key).toBe(400);
     }
   });

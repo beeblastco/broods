@@ -40,6 +40,8 @@ import { configString, mergeSandboxEnv, truncateText } from "./utils.ts";
 const COMPUTER_REPLY_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
 const MACHINE_PROOF_WINDOW_MS = 60_000;
+const REGISTERED_REASON =
+  "sandbox is registered to a computer, only its key connects";
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
 const REPLY_GRACE_MS = 5_000;
@@ -410,16 +412,21 @@ async function claimSandbox(
     pinned === undefined &&
     record.stageId === undefined &&
     (await getStorage().machineKeys.registered(record.sandboxId));
+  // Read again: a revoke or a new list since the upgrade found no connection to recheck.
+  const current = pinned
+    ? await resolveMachineKey(socket.data.authorization ?? "", false)
+    : undefined;
   // Closed during the lookups: registering it now would leave a dead holder refusing the next one.
   if (socket.data.closed) return;
-  if (registered) {
+  if (registered || current?.sandboxConfigId !== pinned) {
     socket.close(
       MACHINE_CLOSE.unauthorized.code,
-      "sandbox is registered to a computer, only its key connects",
+      registered ? REGISTERED_REASON : MACHINE_CLOSE.unauthorized.reason,
     );
 
     return;
   }
+  if (current) socket.data.machine = current;
   // Checked here, not at upgrade: the sandbox name only arrives in the hello.
   const claim: ApiResource | undefined = record && {
     type: "sandboxes",
@@ -498,7 +505,7 @@ async function claimSandbox(
     ...(record.stageId ? { stageId: record.stageId } : {}),
   });
   sendReady(socket, record.sandboxId);
-  // A revoke or a new list between the upgrade and this claim found no connection to recheck.
+  // Covers a change that landed during the lookups above.
   if (socket.data.machine) void revalidate(socket);
   const replaced = previous !== undefined && !sameInstance;
   void getStorage().auditLedger.append({
@@ -752,9 +759,18 @@ async function revalidate(
   socket.data.checks = check;
   let auth: Awaited<ReturnType<typeof resolveBearerAuth>> = null;
   let machine: MachineSocketData["machine"];
+  let registered = false;
   try {
-    if (pinned) machine = await resolveMachineKey(authorization, false);
-    else auth = await resolveBearerAuth({ authorization: authorization });
+    if (pinned) {
+      machine = await resolveMachineKey(authorization, false);
+    } else {
+      const held = socket.data.claim;
+      auth = await resolveBearerAuth({ authorization: authorization });
+      registered =
+        held?.id !== undefined &&
+        held.stageId === undefined &&
+        (await getStorage().machineKeys.registered(held.id));
+    }
   } catch (error: unknown) {
     logWarn("Machine sandbox revalidation failed", {
       accountId: socket.data.accountId,
@@ -773,6 +789,11 @@ async function revalidate(
   }
   if (pinned && machine?.sandboxConfigId === pinned.sandboxConfigId) {
     socket.data.machine = machine;
+
+    return;
+  }
+  if (registered) {
+    socket.close(MACHINE_CLOSE.unauthorized.code, REGISTERED_REASON);
 
     return;
   }
@@ -814,18 +835,18 @@ async function resolveMachineKey(
     const used = `${keyHash}.${nonce}`;
     const fresh =
       Math.abs(Date.now() - Number(issuedAt)) <= MACHINE_PROOF_WINDOW_MS &&
-      nonce !== "" &&
-      !usedProofs.has(used);
-    if (!fresh) return undefined;
+      nonce !== "";
+    const signature = token.slice(signed.length + 1);
+    if (!fresh || !(await signedBy(resolved.publicKey, signed, signature))) {
+      return undefined;
+    }
+    // Checked and spent with no await between, and only for a real signature: two upgrades
+    // cannot share one proof, and a stranger cannot fill the list.
+    if (usedProofs.has(used)) return undefined;
     for (const [proof, expiresAt] of usedProofs) {
       if (expiresAt < Date.now()) usedProofs.delete(proof);
     }
-    // Spent before the signature check awaits, so two upgrades cannot share one proof.
     usedProofs.set(used, Date.now() + 2 * MACHINE_PROOF_WINDOW_MS);
-    const signature = token.slice(signed.length + 1);
-    if (!(await signedBy(resolved.publicKey, signed, signature))) {
-      return undefined;
-    }
   }
 
   return {
