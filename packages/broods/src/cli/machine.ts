@@ -381,6 +381,7 @@ function serveOnce(
   desktop: DesktopDriver | null,
   mcp: McpHost | null,
 ): Promise<{ code: number; reason: string }> {
+  const audit = options.audit ?? ((): void => {});
   return new Promise((resolve): void => {
     const socket = new WebSocketImpl(
       machineSocketUrl(options.baseUrl),
@@ -425,7 +426,7 @@ function serveOnce(
       clearTimeout(refresh);
       lifetime.abort();
       if (connected) {
-        options.audit?.({ kind: "disconnected", detail: reason || `${code}` });
+        audit({ kind: "disconnected", detail: reason || `${code}` });
       }
       resolve({ code: code, reason: reason });
     };
@@ -450,7 +451,7 @@ function serveOnce(
         if (!connected) {
           connected = true;
           options.log(`connected as ${options.sandbox} (${frame.sandboxId})`);
-          options.audit?.({ kind: "connected", detail: frame.sandboxId });
+          audit({ kind: "connected", detail: frame.sandboxId });
         }
         if (frame.expiresInMs !== undefined) {
           refreshBefore(Date.now() + frame.expiresInMs);
@@ -460,7 +461,7 @@ function serveOnce(
       }
       if (frame?.type === "computer" && desktop) {
         options.log(`  ${describeComputerFrame(frame)}`);
-        options.audit?.({
+        audit({
           kind: "computer",
           detail: describeComputerFrame(frame),
         });
@@ -472,7 +473,7 @@ function serveOnce(
         return;
       }
       if ((frame?.type === "mcp-call" || frame?.type === "mcp-list") && mcp) {
-        options.audit?.({ kind: "mcp", detail: describeMcpFrame(frame) });
+        audit({ kind: "mcp", detail: describeMcpFrame(frame) });
         void serveMcp(frame, mcp, options.log).then(send);
 
         return;
@@ -480,19 +481,19 @@ function serveOnce(
       if (frame?.type !== "exec") return;
       options.log(`$ ${oneLine(frame.code)}`);
       if (options.bash === false) {
-        options.audit?.({ kind: "exec", detail: frame.code, exitCode: null });
+        audit({ kind: "exec", detail: frame.code, exitCode: null });
         send(bashOffResult(frame));
 
         return;
       }
       // Recorded before it runs, so a command that kills the daemon is still on file.
-      options.audit?.({ kind: "exec", detail: frame.code });
+      audit({ kind: "exec", detail: frame.code });
       void runExec(frame, options.cwd, lifetime.signal, options.shell).then(
         (result): void => {
           options.log(
             `  exit ${result.exitCode ?? "none"} in ${result.durationMs}ms${result.timedOut ? " (timed out)" : ""}`,
           );
-          options.audit?.({
+          audit({
             kind: "exit",
             detail: oneLine(frame.code),
             durationMs: result.durationMs,
