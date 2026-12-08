@@ -3,7 +3,7 @@ external	^storage\.sandboxConfigs \.getById$	Convex owns sandbox records; replay
 external	^storage\.workspaceConfigs\.getById$	Convex owns workspace records; replay checks the account and workspace ids and the twin validates the row it gets back.
 external	^new Daytona$	Vendor client constructor; replay checks the options it is given.
 external	^client\.create$	Daytona SDK boundary; replay checks the create options and the twin handles the answer or the failure.
-external	^sandbox\.(process\.run|captureImage|wait)$	Daytona SDK 2.x acts on the provider's sandbox; replay checks the command, options and image name.
+external	^sandbox\.(process\.run|captureImage|wait|updateLifecyclePolicy)$	Daytona SDK 2.x acts on the provider's sandbox; replay checks the command, options, image name and lifecycle policy.
 external	^sandbox\.delete$	Daytona SDK boundary; replay checks it runs once on every exit path, and its outcome only picks endMeter or a log line.
 external	^endMeter$	The stop callback returned by meterEphemeralSandbox; replay checks it runs after the delete.
 external	^new SandboxCapacityError$	Constructs the repository's own error class from the message the twin computed.

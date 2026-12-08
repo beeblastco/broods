@@ -1437,7 +1437,8 @@ private def workdirConnection (call : Json) : Prog Json := do
 module's `clients` map. -/
 private def daytonaClient (call : Json) : Prog Json := do
   let options := get (Twin.callArg call 0) "options"
-  let _ ← Prog.effect "assertNoRetiredOptions" [toJson "daytona", fallback options (Json.mkObj [])]
+  if truthy options && (options.getObjVal? "apiUrl").isOk then
+    let _ ← Prog.effect "assertNoRetiredOptions" [toJson "daytona", options]
   let customKey ← Prog.effect "configString" [get options "apiKey"]
   let envKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "DAYTONA_API_KEY"] else pure customKey
   let apiKey := fallback envKey (toJson "")
@@ -1533,8 +1534,7 @@ private def daytonaCreateOptions (call : Json) : Prog Json := do
   let customRegion ← Prog.effect "configString" [get options "region"]
   let region ← if nullish customRegion then Prog.effect "optionalEnv" [toJson "DAYTONA_REGION"]
     else pure customRegion
-  let snapshot := get config "snapshot"
-  let image ← if nullish snapshot then Prog.effect "configString" [get options "image"] else pure snapshot
+  let registryImage ← Prog.effect "configString" [get options "image"]
   let network ← Prog.effect "daytonaNetworkPolicy" [config]
   let idle := get lifecycle "idleTimeoutSeconds"
   let policy :=
@@ -1543,14 +1543,14 @@ private def daytonaCreateOptions (call : Json) : Prog Json := do
        ("lifecyclePolicy", Json.mkObj
          [("idleExpirySeconds", match idle with | .num _ => numberJson (max 60 (numeric idle)) | _ => .null),
           ("onIdleTimeout", toJson "stop"),
-          ("timeoutSeconds", fallback (get lifecycle "maxLifetimeSeconds") (toJson persistentTimeoutSeconds)),
+          ("timeoutSeconds", toJson persistentTimeoutSeconds),
           ("onTimeout", toJson "stop")])]
     else
       [("lifecyclePolicy", Json.mkObj
          [("timeoutSeconds", plus (get request "timeoutSeconds") ephemeralSetupSeconds),
           ("onTimeout", toJson "delete")])]
-  return Json.mkObj (whenTruthy "image" image ++
-    [("options", Json.mkObj (whenTruthy "region" region ++
+  return Json.mkObj (whenTruthy "snapshot" (get config "snapshot") ++
+    whenTruthy "registryImage" registryImage ++ [("options", Json.mkObj (whenTruthy "region" region ++
       (if (Tools.entries envVars).isEmpty then [] else [("env", envVars)]) ++
       [("networkPolicy", network)] ++ policy))])
 
@@ -1568,10 +1568,9 @@ private def daytonaSpecs (call : Json) : Prog Json := do
   return Json.mkObj ([("vcpu", scaled cpu 2), ("memoryMb", scaled memory 1024)] ++
     if missing disk then [] else [("storageGb", disk)])
 
-/-- `daytonaImageName`: a registry ref is pulled under a name hashed from it; a plain name is kept. -/
-private def daytonaImageName (call : Json) : Prog Json := do
+/-- `pulledImageName`: pulls the ref under a name hashed from it, which Daytona keeps per name. -/
+private def pulledImageName (call : Json) : Prog Json := do
   let image := Twin.callArg call 1
-  if !(text image).any (fun c => c == ':' || c == '/' || c == '@') then return image
   let _ ← Prog.effect "createHash" [toJson "sha256"]
   let _ ← Prog.effect "createHash(\"sha256\").update" [image]
   let digest ← Prog.effect "createHash(\"sha256\").update(image).digest" [toJson "hex"]
@@ -1729,7 +1728,7 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
      if ["cloudflare", "lambda", "sandbox"].contains (text (get cfg "provider")) then
        fallback (get (get cfg "controlPlane") "specs") .null else .null),
    Twin.traced (sandbox "daytona-executor" "daytonaSpecs") daytonaSpecs,
-   Twin.traced (sandbox "daytona-executor" "daytonaImageName") daytonaImageName,
+   Twin.traced (sandbox "daytona-executor" "pulledImageName") pulledImageName,
    plain (sandbox "live-status" "isReading") (fun a => toJson (match Twin.arg a 0 with | .num _ => true | _ => false)),
    Twin.traced (sandbox "microvm-executor" "microvmShellConnection") microvmShellConnection,
    Twin.traced (sandbox "microvm-executor" "managedIngressConnectorArn") managedIngressConnectorArn,

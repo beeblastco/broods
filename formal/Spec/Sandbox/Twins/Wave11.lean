@@ -66,14 +66,19 @@ private def daytonaErrorClasses : List String :=
 
 /-- `#create`: SDK capacity codes become a capacity error, anything else passes through. -/
 private def create (client createArg : Json) : Prog Json := do
-  let image := field createArg "image"
+  let registryImage := field createArg "registryImage"
   catching
     (do
-      let name ← if truthy image then Prog.effect "daytonaImageName" [client, image]
-        else pure nothing
+      let name ← if truthy registryImage then Prog.effect "pulledImageName" [client, registryImage]
+        else pure (field createArg "snapshot")
       let sandbox ← Prog.effect "client.create" [name, field createArg "options"]
       if field sandbox "state" != jsStr "started" then
-        let _ ← Prog.effect "sandbox.wait"
+        match ← Prog.attempt "sandbox.wait" with
+        | .ok _ => pure ()
+        | .threw error _ =>
+          ignoring "sandbox.delete" []
+          return ← Prog.fail error
+        | .pending => return ← Prog.unsupported "sandbox.wait never settled"
       pure sandbox)
     fun error => do
       let thrown := field error "$error"
@@ -85,15 +90,69 @@ private def create (client createArg : Json) : Prog Json := do
         [jsStr s!"Daytona cannot place a sandbox in the selected region right now ({str code}). Retry, or pick another region."]
       Prog.fail capacity
 
-/-- `#reconnect`: waits for a sandbox on its way up, resumes a paused one, refuses a dead one and
-starts any other. -/
+/-- `PERSISTENT_TIMEOUT_SECONDS`. -/
+private def persistentTimeoutSeconds : Nat := 86400
+
+private def digits (text : String) : Option Nat :=
+  if !text.isEmpty && text.all Char.isDigit then text.toNat? else none
+
+/-- Days from 1970-01-01 to a civil date, by Hinnant's `days_from_civil` (years from 1 on). -/
+private def daysFromCivil (year month day : Nat) : Int :=
+  let y : Int := year - (if month <= 2 then 1 else 0)
+  let era := y / 400
+  let yoe := y - era * 400
+  let shifted : Int := if month > 2 then month - 3 else month + 9
+  let doy := (153 * shifted + 2) / 5 + day - 1
+  let doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+
+/-- `Date.parse` of the `toISOString` shape `YYYY-MM-DDTHH:MM:SS.sssZ`; anything else is `none`. -/
+private def isoMillis (text : String) : Option Int := do
+  let cs := text.toList
+  guard (cs.length == 24 && cs[4]? == some '-' && cs[7]? == some '-' && cs[10]? == some 'T' &&
+    cs[13]? == some ':' && cs[16]? == some ':' && cs[19]? == some '.' && cs[23]? == some 'Z')
+  let part (from_ len : Nat) : Option Nat := digits (String.ofList ((cs.drop from_).take len))
+  let year ← part 0 4
+  let month ← part 5 2
+  let day ← part 8 2
+  let hour ← part 11 2
+  let minute ← part 14 2
+  let second ← part 17 2
+  let milli ← part 20 3
+  guard (1 <= month && month <= 12 && 1 <= day && day <= 31 && hour < 24 && minute < 60 && second < 60)
+  return daysFromCivil year month day * 86400000 + ((hour * 60 + minute) * 60 + second) * 1000 + milli
+
+/-- The re-arm after `#reconnect`'s switch: an empty `timeoutAt` parses to NaN and never re-arms. -/
+private def rearm (sandbox : Json) : Prog Unit := do
+  let policy := field sandbox "lifecyclePolicy"
+  let raw := if nullish policy then nothing else field policy "timeoutAt"
+  let parsed ← match raw with
+    | .str text => if text.isEmpty then pure none else
+        match isoMillis text with
+        | some at_ => pure (some at_)
+        | none => Prog.unsupported "a timeoutAt that is not in toISOString form"
+    | _ => if nullish raw then pure none else Prog.unsupported "a timeoutAt that is not a string"
+  let now ← Prog.effect "Date.now"
+  let nowMs ← match now.getInt? with
+    | .ok ms => pure ms
+    | .error _ => Prog.unsupported "Date.now that is not an integer"
+  if let some at_ := parsed then
+    if at_ - nowMs < (persistentTimeoutSeconds * 1000 / 2 : Nat) then
+      let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
+        [Json.mkObj [("timeoutSeconds", toJson persistentTimeoutSeconds)]]
+
+/-- `#reconnect`: waits for a sandbox on its way up, resumes a paused or pausing one, refuses a dead
+one and starts any other, then re-arms its wall-clock stop past halfway. -/
 private def reconnect (externalId : Json) : Prog Json := do
   let sandbox ← Prog.effect "client.get" [externalId]
   let state := field sandbox "state"
   let name := if state.getStr?.isOk then str state else ""
-  if name == "started" then return sandbox
-  if ["starting", "creating", "queued"].contains name then
+  if name == "started" then pure ()
+  else if ["starting", "creating", "queued"].contains name then
     let _ ← Prog.effect "sandbox.wait"
+  else if name == "pausing" then
+    let _ ← Prog.effect "sandbox.wait" [Json.mkObj [("until", jsStr "paused")]]
+    let _ ← Prog.effect "sandbox.resume"
   else if name == "paused" then
     let _ ← Prog.effect "sandbox.resume"
   else if ["destroying", "destroyed", "error"].contains name then
@@ -103,6 +162,7 @@ private def reconnect (externalId : Json) : Prog Json := do
     if name == "stopping" then
       let _ ← Prog.effect "sandbox.wait" [Json.mkObj [("until", jsStr "stopped")]]
     let _ ← Prog.effect "sandbox.start"
+  rearm sandbox
   return sandbox
 
 private def specsUpsert (cfg request sandbox ns id : Json) : Prog Unit := do
@@ -358,9 +418,15 @@ private def snapshot (call : Json) : Prog Json := do
   let _ ← reserved cfg (Twin.callArg call 0)
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
   let _ ← Prog.effect "daytonaClient" [cfg]
-  let _ ← Prog.effect "daytonaClient(this.#config).images.get"
+  let captured ← Prog.effect "daytonaClient(this.#config).images.get"
     [field image "id",
      Json.mkObj [("wait", jsStr "ready"), ("timeoutSeconds", toJson snapshotTimeoutSeconds)]]
+  let status := field captured "status"
+  if status != jsStr "ready" then
+    let shown := match status with
+      | .str text => text
+      | _ => if undef status then "undefined" else status.compress
+    return ← fail s!"Daytona image {str name} is {shown}, not ready"
   return Json.mkObj [("snapshotId", name)]
 
 private def staticAwsKeys (call : Json) : Prog Json := do
