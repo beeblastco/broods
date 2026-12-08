@@ -16,6 +16,8 @@ import {
 } from "./shared";
 
 const MAX_ALLOWED_AGENTS = 200;
+// A P-256 public key with its point uncompressed.
+const P256_SPKI_BYTES = 91;
 const REGISTER_INPUT = z.looseObject(
   { publicKey: z.string(), rotate: z.optional(z.boolean()) },
   { error: "Request body must be an object" },
@@ -177,8 +179,12 @@ async function isP256PublicKey(publicKey: string): Promise<boolean> {
       ["verify"],
     );
 
-    // One spelling per key: padding or whitespace would hash to a second registration.
-    return btoa(String.fromCharCode(...bytes)) === publicKey;
+    // One spelling per key: padding, whitespace or the compressed point would hash to a
+    // second registration.
+    return (
+      bytes.length === P256_SPKI_BYTES &&
+      btoa(String.fromCharCode(...bytes)) === publicKey
+    );
   } catch {
     return false;
   }

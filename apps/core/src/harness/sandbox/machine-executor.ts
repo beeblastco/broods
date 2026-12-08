@@ -418,15 +418,6 @@ async function claimSandbox(
     : undefined;
   // Closed during the lookups: registering it now would leave a dead holder refusing the next one.
   if (socket.data.closed) return;
-  if (registered || current?.sandboxConfigId !== pinned) {
-    socket.close(
-      MACHINE_CLOSE.unauthorized.code,
-      registered ? REGISTERED_REASON : MACHINE_CLOSE.unauthorized.reason,
-    );
-
-    return;
-  }
-  if (current) socket.data.machine = current;
   // Checked here, not at upgrade: the sandbox name only arrives in the hello.
   const claim: ApiResource | undefined = record && {
     type: "sandboxes",
@@ -454,6 +445,15 @@ async function claimSandbox(
 
     return;
   }
+  if (registered || current?.sandboxConfigId !== pinned) {
+    socket.close(
+      MACHINE_CLOSE.unauthorized.code,
+      registered ? REGISTERED_REASON : MACHINE_CLOSE.unauthorized.reason,
+    );
+
+    return;
+  }
+  if (current) socket.data.machine = current;
   const key = registryKey(accountId, record.sandboxId);
   const previous = connections.get(key);
   // Only the same daemon instance reclaims silently; any other needs --force, which a machine

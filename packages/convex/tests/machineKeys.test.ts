@@ -64,7 +64,8 @@ describe("a registered computer", () => {
 
     const offCurve = `${(await publicKey()).slice(0, 40)}${"A".repeat(82)}==`;
     const padded = ` ${await publicKey()}`;
-    for (const key of ["", "bmac_secret", offCurve, padded]) {
+    const compressed = await publicKey(true);
+    for (const key of ["", "bmac_secret", offCurve, padded, compressed]) {
       expect((await register(t, sandboxId, key)).status, key).toBe(400);
     }
   });
@@ -264,16 +265,27 @@ async function machineSandbox(t: T, name: string): Promise<string> {
   return sandbox.sandboxId;
 }
 
-async function publicKey(): Promise<string> {
+async function publicKey(compressed = false): Promise<string> {
   const pair = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     true,
     ["sign"],
   );
-
-  return Buffer.from(
+  const spki = Buffer.from(
     await crypto.subtle.exportKey("spki", pair.publicKey),
-  ).toString("base64");
+  );
+  if (!compressed) return spki.toString("base64");
+  // The same key with its point compressed: a shorter SPKI that still imports.
+  const point = spki.subarray(-65);
+  const header = Buffer.from(spki.subarray(0, 26));
+  header[1] = 0x39;
+  header[24] = 0x22;
+
+  return Buffer.concat([
+    header,
+    Buffer.from([0x02 + ((point[64] ?? 0) & 1)]),
+    point.subarray(1, 33),
+  ]).toString("base64");
 }
 
 function register(
