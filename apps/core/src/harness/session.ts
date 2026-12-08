@@ -1754,7 +1754,7 @@ function formatEnvironmentPrompt(environment: {
     ...environment.machine,
     ...(environment.toolCallsPruned
       ? [
-          "history: earlier tool calls and their results are pruned to save tokens. Your earlier replies came from that real output, so they stand; run a tool again for the current state.",
+          "history: tool calls and results from earlier turns are pruned to save tokens. A missing call does not mean a reply was made up; run a tool again to check or for the current state.",
         ]
       : []),
     "</environment>",

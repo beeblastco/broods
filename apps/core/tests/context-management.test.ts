@@ -359,7 +359,7 @@ describe("session system context", () => {
     };
 
     expect(await environmentAfter(earlierTurn)).toContain(
-      "earlier tool calls and their results are pruned",
+      "tool calls and results from earlier turns are pruned",
     );
     const providerExecuted: StoredRow = {
       cursor: "2",
@@ -392,7 +392,7 @@ describe("session system context", () => {
         earlierTurn[3]!,
         earlierTurn[4]!,
       ]),
-    ).toContain("earlier tool calls and their results are pruned");
+    ).toContain("tool calls and results from earlier turns are pruned");
     expect(
       await environmentAfter([earlierTurn[0]!, earlierTurn[3]!]),
     ).not.toContain("pruned");
