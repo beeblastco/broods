@@ -3,7 +3,6 @@
     "**/build": true,
     "**/dist": true
   },
-  "chatgpt.openOnStartup": false,
   "editor.formatOnSave": true,
   "editor.codeActionsOnSave": {
     "source.organizeImports": "always",
