@@ -53,7 +53,33 @@ The record is released when the daemon exits, so a normal restart never needs `-
 
 A daemon on a login can do everything you can. To leave a computer connected for good, register it with its own key instead. The computer makes a key pair and gives Broods only the public half. Each time it connects it signs a short proof that starts with `bmac_`, is good for a minute and for one use, and opens only the machine socket for one sandbox record. Nothing secret is stored on Broods, and a proof that was already used opens nothing.
 
-The `broods machine` command does not take a key yet: this release has the API and the socket, for your own daemon or the SDK. Register the computer on the account, with no project or stage, then name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
+On a Mac, one command does it:
+
+```bash
+broods machine setup my-mac --agents <agentId>
+```
+
+It asks you to approve in the browser, registers the Mac on the account under a key it makes in the Secure Enclave, and installs a background service with a menu-bar icon. From then on no terminal is needed: the service starts at login, restarts after a crash, reconnects after a network drop and reclaims its record after a restart.
+
+```bash
+broods machine status                  # connected or not, and how it is set up
+broods machine agents add <agentId>    # also: list, remove
+broods machine stop                    # until `broods machine start`
+broods machine uninstall --revoke      # remove the service, the registration and the key
+```
+
+- The key never leaves the Secure Enclave. Nothing on disk can be copied to another computer, and a Mac without an enclave is refused instead of getting a weaker key.
+- Agent commands run in the macOS sandbox with `~/.broods` blocked, so an agent's shell cannot open your `broods login`, the key file or the service's files. A command that starts its own sandbox fails inside it. `--no-sandbox` turns this off. The sandbox stops a direct read, not an agent set on getting out: commands still run as you, with your other files and programs in reach. Allow only agents you would hand a terminal to.
+- `--no-bash` refuses every bash command, for a Mac that only hosts MCP servers (`--mcp <file>`).
+- Every connection and every command is appended to `~/.broods/machine/audit.log`, one JSON line each, readable only by you. A command is written down before it runs, and its exit code when it ends.
+- macOS lists one background item, Broods. Its menu-bar icon shows connected, paused or offline. Pause drops the connection until you resume, and Start runs a service that stopped. `--no-menu` leaves the icon out.
+- The service keeps the Mac awake while it is on power. A closed lid still puts a MacBook to sleep. `--lid-closed` also keeps it awake with the lid closed, on power only: it asks for your password once to install a rule that lets the service switch lid-close sleep, and nothing else. On battery, and whenever the service is paused or stopped, the Mac sleeps as usual.
+- Screen control is not part of the service yet. `broods machine <sandbox> --computer` still needs a terminal and a login.
+- `setup`, `serve`, `status`, `start`, `stop`, `uninstall` and `agents` are commands here, so a sandbox by one of those names cannot be served with `broods machine <sandbox>`.
+- The service needs an installed CLI (`npm install -g broods`), not a one-off `npx` run.
+- `setup` on a name that is already registered under another key is refused. `--rotate` replaces the key.
+
+The service is macOS only for now. Anywhere else, or for your own daemon, use the API and the SDK. Register the computer on the account, with no project or stage, then name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
 
 ```ts
 import { createMachineKey, machineProof } from "broods";
