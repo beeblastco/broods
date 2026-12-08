@@ -228,7 +228,10 @@ describe("daytona acquire", () => {
 
     expect(handle).toEqual({ jobId: "job_1", externalId: "ext-1" });
     expect(starts).toEqual(["ext-1"]);
-    expect(policies).toEqual([{ idleExpirySeconds: -1 }]);
+    expect(policies).toEqual([
+      { idleExpirySeconds: -1 },
+      { idleExpirySeconds: -1 },
+    ]);
     expect(upsert).toHaveBeenCalledTimes(1);
   });
 

@@ -3087,6 +3087,29 @@ describe("createSandboxExecutor", () => {
     });
   });
 
+  it("still runs the command when restoring Daytona's idle stop fails", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaIdleExpiry = undefined;
+    daytonaRunMock.mockImplementationOnce(async () => {
+      throw new Error("sandbox transition in progress");
+    });
+
+    const result = await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    }).run({
+      code: "echo ok",
+      reservationKey: "reservation-1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(result).toMatchObject({ ok: true, stdout: "ok\n" });
+  });
+
   it("gives a Daytona background job the current env, not the one from creation", async () => {
     const { DaytonaSandboxExecutor } =
       await import("../src/harness/sandbox/daytona-executor.ts");
@@ -3111,10 +3134,11 @@ describe("createSandboxExecutor", () => {
         __CB_TOKEN: "cb-token",
       },
     });
-    // Daytona's idle timer cannot see the detached job, so it is switched off.
-    expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
-      idleExpirySeconds: -1,
-    });
+    // Off before the launch, and again after it in case a racing call restored it.
+    expect(daytonaUpdateLifecycleMock.mock.calls).toEqual([
+      [{ idleExpirySeconds: -1 }],
+      [{ idleExpirySeconds: -1 }],
+    ]);
   });
 
   it("refuses a Daytona apiUrl so its key never reaches Daytona Cloud", async () => {
@@ -3177,6 +3201,29 @@ describe("createSandboxExecutor", () => {
     });
 
     expect(daytonaCreateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a Daytona reservation whose v0 sandbox the v2 API cannot delete", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    daytonaDeleteMock.mockImplementationOnce(async () => {
+      throw new ConflictError("sandbox is not archived", {
+        statusCode: 409,
+        code: "V0_SANDBOX_NOT_IMPORTABLE",
+      });
+    });
+
+    await expect(
+      createSandboxExecutor({
+        provider: "daytona",
+        persistent: true,
+        options: { apiKey: "v0-era-key" },
+      }).release({
+        reservationKey: "reservation-1",
+        expectedExternalId: "3f1c2b9e-8d4a-4f6b-9c2e-1a2b3c4d5e6f",
+      }),
+    ).resolves.toBeUndefined();
   });
 
   it("still tears down a Daytona sandbox whose config kept organizationId", async () => {

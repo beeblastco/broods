@@ -190,6 +190,8 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     if (!exitedCleanly(response)) {
       throw new Error(response.output || "failed to launch background job");
     }
+    // A call racing the launch may have restored idle before the job's marker existed.
+    await sandbox.updateLifecyclePolicy({ idleExpirySeconds: DISABLED });
 
     return { jobId: jobId, externalId: sandbox.id };
   }
@@ -247,7 +249,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         await daytonaClient(this.#config).delete(externalId);
       } catch (err) {
         // Only a gone sandbox is forgotten; wrong creds throw so the caller tries its next config.
-        if (!isSandboxGoneError(err)) throw err;
+        if (!isSandboxGoneError(err) && !isV0Gone(err)) throw err;
       }
     }
     await deleteSandboxInstance(
@@ -428,12 +430,20 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   // Hands the sandbox back to Daytona's idle stop once no background job is left running.
   async #idleAfterJobs(sandbox: Sandbox, jobsDir: string): Promise<void> {
     if (sandbox.lifecyclePolicy?.idleExpirySeconds !== undefined) return;
-    const running = await this.#shell(sandbox, liveJobCountScript(jobsDir));
-    if (Number(running.trim()) > 0) return;
-    await sandbox.updateLifecyclePolicy({
-      idleExpirySeconds: idleExpirySeconds(this.#config),
-      onIdleTimeout: "stop",
-    });
+    try {
+      const running = await this.#shell(sandbox, liveJobCountScript(jobsDir));
+      if (Number(running.trim()) > 0) return;
+      await sandbox.updateLifecyclePolicy({
+        idleExpirySeconds: idleExpirySeconds(this.#config),
+        onIdleTimeout: "stop",
+      });
+    } catch (error) {
+      // The next call tries again, so the caller's own work is not failed for it.
+      logWarn("daytona idle stop not restored", {
+        sandboxId: sandbox.id,
+        error: toErrorMessage(error),
+      });
+    }
   }
 
   async #reserved(
@@ -498,12 +508,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     const sandbox = await client
       .get(externalId)
       .catch((error: unknown): never => {
-        if (
-          error instanceof DaytonaError &&
-          V0_GONE_CODES.has(error.code ?? "")
-        ) {
-          throw new SandboxGoneError(error.message);
-        }
+        if (isV0Gone(error)) throw new SandboxGoneError(toErrorMessage(error));
         throw error;
       });
     switch (sandbox.state) {
@@ -717,6 +722,10 @@ function idleExpirySeconds(config: SandboxExecutorConfig): number {
     60,
     resolveSandboxLifecycle(config.lifecycle).idleTimeoutSeconds,
   );
+}
+
+function isV0Gone(error: unknown): boolean {
+  return error instanceof DaytonaError && V0_GONE_CODES.has(error.code ?? "");
 }
 
 async function mountAwsS3Buckets(
