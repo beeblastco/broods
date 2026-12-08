@@ -3700,8 +3700,9 @@ paths:
       summary: Set the agents a computer serves
       description: >-
         Replaces the allow list. A registered computer serves only the agents
-        on it, so an empty list serves none. A connected computer is told
-        right away, and picks the list up within a minute if that call fails.
+        on it, so an empty list serves none. Core is told to re-read
+        the list right away and serves the old one until it has. If that call
+        fails, it re-reads at its next check, which runs every minute.
       security: [{ BearerAuth: [] }]
       parameters:
         - {

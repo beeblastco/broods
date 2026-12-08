@@ -68,7 +68,7 @@ await account.setMachineAgents(sandboxId, [agentId]);
 const credential = await machineProof(key); // a fresh one for every connection
 ```
 
-- The allow list starts empty, and a registered computer serves only the agents on it. An agent off the list gets a tool error and nothing runs. A connected computer is told of a change right away, and picks it up within a minute if that call fails.
+- The allow list starts empty, and a registered computer serves only the agents on it. An agent off the list gets a tool error and nothing runs. Broods applies a change to a connected computer right away. If that fails, the old list stays until the next check, which runs every minute.
 - An agent in any project of the account reaches the computer by putting the sandbox id in its `sandboxes`.
 - A registered record belongs to its computer. A daemon on a login or the account key is refused there, so nobody stands in for the computer and skips its list.
 - `registerMachine` on a registered computer is refused. Pass `{ rotate: true }` to replace the key and keep the list. `revokeMachine` removes the registration. Both close the open socket, and the daemon exits instead of reconnecting.
