@@ -95,7 +95,7 @@ const credential = await machineProof(key); // a fresh one for every connection
 ```
 
 - The allow list starts empty, and a registered computer serves only the agents on it. An agent off the list gets a tool error and nothing runs. Broods applies a change to a connected computer right away. If that fails, the old list stays until the next check, which runs every minute.
-- An agent in any project of the account reaches the computer by putting the sandbox id in its `sandboxes`.
+- An agent in any project of the account reaches the computer by putting its name, or its sandbox id, in its `sandboxes`: `sandboxes: ["my-mac"]`. A project cannot declare a sandbox of its own under that name. An id still deploys, but a deployed project reads back with the name, so `broods diff` shows an id as a change.
 - The canvas of that agent's stage shows the computer with its live status. The card is read-only there, and the record stays on the account: no stage owns it. Revoking the computer or deleting its sandbox removes the card.
 - A computer registers only under a name no other sandbox of the account holds, in any project. The canvas shows it by that name.
 - A registered record belongs to its computer. A daemon on a login or the account key is refused there, so nobody stands in for the computer and skips its list.

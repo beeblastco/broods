@@ -420,8 +420,8 @@ function indexExistingCanvas(
   };
 }
 
-// An agent lists a registered computer by its sandbox id. The canvas draws it as a sandbox of
-// that name, unless the project declares one with the same name.
+// An agent lists a registered computer by its name or sandbox id. The canvas draws it as a
+// sandbox of that name, unless the project declares one with the same name.
 async function withRegisteredComputers(
   ctx: MutationCtx,
   options: {
@@ -430,7 +430,10 @@ async function withRegisteredComputers(
     sandboxIds: Record<string, string>;
   },
 ): Promise<{ resources: CliResource[]; sandboxIds: Record<string, string> }> {
-  const sandboxIds = { ...options.sandboxIds };
+  const sandboxIds: Record<string, string> = Object.assign(
+    Object.create(null),
+    options.sandboxIds,
+  );
   const computers: CliResource[] = [];
   const nameById = new Map<string, string>();
   for (const agent of options.resources) {
@@ -439,7 +442,7 @@ async function withRegisteredComputers(
     for (const ref of listed) {
       if (typeof ref !== "string" || nameById.has(ref)) continue;
       const row = await registeredComputer(ctx, options.account._id, ref);
-      if (!row || sandboxIds[row.name]) continue;
+      if (!row || Object.hasOwn(sandboxIds, row.name)) continue;
       nameById.set(ref, row.name);
       sandboxIds[row.name] = row._id;
       computers.push({

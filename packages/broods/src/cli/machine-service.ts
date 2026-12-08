@@ -274,7 +274,7 @@ export async function machineSetup(
   );
   if (allowedAgents.length === 0) {
     printWarning(
-      "It serves no agent yet. Allow one with `broods machine agents add <agentId>`, and list this id in the agent's sandboxes.",
+      "It serves no agent yet. Allow one with `broods machine agents add <agentId>`, and list its name in the agent's sandboxes.",
     );
   }
   if (!config.lidClosed) {

@@ -3,6 +3,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { GeneratedIds } from "../cli/types";
 import { accountCipher, hasEncryptionSecret } from "./accountKeys";
 import { toNestedAgentConfig } from "./agentConfigCodec";
+import { registeredComputer } from "./registeredComputers";
 import {
   decryptSandboxManifestConfig,
   rewriteIdsToNames,
@@ -180,9 +181,18 @@ export async function resourcesForStage(
       ),
     )
   ).flat();
-  const sandboxNames = Object.fromEntries(
+  const sandboxNames: Record<string, string> = Object.fromEntries(
     sandboxes.map((entry) => [entry._id, entry.name]),
   );
+  // A registered computer reads back by name, the form a project lists it in.
+  for (const agent of agents) {
+    const listed: unknown = toNestedAgentConfig(agent).sandboxes;
+    for (const id of Array.isArray(listed) ? listed : []) {
+      if (typeof id !== "string" || Object.hasOwn(sandboxNames, id)) continue;
+      const computer = await registeredComputer(ctx, accountId, id);
+      if (computer) sandboxNames[id] = computer.name;
+    }
+  }
   const workspaceNames = Object.fromEntries(
     workspaces.map((entry) => [entry._id, entry.name]),
   );

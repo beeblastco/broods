@@ -126,7 +126,7 @@ function claimCloseCode(
   });
 }
 
-// A project names the computer by its sandbox id, and a deploy neither moves nor drops it.
+// A project lists the computer by name, and a deploy neither moves nor drops it.
 async function listedByProject(
   context: VerifyContext,
   name: string,
@@ -147,7 +147,7 @@ async function listedByProject(
         config: {
           model: context.model.model,
           agent: { system: "You are a helper." },
-          sandboxes: [sandboxId],
+          sandboxes: [name],
         },
       },
     ],
@@ -157,9 +157,10 @@ async function listedByProject(
   const remote = await client.getManifest(name, "development");
   const listed = await context.account.listMachines();
   assertStep(
-    "a project that lists the computer by id deploys twice and keeps it registered",
-    JSON.stringify(remote?.manifest.resources).includes(sandboxId) &&
-      listed.some((entry): boolean => entry.sandboxId === sandboxId),
+    "a project that lists the computer by name deploys twice, reads it back by name and keeps it registered",
+    JSON.stringify(remote?.manifest.resources).includes(
+      `"sandboxes":["${name}"]`,
+    ) && listed.some((entry): boolean => entry.sandboxId === sandboxId),
     JSON.stringify({ remote: remote?.manifest, listed: listed }),
   );
 }
