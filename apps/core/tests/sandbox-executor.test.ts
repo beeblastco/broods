@@ -8,7 +8,11 @@ import {
   mock,
   spyOn,
 } from "bun:test";
-import { OverloadedError, SandboxTerminalStateError } from "@daytona/sdk/v2";
+import {
+  ConflictError,
+  OverloadedError,
+  SandboxTerminalStateError,
+} from "@daytona/sdk/v2";
 import { parseLogStream } from "../../lambda/sandbox-log-forwarder.mjs";
 import * as planLimits from "../src/harness/plan-limits.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
@@ -89,6 +93,7 @@ const daytonaPullMock = mock(
 const daytonaImageDeleteMock = mock(async (_id: string) => {});
 let daytonaWaitError: Error | undefined;
 let daytonaImageGetError: Error | undefined;
+let daytonaGetError: Error | undefined;
 const daytonaUpdateLifecycleMock = mock(
   async (_policy: Record<string, unknown>) => ({}),
 );
@@ -375,20 +380,24 @@ await mock.module("@daytona/sdk", () => ({
     v2 = {
       create: daytonaCreateMock,
       delete: daytonaDeleteMock,
-      get: async (id: string) => ({
-        id: id,
-        state: daytonaState,
-        ...DAYTONA_SIZE,
-        start: daytonaStartMock,
-        lifecyclePolicy: { timeoutAt: daytonaTimeoutAt },
-        wait: async () => {
-          if (daytonaWaitError) throw daytonaWaitError;
-        },
-        updateLifecyclePolicy: daytonaUpdateLifecycleMock,
-        process: { run: daytonaRunMock },
-        captureImage: (options?: { name?: string }) =>
-          daytonaCaptureImageMock(id, options),
-      }),
+      get: async (id: string) => {
+        if (daytonaGetError) throw daytonaGetError;
+
+        return {
+          id: id,
+          state: daytonaState,
+          ...DAYTONA_SIZE,
+          start: daytonaStartMock,
+          lifecyclePolicy: { timeoutAt: daytonaTimeoutAt },
+          wait: async () => {
+            if (daytonaWaitError) throw daytonaWaitError;
+          },
+          updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+          process: { run: daytonaRunMock },
+          captureImage: (options?: { name?: string }) =>
+            daytonaCaptureImageMock(id, options),
+        };
+      },
       images: {
         get: async (id: string) => {
           if (daytonaImageGetError) throw daytonaImageGetError;
@@ -502,6 +511,7 @@ beforeEach(() => {
   daytonaImageDeleteMock.mockClear();
   daytonaWaitError = undefined;
   daytonaImageGetError = undefined;
+  daytonaGetError = undefined;
   daytonaUpdateLifecycleMock.mockClear();
   vercelSnapshotMock.mockClear();
   daytonaCreateMock.mockClear();
@@ -3081,6 +3091,46 @@ describe("createSandboxExecutor", () => {
       }),
     ).rejects.toThrow("config.options.apiUrl was removed");
     expect(daytonaCreateMock).not.toHaveBeenCalled();
+  });
+
+  it("forgets, without calling Daytona, a sandbox whose config kept apiUrl", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+      options: { apiKey: "self-hosted-key", apiUrl: "https://daytona.example" },
+    }).release({
+      reservationKey: "reservation-1",
+      expectedExternalId: "old-1",
+    });
+
+    expect(daytonaDeleteMock).not.toHaveBeenCalled();
+    expect(daytonaClientOptionsSeen).not.toContainEqual({
+      apiKey: "self-hosted-key",
+    });
+  });
+
+  it("recreates a Daytona reservation whose v0 sandbox id the v2 API refuses", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "3f1c2b9e-8d4a-4f6b-9c2e-1a2b3c4d5e6f";
+    daytonaGetError = new ConflictError("sandbox is not archived", {
+      statusCode: 409,
+      code: "V0_SANDBOX_NOT_IMPORTABLE",
+    });
+
+    await createSandboxExecutor({ provider: "daytona", persistent: true }).run({
+      code: "echo ok",
+      reservationKey: "reservation-1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(daytonaCreateMock).toHaveBeenCalledTimes(1);
   });
 
   it("still tears down a Daytona sandbox whose config kept organizationId", async () => {

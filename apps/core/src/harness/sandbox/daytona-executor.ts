@@ -80,6 +80,11 @@ const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "PLACEMENT_UNAVAILABLE",
   "REGION_UNAVAILABLE",
 ]);
+// Answers for a sandbox id from before SDK 2.x: the reservation is recreated on v2.
+const V0_GONE_CODES: ReadonlySet<string> = new Set([
+  "V0_SANDBOX_NOT_FOUND",
+  "V0_SANDBOX_NOT_IMPORTABLE",
+]);
 const clients = new Map<string, DaytonaV2Client>();
 
 interface DaytonaCreate {
@@ -226,11 +231,18 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       request.expectedExternalId ??
       (await getSandboxExternalId("daytona", key));
     if (!externalId) return;
-    try {
-      await daytonaClient(this.#config).delete(externalId);
-    } catch (err) {
-      // Only a gone sandbox is forgotten; wrong creds throw so the caller tries its next config.
-      if (!isSandboxGoneError(err)) throw err;
+    if (this.#config.options && "apiUrl" in this.#config.options) {
+      // It lives on the account's own Daytona, which SDK 2.x cannot reach; its key stays unsent.
+      logWarn("daytona sandbox on a removed apiUrl forgotten, not deleted", {
+        externalId: externalId,
+      });
+    } else {
+      try {
+        await daytonaClient(this.#config).delete(externalId);
+      } catch (err) {
+        // Only a gone sandbox is forgotten; wrong creds throw so the caller tries its next config.
+        if (!isSandboxGoneError(err)) throw err;
+      }
     }
     await deleteSandboxInstance(
       "daytona",
@@ -459,7 +471,17 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     client: DaytonaV2Client,
     externalId: string,
   ): Promise<Sandbox> {
-    const sandbox = await client.get(externalId);
+    const sandbox = await client
+      .get(externalId)
+      .catch((error: unknown): never => {
+        if (
+          error instanceof DaytonaError &&
+          V0_GONE_CODES.has(error.code ?? "")
+        ) {
+          throw new SandboxGoneError(error.message);
+        }
+        throw error;
+      });
     switch (sandbox.state) {
       case "started":
         break;
