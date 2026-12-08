@@ -651,11 +651,10 @@ async function registerComputer(
 async function screenGrants(
   log: (line: string) => void,
 ): Promise<DesktopPermissions> {
-  const ask = !existsSync(SCREEN_ASKED_FILE);
-  if (ask) writePrivate(SCREEN_ASKED_FILE, "");
   try {
-    const desktop = await startDesktop(ask);
+    const desktop = await startDesktop(!existsSync(SCREEN_ASKED_FILE));
     desktop.driver.stop();
+    writePrivate(SCREEN_ASKED_FILE, "");
     const missing = missingGrants(desktop.permissions);
     if (missing) log(missing);
 
