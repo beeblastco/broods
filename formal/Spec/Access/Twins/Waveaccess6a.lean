@@ -218,7 +218,7 @@ private def handleSandboxLifecycle (call : Json) : Prog Json := do
   let config := field record "config"
   let sandboxId := field record "sandboxId"
   if action != str "terminate" then
-    let refusal ← Prog.effect "retiredImageOptionsRefusal" [accountId, sandboxId, config]
+    let refusal ← Prog.effect "retiredOptionsRefusal" [accountId, sandboxId, config]
     if truth refusal then return refusal
   let parsed ← Prog.effect "parseJsonBody" [Twin.callArg call 4]
   let body ← Prog.effect "parseOr"

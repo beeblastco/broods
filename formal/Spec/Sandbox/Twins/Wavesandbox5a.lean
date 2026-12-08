@@ -52,7 +52,7 @@ private def loadSandbox (accountId : Json) (cache : SandboxCache) (sandboxId : S
       Prog.throwError "Error" s!"Referenced sandbox not found: {sandboxId}"
     let config := field record "config"
     let options := field config "options"
-    let _ ← Prog.effect "assertNoRetiredImageOptions"
+    let _ ← Prog.effect "assertNoRetiredOptions"
       [field config "provider", if isUndefined options || options == .null then Json.mkObj [] else options]
     let controlPlane ← Prog.effect "sandboxControlPlane" [accountId, record]
     let loaded : Loaded := (record, spread config [("controlPlane", controlPlane)])

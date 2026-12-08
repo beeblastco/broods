@@ -1433,14 +1433,24 @@ private def workdirConnection (call : Json) : Prog Json := do
   let apiKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "WORKDIR_API_KEY"] else pure customKey
   return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson ""))]
 
-/-- `daytonaClient`: the v2 client on the config's own key, else the deployment's. -/
+/-- `daytonaClient`: one v2 client per key, the config's own or else the deployment's, kept in the
+module's `clients` map. -/
 private def daytonaClient (call : Json) : Prog Json := do
   let options := get (Twin.callArg call 0) "options"
-  let _ ← Prog.effect "assertNoRetiredDaytonaOptions" [fallback options (Json.mkObj [])]
+  let _ ← Prog.effect "assertNoRetiredOptions" [toJson "daytona", fallback options (Json.mkObj [])]
   let customKey ← Prog.effect "configString" [get options "apiKey"]
-  let apiKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "DAYTONA_API_KEY"] else pure customKey
-  let client ← Prog.effect "new Daytona" [Json.mkObj (whenTruthy "apiKey" apiKey)]
-  return Twin.field client "v2"
+  let envKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "DAYTONA_API_KEY"] else pure customKey
+  let apiKey := fallback envKey (toJson "")
+  let clients := Twin.moduleValue call "clients"
+  let entries := (items (get clients "$map")).map fun entry => (Twin.arg entry 0, Twin.arg entry 1)
+  if let some (_, cached) := entries.find? (·.1 == apiKey) then
+    if truthy cached then return cached
+  let made ← Prog.effect "new Daytona" [Json.mkObj (whenTruthy "apiKey" apiKey)]
+  let client := Twin.field made "v2"
+  let next := (entries.filter (·.1 != apiKey)) ++ [(apiKey, client)]
+  Prog.setState "module.clients"
+    (Json.mkObj [("$map", .arr (next.map fun (key, value) => Json.arr #[key, value]).toArray)])
+  return client
 
 private def timeoutNote (call : Json) : Prog Json := do
   let context := Twin.callArg call 0

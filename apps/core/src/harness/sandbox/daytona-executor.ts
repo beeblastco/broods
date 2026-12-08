@@ -1,5 +1,5 @@
 import { ClientError } from "@broods/convex/model/clientError";
-import { assertNoRetiredDaytonaOptions } from "@broods/convex/model/sandboxRules";
+import { assertNoRetiredOptions } from "@broods/convex/model/sandboxRules";
 import { createHash, randomUUID } from "node:crypto";
 import { Daytona, type DaytonaV2Client } from "@daytona/sdk";
 import {
@@ -78,6 +78,12 @@ const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "PLACEMENT_UNAVAILABLE",
   "REGION_UNAVAILABLE",
 ]);
+const clients = new Map<string, DaytonaV2Client>();
+
+interface DaytonaCreate {
+  image?: string;
+  options: CreateSandboxOptions;
+}
 
 export class DaytonaSandboxExecutor implements SandboxExecutor {
   readonly #config: SandboxExecutorConfig;
@@ -446,9 +452,11 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         throw new SandboxGoneError(
           `daytona sandbox ${externalId} is ${sandbox.state}`,
         );
+      case "stopping":
+        await sandbox.wait({ until: "stopped" });
+        await sandbox.start();
+        break;
       default:
-        if (sandbox.state === "stopping")
-          await sandbox.wait({ until: "stopped" });
         await sandbox.start();
     }
 
@@ -473,18 +481,21 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   }
 }
 
-interface DaytonaCreate {
-  image?: string;
-  options: CreateSandboxOptions;
-}
-
-// The API URL is process-wide (DAYTONA_V2_API_URL, read by the SDK): SDK 2.x has no per-client URL.
+// One client per key: each holds a share of the SDK's events socket for as long as it lives.
 function daytonaClient(config: SandboxExecutorConfig): DaytonaV2Client {
-  assertNoRetiredDaytonaOptions(config.options ?? {});
+  // Cleanup builds executors from stored configs without the load-time check.
+  assertNoRetiredOptions("daytona", config.options ?? {});
   const apiKey =
-    configString(config.options?.apiKey) ?? optionalEnv("DAYTONA_API_KEY");
+    configString(config.options?.apiKey) ??
+    optionalEnv("DAYTONA_API_KEY") ??
+    "";
+  let client = clients.get(apiKey);
+  if (!client) {
+    client = new Daytona(apiKey ? { apiKey: apiKey } : {}).v2;
+    clients.set(apiKey, client);
+  }
 
-  return new Daytona(apiKey ? { apiKey: apiKey } : {}).v2;
+  return client;
 }
 
 async function daytonaCreateOptions(
@@ -594,7 +605,7 @@ async function daytonaImageName(
 async function daytonaSpecs(
   sandbox: Sandbox,
 ): Promise<SandboxSpecs | undefined> {
-  if (sandbox.cpu === undefined) await sandbox.refreshData();
+  if (sandbox.cpu === undefined) await sandbox.refreshData().catch(() => {});
   const { cpu, memory, disk } = sandbox;
   if (cpu === undefined || memory === undefined) return undefined;
 

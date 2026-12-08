@@ -512,10 +512,10 @@ private def errorResponseForError (call : Json) : Prog Json := do
     let message := text (field detail "message")
     Prog.effect "errorResponse" [toJson (accountErrorStatus message), .str message]
 
-private def retiredImageOptionsRefusal (call : Json) : Prog Json := do
+private def retiredOptionsRefusal (call : Json) : Prog Json := do
   let config := Twin.callArg call 2
   let options := field config "options"
-  let outcome ← Prog.attempt "assertNoRetiredImageOptions"
+  let outcome ← Prog.attempt "assertNoRetiredOptions"
     [field config "provider", if options == .null || options == Twin.undefinedJson then obj [] else options]
   match outcome with
   | .ok _ => return .null
@@ -1325,7 +1325,7 @@ def twins : List Spec.Twin :=
    Twin.traced (http ++ "errorResponse") errorResponse,
    Twin.traced (http ++ "isPrivateHostname") isPrivateHostname,
    Twin.traced (handler ++ "errorResponseForError") errorResponseForError,
-   Twin.traced (handler ++ "retiredImageOptionsRefusal") retiredImageOptionsRefusal,
+   Twin.traced (handler ++ "retiredOptionsRefusal") retiredOptionsRefusal,
    Twin.traced (cleanup ++ "deleteAccountBundles") deleteAccountBundles,
    Twin.traced (cleanup ++ "deleteAccountSkills") deleteAccountSkills,
    Twin.traced (cleanup ++ "deleteAccountRuntimeData") deleteAccountRuntimeData,

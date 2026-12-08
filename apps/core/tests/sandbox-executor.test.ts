@@ -363,7 +363,7 @@ await mock.module("@daytona/sdk", () => ({
 
     v2 = {
       create: daytonaCreateMock,
-      delete: async (id: string) => daytonaDeleteMock(id),
+      delete: daytonaDeleteMock,
       get: async (id: string) => ({
         id: id,
         state: daytonaState,

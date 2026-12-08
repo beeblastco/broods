@@ -247,7 +247,7 @@ describe("handleSandboxLifecycle", (): void => {
 
   test("answers 400 for a config check that fails unexpectedly", async (): Promise<void> => {
     spies.push(
-      spyOn(sandboxRules, "assertNoRetiredImageOptions").mockImplementation(
+      spyOn(sandboxRules, "assertNoRetiredOptions").mockImplementation(
         (): void => {
           throw new Error("rule table unreadable");
         },
