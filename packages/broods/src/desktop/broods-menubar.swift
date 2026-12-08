@@ -92,7 +92,7 @@ final class Broods: NSObject, NSApplicationDelegate {
         if line == shown { return }
         shown = line
         headline.title = line
-        pause.title = state == "paused" ? "Resume" : "Pause"
+        pause.title = state == "stopped" ? "Start" : state == "paused" ? "Resume" : "Pause"
         let symbol = state == "connected" ? "desktopcomputer" : "desktopcomputer.trianglebadge.exclamationmark"
         item?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: line)
         item?.button?.toolTip = line
@@ -106,7 +106,9 @@ final class Broods: NSObject, NSApplicationDelegate {
     }
 
     @objc func togglePause() {
-        if FileManager.default.fileExists(atPath: pausedPath) {
+        if service?.isRunning != true {
+            startService()
+        } else if FileManager.default.fileExists(atPath: pausedPath) {
             try? FileManager.default.removeItem(atPath: pausedPath)
         } else {
             FileManager.default.createFile(atPath: pausedPath, contents: nil)

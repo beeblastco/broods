@@ -40,7 +40,7 @@ const RECONNECT_MIN_MS = 1_000;
 
 /** One thing the daemon did for an agent, or one change of its connection. */
 export interface MachineAuditEntry {
-  kind: "computer" | "connected" | "disconnected" | "exec" | "mcp";
+  kind: "computer" | "connected" | "disconnected" | "exec" | "exit" | "mcp";
   detail: string;
   durationMs?: number;
   exitCode?: number | null;
@@ -273,14 +273,6 @@ function bashOffResult(frame: MachineExecFrame): MachineResultFrame {
   };
 }
 
-function describeMcpFrame(
-  frame: MachineMcpCallFrame | MachineMcpListFrame,
-): string {
-  return frame.type === "mcp-call"
-    ? `${frame.server}.${frame.tool}`
-    : `${frame.server} (list tools)`;
-}
-
 function describeComputerFrame(frame: MachineComputerFrame): string {
   const parts: string[] = [frame.action];
   if (frame.coordinate) parts.push(`at ${frame.coordinate.join(",")}`);
@@ -288,6 +280,14 @@ function describeComputerFrame(frame: MachineComputerFrame): string {
   if (frame.region) parts.push(`region ${frame.region.join(",")}`);
 
   return parts.join(" ");
+}
+
+function describeMcpFrame(
+  frame: MachineMcpCallFrame | MachineMcpListFrame,
+): string {
+  return frame.type === "mcp-call"
+    ? `${frame.server}.${frame.tool}`
+    : `${frame.server} (list tools)`;
 }
 
 function hardwareSpecs(): MachineHelloFrame["specs"] {
@@ -485,14 +485,16 @@ function serveOnce(
 
         return;
       }
+      // Recorded before it runs, so a command that kills the daemon is still on file.
+      options.audit?.({ kind: "exec", detail: frame.code });
       void runExec(frame, options.cwd, lifetime.signal, options.shell).then(
         (result): void => {
           options.log(
             `  exit ${result.exitCode ?? "none"} in ${result.durationMs}ms${result.timedOut ? " (timed out)" : ""}`,
           );
           options.audit?.({
-            kind: "exec",
-            detail: frame.code,
+            kind: "exit",
+            detail: oneLine(frame.code),
             durationMs: result.durationMs,
             exitCode: result.exitCode,
           });

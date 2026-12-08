@@ -1,6 +1,6 @@
 // `broods machine setup`: this Mac as a background service with its own key.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 import { BroodsAccountClient } from "../account.ts";
 import { readStoredLogin } from "../config.ts";
 import enclaveSource from "../desktop/broods-enclave.swift" with { type: "text" };
@@ -34,12 +34,16 @@ import {
 
 const AUDIT_DETAIL_MAX = 4_000;
 const AUDIT_MAX_BYTES = 10 * 1024 ** 2;
+const CAFFEINATE = "/usr/bin/caffeinate";
 const CONNECT_WAIT_MS = 20_000;
 const ORPHAN_CHECK_MS = 5_000;
 const POWER_CHECK_MS = 30_000;
 const PMSET = "/usr/bin/pmset";
+const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const SERVICE_LABEL = "app.broods.machine";
+const SUDO = "/usr/bin/sudo";
 const SUDOERS_FILE = "/etc/sudoers.d/broods-machine";
+const VISUDO = "/usr/sbin/visudo";
 
 const DISPLAY_NAME = "Broods";
 const SERVICE_DIR = join(homedir(), ".broods", "machine");
@@ -137,10 +141,7 @@ export async function machineServe(): Promise<void> {
   const log = (line: string): void =>
     console.log(`${new Date().toISOString()} ${line}`);
   const profile = shellSandboxProfile(homedir());
-  // Stops sleep on power while this process lives. It does not hold a closed lid.
-  spawn("caffeinate", ["-s", "-w", String(process.pid)], {
-    stdio: "ignore",
-  }).unref();
+  let awake: ChildProcess | undefined;
   const power = config.lidClosed ? watchPower(log) : undefined;
   // The helper that started this died without stopping it; its successor starts a new one.
   const parent = process.ppid;
@@ -152,10 +153,16 @@ export async function machineServe(): Promise<void> {
     while (!stop.signal.aborted) {
       if (existsSync(PAUSED_FILE)) {
         status("paused");
+        awake?.kill();
+        awake = undefined;
         power?.pause(true);
         await pausedChange(stop.signal);
         continue;
       }
+      // Stops sleep on power while connected. It does not hold a closed lid.
+      awake ??= spawn(CAFFEINATE, ["-s", "-w", String(process.pid)], {
+        stdio: "ignore",
+      });
       power?.pause(false);
       status("connecting");
       const run = new AbortController();
@@ -182,10 +189,10 @@ export async function machineServe(): Promise<void> {
           sandbox: config.sandbox,
           shell: config.sandboxShell
             ? (code): string[] => [
-                "sandbox-exec",
+                SANDBOX_EXEC,
                 "-p",
                 profile,
-                "bash",
+                "/bin/bash",
                 "-lc",
                 code,
               ]
@@ -202,6 +209,7 @@ export async function machineServe(): Promise<void> {
     log(`stopped: ${fatal}`);
   } finally {
     clearInterval(orphaned);
+    awake?.kill();
     power?.stop();
     status("stopped", fatal);
     process.off("SIGINT", onStop);
@@ -339,13 +347,12 @@ export async function machineUninstall(args: string[]): Promise<void> {
   printSuccess(`Service removed and ${config.sandbox} revoked`);
 }
 
-/** A launchd agent's property list. `keepAlive` restarts it after anything but a clean exit. */
+/** A launchd agent's property list. launchd restarts it after anything but a clean exit. */
 export function launchdPlist(options: {
   label: string;
   programArguments: string[];
-  keepAlive: boolean;
-  logFile?: string;
-  path?: string;
+  logFile: string;
+  path: string;
 }): string {
   const text = (value: string): string =>
     `<string>${value.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</string>`;
@@ -357,23 +364,11 @@ export function launchdPlist(options: {
     `<key>ProgramArguments</key><array>${options.programArguments.map(text).join("")}</array>`,
     "<key>RunAtLoad</key><true/>",
     "<key>LimitLoadToSessionType</key><string>Aqua</string>",
-    ...(options.keepAlive
-      ? [
-          "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
-          "<key>ThrottleInterval</key><integer>10</integer>",
-        ]
-      : []),
-    ...(options.logFile
-      ? [
-          `<key>StandardOutPath</key>${text(options.logFile)}`,
-          `<key>StandardErrorPath</key>${text(options.logFile)}`,
-        ]
-      : []),
-    ...(options.path
-      ? [
-          `<key>EnvironmentVariables</key><dict><key>PATH</key>${text(options.path)}</dict>`,
-        ]
-      : []),
+    "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
+    "<key>ThrottleInterval</key><integer>10</integer>",
+    `<key>StandardOutPath</key>${text(options.logFile)}`,
+    `<key>StandardErrorPath</key>${text(options.logFile)}`,
+    `<key>EnvironmentVariables</key><dict><key>PATH</key>${text(options.path)}</dict>`,
     "</dict></plist>",
   ];
 
@@ -401,7 +396,24 @@ export function shellSandboxProfile(homeFolder: string): string {
 
 /** Lets this user switch lid-close sleep without a password, and nothing else. */
 export function sleepSudoersRule(user: string): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(user)) {
+    throw new Error(`Cannot write a sudo rule for the user name ${user}.`);
+  }
+
   return `${user} ALL=(root) NOPASSWD: ${PMSET} -a disablesleep 0, ${PMSET} -a disablesleep 1\n`;
+}
+
+/** The path that keeps naming this binary after an upgrade moves the versioned one. */
+export function stableBinary(binary: string, searchPath: string): string {
+  const stable = searchPath
+    .split(delimiter)
+    .map((folder): string => join(folder, basename(binary)))
+    .find(
+      (candidate): boolean =>
+        existsSync(candidate) && realpathSync(candidate) === binary,
+    );
+
+  return stable ?? binary;
 }
 
 function appendAudit(entry: MachineAuditEntry): void {
@@ -450,6 +462,13 @@ function enclaveKey(publicKey: string): MachineKey {
 
 // One launchd agent: the Broods helper, which runs the service and shows the menu-bar icon.
 function installAgent(menu: boolean): void {
+  const entry = realpathSync(process.argv[1] ?? "");
+  if (/\/(_npx|bunx-[^/]*)\//.test(entry)) {
+    throw new Error(
+      "The service needs an installed CLI, not a one-off run. Install it with `npm install -g broods`, then run setup again.",
+    );
+  }
+  const path = process.env.PATH ?? "/usr/bin:/bin";
   const plist = launchdPlist({
     label: SERVICE_LABEL,
     programArguments: [
@@ -459,14 +478,13 @@ function installAgent(menu: boolean): void {
       serviceTarget(),
       menu ? "menu" : "headless",
       LOG_FILE,
-      process.execPath,
-      realpathSync(process.argv[1] ?? ""),
+      stableBinary(process.execPath, path),
+      entry,
       "machine",
       "serve",
     ],
-    keepAlive: true,
     logFile: LOG_FILE,
-    path: process.env.PATH,
+    path: path,
   });
   mkdirSync(join(homedir(), "Library", "LaunchAgents"), { recursive: true });
   unload();
@@ -479,36 +497,25 @@ function installAgent(menu: boolean): void {
   }
 }
 
-// Asks for the password once: the rule is the only way the service may change system sleep.
+// Asks for the password once. The rule goes to root over stdin, never through a file here.
 function installSleepRule(): void {
-  const draft = join(SERVICE_DIR, "sudoers");
-  writeFileSync(draft, sleepSudoersRule(userInfo().username));
   console.log(
     "macOS asks for your password to let this service keep the Mac awake with the lid closed, on power only:",
   );
-  const checked = spawnSync("sudo", ["visudo", "-cf", draft], {
-    stdio: "inherit",
-  });
-  const installed =
-    checked.status === 0
-      ? spawnSync(
-          "sudo",
-          [
-            "install",
-            "-m",
-            "0440",
-            "-o",
-            "root",
-            "-g",
-            "wheel",
-            draft,
-            SUDOERS_FILE,
-          ],
-          { stdio: "inherit" },
-        )
-      : checked;
-  rmSync(draft, { force: true });
-  if (installed.status !== 0) {
+  const written = spawnSync(
+    SUDO,
+    ["/bin/sh", "-c", `umask 337 && /bin/cat > ${SUDOERS_FILE}`],
+    {
+      input: sleepSudoersRule(userInfo().username),
+      stdio: ["pipe", "inherit", "inherit"],
+    },
+  );
+  const valid =
+    written.status === 0 &&
+    spawnSync(SUDO, [VISUDO, "-cf", SUDOERS_FILE], { stdio: "inherit" })
+      .status === 0;
+  if (!valid) {
+    spawnSync(SUDO, ["/bin/rm", "-f", SUDOERS_FILE], { stdio: "inherit" });
     throw new Error(
       "The sleep rule was not installed, so --lid-closed is not active.",
     );
@@ -606,13 +613,13 @@ async function registerComputer(
 }
 
 function removeSleepRule(): void {
-  spawnSync("sudo", ["-n", PMSET, "-a", "disablesleep", "0"], {
+  spawnSync(SUDO, ["-n", PMSET, "-a", "disablesleep", "0"], {
     stdio: "ignore",
   });
   console.log(
     "macOS asks for your password to remove the lid-closed sleep rule:",
   );
-  spawnSync("sudo", ["rm", "-f", SUDOERS_FILE], { stdio: "inherit" });
+  spawnSync(SUDO, ["/bin/rm", "-f", SUDOERS_FILE], { stdio: "inherit" });
 }
 
 function serviceTarget(): string {
@@ -621,6 +628,15 @@ function serviceTarget(): string {
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+// launchd answers a bootout before the process is gone, and refuses a bootstrap until it is.
+function unload(): void {
+  launchctl(["bootout", serviceTarget()]);
+  for (let tries = 0; tries < 50; tries += 1) {
+    if (launchctl(["print", serviceTarget()]).status !== 0) return;
+    spawnSync("/bin/sleep", ["0.2"]);
+  }
 }
 
 async function waitForState(wanted: ServiceStatus["state"]): Promise<string> {
@@ -635,15 +651,6 @@ async function waitForState(wanted: ServiceStatus["state"]): Promise<string> {
   return state;
 }
 
-// launchd answers a bootout before the process is gone, and refuses a bootstrap until it is.
-function unload(): void {
-  launchctl(["bootout", serviceTarget()]);
-  for (let tries = 0; tries < 50; tries += 1) {
-    if (launchctl(["print", serviceTarget()]).status !== 0) return;
-    spawnSync("/bin/sleep", ["0.2"]);
-  }
-}
-
 // Lid-close sleep is off only on the charger and while not paused, and always back on at exit.
 function watchPower(log: (line: string) => void): {
   pause: (paused: boolean) => void;
@@ -654,7 +661,7 @@ function watchPower(log: (line: string) => void): {
   const apply = (wanted: boolean): void => {
     if (wanted === awake) return;
     const run = spawnSync(
-      "sudo",
+      SUDO,
       ["-n", PMSET, "-a", "disablesleep", wanted ? "1" : "0"],
       { encoding: "utf8" },
     );

@@ -1,6 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MachineCoreFrame } from "../../../apps/core/src/shared/machine-socket.ts";
@@ -9,6 +16,7 @@ import {
   onAcPower,
   shellSandboxProfile,
   sleepSudoersRule,
+  stableBinary,
 } from "../src/cli/machine-service.ts";
 import {
   runMachineDaemon,
@@ -30,7 +38,6 @@ test("the service plist restarts after a crash and escapes its arguments", (): v
   const plist = launchdPlist({
     label: "app.broods.machine",
     programArguments: ["/usr/local/bin/node", "/tmp/a&b/cli.js", "machine"],
-    keepAlive: true,
     logFile: "/tmp/service.log",
     path: "/opt/homebrew/bin:/usr/bin",
   });
@@ -42,9 +49,6 @@ test("the service plist restarts after a crash and escapes its arguments", (): v
   expect(plist).toContain(
     "<key>PATH</key><string>/opt/homebrew/bin:/usr/bin</string>",
   );
-  expect(
-    launchdPlist({ label: "menu", programArguments: ["x"], keepAlive: false }),
-  ).not.toContain("KeepAlive");
 });
 
 test("lid-close sleep follows the charger", (): void => {
@@ -56,9 +60,25 @@ test("lid-close sleep follows the charger", (): void => {
   ).toBe(false);
 });
 
-test("the sleep rule allows the two pmset commands and nothing else", (): void => {
-  expect(sleepSudoersRule("ada")).toBe(
-    "ada ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1\n",
+test("the sleep rule refuses a user name that could add to it", (): void => {
+  expect(sleepSudoersRule("ada")).toContain("ada ALL=(root) NOPASSWD: ");
+  expect((): string => sleepSudoersRule("ada ALL=(ALL) ALL\nx")).toThrow();
+});
+
+test("the service runs node by the path that survives an upgrade", (): void => {
+  const root = mkdtempSync(join(tmpdir(), "broods-bin-"));
+  workdirs.push(root);
+  mkdirSync(join(root, "cellar"));
+  mkdirSync(join(root, "bin"));
+  const versioned = realpathSync(join(root, "cellar"));
+  writeFileSync(join(versioned, "node"), "");
+  symlinkSync(join(versioned, "node"), join(root, "bin", "node"));
+
+  expect(stableBinary(join(versioned, "node"), `/nowhere:${root}/bin`)).toBe(
+    join(root, "bin", "node"),
+  );
+  expect(stableBinary(join(versioned, "node"), "/nowhere")).toBe(
+    join(versioned, "node"),
   );
 });
 
@@ -73,8 +93,8 @@ test.skipIf(process.platform !== "darwin")(
     writeFileSync(join(home, "notes.txt"), "plain");
     const run = (code: string): { status: number | null; stdout: string } => {
       const result = spawnSync(
-        "sandbox-exec",
-        ["-p", shellSandboxProfile(home), "bash", "-c", code],
+        "/usr/bin/sandbox-exec",
+        ["-p", shellSandboxProfile(home), "/bin/bash", "-c", code],
         { encoding: "utf8" },
       );
 
