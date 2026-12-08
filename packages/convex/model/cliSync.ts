@@ -752,7 +752,9 @@ function rewriteRefList(
   table: Record<string, string>,
 ): unknown[] {
   return entries.map((entry): unknown =>
-    typeof entry === "string" && table[entry] ? table[entry] : entry,
+    typeof entry === "string" && Object.hasOwn(table, entry)
+      ? table[entry]
+      : entry,
   );
 }
 

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { CanvasEdge, CanvasNode } from "../model/canvasShapes";
+import { resourcesForStage } from "../model/cliSyncManifest";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
@@ -49,7 +50,7 @@ test("a deploy draws a registered computer the agent lists by id and leaves it a
 
 test("a deploy that lists a registered computer by name stores its id and draws it", async () => {
   const t = convexTest(schema, modules);
-  const { computerId } = await seed(t);
+  const { accountId, computerId } = await seed(t);
 
   await deploy(t, "my-mac");
 
@@ -62,6 +63,18 @@ test("a deploy that lists a registered computer by name stores its id and draws 
     nodes.find((node) => node.data.label === "my-mac")?.data.resourceId,
   ).toBe(computerId);
   expect((await computerRow(t, computerId))?.stageId).toBeUndefined();
+  const readBack = await t.run(
+    async (ctx) =>
+      await resourcesForStage(
+        ctx,
+        accountId,
+        stored.projectId!,
+        stored.stageId!,
+      ),
+  );
+  expect(
+    readBack.find((resource) => resource.kind === "agent")?.config,
+  ).toMatchObject({ sandboxes: ["my-mac"] });
 });
 
 test("the stage reads a registered computer's connection and saves its card untouched", async () => {

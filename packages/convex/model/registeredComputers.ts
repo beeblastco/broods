@@ -53,7 +53,7 @@ export async function registeredComputerIds(
     const listed = parseOr(configObject, resource.config)?.sandboxes;
     if (resource.kind !== "agent" || !Array.isArray(listed)) continue;
     for (const ref of listed) {
-      if (typeof ref !== "string" || ids[ref]) continue;
+      if (typeof ref !== "string" || Object.hasOwn(ids, ref)) continue;
       const row = await registeredComputer(ctx, accountId, ref);
       if (row && row.name === ref) ids[ref] = row._id;
     }
