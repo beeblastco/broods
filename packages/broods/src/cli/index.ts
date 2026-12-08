@@ -28,6 +28,7 @@ import {
   gatewayUrlForDashboard,
   readStoredAuth,
   readStoredLogin,
+  rememberMachineTarget,
   removeStoredAuth,
   stripTrailingSlash,
   writePrivateFile,
@@ -67,6 +68,7 @@ import {
   type AgentReference,
 } from "../client.ts";
 import {
+  findProjectRoot,
   isShellOwnedEnv,
   loadBroodsRuntimeConfig,
   parseEnv as parseDotenv,
@@ -312,6 +314,10 @@ Cursor read, and it never leaves this computer.
 
 Authenticates with your \`broods login\`, like \`broods logs\`, and needs a
 deployed stage. The runtime key cannot open the machine socket.
+
+Runs from any folder. Project and stage come from --project and --stage, then
+BROODS_PROJECT and BROODS_STAGE in the nearest .env.local or .env, in this
+folder or a parent. Outside a project it uses the ones it last connected with.
 
 Options:
   --cwd <dir>           Working directory for commands (default: current directory)
@@ -2665,8 +2671,9 @@ async function resolveProjectStage(
 // frontends. Project and stage come back as slugs, which the gateway paths match on.
 async function openStageSession(
   args: string[],
+  target?: { project: string; stage: string },
 ): Promise<ObservabilityClientOptions> {
-  const configured = await resolveProjectStage(args);
+  const configured = target ?? (await resolveProjectStage(args));
   const runtime = loadBroodsRuntimeConfig();
   const auth = await requireAuthOrLogin(
     optionValue(args, "--dashboard-url") ??
@@ -2770,8 +2777,23 @@ async function machine(args: string[]): Promise<void> {
 
     return;
   }
-  const { runMachineDaemon } = await import("./machine.ts");
-  const { baseUrl, credential } = await openStageSession(args);
+  const { resolveMachineTarget, runMachineDaemon } =
+    await import("./machine.ts");
+  loadBroodsRuntimeConfig(findProjectRoot(process.cwd()) ?? process.cwd());
+  const target = resolveMachineTarget(
+    {
+      project: optionValue(args, "--project") ?? process.env.BROODS_PROJECT,
+      stage: optionValue(args, "--stage") ?? process.env.BROODS_STAGE,
+    },
+    readStoredLogin(optionValue(args, "--base-url"))?.machine,
+  );
+  if (target.remembered) {
+    console.log(
+      `No project in this folder, using project ${target.project}, stage ${target.stage} (last used by broods machine)`,
+    );
+  }
+  const { baseUrl, credential } = await openStageSession(args, target);
+  await rememberMachineTarget(baseUrl, target);
   const cwd = resolve(optionValue(args, "--cwd") ?? process.cwd());
   const computer = hasFlag(args, "--computer");
   const mcpFile = optionValue(args, "--mcp");
