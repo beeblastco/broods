@@ -39,6 +39,8 @@ broods machine my-mac --cwd ~/Projects/app
 
 It needs a `broods login` and a deployed stage, like `broods logs`. The daemon trades your login for a fifteen-minute stage ticket and hands core a fresh one on the open socket before it expires, so a long command is never cut off by the ticket; each reconnect mints a fresh one too. The machine socket also accepts an account key or a [role session](../security.md), which needs `sandboxes:write` on the sandbox. It never accepts the runtime key, which is meant for frontends.
 
+It runs from any folder. The project and stage come from `--project` and `--stage`, then from `BROODS_PROJECT` and `BROODS_STAGE` in the nearest `.env.local` or `.env`, in the current folder or a parent. Outside a project it uses the project and stage it last connected with on that login, kept in `~/.broods/config.json`, and prints which ones it used.
+
 The daemon prints each command with its exit code and reconnects after a network drop. While it holds the record, any other daemon on any computer is refused, and the refusal names the host that holds it:
 
 ```bash
