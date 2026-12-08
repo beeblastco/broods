@@ -451,7 +451,8 @@ private def release (call : Json) : Prog Json := do
 /-- `SNAPSHOT_TIMEOUT_SECONDS`. -/
 private def snapshotTimeoutSeconds : Nat := 300
 
-/-- `snapshot`: captures the reserved sandbox as a named image and waits until it is ready. -/
+/-- `snapshot`: captures the reserved sandbox as a named image and waits until it is ready. A capture
+that ends not ready, or whose readiness read fails, is deleted before the failure is thrown. -/
 private def snapshot (call : Json) : Prog Json := do
   let cfg := config call
   let uuid ← Prog.effect "randomUUID"
@@ -459,17 +460,22 @@ private def snapshot (call : Json) : Prog Json := do
   let _ ← reserved cfg (Twin.callArg call 0)
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
   let _ ← Prog.effect "daytonaClient" [cfg]
-  let captured ← Prog.effect "daytonaClient(this.#config).images.get"
+  let read ← Prog.attempt "client.images .get"
     [field image "id",
      Json.mkObj [("wait", jsStr "ready"), ("timeoutSeconds", toJson snapshotTimeoutSeconds)]]
-  let status := field captured "status"
-  if status != jsStr "ready" then
-    let _ ← Prog.effect "daytonaClient" [cfg]
-    ignoring "daytonaClient(this.#config) .images.delete" [field image "id"]
-    let shown := match status with
-      | .str text => text
-      | _ => if undef status then "undefined" else status.compress
-    return ← fail s!"Daytona image {str name} is {shown}, not ready"
+  let failure ← match read with
+    | .ok captured =>
+      let status := field captured "status"
+      if status == jsStr "ready" then pure nothing else
+        let shown := match status with
+          | .str text => text
+          | _ => if undef status then "undefined" else status.compress
+        pure (errorOf s!"Daytona image {str name} is {shown}, not ready")
+    | .threw error _ => pure error
+    | .pending => Prog.unsupported "the readiness read never settled"
+  if truthy failure then
+    ignoring "client.images.delete" [field image "id"]
+    return ← Prog.fail failure
   return Json.mkObj [("snapshotId", name)]
 
 private def staticAwsKeys (call : Json) : Prog Json := do
