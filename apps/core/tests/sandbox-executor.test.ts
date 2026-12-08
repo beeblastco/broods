@@ -3641,6 +3641,7 @@ describe("createSandboxExecutor", () => {
       state: "creating",
       ...DAYTONA_SIZE,
       process: { run: daytonaRunMock },
+      updateLifecyclePolicy: daytonaUpdateLifecycleMock,
       delete: daytonaDeleteMock,
       wait: async () => {
         throw new Error("never started");
