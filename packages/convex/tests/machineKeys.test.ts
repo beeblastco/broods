@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { internal } from "../_generated/api";
 import { sha256Hex } from "../model/accountSecrets";
 import schema from "../schema";
+import { deleteStageContents } from "../stage";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -106,12 +107,7 @@ describe("a registered computer", () => {
   });
 
   test("stops resolving when it is revoked, its sandbox is deleted or its account is disabled", async () => {
-    for (const lapse of [
-      "revoked",
-      "sandbox deleted",
-      "provider changed",
-      "disabled",
-    ] as const) {
+    for (const lapse of ["revoked", "sandbox deleted", "disabled"] as const) {
       const t = await seeded();
       const sandboxId = await machineSandbox(t, "my-mac");
       const key = await publicKey();
@@ -125,12 +121,6 @@ describe("a registered computer", () => {
         const deleted = await call(t, "DELETE", `/v1/sandboxes/${sandboxId}`);
         expect(deleted.status).toBe(200);
       }
-      if (lapse === "provider changed") {
-        const changed = await call(t, "PATCH", `/v1/sandboxes/${sandboxId}`, {
-          config: { provider: "e2b" },
-        });
-        expect(changed.status).toBe(200);
-      }
       if (lapse === "disabled") {
         await t.run(async (ctx) => {
           const account = await ctx.db.query("accounts").first();
@@ -141,6 +131,61 @@ describe("a registered computer", () => {
 
       expect(await resolve(t, key), lapse).toBeNull();
     }
+  });
+
+  test("keeps its registration when the sandbox is switched to another provider, which is refused", async () => {
+    const t = await seeded();
+    const sandboxId = await machineSandbox(t, "my-mac");
+    const key = await publicKey();
+    await register(t, sandboxId, key);
+
+    const changed = await call(t, "PATCH", `/v1/sandboxes/${sandboxId}`, {
+      config: { provider: "e2b" },
+    });
+
+    expect(changed.status).toBe(409);
+    expect(await resolve(t, key)).not.toBeNull();
+  });
+
+  test("pulled into a stage still rotates, and goes with the stage when it is deleted", async () => {
+    const t = await seeded();
+    const sandboxId = await machineSandbox(t, "my-mac");
+    const first = await publicKey();
+    const second = await publicKey();
+    await register(t, sandboxId, first);
+    const stageId = await t.run(async (ctx) => {
+      const projectId = await ctx.db.insert("projects", {
+        authId: "auth_owner",
+        orgId: (await ctx.db.query("orgs").first())!._id,
+        name: "demo-app",
+        slug: "demo-app",
+        updatedAt: Date.now(),
+      });
+      const stage = await ctx.db.insert("stages", {
+        authId: "auth_owner",
+        projectId: projectId,
+        name: "development",
+        kind: "development",
+        isDefault: true,
+        updatedAt: Date.now(),
+      });
+      const id = ctx.db.normalizeId("sandboxConfigs", sandboxId);
+      if (id) await ctx.db.patch(id, { projectId: projectId, stageId: stage });
+
+      return stage;
+    });
+
+    const rotated = await register(t, sandboxId, second, true);
+    expect(rotated.status).toBe(200);
+
+    await t.run(async (ctx) => {
+      const stage = await ctx.db.get(stageId);
+      if (stage) await deleteStageContents(ctx, stage);
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(
+      await t.run(async (ctx) => ctx.db.query("machineKeys").collect()),
+    ).toEqual([]);
   });
 
   test("is refused for a cloud sandbox, a stage sandbox and an unknown one", async () => {

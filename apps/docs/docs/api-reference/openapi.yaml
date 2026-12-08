@@ -2352,6 +2352,10 @@ paths:
           {
             description: "Invalid config, including a `snapshot` taken on another stage, on another account, or before snapshots recorded their stage. Refused for every caller, an account key included.",
           }
+        "409":
+          {
+            description: "The sandbox is a registered computer and the patch moves it off the `machine` provider. Revoke it with `DELETE /v1/machines/{sandboxId}` first.",
+          }
     delete:
       tags: [Sandboxes]
       summary: Delete sandbox

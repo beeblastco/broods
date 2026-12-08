@@ -316,6 +316,27 @@ describe("a registered computer", () => {
     expect((await closeOf(socket)).code).toBe(MACHINE_CLOSE.unauthorized.code);
   });
 
+  test("a login cannot stand in for it once an agent pulled its record into a stage", async () => {
+    const storage = machineStorage([], grant);
+    setStorageForTests({
+      ...storage,
+      machineKeys: {
+        ...storage.machineKeys,
+        registered: async (): Promise<boolean> => true,
+      },
+    });
+    const socket = openSocket(core());
+    let ready = false;
+    socket.onmessage = (): void => {
+      ready = true;
+    };
+    socket.onopen = (): void =>
+      socket.send(JSON.stringify({ type: "hello", sandbox: "prod-mac" }));
+
+    expect((await closeOf(socket)).code).toBe(MACHINE_CLOSE.unauthorized.code);
+    expect(ready).toBe(false);
+  });
+
   test("a proof opens one socket: replayed, stale or signed by another key it is refused", async () => {
     const server = core();
     const proof = await machineKeyProof();

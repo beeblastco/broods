@@ -122,6 +122,8 @@ test.each(vectors)("Lean vector %# $kind", async (vector): Promise<void> => {
         connected: async (): Promise<void> => {},
         disconnected: async (): Promise<void> => {},
       },
+      machineKeys: { registered: async (): Promise<boolean> => false },
+      auditLedger: { append: async (): Promise<void> => {} },
     } as unknown as Parameters<typeof setStorageForTests>[0]);
     const send = async (
       sock: Socket,

@@ -64,7 +64,14 @@ export async function handleMachineRoute(
   };
 
   if (req.method === "PUT") {
-    if (sandbox.projectId || sandbox.stageId) {
+    // A registered record an agent pulled into its stage still rotates.
+    const staged = Boolean(sandbox.projectId || sandbox.stageId);
+    const registered: boolean =
+      staged &&
+      (await ctx.runQuery(internal.account.machineKeys.registered, {
+        sandboxId: sandbox._id,
+      }));
+    if (staged && !registered) {
       return jsonError(
         409,
         "A registered computer needs an account-level sandbox, one created with POST /v1/sandboxes",

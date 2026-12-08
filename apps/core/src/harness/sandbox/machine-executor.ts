@@ -410,7 +410,6 @@ async function claimSandbox(
   const registered =
     record !== undefined &&
     pinned === undefined &&
-    record.stageId === undefined &&
     (await getStorage().machineKeys.registered(record.sandboxId));
   // Read again: a revoke or a new list since the upgrade found no connection to recheck.
   const current = pinned
@@ -506,7 +505,7 @@ async function claimSandbox(
   });
   sendReady(socket, record.sandboxId);
   // Covers a change that landed during the lookups above.
-  if (socket.data.machine) void revalidate(socket);
+  void revalidate(socket);
   const replaced = previous !== undefined && !sameInstance;
   void getStorage().auditLedger.append({
     accountId: accountId,
@@ -768,7 +767,6 @@ async function revalidate(
       auth = await resolveBearerAuth({ authorization: authorization });
       registered =
         held?.id !== undefined &&
-        held.stageId === undefined &&
         (await getStorage().machineKeys.registered(held.id));
     }
   } catch (error: unknown) {

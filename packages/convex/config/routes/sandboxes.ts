@@ -137,6 +137,19 @@ export async function handleSandboxConfigRoute(
       existingConfig,
       await req.json(),
     );
+    // Any sandboxes:write caller reaches here; only the account key may end a registration.
+    if (
+      existingConfig.provider === "machine" &&
+      patch.config.provider !== "machine" &&
+      (await ctx.runQuery(internal.account.machineKeys.registered, {
+        sandboxId: existing._id,
+      }))
+    ) {
+      return jsonError(
+        409,
+        "This sandbox is a registered computer. Revoke it with DELETE /v1/machines/{sandboxId} first.",
+      );
+    }
     // A snapshot copies another sandbox's disk: one from another scope is refused for anyone.
     if (patch.config.snapshot !== existingConfig.snapshot) {
       await ctx.runQuery(internal.sandbox.snapshots.assertInScope, {
@@ -157,15 +170,6 @@ export async function handleSandboxConfigRoute(
       encryptionIv: encrypted.iv,
       encryptionTag: encrypted.tag,
     });
-    if (
-      existingConfig.provider === "machine" &&
-      patch.config.provider !== "machine"
-    ) {
-      await ctx.runMutation(internal.account.machineKeys.revoke, {
-        accountId: accountId,
-        sandboxConfigId: existing._id,
-      });
-    }
     const updated: Doc<"sandboxConfigs"> | null = await ctx.runQuery(
       internal.runtimeLookups.sandboxConfigById,
       {

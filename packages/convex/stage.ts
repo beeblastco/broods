@@ -11,6 +11,7 @@ import {
   ensureAgentsRowForConfig,
   pushEncryptedConfigToAgentRow,
 } from "./model/agentSync";
+import { deleteMachineKeys } from "./account/machineKeys";
 import { NO_MCP_CONNECTION } from "./account/mcp";
 import { deleteAgentConfig } from "./model/agentRuntimeSecrets";
 import { accountIdForProject } from "./model/auditEvents";
@@ -368,7 +369,18 @@ export async function deleteStageContents(
     .query("sandboxConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
     .collect();
-  for (const sandbox of sandboxes) await ctx.db.delete(sandbox._id);
+  for (const sandbox of sandboxes) {
+    await deleteMachineKeys(
+      ctx,
+      await ctx.db
+        .query("machineKeys")
+        .withIndex("by_sandboxConfigId", (q) =>
+          q.eq("sandboxConfigId", sandbox._id),
+        )
+        .collect(),
+    );
+    await ctx.db.delete(sandbox._id);
+  }
 
   const workspaces = await ctx.db
     .query("workspaceConfigs")
