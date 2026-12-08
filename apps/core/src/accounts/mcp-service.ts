@@ -70,10 +70,8 @@ export async function handleMcpServiceRpc(
       return errorResponse(404, "MCP server not found");
     }
     const agents = await connectedAgents(accountId, record);
-    // Rows keep `${NAME}` refs; the agents carry them resolved at sync, as a run uses them.
-    const entry = agents[0]?.config.mcp?.[record.serverId];
     connection = {
-      ...mcpConnection(record, entry?.headers, entry?.oauth),
+      ...agentConnection(record, agents),
       sandbox: await explorerSandboxTarget(accountId, record, agents),
     };
   } else {
@@ -112,6 +110,23 @@ export async function handleMcpServiceRpc(
         durationMs: Date.now() - started,
       }),
   );
+}
+
+// Rows keep `${NAME}` refs; agents carry them resolved at sync, so use the first that does.
+function agentConnection(
+  record: McpRecord,
+  agents: AgentRecord[],
+): McpConnection {
+  for (const agent of agents) {
+    const entry = agent.config.mcp?.[record.serverId];
+    try {
+      return mcpConnection(record, entry?.headers, entry?.oauth);
+    } catch (err) {
+      if (!(err instanceof ClientError)) throw err;
+    }
+  }
+
+  return mcpConnection(record, undefined);
 }
 
 async function agentSandboxCandidate(

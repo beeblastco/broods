@@ -283,7 +283,7 @@ describe("mcp-service rpc", () => {
     expect(reservation).toEqual(agentReservation("mcp-explorer"));
   });
 
-  it("lists a row whose header is a ${NAME} ref with the agent's resolved header", async () => {
+  it("lists a row whose header is a ${NAME} ref with the first agent that resolves it", async () => {
     const row: McpRecord = {
       accountId: "acct_test",
       serverId: "mcp_1",
@@ -303,8 +303,9 @@ describe("mcp-service rpc", () => {
     const stubs: StorageStubs = {
       agents: {
         listForStage: async (): Promise<AgentRecord[]> => [
+          agentRecord("agent_c", resolved("tok-c")),
           agentRecord("agent_b", resolved("tok-b")),
-          agentRecord("agent_a", resolved("tok-a")),
+          agentRecord("agent_a", { mcp: { mcp_1: {} } }),
         ],
       },
       mcp: { getById: async (): Promise<McpRecord> => row },
@@ -312,7 +313,7 @@ describe("mcp-service rpc", () => {
     setStorageForTests(stubs as Storage);
     setMcpForTests({
       listTools: async function (connection) {
-        expect(connection.headers).toEqual({ authorization: "Bearer tok-a" });
+        expect(connection.headers).toEqual({ authorization: "Bearer tok-b" });
 
         return [{ name: "search", inputSchema: { type: "object" } }];
       },
