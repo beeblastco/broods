@@ -135,7 +135,7 @@ export class DesktopDriver {
 }
 
 export async function startDesktop(request: boolean): Promise<DesktopReport> {
-  const driver = new DesktopDriver(buildHelper());
+  const driver = new DesktopDriver(buildSwiftHelper(HELPER_NAME, helperSource));
   try {
     const display = await driver.display();
     const permissions = await driver.permissions(request);
@@ -147,30 +147,28 @@ export async function startDesktop(request: boolean): Promise<DesktopReport> {
   }
 }
 
-function buildHelper(): string {
+/** Compiles a bundled Swift helper once per source version and returns the binary's path. */
+export function buildSwiftHelper(name: string, source: string): string {
   if (process.platform !== "darwin") {
-    throw new Error("computer use is macOS only for now");
+    throw new Error(`${name} is macOS only for now`);
   }
-  const hash = createHash("sha256")
-    .update(helperSource)
-    .digest("hex")
-    .slice(0, 16);
+  const hash = createHash("sha256").update(source).digest("hex").slice(0, 16);
   const dir = join(HELPER_ROOT, hash);
-  const binary = join(dir, HELPER_NAME);
+  const binary = join(dir, name);
   if (existsSync(binary)) return binary;
   mkdirSync(dir, { recursive: true });
-  const source = join(dir, `${HELPER_NAME}.swift`);
-  writeFileSync(source, helperSource);
-  const build = spawnSync("swiftc", ["-O", "-o", binary, source], {
+  const file = join(dir, `${name}.swift`);
+  writeFileSync(file, source);
+  const build = spawnSync("swiftc", ["-O", "-o", binary, file], {
     encoding: "utf8",
   });
   if (build.error) {
     throw new Error(
-      "computer use needs the Swift compiler. Install Xcode Command Line Tools: xcode-select --install",
+      `${name} needs the Swift compiler. Install Xcode Command Line Tools: xcode-select --install`,
     );
   }
   if (build.status !== 0) {
-    throw new Error(`the desktop helper failed to build:\n${build.stderr}`);
+    throw new Error(`${name} failed to build:\n${build.stderr}`);
   }
 
   return binary;

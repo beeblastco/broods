@@ -1,28 +1,66 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { ClientError } from "./clientError";
+import { configObject, parseOr } from "./storedJson";
+
+/** What a canvas card shows for a registered computer: a machine always has its own network. */
+export const REGISTERED_COMPUTER_CARD = {
+  provider: "machine",
+  network: { mode: "allow-all" },
+};
 
 /**
- * The account-level machine sandbox behind `ref`, when a computer registered its key on it.
- * Such a record serves agents in any stage, so a canvas shows it and never moves it.
+ * The account-level machine sandbox `ref` names or identifies, when a computer registered its
+ * key on it. Such a record serves agents in any stage, so a canvas shows it and never moves it.
  */
 export async function registeredComputer(
   ctx: QueryCtx,
   accountId: Id<"accounts">,
   ref: unknown,
 ): Promise<Doc<"sandboxConfigs"> | null> {
-  const id =
-    typeof ref === "string" ? ctx.db.normalizeId("sandboxConfigs", ref) : null;
-  const row = id ? await ctx.db.get(id) : null;
-  if (!row || row.accountId !== accountId || row.stageId !== undefined) {
-    return null;
+  if (typeof ref !== "string") return null;
+  const id = ctx.db.normalizeId("sandboxConfigs", ref);
+  const rows = id
+    ? [await ctx.db.get(id)]
+    : await ctx.db
+        .query("sandboxConfigs")
+        .withIndex("by_accountId_and_name", (q) =>
+          q.eq("accountId", accountId).eq("name", ref),
+        )
+        .take(10);
+  for (const row of rows) {
+    if (!row || row.accountId !== accountId || row.stageId !== undefined) {
+      continue;
+    }
+    const key = await ctx.db
+      .query("machineKeys")
+      .withIndex("by_sandboxConfigId", (q) => q.eq("sandboxConfigId", row._id))
+      .unique();
+    if (key) return row;
   }
-  const key = await ctx.db
-    .query("machineKeys")
-    .withIndex("by_sandboxConfigId", (q) => q.eq("sandboxConfigId", row._id))
-    .unique();
 
-  return key ? row : null;
+  return null;
+}
+
+/** The ids of the registered computers that agents in `resources` list by name. */
+export async function registeredComputerIds(
+  ctx: QueryCtx,
+  accountId: Id<"accounts">,
+  resources: ReadonlyArray<{ kind: string; config?: unknown }>,
+): Promise<Record<string, string>> {
+  // No prototype, so a computer named `constructor` or `__proto__` is an ordinary key.
+  const ids: Record<string, string> = Object.create(null);
+  for (const resource of resources) {
+    const listed = parseOr(configObject, resource.config)?.sandboxes;
+    if (resource.kind !== "agent" || !Array.isArray(listed)) continue;
+    for (const ref of listed) {
+      if (typeof ref !== "string" || Object.hasOwn(ids, ref)) continue;
+      const row = await registeredComputer(ctx, accountId, ref);
+      if (row && row.name === ref) ids[ref] = row._id;
+    }
+  }
+
+  return ids;
 }
 
 /**

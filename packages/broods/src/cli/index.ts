@@ -299,6 +299,32 @@ Options:
 
 ${GLOBAL_OPTIONS}`,
   machine: `Usage: broods machine <sandbox> [options]
+       broods machine setup [name] [options]
+       broods machine <status|start|stop|uninstall>
+       broods machine agents [list | add <agentId>... | remove <agentId>...]
+
+setup turns this Mac into a computer agents reach without a terminal open. It
+asks you to approve in the browser, registers the Mac on your account under
+its own key, kept in the Secure Enclave, and installs a background service
+with a menu-bar icon. The service starts at login, reconnects by itself and
+keeps the Mac awake on power. Agents reach it once they are on its list
+(agents add) and name its sandbox id in their sandboxes. macOS only.
+
+  setup options:
+  --cwd <dir>           Working directory for commands (default: your home folder)
+  --agents <ids>        Comma-separated agent ids to serve, replacing the list
+  --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
+  --computer            Also let agents see and control the screen. macOS asks you
+                        to allow Screen Recording and Accessibility for Broods
+  --lid-closed          Also stay awake with the lid closed, on power only.
+                        Asks for your password once to install the sleep rule
+  --no-bash             Refuse bash commands, for a Mac that only hosts MCP servers
+  --no-sandbox          Run bash outside the sandbox that hides ~/.broods from agents
+  --no-menu             Do not show the menu-bar icon
+  --rotate              Replace the key of a computer already registered under this name
+  uninstall --revoke    Also revoke the registration and delete the key
+
+Without a subcommand:
 
 Connects this computer to a sandbox record whose provider is "machine". Agents
 on that sandbox run their bash tool here, as you, with your PATH and
@@ -2771,6 +2797,7 @@ async function machine(args: string[]): Promise<void> {
 
     return;
   }
+  if (await machineService(args)) return;
   const sandbox = positionalArgs(args)[0];
   if (!sandbox) {
     console.log(renderCommandHelp("machine", args));
@@ -2828,6 +2855,45 @@ async function machine(args: string[]): Promise<void> {
   }
   // Node keeps the process alive on a socket whose close the peer never answered.
   if (controller.signal.aborted) process.exit(process.exitCode ?? 0);
+}
+
+// The service subcommands. False when the first word is a sandbox name for the foreground daemon.
+async function machineService(args: string[]): Promise<boolean> {
+  const [command, ...rest] = positionalArgs(args);
+  const flags = args.filter((arg): boolean => arg !== command);
+  const service = await import("./machine-service.ts");
+  switch (command) {
+    case "setup":
+      await service.machineSetup(
+        flags,
+        optionValue(args, "--dashboard-url") ??
+          loadBroodsRuntimeConfig().dashboardUrl ??
+          DEFAULT_DASHBOARD_URL,
+      );
+      break;
+    case "serve":
+      await service.machineServe();
+      break;
+    case "status":
+      service.machineStatus();
+      break;
+    case "start":
+      service.machineStart();
+      break;
+    case "stop":
+      service.machineStop();
+      break;
+    case "uninstall":
+      await service.machineUninstall(flags);
+      break;
+    case "agents":
+      await service.machineAgents(rest);
+      break;
+    default:
+      return false;
+  }
+
+  return true;
 }
 
 async function machineDoctor(request: boolean): Promise<void> {

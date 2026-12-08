@@ -86,6 +86,7 @@ import { resolveProjectStage } from "../model/projectScope";
 import { base64UrlToBytes } from "../model/stageSessionTicket";
 import { refreshSandboxConfigsForEnvironmentVariable } from "../model/sandboxConfigSync";
 import { ClientError } from "../model/clientError";
+import { registeredComputerIds } from "../model/registeredComputers";
 import { workspaceNamespace } from "../model/workspaceRules";
 
 const PROJECT_TOUCH_INTERVAL_MS = 60_000;
@@ -1199,13 +1200,18 @@ export const syncManifestBySecretHash = internalMutation({
       resources: manifest.resources,
       envValues: envValues,
     });
+    const computerIds = await registeredComputerIds(
+      ctx,
+      account._id,
+      manifest.resources,
+    );
     const agentIds = await syncAgentResources(ctx, {
       account: account,
       projectId: projectDoc._id,
       stageId: stageDoc._id,
       resources: manifest.resources,
       workspaceIds: workspaceIds,
-      sandboxIds: sandboxIds,
+      sandboxIds: { ...computerIds, ...sandboxIds },
       policyIds: policyIds,
       mcpIds: externalIds.mcp,
       envValues: envValues,

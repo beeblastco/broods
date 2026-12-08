@@ -38,16 +38,32 @@ const LOG_CODE_WIDTH = 72;
 const RECONNECT_MAX_MS = 30_000;
 const RECONNECT_MIN_MS = 1_000;
 
+/** One thing the daemon did for an agent, or one change of its connection. */
+export interface MachineAuditEntry {
+  kind: "computer" | "connected" | "disconnected" | "exec" | "exit" | "mcp";
+  detail: string;
+  durationMs?: number;
+  exitCode?: number | null;
+}
+
 export interface MachineDaemonOptions {
+  /** Called once per command served and per connection change. */
+  audit?: (entry: MachineAuditEntry) => void;
   baseUrl: string;
+  /** False refuses every bash command, for a computer that only hosts MCP servers. */
+  bash?: boolean;
   computer?: boolean;
   /** Called per connection and per refresh; each call mints a fresh stage ticket. */
   credential: () => Promise<string>;
   cwd: string;
   force?: boolean;
+  /** Kept across restarts by a service, so it reclaims its record after a hard kill. */
+  instance?: string;
   log: (line: string) => void;
   mcpFile?: string;
   sandbox: string;
+  /** The argv that runs one bash command. Defaults to `bash -lc <code>`. */
+  shell?: (code: string) => string[];
   signal: AbortSignal;
 }
 
@@ -77,6 +93,7 @@ export function runExec(
   frame: MachineExecFrame,
   defaultCwd: string,
   signal?: AbortSignal,
+  shell: (code: string) => string[] = (code): string[] => ["bash", "-lc", code],
 ): Promise<MachineResultFrame> {
   return new Promise((resolve): void => {
     const startedAt = performance.now();
@@ -103,7 +120,8 @@ export function runExec(
     };
 
     // Its own process group, so a kill reaches every process the command started.
-    const child = spawn("bash", ["-lc", frame.code], {
+    const [command = "bash", ...args] = shell(frame.code);
+    const child = spawn(command, args, {
       cwd: frame.cwd ?? defaultCwd,
       env: { ...agentEnv(), ...frame.env },
       detached: true,
@@ -140,7 +158,7 @@ export async function runMachineDaemon(
 ): Promise<void> {
   const WebSocketImpl = resolveWebSocket();
   // Lets only this process reclaim its record after a network drop; a restart is a new daemon.
-  const instance = crypto.randomUUID();
+  const instance = options.instance ?? crypto.randomUUID();
   // MCP first: a bad file fails before the desktop helper starts.
   const mcp = options.mcpFile
     ? await openMcpHost(options.mcpFile, options.log)
@@ -242,6 +260,19 @@ class OutputBuffer {
   }
 }
 
+function bashOffResult(frame: MachineExecFrame): MachineResultFrame {
+  return {
+    type: "result",
+    id: frame.id,
+    exitCode: null,
+    stdout: "",
+    stderr: "bash is turned off on this computer\n",
+    durationMs: 0,
+    timedOut: false,
+    truncated: false,
+  };
+}
+
 function describeComputerFrame(frame: MachineComputerFrame): string {
   const parts: string[] = [frame.action];
   if (frame.coordinate) parts.push(`at ${frame.coordinate.join(",")}`);
@@ -249,6 +280,14 @@ function describeComputerFrame(frame: MachineComputerFrame): string {
   if (frame.region) parts.push(`region ${frame.region.join(",")}`);
 
   return parts.join(" ");
+}
+
+function describeMcpFrame(
+  frame: MachineMcpCallFrame | MachineMcpListFrame,
+): string {
+  return frame.type === "mcp-call"
+    ? `${frame.server}.${frame.tool}`
+    : `${frame.server} (list tools)`;
 }
 
 function hardwareSpecs(): MachineHelloFrame["specs"] {
@@ -342,6 +381,7 @@ function serveOnce(
   desktop: DesktopDriver | null,
   mcp: McpHost | null,
 ): Promise<{ code: number; reason: string }> {
+  const audit = options.audit ?? ((): void => {});
   return new Promise((resolve): void => {
     const socket = new WebSocketImpl(
       machineSocketUrl(options.baseUrl),
@@ -379,10 +419,15 @@ function serveOnce(
         Math.max((expiresAt - Date.now()) / 2, RECONNECT_MIN_MS),
       );
     };
+    let connected = false;
     const finish = (code: number, reason: string): void => {
+      if (lifetime.signal.aborted) return;
       options.signal.removeEventListener("abort", onAbort);
       clearTimeout(refresh);
       lifetime.abort();
+      if (connected) {
+        audit({ kind: "disconnected", detail: reason || `${code}` });
+      }
       resolve({ code: code, reason: reason });
     };
     options.signal.addEventListener("abort", onAbort, { once: true });
@@ -403,8 +448,10 @@ function serveOnce(
       const frame = parseCoreFrame(event.data);
       if (frame?.type === "ready") {
         // A later ready only acknowledges a fresh ticket.
-        if (refresh === undefined) {
+        if (!connected) {
+          connected = true;
           options.log(`connected as ${options.sandbox} (${frame.sandboxId})`);
+          audit({ kind: "connected", detail: frame.sandboxId });
         }
         if (frame.expiresInMs !== undefined) {
           refreshBefore(Date.now() + frame.expiresInMs);
@@ -414,6 +461,10 @@ function serveOnce(
       }
       if (frame?.type === "computer" && desktop) {
         options.log(`  ${describeComputerFrame(frame)}`);
+        audit({
+          kind: "computer",
+          detail: describeComputerFrame(frame),
+        });
         void desktop.run(frame).then((result): void => {
           if (result.error) options.log(`  error: ${result.error}`);
           send(result);
@@ -422,18 +473,35 @@ function serveOnce(
         return;
       }
       if ((frame?.type === "mcp-call" || frame?.type === "mcp-list") && mcp) {
+        audit({ kind: "mcp", detail: describeMcpFrame(frame) });
         void serveMcp(frame, mcp, options.log).then(send);
 
         return;
       }
       if (frame?.type !== "exec") return;
       options.log(`$ ${oneLine(frame.code)}`);
-      void runExec(frame, options.cwd, lifetime.signal).then((result): void => {
-        options.log(
-          `  exit ${result.exitCode ?? "none"} in ${result.durationMs}ms${result.timedOut ? " (timed out)" : ""}`,
-        );
-        send(result);
-      });
+      if (options.bash === false) {
+        audit({ kind: "exec", detail: frame.code, exitCode: null });
+        send(bashOffResult(frame));
+
+        return;
+      }
+      // Recorded before it runs, so a command that kills the daemon is still on file.
+      audit({ kind: "exec", detail: frame.code });
+      void runExec(frame, options.cwd, lifetime.signal, options.shell).then(
+        (result): void => {
+          options.log(
+            `  exit ${result.exitCode ?? "none"} in ${result.durationMs}ms${result.timedOut ? " (timed out)" : ""}`,
+          );
+          audit({
+            kind: "exit",
+            detail: oneLine(frame.code),
+            durationMs: result.durationMs,
+            exitCode: result.exitCode,
+          });
+          send(result);
+        },
+      );
     };
     // Node fires only `error`, never `close`, for a connection that fails.
     socket.onerror = (): void => finish(1006, "connection failed");
