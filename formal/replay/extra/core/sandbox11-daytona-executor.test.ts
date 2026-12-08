@@ -97,7 +97,12 @@ class DaytonaError extends Error {
   }
 }
 
-await mock.module("@daytona/sdk/v2", () => ({ DaytonaError: DaytonaError }));
+class SandboxTerminalStateError extends Error {}
+
+await mock.module("@daytona/sdk/v2", () => ({
+  DaytonaError: DaytonaError,
+  SandboxTerminalStateError: SandboxTerminalStateError,
+}));
 
 await mock.module("@daytona/sdk", () => ({
   Daytona: class {

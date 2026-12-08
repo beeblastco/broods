@@ -477,7 +477,7 @@ Credentials fall back to deployment env: `DAYTONA_API_KEY`, `DAYTONA_REGION`; `E
 | ----------------- | ------------------------------------------------------ | ----------------------------------------- | ------------------------------------------------------------------- |
 | Idle              | `idleTimeoutSeconds` to `idleExpirySeconds`, then stop | sandbox timeout with `onTimeout: "pause"` | session extended to idle past each call, 24 h cap (45 min on Hobby) |
 | Max lifetime      | not mapped; the 24 h `timeoutSeconds` stop is re-armed | not mapped                                | checked at acquire, retires and recreates                           |
-| `config.snapshot` | image name or `img_` id; a registry ref is pulled      | `template`                                | `source` snapshot for `snap_`, else image                           |
+| `config.snapshot` | image name or `img_` id; `options.image` is pulled     | `template`                                | `source` snapshot for `snap_`, else image                           |
 | Snapshot verb     | `sandbox.captureImage`, `broods-<uuid>` name           | `Sandbox.createSnapshot`                  | `sandbox.snapshot({ expiration: 0 })`                               |
 | Network           | `networkPolicy`, domain lists ignored with a warning   | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
 

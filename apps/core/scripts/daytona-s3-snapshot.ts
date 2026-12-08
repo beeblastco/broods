@@ -23,6 +23,7 @@ try {
     onLogs: (chunk: string): void => {
       process.stdout.write(chunk);
     },
+    timeoutSeconds: 1800,
   });
   const built = await daytona.v2.images.get(image.id, {
     wait: "ready",

@@ -8,7 +8,7 @@ import {
   mock,
   spyOn,
 } from "bun:test";
-import { OverloadedError } from "@daytona/sdk/v2";
+import { OverloadedError, SandboxTerminalStateError } from "@daytona/sdk/v2";
 import { parseLogStream } from "../../lambda/sandbox-log-forwarder.mjs";
 import * as planLimits from "../src/harness/plan-limits.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
@@ -86,6 +86,8 @@ const daytonaStartMock = mock(async () => {});
 const daytonaPullMock = mock(
   async (_ref: string, _options: { name: string }) => ({ id: "img_pulled" }),
 );
+const daytonaImageDeleteMock = mock(async (_id: string) => {});
+let daytonaWaitError: Error | undefined;
 const daytonaUpdateLifecycleMock = mock(
   async (_policy: Record<string, unknown>) => ({}),
 );
@@ -378,6 +380,9 @@ await mock.module("@daytona/sdk", () => ({
         ...DAYTONA_SIZE,
         start: daytonaStartMock,
         lifecyclePolicy: { timeoutAt: daytonaTimeoutAt },
+        wait: async () => {
+          if (daytonaWaitError) throw daytonaWaitError;
+        },
         updateLifecyclePolicy: daytonaUpdateLifecycleMock,
         process: { run: daytonaRunMock },
         captureImage: (options?: { name?: string }) =>
@@ -386,6 +391,7 @@ await mock.module("@daytona/sdk", () => ({
       images: {
         get: async (id: string) => ({ id: id, status: daytonaImageStatus }),
         pull: daytonaPullMock,
+        delete: daytonaImageDeleteMock,
       },
     };
   },
@@ -488,6 +494,8 @@ beforeEach(() => {
   daytonaImageStatus = "ready";
   daytonaTimeoutAt = undefined;
   daytonaPullMock.mockClear();
+  daytonaImageDeleteMock.mockClear();
+  daytonaWaitError = undefined;
   daytonaUpdateLifecycleMock.mockClear();
   vercelSnapshotMock.mockClear();
   daytonaCreateMock.mockClear();
@@ -3466,6 +3474,28 @@ describe("createSandboxExecutor", () => {
         { reservationKey: "reservation-1" },
       ),
     ).rejects.toThrow("is failed, not ready");
+    expect(daytonaImageDeleteMock).toHaveBeenCalledWith("img_1");
+  });
+
+  it("recreates a Daytona reservation whose sandbox is destroyed while starting", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-dying";
+    daytonaState = "starting";
+    daytonaWaitError = new SandboxTerminalStateError(
+      "daytona-dying",
+      "destroyed",
+    );
+
+    await createSandboxExecutor({ provider: "daytona", persistent: true }).run({
+      code: "echo ok",
+      reservationKey: "reservation-1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(daytonaCreateMock).toHaveBeenCalledTimes(1);
   });
 
   it("re-arms a Daytona sandbox's wall-clock stop once half of it is spent", async () => {

@@ -8,6 +8,7 @@ import {
   type NetworkPolicyInput,
   type ProcessResult,
   type Sandbox,
+  SandboxTerminalStateError,
 } from "@daytona/sdk/v2";
 import { optionalEnv } from "../../shared/env.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
@@ -69,6 +70,7 @@ import {
 } from "./utils.ts";
 
 const SNAPSHOT_TIMEOUT_SECONDS = 300;
+const IMAGE_PULL_TIMEOUT_SECONDS = 600;
 // Covers create and setup around the command; the platform deletes a leaked ephemeral sandbox.
 const EPHEMERAL_SETUP_SECONDS = 300;
 // Daytona caps its wall-clock stop per plan (24 h on the plan tested); a busy sandbox re-arms it.
@@ -251,6 +253,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       timeoutSeconds: SNAPSHOT_TIMEOUT_SECONDS,
     });
     if (captured.status !== "ready") {
+      // Nothing records an image that is not ready, so nothing else would delete it.
+      await daytonaClient(this.#config)
+        .images.delete(image.id)
+        .catch(() => {});
       throw new Error(`Daytona image ${name} is ${captured.status}, not ready`);
     }
 
@@ -451,7 +457,13 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       case "starting":
       case "creating":
       case "queued":
-        await sandbox.wait();
+        await sandbox.wait().catch((error: unknown): never => {
+          // A sandbox destroyed while starting is gone, so the caller recreates it.
+          if (error instanceof SandboxTerminalStateError) {
+            throw new SandboxGoneError(error.message);
+          }
+          throw error;
+        });
         break;
       case "pausing":
         await sandbox.wait({ until: "paused" });
@@ -703,7 +715,10 @@ async function pulledImageName(
   image: string,
 ): Promise<string> {
   const name = `broods-${createHash("sha256").update(image).digest("hex").slice(0, 24)}`;
-  await client.images.pull(image, { name: name });
+  await client.images.pull(image, {
+    name: name,
+    timeoutSeconds: IMAGE_PULL_TIMEOUT_SECONDS,
+  });
 
   return name;
 }
