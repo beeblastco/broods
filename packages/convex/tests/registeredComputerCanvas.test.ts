@@ -47,6 +47,23 @@ test("a deploy draws a registered computer the agent lists by id and leaves it a
   expect((await computerRow(t, computerId))?.stageId).toBeUndefined();
 });
 
+test("a deploy that lists a registered computer by name stores its id and draws it", async () => {
+  const t = convexTest(schema, modules);
+  const { computerId } = await seed(t);
+
+  await deploy(t, "my-mac");
+
+  const stored = await t.run(
+    async (ctx) => (await ctx.db.query("agentConfigs").first())!,
+  );
+  const { nodes } = await layout(t);
+  expect(JSON.stringify(stored)).toContain(computerId);
+  expect(
+    nodes.find((node) => node.data.label === "my-mac")?.data.resourceId,
+  ).toBe(computerId);
+  expect((await computerRow(t, computerId))?.stageId).toBeUndefined();
+});
+
 test("the stage reads a registered computer's connection and saves its card untouched", async () => {
   const t = convexTest(schema, modules);
   workosTest.register(t);
@@ -245,7 +262,7 @@ async function seed(
   });
 }
 
-async function deploy(t: T, computerId: Id<"sandboxConfigs">): Promise<void> {
+async function deploy(t: T, computerRef: string): Promise<void> {
   await t.mutation(internal.cli.sync.syncManifestBySecretHash, {
     secretHash: SECRET_HASH,
     manifest: {
@@ -259,7 +276,7 @@ async function deploy(t: T, computerId: Id<"sandboxConfigs">): Promise<void> {
           config: {
             model: { provider: "deepseek", modelId: "deepseek-v4-flash" },
             agent: { system: "You are a helpful assistant." },
-            sandboxes: [computerId],
+            sandboxes: [computerRef],
           },
         },
       ],

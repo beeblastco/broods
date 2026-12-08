@@ -420,8 +420,8 @@ function indexExistingCanvas(
   };
 }
 
-// An agent lists a registered computer by its sandbox id. The canvas draws it as a sandbox of
-// that name, unless the project declares one with the same name.
+// An agent lists a registered computer by its name or sandbox id. The canvas draws it as a
+// sandbox of that name, unless the project declares one with the same name.
 async function withRegisteredComputers(
   ctx: MutationCtx,
   options: {
