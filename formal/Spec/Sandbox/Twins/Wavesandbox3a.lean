@@ -245,7 +245,8 @@ private def workdirToggle (label : String) (call : Json) : Prog Json := do
 /-- `WorkdirSandboxExecutor.snapshot`. -/
 private def workdirSnapshot (call : Json) : Prog Json := do
   let some _ ← reserved (Twin.callArg call 0)
-    | Prog.throwError "Error" "no reserved workdir sandbox to snapshot for this workspace"
+    | Prog.fail (← Prog.effect "new ClientError"
+        [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
   let data ← Prog.effect "sandbox.snapshot"
   let configString (key : String) : Prog Json := Prog.effect "configString" [field data key]
   let first ← configString "id"
@@ -278,37 +279,41 @@ private def workdirInstanceInfo (call : Json) : Prog Json := do
 private def workdirRecordError (call : Json) : Prog Json :=
   Prog.effect "configString" [field (Twin.field (Twin.callArg call 0) "data") "error"]
 
-/-- The three-way wait that both harness sessions' `runCommand` ends with. -/
+/-- Both harness sessions' `runCommand`: spawn, then the process collects its own output. -/
 private def runCommand (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   abortCheck options
   let process ← Prog.effect "this.spawnCommand" [options]
-  if field options "abortSignal" != Twin.undefinedJson then
-    return ← Prog.unsupported "Promise.all can reject with reads still pending, which par cannot express"
-  let outcomes ← Prog.all
-    [("readHarnessStream", [Twin.field process "stdout"]),
-     ("readHarnessStream", [Twin.field process "stderr"]),
-     ("process.wait", [])]
-  match outcomes with
-  | [.ok stdout, .ok stderr, .ok result] =>
-    return obj [("exitCode", field result "exitCode"), ("stdout", stdout), ("stderr", stderr)]
-  | [.threw error _, _, _] | [_, .threw error _, _] | [_, _, .threw error _] => Prog.fail error
-  | _ => Prog.unsupported "a stream never finished"
+  let _ := process
+  Prog.effect "process.collect"
+
+/-- `HARNESS_FILE_MAX_BYTES` in `harness-shell-process.ts`. -/
+private def harnessFileMaxBytes : Nat := 25 * 1024 * 1024
 
 /-- `WorkdirHarnessSession.readFile`. -/
 private def workdirReadFile (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   abortCheck options
   let path := str (← Prog.effect "shellQuote" [field options "path"])
+  let max := harnessFileMaxBytes
   let result ← Prog.effect "this.#sandbox.exec"
-    [toJson (s!"if [ -f {path} ]; then base64 < {path} | tr -d '\\n'; " ++
+    [toJson (s!"if [ -f {path} ]; then s=$(stat -L -c %s {path}); if [ \"$s\" -gt {max} ]; " ++
+      s!"then echo \"$s\"; exit 46; fi; head -c {max + 1} {path} | base64 | tr -d '\\n'; " ++
       s!"elif [ ! -e {path} ]; then exit 44; else exit 45; fi")]
   abortCheck options
   let exitCode := num? (field result "exit_code")
   if exitCode == some 44 then return Json.null
+  if exitCode == some 46 then
+    let some size := (jsTrim (str (field result "stdout"))).toNat?
+      | Prog.unsupported "a size the stat printed that is not a whole number"
+    return ← Prog.fail (← Prog.effect "new SandboxFileTooLargeError"
+      [field options "path", toJson size, toJson max])
   if exitCode != some 0 then
     Prog.fail (← Prog.effect "workdirError" [toJson "read file", result])
-  return bytesJson (base64Decode (jsTrim (str (field result "stdout"))))
+  let bytes := base64Decode (jsTrim (str (field result "stdout")))
+  if bytes.length > max then
+    return ← Prog.throwError "Error" s!"{str (field options "path")} changed while it was being read"
+  return bytesJson bytes
 
 /-- The base64 of `Buffer.from(options.content)` when the content is bytes. -/
 private def contentBase64 (options : Json) : Prog String :=
@@ -374,6 +379,10 @@ private def readChunks (options : Json) :
     let stamp := str (field chunk "stamp")
     if chunk == .null || (first.isSome && first != some stamp) then
       Prog.throwError "Error" s!"{str path} changed while it was being read"
+    if let some size := ((stamp.splitOn " ").headD "").toNat? then
+      if size > harnessFileMaxBytes then
+        return ← Prog.fail (← Prog.effect "new SandboxFileTooLargeError"
+          [path, toJson size, toJson harnessFileMaxBytes])
     let some encoded := ((field chunk "bytes").getObjVal? "$bytes").toOption
       | Prog.unsupported "chunk bytes were too large to record"
     let bytes := base64Decode (str encoded)
@@ -645,7 +654,7 @@ private def skipQueue : Json := Json.mkObj [("skipQueue", toJson true)]
 /-- `setSandboxInstanceSpecs`: a failed mirror write is only logged. -/
 private def setSandboxInstanceSpecs (call : Json) : Prog Json := do
   let _ ← Prog.attempt "adminMutation"
-    [toJson "sandbox.instances.setSpecs",
+    [(Json.mkObj [("$convexFunction", toJson "sandbox/instances:setSpecs")]),
      obj [("accountId", Twin.callArg call 0), ("reservationKey", Twin.callArg call 1),
        ("externalId", Twin.callArg call 2), ("specs", Twin.callArg call 3)],
      skipQueue]
@@ -655,7 +664,7 @@ private def setSandboxInstanceSpecs (call : Json) : Prog Json := do
 private def setSandboxInstanceStatus (call : Json) : Prog Json := do
   let options := Twin.callArg call 3
   let outcome ← Prog.attempt "adminMutation"
-    [toJson "sandbox.instances.setStatus",
+    [(Json.mkObj [("$convexFunction", toJson "sandbox/instances:setStatus")]),
      obj [("accountId", Twin.callArg call 0), ("reservationKey", Twin.callArg call 1),
        ("status", Twin.callArg call 2),
        ("observed", toJson (field options "observed" == toJson true)),
@@ -668,7 +677,7 @@ private def setSandboxInstanceStatus (call : Json) : Prog Json := do
 /-- `sandboxInstanceIsControllable`. -/
 private def sandboxInstanceIsControllable (call : Json) : Prog Json := do
   let answer ← Prog.effect "adminQuery"
-    [toJson "sandbox.instances.isControllable",
+    [(Json.mkObj [("$convexFunction", toJson "sandbox/instances:isControllable")]),
      obj [("accountId", Twin.callArg call 0), ("sandboxConfigId", Twin.callArg call 1),
        ("reservationKey", Twin.callArg call 2)]]
   return toJson (answer == toJson true)
@@ -677,7 +686,7 @@ private def sandboxInstanceIsControllable (call : Json) : Prog Json := do
 private def recordSandboxBurst (call : Json) : Prog Json := do
   let totals := Twin.callArg call 2
   let outcome ← Prog.attempt "adminMutation"
-    [toJson "sandbox.instances.recordBurst",
+    [(Json.mkObj [("$convexFunction", toJson "sandbox/instances:recordBurst")]),
      obj [("accountId", Twin.callArg call 0), ("externalId", Twin.callArg call 1),
        ("vcpuSeconds", field totals "vcpuSeconds"), ("gbSeconds", field totals "gbSeconds")],
      skipQueue]
@@ -688,7 +697,7 @@ private def recordSandboxBurst (call : Json) : Prog Json := do
 /-- `findSandboxSnapshot`. -/
 private def findSandboxSnapshot (call : Json) : Prog Json :=
   Prog.effect "adminQuery"
-    [toJson "sandbox.snapshots.findByImage",
+    [(Json.mkObj [("$convexFunction", toJson "sandbox/snapshots:findByImage")]),
      obj (whenTruthy "accountId" (Twin.callArg call 0) ++
        [("externalImageId", Twin.callArg call 1)])]
 
@@ -697,7 +706,7 @@ private def upsertSandboxSnapshot (call : Json) : Prog Json := do
   let input := Twin.callArg call 0
   let copied := ["accountId", "scope", "name", "provider", "baseImage", "externalImageId"]
   let _ ← Prog.effect "adminMutation"
-    [toJson "sandbox.snapshots.upsert",
+    [(Json.mkObj [("$convexFunction", toJson "sandbox/snapshots:upsert")]),
      obj (copied.map (fun key => (key, field input key)) ++
        whenTruthy "status" (field input "status"))]
   return undef

@@ -790,8 +790,7 @@ private def readS3Body (call : Json) : Prog Json := do
   if !undef maxBytes && (undef length || length.getInt?.toOption.getD 0 > limit) then
     let _ ← Prog.effect "result.Body.transformToWebStream"
     let _ ← Prog.effect "result.Body.transformToWebStream().cancel"
-    return ← Prog.throwError "Error" ("S3 object " ++ str key ++ " is " ++
-      (if undef length then "an unknown number of" else length.compress) ++ " bytes, over the " ++ maxBytes.compress ++ " byte limit")
+    return ← Prog.fail (← Prog.effect "new S3ObjectTooLargeError" [key, length, maxBytes])
   return body
 
 private def retryableDeleteCodes : List String := ["InternalError", "ServiceUnavailable", "SlowDown"]
@@ -1174,7 +1173,14 @@ private def spokenContents (call : Json) : Prog Json := do
   if !truthy config || !(str mediaType).startsWith "audio/" then return .null
   let native ← Prog.effect "acceptsNativeMedia" [field (field config "model") "provider", mediaType]
   if truthy native then return .null
-  let bytes ← Prog.catchFail (Prog.effect "workspaceMediaBytes" [ws, rel]) (fun _ => pure Twin.undefinedJson)
+  let bytes ← Prog.catchFail (Prog.effect "workspaceMediaBytes" [ws, rel]) fun cause => do
+    let error := field cause "$error"
+    if field error "$class" == toJson "S3ObjectTooLargeError" then
+      let cap := (field (field error "fields") "maxBytes").getNat?.toOption.getD 0
+      if cap % (1024 * 1024) != 0 then return ← Prog.unsupported "a read cap that is not whole MB"
+      let _ ← Prog.effect "toolError"
+        [toJson s!"Error: {str rel} is over the {cap / 1024 / 1024} MB of audio the read tool transcribes"]
+    pure Twin.undefinedJson
   if !truthy bytes then return .null
   let transcript ← Prog.effect "transcribeAudio" [config, bytes, toJson (2 : Nat)]
   if field transcript "status" != toJson "transcribed" then
@@ -1314,6 +1320,7 @@ private def releaseOnProvider (call : Json) : Prog Json := do
     (fun error => do
       let _ ← Prog.effect "toErrorMessage" [error]
       pure Json.null)
+  if !truthy target then return Json.null
   if !truthy (field target "externalId") then return Twin.undefinedJson
   let configs ← Prog.effect "releaseCandidates" [provider, Twin.callArg call 2, field target "instance"]
   for config in items configs do

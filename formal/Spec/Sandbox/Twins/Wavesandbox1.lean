@@ -1070,7 +1070,7 @@ private def readFileChunk (call : Json) : Prog Json := do
   let signal := Twin.callArg call 3
   let q := text (← Prog.effect "shellQuote" [path])
   let result ← Prog.effect "executor.exec"
-    [toJson s!"if [ -f {q} ]; then stat -c '%s %i %z' {q}; tail -c +{offset + 1} {q} | head -c 184320 | base64 | tr -d '\\n'; elif [ ! -e {q} ]; then exit 44; else exit 45; fi",
+    [toJson s!"if [ -f {q} ]; then stat -L -c '%s %i %z' {q}; tail -c +{offset + 1} {q} | head -c 184320 | base64 | tr -d '\\n'; elif [ ! -e {q} ]; then exit 44; else exit 45; fi",
      if truthy signal then Json.mkObj [("abortSignal", signal)] else voidJson]
   let code := get result "exitCode"
   if code == toJson (44 : Nat) then return .null
@@ -1205,14 +1205,12 @@ private def verifyTerminalToken (call : Json) : Prog Json := do
       match Rt.intOf value with
       | some whole =>
         if whole.natAbs > 9007199254740991 || Rt.numLe value nowValue then return toJson false
+        let macText ← Prog.effect "mac" [apiKey, Twin.callArg call 2, .num value]
         let outcomes ← Prog.all
           [("crypto.subtle.digest", [toJson "SHA-256", byteJson signature.toUTF8]),
-           ("mac", [apiKey, Twin.callArg call 2, .num value])]
+           ("crypto.subtle.digest", [toJson "SHA-256", byteJson (text macText).toUTF8])]
         match outcomes with
-        | [.ok given, .ok macText] =>
-          let expected ← Prog.effect "crypto.subtle.digest"
-            [toJson "SHA-256", byteJson (text macText).toUTF8]
-          Prog.effect "timingSafeEqual" [given, expected]
+        | [.ok given, .ok expected] => Prog.effect "timingSafeEqual" [given, expected]
         | _ => Prog.unsupported "a failed digest has no recording"
       | none => return toJson false
     | _, _ => return toJson false
@@ -1429,7 +1427,8 @@ private def workdirConnection (call : Json) : Prog Json := do
       "workdir sandbox requires config.options.workdirUrl or the WORKDIR_URL environment variable"
   let customKey ← Prog.effect "configString" [get options "apiKey"]
   if truthy customUrl && !truthy customKey then
-    return ← Prog.throwError "Error" "config.options.apiKey is required when config.options.workdirUrl is set"
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [toJson "config.options.apiKey is required when config.options.workdirUrl is set"])
   let apiKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "WORKDIR_API_KEY"] else pure customKey
   return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson ""))]
 
@@ -1611,7 +1610,7 @@ private def removeAttempts (args : Json) : List Nat → Prog Json
   | delay :: rest => do
     let _ ← Prog.effect "Bun.sleep" [toJson delay]
     match ← Prog.attempt "adminMutation"
-        [toJson "sandbox.instances.remove", args, Json.mkObj [("skipQueue", toJson true)]] with
+        [(Json.mkObj [("$convexFunction", toJson "sandbox/instances:remove")]), args, Json.mkObj [("skipQueue", toJson true)]] with
     | .ok _ => pure voidJson
     | .threw _ _ => if rest.isEmpty then pure voidJson else removeAttempts args rest
     | .pending => Prog.unsupported "the mutation never settled"

@@ -97,7 +97,8 @@ private def e2bSnapshot (call : Json) : Prog Json := do
   let externalId ← if truthy key then Prog.effect "getSandboxExternalId" [jsStr "e2b", key]
     else pure .null
   if !truthy externalId then
-    return ← fail "no reserved e2b sandbox to snapshot for this sandbox"
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [jsStr "no reserved e2b sandbox to snapshot for this sandbox", jsStr "not_found"])
   let _ ← Prog.effect "e2bModule"
   let options ← Prog.effect "e2bApiOptions" [cfg]
   let snapshot ← Prog.effect "Sandbox.createSnapshot" [externalId, options]
@@ -412,7 +413,8 @@ private def workerMeter (cfg request duration : Json) : Prog Unit := do
 
 private def minNat (a b : Nat) : Nat := if a < b then a else b
 
-/-- `#exec`. An answer from the Worker means the command ran, so a failure with one is metered. -/
+/-- `#exec`. A Worker answer of 409, 413 or 500 (`RAN_STATUSES`) means the isolate ran, so it is
+metered. -/
 private def workerExec (cfg request : Json) (id : String) (persist : Bool) : Prog Json := do
   let some seconds := wholeNumber (field request "timeoutSeconds")
     | Prog.unsupported "a fractional timeout"
@@ -440,7 +442,10 @@ private def workerExec (cfg request : Json) (id : String) (persist : Bool) : Pro
       workerMeter cfg request (field result "duration_ms")
       return result)
     fun error => do
-      if field (field error "$error") "$class" == jsStr "PlatformWorkerError" then
+      let failure := field error "$error"
+      let status := field (field failure "fields") "status"
+      if field failure "$class" == jsStr "PlatformWorkerError" &&
+          [409, 413, 500].any (fun code => status == toJson (code : Nat)) then
         let now ← Prog.effect "Date.now"
         let elapsed := (now.getInt?.toOption.getD 0) - (startedAt.getInt?.toOption.getD 0)
         workerMeter cfg request (toJson elapsed)
