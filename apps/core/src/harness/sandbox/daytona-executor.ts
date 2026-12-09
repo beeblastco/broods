@@ -205,6 +205,11 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     );
   }
 
+  // Reconnecting restores the idle stop once no job is left alive.
+  async jobFinished(request: SandboxJobRequest): Promise<void> {
+    await this.#reserved(request);
+  }
+
   async jobLogs(request: SandboxJobRequest): Promise<SandboxJobLogs> {
     const bytes = request.outputLimitBytes ?? 64 * 1024;
     const { sandbox, jobsDir } = await this.#reserved(request);
@@ -240,6 +245,12 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       (await getSandboxExternalId("daytona", key));
     if (!externalId) return;
     if (this.#config.options && "apiUrl" in this.#config.options) {
+      // A v2 id is a Daytona Cloud sandbox of another config, so the cleanup tries the next one.
+      if (externalId.startsWith("sbx_")) {
+        throw new ClientError(
+          "a config with a removed apiUrl cannot release a Daytona Cloud sandbox",
+        );
+      }
       // It lives on the account's own Daytona, which SDK 2.x cannot reach; its key stays unsent.
       logWarn("daytona sandbox on a removed apiUrl forgotten, not deleted", {
         externalId: externalId,
