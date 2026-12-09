@@ -109,7 +109,8 @@ structure Job where
   deriving DecidableEq, Repr
 
 /-- `isSpentOneShot`: the run fired as a one-shot and the job still names a time at or before its
-start. A reschedule to a new `at(...)` must name a future time, so it keeps the job. -/
+start. An active job's edit to a new `at(...)` must name a future time, so it keeps the job; a
+paused job's new time is not checked, so a past one is spent at settlement. -/
 def spent (job : Job) (run : Run) : Bool :=
   run.oneShot && match job.fireAt with
     | some t => decide (t ≤ run.startedAt)

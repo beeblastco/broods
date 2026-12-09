@@ -36,6 +36,12 @@ export const suite: Suite = {
       replace: 'return schedule.kind === "at";',
     },
     {
+      name: "a spent one shot is kept",
+      file: "packages/convex/agent/crons.ts",
+      find: "if (cron && isSpentOneShot(cron, run)) {",
+      replace: "if (false) {",
+    },
+    {
       name: "a failed cron turn is recorded as completed",
       file: "apps/core/src/harness/handler.ts",
       find: "await crons.failRun(",

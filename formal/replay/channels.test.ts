@@ -256,24 +256,50 @@ interface CronSpentInput {
   fireAt: number | null;
 }
 
-// Runs the real `isSpentOneShot` on a job whose schedule is `at(fireAt)`, or recurring for null.
+// Runs the real `settleRun` on a started run of a job whose schedule is `at(fireAt)`, or recurring
+// for null, and answers whether it deleted the job.
 async function replayCronSpent(input: CronSpentInput): Promise<boolean> {
-  const { isSpentOneShot } = await sourceFunctions<{
-    isSpentOneShot: (cron: unknown, run: unknown) => boolean;
-  }>("packages/convex/agent/crons.ts", ["isSpentOneShot"], {
+  const deleted: unknown[] = [];
+  const { settleRun } = await sourceFunctions<{
+    settleRun: (ctx: unknown, ids: object, outcome: object) => Promise<null>;
+  }>("packages/convex/agent/crons.ts", ["settleRun", "isSpentOneShot"], {
+    ClientError: Error,
+    deleteRunWaits: async (): Promise<void> => {},
+    deleteCron: async (_ctx: unknown, cron: unknown): Promise<void> => {
+      deleted.push(cron);
+    },
     translateScheduleExpression: (expression: string): object =>
       expression === "recurring"
         ? { kind: "cron" }
         : { kind: "at", timestamp: Number(expression) },
   });
-
-  return isSpentOneShot(
-    {
+  const rows: Record<string, object> = {
+    run: {
+      accountId: "a",
+      cronId: "cron",
+      status: "started",
+      oneShot: input.oneShot,
+      startedAt: input.startedAt,
+    },
+    cron: {
+      lastRunId: "run",
       scheduleExpression:
         input.fireAt === null ? "recurring" : String(input.fireAt),
     },
-    { oneShot: input.oneShot, startedAt: input.startedAt },
+  };
+  const ctx = {
+    db: {
+      get: async (id: string): Promise<object | undefined> => rows[id],
+      patch: async (): Promise<void> => {},
+    },
+  };
+  await settleRun(
+    ctx,
+    { accountId: "a", cronId: "cron", runId: "run" },
+    { status: "completed" },
   );
+
+  return deleted.length > 0;
 }
 
 // Runs the real `deadRunOutcome` with its own constants, on a database answering from the vector.

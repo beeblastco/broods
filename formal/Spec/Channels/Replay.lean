@@ -106,7 +106,8 @@ def vectors : List Json := Id.run do
       out := out ++ [vector "cronSpent"
         (Json.mkObj [("oneShot", toJson oneShot), ("startedAt", toJson base),
           ("fireAt", match fireAt with | some t => toJson t | none => Json.null)])
-        (toJson (CronLifecycle.spent { id := 1, fireAt := fireAt } fired))]
+        (toJson (CronLifecycle.finishRun .completed fired
+          { runs := [fired], jobs := [{ id := 1, fireAt := fireAt }] }).jobs.isEmpty)]
   return out
 end Spec.Channels
 
