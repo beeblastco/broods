@@ -329,7 +329,7 @@ export function MonitoringPanel({
                   colSpan={4}
                   className="h-32 text-center text-xs text-muted-foreground"
                 >
-                  {entries.length === 0 || hasOlder
+                  {entries.length === 0 || end.shownHistory === "loading"
                     ? emptyStreamMessage(
                         end.shownHistory,
                         error,

@@ -138,7 +138,7 @@ export function SandboxInstancesStandIn(): React.JSX.Element {
   const filler = Number(useSearchParams().get("rows") ?? 0);
   const instances = [
     ...INSTANCES,
-    ...Array.from({ length: filler }, (_, index) =>
+    ...Array.from({ length: filler }, (_, index): Doc<"sandboxInstances"> =>
       instance(`f${index}`, {
         name: `filler-${index}`,
         provider: "e2b",

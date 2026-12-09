@@ -994,7 +994,7 @@ export function TracingPanel({
           onSelect={pickTask}
           onToggleStack={toggleStack}
           emptyMessage={
-            entries.length === 0 || hasOlder
+            entries.length === 0 || end.shownHistory === "loading"
               ? emptyStreamMessage(
                   end.shownHistory,
                   error,

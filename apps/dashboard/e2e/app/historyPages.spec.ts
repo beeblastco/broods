@@ -187,6 +187,7 @@ test("a history response without a matching range is not accepted as a page", as
           ...(attempt === 3
             ? { error: "Backend returned partial history" }
             : {}),
+          ...(attempt < 4 ? { nextTo: Date.now() - 2000 } : {}),
         }),
       );
     });
