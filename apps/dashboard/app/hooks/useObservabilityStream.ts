@@ -93,6 +93,36 @@ const STREAM_CACHE = new Map<
 >();
 const STREAM_CACHE_MAX_KEYS = 8;
 
+/** How a history list ends: loaded rows show without the socket, an older page needs it live. */
+export function historyEnd({
+  status,
+  history,
+  hasOlder,
+  remaining,
+}: {
+  status: ObservabilityStreamStatus;
+  history: ObservabilityHistoryStatus;
+  hasOlder: boolean;
+  remaining: number;
+}): {
+  more: boolean;
+  canLoad: boolean;
+  failed: boolean;
+  loading: boolean;
+  shownHistory: ObservabilityHistoryStatus;
+} {
+  const live = status === "live";
+  const walking = live && hasOlder && history === "loaded";
+
+  return {
+    more: remaining > 0 || hasOlder,
+    canLoad: remaining > 0 || walking,
+    failed: live && hasOlder && history === "failed" && remaining === 0,
+    loading: history === "loading",
+    shownHistory: walking ? "loading" : history,
+  };
+}
+
 export function useObservabilityStream(
   options: UseObservabilityStreamOptions & { stream: "logs" },
 ): UseObservabilityStreamResult<ObservabilityLogEntry>;

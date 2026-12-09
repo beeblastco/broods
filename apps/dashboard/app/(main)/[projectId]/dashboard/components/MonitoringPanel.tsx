@@ -11,10 +11,12 @@ import { StatusDot, type StatusTone } from "@/app/components/StatusDot";
 import { Button } from "@/app/components/ui/button";
 import {
   entryKey,
+  historyEnd,
   isTraceId,
   useObservabilityStream,
   type ObservabilityLogEntry,
 } from "@/app/hooks/useObservabilityStream";
+import { DataTableFooter } from "@/app/components/DataTable";
 import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
@@ -31,7 +33,7 @@ import { cn } from "@/app/lib/utils";
 import { ArrowUpRight } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { usePathname, useSearchParams } from "next/navigation";
-import { memo, useDeferredValue, useMemo, useState } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
 import {
   emptyStreamMessage,
   ObservabilityToolbar,
@@ -205,6 +207,16 @@ export function MonitoringPanel({
 
   const visible = filtered.slice(0, visibleCount);
   const remaining = filtered.length - visible.length;
+  const loadMore = useCallback((): void => {
+    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    else loadOlder();
+  }, [remaining, loadOlder]);
+  const end = historyEnd({
+    status: status,
+    history: history,
+    hasOlder: hasOlder,
+    remaining: remaining,
+  });
   const selectedTraceId =
     selected && isTraceId(selected.traceId) ? selected.traceId : null;
 
@@ -317,14 +329,12 @@ export function MonitoringPanel({
                   colSpan={4}
                   className="h-32 text-center text-xs text-muted-foreground"
                 >
-                  {entries.length === 0
+                  {entries.length === 0 || end.shownHistory === "loading"
                     ? emptyStreamMessage(
-                        history,
+                        end.shownHistory,
                         error,
                         "logs",
-                        hasOlder
-                          ? "this page; load older results to continue"
-                          : "selected range",
+                        "selected range",
                       )
                     : "No loaded logs match the current filters."}
                   {entries.length === 0 &&
@@ -344,20 +354,17 @@ export function MonitoringPanel({
           </tbody>
         </table>
         <LoadMore
+          more={end.more}
+          canLoad={end.canLoad}
+          failed={end.failed}
+          loading={end.loading}
+          label={filtered.length === 0 ? "" : "Loading older logs…"}
+          onLoad={loadMore}
+        />
+        <DataTableFooter
           shown={filtered.length}
           total={entries.length}
           noun={["line", "lines"]}
-          pageSize={PAGE_SIZE}
-          remaining={remaining}
-          hasOlder={hasOlder}
-          loading={history === "loading"}
-          onLoad={() => {
-            if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
-            else {
-              setVisibleCount((count) => count + PAGE_SIZE);
-              loadOlder();
-            }
-          }}
         />
       </DetailSplit>
     </div>
