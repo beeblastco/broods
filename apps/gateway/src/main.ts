@@ -134,7 +134,7 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
         return jsonError(403, "Origin is not allowed");
       }
       // Node's built-in WebSocket reads Bun's deflated frames as empty text.
-      // Only a browser sends an Origin, so only a browser gets them.
+      // Browsers always send an Origin and SDK clients do not, so only browsers get them.
       const compress = request.headers.has("origin");
       const ip = clientIp(request, server.requestIP(request)?.address);
       if (config.authFailureLimiter.blocked(ip)) {
