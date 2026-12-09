@@ -3079,8 +3079,11 @@ describe("createSandboxExecutor", () => {
 
     daytonaRunMock
       .mockImplementationOnce(answer("0\n"))
+      .mockImplementationOnce(answer("0\n"))
       .mockImplementationOnce(answer("done 0\n"));
-    await executor.jobStatus(ref);
+    expect(await executor.jobStatus(ref)).toMatchObject({
+      state: "completed",
+    });
     expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
       idleExpirySeconds: 900,
       onIdleTimeout: "stop",

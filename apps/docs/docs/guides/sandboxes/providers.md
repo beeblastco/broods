@@ -88,9 +88,9 @@ export const box = defineSandbox({
 - TypeScript files are not transpiled. Run compiled JavaScript, and call `python3` explicitly.
 - `options.s3Endpoint` must be a public `https` URL.
 
-| Symptom                                                           | Fix                                                                                                 |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `Daytona cannot place a sandbox in the selected region right now` | Daytona is out of capacity there. Retry, pick another `options.region`, or set a `fallbackProvider` |
+| Symptom                                                           | Fix                                                                                                                              |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `Daytona cannot place a sandbox in the selected region right now` | Daytona is out of capacity there. Retry or pick another `options.region`; an ephemeral sandbox can also set a `fallbackProvider` |
 
 ## `e2b`
 
