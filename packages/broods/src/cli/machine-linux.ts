@@ -38,11 +38,14 @@ export function bwrapShell(
   home: string,
   runtimeDir: string | undefined,
 ): string[] {
+  // Made first: a folder that does not exist yet would let an agent create it unlocked.
   const readOnly = [
-    join(home, ".config", "systemd"),
-    join(home, ".config", "environment.d"),
-    join(home, ".local", "share", "systemd"),
-  ].filter((path): boolean => existsSync(path));
+    join(configHome(home), "systemd"),
+    join(configHome(home), "environment.d"),
+    join(process.env.XDG_DATA_HOME || join(home, ".local", "share"), "systemd"),
+  ];
+  for (const path of readOnly)
+    mkdirSync(path, { recursive: true, mode: 0o700 });
   const bus = runtimeDir ? join(runtimeDir, "bus") : undefined;
   const manager = runtimeDir ? join(runtimeDir, "systemd") : undefined;
 
@@ -215,7 +218,11 @@ export function tpmPublicKey(keyFile: string): string {
 
 /** The folder systemd reads this user's units from. */
 export function unitFolder(home = homedir()): string {
-  return join(home, ".config", "systemd", "user");
+  return join(configHome(home), "systemd", "user");
+}
+
+function configHome(home: string): string {
+  return process.env.XDG_CONFIG_HOME || join(home, ".config");
 }
 
 function load(

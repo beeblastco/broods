@@ -333,7 +333,12 @@ export function machineStatus(): void {
   const config = readConfig();
   const loaded = serviceLoaded();
   const status = readStatus();
-  const state = loaded ? (status?.state ?? "starting") : "stopped";
+  // A saved state is stale while systemd waits to restart a crashed service.
+  const state = !loaded
+    ? "stopped"
+    : serviceRunning()
+      ? (status?.state ?? "starting")
+      : "starting";
   console.log(
     [
       `${config.sandbox} (${config.sandboxId}) on ${config.baseUrl}`,
@@ -777,6 +782,12 @@ function serviceLoaded(): boolean {
   return LINUX
     ? systemctl(["is-enabled", "--quiet", SYSTEMD_UNIT]).status === 0
     : launchctl(["print", serviceTarget()]).status === 0;
+}
+
+function serviceRunning(): boolean {
+  return LINUX
+    ? systemctl(["is-active", "--quiet", SYSTEMD_UNIT]).status === 0
+    : serviceLoaded();
 }
 
 function serviceTarget(): string {

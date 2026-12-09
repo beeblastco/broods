@@ -108,11 +108,11 @@ test("a DER signature with a short r and a padded s keeps both in place", (): vo
 });
 
 test("the Linux lock hides ~/.broods, freezes the service's folders and hides systemd", (): void => {
+  delete process.env.XDG_CONFIG_HOME;
+  delete process.env.XDG_DATA_HOME;
   const home = mkdtempSync(join(tmpdir(), "broods-home-"));
   workdirs.push(home);
-  const units = join(home, ".config", "systemd");
   const runtime = join(home, "run");
-  mkdirSync(units, { recursive: true });
   mkdirSync(join(runtime, "systemd"), { recursive: true });
   writeFileSync(join(runtime, "bus"), "");
 
@@ -123,9 +123,11 @@ test("the Linux lock hides ~/.broods, freezes the service's folders and hides sy
     "/",
     "--tmpfs",
     join(home, ".broods"),
-    "--ro-bind",
-    units,
-    units,
+    ...[
+      join(home, ".config", "systemd"),
+      join(home, ".config", "environment.d"),
+      join(home, ".local", "share", "systemd"),
+    ].flatMap((path): string[] => ["--ro-bind", path, path]),
     "--ro-bind",
     "/dev/null",
     join(runtime, "bus"),
