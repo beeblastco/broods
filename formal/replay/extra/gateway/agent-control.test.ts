@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import type { NatsConnection } from "nats.ws";
 
 import {
@@ -6,6 +13,15 @@ import {
   type AgentTestGatewayData,
 } from "../../../../apps/gateway/src/agent.ts";
 import type { GatewayLimits } from "../../../../apps/gateway/src/utils.ts";
+
+// NATS names carry the deployment environment; core and the gateway refuse to run without one.
+const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+process.env.DEPLOYMENT_ENVIRONMENT = "test";
+afterAll((): void => {
+  if (originalEnvironment === undefined)
+    delete process.env.DEPLOYMENT_ENVIRONMENT;
+  else process.env.DEPLOYMENT_ENVIRONMENT = originalEnvironment;
+});
 
 type AgentSocket = Bun.ServerWebSocket<AgentTestGatewayData>;
 type Frame = Record<string, unknown>;

@@ -1,8 +1,17 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { NatsConnection } from "nats.ws";
 import { natsSpentTickets } from "../../../../apps/gateway/src/terminal.ts";
 import { attachmentStorePrefix } from "../../../../apps/core/src/shared/media-ticket.ts";
+
+// NATS names carry the deployment environment; core and the gateway refuse to run without one.
+const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+process.env.DEPLOYMENT_ENVIRONMENT = "test";
+afterAll((): void => {
+  if (originalEnvironment === undefined)
+    delete process.env.DEPLOYMENT_ENVIRONMENT;
+  else process.env.DEPLOYMENT_ENVIRONMENT = originalEnvironment;
+});
 
 interface FakeBucket {
   created: string[];

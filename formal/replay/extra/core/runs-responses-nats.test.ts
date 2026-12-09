@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 
 import {
   directAdmissionResponse,
@@ -7,6 +7,15 @@ import {
 } from "../../../../apps/core/src/harness/responses.ts";
 import { waitUntilMs } from "../../../../apps/core/src/harness/continuation.ts";
 import type { NatsConnection } from "../../../../apps/core/src/shared/nats.ts";
+
+// NATS names carry the deployment environment; core and the gateway refuse to run without one.
+const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+process.env.DEPLOYMENT_ENVIRONMENT = "test";
+afterAll((): void => {
+  if (originalEnvironment === undefined)
+    delete process.env.DEPLOYMENT_ENVIRONMENT;
+  else process.env.DEPLOYMENT_ENVIRONMENT = originalEnvironment;
+});
 
 type DirectEvent = Parameters<typeof directAdmissionResponse>[0];
 type Admission = Parameters<typeof directAdmissionResponse>[1];
@@ -65,14 +74,14 @@ afterEach((): void => {
 
 describe("subjects", () => {
   test.each([
-    ["dev", "v1.a.p.ZGV2.logs.e", "v1.a.p.ZGV2.traces.e"],
+    ["dev", "test.v1.a.p.ZGV2.logs.e", "test.v1.a.p.ZGV2.traces.e"],
     ["pr.12", "logs", "traces"],
   ])("stage %s stays inside one subject token", (stage, logs, traces): void => {
     const logsValue = logsSubject("a", "p", stage, "e");
     const tracesValue = tracesSubject("a", "p", stage, "e");
     expect(logsValue).toContain(logs);
     expect(tracesValue).toContain(traces);
-    expect(logsValue.split(".")).toHaveLength(6);
+    expect(logsValue.split(".")).toHaveLength(7);
   });
 });
 

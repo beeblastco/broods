@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import type { NatsConnection } from "nats.ws";
 
 import { streamResponseSubject } from "../../../../apps/core/src/shared/nats.ts";
@@ -9,6 +16,15 @@ import {
   type AgentTestGatewayData,
 } from "../../../../apps/gateway/src/agent.ts";
 import type { GatewayLimits } from "../../../../apps/gateway/src/utils.ts";
+
+// NATS names carry the deployment environment; core and the gateway refuse to run without one.
+const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+process.env.DEPLOYMENT_ENVIRONMENT = "test";
+afterAll((): void => {
+  if (originalEnvironment === undefined)
+    delete process.env.DEPLOYMENT_ENVIRONMENT;
+  else process.env.DEPLOYMENT_ENVIRONMENT = originalEnvironment;
+});
 
 // The gateway keys a cursor by the attach's event id: the first 16 base64url chars of its sha256.
 const EVENT_KEY = createHash("sha256")
@@ -299,7 +315,12 @@ describe("attachCoreStream", (): void => {
   test.each([
     ["the subject has no retained message", null, null, 5],
     ["the cursor is past the last sequence", 25, SUBJECT, 30],
-    ["the cursor message sits on another subject", 25, "v1.other.subject", 10],
+    [
+      "the cursor message sits on another subject",
+      25,
+      "test.v1.other.subject",
+      10,
+    ],
   ])(
     "refuses a cursor when %s",
     async (

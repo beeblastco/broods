@@ -9,6 +9,15 @@ import {
 } from "bun:test";
 import * as log from "../../../../apps/core/src/shared/log.ts";
 
+// NATS names carry the deployment environment; core and the gateway refuse to run without one.
+const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+process.env.DEPLOYMENT_ENVIRONMENT = "test";
+afterAll((): void => {
+  if (originalEnvironment === undefined)
+    delete process.env.DEPLOYMENT_ENVIRONMENT;
+  else process.env.DEPLOYMENT_ENVIRONMENT = originalEnvironment;
+});
+
 const CORE_ROOT = new URL("../../../../apps/core/", import.meta.url).pathname;
 const NATS_PATH = Bun.resolveSync("nats", CORE_ROOT);
 const realNats = (await import(NATS_PATH)) as Record<string, unknown>;

@@ -7,29 +7,9 @@ const CLIENT_PATH = import.meta
   .resolve("../../../../apps/core/src/shared/convex/client.ts");
 const realClient = await import(CLIENT_PATH);
 const adminMutation = mock(async (): Promise<unknown> => true);
-const internalPaths = new Proxy(
-  {},
-  {
-    get: (_target: object, first: string): object =>
-      new Proxy(
-        {},
-        {
-          get: (_inner: object, second: string): object =>
-            new Proxy(
-              {},
-              {
-                get: (_leaf: object, third: string): string =>
-                  `${first}.${second}.${third}`,
-              },
-            ),
-        },
-      ),
-  },
-);
 await mock.module(CLIENT_PATH, () => ({
   ...realClient,
   adminMutation: adminMutation,
-  internal: internalPaths,
 }));
 
 // Lazy so the module mock above is in place first.
@@ -48,7 +28,7 @@ describe("removeSandboxInstance retries", () => {
     await instances.removeSandboxInstance("acct_1", "key_1", "ext_1");
     expect(adminMutation).toHaveBeenCalledTimes(2);
     expect(adminMutation).toHaveBeenLastCalledWith(
-      "sandbox.instances.remove",
+      realClient.internal.sandbox.instances.remove,
       { accountId: "acct_1", reservationKey: "key_1", externalId: "ext_1" },
       { skipQueue: true },
     );
