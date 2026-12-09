@@ -1007,7 +1007,12 @@ export function TracingPanel({
             (remaining > 0 || (hasOlder && history !== "failed"))
           }
           loadingOlder={history === "loading"}
-          retryOlder={hasOlder && history === "failed" && remaining === 0}
+          retryOlder={
+            status === "live" &&
+            hasOlder &&
+            history === "failed" &&
+            remaining === 0
+          }
           onLoadMore={loadMore}
         />
 
