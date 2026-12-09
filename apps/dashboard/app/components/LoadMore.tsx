@@ -7,7 +7,6 @@ export function LoadMore({
   shown,
   total,
   noun,
-  detail,
   pageSize,
   remaining,
   onLoad,
@@ -17,7 +16,6 @@ export function LoadMore({
   shown: number;
   total: number;
   noun: [string, string];
-  detail?: string;
   pageSize: number;
   remaining: number;
   onLoad: () => void;
@@ -25,7 +23,7 @@ export function LoadMore({
   loading?: boolean;
 }): React.JSX.Element {
   return (
-    <DataTableFooter shown={shown} total={total} noun={noun} detail={detail}>
+    <DataTableFooter shown={shown} total={total} noun={noun}>
       {(remaining > 0 || hasOlder) && (
         <Button
           type="button"
