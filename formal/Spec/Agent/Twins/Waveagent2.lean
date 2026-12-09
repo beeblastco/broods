@@ -806,9 +806,12 @@ private def pruneSessionMessages (call : Json) : Prog Json := do
     else Prog.effect "stripReasoningFromMessages" [messages]
   let kept : Int := if approvalResume then 2 else 1
   if field (field (field config "session") "pruning") "enabled" == toJson false then return model
+  let prunedBefore := toJson ((items model).length - kept)
   let input ←
     if retains then pure model
-    else Prog.effect "withToolImagesKept" [model, toJson ((items model).length - kept)]
+    else do
+      let marked ← Prog.effect "withPrunedCallsMarked" [model, prunedBefore]
+      Prog.effect "withToolImagesKept" [marked, prunedBefore]
   Prog.effect "pruneMessages"
     [obj [("messages", input), ("reasoning", toJson "none"),
       ("toolCalls", toJson (if retains then "none" else s!"before-last-{kept}-messages")),

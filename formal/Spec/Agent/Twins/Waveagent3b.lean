@@ -852,8 +852,11 @@ def persistModelMessages (call : Json) : Prog Json := do
 /-- `Session.createEphemeralTurnContext` -/
 def createEphemeralTurnContext (call : Json) : Prog Json := do
   let ephemeral := Twin.param call 1
+  if truncated (thisField call "agentConfig") then
+    return ← Prog.unsupported "agentConfig is cut off in the recording"
   let _ ← Prog.effect "this.ensureResolvedRuntime"
-  let messages ← Prog.effect "this.pruneHistory" [Twin.callArg call 0]
+  let messages ← Prog.effect "pruneSessionMessages"
+    [Twin.callArg call 0, thisField call "agentConfig"]
   let parts ← Prog.effect "this.buildSystemPromptParts" [arr [], ephemeral]
   return Json.mkObj
     [("messages", messages),
@@ -861,22 +864,6 @@ def createEphemeralTurnContext (call : Json) : Prog Json := do
      ("ephemeralSystem", ephemeral),
      ("systemContextSnapshot",
        Json.mkObj [("cursor", Json.null), ("messages", arr [])])]
-
-/-- `Session.pruneHistory` -/
-def pruneHistory (call : Json) : Prog Json := do
-  if truncated (thisField call "agentConfig") then
-    return ← Prog.unsupported "agentConfig is cut off in the recording"
-  let messages := Twin.callArg call 0
-  let pruned ← Prog.effect "pruneSessionMessages"
-    [messages, thisField call "agentConfig"]
-  let after ← Prog.effect "countToolCalls" [pruned]
-  let before ← Prog.effect "countToolCalls" [messages]
-  let next := match after.getNum?, before.getNum? with
-    | .ok a, .ok b => toJson (decide (a.toFloat < b.toFloat))
-    | _, _ => toJson false
-  if next != thisField call "historyToolCallsPruned" then
-    Prog.setState "self.historyToolCallsPruned" next
-  return pruned
 
 /-- `createSystemContextSnapshot` -/
 def createSystemContextSnapshot (call : Json) : Prog Json := do
@@ -1319,7 +1306,6 @@ def twins : List Spec.Twin :=
   , plain (stored "Session.channelPartition") channelPartition
   , plain (stored "Session.persistModelMessages") persistModelMessages
   , plain (stored "Session.createEphemeralTurnContext") createEphemeralTurnContext
-  , plain (stored "Session.pruneHistory") pruneHistory
   , plain (stored "createSystemContextSnapshot") createSystemContextSnapshot
   , plain (stored "missingHarnessRole") missingHarnessRole
   , plain (stored "createStoredEventFromModelMessage") createStoredEventFromModelMessage

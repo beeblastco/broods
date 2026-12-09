@@ -387,6 +387,29 @@ def withToolImagesKept (messages : List Json) (prunedBefore : Int) : List Json :
           ((Json.mkObj [("type", "text"), ("text", "Images a tool returned earlier:")]) ::
             images).toArray)]]
 
+/-- `prunedCallMarker`: the line a pruned call leaves in its reply. -/
+def prunedCallMarker (part : Json) : Json :=
+  let input := if has part "input" then stringify 64 (get part "input") else ""
+  let shown := if Js.length input > 120 then Js.take input 120 ++ "..." else input
+  Json.mkObj [("type", "text"), ("text", .str
+    ("[ran " ++ template (get part "toolName") ++ " " ++ shown ++
+      "; call and result pruned from history]"))]
+
+/-- `withPrunedCallsMarked`: marks calls before `prunedBefore` that no tail part names. -/
+def withPrunedCallsMarked (messages : List Json) (prunedBefore : Int) : List Json :=
+  let keptIds := (messages.drop prunedBefore.toNat).flatMap fun message =>
+    (items (get message "content")).filterMap fun part =>
+      if has part "toolCallId" then some (get part "toolCallId") else none
+  messages.zipIdx.map fun pair =>
+    let message := pair.fst
+    if (pair.snd : Int) ≥ prunedBefore || !isRole message "assistant" ||
+        !isArr (get message "content") then message
+    else
+      spread message [("content", .arr ((items (get message "content")).flatMap fun part =>
+        if isType part "tool-call" && !keptIds.contains (get part "toolCallId") then
+          [prunedCallMarker part, part]
+        else [part]).toArray)]
+
 /-- `pruneSessionMessages`. -/
 def pruneSessionMessages (messages : List Json) (agentConfig : Json) : List Json :=
   let approvalResume :=
@@ -402,7 +425,9 @@ def pruneSessionMessages (messages : List Json) (agentConfig : Json) : List Json
   else if retains then removeEmptyMessages model
   else
     removeEmptyMessages
-      (pruneToolCalls kept (withToolImagesKept model ((model.length : Int) - (kept : Int))))
+      (pruneToolCalls kept (withToolImagesKept
+        (withPrunedCallsMarked model ((model.length : Int) - (kept : Int)))
+        ((model.length : Int) - (kept : Int))))
 
 /-- `missingHarnessRole`, composing the entry projection and pruning. -/
 def missingHarnessRole (entries : List Json) (agentConfig : Json) : Except String Json := do

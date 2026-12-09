@@ -287,117 +287,6 @@ describe("session system context", () => {
     );
   });
 
-  it("says earlier tool output was pruned only when pruning dropped some", async () => {
-    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
-    const envelope = { version: 1 as const, sourceEventId: "event" };
-    const earlierTurn: StoredConversationEventPage["page"] = [
-      {
-        cursor: "1",
-        event: { ...envelope, message: { role: "user", content: "run date" } },
-      },
-      {
-        cursor: "2",
-        event: {
-          ...envelope,
-          message: {
-            role: "assistant",
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "call_1",
-                toolName: "bash",
-                input: { command: "date" },
-              },
-            ],
-          },
-        },
-      },
-      {
-        cursor: "3",
-        event: {
-          ...envelope,
-          message: {
-            role: "tool",
-            content: [
-              {
-                type: "tool-result",
-                toolCallId: "call_1",
-                toolName: "bash",
-                output: { type: "text", value: "17:30" },
-              },
-            ],
-          },
-        },
-      },
-      {
-        cursor: "4",
-        event: {
-          ...envelope,
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: "It is 17:30." }],
-          },
-        },
-      },
-      {
-        cursor: "5",
-        event: { ...envelope, message: { role: "user", content: "next ask" } },
-      },
-    ];
-    const environmentAfter = async (
-      page: StoredConversationEventPage["page"],
-    ): Promise<string> => {
-      const history = await stubHistory(page);
-      try {
-        const session = await newSession(compactingAgentConfig);
-        await session.createTurnContext();
-
-        return session.environmentText();
-      } finally {
-        history.restore();
-      }
-    };
-
-    expect(await environmentAfter(earlierTurn)).toContain(
-      "tool calls and results from earlier turns are pruned",
-    );
-    const providerExecuted: StoredRow = {
-      cursor: "2",
-      event: {
-        ...envelope,
-        message: {
-          role: "assistant",
-          content: [
-            {
-              type: "tool-call",
-              toolCallId: "call_1",
-              toolName: "web_search",
-              input: { query: "time" },
-              providerExecuted: true,
-            },
-            {
-              type: "tool-result",
-              toolCallId: "call_1",
-              toolName: "web_search",
-              output: { type: "text", value: "17:30" },
-            },
-          ],
-        },
-      },
-    };
-    expect(
-      await environmentAfter([
-        earlierTurn[0]!,
-        providerExecuted,
-        earlierTurn[3]!,
-        earlierTurn[4]!,
-      ]),
-    ).toContain("tool calls and results from earlier turns are pruned");
-    expect(
-      await environmentAfter([earlierTurn[0]!, earlierTurn[3]!]),
-    ).not.toContain("pruned");
-  });
-
   it("withholds the scheduling clock until the agent opts in", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
     const session = await newSession({});
@@ -763,6 +652,15 @@ describe("session pruning", () => {
     expect(pruneSessionMessages(messages, {})).toEqual([
       { role: "user", content: "take a screenshot" },
       {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "[ran shot {}; call and result pruned from history]",
+          },
+        ],
+      },
+      {
         role: "user",
         content: [
           { type: "text", text: "Images a tool returned earlier:" },
@@ -833,7 +731,7 @@ describe("session pruning", () => {
     ).toEqual(messages);
   });
 
-  it("keeps an old tool call on a stored-item provider and prunes it elsewhere", async () => {
+  it("keeps an old tool call on a stored-item provider and marks where it pruned one elsewhere", async () => {
     const { pruneSessionMessages } = await import("../src/harness/pruning.ts");
     const messages = [
       { role: "user", content: "list files" },
@@ -874,6 +772,15 @@ describe("session pruning", () => {
       }),
     ).toEqual([
       messages[0],
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: '[ran bash {"shell":"ls"}; call and result pruned from history]',
+          },
+        ],
+      },
       messages[3],
       messages[4],
     ] as actualAi.ModelMessage[]);

@@ -2,6 +2,8 @@ import {
   pruneMessages,
   type ImagePart,
   type ModelMessage,
+  type TextPart,
+  type ToolCallPart,
   type ToolModelMessage,
 } from "ai";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
@@ -9,6 +11,7 @@ import { STORED_ITEM_PROVIDERS } from "./provider.ts";
 import { toolContentItems, type ToolContentPart } from "./tools/utils.ts";
 
 const NO_IMAGES: readonly ImagePart[] = [];
+const MARKED_INPUT_CHARS = 120;
 
 export function pruneSessionMessages(
   messages: ModelMessage[],
@@ -27,10 +30,15 @@ export function pruneSessionMessages(
     return modelMessages;
   }
 
+  const prunedBefore = modelMessages.length - keptMessages;
+
   return pruneMessages({
     messages: retainsReasoning
       ? modelMessages
-      : withToolImagesKept(modelMessages, modelMessages.length - keptMessages),
+      : withToolImagesKept(
+          withPrunedCallsMarked(modelMessages, prunedBefore),
+          prunedBefore,
+        ),
     // Not `before-last-message`: older stored-item references would lose their reasoning.
     reasoning: "none",
     // A pruned tool call orphans its reasoning item on a stored-item provider.
@@ -73,6 +81,20 @@ export function isToolApprovalResponseMessage(
   );
 }
 
+// A reply whose calls vanish reads as made up to the model, so each pruned call leaves a line.
+function prunedCallMarker(part: ToolCallPart): TextPart {
+  const input = JSON.stringify(part.input) ?? "";
+  const shown =
+    input.length > MARKED_INPUT_CHARS
+      ? `${input.slice(0, MARKED_INPUT_CHARS)}...`
+      : input;
+
+  return {
+    type: "text",
+    text: `[ran ${part.toolName} ${shown}; call and result pruned from history]`,
+  };
+}
+
 // A URL is left to be pruned, so a link that expires never fails every later turn.
 function toolImage(item: ToolContentPart): readonly ImagePart[] {
   switch (item.type) {
@@ -89,6 +111,43 @@ function toolImage(item: ToolContentPart): readonly ImagePart[] {
     default:
       return NO_IMAGES;
   }
+}
+
+// Marks the calls `pruneMessages` drops: before `prunedBefore`, with no part in the kept tail.
+function withPrunedCallsMarked(
+  messages: ModelMessage[],
+  prunedBefore: number,
+): ModelMessage[] {
+  const keptCallIds = new Set(
+    messages
+      .slice(Math.max(prunedBefore, 0))
+      .flatMap((message): string[] =>
+        typeof message.content === "string"
+          ? []
+          : message.content.flatMap((part): string[] =>
+              "toolCallId" in part ? [part.toolCallId] : [],
+            ),
+      ),
+  );
+
+  return messages.map((message, index): ModelMessage => {
+    if (
+      index >= prunedBefore ||
+      message.role !== "assistant" ||
+      typeof message.content === "string"
+    ) {
+      return message;
+    }
+
+    return {
+      ...message,
+      content: message.content.flatMap((part) =>
+        part.type === "tool-call" && !keptCallIds.has(part.toolCallId)
+          ? [prunedCallMarker(part), part]
+          : [part],
+      ),
+    };
+  });
 }
 
 function withToolImagesKept(
