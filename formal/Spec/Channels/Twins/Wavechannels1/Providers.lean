@@ -115,7 +115,8 @@ private def metaChannel (call : Json) : Json :=
 def twins : List Twin :=
   [Twin.traced (core "zalo" "callZaloApi") callZaloApi,
    Twin.traced (core "zalo" "createZaloActions") (fun _ => pure zaloActions),
-   Twin.traced (core "zalo" "createZaloChannel") (fun _ =>
+   Twin.traced (core "zalo" "createZaloChannel") (fun call => do
+     let _ ← Prog.effect "botIdFromToken" [Twin.callArg call 0]
      pure (channelObject "zalo" ["canHandle", "authenticate", "parse", "actions"])),
    Twin.traced (core "meta" "createMetaChannel") (fun call => pure (metaChannel call)),
    Twin.traced (core "twilio" "twilioFetch") (fun _ => pure (fnJson "request")),

@@ -255,6 +255,10 @@ private def effect (fn : String) (args : List Json := []) : M Json := do
   drain 4
   return value
 
+/-- `throw new ClientError(message, code)`. -/
+private def clientFail {α : Type} (message : String) (code : List Json := []) : M α := do
+  raise (← effect "new ClientError" (toJson message :: code))
+
 private def outcomeOf (fn : String) (args : List Json := []) : M Outcome := do
   let outcome ← rawOutcome fn args
   drain 4
@@ -358,10 +362,10 @@ private def image (cfg : Json) : M (List (String × Json)) := do
     let scope ←
       if truthy fallback then effect "microvmImageScope" [fallback] else pure undef
     if !truthy scope then
-      return ← fail "config.snapshot must name a platform MicroVM image in this region"
+      return ← clientFail "config.snapshot must name a platform MicroVM image in this region"
     let pinnedScope ← effect "microvmImageScope" [pinned]
     if pinnedScope != scope then
-      return ← fail "config.snapshot must name a platform MicroVM image in this region"
+      return ← clientFail "config.snapshot must name a platform MicroVM image in this region"
     return [("imageIdentifier", pinned)]
   if truthy (field cfg "image") then
     let variant ←
@@ -707,7 +711,7 @@ private def networkConnectors (cfg : Json) (persistent : Bool) : M (List (String
   if !truthy egress then
     return ← fail s!"MicroVM sandbox cannot enforce {mode} egress without MICROVM_EGRESS_NETWORK_CONNECTOR_ARN"
   if (items (field network "allowDomains")).length > 0 || (items (field network "allowCidrs")).length > 0 then
-    return ← fail "MicroVM sandbox cannot enforce network.allowDomains or network.allowCidrs; use deny-all or allow-all"
+    return ← clientFail "MicroVM sandbox cannot enforce network.allowDomains or network.allowCidrs; use deny-all or allow-all"
   return ingress ++ [("egressNetworkConnectors", Json.arr #[egress])]
 
 /-- `#runHookPayload`: the workspace mount the VM sets up itself, as the JSON string the hook reads. -/
@@ -750,7 +754,7 @@ private def runInput (cfg request stream : Json) : M Json := do
   if imageName.startsWith snapshotPrefix then
     let name ← effect "microvmImageName" [identifier]
     let registered ← effect "assertSnapshotBootable" [field cfg "controlPlane", name]
-    if !truthy registered then return ← fail "config.snapshot names a snapshot of another account"
+    if !truthy registered then return ← clientFail "config.snapshot names a snapshot of another account"
   let executionRole ← effect "optionalEnv" [toJson "MICROVM_EXECUTION_ROLE_ARN"]
   let logGroup ← effect "optionalEnv" [toJson "MICROVM_LOG_GROUP_NAME"]
   let persistent ← isPersistent cfg request
@@ -1221,7 +1225,7 @@ def snapshot (call : Json) : Prog Json :=
     let cfg := cfgOf call
     let request := Twin.callArg call 0
     let id ← reservedId request
-    if !truthy id then return ← fail "no reserved MicroVM to snapshot for this sandbox"
+    if !truthy id then return ← clientFail "no reserved MicroVM to snapshot for this sandbox" [toJson "not_found"]
     let (_, endpoint) ← reconnect cfg id
     let vmCommand ← effect "new GetMicrovmCommand" [commandInput id]
     let vm ← effect "this.#client.send" [vmCommand]

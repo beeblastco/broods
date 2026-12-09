@@ -387,4 +387,60 @@ def jsonTwin (source : String) (body : Json → Json) : Spec.Twin where
   source := source
   run := body
 
+/-- Days from 1970-01-01 to a civil date, by Hinnant's `days_from_civil` (years from 1 on). -/
+private def daysFromCivil (year month day : Nat) : Int :=
+  let y : Int := year - (if month <= 2 then 1 else 0)
+  let era := y / 400
+  let yoe := y - era * 400
+  let shifted : Int := if month > 2 then month - 3 else month + 9
+  let doy := (153 * shifted + 2) / 5 + day - 1
+  let doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+
+/-- Exactly `n` ASCII digits at the front of `cs`, and what follows them. -/
+private def takeDigits (n : Nat) (cs : List Char) : Option (Nat × List Char) := do
+  let head := cs.take n
+  guard (head.length == n && head.all Char.isDigit)
+  return (head.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0, cs.drop n)
+
+/-- `Date.parse` of an RFC 3339 instant as Bun reads one: `YYYY-MM-DD`, `T` or `t`, `HH:MM`, optional
+`:SS` with an optional fraction of any length (cut to milliseconds), then `Z`, `z` or `±HH:MM`. A day
+past its month rolls over, as in Bun. Any other text is `none`, which the caller leaves unsupported. -/
+def isoMillis (text : String) : Option Int := do
+  let (year, cs) ← takeDigits 4 text.toList
+  guard (cs.head? == some '-')
+  let (month, cs) ← takeDigits 2 (cs.drop 1)
+  guard (cs.head? == some '-')
+  let (day, cs) ← takeDigits 2 (cs.drop 1)
+  guard (cs.head? == some 'T' || cs.head? == some 't')
+  let (hour, cs) ← takeDigits 2 (cs.drop 1)
+  guard (cs.head? == some ':')
+  let (minute, cs) ← takeDigits 2 (cs.drop 1)
+  let (second, milli, cs) ← match cs with
+    | ':' :: rest => do
+      let (second, rest) ← takeDigits 2 rest
+      match rest with
+      | '.' :: frac =>
+        let digits := frac.takeWhile Char.isDigit
+        guard !digits.isEmpty
+        let (milli, _) ← takeDigits 3 ((digits ++ ['0', '0', '0']).take 3)
+        pure (second, milli, frac.drop digits.length)
+      | _ => pure (second, 0, rest)
+    | _ => pure (0, 0, cs)
+  let offset ← match cs with
+    | ['Z'] | ['z'] => pure (0 : Int)
+    | sign :: rest => do
+      guard (sign == '+' || sign == '-')
+      let (oh, rest) ← takeDigits 2 rest
+      guard (rest.head? == some ':')
+      let (om, rest) ← takeDigits 2 (rest.drop 1)
+      guard (rest.isEmpty && oh < 24 && om < 60)
+      let minutes : Int := oh * 60 + om
+      pure (if sign == '+' then minutes else -minutes)
+    | [] => none
+  guard (1 <= month && month <= 12 && 1 <= day && day <= 31 && hour < 24 && minute < 60 &&
+    second < 60)
+  return daysFromCivil year month day * 86400000 +
+    ((hour * 60 + minute) * 60 + second) * 1000 + milli - offset * 60000
+
 end Spec.Access.Js

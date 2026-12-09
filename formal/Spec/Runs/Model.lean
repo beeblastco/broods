@@ -55,7 +55,7 @@ inductive Input where
   | settle (owner : Owner) (now : Nat) (failed : Bool) (results : List Nat) (asyncResult : Bool)
   | renewOwner (owner : Owner) (now ttl : Nat)
   /-- `requeue`: a full pod shed the owner's dispatch, so the rows it took go back to the queue. -/
-  | releaseOwner (owner : Owner) (requeue : Bool)
+  | releaseOwner (owner : Owner) (now : Nat) (requeue : Bool)
   | stopOwner (now : Nat)
   | recoverQueued (now ttl : Nat)
   /-- Recovery visited the conversation and promoted nothing: the account is not active. -/
@@ -81,9 +81,13 @@ def queued (s : State) : List Row := s.rows.filter (fun r => r.phase == .queued)
 def terminal (r : Row) : Bool := r.phase == .completed || r.phase == .failed || r.phase == .expired
 /-- `undeliveredResume`: a finished resume whose result was never stored is admitted again. -/
 def undelivered (s : State) (r : Row) : Bool := r.resume && terminal r && !s.stored.contains r.key
-/-- D6: queued work expires only with no live owner, after recovery was offered, past its TTL. -/
+/-- `QUEUED_GRACE_AFTER_LEASE_MS`: a queued row outlives its conversation's last lease by this. -/
+def queuedGrace : Nat := 120000
+/-- `queuedDeadline`: the row's TTL, or the last lease plus the grace when that is later. -/
+def queuedDeadline (s : State) (r : Row) : Nat := max r.expires (s.lease + queuedGrace)
+/-- D6: queued work expires only with no live owner, after recovery was offered, past its deadline. -/
 def mayExpire (s : State) (now : Nat) (r : Row) : Bool :=
-  r.phase == .queued && !active s now && s.recoveryOffered && decide (r.expires ≤ now)
+  r.phase == .queued && !active s now && s.recoveryOffered && decide (queuedDeadline s r ≤ now)
 /-- `expireQueuedEnvelopes`, run by admission, takeNext, steering and recovery, under D6. -/
 def expireQueued (s : State) (now : Nat) : State :=
   { s with rows := s.rows.map (fun r => if mayExpire s now r then { r with phase := .expired } else r) }
@@ -117,6 +121,9 @@ def requeue (s : State) (o : Owner) : State :=
 nothing and clears the owner, so the queue waits for recovery after reactivation. -/
 def holdQueue (s : State) : State :=
   { s with owner := none, stopped := false, recoveryOffered := false }
+/-- `takeNext` and `releaseOwner` end the lease at `now` when they leave the conversation unowned. -/
+def endLease (p : State × List Effect) (now : Nat) : State × List Effect :=
+  if p.1.owner.isNone then ({ p.1 with lease := now }, p.2) else p
 def renew (s : State) (now ttl : Nat) : State :=
   if (s.lease - now) * 10 > ttl * 9 then s else { s with lease := now + ttl }
 def finish (s : State) (o : Owner) (failed : Bool) : State :=
@@ -169,7 +176,7 @@ def step (s : State) : Input → State × List Effect
     if fence s o now then
       if !s.accountActive && rows then (s, [.refused]) else
       let swept := expireQueued (if settles then finish s o false else s) now
-      if s.accountActive then promote swept now ttl else (holdQueue swept, [])
+      endLease (if s.accountActive then promote swept now ttl else (holdQueue swept, [])) now
     else (s, [])
   | .applySteering o now ttl sender => if fence s o now then steer s o now ttl sender else (s, [])
   | .stepBoundary o now ttl claim sender results =>
@@ -189,8 +196,8 @@ def step (s : State) : Input → State × List Effect
     if !fence s o now then (s, [.renewal "stale"])
     else if s.stopped then (s, [.renewal "stopped"])
     else (renew s now ttl, [.renewal "renewed"])
-  | .releaseOwner o requeued =>
-    if s.owner == some o then (holdQueue (if requeued then requeue s o else s), [])
+  | .releaseOwner o now requeued =>
+    if s.owner == some o then endLease (holdQueue (if requeued then requeue s o else s), []) now
     else (s, [])
   | .stopOwner now =>
     if !s.accountActive then (s, [.refused])
@@ -203,12 +210,12 @@ def step (s : State) : Input → State × List Effect
   | .status a => ({ s with accountActive := a }, [])
 abbrev system : Spec.System := ⟨State, Input, Effect, {}, step⟩
 
-/-- The clock reading an input carries; `releaseOwner` carries none. -/
+/-- The clock reading an input carries; `status` carries none. -/
 def Input.time : Input → Option Nat
   | .accept _ now _ | .takeNext _ now _ _ _ | .applySteering _ now _ _ | .stepBoundary _ now _ _ _ _
   | .settle _ now _ _ _ | .renewOwner _ now _ | .stopOwner now | .recoverQueued now _
-  | .declineRecovery now | .maintain now => some now
-  | .releaseOwner _ _ | .status _ => none
+  | .declineRecovery now | .maintain now | .releaseOwner _ now _ => some now
+  | .status _ => none
 
 /-- handler.ts:2009: awaiting states dominate even a failed envelope; processing does not. -/
 def pollStatus (envelope : String) (asyncStatus : Option String) : String :=

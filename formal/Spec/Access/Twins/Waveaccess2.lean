@@ -7,6 +7,9 @@ namespace Spec.Access.Waveaccess2
 open Lean Spec Js
 
 private def field (v : Json) (k : String) : Json := (prop v k).getD Twin.undefinedJson
+/-- `socket.data`: a plain record, or the `$fields` of a recorded `ServerWebSocket`. -/
+private def sockData (socket : Json) : Json :=
+  if field socket "$opaque" == Twin.undefinedJson then field socket "data" else Twin.field socket "data"
 private def text (v : Json) : String :=
   match v with
   | .str s => s
@@ -23,7 +26,10 @@ private def optional (v : Json) (keys : List String) : List (String × Json) :=
 private def cleanupFields : List String :=
   ["conversationsDeleted", "processedEventsDeleted", "asyncAgentResultDeleted", "asyncToolResultDeleted", "sandboxReservationDeleted"]
 private def cleanupBatches (account : Json) : Nat → Json → Prog Json
-  | 0, _ => Prog.throwError "Error" "Account runtime cleanup exceeded 100 Convex batches; retry deletion to continue"
+  | 0, _ => do
+    Prog.fail (← Prog.effect "new ClientError"
+      [.str "Account runtime cleanup exceeded 100 Convex batches; retry deletion to continue",
+       .str "conflict"])
   | fuel + 1, totals => do
     let batch ← Prog.effect "runtime.mutate" [.str "deleteAccountRuntimeData", obj [("accountId", account)]]
     let next := obj (cleanupFields.map fun k => (k, match field totals k, field batch k with
@@ -91,9 +97,11 @@ private def requireAccountAuth (call : Json) : Prog Json := do
   if ["deployment", "role", "agent"].contains kind then
     let error ← Prog.effect "new AccountEndpointUnauthorizedError"
     return ← Prog.fail error
-  if kind != "account" then return ← Prog.throwError "Error" "Admin must use account-specific endpoints"
+  if kind != "account" then
+    return ← Prog.fail (← Prog.effect "new ClientError" [.str "Admin must use account-specific endpoints"])
   if truth (field auth "viaServiceToken") && field (Twin.callArg call 1) "allowServiceToken" != .bool true then
-    return ← Prog.throwError "Error" "Service token is not allowed for this account endpoint"
+    return ← Prog.fail
+      (← Prog.effect "new ClientError" [.str "Service token is not allowed for this account endpoint"])
   return field auth "account"
 private def originRegex (hostname : String) : String :=
   if hostname == "*" then "^https?://.+$" else
@@ -136,12 +144,12 @@ private def isAttachMessage (args : Json) : Json :=
     ["requestId", "conversationKey", "eventId", "runId"].all (fun k => nonemptyString (field v k)) &&
     subjectToken (field v "agentId") && (field v "afterCursor" == Twin.undefinedJson || (field v "afterCursor").getStr?.isOk))
 private def coreHeaders (args : Json) : Json :=
-  let data := field (Twin.arg args 0) "data"
+  let data := sockData (Twin.arg args 0)
   obj ([("Accept", .str "application/json"), ("Authorization", .str ("Bearer " ++ text (field data "token"))),
     ("Content-Type", .str "application/json"), ("x-broods-via-gateway", .str "1")] ++
     if truth (field data "userToken") then [("x-broods-user-token", field data "userToken")] else [])
 private def userScoped (args : Json) : Json :=
-  let pre := field (field (Twin.arg args 0) "data") "conversationPrefix"
+  let pre := field (sockData (Twin.arg args 0)) "conversationPrefix"
   let value := text (Twin.arg args 1)
   .str (if truth pre && !startsWith value (text pre) then text pre ++ value else value)
 private def routerMiddlewares (args : Json) : Json :=
@@ -203,7 +211,7 @@ private def headersMiddleware (args : Json) : Json :=
 
 private def watchUserTokenLifetime (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
-  let expiry := field (field socket "data") "userTokenExpiresAt"
+  let expiry := field (sockData socket) "userTokenExpiresAt"
   if expiry == Twin.undefinedJson then return Twin.undefinedJson
   let now ← Prog.effect "Date.now"
   let delay := match numberOf expiry, numberOf now with
@@ -255,15 +263,22 @@ private def routerRule (call : Json) : Prog Json := do
     results := results ++ ["(" ++ text matched ++ ")"]
   return .str (" || ".intercalate results)
 
-private def responseErrorText (_call : Json) : Prog Json := do
+/-- `responseErrorFrame`: the error of a JSON error body, its code and type when it is an API error
+object, else the body as text. -/
+private def responseErrorFrame (_call : Json) : Prog Json := do
   let body ← Prog.effect "response.text"
-  Prog.catchFail (do
-    match Json.parse (text body) with
-    | .error _ => return body
-    | .ok parsed =>
-      let result ← Prog.effect "errorText" [field parsed "error"]
-      return if result == .null || result == Twin.undefinedJson then body else result)
-    (fun _ => pure body)
+  let whole := obj [("error", body)]
+  match Json.parse (text body) with
+  | .error _ => return whole
+  | .ok parsed =>
+    if parsed == .null then return whole
+    match field parsed "error" with
+    | .obj _ | .arr _ =>
+      let error := field parsed "error"
+      return obj ([("error", field error "message"), ("code", field error "code"),
+        ("errorType", field error "type")].filter (·.2 != Twin.undefinedJson))
+    | .null => return whole
+    | other => return obj [("error", if other == Twin.undefinedJson then body else other)]
 
 private def cleanupAgentSocket (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
@@ -454,7 +469,7 @@ private def fetchStatus (call : Json) : Prog Json := do
   | some value =>
     let headers ← Prog.effect "coreHeaders" [socket]
     let response ← Prog.effect "fetch"
-      [.str (text (field (field socket "data") "coreBaseUrl") ++ value),
+      [.str (text (field (sockData socket) "coreBaseUrl") ++ value),
        obj [("headers", headers), ("signal", Twin.callArg call 2)]]
     Prog.effect "responseJson" [response]
 
@@ -497,20 +512,19 @@ private def parseGatewayMessage (call : Json) : Prog Json := do
   | .str "attach" => check "isAttachMessage"
   | _ => check "isExecuteMessage"
 
-/-- The recording erases the class, so `instanceof` is read off the message only these two classes build. -/
-private def accountErrorStatus (message : String) : Nat :=
-  if message == "Unauthorized" then 401
-  else if startsWith message "Sandbox provider \"" && endsWith message "\" is unreachable" then 502
-  else 400
-
+/-- `errorResponseForError`: the two account error classes by status, a client error as itself,
+anything else a generic 500. -/
 private def errorResponseForError (call : Json) : Prog Json := do
   let err := Twin.callArg call 0
-  match prop err "$error" with
-  | none => Prog.effect "errorResponse" [toJson (400 : Nat), .str "Invalid request"]
-  | some detail =>
-    if detail.getObjValD "name" != .str "Error" then return ← Prog.unsupported "error subclass"
-    let message := text (field detail "message")
-    Prog.effect "errorResponse" [toJson (accountErrorStatus message), .str message]
+  let detail := field err "$error"
+  let cls := field detail "$class"
+  if cls == .str "AccountEndpointUnauthorizedError" then
+    return ← Prog.effect "errorResponse" [toJson (401 : Nat), field detail "message"]
+  if cls == .str "SandboxProviderUnreachableError" then
+    return ← Prog.effect "errorResponse" [toJson (502 : Nat), field detail "message"]
+  let client ← Prog.effect "clientErrorResponse" [err]
+  if truth client then return client
+  Prog.effect "errorResponse" [toJson (500 : Nat), .str "Internal server error"]
 
 private def retiredOptionsRefusal (call : Json) : Prog Json := do
   let config := Twin.callArg call 2
@@ -670,16 +684,19 @@ private def parseUrl (value : String) : ParsedUrl :=
     .ok protocol hostname (protocol ++ "//" ++ hostname ++ port ++ (if path.isEmpty then "/" else path))
   | _ => if value.toList.contains ' ' || !value.toList.contains ':' then .invalid else .other "URL outside the modelled shape"
 
+private def clientFail (message : String) : Prog Json := do
+  Prog.fail (← Prog.effect "new ClientError" [.str message])
+
 private def assertPublicHttpsUrl (call : Json) : Prog Json := do
   let label := text (Twin.callArg call 1)
   match parseUrl (text (Twin.callArg call 0)) with
-  | .invalid => Prog.throwError "Error" (label ++ " must be a valid URL")
+  | .invalid => clientFail (label ++ " must be a valid URL")
   | .other reason => Prog.unsupported reason
   | .ok protocol hostname href =>
-    if protocol != "https:" then return ← Prog.throwError "Error" (label ++ " must use https")
+    if protocol != "https:" then return ← clientFail (label ++ " must use https")
     let privateHost ← Prog.effect "isPrivateHostname" [.str hostname]
     if truth privateHost then
-      return ← Prog.throwError "Error" (label ++ " must not point to a private or internal address")
+      return ← clientFail (label ++ " must not point to a private or internal address")
     return obj [("$url", .str href)]
 
 private def segment : String := "[^/]+"
@@ -965,9 +982,10 @@ private def executorHas (executor : Json) (method : String) : Bool :=
   | _ => truth (field executor method)
 
 /-- `auditedSandboxCall`, the callback it enters, and the executor call made inside that callback. -/
-private def callThrough (context : Json) (label : String) (argument : Json) : Prog Json := do
+private def callThrough (context : Json) (label : String) (argument : Json)
+    (more : List Json := []) : Prog Json := do
   let _ ← Prog.drain (fun _ _ => pure ()) 1
-  let _ ← Prog.attempt label [argument]
+  let _ ← Prog.attempt label (argument :: more)
   let outer ← Prog.attempt "auditedSandboxCall" [context, obj [("$fn", .str "")]]
   match outer with
   | .ok value => return value
@@ -1114,8 +1132,10 @@ private def openSandboxTerminal (call : Json) : Prog Json := do
   if !truth externalId then
     return ← refuse context 404 "No reserved sandbox instance for this reservation key"
   let executor := field context "executor"
+  let mut gone := false
   if executorHas executor "getInstanceInfo" && executorHas executor "resume" then
     let info ← Prog.effect "context.executor.getInstanceInfo" [field context "ref"]
+    gone := field info "state" == .str "terminating"
     if field info "state" == .str "suspended" then
       let _ ← audited context "context.executor.resume"
       let _ ← Prog.effect "queueMirrorStatus" [context, .str "running"]
@@ -1145,9 +1165,12 @@ private def openSandboxTerminal (call : Json) : Prog Json := do
         "/terminal?name=" ++ encodeURIComponent (text (field context "name")))),
        ("authorization", .str ("Bearer " ++ text signed))]
   else
-    let connection ← Prog.effect "workdirConnection" [field context "config"]
-    let url ← Prog.effect "workdirPtyUrl" [field connection "baseUrl", externalId]
-    target := [("url", url), ("authorization", .str ("Bearer " ++ text (field connection "apiKey")))]
+    if gone then
+      auditThen context "error" [("errorMessage", .str "Sandbox no longer exists on the workdir host")]
+      return ← Prog.effect "errorResponse"
+        [toJson (404 : Nat), .str "The sandbox no longer exists on the workdir host"]
+    let minted ← callThrough context "workdirTerminalTarget" (field context "config") [externalId]
+    target := entries minted
   let expiresAt ← match bearerExpiresAt with
     | some value => pure value
     | none => do
@@ -1178,7 +1201,7 @@ private def followAttachedExecution (call : Json) : Prog Json := do
   let outcome ← Prog.attempt "followExecution"
     [socket, obj [("$signal", .bool false)], obj
       ([("connection", Twin.callArg call 5),
-        ("scope", obj [("accountId", field (field socket "data") "accountId"), ("agentId", field message "agentId"),
+        ("scope", obj [("accountId", field (sockData socket) "accountId"), ("agentId", field message "agentId"),
           ("conversationKey", field active "publicConversationKey")]),
         ("eventId", field active "publicEventId"), ("eventKey", Twin.callArg call 8), ("snapshot", snapshot)] ++
        (match start with | some value => [("startSequence", toJson value)] | none => []) ++
@@ -1215,7 +1238,7 @@ private def attachBody (call socket message active timer statusUrl : Json) : Pro
     | .pending => Prog.unsupported "the connection never settled"
   if Twin.abortedRead call 0 then return ()
   let snapshot ← Prog.effect "conversationReplaySnapshot" [obj
-    [("connection", connection), ("accountId", field (field socket "data") "accountId"),
+    [("connection", connection), ("accountId", field (sockData socket) "accountId"),
      ("agentId", field message "agentId"), ("conversationKey", conversation)]]
   if Twin.abortedRead call 1 then return ()
   let afterCursor := field message "afterCursor"
@@ -1227,7 +1250,7 @@ private def attachBody (call socket message active timer statusUrl : Json) : Pro
       (hasCursor && field cursor "generation" != field snapshot "generation") ||
       (hasCursor && cursorKey != eventKey) then
     return ← unavailable state
-  let scope := [("accountId", field (field socket "data") "accountId"),
+  let scope := [("accountId", field (sockData socket) "accountId"),
     ("agentId", field message "agentId"), ("conversationKey", conversation)]
   let sequence := (field cursor "sequence").getNat?.toOption.getD 0
   if hasCursor then
@@ -1235,7 +1258,7 @@ private def attachBody (call socket message active timer statusUrl : Json) : Pro
     if last == .null || sequence > last.getNat?.toOption.getD 0 then return ← unavailable state
     let subject ← Prog.effect "retainedMessageSubject" [connection, toJson sequence]
     let wanted ← Prog.effect "streamResponseSubject"
-      [field (field socket "data") "accountId", field message "agentId", conversation]
+      [field (sockData socket) "accountId", field message "agentId", conversation]
     if subject != wanted then return ← unavailable state
   if Twin.abortedRead call 2 then return ()
   let replayFrom : Json := if hasCursor then toJson (sequence + 1) else .null
@@ -1303,7 +1326,7 @@ def twins : List Spec.Twin :=
    Twin.traced (principal ++ "principalChainLabel") principalChainLabel,
    Twin.traced (edge ++ "routerRule") routerRule,
    Twin.traced (edge ++ "middlewares") middlewares,
-   Twin.traced (gateway ++ "responseErrorText") responseErrorText,
+   Twin.traced (gateway ++ "responseErrorFrame") responseErrorFrame,
    Twin.traced (gateway ++ "cleanupAgentSocket") cleanupAgentSocket,
    Twin.traced (gateway ++ "sendTerminalFrame") sendTerminalFrame,
    Twin.traced (gateway ++ "isControlMessage") isControlMessage,

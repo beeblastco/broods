@@ -45,29 +45,9 @@ const adminMutation = mock(async (): Promise<unknown> => true);
 const CLIENT_PATH = import.meta
   .resolve("../../../../apps/core/src/shared/convex/client.ts");
 const realClient = await import(CLIENT_PATH);
-const internalPaths = new Proxy(
-  {},
-  {
-    get: (_target: object, first: string): object =>
-      new Proxy(
-        {},
-        {
-          get: (_inner: object, second: string): object =>
-            new Proxy(
-              {},
-              {
-                get: (_leaf: object, third: string): string =>
-                  `${first}.${second}.${third}`,
-              },
-            ),
-        },
-      ),
-  },
-);
 await mock.module(CLIENT_PATH, () => ({
   ...realClient,
   adminMutation: adminMutation,
-  internal: internalPaths,
 }));
 
 const query = mock(async (): Promise<unknown> => null);

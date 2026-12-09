@@ -30,12 +30,9 @@ firing emits no second start. -/
 theorem intended_duplicate_cron_never_runs (s : State) (id time : Nat) (h : (id,time) ∈ s.fires)
     (ex ac ad st : Bool) : (step s (.cron id time ex ac ad st)).2 = [] :=
   duplicate_fire s id time h ex ac ad st
-/-- After terminal recording succeeds, a one-shot always attempts deletion, even if it fails. -/
-theorem one_shot_removal_attempted (s : State) (id : Nat) (ok : Bool) :
-    Effect.removeAttempt id ∈ (step s (.finish id true true true ok)).2 := cleanup_attempt s id ok
-/-- A successful cleanup input removes the job; no unconditional storage liveness is claimed. -/
+/-- Recording a terminal outcome of a spent one-shot removes its job in the same mutation. -/
 theorem one_shot_removed (s : State) (id : Nat) :
-    Effect.removed id ∈ (step s (.finish id true true true true)).2 := cleanup_success s id
+    Effect.removed id ∈ (step s (.finish id true true true)).2 := cleanup_success s id
 /-- The intended at(...) parser (G500, not today's code) returns a valid calendar unchanged.
 By construction (L22). -/
 theorem schedule_calendar_roundtrip (d : Calendar) (h : validDate d = true) :
@@ -79,9 +76,9 @@ theorem cron_progress : Spec.Progress system (fun _ => True)
 end Spec.Channels
 
 namespace Spec.Channels
-/-- Cleanup completes when terminal recording and the external removal operation succeed. -/
+/-- Cleanup completes when terminal recording succeeds. -/
 theorem one_shot_cleanup_progress : Spec.Progress system (fun _ => True)
-    (fun _ schedule => schedule = [.finish 1 true true true true])
+    (fun _ schedule => schedule = [.finish 1 true true true])
     (fun _ => True) (fun s => 1 ∈ s.removed) := cleanup_progress_proof
 /-- A cron run whose envelope really completed is shown failed only once it has waited its limit on
 a person. -/

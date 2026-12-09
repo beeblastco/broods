@@ -35,13 +35,35 @@ private def isWebSocketUrl (url : String) : Bool :=
 private def orElse (value fallback : Json) : Json :=
   if undef value || value == Json.null then fallback else value
 
+/-- `natsNames`: every stream, subject and bucket name carries the deployment environment. -/
+def natsNames (call : Json) : Prog Json := do
+  let environment := text (Twin.param call 0)
+  let ok := fun (c : Char) => c.isAlphanum || c == '-' || c == '_'
+  if environment.isEmpty || !environment.all ok then
+    return ← Prog.throwError "Error" "NATS needs DEPLOYMENT_ENVIRONMENT: letters, digits, - or _"
+  let root := environment ++ ".v1"
+  return Json.mkObj
+    [("observabilityStream", .str s!"OBSERVABILITY_{environment}"),
+     ("observabilitySubjects", toJson [s!"{root}.*.*.*.logs.>", s!"{root}.*.*.*.traces.>"]),
+     ("responseStream", .str s!"WS_RESPONSES_{environment}"),
+     ("responseSubjectWildcard", .str s!"{root}.*.*.ws.response.*"),
+     ("spentTicketBucket", .str s!"TERMINAL_TICKETS_SPENT_{environment}"),
+     ("subjectRoot", .str root)]
+
+/-- A call of `natsNames()`, whose answer the other NATS twins read names from. -/
+def names : Prog Json := Prog.effect "natsNames" []
+
+/-- One name out of a `natsNames()` answer. -/
+def nameOf (names : Json) (key : String) : String := text (field names key)
+
 /-- The body `logsSubject` and `tracesSubject` share: the stage is encoded, the endpoint is not. -/
 private def endpointSubject (kind : String) (call : Json) : Prog Json := do
+  let n ← names
   let token ← Prog.effect "subjectToken" [Twin.callArg call 2]
   let account := text (Twin.callArg call 0)
   let project := text (Twin.callArg call 1)
   let endpoint := text (Twin.callArg call 3)
-  return .str s!"v1.{account}.{project}.{text token}.{kind}.{endpoint}"
+  return .str s!"{nameOf n "subjectRoot"}.{account}.{project}.{text token}.{kind}.{endpoint}"
 
 /-- `connectNats`: a `ws://` or `wss://` url goes through nats.ws, any other over tcp. -/
 def connectNats (call : Json) : Prog Json := do
@@ -63,10 +85,11 @@ def conversationLastSequence (call : Json) : Prog Json :=
   Prog.catchFail
     (do
       let _ ← Prog.effect "jetstreamManagerFor" [field options "connection"]
+      let n ← names
       let subject ← Prog.effect "streamResponseSubject"
         [field options "accountId", field options "agentId", field options "conversationKey"]
       let message ← Prog.effect "jsm.streams.getMessage"
-        [toJson "WS_RESPONSES", obj [("last_by_subj", subject)]]
+        [toJson (nameOf n "responseStream"), obj [("last_by_subj", subject)]]
       return field message "seq")
     (fun _ => pure Json.null)
 
@@ -106,8 +129,9 @@ def retainedMessageSubject (call : Json) : Prog Json :=
   Prog.catchFail
     (do
       let _ ← Prog.effect "jetstreamManagerFor" [Twin.callArg call 0]
+      let n ← names
       let message ← Prog.effect "jsm.streams.getMessage"
-        [toJson "WS_RESPONSES", obj [("seq", Twin.callArg call 1)]]
+        [toJson (nameOf n "responseStream"), obj [("seq", Twin.callArg call 1)]]
       return field message "subject")
     (fun _ => pure Json.null)
 
@@ -121,6 +145,7 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/shared/nats.ts#flushObservabilityNats" flushObservabilityNats,
    Twin.traced "apps/core/src/shared/nats.ts#getSharedNatsConn" getSharedNatsConn,
    Twin.traced "apps/core/src/shared/nats.ts#logsSubject" logsSubject,
+   Twin.traced "apps/core/src/shared/nats.ts#natsNames" natsNames,
    Twin.traced "apps/core/src/shared/nats.ts#retainedMessageSubject" retainedMessageSubject,
    Twin.traced "apps/core/src/shared/nats.ts#tracesSubject" tracesSubject]
 

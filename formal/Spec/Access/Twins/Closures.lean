@@ -141,10 +141,10 @@ def gatewayMessage (call : Json) : Prog Json := do
     let _ ← Prog.effect "relayTerminalInput" [socket, raw]
     return Twin.undefinedJson
   if kind == toJson "observability" then
-    let _ ← Prog.effect "handleObservabilityMessage" [socket, raw, named "getNatsConnection"]
+    let _ ← Prog.effect "handleObservabilityMessage" [socket, raw, field config "natsConnection"]
     return Twin.undefinedJson
   let _ ← Prog.effect "handleAgentMessage"
-    [socket, raw, field config "limits", named "getNatsConnection"]
+    [socket, raw, field config "limits", field config "natsConnection"]
   return Twin.undefinedJson
 
 /-- The gateway's `close`: forgets the socket and cleans up what its kind opened. -/
@@ -167,9 +167,10 @@ def gatewayClose (call : Json) : Prog Json := do
 /-- The `connection`, `jetstream` and `kv` calls `bucket` makes, ending in the spent-ticket bucket. -/
 private def spentBucket : Prog Json := do
   let _ ← Prog.effect "connection" []
-  let _ ← Prog.effect "(await connection()).jetstream" []
-  Prog.effect "(await connection()).jetstream().views.kv"
-    [toJson "TERMINAL_TICKETS_SPENT",
+  let _ ← Prog.effect "(await connection()) .jetstream" []
+  let names ← Prog.effect "natsNames" []
+  Prog.effect "(await connection()) .jetstream() .views.kv"
+    [field names "spentTicketBucket",
      Json.mkObj [("history", toJson 1), ("storage", toJson "file"), ("ttl", toJson 120000)]]
 
 /-- Whether a thrown error is a NATS error saying the key already exists (`KV_KEY_EXISTS`). -/

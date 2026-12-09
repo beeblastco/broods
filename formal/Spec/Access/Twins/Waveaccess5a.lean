@@ -110,10 +110,10 @@ private def startRun (socket : Json) (body : Json) (active scope : Json)
   let response ← corePost socket headers (str (Twin.jsonStringify 64 body))
   if !responseOk response then
     let _ ← Prog.effect "clearTimeout" [field active "startTimeout"]
-    let text ← Prog.effect "responseErrorText" [response]
+    let frame ← Prog.effect "responseErrorFrame" [response]
     sendFrame socket
-      [("type", str "error"), ("status", field (field response "$response") "status"),
-       ("error", text)]
+      ([("type", str "error"), ("status", field (field response "$response") "status")] ++
+        entries frame)
     return
   if !includes (contentType response) "application/json" then
     sendError socket "Core WebSocket start did not return JSON"

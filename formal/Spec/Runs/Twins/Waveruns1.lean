@@ -2,6 +2,7 @@ import Spec.Twin
 import Spec.Access.Twins.Js
 import Spec.Access.Twins.Crypto
 import Spec.Agent.Twins.Continuation
+import Spec.Runs.Twins.Wave12
 
 namespace Spec.Runs.Waveruns1
 open Lean Spec
@@ -471,13 +472,16 @@ private def streamResponseSubject (call : Json) : Prog Json := do
   let agent := text (Twin.callArg call 1)
   if !subjectIdOk account || !subjectIdOk agent then
     return ← Prog.throwError "Error" "Account and agent ids must be plain NATS subject tokens"
+  let n ← Wave12.names
   let token ← Prog.effect "subjectToken" [Twin.callArg call 2]
-  return .str ("v1." ++ account ++ "." ++ agent ++ ".ws.response." ++ text token)
+  return .str (Wave12.nameOf n "subjectRoot" ++ "." ++ account ++ "." ++ agent ++ ".ws.response." ++
+    text token)
 
 private def wildcardSubject (kind : String) (call : Json) : Prog Json := do
+  let n ← Wave12.names
   let token ← Prog.effect "subjectToken" [Twin.callArg call 2]
-  return .str ("v1." ++ text (Twin.callArg call 0) ++ "." ++ text (Twin.callArg call 1) ++ "." ++
-    text token ++ "." ++ kind ++ ".>")
+  return .str (Wave12.nameOf n "subjectRoot" ++ "." ++ text (Twin.callArg call 0) ++ "." ++
+    text (Twin.callArg call 1) ++ "." ++ text token ++ "." ++ kind ++ ".>")
 
 private def readConversationStream (call : Json) : Prog Json := do
   let o := Twin.callArg call 0
@@ -485,20 +489,52 @@ private def readConversationStream (call : Json) : Prog Json := do
   let _ ← Prog.effect "options.connection.jetstream"
   let subject ← Prog.effect "streamResponseSubject"
     [field o "accountId", field o "agentId", field o "conversationKey"]
+  let n ← Wave12.names
   let policy ← Prog.effect "consumerStartPolicy" [field o "startSequence", field o "startTime"]
-  let _ ← Prog.effect "js.consumers.get" [.str "WS_RESPONSES",
+  let _ ← Prog.effect "js.consumers.get" [.str (Wave12.nameOf n "responseStream"),
     spread (obj [("filterSubjects", subject)]) (Access.Js.entries policy)]
   Prog.effect "consumer.consume"
+
+/-- `OBSERVABILITY_CURSOR_MAX_AGE_MS`. -/
+private def cursorMaxAgeMs : Int := 30 * 60 * 1000
+
+/-- Whether a stream can resume after `after`: it holds what follows it and is older than any cursor
+it did not issue. -/
+private def resumable (after : Int) (info : Json) : Prog Bool := do
+  let state := field info "state"
+  let first := (field state "first_seq").getInt?.toOption.getD 0
+  let last := (field state "last_seq").getInt?.toOption.getD 0
+  if !(after + 1 >= first && after <= last) then return false
+  let created ← match field info "created" with
+    | .str s => match Access.Js.isoMillis s with
+      | some ms => pure ms
+      | none => Prog.unsupported "a stream creation time Date.parse reads differently"
+    | _ => Prog.unsupported "non-string stream creation time"
+  let now ← Prog.effect "Date.now"
+  return created <= now.getInt?.toOption.getD 0 - cursorMaxAgeMs
 
 private def readObservabilityStream (call : Json) : Prog Json := do
   let o := Twin.callArg call 0
   let _ ← Prog.effect "ensureObservabilityStream" [field o "connection"]
   let _ ← Prog.effect "options.connection.jetstream"
   let subject ← Prog.effect "wildcard" [field o "accountId", field o "project", field o "stage"]
-  let policy ← Prog.effect "consumerStartPolicy" [Twin.undefinedJson, field o "startTime"]
-  let _ ← Prog.effect "js.consumers.get" [.str "OBSERVABILITY",
+  let start ← match field o "afterSequence" with
+    | .num after =>
+      let jsm ← Prog.effect "jetstreamManagerFor" [field o "connection"]
+      let _ := jsm
+      let n ← Wave12.names
+      let info ← Prog.effect "jsm.streams.info" [.str (Wave12.nameOf n "observabilityStream")]
+      match after.toString.toInt? with
+      | some a => pure (if ← resumable a info then toJson (a + 1) else Twin.undefinedJson)
+      | none => Prog.unsupported "a fractional cursor"
+    | _ => pure Twin.undefinedJson
+  let n ← Wave12.names
+  let policy ← Prog.effect "consumerStartPolicy" [start, field o "startTime"]
+  let _ ← Prog.effect "js.consumers.get" [.str (Wave12.nameOf n "observabilityStream"),
     spread (obj [("filterSubjects", subject)]) (Access.Js.entries policy)]
-  Prog.effect "consumer.consume"
+  let messages ← Prog.effect "consumer.consume"
+  let info ← Prog.effect "consumer.info" [.bool true]
+  return obj [("messages", messages), ("cursor", field (field info "delivered") "stream_seq")]
 
 private def conversationReplaySnapshot (call : Json) : Prog Json := do
   let o := Twin.callArg call 0
@@ -506,7 +542,9 @@ private def conversationReplaySnapshot (call : Json) : Prog Json := do
   let _ ← Prog.effect "jetstreamManagerFor" [field o "connection"]
   let subject ← Prog.effect "streamResponseSubject"
     [field o "accountId", field o "agentId", field o "conversationKey"]
-  let info ← Prog.effect "jsm.streams.info" [.str "WS_RESPONSES", obj [("subjects_filter", subject)]]
+  let n ← Wave12.names
+  let info ← Prog.effect "jsm.streams.info"
+    [.str (Wave12.nameOf n "responseStream"), obj [("subjects_filter", subject)]]
   let created ← match field info "created" with
     | .str s => pure s
     | _ => Prog.unsupported "non-string stream creation time"
@@ -518,7 +556,9 @@ private def conversationReplaySnapshot (call : Json) : Prog Json := do
     ("generation", .str (Access.Crypto.base64UrlEncode created.toUTF8.toList)),
     ("lastSequence", seq), ("bufferedCount", count)]
   if !positive then return finish (field state "last_seq") buffered
-  match ← Prog.attempt "jsm.streams.getMessage" [.str "WS_RESPONSES", obj [("last_by_subj", subject)]] with
+  let n ← Wave12.names
+  match ← Prog.attempt "jsm.streams.getMessage"
+      [.str (Wave12.nameOf n "responseStream"), obj [("last_by_subj", subject)]] with
   | .ok last => return finish (field last "seq") buffered
   | .threw _ _ => return finish (field state "last_seq") (toJson (0 : Nat))
   | .pending => Prog.unsupported "getMessage is unfinished"
@@ -558,11 +598,15 @@ private def sseHeaders (headers : Json) : List (String × Json) :=
     lowered.filter (·.1 != "content-type")).mergeSort fun a b => a.1 <= b.1
 
 private def errorSseResponse (call : Json) : Prog Json := do
-  let error := text (Twin.callArg call 0)
-  let status := Twin.callArg call 1
-  let status := if undef status then toJson (200 : Nat) else status
-  let headers := Twin.param call 2
-  let body := "data: {\"type\":\"error\",\"error\":" ++ Access.Js.quoteJson error ++ "}\n\n"
+  let status := Twin.callArg call 0
+  let headers := Twin.param call 3
+  let error := field (← Prog.effect "apiErrorBody" [status, Twin.callArg call 1, Twin.param call 2])
+    "error"
+  let member := fun (key : String) (value : Json) => match value with
+    | .str v => ",\"" ++ key ++ "\":" ++ Access.Js.quoteJson v
+    | _ => ""
+  let body := "data: {\"type\":\"error\"" ++ member "error" (field error "message") ++
+    member "code" (field error "code") ++ member "errorType" (field error "type") ++ "}\n\n"
   Prog.drain (fun label _ =>
     if label == "start" then do
       let _ ← Prog.effect "controller.enqueue" [obj [("$bytes", .str (base64 body))]]
@@ -574,18 +618,24 @@ private def errorSseResponse (call : Json) : Prog Json := do
     ("headers", toJson ((sseHeaders headers).map fun (k, v) => toJson [Json.str k, v])),
     ("body", obj [("$opaque", .str "ReadableStream")])])]
 
-private def continuationResponse (call : Json) : Prog Json :=
+private def continuationResponse (call : Json) : Prog Json := do
   let settled := Twin.callArg call 0
   let outcome := Twin.callArg call 1
   let answered := Twin.callArg call 2
   let skipped := if (items answered).isEmpty then [] else [("alreadyAnswered", answered)]
+  if field outcome "kind" == .str "skip" then
+    return ← Prog.effect "jsonResponse" [toJson (202 : Nat),
+      obj ([("status", .str "accepted"), ("resultId", field settled "resultId"),
+        ("invoked", .bool false)] ++ skipped)]
+  let runId := field outcome "runId"
+  let statusUrl ← if truthy runId then Prog.effect "directStatusUrl" [obj [("runId", runId)]]
+    else pure .null
   Prog.effect "jsonResponse" [toJson (202 : Nat),
-    if field outcome "kind" == .str "skip" then
-      obj ([("status", .str "accepted"), ("resultId", field settled "resultId"),
-        ("invoked", .bool false)] ++ skipped)
-    else
-      obj ([("status", .str "accepted"), ("resultId", field settled "resultId"),
-        ("eventId", field outcome "publicEventId"), ("invoked", field outcome "invoked")] ++ skipped)]
+    obj ([("status", .str "accepted"), ("resultId", field settled "resultId"),
+      ("eventId", field outcome "publicEventId")] ++
+      (if truthy runId then [("runId", runId)] else []) ++
+      (if truthy statusUrl then [("statusUrl", statusUrl)] else []) ++
+      [("invoked", field outcome "invoked")] ++ skipped)]
 
 private def acceptedAsyncResponse (call : Json) : Prog Json :=
   let event := Twin.callArg call 2
@@ -913,7 +963,10 @@ private def settleChannelQuestion (call : Json) : Prog Json := do
   if !truthy settled then
     let _ ← Prog.effect "refundRun" [plan, accountId]
     return .bool false
-  let _ ← Prog.effect "continueAfterAsyncToolSettlement" [settled]
+  let outcome ← Prog.effect "continueAfterAsyncToolSettlement" [settled]
+  if field outcome "kind" == .str "skip" ||
+      ["duplicate", "rejected", "capacity", "conflict"].any (field outcome "admission" == .str ·) then
+    let _ ← Prog.effect "refundRun" [plan, accountId]
   return .bool true
 
 private def createCronDirectEvent (call : Json) : Prog Json := do
@@ -1316,14 +1369,27 @@ private def resumeConversation (call : Json) : Prog Json := do
     (if truthy (field o "toolResultId") then [("toolResultId", field o "toolResultId")] else []))
   let admitted ← Prog.effect "admitInternalContinuation" [event, routed, fence]
   let outcome := field (field admitted "admission") "outcome"
-  let ready := fun (invoked : Bool) => obj [("kind", .str "ready"), ("admission", outcome),
-    ("invoked", .bool invoked), ("publicEventId", field o "publicEventId")]
+  let admittedRun := field (field admitted "admission") "runId"
+  let ready := fun (invoked : Bool) => obj ([("kind", .str "ready"), ("admission", outcome),
+    ("invoked", .bool invoked), ("publicEventId", field o "publicEventId")] ++
+    (if truthy admittedRun then [("runId", admittedRun)] else []))
   let owned := field admitted "owned"
   if !truthy owned then return ready false
-  let _ ← Prog.effect "createPendingAsyncAgentResult" [obj [("eventId", field owned "eventId"),
-    ("conversationKey", field owned "conversationKey")]]
-  let _ ← Prog.effect "invokeContinuationWorker" [owned, delivery]
-  return ready true
+  Prog.catchFail
+    (do
+      let _ ← Prog.effect "createPendingAsyncAgentResult" [obj [("eventId", field owned "eventId"),
+        ("conversationKey", field owned "conversationKey")]]
+      let _ ← Prog.effect "invokeContinuationWorker" [owned, delivery]
+      return ready true)
+    fun err => do
+      let message := match field (field err "$error") "message" with
+        | .str text => if (field err "$error") == Twin.undefinedJson then "Failed to start continuation"
+          else text
+        | _ => "Failed to start continuation"
+      let _ ← Prog.effect "recordAsyncRun" [owned,
+        obj [("status", .str "failed"), ("error", .str message)]]
+      let _ ← Prog.effect "failOwnedIngress" [owned, .str message]
+      (.fail err : Prog Json)
 
 private def handleSandboxJobCompletionRequest (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
@@ -1385,14 +1451,12 @@ private def startScheduledAgentRun (call : Json) : Prog Json := do
       throw error
   let event := field opened "event"
   let run := field opened "run"
-  let oneShot ← Prog.effect "isOneTimeSchedule" [field job "scheduleExpression"]
-  let event := spread event [("cronRun", obj ([("cronId", field job "cronId"), ("runId", field run "runId")] ++
-    if truthy oneShot then [("oneShot", .bool true)] else []))]
+  let event := spread event [("cronRun", obj [("cronId", field job "cronId"), ("runId", field run "runId")])]
   -- A failure after admission also fails the owned run and its ingress.
   let failRun := fun (owned error : Json) => do
     let message := Json.str (errorMessageOr "Failed to start cron async worker" error)
     let _ ← Prog.effect "getStorage"
-    let _ ← Prog.effect "getStorage().crons.failRun" [field job "accountId", field job "cronId",
+    let _ ← Prog.attempt "getStorage() .crons.failRun" [field job "accountId", field job "cronId",
       field run "runId", message]
     if truthy owned then
       let _ ← Prog.effect "recordAsyncRun" [owned, obj [("status", .str "failed"), ("error", message)]]

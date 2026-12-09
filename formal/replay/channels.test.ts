@@ -250,6 +250,58 @@ interface CronSweepInput {
   paused?: boolean;
 }
 
+interface CronSpentInput {
+  oneShot: boolean;
+  startedAt: number;
+  fireAt: number | null;
+}
+
+// Runs the real `settleRun` on a started run of a job whose schedule is `at(fireAt)`, or recurring
+// for null, and answers whether it deleted the job.
+async function replayCronSpent(input: CronSpentInput): Promise<boolean> {
+  const deleted: unknown[] = [];
+  const { settleRun } = await sourceFunctions<{
+    settleRun: (ctx: unknown, ids: object, outcome: object) => Promise<null>;
+  }>("packages/convex/agent/crons.ts", ["settleRun", "isSpentOneShot"], {
+    ClientError: Error,
+    deleteRunWaits: async (): Promise<void> => {},
+    deleteCron: async (_ctx: unknown, cron: unknown): Promise<void> => {
+      deleted.push(cron);
+    },
+    translateScheduleExpression: (expression: string): object =>
+      expression === "recurring"
+        ? { kind: "cron" }
+        : { kind: "at", timestamp: Number(expression) },
+  });
+  const rows: Record<string, object> = {
+    run: {
+      accountId: "a",
+      cronId: "cron",
+      status: "started",
+      oneShot: input.oneShot,
+      startedAt: input.startedAt,
+    },
+    cron: {
+      lastRunId: "run",
+      scheduleExpression:
+        input.fireAt === null ? "recurring" : String(input.fireAt),
+    },
+  };
+  const ctx = {
+    db: {
+      get: async (id: string): Promise<object | undefined> => rows[id],
+      patch: async (): Promise<void> => {},
+    },
+  };
+  await settleRun(
+    ctx,
+    { accountId: "a", cronId: "cron", runId: "run" },
+    { status: "completed" },
+  );
+
+  return deleted.length > 0;
+}
+
 // Runs the real `deadRunOutcome` with its own constants, on a database answering from the vector.
 async function replayCronSweep(input: CronSweepInput): Promise<string> {
   const path = "packages/convex/agent/crons.ts";
@@ -543,6 +595,9 @@ async function replay(v: Vector): Promise<void> {
       expect(await replayCronSweep(input)).toBe(v.expected);
       break;
     }
+    case "cronSpent":
+      expect(await replayCronSpent(v.input as CronSpentInput)).toBe(v.expected);
+      break;
     case "webhook":
       expect(await replayWebhook(v.input as boolean[])).toBe(v.expected);
       break;
@@ -744,7 +799,7 @@ test.failing(
     expect(first.publicEventId).toBe(second.publicEventId);
   },
 );
-test("one shot settlement and failure attempt deletion, intermediate outcome retains it", async (): Promise<void> => {
+test("a settled one shot run records its outcome and leaves deletion to Convex", async (): Promise<void> => {
   for (const status of ["completed", "failed", "running"]) {
     calls.length = 0;
     await handler.settleCronRun(
@@ -752,7 +807,7 @@ test("one shot settlement and failure attempt deletion, intermediate outcome ret
       { cronId: "c", runId: "r", oneShot: true },
       { status: status },
     );
-    expect(calls).toEqual(status === "running" ? [] : [status, "removed"]);
+    expect(calls).toEqual(status === "running" ? [] : [status]);
   }
 });
 

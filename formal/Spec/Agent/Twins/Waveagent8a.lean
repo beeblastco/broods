@@ -239,8 +239,7 @@ private def createHarnessSandbox (driverLabel providerPrefix : String) (setup : 
       ("metadata", field options "metadata"), ("onUsage", field options "onUsage"),
       ("ports", arr [bridgePort]), ("shared", field options "shared")]]
   let sandbox ← Prog.effect "createBroodsSandbox"
-    [Json.mkObj [("driver", driver), ("providerId", str s!"{providerPrefix}{text type}"),
-      ("bridgePorts", arr [bridgePort])]]
+    [Json.mkObj [("driver", driver), ("providerId", str s!"{providerPrefix}{text type}")]]
   return Json.mkObj
     [("bridgePort", bridgePort), ("reservationKey", reservationKey), ("sandbox", sandbox)]
 

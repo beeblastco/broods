@@ -121,13 +121,21 @@ private def base64Url (bytes : List Nat) : String :=
 private def skillNameMessage : String :=
   "Skill name must be lowercase letters, numbers, and hyphens only, max 64 chars, without reserved words"
 
+private def skillNameOk (s : String) : Bool :=
+  !s.isEmpty && jsLength s <= 64 && s.all (fun c => isLower c || isDigit c || c == '-') &&
+    !contains s "anthropic" && !contains s "claude"
+
+private def isValidSkillName (call : Json) : Prog Json :=
+  match Twin.callArg call 0 with
+  | .str s => return toJson (skillNameOk s)
+  | _ => Prog.unsupported "a non-string name"
+
 private def validateSkillName (call : Json) : Prog Json := do
-  let good := match Twin.callArg call 0 with
-    | .str s =>
-      !s.isEmpty && jsLength s <= 64 &&
-        s.all (fun c => isLower c || isDigit c || c == '-') &&
-        !contains s "anthropic" && !contains s "claude" && !hasXmlTag s
-    | _ => false
+  let good ← match Twin.callArg call 0 with
+    | .str s => do
+      let valid ← Prog.effect "isValidSkillName" [.str s]
+      pure (valid == toJson true)
+    | _ => pure false
   refuseIf (!good) skillNameMessage
   return Twin.undefinedJson
 
@@ -860,7 +868,8 @@ def twins : List Spec.Twin :=
   let hosted := "apps/core/src/harness/mcp/hosted.ts#"
   let executor := "apps/core/src/harness/isolate/executor.ts#"
   let forwarder := "apps/lambda/sandbox-log-forwarder.mjs#"
-  [Twin.traced (skill ++ "validateSkillName") validateSkillName,
+  [Twin.traced (skill ++ "isValidSkillName") isValidSkillName,
+   Twin.traced (skill ++ "validateSkillName") validateSkillName,
    Twin.traced (skill ++ "validateSkillDescription") validateSkillDescription,
    Twin.traced (skill ++ "normalizeBundlePath") normalizeBundlePath,
    Twin.traced (skill ++ "contentTypeForSkillPath") contentTypeForSkillPath,

@@ -30,10 +30,22 @@ export const suite: Suite = {
       replace: "bindings.at(-1)",
     },
     {
-      name: "one shot cleanup omitted",
+      name: "a rescheduled one shot is deleted",
+      file: "packages/convex/agent/crons.ts",
+      find: 'return schedule.kind === "at" && schedule.timestamp <= run.startedAt;',
+      replace: 'return schedule.kind === "at";',
+    },
+    {
+      name: "a spent one shot is kept",
+      file: "packages/convex/agent/crons.ts",
+      find: "if (cron && isSpentOneShot(cron, run)) {",
+      replace: "if (false) {",
+    },
+    {
+      name: "a failed cron turn is recorded as completed",
       file: "apps/core/src/harness/handler.ts",
-      find: "if (cronRun.oneShot) await removeOneShotCron(accountId, cronRun.cronId);",
-      replace: "if (false) await removeOneShotCron(accountId, cronRun.cronId);",
+      find: "await crons.failRun(",
+      replace: "await crons.completeRun(",
     },
     {
       name: "a paused cron run is failed at the short limit",

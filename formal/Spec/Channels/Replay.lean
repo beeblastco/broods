@@ -100,6 +100,14 @@ def vectors : List Json := Id.run do
                  ("status", toJson (statusName status)), ("updatedAt", toJson base),
                  ("paused", toJson (polling == .waitsOnPerson))])
               (toJson (CronLifecycle.deadRunOutcome cl (run tracked) (some e) now).name)]
+  for oneShot in [false, true] do
+    for fireAt in [none, some (base - 1), some base, some (base + 1)] do
+      let fired : CronLifecycle.Run := { run true with oneShot := oneShot }
+      out := out ++ [vector "cronSpent"
+        (Json.mkObj [("oneShot", toJson oneShot), ("startedAt", toJson base),
+          ("fireAt", match fireAt with | some t => toJson t | none => Json.null)])
+        (toJson (CronLifecycle.finishRun .completed fired
+          { runs := [fired], jobs := [{ id := 1, fireAt := fireAt }] }).jobs.isEmpty)]
   return out
 end Spec.Channels
 

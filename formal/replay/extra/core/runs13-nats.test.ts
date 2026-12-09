@@ -1,5 +1,14 @@
 import { afterAll, describe, expect, it, mock } from "bun:test";
 
+// NATS names carry the deployment environment; core and the gateway refuse to run without one.
+const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+process.env.DEPLOYMENT_ENVIRONMENT = "test";
+afterAll((): void => {
+  if (originalEnvironment === undefined)
+    delete process.env.DEPLOYMENT_ENVIRONMENT;
+  else process.env.DEPLOYMENT_ENVIRONMENT = originalEnvironment;
+});
+
 interface FakeConnection {
   label: string;
   options: Record<string, unknown>;
@@ -37,7 +46,7 @@ function fakeDial(
       close: close,
       getMessage: async (): Promise<Record<string, unknown>> => ({
         seq: 17,
-        subject: "v1.a.b.ws.response.c",
+        subject: "test.v1.a.b.ws.response.c",
       }),
     };
     dialed.push(fake);
@@ -92,10 +101,10 @@ afterAll((): void => {
 describe("observability subjects", (): void => {
   it("keys the subject on the encoded stage and the endpoint", (): void => {
     expect(nats.logsSubject("acct", "shop", "dev/1", "ep_1")).toBe(
-      "v1.acct.shop.ZGV2LzE.logs.ep_1",
+      "test.v1.acct.shop.ZGV2LzE.logs.ep_1",
     );
     expect(nats.tracesSubject("acct", "shop", "dev/1", "ep_1")).toBe(
-      "v1.acct.shop.ZGV2LzE.traces.ep_1",
+      "test.v1.acct.shop.ZGV2LzE.traces.ep_1",
     );
   });
 });
@@ -207,7 +216,7 @@ describe("response stream lookups", (): void => {
     const fake = dialed.at(-1)!;
 
     expect(await nats.retainedMessageSubject(connection, 5)).toBe(
-      "v1.a.b.ws.response.c",
+      "test.v1.a.b.ws.response.c",
     );
     fake.getMessage = async (): Promise<Record<string, unknown>> => {
       throw new Error("sequence evicted");

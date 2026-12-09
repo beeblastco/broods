@@ -104,9 +104,17 @@ def Verdict.isFailure : Verdict → Bool
 
 structure Job where
   id : Nat
-  /-- Whether the job's current schedule fires once. -/
-  oneShot : Bool
+  /-- The time of the job's current `at(...)` schedule; `none` for a recurring one. -/
+  fireAt : Option Time
   deriving DecidableEq, Repr
+
+/-- `isSpentOneShot`: the run fired as a one-shot and the job still names a time at or before its
+start. An active job's edit to a new `at(...)` must name a future time, so it keeps the job; a
+paused job's new time is not checked, so a past one is spent at settlement. -/
+def spent (job : Job) (run : Run) : Bool :=
+  run.oneShot && match job.fireAt with
+    | some t => decide (t ≤ run.startedAt)
+    | none => false
 
 structure State where
   runs : List Run
@@ -118,10 +126,10 @@ def settleRun (status : RunStatus) (id : Nat) (runs : List Run) : List Run :=
   runs.map fun run =>
     if run.id == id && run.status == .started then { run with status := status } else run
 
-/-- `finishRun`: settles the run and retires a job the run was fired as a one-shot of. -/
+/-- `finishRun`: settles the run and deletes its job when the run spent it. -/
 def finishRun (status : RunStatus) (run : Run) (s : State) : State :=
   { runs := settleRun status run.id s.runs
-    jobs := if run.oneShot then s.jobs.filter (·.id != run.job) else s.jobs }
+    jobs := s.jobs.filter fun j => !(j.id == run.job && spent j run) }
 
 /-- What a turn reported to `settleCronRun`. -/
 inductive TurnOutcome where
@@ -150,7 +158,7 @@ def settleAnsweredRun (conversation : Nat) (status : RunStatus) (s : State) : St
   | none => s
 
 /-- The `update` mutation changing a job's schedule, while any run it fired stays as it was. -/
-def reschedule (job : Nat) (oneShot : Bool) (s : State) : State :=
-  { s with jobs := s.jobs.map fun j => if j.id == job then { j with oneShot := oneShot } else j }
+def reschedule (job : Nat) (fireAt : Option Time) (s : State) : State :=
+  { s with jobs := s.jobs.map fun j => if j.id == job then { j with fireAt := fireAt } else j }
 
 end Spec.Channels.CronLifecycle

@@ -33,8 +33,9 @@ theorem reply_nonvacuous : (reply ⟨1,2,3,none,none⟩ (some true)).thread = so
     (reply ⟨1,2,3,none,some 9⟩ none).thread = some 9 := by decide
 /-- An active cron really emits a run. -/
 theorem cron_nonvacuous : (step {} (.cron 1 5 true true true true)).2 = [.cronRun (1,5)] := by decide
-/-- Failed best-effort removal still attempts cleanup. -/
-theorem cleanup_nonvacuous : (step {} (.finish 1 true true true false)).2 = [.removeAttempt 1] := by decide
+/-- A recorded spent one-shot is removed; a job rescheduled since it fired is kept. -/
+theorem cleanup_nonvacuous : (step {} (.finish 1 true true true)).2 = [.removed 1] ∧
+    (step {} (.finish 1 false true true)).2 = [] := by decide
 /-- Leap day is an accepted calendar. -/
 theorem calendar_nonvacuous : parseDate [2024,2,29,23,59,59] = some ⟨2024,2,29,23,59,59⟩ := by decide
 /-- An unsigned POST that an adapter handles is refused; a missing account is 404. -/
@@ -71,7 +72,7 @@ theorem broken_cron_fails_uniqueness :
 
 /-- Explicit storage failure counterexample behind G501's conditional cleanup theorem. -/
 theorem terminal_recording_failure_skips_cleanup :
-    (step {} (.finish 1 true true false true)).2 = [] := by decide
+    (step {} (.finish 1 true true false)).2 = [] := by decide
 
 /-- A sweep that fails every run breaks the guarantee for a run that really finished. -/
 theorem cron_sweep_control :

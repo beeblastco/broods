@@ -169,16 +169,11 @@ Spec.Channels.media_without_ticket_private
 
 Spec.Channels.one_shot_cleanup_progress
   Spec.Progress Spec.Channels.system (fun x => True)
-  (fun x schedule => schedule = [Spec.Channels.Input.finish 1 true true true true]) (fun x => True) fun s =>
-  1 ∈ s.removed
-
-Spec.Channels.one_shot_removal_attempted
-  ∀ (s : Spec.Channels.State) (id : Nat) (ok : Bool),
-  Spec.Channels.Effect.removeAttempt id ∈ (Spec.Channels.step s (Spec.Channels.Input.finish id true true true ok)).snd
+  (fun x schedule => schedule = [Spec.Channels.Input.finish 1 true true true]) (fun x => True) fun s => 1 ∈ s.removed
 
 Spec.Channels.one_shot_removed
   ∀ (s : Spec.Channels.State) (id : Nat),
-  Spec.Channels.Effect.removed id ∈ (Spec.Channels.step s (Spec.Channels.Input.finish id true true true true)).snd
+  Spec.Channels.Effect.removed id ∈ (Spec.Channels.step s (Spec.Channels.Input.finish id true true true)).snd
 
 Spec.Channels.record_never_grants_tools
   ∀ (a r : List Nat) (x : Nat), x ∈ Spec.Channels.allowedTools a r → x ∈ a
@@ -322,7 +317,7 @@ Spec.Runs.boundary_without_result_stores_nothing
 have saved :=
   (Spec.Runs.step owned (Spec.Runs.Input.stepBoundary { event := 1, generation := 1 } 1 100 false 0 [])).fst;
 have settled := (Spec.Runs.step saved (Spec.Runs.Input.settle { event := 1, generation := 1 } 2 false [] false)).fst;
-have released := (Spec.Runs.step settled (Spec.Runs.Input.releaseOwner { event := 1, generation := 1 } false)).fst;
+have released := (Spec.Runs.step settled (Spec.Runs.Input.releaseOwner { event := 1, generation := 1 } 2 false)).fst;
 (Spec.Runs.step released (Spec.Runs.Input.accept (Spec.Runs.sampleRow Spec.Runs.Phase.queued 100 true) 3 100)).snd =
   [Spec.Runs.Effect.admission "owner"]
 
@@ -377,7 +372,7 @@ Spec.Runs.queued_cannot_expire_behind_owner
           x ∈ (Spec.Runs.step s i).fst.rows →
             x.key = r.key →
               x.phase = Spec.Runs.Phase.expired →
-                ∃ now, i.time = some now ∧ Spec.Runs.active s now = false ∧ r.expires ≤ now
+                ∃ now, i.time = some now ∧ Spec.Runs.active s now = false ∧ Spec.Runs.queuedDeadline s r ≤ now
 
 Spec.Runs.recovery_before_queue_expiry
   ∀ (s : Spec.Runs.State),
@@ -391,9 +386,9 @@ Spec.Runs.recovery_before_queue_expiry
 Spec.Runs.requeue_restores_queue
   ∀ (s : Spec.Runs.State),
   Spec.Runs.system.Reachable s →
-    ∀ (o : Spec.Runs.Owner),
+    ∀ (o : Spec.Runs.Owner) (now : Nat),
       s.owner = some o →
-        have t := (Spec.Runs.step s (Spec.Runs.Input.releaseOwner o true)).fst;
+        have t := (Spec.Runs.step s (Spec.Runs.Input.releaseOwner o now true)).fst;
         List.map (fun x => x.key) t.rows = List.map (fun x => x.key) s.rows ∧
           (List.map (fun x => x.key) t.rows).Nodup ∧
             t.owner = none ∧

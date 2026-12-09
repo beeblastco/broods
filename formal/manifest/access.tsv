@@ -16,7 +16,9 @@ apps/edge/src/origins.ts	glue	excluded			Types, constants or environment/CLI wir
 apps/edge/src/routes.ts	protocol	replayed	Spec.Access.resolveRoute; FirstResult; secretPath	formal/replay/access.test.ts	First-match route and secret flag replay over canonical paths; Option.none is an explicit outcome (L101).
 apps/edge/src/traefik.ts	decision	open	Spec.Access.traefikPriority	formal/replay/access.test.ts	Priority kernel only; rule serialization, headers, middleware order, CORS and Kubernetes/file rendering remain.
 apps/gateway/src/agent.ts	decision	open			Read attach identity checks and gateway-header propagation; message parser, stream replay, cursor validation, control/polling and cleanup models remain.
+apps/gateway/src/history-page.ts	decision	open			Paging of log and run history by timestamp groups; not modelled yet.
 apps/gateway/src/main.ts	decision	open	Spec.Access.upgrade	formal/replay/access.test.ts	Guard order, socket scope and expiry replay; concurrent pending upgrades, terminal spend/release, callbacks and env configuration remain.
+apps/gateway/src/observability-cursor.ts	protocol	open			Per-stage sealed stream cursors; not modelled yet.
 apps/gateway/src/observability.ts	decision	open			Read subscription dispatch and expiry guards; lifetime/revalidation, subscription generations, query filters, backfills, trace caches and parsers remain.
 apps/gateway/src/rate-limiter.ts	decision	replayed	Spec.Access.blocked; hitWindow; retryAfterSeconds	formal/replay/access.test.ts	Public decisions replay; expired-window map cleanup is observationally omitted under A6.
 apps/gateway/src/routes.ts	protocol	open	Spec.Access.socketPath	formal/replay/access.test.ts	Edge socket recognition only; gateway capture decoding and malformed-percent behavior remain.

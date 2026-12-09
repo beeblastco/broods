@@ -113,9 +113,9 @@ private def admissionGate (event : Json) : Prog (Except Json Json) := do
   if truthy (field admitted "refusal") then
     return .error (← Prog.effect "planRefusalResponse" [field admitted "refusal"])
   if !(items (field event "answers")).isEmpty then
-    return .error (← Prog.effect "handleDirectAnswers" [event])
+    return .error (← Prog.effect "handleDirectAnswers" [event, admitted])
   if truthy (field event "continuation") then
-    return .error (← Prog.effect "handleContinueRequest" [event])
+    return .error (← Prog.effect "handleContinueRequest" [event, admitted])
   return .ok admitted
 
 /-- `NO_RUN_OUTCOMES` in `handler.ts`: an admission that starts no run gives its count back. -/
@@ -151,6 +151,7 @@ def handleDirectRequest (call : Json) : Prog Json := do
     | .ok plan => plan
     | .error _ => Json.null
   if !truthy (← Prog.effect "hasRunnableDirectEvents" [event]) then
+    let _ ← Prog.effect "refundRun" [plan, field event "accountId"]
     return ← Prog.effect "emptySseResponse"
   let connectionId := field event "connectionId"
   let statusProbe ← Prog.effect "directStatusUrl" [event]
@@ -192,6 +193,7 @@ def handleAsyncRequest (call : Json) : Prog Json := do
     | .ok plan => plan
     | .error _ => Json.null
   if !truthy (← Prog.effect "hasRunnableDirectEvents" [event]) then
+    let _ ← Prog.effect "refundRun" [plan, field event "accountId"]
     return ← Prog.effect "errorResponse"
       [toJson (400 : Nat), .str "Request must include at least one user event or tool approval response"]
   let delivery := obj ([("kind", .str "async")] ++ publicIds event ++

@@ -16,6 +16,21 @@ theorem tied_async (run : Nat) (continuation : Option Nat) :
     asyncWrite true run continuation = true ↔ continuation = some run := by
   simp [asyncWrite]
 
+theorem endLease_rows (p : State × List Effect) (now : Nat) :
+    (endLease p now).1.rows = p.1.rows := by unfold endLease; split <;> rfl
+
+theorem endLease_generation (p : State × List Effect) (now : Nat) :
+    (endLease p now).1.generation = p.1.generation := by unfold endLease; split <;> rfl
+
+theorem endLease_accountActive (p : State × List Effect) (now : Nat) :
+    (endLease p now).1.accountActive = p.1.accountActive := by unfold endLease; split <;> rfl
+
+theorem endLease_owner (p : State × List Effect) (now : Nat) :
+    (endLease p now).1.owner = p.1.owner := by unfold endLease; split <;> rfl
+
+theorem endLease_snd (p : State × List Effect) (now : Nat) :
+    (endLease p now).2 = p.2 := by unfold endLease; split <;> rfl
+
 /-- Rows of `b` come from rows of `a` with the same key; an expired or queued row is unchanged,
 except a queued row expired under `G`. -/
 def Tracks (G : Row → Prop) (a b : List Row) : Prop :=
@@ -182,7 +197,8 @@ theorem step_expired (s : State) (i : Input) (x : Row) (hx : x ∈ (step s i).1.
     split
     · split
       · exact expired_of_tracks (tracks_refl _)
-      · have swept : Tracks (fun y => mayExpire s now y = true) s.rows
+      · rw [endLease_rows]
+        have swept : Tracks (fun y => mayExpire s now y = true) s.rows
             (expireQueued (if settles then finish s o false else s) now).rows := by
           cases settles
           · exact expire_tracks s now
@@ -229,11 +245,12 @@ theorem step_expired (s : State) (i : Input) (x : Row) (hx : x ∈ (step s i).1.
       · exact expired_of_tracks (tracks_refl _)
       · unfold renew
         split <;> exact expired_of_tracks (tracks_refl _)
-  | releaseOwner o requeued =>
+  | releaseOwner o now requeued =>
     refine lift (G := fun _ => False) ?_ none
     simp only [step]
     split
-    · cases requeued
+    · rw [endLease_rows]
+      cases requeued
       · exact expired_of_tracks (tracks_refl _)
       · exact requeue_expired s o
     · exact expired_of_tracks (tracks_refl _)
@@ -400,7 +417,8 @@ theorem keys_inductive : Spec.Inductive system (fun s => (s.rows.map (·.key)).N
     split
     · split
       · exact keys
-      · split
+      · rw [endLease_rows]
+        split
         · rw [promote_keys, swept]; exact keys
         · change ((expireQueued _ now).rows.map (·.key)).Nodup
           rw [swept]; exact keys
@@ -435,10 +453,11 @@ theorem keys_inductive : Spec.Inductive system (fun s => (s.rows.map (·.key)).N
     · split
       · exact keys
       · rw [renew_keys]; exact keys
-  | releaseOwner o requeued =>
+  | releaseOwner o now requeued =>
     simp only [step]
     split
-    · cases requeued
+    · rw [endLease_rows]
+      cases requeued
       · exact keys
       · change ((requeue s o).rows.map (·.key)).Nodup
         rw [requeue_keys]; exact keys
@@ -495,7 +514,7 @@ theorem inactive_step (s : State) (i : Input) (hs : s.accountActive = false) :
     simp only [step, hs]
     split
     · cases settles <;> cases rows <;>
-        simp [hs, holdQueue, expireQueued, finish]
+        simp [hs, holdQueue, expireQueued, finish, endLease]
     · simp [hs]
   | applySteering o now ttl sender =>
     simp only [step]
@@ -531,10 +550,10 @@ theorem inactive_step (s : State) (i : Input) (hs : s.accountActive = false) :
       · simp [hs]
       · unfold renew
         split <;> simp [hs]
-  | releaseOwner o requeued =>
+  | releaseOwner o now requeued =>
     simp only [step]
     split
-    · cases requeued <;> simp [hs, holdQueue, requeue]
+    · cases requeued <;> simp [hs, holdQueue, requeue, endLease]
     · simp [hs]
   | stopOwner now => simp [step, hs]
   | recoverQueued now ttl => simp [step, hs]
@@ -562,8 +581,8 @@ theorem inactive_run (s : State) (trace : List Input) (hs : s.accountActive = fa
 
 /-- `releaseOwner` with `requeue` by the live owner: the keys keep their order, no owner is left,
 and no row is still held by that owner and generation. -/
-theorem requeue_release (s : State) (o : Owner) (h : s.owner = some o) :
-    let t := (step s (.releaseOwner o true)).1
+theorem requeue_release (s : State) (o : Owner) (now : Nat) (h : s.owner = some o) :
+    let t := (step s (.releaseOwner o now true)).1
     t.rows.map (·.key) = s.rows.map (·.key) ∧ t.owner = none ∧
       (∀ x ∈ t.rows, ¬ (x.phase = .processing ∧ x.appliedTo = o.event ∧ x.generation = o.generation)) ∧
       ∀ y ∈ s.rows, requeueRow o y ∈ t.rows := by

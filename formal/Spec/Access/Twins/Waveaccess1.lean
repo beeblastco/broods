@@ -689,11 +689,12 @@ private def lokiLogs (call : Json) : Prog Json := do
   let scope := Twin.callArg call 1
   let range := Twin.callArg call 3
   let sandbox := truth (Twin.callArg call 4)
-  let now ← Prog.effect "nowNs"
+  let endNs ← if u (f range "endNs") || f range "endNs" == Json.null then Prog.effect "nowNs"
+    else pure (f range "endNs")
   let query := String.intercalate "&"
     ["query=" ++ formEncode (s (Twin.callArg call 2)), "limit=" ++ (f range "limit").compress,
      "direction=" ++ s (f range "direction"), "start=" ++ toString (bigOf (f range "startNs")),
-     "end=" ++ toString (bigOf now)]
+     "end=" ++ toString (bigOf endNs)]
   let timeout := f range "timeoutMs"
   let signal ← Prog.effect "AbortSignal.timeout" [timeout]
   let answer ← Prog.attempt "fetch"
@@ -737,8 +738,11 @@ private def lokiEntry (call : Json) : Prog Json := do
   let level := if truth valid then s normalized else "INFO"
   let ts ← match f record "ts", f record "time" with
     | .num value, _ => pure (Json.num value)
-    | _, .str _ => Prog.unsupported "Date.parse of a timestamp string"
+    | _, .str time => match Js.isoMillis time with
+      | some ms => pure (toJson ms)
+      | none => Prog.unsupported "a timestamp Date.parse reads differently"
     | _, _ => pure (Twin.callArg call 2)
+  let logId ← Prog.effect "optionalString" [f record "logId", f labels "logId", f labels "log_id"]
   let eventType ← Prog.effect "stringValue" [f record "eventType", f labels "eventType", j level.toLower]
   let message ← Prog.effect "stringValue" [f record "message", f labels "message", line]
   let pick (key snake : String) : Prog Json :=
@@ -749,7 +753,8 @@ private def lokiEntry (call : Json) : Prog Json := do
   let agentId ← pick "agentId" "agent_id"
   let conversationKey ← pick "conversationKey" "conversation_key"
   let service ← pick "service" "service_name"
-  pure (Json.mkObj ([("ts", ts), ("level", j level), ("eventType", eventType), ("message", message)] ++
+  pure (Json.mkObj (optKey "logId" logId ++
+    [("ts", ts), ("level", j level), ("eventType", eventType), ("message", message)] ++
     optKey "traceId" traceId ++
     [("accountId", if u accountId then Twin.callArg call 3 else accountId)] ++
     optKey "endpointId" endpointId ++ optKey "agentId" agentId ++
@@ -875,10 +880,19 @@ private def observabilityMessage (call : Json) : Prog Json := do
       return undef
     let _ ← Prog.effect "sendTrace" [socket, scopeOf socket, f parsed "traceId"]
     return undef
+  let state ← Prog.effect "obsState.get" [socket]
+  let range := f parsed "range"
+  if truth (f parsed "historyOnly") && truth range && truth (f parsed "backfill") &&
+      truth (f (f state "subs") (s (f parsed "stream"))) then
+    return ← Prog.unsupported "a history page chains onto the stream's pending backfill"
+  let cursorKey := f (socketData socket) "cursorKey"
+  let cursor ← if u (f parsed "afterSeq") || !truth cursorKey then pure undef
+    else Prog.effect "openCursor" [cursorKey, f parsed "afterSeq"]
   let _ ← Prog.effect "handleObservabilitySubscribe"
     [socket, scopeOf socket, f parsed "stream", f parsed "backfill",
      toJson (f parsed "liveOnly" == toJson true), orElse (f parsed "minLevel") (j "INFO"),
-     Twin.callArg call 2, f parsed "sandboxId", toJson (f parsed "historyOnly" == toJson true)]
+     Twin.callArg call 2, f parsed "sandboxId", toJson (f parsed "historyOnly" == toJson true),
+     f parsed "agentId", cursor, range]
   pure undef
 
 private def queryParams (search : String) : Json :=
@@ -931,7 +945,8 @@ private def sendObservability (call : Json) : Prog Json := do
   if f payload "type" == j "log" || f payload "type" == j "span" then
     let buffered ← Prog.effect "socket.getBufferedAmount"
     if n buffered > 524288.0 then return toJson false
-  match ← Prog.attempt "socket.send" [j (Twin.jsonStringify 16 payload)] with
+  match ← Prog.attempt "socket.send"
+      [j (Twin.jsonStringify 16 payload), f (socketData socket) "compress"] with
   | .threw _ _ => pure (toJson false)
   | _ => pure (toJson true)
 

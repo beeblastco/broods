@@ -343,10 +343,11 @@ private def maxConcurrentBackgroundJobs : Nat := 10
 private def vercelReserved (self config request : Json) : Prog (Json × String) := do
   let key ← Prog.effect "sandboxReservationKey" [request]
   if !truthy key then
-    return ← Prog.throwError "Error" "a persistent sandbox reservation key is required"
+    return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
   let name ← Prog.effect "getSandboxExternalId" [provider, key]
   if !truthy name then
-    return ← Prog.throwError "Error" "no reserved vercel sandbox for this reservation"
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [toJson "no reserved vercel sandbox for this reservation", toJson "not_found"])
   if isUndef (Twin.field self "#sandboxClass") then
     Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
   let auth ← Prog.effect "vercelAuthOptions" [config]

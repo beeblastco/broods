@@ -61,6 +61,7 @@ private def channelAdapter (name : String) : Json :=
 private def createTelegramChannel (call : Json) : Prog Json := do
   let options := Twin.param call 6
   let _ ← Prog.effect "normalizeBotUsername" [get options "botUsername"]
+  let _ ← Prog.effect "botIdFromToken" [Twin.param call 0]
   let logger ← consoleLogger "telegram"
   let _ ← Prog.effect "new BroodsTelegramAdapter" [Json.mkObj
     (optional "apiUrl" (Twin.param call 5) ++

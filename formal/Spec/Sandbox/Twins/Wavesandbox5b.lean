@@ -97,7 +97,7 @@ private def httpRun (call : Json) : Prog Json := do
   let options := if nullish suppliedOptions then Json.mkObj [] else suppliedOptions
   let endpointValue ← Prog.effect "configString" [field options "endpoint"]
   if !truthy endpointValue then
-    Prog.throwError "Error" "custom sandbox needs options.endpoint"
+    Prog.fail (← Prog.effect "new ClientError" [toJson "custom sandbox needs options.endpoint"])
   let endpoint := str endpointValue
   let _ ← Prog.effect "assertPublicHttpsUrl" [endpointValue, toJson "custom sandbox endpoint"]
   let token ← Prog.effect "configString" [field options "token"]
@@ -105,8 +105,8 @@ private def httpRun (call : Json) : Prog Json := do
   let credentials := (if truthy token then str token else "") ::
     (entriesOf headers).map fun entry => str entry.2
   if credentials.any hasEnvPlaceholder then
-    Prog.throwError "Error"
-      "custom sandbox token or header still carries a ${NAME} ref: refs resolve when the sandbox syncs from code, not through the API"
+    Prog.fail (← Prog.effect "new ClientError"
+      [toJson "custom sandbox token or header still carries a ${NAME} ref: refs resolve when the sandbox syncs from code, not through the API"])
   let env ← Prog.effect "mergeSandboxEnv"
     [field config "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
   let some timeoutMs := scale (field request "timeoutSeconds") 1000

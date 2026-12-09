@@ -239,9 +239,9 @@ describe("handleSandboxLifecycle", (): void => {
     useExecutor({});
     const response = await handler(lifecycle("exec", { code: "echo 1" }));
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({
-      error: { message: "billing store down" },
+      error: { message: "Internal server error" },
     });
   });
 
@@ -455,9 +455,9 @@ describe("snapshotSandbox", (): void => {
     );
     const response = await handler(lifecycle("snapshot", { name: "base" }));
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({
-      error: { message: "snapshot store down" },
+      error: { message: "Internal server error" },
     });
   });
 });

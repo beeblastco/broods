@@ -434,7 +434,9 @@ private def fetchTempoTrace (call : Json) : Prog Json := do
   Prog.unsupported "cache-miss completion snapshots include unrecorded concurrent cache writes"
 
 private def sendAgentTest (call : Json) : Prog Json := do
-  let _ ← Prog.effect "socket.send" [str (stringify (Twin.callArg call 1))]
+  let socket := Twin.callArg call 0
+  let data := if isUndef (field socket "$opaque") then field socket "data" else Twin.field socket "data"
+  let _ ← Prog.effect "socket.send" [str (stringify (Twin.callArg call 1)), field data "compress"]
   undefinedResult
 
 /-- A plain `Error` as the recorder writes it, class name included. -/

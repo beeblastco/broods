@@ -308,10 +308,11 @@ def vercelSnapshot (call : Json) : Prog Json := do
   let body : Prog Json := do
     let key ← Prog.effect "sandboxReservationKey" [request]
     if !truthy key then
-      return ← Prog.throwError "Error" "a persistent sandbox reservation key is required"
+      return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
     let name ← Prog.effect "getSandboxExternalId" [toJson "vercel", key]
     if !truthy name then
-      return ← Prog.throwError "Error" "no reserved vercel sandbox for this reservation"
+      return ← Prog.fail (← Prog.effect "new ClientError"
+      [toJson "no reserved vercel sandbox for this reservation", toJson "not_found"])
     if isUndef (Twin.field (Twin.self call) "#sandboxClass") then
       Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
     let auth ← vercelAuth config
@@ -733,6 +734,9 @@ private def withAccess (label : String) (target : Json) (args : List Json) : Pro
   let access := field target "access"
   Prog.attempt label (args ++ (if truthy access then [access] else []))
 
+/-- `MAX_ATTACHMENT_BYTES` in `apps/core/src/shared/media-types.ts`. -/
+private def maxAttachmentBytes : Nat := 25 * 1024 * 1024
+
 private def errorMessage (error : Json) : String :=
   let inner := field error "$error"
   if isUndef inner then str error else str (field inner "message")
@@ -753,7 +757,8 @@ def s3ReadNumbered (call : Json) : Prog Json := do
   let rel := str (Twin.callArg call 1)
   let target ← readTarget ws
   let key := str (field target "prefix") ++ rel
-  match ← withAccess "readS3Text" target [field target "bucket", toJson key] with
+  match ← Prog.attempt "readS3Text"
+      [field target "bucket", toJson key, field target "access", toJson maxAttachmentBytes] with
   | .ok textJson =>
     let text := str textJson
     let parts := text.splitOn "\n"
@@ -768,6 +773,12 @@ def s3ReadNumbered (call : Json) : Prog Json := do
     let missing ← Prog.effect "isMissingS3Error" [cause]
     if truthy missing then
       Prog.effect "toolError" [toJson s!"Error: file not found: {rel}"]
+    else if field (field cause "$error") "$class" == toJson "S3ObjectTooLargeError" then
+      let mib := (field (field (field cause "$error") "fields") "maxBytes").getNat?.toOption.getD 0
+      if mib % (1024 * 1024) != 0 then
+        return ← Prog.unsupported "a read cap that is not whole MB"
+      Prog.effect "toolError"
+        [toJson s!"Error: {rel} is over the {mib / 1024 / 1024} MB a workspace without a sandbox can read"]
     else
       Prog.effect "toolError" [toJson (errorMessage cause)]
   | .pending => Prog.unsupported "read never settled"
@@ -832,7 +843,7 @@ def workspaceMediaBytes (call : Json) : Prog Json := do
   let target ← readTarget ws
   Prog.effect "readS3Bytes"
     [field target "bucket", toJson (str (field target "prefix") ++ str (Twin.callArg call 1)),
-     field target "access", Twin.callArg call 2]
+     field target "access", Twin.param call 2]
 
 /-- `runSandboxOn`. -/
 def runSandboxOn (call : Json) : Prog Json := do
@@ -1038,10 +1049,16 @@ def releaseReservedSandboxes (call : Json) : Prog Json := do
   let mut released : Nat := 0
   for ns in namespaces do
     let mut machines : List Json := []
+    let mut unreleased := false
     for provider in releasableProviders do
       let outcome ← Prog.effect "releaseOnProvider" [accountId, toJson provider, configs, ns]
+      -- A failed lookup leaves the reservation for the expiry sweep.
+      if outcome == Json.null then
+        unreleased := true
+        continue
       let released_ := truthy (field outcome "released")
       if released_ then machines := machines ++ [field outcome "externalId"]
+      else if truthy outcome then unreleased := true
       let dropped ← Prog.attempt "deleteSandboxInstance" [toJson provider, ns, accountId]
       let dropped ← match dropped with
         | .ok value => pure (truthy value)
@@ -1050,7 +1067,7 @@ def releaseReservedSandboxes (call : Json) : Prog Json := do
       if dropped && truthy outcome && !released_ then
         let _ ← Prog.effect "keepForSweep" [accountId, toJson provider, ns, field outcome "externalId"]
     released := released + machines.length
-    let fences := if machines.isEmpty then [undef] else machines
+    let fences := if !machines.isEmpty || unreleased then machines else [undef]
     let _ ← Prog.all (fences.map fun machine => ("queueMirrorRemove", [accountId, ns, machine]))
   return toJson released
 

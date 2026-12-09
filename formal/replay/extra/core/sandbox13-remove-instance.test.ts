@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import type { getFunctionName as NameOf } from "convex/server";
 
 process.env.CONVEX_URL = "https://convex.test";
 process.env.CONVEX_DEPLOY_KEY = "prod:test|key";
@@ -6,30 +7,15 @@ process.env.CONVEX_DEPLOY_KEY = "prod:test|key";
 const CLIENT_PATH = import.meta
   .resolve("../../../../apps/core/src/shared/convex/client.ts");
 const realClient = await import(CLIENT_PATH);
-const adminMutation = mock(async (): Promise<unknown> => true);
-const internalPaths = new Proxy(
-  {},
-  {
-    get: (_target: object, first: string): object =>
-      new Proxy(
-        {},
-        {
-          get: (_inner: object, second: string): object =>
-            new Proxy(
-              {},
-              {
-                get: (_leaf: object, third: string): string =>
-                  `${first}.${second}.${third}`,
-              },
-            ),
-        },
-      ),
-  },
+const { getFunctionName } = (await import(
+  Bun.resolveSync("convex/server", `${import.meta.dir}/../../../../apps/core`)
+)) as { getFunctionName: typeof NameOf };
+const adminMutation = mock(
+  async (..._args: unknown[]): Promise<unknown> => true,
 );
 await mock.module(CLIENT_PATH, () => ({
   ...realClient,
   adminMutation: adminMutation,
-  internal: internalPaths,
 }));
 
 // Lazy so the module mock above is in place first.
@@ -47,11 +33,15 @@ describe("removeSandboxInstance retries", () => {
       .mockResolvedValueOnce(true);
     await instances.removeSandboxInstance("acct_1", "key_1", "ext_1");
     expect(adminMutation).toHaveBeenCalledTimes(2);
-    expect(adminMutation).toHaveBeenLastCalledWith(
-      "sandbox.instances.remove",
+    // Convex function references are proxies that compare equal, so match on the name.
+    const [reference, ...rest] = adminMutation.mock.lastCall ?? [];
+    expect(getFunctionName(reference as Parameters<typeof NameOf>[0])).toBe(
+      "sandbox/instances:remove",
+    );
+    expect(rest).toEqual([
       { accountId: "acct_1", reservationKey: "key_1", externalId: "ext_1" },
       { skipQueue: true },
-    );
+    ]);
   });
 
   test("three failures are logged, not thrown", async (): Promise<void> => {
