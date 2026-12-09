@@ -325,7 +325,6 @@ export class Session {
   readonly unsavedToolResults = new Set<string>();
   private hasLoggedMissingMemoryFile = false;
   private loadedSkillPrompts: SystemModelMessage[] = [];
-  private historyToolCallsPruned = false;
   private subagentMetadataPromise: Promise<SubagentMetadata[]> | undefined;
   // Read once per run: a memory_save goes through the mount and reaches S3 minutes later.
   private memoryFilesPromise: Promise<MemoryFile[]> | undefined;
@@ -746,7 +745,7 @@ export class Session {
     await this.ensureResolvedRuntime();
 
     return {
-      messages: this.pruneHistory(messages),
+      messages: pruneSessionMessages(messages, this.agentConfig),
       system: (await this.buildSystemPromptParts([], ephemeralSystem)).system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: { cursor: null, messages: [] },
@@ -797,7 +796,7 @@ export class Session {
     );
 
     const prunedMessageCount = messages.length;
-    messages = this.pruneHistory(messages);
+    messages = pruneSessionMessages(messages, this.agentConfig);
     logDebug("Session context pruned", {
       conversationKey: this.conversationKey,
       eventId: this.eventId,
@@ -897,7 +896,6 @@ export class Session {
         ? bashTargetLines({ workspaces: workspaces, sandboxes: sandboxes })
         : [],
       machine: machine,
-      toolCallsPruned: this.historyToolCallsPruned,
     });
   }
 
@@ -1426,14 +1424,6 @@ export class Session {
     return `${new Date().toISOString()}#${this.eventId}#${sequence}`;
   }
 
-  private pruneHistory(messages: ModelMessage[]): ModelMessage[] {
-    const pruned = pruneSessionMessages(messages, this.agentConfig);
-    this.historyToolCallsPruned =
-      countToolCalls(pruned) < countToolCalls(messages);
-
-    return pruned;
-  }
-
   /** The async tool results the `async_status` reads in a tool message handed over. */
   private toolResultIdsOf(message: ModelMessage): string[] {
     if (message.role !== "tool" || this.toolResultReads.size === 0) return [];
@@ -1670,19 +1660,6 @@ function appendToLatestUserEvent(
   return [...events, { role: "user", content: parts }];
 }
 
-// Provider-executed calls sit in the assistant message, so count parts, not tool messages.
-function countToolCalls(messages: ModelMessage[]): number {
-  return messages.reduce(
-    (count, message): number =>
-      message.role === "assistant" && typeof message.content !== "string"
-        ? count +
-          message.content.filter((part): boolean => part.type === "tool-call")
-            .length
-        : count,
-    0,
-  );
-}
-
 function createSystemContextSnapshot(
   entries: StoredConversationEntry[],
 ): SystemContextSnapshot {
@@ -1734,7 +1711,6 @@ function formatEnvironmentPrompt(environment: {
   channel: string;
   bashTargets: string[];
   machine: string[];
-  toolCallsPruned: boolean;
 }): string {
   const weekday = environment.now.toLocaleDateString("en-US", {
     weekday: "long",
@@ -1752,11 +1728,6 @@ function formatEnvironmentPrompt(environment: {
         ]
       : []),
     ...environment.machine,
-    ...(environment.toolCallsPruned
-      ? [
-          "history: tool calls and results from earlier turns are pruned to save tokens. A missing call does not mean a reply was made up; run a tool again to check or for the current state.",
-        ]
-      : []),
     "</environment>",
   ].join("\n");
 }
@@ -1946,6 +1917,7 @@ function missingHarnessRole(
       modelIdentityFromModelConfig(agentConfig),
     ),
     agentConfig,
+    false,
   );
   // The reply the prompt starts after, and the ask the run's trace shows as its input.
   if (!messages.slice(0, -1).some((message) => message.role === "assistant")) {

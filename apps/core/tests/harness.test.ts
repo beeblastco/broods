@@ -2065,7 +2065,13 @@ describe("runAgentLoop", () => {
       },
       {
         role: "assistant",
-        content: [{ type: "text", text: "The build passes." }],
+        content: [
+          {
+            type: "text",
+            text: '[called bash {"command":"make"}; call and result pruned from history]',
+          },
+          { type: "text", text: "The build passes." },
+        ],
       },
       {
         role: "user",
