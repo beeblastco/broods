@@ -288,12 +288,12 @@ private def alreadyThere (error : Json) : Bool :=
   let message := (errorMessage error).toLower
   Access.Js.includes message "already in use" || Access.Js.includes message "already exists"
 
-/-- Shared shape of the two `ensure*Stream` functions: info then update, else add. -/
+/-- Shared shape of the two `ensure*Stream` functions: info then update, else add. A failed setup
+clears its memo, so only a settled one keeps the promise. -/
 private def ensureStream (call : Json) (memo nameKey updateLabel : String)
     (config : Json → List (String × Json)) : Prog Json := do
   if truthy (Twin.moduleValue call memo) then
     return Twin.undefinedJson
-  Prog.setState ("module." ++ memo) promiseTag
   let jsm ← Prog.effect "jetstreamManagerFor" [Twin.callArg call 0]
   let _ := jsm
   let n ← Wave12.names
@@ -302,12 +302,12 @@ private def ensureStream (call : Json) (memo nameKey updateLabel : String)
   match ← Prog.attempt "jsm.streams.info" [toJson name] with
   | .ok _ =>
     let _ ← Prog.attempt updateLabel [toJson name, config]
-    return Twin.undefinedJson
   | _ =>
     match ← Prog.attempt "jsm.streams.add" [config] with
-    | .threw error _ =>
-      if alreadyThere error then return Twin.undefinedJson else throw error
-    | _ => return Twin.undefinedJson
+    | .threw error _ => if !alreadyThere error then throw error
+    | _ => pure ()
+  Prog.setState ("module." ++ memo) promiseTag
+  return Twin.undefinedJson
 
 /-- `ensureResponseStream`. -/
 def ensureResponseStream (call : Json) : Prog Json :=

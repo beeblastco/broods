@@ -273,7 +273,7 @@ private def responseErrorFrame (_call : Json) : Prog Json := do
   | .ok parsed =>
     if parsed == .null then return whole
     match field parsed "error" with
-    | .obj _ =>
+    | .obj _ | .arr _ =>
       let error := field parsed "error"
       return obj ([("error", field error "message"), ("code", field error "code"),
         ("errorType", field error "type")].filter (·.2 != Twin.undefinedJson))

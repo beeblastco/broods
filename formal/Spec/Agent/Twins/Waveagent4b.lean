@@ -171,6 +171,14 @@ def loadMemoryFile (call : Json) : Prog Json := do
   | some snapshot =>
     if now - msOf snapshot "usedAt" < memoryIndexWarmMs &&
         now - msOf snapshot "loadedAt" < memoryIndexMaxAgeMs then
+      if msOf snapshot "usedAt" != now then
+        let warm := entries.filter fun entry =>
+          ((items entry)[1]?).all fun other => now - msOf other "usedAt" < memoryIndexWarmMs
+        let touched := warm.map fun entry =>
+          if (items entry).head? == some key then
+            Json.arr #[key, snapshot.setObjVal! "usedAt" nowJson]
+          else entry
+        Prog.setState "module.memoryIndexSnapshots" (Json.mkObj [("$map", .arr touched.toArray)])
       return field snapshot "content"
   | none => pure ()
   let content ← Prog.effect "this.readMemoryIndex" [workspace]

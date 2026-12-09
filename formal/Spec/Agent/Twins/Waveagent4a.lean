@@ -459,11 +459,12 @@ def emit (call : Json) : Prog Json := do
   let added : List (String × Json) :=
     [("logId", logId), ("time", str (isoFromMs ((ts.getNat?).toOption.getD 0))), ("level", level),
      ("message", message), ("service", service), ("service.name", service)]
-  let dataKeys := (keysOf redacted).filter fun key => !(added.any (·.1 == key))
-  let keys := dataKeys ++ added.map (·.1)
-  let entry := Json.mkObj
-    ((dataKeys.map fun key => (key, field redacted key)) ++ added ++
-      [("$keys", toJson keys)])
+  let dataKeys := keysOf redacted
+  -- A spread key that `emit` sets again keeps its place and takes the new value.
+  let fields := (dataKeys.map fun key =>
+      (key, ((added.find? (·.1 == key)).map (·.2)).getD (field redacted key))) ++
+    added.filter fun entry => !dataKeys.contains entry.1
+  let entry := Json.mkObj (fields ++ [("$keys", toJson (fields.map (·.1)))])
   let _ ← Prog.effect "process.stdout.write" [str (stringify entry ++ "\n")]
   let _ ← Prog.effect "emitOtelLog" [level, entry]
   return undef
