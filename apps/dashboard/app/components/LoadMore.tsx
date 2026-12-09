@@ -12,12 +12,14 @@ export function LoadMore({
   more,
   canLoad,
   failed = false,
+  loading = false,
   label,
   onLoad,
 }: {
   more: boolean;
   canLoad: boolean;
   failed?: boolean;
+  loading?: boolean;
   label: string;
   onLoad: () => void;
 }): React.JSX.Element | null {
@@ -58,7 +60,7 @@ export function LoadMore({
           Retry
         </Button>
       ) : (
-        label
+        (canLoad || loading) && label
       )}
     </div>
   );

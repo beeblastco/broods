@@ -11,10 +11,12 @@ import { StatusDot, type StatusTone } from "@/app/components/StatusDot";
 import { Button } from "@/app/components/ui/button";
 import {
   entryKey,
+  historyEnd,
   isTraceId,
   useObservabilityStream,
   type ObservabilityLogEntry,
 } from "@/app/hooks/useObservabilityStream";
+import { DataTableFooter } from "@/app/components/DataTable";
 import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
@@ -209,6 +211,12 @@ export function MonitoringPanel({
     if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
     else loadOlder();
   }, [remaining, loadOlder]);
+  const end = historyEnd({
+    status: status,
+    history: history,
+    hasOlder: hasOlder,
+    remaining: remaining,
+  });
   const selectedTraceId =
     selected && isTraceId(selected.traceId) ? selected.traceId : null;
 
@@ -321,9 +329,9 @@ export function MonitoringPanel({
                   colSpan={4}
                   className="h-32 text-center text-xs text-muted-foreground"
                 >
-                  {entries.length === 0
+                  {entries.length === 0 || hasOlder
                     ? emptyStreamMessage(
-                        hasOlder && history === "loaded" ? "loading" : history,
+                        end.shownHistory,
                         error,
                         "logs",
                         "selected range",
@@ -346,20 +354,17 @@ export function MonitoringPanel({
           </tbody>
         </table>
         <LoadMore
-          more={remaining > 0 || hasOlder}
-          canLoad={
-            status === "live" &&
-            history !== "loading" &&
-            (remaining > 0 || (hasOlder && history !== "failed"))
-          }
-          failed={
-            status === "live" &&
-            hasOlder &&
-            history === "failed" &&
-            remaining === 0
-          }
+          more={end.more}
+          canLoad={end.canLoad}
+          failed={end.failed}
+          loading={end.loading}
           label={filtered.length === 0 ? "" : "Loading older logs…"}
           onLoad={loadMore}
+        />
+        <DataTableFooter
+          shown={filtered.length}
+          total={entries.length}
+          noun={["line", "lines"]}
         />
       </DetailSplit>
     </div>

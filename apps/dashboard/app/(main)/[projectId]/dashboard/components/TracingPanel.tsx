@@ -25,6 +25,7 @@ import {
   TraceTitle,
 } from "@/app/components/ui/trace";
 import {
+  historyEnd,
   isRootSpanKind,
   useObservabilityStream,
   type ObservabilitySpanRow,
@@ -506,9 +507,7 @@ interface TaskListPaneProps {
   onSelect: (root: ObservabilitySpanRow) => void;
   onToggleStack: (root: ObservabilitySpanRow, open: boolean) => void;
   emptyMessage: string;
-  more: boolean;
-  canLoad: boolean;
-  failed: boolean;
+  end: ReturnType<typeof historyEnd>;
   onLoadMore: () => void;
 }
 
@@ -657,8 +656,12 @@ export function TracingPanel({
     if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
     else loadOlder();
   }, [remaining, loadOlder]);
-  // Older pages load on their own while the list end is in view, so the list reads as loading.
-  const listHistory = hasOlder && history === "loaded" ? "loading" : history;
+  const end = historyEnd({
+    status: status,
+    history: history,
+    hasOlder: hasOlder,
+    remaining: remaining,
+  });
 
   const selectedGroup = useMemo(() => {
     for (const group of visibleGroups) {
@@ -993,25 +996,14 @@ export function TracingPanel({
           emptyMessage={
             entries.length === 0 || hasOlder
               ? emptyStreamMessage(
-                  listHistory,
+                  end.shownHistory,
                   error,
                   "traces",
                   "selected range",
                 )
               : "No loaded tasks match the current filters."
           }
-          more={remaining > 0 || hasOlder}
-          canLoad={
-            status === "live" &&
-            history !== "loading" &&
-            (remaining > 0 || (hasOlder && history !== "failed"))
-          }
-          failed={
-            status === "live" &&
-            hasOlder &&
-            history === "failed" &&
-            remaining === 0
-          }
+          end={end}
           onLoadMore={loadMore}
         />
 
@@ -2692,9 +2684,7 @@ function TaskListPane({
   onSelect,
   onToggleStack,
   emptyMessage,
-  more,
-  canLoad,
-  failed,
+  end,
   onLoadMore,
 }: TaskListPaneProps): React.JSX.Element {
   return (
@@ -2744,10 +2734,11 @@ function TaskListPane({
         </p>
       )}
       <LoadMore
-        more={more}
-        canLoad={!rail && canLoad}
-        failed={!rail && failed}
-        label={rail || rows.length === 0 ? "" : "Loading older tasks…"}
+        more={!rail && end.more}
+        canLoad={!rail && end.canLoad}
+        failed={!rail && end.failed}
+        loading={end.loading}
+        label={rows.length === 0 ? "" : "Loading older tasks…"}
         onLoad={onLoadMore}
       />
     </div>

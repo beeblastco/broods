@@ -5,6 +5,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -454,6 +455,13 @@ export function SandboxInstancesTable({
               label="Loading more rows…"
               onLoad={showMore}
             />
+            {visible.length < list.shown.length && (
+              <DataTableFooter
+                shown={visible.length}
+                total={list.shown.length}
+                noun={["row", "rows"]}
+              />
+            )}
           </DetailSplit>
         </ResizablePanel>
         {dock && (
