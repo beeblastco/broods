@@ -864,6 +864,90 @@ describe("session pruning", () => {
     });
   });
 
+  it("prunes calls like the AI SDK, minus calls the last message approves", async () => {
+    const { pruneSessionMessages } = await import("../src/harness/pruning.ts");
+    const messages = [
+      { role: "user", content: "run both" },
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "running" },
+          {
+            type: "tool-call",
+            toolCallId: "old-1",
+            toolName: "bash",
+            input: { command: "ls" },
+          },
+          {
+            type: "tool-call",
+            toolCallId: "gated-1",
+            toolName: "bash",
+            input: { command: "rm a" },
+          },
+          {
+            type: "tool-approval-request",
+            approvalId: "approval-1",
+            toolCallId: "gated-1",
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "old-1",
+            toolName: "bash",
+            output: { type: "text", value: "a" },
+          },
+        ],
+      },
+      { role: "user", content: "" },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-approval-response",
+            approvalId: "approval-1",
+            approved: false,
+          },
+        ],
+      },
+      { role: "user", content: [] },
+    ] as actualAi.ModelMessage[];
+    // The trailing empty message drops first, so the approval response is the kept tail.
+    const sdkPruned = actualAi.pruneMessages({
+      messages: messages.filter(
+        (message): boolean => message.content.length > 0,
+      ),
+      toolCalls: "before-last-1-messages",
+      emptyMessages: "remove",
+    });
+
+    expect(pruneSessionMessages(messages, {}, false)).toEqual(sdkPruned);
+    expect(pruneSessionMessages(messages, {})[1]).toEqual({
+      role: "assistant",
+      content: [
+        { type: "text", text: "running" },
+        {
+          type: "text",
+          text: '[called bash {"command":"ls"}; call and result pruned from history]',
+        },
+        {
+          type: "tool-call",
+          toolCallId: "gated-1",
+          toolName: "bash",
+          input: { command: "rm a" },
+        },
+        {
+          type: "tool-approval-request",
+          approvalId: "approval-1",
+          toolCallId: "gated-1",
+        },
+      ],
+    });
+  });
+
   it("keeps approval tool calls when the latest message is an approval response", async () => {
     const { pruneSessionMessages } = await import("../src/harness/pruning.ts");
     const messages = [

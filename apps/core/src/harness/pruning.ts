@@ -15,6 +15,12 @@ const NO_IMAGES: readonly ImagePart[] = [];
 const MARKED_INPUT_CHARS = 120;
 
 type AssistantPart = Exclude<AssistantModelMessage["content"], string>[number];
+type ToolPart = ToolModelMessage["content"][number];
+
+interface KeptIds {
+  keptCallIds: ReadonlySet<string>;
+  keptApprovalIds: ReadonlySet<string>;
+}
 
 export function pruneSessionMessages(
   messages: ModelMessage[],
@@ -34,25 +40,29 @@ export function pruneSessionMessages(
     return modelMessages;
   }
 
-  const prunedBefore = modelMessages.length - keptMessages;
-  // A marker after old reasoning would keep it, and an approval resume does not strip reasoning.
-  const marked =
-    markPrunedCalls && !approvalResume && !retainsReasoning
-      ? withPrunedCallsMarked(modelMessages, prunedBefore)
-      : modelMessages;
-
-  return pruneMessages({
-    messages: retainsReasoning
-      ? modelMessages
-      : withToolImagesKept(marked, prunedBefore),
-    // Not `before-last-message`: older stored-item references would lose their reasoning.
-    reasoning: "none",
+  if (retainsReasoning) {
     // A pruned tool call orphans its reasoning item on a stored-item provider.
-    toolCalls: retainsReasoning
-      ? "none"
-      : `before-last-${keptMessages}-messages`,
-    emptyMessages: "remove",
-  });
+    return pruneMessages({
+      messages: modelMessages,
+      reasoning: "none",
+      toolCalls: "none",
+      emptyMessages: "remove",
+    });
+  }
+  const prunedBefore = modelMessages.length - keptMessages;
+  const withImages = withToolImagesKept(modelMessages, prunedBefore);
+  // No markers here: a marker after the reasoning an approval resume keeps would keep it too.
+  if (approvalResume) {
+    return pruneMessages({
+      messages: withImages,
+      // Not `before-last-message`: the approved call's reasoning stays with it.
+      reasoning: "none",
+      toolCalls: `before-last-${keptMessages}-messages`,
+      emptyMessages: "remove",
+    });
+  }
+
+  return withToolCallsPruned(withImages, markPrunedCalls);
 }
 
 export function retainsReasoningParts(agentConfig: AgentConfig): boolean {
@@ -61,14 +71,27 @@ export function retainsReasoningParts(agentConfig: AgentConfig): boolean {
   return provider !== undefined && STORED_ITEM_PROVIDERS.has(provider);
 }
 
+// `pruneMessages` with `reasoning: "all"`, minus a copy of every message that has none.
 export function stripReasoningFromMessages(
   messages: ModelMessage[],
 ): ModelMessage[] {
-  return pruneMessages({
-    messages: messages,
-    reasoning: "all",
-    emptyMessages: "remove",
-  });
+  const stripped: ModelMessage[] = [];
+  for (const message of messages) {
+    if (message.role !== "assistant" || typeof message.content === "string") {
+      if (message.content.length > 0) stripped.push(message);
+      continue;
+    }
+    if (!message.content.some(isReasoningPart)) {
+      if (message.content.length > 0) stripped.push(message);
+      continue;
+    }
+    const content = message.content.filter(
+      (part): boolean => !isReasoningPart(part),
+    );
+    if (content.length > 0) stripped.push({ ...message, content: content });
+  }
+
+  return stripped;
 }
 
 export function hasPendingToolApprovalResponse(
@@ -85,6 +108,65 @@ export function isToolApprovalResponseMessage(
     message.content.length > 0 &&
     message.content.every((part) => part.type === "tool-approval-response")
   );
+}
+
+function keepsPart(
+  part: AssistantPart | ToolPart,
+  keptCallIds: ReadonlySet<string>,
+  keptApprovalIds: ReadonlySet<string>,
+): boolean {
+  switch (part.type) {
+    case "tool-call":
+    case "tool-result":
+      return keptCallIds.has(part.toolCallId);
+    case "tool-approval-request":
+    case "tool-approval-response":
+      return keptApprovalIds.has(part.approvalId);
+    default:
+      return true;
+  }
+}
+
+// The ids `pruneMessages` keeps for the last message, approved calls included.
+function lastMessageKeptIds(messages: ModelMessage[]): KeptIds {
+  const last = messages.at(-1);
+  const keptCallIds = new Set<string>();
+  const keptApprovalIds = new Set<string>();
+  if (
+    (last?.role !== "assistant" && last?.role !== "tool") ||
+    typeof last.content === "string"
+  ) {
+    return { keptCallIds: keptCallIds, keptApprovalIds: keptApprovalIds };
+  }
+  for (const part of last.content) {
+    if (part.type === "tool-call" || part.type === "tool-result") {
+      keptCallIds.add(part.toolCallId);
+    } else if (
+      part.type === "tool-approval-request" ||
+      part.type === "tool-approval-response"
+    ) {
+      keptApprovalIds.add(part.approvalId);
+    }
+  }
+  for (const message of keptApprovalIds.size > 0 ? messages : []) {
+    if (message.role !== "assistant" || typeof message.content === "string") {
+      continue;
+    }
+    for (const part of message.content) {
+      if (
+        part.type === "tool-approval-request" &&
+        keptApprovalIds.has(part.approvalId)
+      ) {
+        keptCallIds.add(part.toolCallId);
+      }
+    }
+  }
+
+  return { keptCallIds: keptCallIds, keptApprovalIds: keptApprovalIds };
+}
+
+function isReasoningPart(part: AssistantPart): boolean {
+  return part.type === "reasoning" || part.type === "reasoning-file";
 }
 
 function cutToCodePoints(text: string, limit: number): string {
@@ -128,45 +210,41 @@ function toolImage(item: ToolContentPart): readonly ImagePart[] {
   }
 }
 
-// Marks the calls `pruneMessages` drops: before `prunedBefore`, with no part in the kept tail.
-function withPrunedCallsMarked(
+// `pruneMessages` keeping the last message's calls, on messages with no reasoning left.
+// A dropped call leaves a marker when `markPrunedCalls`.
+function withToolCallsPruned(
   messages: ModelMessage[],
-  prunedBefore: number,
+  markPrunedCalls: boolean,
 ): ModelMessage[] {
-  const keptCallIds = new Set(
-    messages
-      .slice(Math.max(prunedBefore, 0))
-      .flatMap((message): string[] =>
-        typeof message.content === "string"
-          ? []
-          : message.content.flatMap((part): string[] =>
-              "toolCallId" in part ? [part.toolCallId] : [],
-            ),
-      ),
-  );
-
-  return messages.map((message, index): ModelMessage => {
+  const { keptCallIds, keptApprovalIds } = lastMessageKeptIds(messages);
+  const pruned: ModelMessage[] = [];
+  for (const [index, message] of messages.entries()) {
     if (
-      index >= prunedBefore ||
-      message.role !== "assistant" ||
-      typeof message.content === "string" ||
-      !message.content.some(
-        (part): boolean =>
-          part.type === "tool-call" && !keptCallIds.has(part.toolCallId),
-      )
+      index === messages.length - 1 ||
+      (message.role !== "assistant" && message.role !== "tool") ||
+      typeof message.content === "string"
     ) {
-      return message;
+      if (message.content.length > 0) pruned.push(message);
+      continue;
     }
+    if (message.role === "tool") {
+      const content = message.content.filter((part): boolean =>
+        keepsPart(part, keptCallIds, keptApprovalIds),
+      );
+      if (content.length > 0) pruned.push({ ...message, content: content });
+      continue;
+    }
+    const content = message.content.flatMap((part): AssistantPart[] => {
+      if (keepsPart(part, keptCallIds, keptApprovalIds)) return [part];
 
-    return {
-      ...message,
-      content: message.content.flatMap((part): AssistantPart[] =>
-        part.type === "tool-call" && !keptCallIds.has(part.toolCallId)
-          ? [prunedCallMarker(part), part]
-          : [part],
-      ),
-    };
-  });
+      return markPrunedCalls && part.type === "tool-call"
+        ? [prunedCallMarker(part)]
+        : [];
+    });
+    if (content.length > 0) pruned.push({ ...message, content: content });
+  }
+
+  return pruned;
 }
 
 function withToolImagesKept(
