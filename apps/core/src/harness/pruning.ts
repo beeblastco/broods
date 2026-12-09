@@ -37,7 +37,7 @@ export function pruneSessionMessages(
   const prunedBefore = modelMessages.length - keptMessages;
   // A marker after old reasoning would keep it, and an approval resume does not strip reasoning.
   const marked =
-    markPrunedCalls && !approvalResume
+    markPrunedCalls && !approvalResume && !retainsReasoning
       ? withPrunedCallsMarked(modelMessages, prunedBefore)
       : modelMessages;
 
