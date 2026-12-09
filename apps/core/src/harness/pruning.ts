@@ -87,14 +87,22 @@ export function isToolApprovalResponseMessage(
   );
 }
 
+function cutToCodePoints(text: string, limit: number): string {
+  const points = Array.from(text);
+
+  return points.length <= limit
+    ? text
+    : `${points.slice(0, limit).join("")}...`;
+}
+
 // A reply whose calls vanish reads as made up to the model, so each pruned call leaves a line.
 function prunedCallMarker(part: ToolCallPart): TextPart {
+  const input = JSON.stringify(part.input) ?? "";
   // Code points, so the cut never leaves a lone surrogate a provider rejects.
-  const input = Array.from(JSON.stringify(part.input) ?? "");
   const shown =
-    input.length > MARKED_INPUT_CHARS
-      ? `${input.slice(0, MARKED_INPUT_CHARS).join("")}...`
-      : input.join("");
+    input.length <= MARKED_INPUT_CHARS
+      ? input
+      : cutToCodePoints(input, MARKED_INPUT_CHARS);
 
   return {
     type: "text",
@@ -141,7 +149,11 @@ function withPrunedCallsMarked(
     if (
       index >= prunedBefore ||
       message.role !== "assistant" ||
-      typeof message.content === "string"
+      typeof message.content === "string" ||
+      !message.content.some(
+        (part): boolean =>
+          part.type === "tool-call" && !keptCallIds.has(part.toolCallId),
+      )
     ) {
       return message;
     }
