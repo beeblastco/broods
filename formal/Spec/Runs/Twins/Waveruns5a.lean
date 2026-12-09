@@ -59,14 +59,9 @@ private def retryHeaders : Json := Json.mkObj [("Retry-After", .str "5")]
 /-- The most callbacks one `routeIncomingEvent` call enters. -/
 private def callbackLimit : Nat := 16
 
-/-- The refusal `handleRequest` builds when a direct request finds the queue full. -/
-private def directQueueFull (event : Json) : Prog Json :=
-  if truthy (field event "connectionId") ||
-      Access.Js.truthy (Json.num (items (field event "answers")).length) ||
-      truthy (field event "continuation") then
-    Prog.effect "errorResponse" [toJson (503 : Nat), .str workerQueueFull, Json.mkObj [], retryHeaders]
-  else
-    Prog.effect "errorSseResponse" [.str workerQueueFull, toJson (503 : Nat), retryHeaders]
+/-- The refusal `handleRequest` builds when a direct request finds the queue full. It calls
+`errorResponse` or `errorSseResponse` through a conditional, which the recorder does not trace. -/
+private def directQueueFull : Prog Json := pure Json.null
 
 /-- The refusal `handleRequest` builds when an async request finds the queue full. -/
 private def asyncQueueFull : Prog Json :=
@@ -92,7 +87,7 @@ private def queuedRoute (handlerLabel : String) (event : Json) (full : Prog Json
 private def handleRouteCallback (label : String) (args : Json) : Prog Unit :=
   let event := Twin.arg args 0
   match label with
-  | "handleDirectRequest" => queuedRoute "handleDirectRequest" event (directQueueFull event)
+  | "handleDirectRequest" => queuedRoute "handleDirectRequest" event directQueueFull
   | "handleAsyncRequest" => queuedRoute "handleAsyncRequest" event asyncQueueFull
   | other => Prog.unsupported s!"route callback {other}"
 

@@ -268,38 +268,64 @@ def createChannelApprovalDenial (call : Json) : Prog Json :=
 a missing question is a 404, an answer someone else made first a 409, and a settled one resumes. -/
 def handleDirectAnswers (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
+  let plan := Twin.callArg call 1
   let supplied := field event "answers"
   let answers := if truthy supplied then (supplied.getArr?.toOption.getD #[]).toList else []
-  match answers with
-  | [entry] =>
-    let row ← Prog.effect "getAsyncToolResult" [field entry "statusId"]
-    let open_ ← Prog.effect "openQuestion" [row, field event "conversationKey"]
-    if !defined open_ then
-      return ← Prog.effect "errorResponse"
-        [toJson (404 : Nat),
-         toJson ("No open question " ++ text (field entry "statusId") ++ " on this conversation"),
-         Json.mkObj [("code", toJson "question_not_found"), ("param", toJson "statusId")]]
-    let settled ← Prog.effect "settleQuestion"
-      [field open_ "record",
-       Json.mkObj [("status", toJson "answered"), ("answers", field entry "answers")]]
-    let skip := Json.mkObj [("kind", toJson "skip")]
-    let outcome ← if truthy settled then
-        Prog.effect "continueAfterAsyncToolSettlement" [settled]
-      else pure skip
-    if !truthy settled then
-      return ← Prog.effect "errorResponse"
-        [toJson (409 : Nat),
-         toJson ("Questions already answered: " ++ text (field (field open_ "record") "resultId")),
-         Json.mkObj [("code", toJson "question_already_answered"), ("param", toJson "answers")]]
-    if truthy (field event "connectionId") then
-      if field outcome "kind" == toJson "ready" then
-        return ← Prog.effect "natsStartResponse" [event, field outcome "publicEventId", Json.null]
-      return ← Prog.effect "jsonResponse"
-        [toJson (202 : Nat),
-         Json.mkObj [("eventId", field settled "resultId"), ("status", toJson "completed")]]
-    -- One answer that settled leaves `alreadyAnswered` empty.
-    Prog.effect "continuationResponse" [settled, outcome, toJson ([] : List Json)]
-  | _ => Prog.unsupported "several answers read and settle together"
+  -- Each answer's lookup and question check chain inside one `Promise.all`, which `par` cannot split.
+  if answers.length > 1 then return ← Prog.unsupported "several answers read and settle together"
+  let settle := fun (outcome : Outcome) => match outcome with
+    | .ok value => pure value
+    | .threw error _ => (.fail error : Prog Json)
+    | .pending => Prog.unsupported "a lookup never settled"
+  let rows ← (← Prog.all (answers.map fun answer =>
+    ("getAsyncToolResult", [field answer "statusId"])))
+    |>.mapM settle
+  let opened ← (← Prog.all (rows.map fun row =>
+    ("openQuestion", [row, field event "conversationKey"])))
+    |>.mapM settle
+  let refund : Prog Unit := do
+    let _ ← Prog.effect "refundRun" [plan, field event "accountId"]
+  match (answers.zip opened).find? (fun pair => !defined pair.2) with
+  | some (entry, _) =>
+    refund
+    return ← Prog.effect "errorResponse"
+      [toJson (404 : Nat),
+       toJson ("No open question " ++ text (field entry "statusId") ++ " on this conversation"),
+       Json.mkObj [("code", toJson "question_not_found"), ("param", toJson "statusId")]]
+  | none => pure ()
+  let settled ← (← Prog.all ((answers.zip opened).map fun (entry, question) =>
+    ("settleQuestion", [field question "record",
+      Json.mkObj [("status", toJson "answered"), ("answers", field entry "answers")]])))
+    |>.mapM settle
+  let mut last : Json := Json.null
+  let mut outcome : Json := Json.mkObj [("kind", toJson "skip")]
+  let mut resumed := false
+  for row in settled do
+    if !truthy row then continue
+    last := row
+    let next ← Prog.effect "continueAfterAsyncToolSettlement" [row]
+    let started := field next "kind" == toJson "ready" &&
+      !(["duplicate", "rejected", "capacity", "conflict"].any (field next "admission" == toJson ·))
+    if started || !resumed then outcome := next
+    resumed := resumed || started
+  if !resumed then refund
+  let alreadyAnswered := ((opened.zip settled).filter (·.2 == Json.null)).map fun pair =>
+    field (field pair.1 "record") "resultId"
+  if !truthy last && !alreadyAnswered.isEmpty then
+    return ← Prog.effect "errorResponse"
+      [toJson (409 : Nat),
+       toJson ("Questions already answered: " ++ ", ".intercalate (alreadyAnswered.map text)),
+       Json.mkObj [("code", toJson "question_already_answered"), ("param", toJson "answers")]]
+  if truthy (field event "connectionId") && truthy last then
+    if field outcome "kind" == toJson "ready" then
+      return ← Prog.effect "natsStartResponse" [event, field outcome "publicEventId", Json.null]
+    return ← Prog.effect "jsonResponse"
+      [toJson (202 : Nat),
+       Json.mkObj [("eventId", field last "resultId"), ("status", toJson "completed")]]
+  if truthy last then
+    return ← Prog.effect "continuationResponse" [last, outcome, toJson alreadyAnswered]
+  Prog.effect "errorResponse" [toJson (400 : Nat), toJson "Request body must include answers",
+    Json.mkObj [("param", toJson "answers")]]
 
 /-- `formatUnknown`: a string as it is, anything else as `JSON.stringify` writes it, keys in the
 order the object was built. -/
@@ -327,6 +353,7 @@ def handleContinueRequest (call : Json) : Prog Json := do
     "configRef"].map fun key => (key, field event key)).filter fun entry => defined entry.2)
   let target ← Prog.effect "resolveReentryTarget" [lookup]
   if field event "conversationKey" != field target "conversationKey" then
+    let _ ← Prog.effect "refundRun" [Twin.callArg call 1, field event "accountId"]
     return ← Prog.effect "errorResponse"
       [toJson (404 : Nat), toJson "Conversation not found",
        Json.mkObj [("code", toJson "conversation_not_found"), ("param", toJson "conversationKey")]]
@@ -335,6 +362,9 @@ def handleContinueRequest (call : Json) : Prog Json := do
       ("content", toJson continueTurnText)]]), ("requestedMode", toJson "followup")])
   let delivery ← Prog.effect "continuationDelivery" [continuation]
   let admitted ← Prog.effect "admitInternalContinuation" [continuation, delivery]
+  if ["duplicate", "rejected", "capacity", "conflict"].any
+      (field (field admitted "admission") "outcome" == toJson ·) then
+    let _ ← Prog.effect "refundRun" [Twin.callArg call 1, field event "accountId"]
   let owned := field admitted "owned"
   if truthy owned then
     let _ ← Prog.effect "startOwnedAsyncRun" [owned]

@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Runs.Twins.Waveruns8a
+import Spec.Runs.Twins.Wave12
 import Spec.Access.Twins.Js
 import Spec.Access.Twins.Crypto
 
@@ -288,13 +289,16 @@ private def alreadyThere (error : Json) : Bool :=
   Access.Js.includes message "already in use" || Access.Js.includes message "already exists"
 
 /-- Shared shape of the two `ensure*Stream` functions: info then update, else add. -/
-private def ensureStream (call : Json) (memo name updateLabel : String) (config : Json) :
-    Prog Json := do
+private def ensureStream (call : Json) (memo nameKey updateLabel : String)
+    (config : Json → List (String × Json)) : Prog Json := do
   if truthy (Twin.moduleValue call memo) then
     return Twin.undefinedJson
   Prog.setState ("module." ++ memo) promiseTag
   let jsm ← Prog.effect "jetstreamManagerFor" [Twin.callArg call 0]
   let _ := jsm
+  let n ← Wave12.names
+  let name := Wave12.nameOf n nameKey
+  let config := Json.mkObj (("name", toJson name) :: config n)
   match ← Prog.attempt "jsm.streams.info" [toJson name] with
   | .ok _ =>
     let _ ← Prog.attempt updateLabel [toJson name, config]
@@ -307,21 +311,20 @@ private def ensureStream (call : Json) (memo name updateLabel : String) (config 
 
 /-- `ensureResponseStream`. -/
 def ensureResponseStream (call : Json) : Prog Json :=
-  ensureStream call "ensureStreamPromise" "WS_RESPONSES" "jsm.streams.update" (Json.mkObj
-    [("name", "WS_RESPONSES"), ("subjects", toJson ["v1.*.*.ws.response.*"]),
+  ensureStream call "ensureStreamPromise" "responseStream" "jsm.streams.update" fun n =>
+    [("subjects", toJson [Wave12.nameOf n "responseSubjectWildcard"]),
      ("retention", "limits"), ("storage", "file"), ("discard", "old"),
      ("max_age", toJson (180000000000 : Nat)), ("max_msgs_per_subject", toJson (2000 : Nat)),
-     ("duplicate_window", toJson (120000000000 : Nat))])
+     ("duplicate_window", toJson (120000000000 : Nat))]
 
 /-- `ensureObservabilityStream`. -/
 def ensureObservabilityStream (call : Json) : Prog Json :=
-  ensureStream call "ensureObservabilityStreamPromise" "OBSERVABILITY" "jsm.streams .update"
-    (Json.mkObj
-      [("name", "OBSERVABILITY"),
-       ("subjects", toJson ["v1.*.*.*.logs.>", "v1.*.*.*.traces.>"]),
+  ensureStream call "ensureObservabilityStreamPromise" "observabilityStream" "jsm.streams .update"
+    fun n =>
+      [("subjects", field n "observabilitySubjects"),
        ("retention", "limits"), ("storage", "file"), ("discard", "old"),
        ("max_age", toJson (7200000000000 : Nat)), ("max_bytes", toJson (536870912 : Nat)),
-       ("max_msgs_per_subject", toJson (20000 : Nat))])
+       ("max_msgs_per_subject", toJson (20000 : Nat))]
 
 /-- `KEYRING_TTL_MS`. -/
 private def keyringTtl : Nat := 300000
@@ -554,13 +557,11 @@ private def refusal (outcome : Json) : Option (Nat × String × String) :=
       "idempotency_conflict")
   else none
 
-private def refusalJson (status : Nat) (message code : String) : Prog Json :=
-  Prog.effect "errorResponse"
+/-- `refuse`: `errorResponse` for a JSON-only caller, else `errorSseResponse`, same arguments. -/
+private def refuse (status : Nat) (message code : String) : Prog Json :=
+  Prog.effect "refuse"
     ([toJson status, toJson message, codeJson code] ++
       (if status == 429 then [retryHeaders] else []))
-
-private def refusalSse (status : Nat) (message : String) : Prog Json :=
-  Prog.effect "errorSseResponse" [toJson message, toJson status]
 
 private def orElse (value fallback : Json) : Json :=
   if undef value || value == .null then fallback else value
@@ -570,8 +571,7 @@ def directAdmissionResponse (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let admission := Twin.callArg call 1
   if let some (status, message, code) := refusal (field admission "outcome") then
-    return ← if truthy (Twin.callArg call 2) then refusalJson status message code
-      else refusalSse status message
+    return ← refuse status message code
   let publicEventId ← Prog.effect "publicEventIdFromScoped" [field admission "eventId", event]
   let runId := orElse (field admission "runId") (field event "runId")
   let statusUrl ← Prog.effect "directStatusUrl" [Json.mkObj [("runId", runId)]]
