@@ -42,6 +42,7 @@ import {
 } from "../shared/domain/principal.ts";
 import { booleanEnv, optionalEnv } from "../shared/env.ts";
 import { toErrorMessage } from "../shared/errors.ts";
+import { waitUntil } from "../shared/in-flight.ts";
 import {
   errorResponse,
   jsonResponse,
@@ -73,7 +74,10 @@ import {
   subagentTaskNonce,
 } from "../shared/runtime-keys.ts";
 import { getStorage } from "../shared/storage.ts";
-import { resolveAgentRuntime } from "../shared/workspaces.ts";
+import {
+  type ResolvedWorkspace,
+  resolveAgentRuntime,
+} from "../shared/workspaces.ts";
 import {
   createPendingAsyncAgentResult,
   getAsyncAgentResult,
@@ -149,6 +153,8 @@ import {
 } from "./mcp/authkit.ts";
 import { handleMcpRequest } from "./mcp-tasks.ts";
 import { LiveNatsPublisher } from "./nats-publisher.ts";
+import { createSandboxExecutor } from "./sandbox/index.ts";
+import { sandboxJobRef } from "./tools/async-status.tool.ts";
 import {
   admitRun,
   refundRun,
@@ -547,18 +553,20 @@ async function handleSandboxJobCompletionRequest(
     });
   }
 
+  const runtime = await asyncToolRowRuntime(existing);
   const settled = await settleAsyncToolResultFromCallback({
     resultId: event.resultId,
     status: event.status,
     ...(event.response !== undefined ? { response: event.response } : {}),
     ...(event.error ? { error: event.error } : {}),
-    secretValues: await asyncToolRowSecretValues(existing),
+    secretValues: runtime.secretValues,
   });
   if (!settled) {
     return errorResponse(409, "Background job result is already settled", {
       code: "job_result_settled",
     });
   }
+  waitUntil(finishSandboxJob(existing, runtime.workspaces));
 
   return continuationResponse(
     settled,
@@ -566,16 +574,16 @@ async function handleSandboxJobCompletionRequest(
   );
 }
 
-// A job callback arrives outside any run, so rebuild the redaction set that run used.
-async function asyncToolRowSecretValues(
+// A job callback arrives outside any run, so rebuild the redaction set and workspaces it used.
+async function asyncToolRowRuntime(
   row: AsyncToolResultRecord,
-): Promise<string[]> {
+): Promise<{ secretValues: string[]; workspaces: ResolvedWorkspace[] }> {
   const scope = parseAccountAgentFromScopedKey(row.parentEventId);
   const agent = scope
     ? await getStorage().agents.getById(scope.accountId, scope.agentId)
     : null;
   if (!scope || !agent) {
-    return [];
+    return { secretValues: [], workspaces: [] };
   }
   const agentConfig = toRuntimeAgentConfig(agent.config);
   try {
@@ -584,15 +592,41 @@ async function asyncToolRowSecretValues(
       agentId: scope.agentId,
     });
 
-    return collectSecretValues([agentConfig, sandboxes, workspaces]);
+    return {
+      secretValues: collectSecretValues([agentConfig, sandboxes, workspaces]),
+      workspaces: workspaces,
+    };
   } catch (err) {
     logWarn("Background job secrets resolved from the agent config only", {
       resultId: row.resultId,
       error: toErrorMessage(err),
     });
 
-    return collectSecretValues(agentConfig);
+    return { secretValues: collectSecretValues(agentConfig), workspaces: [] };
   }
+}
+
+// The job's namespace is its workspace's, or a conversation folder under it.
+async function finishSandboxJob(
+  row: AsyncToolResultRecord,
+  workspaces: ResolvedWorkspace[],
+): Promise<void> {
+  const job = sandboxJobRef(row.input);
+  if (!job) return;
+  const sandbox = workspaces.find(
+    (ws) =>
+      ws.namespace === job.namespace ||
+      job.namespace.startsWith(`${ws.namespace}/`),
+  )?.sandbox;
+  if (!sandbox) return;
+  await createSandboxExecutor(sandbox)
+    .jobFinished?.({ jobId: job.jobId, namespace: job.namespace })
+    .catch((error: unknown): void => {
+      logWarn("Sandbox not told its background job finished", {
+        resultId: row.resultId,
+        error: toErrorMessage(error),
+      });
+    });
 }
 
 export async function continueAfterAsyncToolSettlement(
