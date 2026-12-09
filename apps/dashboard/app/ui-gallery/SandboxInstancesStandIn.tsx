@@ -3,6 +3,7 @@
 import { useHydrated } from "@/app/hooks/useHydrated";
 import type { MachineConnection } from "@/app/lib/machineConnection";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import { useSearchParams } from "next/navigation";
 import { SandboxInstancesTable } from "../(main)/[projectId]/sandbox/components/SandboxInstancesTable";
 
 const NOW = Date.now();
@@ -134,6 +135,18 @@ const SNAPSHOTS: Doc<"sandboxSnapshots">[] = [
 
 export function SandboxInstancesStandIn(): React.JSX.Element {
   const hydrated = useHydrated();
+  const filler = Number(useSearchParams().get("rows") ?? 0);
+  const instances = [
+    ...INSTANCES,
+    ...Array.from({ length: filler }, (_, index) =>
+      instance(`f${index}`, {
+        name: `filler-${index}`,
+        provider: "e2b",
+        status: "running",
+        lastUsedAt: NOW - (index + 2) * MINUTE,
+      }),
+    ),
+  ];
 
   return (
     <div
@@ -141,7 +154,7 @@ export function SandboxInstancesStandIn(): React.JSX.Element {
       className="flex h-screen flex-col overflow-hidden"
     >
       <SandboxInstancesTable
-        instances={INSTANCES}
+        instances={instances}
         machines={MACHINES}
         agents={AGENTS}
         snapshots={SNAPSHOTS}

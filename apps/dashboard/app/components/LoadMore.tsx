@@ -7,7 +7,8 @@ import { Button } from "@/app/components/ui/button";
 const END_MARGIN = "0px 0px 200px 0px";
 
 /** The end of a paged list. While `more` exists it holds one fixed-height line, so a page
- * landing never shifts the scroll, and it calls `onLoad` whenever it is in view and `canLoad`. */
+ * landing never shifts the scroll. It calls `onLoad` once per arming while in view and `canLoad`;
+ * a new `onLoad` or a `canLoad` flip re-arms it, so pass an `onLoad` that changes each page. */
 export function LoadMore({
   more,
   canLoad,

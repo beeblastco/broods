@@ -163,8 +163,8 @@ export function SandboxInstancesTable({
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const showMore = useCallback(
-    (): void => setVisibleCount((count) => count + PAGE_SIZE),
-    [],
+    (): void => setVisibleCount(visibleCount + PAGE_SIZE),
+    [visibleCount],
   );
   const lastRefresh = useRef<string | null>(null);
 
