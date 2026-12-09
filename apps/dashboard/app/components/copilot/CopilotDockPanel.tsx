@@ -1,6 +1,5 @@
 "use client";
 
-import { BroodsMark } from "@/app/components/BroodsMark";
 import { CopilotPlanCard } from "@/app/components/copilot/CopilotPlanCard";
 import { useCopilot } from "@/app/components/copilot/CopilotProvider";
 import { CopilotTrace } from "@/app/components/copilot/CopilotTrace";
@@ -84,42 +83,39 @@ export function CopilotDockPanel({
                   {message.text}
                 </p>
               ) : (
-                <div key={message.id} className="flex items-start gap-2">
-                  <BroodsMark className="mt-0.5 size-4 shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    {message.trace && (
-                      <CopilotTrace
-                        answeredAt={message.answeredAt}
-                        pending={message.pending === true}
-                        startedAt={message.startedAt}
-                        trace={message.trace}
-                      />
-                    )}
-                    {message.text ? (
-                      <Streamdown
-                        components={MARKDOWN_COMPONENTS}
-                        className="min-w-0 wrap-break-word text-sm text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_code]:text-sm [&_pre]:max-w-full [&_pre]:overflow-x-auto"
-                      >
-                        {message.text}
-                      </Streamdown>
-                    ) : (
-                      message.pending &&
-                      !message.trace?.length && (
-                        <p className="text-sm text-muted-foreground">
-                          Thinking...
-                        </p>
-                      )
-                    )}
-                    {message.plan && (
-                      <CopilotPlanCard
-                        completed={completed}
-                        messageId={message.id}
-                        plan={message.plan}
-                        proposal={proposals.get(message.id)}
-                        stale={message.stale}
-                      />
-                    )}
-                  </div>
+                <div key={message.id} className="min-w-0">
+                  {message.trace && (
+                    <CopilotTrace
+                      answeredAt={message.answeredAt}
+                      pending={message.pending === true}
+                      startedAt={message.startedAt}
+                      trace={message.trace}
+                    />
+                  )}
+                  {message.text ? (
+                    <Streamdown
+                      components={MARKDOWN_COMPONENTS}
+                      className="min-w-0 wrap-break-word text-sm text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_code]:text-sm [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+                    >
+                      {message.text}
+                    </Streamdown>
+                  ) : (
+                    message.pending &&
+                    !message.trace?.length && (
+                      <p className="text-sm text-muted-foreground">
+                        Thinking...
+                      </p>
+                    )
+                  )}
+                  {message.plan && (
+                    <CopilotPlanCard
+                      completed={completed}
+                      messageId={message.id}
+                      plan={message.plan}
+                      proposal={proposals.get(message.id)}
+                      stale={message.stale}
+                    />
+                  )}
                 </div>
               ),
             )}
