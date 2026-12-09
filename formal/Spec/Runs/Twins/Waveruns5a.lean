@@ -60,8 +60,10 @@ private def retryHeaders : Json := Json.mkObj [("Retry-After", .str "5")]
 private def callbackLimit : Nat := 16
 
 /-- The refusal `handleRequest` builds when a direct request finds the queue full. It calls
-`errorResponse` or `errorSseResponse` through a conditional, which the recorder does not trace. -/
-private def directQueueFull : Prog Json := pure Json.null
+`errorResponse` or `errorSseResponse` through a conditional, which the recorder does not trace
+(L207). -/
+private def directQueueFull : Prog Json :=
+  Prog.unsupported "the direct queue-full refusal is called through a conditional"
 
 /-- The refusal `handleRequest` builds when an async request finds the queue full. -/
 private def asyncQueueFull : Prog Json :=
@@ -97,8 +99,9 @@ private def drainRoute : Nat → Prog Unit
     .input fun
       | none => pure ()
       | some (label, args) =>
-        Prog.catchFail (handleRouteCallback label args) (fun _ => pure ()) |>.bind
-          fun _ => drainRoute limit
+        Prog.catchFail (handleRouteCallback label args)
+          (fun error => if (error.getObjVal? "$unsupported").isOk then .fail error else pure ())
+          |>.bind fun _ => drainRoute limit
 
 /-- `handleRequest`: picks a worker, an internal path, an MCP path, or the public router. -/
 def handleRequest (call : Json) : Prog Json := do
