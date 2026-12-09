@@ -9,7 +9,9 @@ external	^socket\.send$	Bun websocket sends supplied bytes; the twin checks the 
 opaque	ServerWebSocket	Only the checked send method is used; no hidden fields determine the payload.
 external	^(gzipSync|new InMemoryFs)$	Node gzip and just-bash filesystem construction are library contracts with checked inputs.
 opaque	ir	Minified just-bash filesystem instance is returned unchanged from its checked constructor.
-external	^sandbox\.process\.executeCommand$	Daytona process execution returns exit status and text; the twin derives the setup failure from them.
+external	^sandbox\.process\.run$	Daytona process execution returns how the process ended and its output; the twin derives the setup failure from them.
+external	^client\.images\.pull$	Daytona SDK 2.x registers an image under the name the twin computes.
+external	^createHash\("sha256"\)\.update\(image\)\.digest$	Node SHA-256 is trusted cryptography; the twin checks the input and encoding and only slices the hex digest.
 external	^runtime\.mutate$	Convex deletion compares the requested reservation identity; the twin checks every supplied argument.
 external	^crypto\.subtle\.(importKey|sign)$	WebCrypto HMAC-SHA256 is trusted cryptography; the twin checks key import and domain-separated message bytes.
 opaque	CryptoKey	WebCrypto owns key material; the twin passes the imported key unchanged to the checked signing call.

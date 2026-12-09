@@ -7,7 +7,8 @@ external	^sandbox\.kill$	The E2B SDK ends the sandbox; it takes no arguments, an
 external	^handle\.disconnect$	The E2B SDK detaches from a background command; failures are ignored by the caller.
 external	^endMeter$	The stop function meterEphemeralSandbox returned; it takes no arguments and its result is unused.
 external	^new Daytona$	The Daytona SDK builds a client from options the trace checks.
-external	^new Daytona\(daytonaClientOptions\(this\.#config\)\)\.get$	The Daytona SDK fetches a sandbox by the id the trace checks; its state is provider data.
+external	^daytonaClient\(this\.#config\)\.delete$	Daytona SDK 2.x deletes a sandbox by the id the trace checks.
+external	^client\.images ?\.(get|delete)$	Daytona SDK 2.x waits on an image or deletes one by the id the trace checks.
 external	^sandbox\.(start|createSnapshot)$	The Daytona SDK acts on the provider's sandbox; the trace checks the snapshot name and timeout.
 external	^sandbox\.exec$	The Workdir sandbox runs the lifecycle script the trace checks; exit code and output are provider data.
 external	^new SandboxGoneError$	Constructs the error class from the message the trace checks; the twin only rethrows it.

@@ -3,7 +3,7 @@ import {
   sandboxHoldsWorkspace,
   supportsS3WorkspaceMount,
 } from "@broods/convex/model/sandboxProviders";
-import { assertNoRetiredImageOptions } from "@broods/convex/model/sandboxRules";
+import { assertNoRetiredOptions } from "@broods/convex/model/sandboxRules";
 import type { ChannelPartition, AgentConfig } from "./domain/agent-config.ts";
 import type {
   SandboxConfig,
@@ -182,7 +182,7 @@ export async function resolveAgentRuntime(
           throw new Error(`Referenced sandbox not found: ${sandboxId}`);
         }
         // Write-time validation misses rows stored before `snapshot` replaced these.
-        assertNoRetiredImageOptions(
+        assertNoRetiredOptions(
           record.config.provider,
           record.config.options ?? {},
         );

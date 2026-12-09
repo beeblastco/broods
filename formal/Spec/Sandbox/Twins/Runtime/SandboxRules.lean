@@ -26,11 +26,19 @@ def mountFlagProviders : List String := ["daytona", "sandbox"]
 
 def platformOptionKeys : List String := ["reservationKey", "workspaceRoot"]
 
-def retiredImageOptions (provider : String) : List String :=
+/-- `BOOT_HINT`. -/
+def bootHint : String := "set config.snapshot to pick what the sandbox boots from"
+
+/-- `RETIRED_OPTIONS[provider]`: each retired key with its hint, in `Object.entries` order. -/
+def retiredOptions (provider : String) : List (String × String) :=
   match provider with
-  | "daytona" => ["snapshot"]
-  | "e2b" => ["template", "templateId"]
-  | "vercel" => ["image", "runtime"]
+  | "daytona" =>
+    [("snapshot", bootHint),
+     ("apiUrl", "Daytona SDK 2.x has no per-sandbox API URL; the deployment sets DAYTONA_V2_API_URL"),
+     ("organizationId", "a Daytona API key already belongs to one project"),
+     ("target", "set config.options.region instead")]
+  | "e2b" => [("template", bootHint), ("templateId", bootHint)]
+  | "vercel" => [("image", bootHint), ("runtime", bootHint)]
   | _ => []
 
 def providerMaxIdle (provider : String) : Option Nat :=
@@ -300,11 +308,10 @@ def assertStorageEndpoint (value label : String) : R Unit := do
     if cluster then unsup "ALLOW_PRIVATE_STORAGE_ENDPOINTS decides a cluster endpoint"
     else fail s!"{label} {problem}"
 
-/-- `assertNoRetiredImageOptions`. -/
-def assertNoRetiredImageOptions (provider : String) (options : Json) : R Unit := do
-  for key in retiredImageOptions provider do
-    if has options key then
-      fail s!"config.options.{key} was removed; set config.snapshot to pick what a {provider} sandbox boots from"
+/-- `assertNoRetiredOptions`. -/
+def assertNoRetiredOptions (provider : String) (options : Json) : R Unit := do
+  for (key, hint) in retiredOptions provider do
+    if has options key then fail s!"config.options.{key} was removed; {hint}"
 
 /-- `validateProviderOptions`. `Object.keys` order is lost in Lean's JSON, so two refused keys are not
 decided here. -/
@@ -333,7 +340,7 @@ def validateProviderOptions (provider : String) (options snapshot : Json) : R Un
   if has options "s3Endpoint" then
     let endpoint ← requireString (get options "s3Endpoint") "config.options.s3Endpoint"
     assertStorageEndpoint endpoint "config.options.s3Endpoint"
-  assertNoRetiredImageOptions provider options
+  assertNoRetiredOptions provider options
   if provider == "daytona" then
     let image ← optionalString (opt options "image") "config.options.image"
     if image.isSome && snapshot != .null then
@@ -650,8 +657,8 @@ def sandboxRulesTwins : List Spec.Twin :=
     twin (sandboxRules "assertStatelessProviderFields") fun args => do
       assertStatelessProviderFields (Spec.Twin.arg args 0) (← providerArg (Spec.Twin.arg args 1))
       pure .null,
-    twin (sandboxRules "assertNoRetiredImageOptions") fun args => do
-      assertNoRetiredImageOptions (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1)
+    twin (sandboxRules "assertNoRetiredOptions") fun args => do
+      assertNoRetiredOptions (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1)
       pure .null,
     twin (sandboxRules "assertEnvVarsAndOptions") fun args => do
       assertEnvVarsAndOptions (Spec.Twin.arg args 0) (← providerArg (Spec.Twin.arg args 1))

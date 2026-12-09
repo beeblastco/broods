@@ -75,7 +75,7 @@ import {
   sandboxControlPlane,
 } from "../shared/workspaces.ts";
 import {
-  assertNoRetiredImageOptions,
+  assertNoRetiredOptions,
   sandboxScope,
   type SandboxScope,
 } from "@broods/convex/model/sandboxRules";
@@ -333,11 +333,7 @@ async function handleSandboxLifecycle(
   const sandboxId = record.sandboxId;
   // Terminate boots nothing, so it still tears down a sandbox an old config made.
   if (action !== "terminate") {
-    const refusal = retiredImageOptionsRefusal(
-      accountId,
-      sandboxId,
-      record.config,
-    );
+    const refusal = retiredOptionsRefusal(accountId, sandboxId, record.config);
     if (refusal) return refusal;
   }
 
@@ -830,13 +826,13 @@ function errorResponseForError(err: unknown): Response {
 }
 
 // Any error but the refusal is answered generically, so its text stays out of the response.
-function retiredImageOptionsRefusal(
+function retiredOptionsRefusal(
   accountId: string,
   sandboxId: string,
   config: SandboxConfig,
 ): Response | null {
   try {
-    assertNoRetiredImageOptions(config.provider, config.options ?? {});
+    assertNoRetiredOptions(config.provider, config.options ?? {});
 
     return null;
   } catch (err) {

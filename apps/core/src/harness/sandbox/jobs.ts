@@ -166,6 +166,22 @@ export function statusScript(jobsDir: string, jobId: string): string {
   ].join("\n");
 }
 
+// A job counts while its marker is from this boot and its process lives or has no pid yet.
+export function liveJobCountScript(jobsDir: string): string {
+  return [
+    "n=0",
+    `b=$(cat ${shellQuote(BOOT_ID_FILE)} 2>/dev/null)`,
+    `for r in ${shellQuote(jobsDir)}/*.running; do`,
+    '  [ -e "$r" ] || continue',
+    '  s=$(cat "$r" 2>/dev/null)',
+    '  if [ -n "$b" ] && [ -n "$s" ] && [ "$s" != "$b" ]; then continue; fi',
+    '  p="${r%.running}.pid"',
+    '  if [ ! -f "$p" ] || kill -0 "$(cat "$p")" 2>/dev/null; then n=$((n + 1)); fi',
+    "done",
+    'echo "$n"',
+  ].join("\n");
+}
+
 export function stopScript(jobsDir: string, jobId: string): string {
   assertSafeJobId(jobId);
   const f = (ext: string): string => shellQuote(`${jobsDir}/${jobId}.${ext}`);

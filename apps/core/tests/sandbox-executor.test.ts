@@ -8,6 +8,11 @@ import {
   mock,
   spyOn,
 } from "bun:test";
+import {
+  ConflictError,
+  OverloadedError,
+  SandboxTerminalStateError,
+} from "@daytona/sdk/v2";
 import { parseLogStream } from "../../lambda/sandbox-log-forwarder.mjs";
 import * as planLimits from "../src/harness/plan-limits.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
@@ -68,32 +73,46 @@ const e2bCreateMock = mock(async (_options: Record<string, unknown>) => ({
   getInfo: async () => E2B_INFO,
 }));
 
-const daytonaExecuteCommandMock = mock(
-  async (
-    _command: string,
-    _cwd?: string,
-    _env?: unknown,
-    _timeout?: number,
-  ) => ({
+const daytonaRunMock = mock(
+  async (_command: string, _options?: Record<string, unknown>) => ({
+    reason: "exited",
     exitCode: 0,
-    result: "ok\n",
+    stdout: "ok\n",
+    stderr: "",
+    output: "ok\n",
   }),
 );
 const daytonaDeleteMock = mock(async (_id?: string) => {});
-const daytonaCreateSnapshotMock = mock(
-  async (_id: string, _name: string, _timeout?: number) => {},
+const daytonaCaptureImageMock = mock(
+  async (_id: string, _options?: { name?: string }) => ({ id: "img_1" }),
 );
 const daytonaStartMock = mock(async () => {});
+const daytonaPullMock = mock(
+  async (_ref: string, _options: { name: string }) => ({ id: "img_pulled" }),
+);
+const daytonaImageDeleteMock = mock(async (_id: string) => {});
+let daytonaWaitError: Error | undefined;
+let daytonaImageGetError: Error | undefined;
+let daytonaGetError: Error | undefined;
+const daytonaUpdateLifecycleMock = mock(
+  async (_policy: Record<string, unknown>) => ({}),
+);
 let daytonaState = "started";
+let daytonaImageStatus = "ready";
+let daytonaTimeoutAt: string | undefined;
+let daytonaIdleExpiry: number | undefined = 900;
 let daytonaClientOptionsSeen: Record<string, unknown>[] = [];
-const daytonaCreateMock = mock(async (_options: Record<string, unknown>) => ({
-  id: "daytona-sandbox",
-  ...DAYTONA_SIZE,
-  process: {
-    executeCommand: daytonaExecuteCommandMock,
-  },
-  delete: daytonaDeleteMock,
-}));
+const daytonaCreateMock = mock(
+  async (_image: string | undefined, _options: Record<string, unknown>) => ({
+    id: "daytona-sandbox",
+    state: "started",
+    ...DAYTONA_SIZE,
+    process: { run: daytonaRunMock },
+    updateLifecyclePolicy: (policy: Record<string, unknown>) =>
+      daytonaUpdateLifecycleMock(policy),
+    delete: daytonaDeleteMock,
+  }),
+);
 const vercelRunCommandMock = mock(async (_params: Record<string, unknown>) => ({
   exitCode: 0,
   stdout: async () => "vercel ok\n",
@@ -361,14 +380,40 @@ await mock.module("@daytona/sdk", () => ({
       daytonaClientOptionsSeen.push(options);
     }
 
-    create = daytonaCreateMock;
-    get = mock(async (id: string) => ({
-      state: daytonaState,
-      start: daytonaStartMock,
-      delete: () => daytonaDeleteMock(id),
-      createSnapshot: (name: string, timeout?: number) =>
-        daytonaCreateSnapshotMock(id, name, timeout),
-    }));
+    v2 = {
+      create: daytonaCreateMock,
+      delete: daytonaDeleteMock,
+      get: async (id: string) => {
+        if (daytonaGetError) throw daytonaGetError;
+
+        return {
+          id: id,
+          state: daytonaState,
+          ...DAYTONA_SIZE,
+          start: daytonaStartMock,
+          lifecyclePolicy: {
+            timeoutAt: daytonaTimeoutAt,
+            idleExpirySeconds: daytonaIdleExpiry,
+          },
+          wait: async () => {
+            if (daytonaWaitError) throw daytonaWaitError;
+          },
+          updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+          process: { run: daytonaRunMock },
+          captureImage: (options?: { name?: string }) =>
+            daytonaCaptureImageMock(id, options),
+        };
+      },
+      images: {
+        get: async (id: string) => {
+          if (daytonaImageGetError) throw daytonaImageGetError;
+
+          return { id: id, status: daytonaImageStatus };
+        },
+        pull: daytonaPullMock,
+        delete: daytonaImageDeleteMock,
+      },
+    };
   },
 }));
 
@@ -461,11 +506,20 @@ beforeEach(() => {
   e2bCreateMock.mockClear();
   e2bConnectMock.mockClear();
   e2bCreateSnapshotMock.mockClear();
-  daytonaExecuteCommandMock.mockClear();
+  daytonaRunMock.mockClear();
   daytonaDeleteMock.mockClear();
-  daytonaCreateSnapshotMock.mockClear();
+  daytonaCaptureImageMock.mockClear();
   daytonaStartMock.mockClear();
   daytonaState = "started";
+  daytonaImageStatus = "ready";
+  daytonaTimeoutAt = undefined;
+  daytonaIdleExpiry = 900;
+  daytonaPullMock.mockClear();
+  daytonaImageDeleteMock.mockClear();
+  daytonaWaitError = undefined;
+  daytonaImageGetError = undefined;
+  daytonaGetError = undefined;
+  daytonaUpdateLifecycleMock.mockClear();
   vercelSnapshotMock.mockClear();
   daytonaCreateMock.mockClear();
   daytonaClientOptionsSeen = [];
@@ -784,13 +838,13 @@ describe("createSandboxExecutor", () => {
     );
   });
 
-  // e2b's size needs a read, so its row is written without one and patched once it answers.
+  // e2b's and daytona's size need a read, so the row is written without one and patched later.
   it.each([
     [
       "daytona",
       "daytona-sandbox",
-      { vcpu: 2, memoryMb: 4096, storageGb: 10 },
-      false,
+      { vcpu: 4, memoryMb: 4096, storageGb: 10 },
+      true,
     ],
     ["e2b", "e2b-sandbox", { vcpu: 2, memoryMb: 2048 }, true],
     ["vercel", "ephemeral", { vcpu: 2, memoryMb: 4096 }, false],
@@ -2945,7 +2999,6 @@ describe("createSandboxExecutor", () => {
       envVars: { MY_API_BASE: "https://api.example.com" },
       snapshot: "fuse-s3",
       options: {
-        organizationId: "org-id",
         workspaceRoot: "/mnt/workspaces",
         mountAwsS3Buckets: true,
       },
@@ -2965,10 +3018,9 @@ describe("createSandboxExecutor", () => {
       stdout: "ok\n",
     });
     expect(daytonaCreateMock).toHaveBeenCalledWith(
+      "fuse-s3",
       expect.objectContaining({
-        snapshot: "fuse-s3",
-        language: "typescript",
-        envVars: {
+        env: {
           MY_API_BASE: "https://api.example.com",
           AWS_ACCESS_KEY_ID: "scoped-access-key",
           AWS_SECRET_ACCESS_KEY: "scoped-secret-key",
@@ -2988,17 +3040,110 @@ describe("createSandboxExecutor", () => {
       "arn:aws:iam::123456789012:role/sandbox-s3mount",
     );
     expect(assumeRoleInput.Policy).toContain(`workspace-bucket/${NS}/`);
-    expect(daytonaExecuteCommandMock).toHaveBeenCalledWith(
+    expect(daytonaRunMock).toHaveBeenCalledWith(
       `mountpoint -q '/mnt/workspaces/${NS}' || sudo -E mount-s3 --uid "$(id -u)" --gid "$(id -g)" '--allow-delete' '--allow-overwrite' '--allow-other' '--prefix' '${NS}/' '--region' 'us-east-1' 'workspace-bucket' '/mnt/workspaces/${NS}'`,
     );
     // The env reaches the command too: reconnect builds no create options to carry an edit.
-    expect(daytonaExecuteCommandMock).toHaveBeenCalledWith(
-      "echo hi && ls",
-      `/mnt/workspaces/${NS}`,
-      { MY_API_BASE: "https://api.example.com" },
-      45,
-    );
+    expect(daytonaRunMock).toHaveBeenCalledWith("echo hi && ls", {
+      cwd: `/mnt/workspaces/${NS}`,
+      env: { MY_API_BASE: "https://api.example.com" },
+      executionTimeoutSeconds: 45,
+    });
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns Daytona's idle stop back on at the first call with no live job", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaIdleExpiry = undefined;
+    const executor = createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    });
+    const ref = { jobId: "job_1", reservationKey: "reservation-1" };
+    const answer = (stdout: string) => async () => ({
+      reason: "exited",
+      exitCode: 0,
+      stdout: stdout,
+      stderr: "",
+      output: stdout,
+    });
+
+    daytonaRunMock
+      .mockImplementationOnce(answer("1\n"))
+      .mockImplementationOnce(answer("running\n"));
+    await executor.jobStatus(ref);
+    expect(daytonaUpdateLifecycleMock).not.toHaveBeenCalled();
+
+    daytonaRunMock
+      .mockImplementationOnce(answer("0\n"))
+      .mockImplementationOnce(answer("0\n"))
+      .mockImplementationOnce(answer("done 0\n"));
+    expect(await executor.jobStatus(ref)).toMatchObject({
+      state: "completed",
+    });
+    expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
+      idleExpirySeconds: 900,
+      onIdleTimeout: "stop",
+    });
+  });
+
+  it("switches Daytona's idle stop off again when a job launched during the restore", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaIdleExpiry = undefined;
+    const answer = (stdout: string) => async () => ({
+      reason: "exited",
+      exitCode: 0,
+      stdout: stdout,
+      stderr: "",
+      output: stdout,
+    });
+    daytonaRunMock
+      .mockImplementationOnce(answer("0\n"))
+      .mockImplementationOnce(answer("1\n"));
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    }).run({
+      code: "echo ok",
+      reservationKey: "reservation-1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(daytonaUpdateLifecycleMock.mock.calls).toEqual([
+      [{ idleExpirySeconds: 900, onIdleTimeout: "stop" }],
+      [{ idleExpirySeconds: -1 }],
+    ]);
+  });
+
+  it("still runs the command when restoring Daytona's idle stop fails", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaIdleExpiry = undefined;
+    daytonaRunMock.mockImplementationOnce(async () => {
+      throw new Error("sandbox transition in progress");
+    });
+
+    const result = await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    }).run({
+      code: "echo ok",
+      reservationKey: "reservation-1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(result).toMatchObject({ ok: true, stdout: "ok\n" });
   });
 
   it("gives a Daytona background job the current env, not the one from creation", async () => {
@@ -3019,51 +3164,20 @@ describe("createSandboxExecutor", () => {
       callback: { url: "https://core.example.com/cb", token: "cb-token" },
     });
 
-    expect(daytonaExecuteCommandMock.mock.calls.at(-1)?.[2]).toEqual({
-      MY_API_BASE: "https://edited.example.com",
-      __CB_TOKEN: "cb-token",
+    expect(daytonaRunMock.mock.calls.at(-1)?.[1]).toEqual({
+      env: {
+        MY_API_BASE: "https://edited.example.com",
+        __CB_TOKEN: "cb-token",
+      },
     });
+    // Off before the launch, and again after it in case a racing call restored it.
+    expect(daytonaUpdateLifecycleMock.mock.calls).toEqual([
+      [{ idleExpirySeconds: -1 }],
+      [{ idleExpirySeconds: -1 }],
+    ]);
   });
 
-  it("requires a tenant API key when a tenant Daytona API URL is configured", async () => {
-    const {
-      createSandboxExecutor,
-    } = require("../src/harness/sandbox/index.ts");
-    const executor = createSandboxExecutor({
-      provider: "daytona",
-      options: { apiUrl: "https://tenant-daytona.example.com" },
-    });
-
-    await expect(
-      executor.run({
-        code: "echo ok",
-        timeoutSeconds: 30,
-        outputLimitBytes: 4096,
-      }),
-    ).rejects.toThrow("config.options.apiKey is required");
-    expect(daytonaCreateMock).not.toHaveBeenCalled();
-  });
-
-  it("rejects unsafe tenant Daytona API URLs", async () => {
-    const {
-      createSandboxExecutor,
-    } = require("../src/harness/sandbox/index.ts");
-    const executor = createSandboxExecutor({
-      provider: "daytona",
-      options: { apiUrl: "https://169.254.169.254", apiKey: "tenant-key" },
-    });
-
-    await expect(
-      executor.run({
-        code: "echo ok",
-        timeoutSeconds: 30,
-        outputLimitBytes: 4096,
-      }),
-    ).rejects.toThrow("config.options.apiUrl must not point to a private");
-    expect(daytonaCreateMock).not.toHaveBeenCalled();
-  });
-
-  it("passes tenant Daytona API URLs only with tenant credentials", async () => {
+  it("refuses a Daytona apiUrl so its key never reaches Daytona Cloud", async () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
@@ -3075,15 +3189,111 @@ describe("createSandboxExecutor", () => {
       },
     });
 
-    await executor.run({
+    await expect(
+      executor.run({
+        code: "echo ok",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("config.options.apiUrl was removed");
+    expect(daytonaCreateMock).not.toHaveBeenCalled();
+  });
+
+  it("forgets, without calling Daytona, a sandbox whose config kept apiUrl", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+      options: { apiKey: "self-hosted-key", apiUrl: "https://daytona.example" },
+    }).release({
+      reservationKey: "reservation-1",
+      expectedExternalId: "old-1",
+    });
+
+    expect(daytonaDeleteMock).not.toHaveBeenCalled();
+    expect(daytonaClientOptionsSeen).not.toContainEqual({
+      apiKey: "self-hosted-key",
+    });
+  });
+
+  it("recreates a Daytona reservation whose v0 sandbox id the v2 API refuses", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "3f1c2b9e-8d4a-4f6b-9c2e-1a2b3c4d5e6f";
+    daytonaGetError = new ConflictError("sandbox is not archived", {
+      statusCode: 409,
+      code: "V0_SANDBOX_NOT_IMPORTABLE",
+    });
+
+    await createSandboxExecutor({ provider: "daytona", persistent: true }).run({
       code: "echo ok",
+      reservationKey: "reservation-1",
       timeoutSeconds: 30,
       outputLimitBytes: 4096,
     });
 
-    expect(daytonaClientOptionsSeen[0]).toMatchObject({
-      apiUrl: "https://tenant-daytona.example.com",
-      apiKey: "tenant-key",
+    expect(daytonaCreateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a Daytona reservation whose v0 sandbox the v2 API cannot delete", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    daytonaDeleteMock.mockImplementationOnce(async () => {
+      throw new ConflictError("sandbox is not archived", {
+        statusCode: 409,
+        code: "V0_SANDBOX_NOT_IMPORTABLE",
+      });
+    });
+
+    await expect(
+      createSandboxExecutor({
+        provider: "daytona",
+        persistent: true,
+        options: { apiKey: "v0-era-key" },
+      }).release({
+        reservationKey: "reservation-1",
+        expectedExternalId: "3f1c2b9e-8d4a-4f6b-9c2e-1a2b3c4d5e6f",
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("still tears down a Daytona sandbox whose config kept organizationId", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+      options: { apiKey: "legacy-key", organizationId: "org-id" },
+    }).release({
+      reservationKey: "reservation-1",
+      expectedExternalId: "old-1",
+    });
+
+    expect(daytonaDeleteMock).toHaveBeenCalledWith("old-1");
+  });
+
+  it("creates a Daytona sandbox with the config's own key and region", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      options: { apiKey: "tenant-key", region: "eu" },
+    }).run({ code: "echo ok", timeoutSeconds: 30, outputLimitBytes: 4096 });
+
+    expect(daytonaClientOptionsSeen[0]).toEqual({ apiKey: "tenant-key" });
+    expect(daytonaCreateMock.mock.calls[0]?.[1]).toMatchObject({
+      region: "eu",
+      networkPolicy: { blockAll: true },
+      lifecyclePolicy: { timeoutSeconds: 330, onTimeout: "delete" },
     });
   });
 
@@ -3096,7 +3306,6 @@ describe("createSandboxExecutor", () => {
       provider: "daytona",
       snapshot: "fuse-s3",
       options: {
-        organizationId: "org-id",
         workspaceRoot: "/mnt/workspaces",
         mountAwsS3Buckets: true,
       },
@@ -3140,7 +3349,6 @@ describe("createSandboxExecutor", () => {
         owner: { accountId: "acct_byo", workspaceId: "ws_byo" },
       },
       options: {
-        organizationId: "org-id",
         workspaceRoot: "/mnt/workspaces",
         mountAwsS3Buckets: true,
       },
@@ -3155,8 +3363,9 @@ describe("createSandboxExecutor", () => {
     });
 
     expect(daytonaCreateMock).toHaveBeenCalledWith(
+      undefined,
       expect.objectContaining({
-        envVars: expect.objectContaining({
+        env: expect.objectContaining({
           AWS_ACCESS_KEY_ID: "scoped-access-key",
           AWS_REGION: "us-west-2",
           AWS_DEFAULT_REGION: "us-west-2",
@@ -3172,7 +3381,7 @@ describe("createSandboxExecutor", () => {
     expect(assumeRoleInput.ExternalId).toBe("broods-ext-acct_byo");
     externalId.mockRestore();
     expect(assumeRoleInput.Policy).toContain("acme/agents/");
-    expect(daytonaExecuteCommandMock).toHaveBeenCalledWith(
+    expect(daytonaRunMock).toHaveBeenCalledWith(
       `mountpoint -q '/mnt/workspaces/${NS}' || sudo -E mount-s3 --uid "$(id -u)" --gid "$(id -g)" '--allow-delete' '--allow-overwrite' '--allow-other' '--prefix' 'agents/' '--region' 'us-west-2' '--endpoint-url' 'https://r2.example.com' 'acme' '/mnt/workspaces/${NS}'`,
     );
   });
@@ -3409,9 +3618,9 @@ describe("createSandboxExecutor", () => {
       provider: "daytona",
       persistent: true,
     }).snapshot(ref);
-    const [daytonaId, daytonaName] = daytonaCreateSnapshotMock.mock.calls[0]!;
+    const [daytonaId, daytonaImage] = daytonaCaptureImageMock.mock.calls[0]!;
     expect(daytonaId).toBe("daytona-1");
-    expect(daytona).toEqual({ snapshotId: daytonaName });
+    expect(daytona).toEqual({ snapshotId: daytonaImage?.name });
 
     storedSandboxExternalId = "e2b-1";
     expect(
@@ -3438,6 +3647,119 @@ describe("createSandboxExecutor", () => {
     expect(vercelSnapshotMock).toHaveBeenCalledWith({ expiration: 0 });
   });
 
+  it("refuses a Daytona capture that did not end ready", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaImageStatus = "failed";
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona", persistent: true }).snapshot(
+        { reservationKey: "reservation-1" },
+      ),
+    ).rejects.toThrow("is failed, not ready");
+    expect(daytonaImageDeleteMock).toHaveBeenCalledWith("img_1");
+  });
+
+  it("deletes a Daytona capture whose readiness read fails", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaImageGetError = new Error("read timed out");
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona", persistent: true }).snapshot(
+        { reservationKey: "reservation-1" },
+      ),
+    ).rejects.toThrow("read timed out");
+    expect(daytonaImageDeleteMock).toHaveBeenCalledWith("img_1");
+  });
+
+  it("recreates a Daytona reservation whose sandbox is destroyed while starting", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-dying";
+    daytonaState = "starting";
+    daytonaWaitError = new SandboxTerminalStateError(
+      "daytona-dying",
+      "destroyed",
+    );
+
+    await createSandboxExecutor({ provider: "daytona", persistent: true }).run({
+      code: "echo ok",
+      reservationKey: "reservation-1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(daytonaCreateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-arms a Daytona sandbox's wall-clock stop once half of it is spent", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    const executor = createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    });
+
+    daytonaTimeoutAt = new Date(Date.now() + 20 * 3600_000).toISOString();
+    await executor.snapshot({ reservationKey: "reservation-1" });
+    expect(daytonaUpdateLifecycleMock).not.toHaveBeenCalled();
+
+    daytonaTimeoutAt = new Date(Date.now() + 3600_000).toISOString();
+    await executor.snapshot({ reservationKey: "reservation-1" });
+    expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
+      timeoutSeconds: 86400,
+    });
+  });
+
+  it("deletes a Daytona sandbox that never starts", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    daytonaCreateMock.mockImplementationOnce(async () => ({
+      id: "daytona-stuck",
+      state: "creating",
+      ...DAYTONA_SIZE,
+      process: { run: daytonaRunMock },
+      updateLifecyclePolicy: daytonaUpdateLifecycleMock,
+      delete: daytonaDeleteMock,
+      wait: async () => {
+        throw new Error("never started");
+      },
+    }));
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona" }).run({
+        code: "echo ok",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("never started");
+    expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("pulls a Daytona options.image even when it is a bare name", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      options: { image: "ubuntu" },
+    }).run({ code: "echo ok", timeoutSeconds: 30, outputLimitBytes: 4096 });
+
+    const [ref, pulled] = daytonaPullMock.mock.calls[0]!;
+    expect(ref).toBe("ubuntu");
+    expect(daytonaCreateMock.mock.calls[0]?.[0]).toBe(pulled.name);
+  });
+
   it("starts an auto-stopped Daytona reservation before capturing it", async () => {
     const {
       createSandboxExecutor,
@@ -3451,7 +3773,7 @@ describe("createSandboxExecutor", () => {
     }).snapshot({ reservationKey: "reservation-1" });
 
     expect(daytonaStartMock).toHaveBeenCalledTimes(1);
-    expect(daytonaCreateSnapshotMock).toHaveBeenCalledTimes(1);
+    expect(daytonaCaptureImageMock).toHaveBeenCalledTimes(1);
   });
 
   it("lists exactly the providers whose executor can capture a snapshot", async () => {
@@ -3869,26 +4191,6 @@ describe("isSandboxGoneError", () => {
   });
 });
 
-describe("isNoRunnersError", () => {
-  it("matches provider capacity / no-runner errors", async () => {
-    const { isNoRunnersError } =
-      await import("../src/harness/sandbox/utils.ts");
-    expect(isNoRunnersError(new Error("No available runners"))).toBe(true);
-    expect(isNoRunnersError(new Error("no runner found for snapshot"))).toBe(
-      true,
-    );
-    expect(isNoRunnersError("No available runners")).toBe(true);
-  });
-
-  it("does not match unrelated errors", async () => {
-    const { isNoRunnersError } =
-      await import("../src/harness/sandbox/utils.ts");
-    expect(isNoRunnersError(new Error("connection reset"))).toBe(false);
-    expect(isNoRunnersError({ statusCode: 404 })).toBe(false);
-    expect(isNoRunnersError(undefined)).toBe(false);
-  });
-});
-
 describe("MicroVM capacity refusal", () => {
   it("types a quota or throttle refusal of the create as SandboxCapacityError", async () => {
     const { SandboxCapacityError } =
@@ -3936,7 +4238,7 @@ describe("MicroVM capacity refusal", () => {
     const { runSandbox } =
       await import("../src/harness/tools/filesystem-utils.ts");
     daytonaCreateMock.mockImplementationOnce(async () => {
-      throw new Error("No available runners");
+      throw new OverloadedError("overloaded", { code: "OVERLOADED" });
     });
 
     const result = await runSandbox(
@@ -3964,7 +4266,7 @@ describe("MicroVM capacity refusal", () => {
     const { runSandbox } =
       await import("../src/harness/tools/filesystem-utils.ts");
     daytonaCreateMock.mockImplementationOnce(async () => {
-      throw new Error("No available runners");
+      throw new OverloadedError("overloaded", { code: "OVERLOADED" });
     });
 
     await runSandbox(
@@ -4022,7 +4324,7 @@ describe("MicroVM capacity refusal", () => {
       },
     } as never);
     daytonaCreateMock.mockImplementationOnce(async () => {
-      throw new Error("No available runners");
+      throw new OverloadedError("overloaded", { code: "OVERLOADED" });
     });
 
     try {
@@ -4113,7 +4415,7 @@ describe("persistent acquire teardown", () => {
     {
       provider: "daytona",
       destroy: daytonaDeleteMock,
-      options: { organizationId: "org-id", workspaceRoot: "/mnt/workspaces" },
+      options: { workspaceRoot: "/mnt/workspaces" },
     },
     {
       provider: "vercel",
@@ -4175,7 +4477,7 @@ describe("conditional release", () => {
     {
       provider: "daytona",
       destroyed: () => daytonaDeleteMock.mock.calls.map((c) => c[0]),
-      options: { organizationId: "org-id", workspaceRoot: "/mnt/workspaces" },
+      options: { workspaceRoot: "/mnt/workspaces" },
     },
     {
       provider: "e2b",

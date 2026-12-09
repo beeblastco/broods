@@ -72,12 +72,20 @@ const PLATFORM_OPTION_KEYS: ReadonlySet<string> = new Set([
   "reservationKey",
   "workspaceRoot",
 ]);
-const RETIRED_IMAGE_OPTIONS: Partial<
-  Record<SandboxProvider, readonly string[]>
+const BOOT_HINT = "set config.snapshot to pick what the sandbox boots from";
+// Daytona SDK 2.x dropped apiUrl: a stored one must not send its key to Daytona Cloud.
+const RETIRED_OPTIONS: Partial<
+  Record<SandboxProvider, Readonly<Record<string, string>>>
 > = {
-  daytona: ["snapshot"],
-  e2b: ["template", "templateId"],
-  vercel: ["image", "runtime"],
+  daytona: {
+    snapshot: BOOT_HINT,
+    apiUrl:
+      "Daytona SDK 2.x has no per-sandbox API URL; the deployment sets DAYTONA_V2_API_URL",
+    organizationId: "a Daytona API key already belongs to one project",
+    target: "set config.options.region instead",
+  },
+  e2b: { template: BOOT_HINT, templateId: BOOT_HINT },
+  vercel: { image: BOOT_HINT, runtime: BOOT_HINT },
 };
 
 const POSITIVE_INTEGER = z
@@ -285,15 +293,13 @@ export function normalizeCreateSandboxConfigInput(value: unknown): {
   };
 }
 
-export function assertNoRetiredImageOptions(
+export function assertNoRetiredOptions(
   provider: SandboxProvider,
   options: Record<string, unknown>,
 ): void {
-  for (const key of RETIRED_IMAGE_OPTIONS[provider] ?? []) {
+  for (const [key, hint] of Object.entries(RETIRED_OPTIONS[provider] ?? {})) {
     if (key in options) {
-      throw new ClientError(
-        `config.options.${key} was removed; set config.snapshot to pick what a ${provider} sandbox boots from`,
-      );
+      throw new ClientError(`config.options.${key} was removed; ${hint}`);
     }
   }
 }
@@ -701,7 +707,7 @@ function validateProviderOptions(
       "config.options.s3Endpoint",
     );
   }
-  assertNoRetiredImageOptions(provider, options);
+  assertNoRetiredOptions(provider, options);
   if (
     provider === "daytona" &&
     optionalString(options.image, "config.options.image") !== undefined &&

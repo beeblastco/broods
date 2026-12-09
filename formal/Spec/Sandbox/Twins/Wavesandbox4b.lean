@@ -103,34 +103,6 @@ private def e2bSnapshot (call : Json) : Prog Json := do
   let snapshot ← Prog.effect "Sandbox.createSnapshot" [externalId, options]
   return Json.mkObj [("snapshotId", field snapshot "snapshotId")]
 
-private def daytonaRelease (call : Json) : Prog Json :=
-  let cfg := config call
-  releaseWith "daytona" cfg (Twin.callArg call 0) fun externalId => do
-    let options ← Prog.effect "daytonaClientOptions" [cfg]
-    let _ ← Prog.effect "new Daytona" [options]
-    let _ ← Prog.effect "new Daytona(daytonaClientOptions(this.#config)).get" [externalId]
-    let _ ← Prog.effect "sandbox.delete"
-
-private def daytonaSnapshot (call : Json) : Prog Json := do
-  let cfg := config call
-  let request := Twin.callArg call 0
-  let uuid ← Prog.effect "randomUUID"
-  let name := "broods-" ++ str uuid
-  let key ← Prog.effect "sandboxReservationKey" [request]
-  if !truthy key then return ← fail "a persistent sandbox reservation key is required"
-  let externalId ← Prog.effect "getSandboxExternalId" [jsStr "daytona", key]
-  if !truthy externalId then return ← fail "no reserved daytona sandbox for this reservation"
-  let options ← Prog.effect "daytonaClientOptions" [cfg]
-  let _ ← Prog.effect "new Daytona" [options]
-  let sandbox ← Prog.effect "client.get" [externalId]
-  let state := field sandbox "state"
-  let text := if nullish state then "" else str state
-  if text != "" && text != "started" && text != "starting" then
-    let _ ← Prog.effect "sandbox.start"
-  let _ ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
-  let _ ← Prog.effect "sandbox.createSnapshot" [jsStr name, toJson (300 : Nat)]
-  return Json.mkObj [("snapshotId", jsStr name)]
-
 private def workdirState (sandbox : Json) : Json := field (Twin.field sandbox "data") "state"
 
 /-- `#reconnect`. -/
@@ -658,8 +630,6 @@ private def workdirError (call : Json) : Prog Json := do
 def twins : List Spec.Twin :=
   [Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.release") e2bRelease,
    Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.snapshot") e2bSnapshot,
-   Twin.traced (sandboxSource "daytona-executor" "DaytonaSandboxExecutor.release") daytonaRelease,
-   Twin.traced (sandboxSource "daytona-executor" "DaytonaSandboxExecutor.snapshot") daytonaSnapshot,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.resumeHarnessReservation") workdirResume,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.release") workdirRelease,
    Twin.traced (sandboxSource "workdir-harness-driver" "workdirError") workdirError,

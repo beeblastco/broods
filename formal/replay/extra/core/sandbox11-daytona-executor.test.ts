@@ -14,9 +14,16 @@ import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sa
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
 
 interface Reply {
-  exitCode?: number;
-  result?: string;
-  artifacts?: { stdout: string };
+  exitCode: number;
+  output?: string;
+}
+
+interface Ran {
+  reason: "exited";
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  output: string;
 }
 
 interface FakeDaytona {
@@ -27,7 +34,9 @@ interface FakeDaytona {
   disk: number;
   start: () => Promise<void>;
   delete: () => Promise<void>;
-  process: { executeCommand: (...args: unknown[]) => Promise<Reply> };
+  updateLifecyclePolicy: (policy: object) => Promise<object>;
+  lifecyclePolicy: { idleExpirySeconds?: number };
+  process: { run: (...args: unknown[]) => Promise<Ran> };
 }
 
 type Spy = { mockRestore: () => void };
@@ -43,6 +52,7 @@ let createImpl: () => Promise<FakeDaytona> = async (): Promise<FakeDaytona> =>
   box("fresh");
 let made: FakeDaytona[] = [];
 let starts: string[] = [];
+let policies: object[] = [];
 let deletes: string[] = [];
 let creates: unknown[] = [];
 
@@ -59,11 +69,25 @@ function box(id: string, state = "started"): FakeDaytona {
     delete: async (): Promise<void> => {
       deletes.push(id);
     },
-    process: {
-      executeCommand: async (...args: unknown[]): Promise<Reply> => {
-        commands.push(args);
+    lifecyclePolicy: { idleExpirySeconds: 900 },
+    updateLifecyclePolicy: async (policy: object): Promise<object> => {
+      policies.push(policy);
 
-        return replies.shift() ?? { exitCode: 0, result: "ok\n" };
+      return {};
+    },
+    process: {
+      run: async (...args: unknown[]): Promise<Ran> => {
+        commands.push(args);
+        const reply = replies.shift() ?? { exitCode: 0, output: "ok\n" };
+        const output = reply.output ?? "";
+
+        return {
+          reason: "exited",
+          exitCode: reply.exitCode,
+          stdout: output,
+          stderr: "",
+          output: output,
+        };
       },
     },
   };
@@ -72,14 +96,35 @@ function box(id: string, state = "started"): FakeDaytona {
   return sandbox;
 }
 
+// The SDK resolves only from apps/core, so its error class is faked by name as well.
+class DaytonaError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
+class SandboxTerminalStateError extends Error {}
+
+await mock.module("@daytona/sdk/v2", () => ({
+  DaytonaError: DaytonaError,
+  DISABLED: -1,
+  SandboxTerminalStateError: SandboxTerminalStateError,
+}));
+
 await mock.module("@daytona/sdk", () => ({
   Daytona: class {
-    create = (params: unknown): Promise<FakeDaytona> => {
-      creates.push(params);
+    v2 = {
+      create: (_image: unknown, options: unknown): Promise<FakeDaytona> => {
+        creates.push(options);
 
-      return createImpl();
+        return createImpl();
+      },
+      get: (id: string): Promise<FakeDaytona> => getImpl(id),
+      delete: async (id: string): Promise<void> => (await getImpl(id)).delete(),
     };
-    get = (id: string): Promise<FakeDaytona> => getImpl(id);
   },
 }));
 
@@ -149,6 +194,7 @@ beforeEach((): void => {
   commands = [];
   made = [];
   starts = [];
+  policies = [];
   deletes = [];
   creates = [];
   getImpl = async (id: string): Promise<FakeDaytona> => box(id);
@@ -182,6 +228,10 @@ describe("daytona acquire", () => {
 
     expect(handle).toEqual({ jobId: "job_1", externalId: "ext-1" });
     expect(starts).toEqual(["ext-1"]);
+    expect(policies).toEqual([
+      { idleExpirySeconds: -1 },
+      { idleExpirySeconds: -1 },
+    ]);
     expect(upsert).toHaveBeenCalledTimes(1);
   });
 
@@ -242,11 +292,11 @@ describe("daytona acquire", () => {
   test("turns a runner shortage into a capacity error", async (): Promise<void> => {
     stored(undefined);
     createImpl = async (): Promise<FakeDaytona> => {
-      throw new Error("No available runners");
+      throw new DaytonaError("overloaded", "OVERLOADED");
     };
 
     await expect(launch(new DaytonaSandboxExecutor(config()))).rejects.toThrow(
-      "no available runner for the request",
+      "cannot place a sandbox",
     );
   });
 
@@ -282,12 +332,12 @@ describe("daytona background jobs", () => {
 
     expect(commands).toHaveLength(2);
     expect(String(commands[0]?.[0])).toContain("npm i");
-    expect(commands[1]?.[2]).toEqual({ __CB_TOKEN: "tok" });
+    expect(commands[1]?.[1]).toEqual({ env: { __CB_TOKEN: "tok" } });
   });
 
   test("reports a failed lifecycle hook", async (): Promise<void> => {
     stored("ext-1");
-    replies = [{ exitCode: 1, artifacts: { stdout: "hook broke" } }];
+    replies = [{ exitCode: 1, output: "hook broke" }];
 
     await expect(
       launch(new DaytonaSandboxExecutor(config({ onResume: ["x"] }))),
@@ -305,7 +355,7 @@ describe("daytona background jobs", () => {
 
   test("reports what a failed launch printed", async (): Promise<void> => {
     stored("ext-1");
-    replies = [{ exitCode: 7, result: "no room" }];
+    replies = [{ exitCode: 7, output: "no room" }];
 
     await expect(launch(new DaytonaSandboxExecutor(config()))).rejects.toThrow(
       "no room",
@@ -326,7 +376,7 @@ describe("daytona background jobs", () => {
     const ref = { jobId: "job_1", reservationKey: KEY };
 
     stored("ext-1");
-    replies = [{ exitCode: 0, result: "done 0\n" }];
+    replies = [{ exitCode: 0, output: "done 0\n" }];
     expect(await executor.jobStatus(ref)).toEqual({
       jobId: "job_1",
       state: "completed",
@@ -334,7 +384,7 @@ describe("daytona background jobs", () => {
     });
 
     stored("ext-1");
-    replies = [{ exitCode: 0, result: "line one\n" }];
+    replies = [{ exitCode: 0, output: "line one\n" }];
     expect(await executor.jobLogs(ref)).toEqual({
       jobId: "job_1",
       logs: "line one\n",
@@ -342,10 +392,7 @@ describe("daytona background jobs", () => {
     });
 
     stored("ext-1");
-    replies = [
-      { exitCode: 0 },
-      { exitCode: 0, artifacts: { stdout: "done 137\n" } },
-    ];
+    replies = [{ exitCode: 0 }, { exitCode: 0, output: "done 137\n" }];
     expect(await executor.stopJob(ref)).toEqual({
       jobId: "job_1",
       state: "failed",
@@ -411,8 +458,7 @@ describe("daytona run", () => {
     expect(result.ok).toBe(true);
     expect(deletes).toHaveLength(1);
     expect(creates[0]).toMatchObject({
-      networkBlockAll: true,
-      networkAllowList: "10.0.0.0/8",
+      networkPolicy: { blockAll: true, allowCidrs: ["10.0.0.0/8"] },
     });
   });
 
@@ -491,7 +537,7 @@ describe("daytona run", () => {
   });
 
   test("names the setup command that failed", async (): Promise<void> => {
-    replies = [{ exitCode: 1, result: "denied" }];
+    replies = [{ exitCode: 1, output: "denied" }];
 
     await expect(
       new DaytonaSandboxExecutor(
