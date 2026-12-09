@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { generateKeyPairSync, sign, verify } from "node:crypto";
 import {
   mkdtempSync,
   mkdirSync,
@@ -11,6 +12,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MachineCoreFrame } from "../../../apps/core/src/shared/machine-socket.ts";
+import {
+  bwrapShell,
+  derSignatureToRaw,
+  systemdUnit,
+} from "../src/cli/machine-linux.ts";
 import {
   launchdPlist,
   onAcPower,
@@ -49,6 +55,68 @@ test("the service plist restarts after a crash and escapes its arguments", (): v
   expect(plist).toContain(
     "<key>PATH</key><string>/opt/homebrew/bin:/usr/bin</string>",
   );
+});
+
+test("the systemd unit restarts after a crash and quotes its arguments", (): void => {
+  const unit = systemdUnit({
+    execStart: ["/home/me/.bun/bin/bun", '/tmp/a "b"/50%$x.js', "machine"],
+    logFile: "/home/me/.broods/machine/service.log",
+    path: "/home/me/.bun/bin:/usr/bin",
+  });
+
+  expect(unit).toContain(
+    'ExecStart="/home/me/.bun/bin/bun" "/tmp/a \\"b\\"/50%%$$x.js" "machine"',
+  );
+  expect(unit).toContain("Restart=on-failure");
+  expect(unit).toContain('Environment="PATH=/home/me/.bun/bin:/usr/bin"');
+});
+
+test("a DER ECDSA signature becomes the raw r and s the gateway checks", (): void => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", {
+    namedCurve: "P-256",
+  });
+  // Enough rounds to hit r and s with and without the DER leading zero.
+  for (let round = 0; round < 64; round += 1) {
+    const message = Buffer.from(`proof ${round}`);
+    const der = sign("sha256", message, {
+      key: privateKey,
+      dsaEncoding: "der",
+    });
+    const raw = derSignatureToRaw(der);
+
+    expect(raw.length).toBe(64);
+    expect(
+      verify(
+        "sha256",
+        message,
+        { key: publicKey, dsaEncoding: "ieee-p1363" },
+        raw,
+      ),
+    ).toBe(true);
+  }
+});
+
+test("the Linux lock hides ~/.broods and keeps the unit folder read-only", (): void => {
+  const home = mkdtempSync(join(tmpdir(), "broods-home-"));
+  workdirs.push(home);
+  const units = join(home, ".config", "systemd", "user");
+  mkdirSync(units, { recursive: true });
+
+  expect(bwrapShell("id", home)).toEqual([
+    "/usr/bin/bwrap",
+    "--dev-bind",
+    "/",
+    "/",
+    "--tmpfs",
+    join(home, ".broods"),
+    "--ro-bind",
+    units,
+    units,
+    "--die-with-parent",
+    "/bin/bash",
+    "-lc",
+    "id",
+  ]);
 });
 
 test("lid-close sleep follows the charger", (): void => {
