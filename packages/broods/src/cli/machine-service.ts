@@ -341,8 +341,12 @@ export function machineStatus(): void {
       `  service   ${loaded ? "loaded" : "not loaded, run `broods machine start`"}`,
       `  key       ${{ enclave: "Secure Enclave", file: "a file in ~/.broods, copyable", tpm: "TPM chip" }[config.key ?? "enclave"]}`,
       `  bash      ${config.bash ? (config.sandboxShell ? "on, sandboxed away from ~/.broods" : "on, not sandboxed") : "off"}`,
-      `  screen    ${config.computer ? (missingGrants(status?.screen) ?? "agents can see and control it, outside the bash sandbox") : "off"}`,
-      `  lid       ${config.lidClosed ? "stays awake when closed, on power only" : "sleeps when closed"}`,
+      ...(LINUX
+        ? []
+        : [
+            `  screen    ${config.computer ? (missingGrants(status?.screen) ?? "agents can see and control it, outside the bash sandbox") : "off"}`,
+            `  lid       ${config.lidClosed ? "stays awake when closed, on power only" : "sleeps when closed"}`,
+          ]),
       `  folder    ${config.cwd}`,
       `  audit log ${AUDIT_FILE}`,
     ].join("\n"),
@@ -663,12 +667,18 @@ async function registerComputer(
   rotate: boolean,
   agents: string[] | undefined,
 ): Promise<{ allowedAgents: string[]; publicKey: string; sandboxId: string }> {
-  const existing = (await client.listSandboxes()).find(
-    (entry): boolean =>
-      entry.name === name &&
-      entry.projectId === undefined &&
-      entry.config.provider === "machine",
+  const named = (await client.listSandboxes()).filter(
+    (entry): boolean => entry.name === name,
   );
+  const existing = named.find(
+    (entry): boolean =>
+      entry.projectId === undefined && entry.config.provider === "machine",
+  );
+  if (!existing && named.length > 0) {
+    throw new Error(
+      `Another sandbox of this account is named ${name}. Pass another name: broods machine setup <name>.`,
+    );
+  }
   const sandbox =
     existing ??
     (await client.createSandbox({
