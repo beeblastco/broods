@@ -35,7 +35,7 @@ theorem fire_nodup_step (s : State) (i : Input) (h : s.fires.Nodup) :
         simp [hm] at guard
       exact List.nodup_cons.mpr ⟨hn, h⟩
     · split <;> exact h
-  | finish id os term rec ok => simp only [step]; split <;> exact h
+  | finish id os term rec => simp only [step]; split <;> exact h
 
 theorem fires_nodup_run (s : State) (trace : List Input) (h : s.fires.Nodup) :
     (system.runFrom s trace).1.fires.Nodup := by
@@ -51,12 +51,8 @@ theorem duplicate_fire (s : State) (id time : Nat) (h : (id,time) ∈ s.fires)
     (ex ac ad st : Bool) : (step s (.cron id time ex ac ad st)).2 = [] := by
   simp [step, h]
 
-theorem cleanup_attempt (s : State) (id : Nat) (ok : Bool) :
-    Effect.removeAttempt id ∈ (step s (.finish id true true true ok)).2 := by
-  simp [step]
-
 theorem cleanup_success (s : State) (id : Nat) :
-    Effect.removed id ∈ (step s (.finish id true true true true)).2 := by simp [step]
+    Effect.removed id ∈ (step s (.finish id true true true)).2 := by simp [step]
 
 theorem date_roundtrip (d : Calendar) (h : validDate d = true) :
     parseDate (dateWire d) = some d := by cases d; simp_all [parseDate, dateWire]
@@ -119,7 +115,7 @@ theorem delivery_nodup_step (s : State) (i : Input) (h : s.deliveries.Nodup) :
       exact List.nodup_cons.mpr ⟨hn,h⟩
     · exact h
   | cron id time ex ac ad st => simp only [step]; split; exact h; split <;> exact h
-  | finish id os term rec ok => simp only [step]; split <;> exact h
+  | finish id os term rec => simp only [step]; split <;> exact h
 
 theorem delivery_nodup_run (s : State) (trace : List Input) (h : s.deliveries.Nodup) :
     (system.runFrom s trace).1.deliveries.Nodup := by
@@ -141,7 +137,7 @@ end Spec.Channels
 
 namespace Spec.Channels
 theorem cleanup_progress_proof : Spec.Progress system (fun _ => True)
-    (fun _ schedule => schedule = [.finish 1 true true true true])
+    (fun _ schedule => schedule = [.finish 1 true true true])
     (fun _ => True) (fun s => 1 ∈ s.removed) := by
   intro trace _ _ schedule fair
   subst schedule

@@ -70,15 +70,16 @@ example :
       [older, { newer with status := .completed }] := by
   decide
 
-/-- Finding: a job rescheduled to recur while its one-shot run is open is deleted when that run
-finishes, because the run keeps the flag it fired with. See `GAPS.md` G506. -/
+/-- A job rescheduled to recur or to a later time while its one-shot run is open is kept when
+that run finishes; one left as it fired is deleted. -/
 example :
     let run : Run :=
-      { id := 1, job := 1, conversation := 7, startedAt := 0, tracked := true, oneShot := true,
+      { id := 1, job := 1, conversation := 7, startedAt := 5, tracked := true, oneShot := true,
         status := .started }
-    let rescheduled := reschedule 1 false { runs := [run], jobs := [{ id := 1, oneShot := true }] }
-    rescheduled.jobs = [{ id := 1, oneShot := false }] ∧
-      (finishRun .completed run rescheduled).jobs = [] := by
+    let fired : State := { runs := [run], jobs := [{ id := 1, fireAt := some 5 }] }
+    (finishRun .completed run (reschedule 1 none fired)).jobs = [{ id := 1, fireAt := none }] ∧
+      (finishRun .completed run (reschedule 1 (some 9) fired)).jobs = [{ id := 1, fireAt := some 9 }] ∧
+      (finishRun .completed run fired).jobs = [] := by
   decide
 
 end Spec.Channels.CronLifecycle

@@ -31,6 +31,19 @@ export const suite: Suite = {
       replace: "account !== null",
     },
     {
+      name: "a queued row expires behind a live lease",
+      file: "packages/convex/runtimeIngress.ts",
+      find: "(coordinator?.leaseExpiresAt ?? 0) + QUEUED_GRACE_AFTER_LEASE_MS,",
+      replace: "0,",
+    },
+    {
+      name: "a released lease keeps its old deadline",
+      file: "packages/convex/runtimeIngress.ts",
+      find: "stopRequestedGeneration: undefined,\n      leaseExpiresAt: now,\n      updatedAt: now,\n    });\n\n    return true;",
+      replace:
+        "stopRequestedGeneration: undefined,\n      updatedAt: now,\n    });\n\n    return true;",
+    },
+    {
       name: "shed release ignores requeue",
       file: "packages/convex/runtimeIngress.ts",
       find: "args.requeue === true",

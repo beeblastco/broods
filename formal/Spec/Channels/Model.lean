@@ -87,18 +87,19 @@ structure State where
 inductive Input where
   | webhook (d : Delivery)
   | cron (id time : Nat) (present active admitted started : Bool)
-  | finish (id : Nat) (oneShot terminal recorded removalSucceeds : Bool)
+  /-- `spent`: `isSpentOneShot`, the run fired the job's current one-time schedule. -/
+  | finish (id : Nat) (spent terminal recorded : Bool)
   deriving Repr
 
 inductive Effect where
   | run (key : DeliveryKey)
   | cronRun (key : FireKey)
-  | removeAttempt (id : Nat)
   | removed (id : Nat)
   deriving Repr, DecidableEq
 
 /-- handler.ts scheduled entry and channel admission. The cron branch is decision D7 (a durable
-cron/fire-time key), not the code's random event id (G2). -/
+cron/fire-time key), not the code's random event id (G2). `completeRun` and `failRun` delete a
+spent one-shot job in the mutation that records the outcome, so the two land together. -/
 def step (s : State) : Input → State × List Effect
   | .webhook d =>
     let key := (d.account, d.targetAgent, d.event)
@@ -112,10 +113,8 @@ def step (s : State) : Input → State × List Effect
     else if present && active && !(admitted && started) then
       (s, [])
     else (s, [])
-  | .finish id oneShot terminal recorded removalSucceeds =>
-    if oneShot && terminal && recorded then
-      ({ s with removed := if removalSucceeds then id :: s.removed else s.removed },
-       [.removeAttempt id] ++ if removalSucceeds then [.removed id] else [])
+  | .finish id spent terminal recorded =>
+    if spent && terminal && recorded then ({ s with removed := id :: s.removed }, [.removed id])
     else (s, [])
 
 def system : Spec.System := ⟨State, Input, Effect, {}, step⟩

@@ -250,6 +250,32 @@ interface CronSweepInput {
   paused?: boolean;
 }
 
+interface CronSpentInput {
+  oneShot: boolean;
+  startedAt: number;
+  fireAt: number | null;
+}
+
+// Runs the real `isSpentOneShot` on a job whose schedule is `at(fireAt)`, or recurring for null.
+async function replayCronSpent(input: CronSpentInput): Promise<boolean> {
+  const { isSpentOneShot } = await sourceFunctions<{
+    isSpentOneShot: (cron: unknown, run: unknown) => boolean;
+  }>("packages/convex/agent/crons.ts", ["isSpentOneShot"], {
+    translateScheduleExpression: (expression: string): object =>
+      expression === "recurring"
+        ? { kind: "cron" }
+        : { kind: "at", timestamp: Number(expression) },
+  });
+
+  return isSpentOneShot(
+    {
+      scheduleExpression:
+        input.fireAt === null ? "recurring" : String(input.fireAt),
+    },
+    { oneShot: input.oneShot, startedAt: input.startedAt },
+  );
+}
+
 // Runs the real `deadRunOutcome` with its own constants, on a database answering from the vector.
 async function replayCronSweep(input: CronSweepInput): Promise<string> {
   const path = "packages/convex/agent/crons.ts";
@@ -543,6 +569,9 @@ async function replay(v: Vector): Promise<void> {
       expect(await replayCronSweep(input)).toBe(v.expected);
       break;
     }
+    case "cronSpent":
+      expect(await replayCronSpent(v.input as CronSpentInput)).toBe(v.expected);
+      break;
     case "webhook":
       expect(await replayWebhook(v.input as boolean[])).toBe(v.expected);
       break;
@@ -744,7 +773,7 @@ test.failing(
     expect(first.publicEventId).toBe(second.publicEventId);
   },
 );
-test("one shot settlement and failure attempt deletion, intermediate outcome retains it", async (): Promise<void> => {
+test("a settled one shot run records its outcome and leaves deletion to Convex", async (): Promise<void> => {
   for (const status of ["completed", "failed", "running"]) {
     calls.length = 0;
     await handler.settleCronRun(
@@ -752,7 +781,7 @@ test("one shot settlement and failure attempt deletion, intermediate outcome ret
       { cronId: "c", runId: "r", oneShot: true },
       { status: status },
     );
-    expect(calls).toEqual(status === "running" ? [] : [status, "removed"]);
+    expect(calls).toEqual(status === "running" ? [] : [status]);
   }
 });
 
