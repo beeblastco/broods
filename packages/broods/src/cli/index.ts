@@ -303,24 +303,27 @@ ${GLOBAL_OPTIONS}`,
        broods machine <status|start|stop|uninstall>
        broods machine agents [list | add <agentId>... | remove <agentId>...]
 
-setup turns this Mac into a computer agents reach without a terminal open. It
-asks you to approve in the browser, registers the Mac on your account under
-its own key, kept in the Secure Enclave, and installs a background service
-with a menu-bar icon. The service starts at login, reconnects by itself and
-keeps the Mac awake on power. Agents reach it once they are on its list
-(agents add) and name its sandbox id in their sandboxes. macOS only.
+setup turns this computer into one agents reach without a terminal open. It
+asks you to approve in the browser, registers the computer on your account
+under its own key, and installs a background service that reconnects by
+itself. On a Mac the key stays in the Secure Enclave, and the service starts
+at login with a menu-bar icon and keeps the Mac awake on power. On Linux the
+key stays in the TPM chip (unless --software-key), and a systemd user service
+starts at boot. Agents
+reach it once they are on its list (agents add) and name it in their sandboxes.
 
   setup options:
   --cwd <dir>           Working directory for commands (default: your home folder)
   --agents <ids>        Comma-separated agent ids to serve, replacing the list
   --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
-  --computer            Also let agents see and control the screen. macOS asks you
+  --computer            macOS: also let agents see and control the screen. It asks you
                         to allow Screen Recording and Accessibility for Broods
-  --lid-closed          Also stay awake with the lid closed, on power only.
+  --lid-closed          macOS: also stay awake with the lid closed, on power only.
                         Asks for your password once to install the sleep rule
-  --no-bash             Refuse bash commands, for a Mac that only hosts MCP servers
-  --no-sandbox          Run bash outside the sandbox that hides ~/.broods from agents
+  --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
+  --no-sandbox          Run bash outside the lock that hides ~/.broods from agents
   --no-menu             Do not show the menu-bar icon
+  --software-key        Linux without a TPM chip: keep the key in a file instead
   --rotate              Replace the key of a computer already registered under this name
   uninstall --revoke    Also revoke the registration and delete the key
 
