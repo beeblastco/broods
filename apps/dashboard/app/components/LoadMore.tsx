@@ -60,7 +60,7 @@ export function LoadMore({
           Retry
         </Button>
       ) : (
-        (canLoad || loading) && label
+        <output>{(canLoad || loading) && label}</output>
       )}
     </div>
   );
