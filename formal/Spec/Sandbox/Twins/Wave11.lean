@@ -375,6 +375,11 @@ private def jobStatus (call : Json) : Prog Json := do
   let stdout ← shell script
   Prog.effect "parseJobStatus" [field request "jobId", stdout]
 
+/-- `jobFinished`: reconnecting restores the idle stop once no job is left alive. -/
+private def jobFinished (call : Json) : Prog Json := do
+  let _ ← reserved (config call) (Twin.callArg call 0)
+  return nothing
+
 private def jobLogs (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
@@ -511,7 +516,12 @@ private def release (call : Json) : Prog Json := do
     else pure expected
   if !truthy externalId then return nothing
   let options := field cfg "options"
-  if !(truthy options && (options.getObjVal? "apiUrl").isOk) then
+  let removedApiUrl := truthy options && (options.getObjVal? "apiUrl").isOk
+  -- A v2 id on such a config is a Daytona Cloud sandbox of another config; the sweep tries the next.
+  if removedApiUrl && (str externalId).startsWith "sbx_" then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [jsStr "a config with a removed apiUrl cannot release a Daytona Cloud sandbox"])
+  if !removedApiUrl then
     catching
       (do
         let _ ← Prog.effect "daytonaClient" [cfg]
@@ -676,6 +686,7 @@ def twins : List Spec.Twin :=
    Twin.traced (source "runBackground") runBackground,
    Twin.traced (source "jobStatus") jobStatus,
    Twin.traced (source "jobLogs") jobLogs,
+   Twin.traced (source "jobFinished") jobFinished,
    Twin.traced (source "stopJob") stopJob,
    Twin.traced (source "release") release,
    Twin.traced "apps/core/src/harness/sandbox/daytona-executor.ts#isV0Gone"
