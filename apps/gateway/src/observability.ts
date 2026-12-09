@@ -27,6 +27,7 @@ export type ObservabilityScope = CredentialScope & { expiresAt: number };
 
 export type ObservabilityGatewayData = {
   kind: "observability";
+  compress: boolean;
   scope: ObservabilityScope;
   token: string;
   // Absent: the socket gets no resume cursor and every subscribe loads in full.
@@ -1173,7 +1174,7 @@ function sendObs(
   }
 
   try {
-    socket.send(JSON.stringify(payload), true);
+    socket.send(JSON.stringify(payload), socket.data.compress);
   } catch {
     return false;
   }

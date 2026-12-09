@@ -133,6 +133,9 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
       ) {
         return jsonError(403, "Origin is not allowed");
       }
+      // Node's built-in WebSocket reads Bun's deflated frames as empty text.
+      // Only a browser sends an Origin, so only a browser gets them.
+      const compress = request.headers.has("origin");
       const ip = clientIp(request, server.requestIP(request)?.address);
       if (config.authFailureLimiter.blocked(ip)) {
         return jsonError(
@@ -228,6 +231,7 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
             }
             data = {
               kind: "observability",
+              compress: compress,
               scope: { ...scope, expiresAt: expiresAt },
               token: token,
               ...(config.terminalTicketSecrets[0]
@@ -256,6 +260,7 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
             }
             data = {
               kind: "agent-test",
+              compress: compress,
               corePath: pathname.slice(0, -"/ws".length),
               token: token,
               coreBaseUrl: config.coreBaseUrl,
@@ -323,8 +328,8 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
       config.limits.maxPayloadBytes,
       MACHINE_MAX_FRAME_BYTES,
     ),
-    // One shared compressor, reset per message: no memory per socket. A send opts in, so the
-    // terminal and machine relays stay raw.
+    // One shared compressor, reset per message: no memory per socket. A browser's agent and
+    // observability sends opt in; every other send stays raw.
     perMessageDeflate: true,
     backpressureLimit: config.limits.backpressureBytes,
     closeOnBackpressureLimit: true,

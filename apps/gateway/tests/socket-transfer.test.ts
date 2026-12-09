@@ -378,6 +378,7 @@ function wireClient(path: string): Promise<WireClient> {
       [
         `GET ${path} HTTP/1.1`,
         `Host: 127.0.0.1:${server.port}`,
+        "Origin: http://127.0.0.1",
         "Upgrade: websocket",
         "Connection: Upgrade",
         "Sec-WebSocket-Version: 13",
