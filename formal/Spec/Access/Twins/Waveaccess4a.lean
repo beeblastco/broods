@@ -113,6 +113,7 @@ private def createGateway (call : Json) : Prog Json := do
        ("fetch", fnJson "handleRequest"),
        ("websocket", Json.mkObj
          [("maxPayloadLength", intJson (max maxPayload machineMaxFrameBytes)),
+          ("perMessageDeflate", .bool true),
           ("backpressureLimit", field limits "backpressureBytes"),
           ("closeOnBackpressureLimit", .bool true),
           ("idleTimeout", field limits "idleTimeoutSeconds"),

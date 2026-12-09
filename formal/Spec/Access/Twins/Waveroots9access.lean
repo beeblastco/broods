@@ -41,14 +41,16 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
   let backfill := Twin.callArg call 3
   let minLevel := Twin.callArg call 5
   let sandboxId := Twin.callArg call 7
+  let historyOnly := Twin.param call 8 == toJson true
+  let agentId := Twin.callArg call 9
+  let range := Twin.callArg call 11
   let stream := streamJson.getStr?.toOption.getD ""
-  let ready := Json.mkObj [("type", toJson "ready")]
   let state ← Prog.effect "obsState.get" [socket]
   if !isTruthy state then
     return undefinedResult
   if isTruthy sandboxId && isTruthy (field (field state "subs") "logs") &&
       field state "logsSandboxId" == sandboxId && field state "logsMinLevel" == minLevel then
-    let _ ← Prog.effect "sendObs" [socket, ready]
+    let _ ← Prog.effect "sendObs" [socket, Json.mkObj [("type", toJson "ready")]]
     return undefinedResult
   let _ ← Prog.effect "cleanupObservabilityStream" [socket, streamJson]
   let cleaned := afterCleanup state stream
@@ -56,23 +58,30 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
   let current :=
     if stream == "logs" then
       (cleaned.setObjVal! "logsMinLevel" minLevel).setObjVal! "logsSandboxId"
-        (if sandboxId == Twin.undefinedJson then Json.null else sandboxId)
+        (if (historyOnly && isTruthy range) || sandboxId == Twin.undefinedJson then Json.null
+         else sandboxId)
     else cleaned
   let live ←
-    if isTruthy sandboxId then
+    if historyOnly && (!isTruthy sandboxId || isTruthy range) then
+      pure (Json.mkObj [("unsubscribe", Json.mkObj [("$fn", toJson "unsubscribe")])])
+    else if isTruthy sandboxId then
       Prog.effect "startSandboxLogPoll"
         [socket, scope, sandboxId, minLevel,
-         if backfill == Twin.undefinedJson then toJson (0 : Nat) else backfill]
-    else if Twin.callArg call 8 == toJson true then
-      pure (Json.mkObj [("unsubscribe", Json.mkObj [("$fn", toJson "unsubscribe")])])
+         if isTruthy range || backfill == Twin.undefinedJson then toJson (0 : Nat) else backfill]
     else
       Prog.effect "startLiveSubscription"
-        [socket, scope, streamJson, current, run, Twin.callArg call 4, Twin.callArg call 6]
+        [socket, scope, streamJson, current, run, Twin.callArg call 4, Twin.callArg call 6,
+         Twin.callArg call 10]
   if !isTruthy live then
     return ← Prog.unsupported "a null subscription may mean superseded, which is not recorded"
+  let sealed ← Prog.effect "sealedSeq" [socket, field live "cursor"]
+  let ready := Json.mkObj ([("type", toJson "ready")] ++
+    (if isTruthy agentId then [("agentId", agentId)] else []) ++
+    (match sealed with | .obj kvs => kvs.toList | _ => []))
   let _ ← Prog.effect "sendObs" [socket, ready]
-  if !isTruthy sandboxId && isPositiveNumber backfill then
-    Prog.spawn "sendBackfill" [socket, scope, streamJson, backfill, minLevel, run]
+  if (!isTruthy sandboxId || isTruthy range) && isPositiveNumber backfill then
+    Prog.spawn "sendBackfill"
+      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId]
   return undefinedResult
 
 /-- This file's twins. -/
