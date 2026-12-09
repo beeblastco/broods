@@ -161,6 +161,10 @@ export function SandboxInstancesTable({
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const showMore = useCallback(
+    (): void => setVisibleCount((count) => count + PAGE_SIZE),
+    [],
+  );
   const lastRefresh = useRef<string | null>(null);
 
   const rows = useMemo((): TableRow[] => {
@@ -444,16 +448,12 @@ export function SandboxInstancesTable({
             {list.shown.length === 0 && (
               <EmptyState title="Nothing matches the current filters." />
             )}
-            {visible.length < list.shown.length && (
-              <LoadMore
-                shown={visible.length}
-                total={list.shown.length}
-                noun={["row", "rows"]}
-                pageSize={PAGE_SIZE}
-                remaining={list.shown.length - visible.length}
-                onLoad={() => setVisibleCount((count) => count + PAGE_SIZE)}
-              />
-            )}
+            <LoadMore
+              more={visible.length < list.shown.length}
+              canLoad={visible.length < list.shown.length}
+              label="Loading more rows…"
+              onLoad={showMore}
+            />
           </DetailSplit>
         </ResizablePanel>
         {dock && (

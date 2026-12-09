@@ -98,6 +98,7 @@ import {
   ObservabilityToolbar,
   type VolumePoint,
 } from "./ObservabilityToolbar";
+import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { useRemembered } from "@/app/hooks/useRemembered";
@@ -112,8 +113,6 @@ interface Props {
 }
 
 const PAGE_SIZE = 50;
-// Ask for the next page a little before the list end scrolls into view.
-const END_MARGIN = "0px 0px 200px 0px";
 // `@3xl/tracing` (48rem): from here the list sits beside the waterfall and can fold to a rail.
 const WIDE_PANE_PX = 768;
 // Core answers a continue with a 202 at once; past this the request is treated as lost.
@@ -507,9 +506,9 @@ interface TaskListPaneProps {
   onSelect: (root: ObservabilitySpanRow) => void;
   onToggleStack: (root: ObservabilitySpanRow, open: boolean) => void;
   emptyMessage: string;
-  canLoadMore: boolean;
-  loadingOlder: boolean;
-  retryOlder: boolean;
+  more: boolean;
+  canLoad: boolean;
+  failed: boolean;
   onLoadMore: () => void;
 }
 
@@ -1001,13 +1000,13 @@ export function TracingPanel({
                 )
               : "No loaded tasks match the current filters."
           }
-          canLoadMore={
+          more={remaining > 0 || hasOlder}
+          canLoad={
             status === "live" &&
             history !== "loading" &&
             (remaining > 0 || (hasOlder && history !== "failed"))
           }
-          loadingOlder={history === "loading"}
-          retryOlder={
+          failed={
             status === "live" &&
             hasOlder &&
             history === "failed" &&
@@ -2693,30 +2692,11 @@ function TaskListPane({
   onSelect,
   onToggleStack,
   emptyMessage,
-  canLoadMore,
-  loadingOlder,
-  retryOlder,
+  more,
+  canLoad,
+  failed,
   onLoadMore,
 }: TaskListPaneProps): React.JSX.Element {
-  const watchEnd = useCallback(
-    (el: HTMLDivElement | null): (() => void) | undefined => {
-      if (!el || rail || !canLoadMore) return undefined;
-      // A new observer reports at once, so each finished page re-checks the end is still in view.
-      const observer = new IntersectionObserver(
-        (entries): void => {
-          if (!entries.some((entry) => entry.isIntersecting)) return;
-          observer.disconnect();
-          onLoadMore();
-        },
-        { root: el.closest("[data-scroll-pane]"), rootMargin: END_MARGIN },
-      );
-      observer.observe(el);
-
-      return () => observer.disconnect();
-    },
-    [rail, canLoadMore, onLoadMore],
-  );
-
   return (
     <div
       data-scroll-pane
@@ -2763,26 +2743,13 @@ function TaskListPane({
           {emptyMessage}
         </p>
       )}
-      {!rail && loadingOlder && rows.length > 0 && (
-        <p className="px-3 py-2 text-center text-xs text-muted-foreground">
-          Loading older tasks…
-        </p>
-      )}
-      {!rail && retryOlder && (
-        <div className="flex justify-center px-3 py-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            tone="muted"
-            onClick={onLoadMore}
-            className="cursor-pointer"
-          >
-            Retry older tasks
-          </Button>
-        </div>
-      )}
-      <div ref={watchEnd} className="h-px" />
+      <LoadMore
+        more={more}
+        canLoad={!rail && canLoad}
+        failed={!rail && failed}
+        label={rail || rows.length === 0 ? "" : "Loading older tasks…"}
+        onLoad={onLoadMore}
+      />
     </div>
   );
 }

@@ -31,7 +31,7 @@ import { cn } from "@/app/lib/utils";
 import { ArrowUpRight } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { usePathname, useSearchParams } from "next/navigation";
-import { memo, useDeferredValue, useMemo, useState } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
 import {
   emptyStreamMessage,
   ObservabilityToolbar,
@@ -205,6 +205,10 @@ export function MonitoringPanel({
 
   const visible = filtered.slice(0, visibleCount);
   const remaining = filtered.length - visible.length;
+  const loadMore = useCallback((): void => {
+    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    else loadOlder();
+  }, [remaining, loadOlder]);
   const selectedTraceId =
     selected && isTraceId(selected.traceId) ? selected.traceId : null;
 
@@ -319,12 +323,10 @@ export function MonitoringPanel({
                 >
                   {entries.length === 0
                     ? emptyStreamMessage(
-                        history,
+                        hasOlder && history === "loaded" ? "loading" : history,
                         error,
                         "logs",
-                        hasOlder
-                          ? "this page; load older results to continue"
-                          : "selected range",
+                        "selected range",
                       )
                     : "No loaded logs match the current filters."}
                   {entries.length === 0 &&
@@ -344,20 +346,20 @@ export function MonitoringPanel({
           </tbody>
         </table>
         <LoadMore
-          shown={filtered.length}
-          total={entries.length}
-          noun={["line", "lines"]}
-          pageSize={PAGE_SIZE}
-          remaining={remaining}
-          hasOlder={hasOlder}
-          loading={history === "loading"}
-          onLoad={() => {
-            if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
-            else {
-              setVisibleCount((count) => count + PAGE_SIZE);
-              loadOlder();
-            }
-          }}
+          more={remaining > 0 || hasOlder}
+          canLoad={
+            status === "live" &&
+            history !== "loading" &&
+            (remaining > 0 || (hasOlder && history !== "failed"))
+          }
+          failed={
+            status === "live" &&
+            hasOlder &&
+            history === "failed" &&
+            remaining === 0
+          }
+          label={filtered.length === 0 ? "" : "Loading older logs…"}
+          onLoad={loadMore}
         />
       </DetailSplit>
     </div>
