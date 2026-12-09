@@ -1,7 +1,10 @@
 import {
   pruneMessages,
+  type AssistantModelMessage,
   type ImagePart,
   type ModelMessage,
+  type TextPart,
+  type ToolCallPart,
   type ToolModelMessage,
 } from "ai";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
@@ -9,10 +12,14 @@ import { STORED_ITEM_PROVIDERS } from "./provider.ts";
 import { toolContentItems, type ToolContentPart } from "./tools/utils.ts";
 
 const NO_IMAGES: readonly ImagePart[] = [];
+const MARKED_INPUT_CHARS = 120;
+
+type AssistantPart = Exclude<AssistantModelMessage["content"], string>[number];
 
 export function pruneSessionMessages(
   messages: ModelMessage[],
   agentConfig: AgentConfig,
+  markPrunedCalls = true,
 ): ModelMessage[] {
   const approvalResume = hasPendingToolApprovalResponse(messages);
   const retainsReasoning = retainsReasoningParts(agentConfig);
@@ -27,10 +34,17 @@ export function pruneSessionMessages(
     return modelMessages;
   }
 
+  const prunedBefore = modelMessages.length - keptMessages;
+  // A marker after old reasoning would keep it, and an approval resume does not strip reasoning.
+  const marked =
+    markPrunedCalls && !approvalResume && !retainsReasoning
+      ? withPrunedCallsMarked(modelMessages, prunedBefore)
+      : modelMessages;
+
   return pruneMessages({
     messages: retainsReasoning
       ? modelMessages
-      : withToolImagesKept(modelMessages, modelMessages.length - keptMessages),
+      : withToolImagesKept(marked, prunedBefore),
     // Not `before-last-message`: older stored-item references would lose their reasoning.
     reasoning: "none",
     // A pruned tool call orphans its reasoning item on a stored-item provider.
@@ -73,6 +87,29 @@ export function isToolApprovalResponseMessage(
   );
 }
 
+function cutToCodePoints(text: string, limit: number): string {
+  const points = Array.from(text);
+
+  return points.length <= limit
+    ? text
+    : `${points.slice(0, limit).join("")}...`;
+}
+
+// A reply whose calls vanish reads as made up to the model, so each pruned call leaves a line.
+function prunedCallMarker(part: ToolCallPart): TextPart {
+  const input = JSON.stringify(part.input) ?? "";
+  // Code points, so the cut never leaves a lone surrogate a provider rejects.
+  const shown =
+    input.length <= MARKED_INPUT_CHARS
+      ? input
+      : cutToCodePoints(input, MARKED_INPUT_CHARS);
+
+  return {
+    type: "text",
+    text: `[called ${part.toolName} ${shown}; call and result pruned from history]`,
+  };
+}
+
 // A URL is left to be pruned, so a link that expires never fails every later turn.
 function toolImage(item: ToolContentPart): readonly ImagePart[] {
   switch (item.type) {
@@ -89,6 +126,47 @@ function toolImage(item: ToolContentPart): readonly ImagePart[] {
     default:
       return NO_IMAGES;
   }
+}
+
+// Marks the calls `pruneMessages` drops: before `prunedBefore`, with no part in the kept tail.
+function withPrunedCallsMarked(
+  messages: ModelMessage[],
+  prunedBefore: number,
+): ModelMessage[] {
+  const keptCallIds = new Set(
+    messages
+      .slice(Math.max(prunedBefore, 0))
+      .flatMap((message): string[] =>
+        typeof message.content === "string"
+          ? []
+          : message.content.flatMap((part): string[] =>
+              "toolCallId" in part ? [part.toolCallId] : [],
+            ),
+      ),
+  );
+
+  return messages.map((message, index): ModelMessage => {
+    if (
+      index >= prunedBefore ||
+      message.role !== "assistant" ||
+      typeof message.content === "string" ||
+      !message.content.some(
+        (part): boolean =>
+          part.type === "tool-call" && !keptCallIds.has(part.toolCallId),
+      )
+    ) {
+      return message;
+    }
+
+    return {
+      ...message,
+      content: message.content.flatMap((part): AssistantPart[] =>
+        part.type === "tool-call" && !keptCallIds.has(part.toolCallId)
+          ? [prunedCallMarker(part), part]
+          : [part],
+      ),
+    };
+  });
 }
 
 function withToolImagesKept(
