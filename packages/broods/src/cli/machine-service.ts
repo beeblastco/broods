@@ -223,7 +223,8 @@ export async function machineServe(): Promise<void> {
           shell: !config.sandboxShell
             ? undefined
             : LINUX
-              ? (code): string[] => bwrapShell(code, homedir())
+              ? (code): string[] =>
+                  bwrapShell(code, homedir(), process.env.XDG_RUNTIME_DIR)
               : (code): string[] => [
                   SANDBOX_EXEC,
                   "-p",
@@ -264,6 +265,12 @@ export async function machineSetup(
     positionalArgs(args)[0] ??
     (hostname().split(".")[0] ?? "computer").toLowerCase();
   const previous = existsSync(CONFIG_FILE) ? readConfig() : undefined;
+  const rotate = hasFlag(args, "--rotate");
+  if (previous && (previous.key ?? "enclave") !== keyKind && !rotate) {
+    throw new Error(
+      `${previous.sandbox} keeps its key in another place. Pass --rotate to replace the key, which disconnects it until setup finishes.`,
+    );
+  }
   mkdirSync(SERVICE_DIR, { recursive: true, mode: 0o700 });
   // Always a fresh approval in the browser: a login an agent's shell could read is not reused.
   const auth = await loginWithBrowser(dashboardUrl);
@@ -271,14 +278,11 @@ export async function machineSetup(
     baseUrl: auth.baseUrl,
     accountSecret: auth.token,
   });
-  if (previous && (previous.key ?? "enclave") !== keyKind) {
-    rmSync(KEY_FILE, { force: true });
-  }
   const { allowedAgents, publicKey, sandboxId } = await registerComputer(
     client,
     name,
     keyKind,
-    hasFlag(args, "--rotate"),
+    rotate,
     optionValue(args, "--agents")?.split(","),
   );
   const mcpFile = optionValue(args, "--mcp");
@@ -515,15 +519,15 @@ function installService(menu: boolean): void {
     "machine",
     "serve",
   ];
-  mkdirSync(join(serviceFile(), ".."), { recursive: true });
-  unload();
-  rmSync(STATUS_FILE, { force: true });
-  if (!existsSync(LOG_FILE)) writePrivate(LOG_FILE, "");
   if (LINUX) {
-    installUnit(command, path);
+    restartWith(
+      systemdUnit({ execStart: command, logFile: LOG_FILE, path: path }),
+    );
+    startUnit();
 
     return;
   }
+  // Built before the old service stops, so a failed Swift build leaves it running.
   const plist = launchdPlist({
     label: SERVICE_LABEL,
     programArguments: [
@@ -538,7 +542,7 @@ function installService(menu: boolean): void {
     logFile: LOG_FILE,
     path: path,
   });
-  writeFileSync(serviceFile(), plist);
+  restartWith(plist);
   const loaded = launchctl([
     "bootstrap",
     `gui/${userInfo().uid}`,
@@ -550,11 +554,7 @@ function installService(menu: boolean): void {
 }
 
 // Lingering starts the user's systemd at boot, so the service runs before anyone logs in.
-function installUnit(command: string[], path: string): void {
-  writeFileSync(
-    serviceFile(),
-    systemdUnit({ execStart: command, logFile: LOG_FILE, path: path }),
-  );
+function startUnit(): void {
   systemctl(["daemon-reload"]);
   const started = systemctl(["enable", "--now", SYSTEMD_UNIT]);
   if (started.status !== 0) {
@@ -571,7 +571,7 @@ function installUnit(command: string[], path: string): void {
     spawnSync("loginctl", ["enable-linger", user]).status !== 0
   ) {
     printWarning(
-      `It starts only once you log in. Run \`sudo loginctl enable-linger ${user}\` to start it at boot.`,
+      `It runs only while you are logged in. Run \`sudo loginctl enable-linger ${user}\` to run it from boot.`,
     );
   }
 }
@@ -734,6 +734,15 @@ function removeSleepRule(): void {
   spawnSync(SUDO, ["/bin/rm", "-f", SUDOERS_FILE], { stdio: "inherit" });
 }
 
+// Stops the old service and writes the new definition in its place.
+function restartWith(definition: string): void {
+  mkdirSync(join(serviceFile(), ".."), { recursive: true });
+  unload();
+  rmSync(STATUS_FILE, { force: true });
+  if (!existsSync(LOG_FILE)) writePrivate(LOG_FILE, "");
+  writeFileSync(serviceFile(), definition);
+}
+
 function serviceFile(): string {
   return LINUX
     ? join(unitFolder(), SYSTEMD_UNIT)
@@ -756,7 +765,7 @@ async function serviceKey(config: MachineServiceConfig): Promise<MachineKey> {
 
 function serviceLoaded(): boolean {
   return LINUX
-    ? systemctl(["is-active", "--quiet", SYSTEMD_UNIT]).status === 0
+    ? systemctl(["is-enabled", "--quiet", SYSTEMD_UNIT]).status === 0
     : launchctl(["print", serviceTarget()]).status === 0;
 }
 

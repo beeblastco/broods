@@ -17,6 +17,7 @@ import type { MachineKey } from "../machine-key.ts";
 
 const BWRAP = "/usr/bin/bwrap";
 const TPM_DEVICE = "/dev/tpmrm0";
+const TPM_TCTI = `device:${TPM_DEVICE}`;
 // The same template every time, so the TPM derives the same parent key from its seed.
 const TPM_PARENT = ["-C", "o", "-G", "ecc256"];
 
@@ -28,9 +29,22 @@ interface TpmKeyFile {
   private: string;
 }
 
-/** The command an agent's bash runs as: everything visible except Broods' own files. */
-export function bwrapShell(code: string, home: string): string[] {
-  const units = unitFolder(home);
+/**
+ * The command an agent's bash runs as: everything visible except Broods' own files, the
+ * folders that change what the service runs, and the user's systemd, which runs as you unlocked.
+ */
+export function bwrapShell(
+  code: string,
+  home: string,
+  runtimeDir: string | undefined,
+): string[] {
+  const readOnly = [
+    join(home, ".config", "systemd"),
+    join(home, ".config", "environment.d"),
+    join(home, ".local", "share", "systemd"),
+  ].filter((path): boolean => existsSync(path));
+  const bus = runtimeDir ? join(runtimeDir, "bus") : undefined;
+  const manager = runtimeDir ? join(runtimeDir, "systemd") : undefined;
 
   return [
     BWRAP,
@@ -39,7 +53,11 @@ export function bwrapShell(code: string, home: string): string[] {
     "/",
     "--tmpfs",
     join(home, ".broods"),
-    ...(existsSync(units) ? ["--ro-bind", units, units] : []),
+    ...readOnly.flatMap((path): string[] => ["--ro-bind", path, path]),
+    ...(bus && existsSync(bus) ? ["--ro-bind", "/dev/null", bus] : []),
+    ...(manager && existsSync(manager) ? ["--tmpfs", manager] : []),
+    "--unsetenv",
+    "DBUS_SESSION_BUS_ADDRESS",
     "--die-with-parent",
     "/bin/bash",
     "-lc",
@@ -71,20 +89,22 @@ export function systemdUnit(options: {
   logFile: string;
   path: string;
 }): string {
+  // Every setting expands %; only ExecStart also expands $.
   const quoted = (value: string): string =>
-    `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
+    `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
+  const log = options.logFile.replace(/%/g, "%%");
 
   return [
     "[Unit]",
     "Description=Broods machine service",
     "",
     "[Service]",
-    `ExecStart=${options.execStart.map(quoted).join(" ")}`,
+    `ExecStart=${options.execStart.map((arg): string => quoted(arg).replace(/\$/g, "$$$$")).join(" ")}`,
     "Restart=on-failure",
     "RestartSec=10",
     `Environment=${quoted(`PATH=${options.path}`)}`,
-    `StandardOutput=append:${options.logFile}`,
-    `StandardError=append:${options.logFile}`,
+    `StandardOutput=append:${log}`,
+    `StandardError=append:${log}`,
     "",
     "[Install]",
     "WantedBy=default.target",
@@ -96,8 +116,11 @@ export function systemdUnit(options: {
 export function derSignatureToRaw(der: Uint8Array): Uint8Array {
   const raw = new Uint8Array(64);
   // SEQUENCE { INTEGER r, INTEGER s }; each integer may carry a leading zero.
-  let offset = der[1] === 0x81 ? 3 : 2;
+  let offset = 2;
   for (const half of [0, 1]) {
+    if (der[0] !== 0x30 || der[offset] !== 0x02) {
+      throw new Error("tpm2_sign wrote a signature that is not DER ECDSA.");
+    }
     const length = der[offset + 1] ?? 0;
     const value = der.subarray(offset + 2, offset + 2 + length);
     const trimmed = value.subarray(Math.max(0, value.length - 32));
@@ -174,7 +197,7 @@ export function tpmProblem(): string | undefined {
   try {
     accessSync(TPM_DEVICE, constants.R_OK | constants.W_OK);
   } catch {
-    return `Your user cannot use ${TPM_DEVICE}. Run \`sudo usermod -aG tss $USER\`, log out and in again (or reboot), then run setup again.`;
+    return `Your user cannot use ${TPM_DEVICE}. Run \`sudo usermod -aG tss $USER\`, then reboot so the service gets the group too, and run setup again.`;
   }
 
   return undefined;
@@ -226,10 +249,9 @@ function withTpm<T>(
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const dir = mkdtempSync(join(parent, "tpm-"));
   const tpm = (command: string, args: string[]): void => {
-    const run = spawnSync(command, args, {
+    const run = spawnSync(command, ["-T", TPM_TCTI, ...args], {
       cwd: dir,
       encoding: "utf8",
-      env: { TPM2TOOLS_TCTI: `device:${TPM_DEVICE}`, ...process.env },
     });
     if (run.status !== 0) {
       throw new Error(

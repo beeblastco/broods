@@ -308,7 +308,8 @@ asks you to approve in the browser, registers the computer on your account
 under its own key, and installs a background service that reconnects by
 itself. On a Mac the key stays in the Secure Enclave, and the service starts
 at login with a menu-bar icon and keeps the Mac awake on power. On Linux the
-key stays in the TPM chip, and a systemd user service starts at boot. Agents
+key stays in the TPM chip (unless --software-key), and a systemd user service
+starts at boot. Agents
 reach it once they are on its list (agents add) and name it in their sandboxes.
 
   setup options:

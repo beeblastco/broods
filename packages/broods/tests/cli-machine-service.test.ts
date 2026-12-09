@@ -61,14 +61,14 @@ test("the systemd unit restarts after a crash and quotes its arguments", (): voi
   const unit = systemdUnit({
     execStart: ["/home/me/.bun/bin/bun", '/tmp/a "b"/50%$x.js', "machine"],
     logFile: "/home/me/.broods/machine/service.log",
-    path: "/home/me/.bun/bin:/usr/bin",
+    path: "/home/me/.bun/bin:/usr/bin$x",
   });
 
   expect(unit).toContain(
     'ExecStart="/home/me/.bun/bin/bun" "/tmp/a \\"b\\"/50%%$$x.js" "machine"',
   );
   expect(unit).toContain("Restart=on-failure");
-  expect(unit).toContain('Environment="PATH=/home/me/.bun/bin:/usr/bin"');
+  expect(unit).toContain('Environment="PATH=/home/me/.bun/bin:/usr/bin$x"');
 });
 
 test("a DER ECDSA signature becomes the raw r and s the gateway checks", (): void => {
@@ -96,13 +96,27 @@ test("a DER ECDSA signature becomes the raw r and s the gateway checks", (): voi
   }
 });
 
-test("the Linux lock hides ~/.broods and keeps the unit folder read-only", (): void => {
+test("a DER signature with a short r and a padded s keeps both in place", (): void => {
+  const r = new Uint8Array(31).fill(0x11);
+  const s = new Uint8Array([0x00, ...new Uint8Array(32).fill(0x92)]);
+  const der = new Uint8Array([0x30, 68, 0x02, 31, ...r, 0x02, 33, ...s]);
+  const raw = derSignatureToRaw(der);
+
+  expect([...raw.subarray(0, 32)]).toEqual([0, ...r]);
+  expect([...raw.subarray(32)]).toEqual([...s.subarray(1)]);
+  expect((): Uint8Array => derSignatureToRaw(new Uint8Array(70))).toThrow();
+});
+
+test("the Linux lock hides ~/.broods, freezes the service's folders and hides systemd", (): void => {
   const home = mkdtempSync(join(tmpdir(), "broods-home-"));
   workdirs.push(home);
-  const units = join(home, ".config", "systemd", "user");
+  const units = join(home, ".config", "systemd");
+  const runtime = join(home, "run");
   mkdirSync(units, { recursive: true });
+  mkdirSync(join(runtime, "systemd"), { recursive: true });
+  writeFileSync(join(runtime, "bus"), "");
 
-  expect(bwrapShell("id", home)).toEqual([
+  expect(bwrapShell("id", home, runtime)).toEqual([
     "/usr/bin/bwrap",
     "--dev-bind",
     "/",
@@ -112,6 +126,13 @@ test("the Linux lock hides ~/.broods and keeps the unit folder read-only", (): v
     "--ro-bind",
     units,
     units,
+    "--ro-bind",
+    "/dev/null",
+    join(runtime, "bus"),
+    "--tmpfs",
+    join(runtime, "systemd"),
+    "--unsetenv",
+    "DBUS_SESSION_BUS_ADDRESS",
     "--die-with-parent",
     "/bin/bash",
     "-lc",
