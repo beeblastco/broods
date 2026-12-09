@@ -858,7 +858,10 @@ export async function* fetchTempoBackfill(
   url.searchParams.set("end", String(end));
 
   const budget = range ? AbortSignal.timeout(12_000) : undefined;
-  let pageStart = range ? Math.max(start, end - 3600) : start;
+  // Anchored on range.to, not the rounded-up end: an hour range is exactly one page.
+  let pageStart = range
+    ? Math.max(start, Math.floor(range.to / 1_000) - 3600)
+    : start;
   let searchLimit = range ? limit + 1 : limit;
   let summaries: Array<{ traceID: string; startTimeUnixNano?: string }> = [];
   while (true) {

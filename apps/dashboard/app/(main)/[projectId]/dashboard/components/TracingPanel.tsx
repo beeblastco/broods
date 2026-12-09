@@ -98,7 +98,6 @@ import {
   ObservabilityToolbar,
   type VolumePoint,
 } from "./ObservabilityToolbar";
-import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { useRemembered } from "@/app/hooks/useRemembered";
@@ -113,6 +112,8 @@ interface Props {
 }
 
 const PAGE_SIZE = 50;
+// Ask for the next page a little before the list end scrolls into view.
+const END_MARGIN = "0px 0px 200px 0px";
 // `@3xl/tracing` (48rem): from here the list sits beside the waterfall and can fold to a rail.
 const WIDE_PANE_PX = 768;
 // Core answers a continue with a 202 at once; past this the request is treated as lost.
@@ -505,14 +506,10 @@ interface TaskListPaneProps {
   stackChoices: ReadonlyMap<string, boolean>;
   onSelect: (root: ObservabilitySpanRow) => void;
   onToggleStack: (root: ObservabilitySpanRow, open: boolean) => void;
-  costs: ReadonlyMap<string, TaskCost | null>;
   emptyMessage: string;
-  shown: number;
-  total: number;
-  remaining: number;
+  canLoadMore: boolean;
+  loadingOlder: boolean;
   onLoadMore: () => void;
-  hasOlder: boolean;
-  loading: boolean;
 }
 
 export interface TaskCost {
@@ -656,6 +653,12 @@ export function TracingPanel({
     [groups, visibleCount],
   );
   const remaining = groups.length - visibleGroups.length;
+  const loadMore = useCallback((): void => {
+    setVisibleCount((count) => count + PAGE_SIZE);
+    if (remaining === 0) loadOlder();
+  }, [remaining, loadOlder]);
+  // Older pages load on their own while the list end is in view, so the list reads as loading.
+  const listHistory = hasOlder && history === "loaded" ? "loading" : history;
 
   const selectedGroup = useMemo(() => {
     for (const group of visibleGroups) {
@@ -987,28 +990,23 @@ export function TracingPanel({
           stackChoices={stackChoices}
           onSelect={pickTask}
           onToggleStack={toggleStack}
-          costs={costs}
           emptyMessage={
-            entries.length === 0
+            entries.length === 0 || hasOlder
               ? emptyStreamMessage(
-                  history,
+                  listHistory,
                   error,
                   "traces",
-                  hasOlder
-                    ? "this page; load older results to continue"
-                    : "selected range",
+                  "selected range",
                 )
               : "No loaded tasks match the current filters."
           }
-          shown={groups.length}
-          total={allGroups.length}
-          remaining={remaining}
-          hasOlder={hasOlder}
-          loading={history === "loading"}
-          onLoadMore={() => {
-            setVisibleCount((count) => count + PAGE_SIZE);
-            if (remaining === 0) loadOlder();
-          }}
+          canLoadMore={
+            history !== "loading" &&
+            history !== "failed" &&
+            (remaining > 0 || hasOlder)
+          }
+          loadingOlder={history === "loading"}
+          onLoadMore={loadMore}
         />
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1389,26 +1387,6 @@ function costLabel(cost: TaskCost | null | undefined): string | undefined {
   if (cost === null) return "not priced";
 
   return `${formatUsd(cost.usd)}${cost.partial ? "+" : ""}`;
-}
-
-function costTotal(
-  rows: ListRow[],
-  costs: ReadonlyMap<string, TaskCost | null>,
-  paged: boolean,
-): string {
-  let total: TaskCost | null | undefined;
-  let unpriced = 0;
-  for (const { group, parent } of rows) {
-    if (parent !== null) continue;
-    const cost = costs.get(spanKey(group.root));
-    if (cost === null) unpriced += 1;
-    else if (cost !== undefined) total = addCost(total, cost);
-  }
-  const price = total
-    ? ` · ${formatUsd(total.usd)}${total.partial ? "+" : ""}${paged ? " shown" : ""}`
-    : "";
-
-  return `${price}${unpriced > 0 ? ` · ${unpriced} not priced` : ""}`;
 }
 
 function detailRows(span: ObservabilitySpanRow): DetailRow[] {
@@ -2707,15 +2685,30 @@ function TaskListPane({
   stackChoices,
   onSelect,
   onToggleStack,
-  costs,
   emptyMessage,
-  shown,
-  total,
-  remaining,
+  canLoadMore,
+  loadingOlder,
   onLoadMore,
-  hasOlder,
-  loading,
 }: TaskListPaneProps): React.JSX.Element {
+  const watchEnd = useCallback(
+    (el: HTMLDivElement | null): (() => void) | undefined => {
+      if (!el || rail || !canLoadMore) return undefined;
+      // A new observer reports at once, so each finished page re-checks the end is still in view.
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          observer.disconnect();
+          onLoadMore();
+        },
+        { root: el.closest("[data-scroll-pane]"), rootMargin: END_MARGIN },
+      );
+      observer.observe(el);
+
+      return () => observer.disconnect();
+    },
+    [rail, canLoadMore, onLoadMore],
+  );
+
   return (
     <div
       data-scroll-pane
@@ -2762,19 +2755,12 @@ function TaskListPane({
           {emptyMessage}
         </p>
       )}
-      {!rail && (
-        <LoadMore
-          shown={shown}
-          total={total}
-          noun={["task", "tasks"]}
-          detail={costTotal(rows, costs, remaining > 0)}
-          pageSize={PAGE_SIZE}
-          remaining={remaining}
-          onLoad={onLoadMore}
-          hasOlder={hasOlder}
-          loading={loading}
-        />
+      {!rail && loadingOlder && rows.length > 0 && (
+        <p className="px-3 py-2 text-center text-xs text-muted-foreground">
+          Loading older tasks…
+        </p>
       )}
+      <div ref={watchEnd} className="h-px" />
     </div>
   );
 }

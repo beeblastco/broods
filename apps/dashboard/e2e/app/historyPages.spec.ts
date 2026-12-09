@@ -453,3 +453,46 @@ test("a live span between history chunks keeps its loaded trace", async ({
     page.getByText("between-chunks-tool", { exact: true }),
   ).toBeVisible();
 });
+
+test("the task list walks back empty history pages by itself", async ({
+  page,
+}) => {
+  const traceId = "f".repeat(32);
+  const pages: Array<{ from: number; to: number }> = [];
+  await page.routeWebSocket(/\/observability\/ws$/, (socket) => {
+    socket.onMessage((raw) => {
+      const request = JSON.parse(String(raw)) as ObservabilityClientMessage;
+      if (request.type !== "subscribe" || !request.range) return;
+      if (!request.historyOnly) socket.send(JSON.stringify({ type: "ready" }));
+      else pages.push(request.range);
+      const older = request.range.to - 3_600_000;
+      const found = pages.length === 3;
+      socket.send(
+        JSON.stringify({
+          type: "backfill",
+          stream: "traces",
+          range: request.range,
+          entries: found
+            ? [
+                {
+                  traceId: traceId,
+                  spanId: "older-root",
+                  name: "agent.task",
+                  kind: "task",
+                  status: "ok",
+                  startTimeMs: older - 60_000,
+                  endTimeMs: older - 59_000,
+                  durationMs: 1000,
+                  attributes: { "task.input": "run three hours back" },
+                },
+              ]
+            : [],
+          ...(found ? {} : { nextTo: older }),
+        }),
+      );
+    });
+  });
+  await page.goto(`/${readProjectId()}/dashboard?tab=tracing&range=7d`);
+  await expect(page.locator(`#task-${traceId}`)).toBeVisible();
+  expect(pages).toHaveLength(3);
+});

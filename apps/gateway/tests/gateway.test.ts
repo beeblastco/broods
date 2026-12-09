@@ -4283,6 +4283,28 @@ test("bounded Tempo searches narrow a saturated unordered result before paging",
   }
 });
 
+test("an hour range off a whole second is one Tempo page with nothing older", async () => {
+  const originalFetch = globalThis.fetch;
+  const starts: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    starts.push(new URL(requestUrl(input)).searchParams.get("start") ?? "");
+
+    return json({ traces: [] });
+  }) as typeof fetch;
+  try {
+    const pages = await Array.fromAsync(
+      fetchTempoBackfill("http://tempo.example", TEST_SCOPE, 50, undefined, {
+        from: 500,
+        to: 3_600_500,
+      }),
+    );
+    expect(starts).toEqual(["0"]);
+    expect(pages).toEqual([]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("a sparse bounded sandbox page searches only one hour without starting a poll", async () => {
   const originalFetch = globalThis.fetch;
   const originalLokiUrl = process.env.LOKI_URL;
