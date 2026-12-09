@@ -84,12 +84,12 @@
       "gate": "blocking"
     },
     "core/session-prune-40-messages": {
-      "nsPerOp": 11143.2,
+      "nsPerOp": 8593.5,
       "ceilingNs": 28000,
       "gate": "blocking"
     },
     "core/session-prune-200-messages": {
-      "nsPerOp": 49360.9,
+      "nsPerOp": 37828.7,
       "ceilingNs": 140000,
       "gate": "blocking"
     },
