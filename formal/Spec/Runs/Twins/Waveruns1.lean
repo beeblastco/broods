@@ -1069,23 +1069,68 @@ private def startOwnedAsyncRun (call : Json) : Prog Json := do
     return Twin.undefinedJson
   | _ => return Twin.undefinedJson
 
-private def asyncToolRowSecretValues (call : Json) : Prog Json := do
+/-- `asyncToolRowRuntime`: the redaction set and workspaces of the run a job callback belongs to. -/
+private def asyncToolRowRuntime (call : Json) : Prog Json := do
   let row := Twin.callArg call 0
   let scope ← Prog.effect "parseAccountAgentFromScopedKey" [field row "parentEventId"]
   let agent ← if truthy scope then do
       let _ ← Prog.effect "getStorage"
       Prog.effect "getStorage().agents.getById" [field scope "accountId", field scope "agentId"]
     else pure .null
-  if !truthy scope || !truthy agent then return toJson ([] : List Json)
+  let none_ := toJson ([] : List Json)
+  if !truthy scope || !truthy agent then
+    return obj [("secretValues", none_), ("workspaces", none_)]
   let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
   match ← Prog.attempt "resolveAgentRuntime" [config, obj [("accountId", field scope "accountId"),
       ("agentId", field scope "agentId")]] with
   | .ok runtime =>
-    Prog.effect "collectSecretValues" [toJson [config, field runtime "sandboxes", field runtime "workspaces"]]
+    let workspaces := field runtime "workspaces"
+    let secrets ← Prog.effect "collectSecretValues"
+      [toJson [config, field runtime "sandboxes", workspaces]]
+    return obj [("secretValues", secrets), ("workspaces", workspaces)]
   | .threw error _ =>
     let _ ← Prog.effect "toErrorMessage" [error]
-    Prog.effect "collectSecretValues" [config]
+    let secrets ← Prog.effect "collectSecretValues" [config]
+    return obj [("secretValues", secrets), ("workspaces", none_)]
   | .pending => Prog.unsupported "runtime is unfinished"
+
+/-- The executor classes with no `jobFinished` method: every provider's but Daytona's. -/
+private def executorsWithoutJobFinished : List String :=
+  ["MicrovmSandboxExecutor", "WorkdirSandboxExecutor", "E2BSandboxExecutor", "VercelSandboxExecutor",
+   "CloudflareSandboxExecutor", "WorkerSandboxExecutor", "MachineSandboxExecutor",
+   "HttpSandboxExecutor"]
+
+/-- `finishSandboxJob`: tells the sandbox of the job's workspace, matched by namespace or a folder
+under it, that the job finished; a failure is only logged. -/
+private def finishSandboxJob (call : Json) : Prog Json := do
+  let row := Twin.callArg call 0
+  let job ← Prog.effect "sandboxJobRef" [field row "input"]
+  if !truthy job then return Twin.undefinedJson
+  let jobNs := field job "namespace"
+  let ns := text jobNs
+  let shown (v : Json) : String := match v with
+    | .str s => s
+    | _ => if undef v then "undefined" else v.compress
+  let matched := (items (Twin.callArg call 1)).find? fun ws =>
+    field ws "namespace" == jobNs || ns.startsWith (shown (field ws "namespace") ++ "/")
+  let sandbox := (matched.map (field · "sandbox")).getD Twin.undefinedJson
+  if !truthy sandbox then return Twin.undefinedJson
+  let executor ← Prog.effect "createSandboxExecutor" [sandbox]
+  let hasMethod ← match executor.getObjVal? "$opaque" with
+    | .ok (.str "DaytonaSandboxExecutor") => pure true
+    | .ok (.str cls) =>
+      if executorsWithoutJobFinished.contains cls then pure false
+      else Prog.unsupported "whether this executor class has jobFinished"
+    | .ok _ => Prog.unsupported "an executor of no known class"
+    | .error _ => pure (truthy (field executor "jobFinished"))
+  if !hasMethod then return Twin.undefinedJson
+  match ← Prog.attempt "createSandboxExecutor(sandbox) .jobFinished"
+      [obj [("jobId", field job "jobId"), ("namespace", jobNs)]] with
+  | .ok _ => return Twin.undefinedJson
+  | .threw error _ =>
+    let _ ← Prog.effect "toErrorMessage" [error]
+    return Twin.undefinedJson
+  | .pending => Prog.unsupported "jobFinished never settled"
 
 private def continueAfterAsyncToolSettlement (call : Json) : Prog Json := do
   let settled := Twin.callArg call 0
@@ -1291,12 +1336,16 @@ private def handleSandboxJobCompletionRequest (call : Json) : Prog Json := do
   if field existing "status" != .str "processing" then return ← alreadySettled
   let verified ← Prog.effect "verifyAsyncToolCompletionToken" [field event "resultId", field event "token"]
   if !truthy verified then return ← notFound
-  let secrets ← Prog.effect "asyncToolRowSecretValues" [existing]
+  let runtime ← Prog.effect "asyncToolRowRuntime" [existing]
   let settled ← Prog.effect "settleAsyncToolResultFromCallback" [obj (
-    [("resultId", field event "resultId"), ("status", field event "status"), ("secretValues", secrets)] ++
+    [("resultId", field event "resultId"), ("status", field event "status"),
+      ("secretValues", field runtime "secretValues")] ++
     (if undef (field event "response") then [] else [("response", field event "response")]) ++
     (if truthy (field event "error") then [("error", field event "error")] else []))]
   if !truthy settled then return ← alreadySettled
+  -- `waitUntil(finishSandboxJob(...))`: started, not awaited.
+  Prog.spawn "finishSandboxJob" [existing, field runtime "workspaces"]
+  let _ ← Prog.effect "waitUntil" [obj [("$opaque", .str "Promise"), ("$fields", obj [])]]
   let outcome ← Prog.effect "continueAfterAsyncToolSettlement" [settled]
   Prog.effect "continuationResponse" [settled, outcome]
 
@@ -1384,7 +1433,8 @@ def twins : List Twin := [
   traced "harness/handler" "dispatchRecoveredIngress" dispatchRecoveredIngress,
   traced "harness/handler" "invokeHarnessWorker" invokeHarnessWorker,
   traced "harness/handler" "startOwnedAsyncRun" startOwnedAsyncRun,
-  traced "harness/handler" "asyncToolRowSecretValues" asyncToolRowSecretValues,
+  traced "harness/handler" "asyncToolRowRuntime" asyncToolRowRuntime,
+  traced "harness/handler" "finishSandboxJob" finishSandboxJob,
   traced "harness/handler" "continueAfterAsyncToolSettlement" continueAfterAsyncToolSettlement,
   traced "harness/handler" "resumeAfterSubagentResult" resumeAfterSubagentResult,
   traced "harness/handler" "invokeAsyncWorker" (fun c => do

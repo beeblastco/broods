@@ -403,8 +403,8 @@ private def logsScript (call : Json) : Prog Json := do
   let quoted ← Prog.effect "shellQuote" [toJson s!"{dir}/{str jobId}.log"]
   pure (toJson s!"tail -c {((intOf (Twin.callArg call 2)).getD 0)} {str quoted} 2>/dev/null || true")
 
-/-- `liveJobCountScript`: counts running markers from this boot whose pid file is missing or names a
-live process. -/
+/-- `liveJobCountScript`: counts running markers with no exit file yet, from this boot, whose pid
+file is missing or names a live process. -/
 private def liveJobCountScript (call : Json) : Prog Json := do
   let bootId ← Prog.effect "shellQuote" [toJson "/proc/sys/kernel/random/boot_id"]
   let quoted ← Prog.effect "shellQuote" [Twin.callArg call 0]
@@ -413,6 +413,7 @@ private def liveJobCountScript (call : Json) : Prog Json := do
      s!"b=$(cat {str bootId} 2>/dev/null)",
      s!"for r in {str quoted}/*.running; do",
      "  [ -e \"$r\" ] || continue",
+     "  [ -f \"${r%.running}.exit\" ] && continue",
      "  s=$(cat \"$r\" 2>/dev/null)",
      "  if [ -n \"$b\" ] && [ -n \"$s\" ] && [ \"$s\" != \"$b\" ]; then continue; fi",
      "  p=\"${r%.running}.pid\"",

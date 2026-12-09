@@ -1,4 +1,4 @@
-// `broods machine setup`: this Mac as a background service with its own key.
+// `broods machine setup`: this computer as a background service with its own key.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -21,12 +21,27 @@ import { BroodsAccountClient } from "../account.ts";
 import { readStoredLogin } from "../config.ts";
 import enclaveSource from "../desktop/broods-enclave.swift" with { type: "text" };
 import menuSource from "../desktop/broods-menubar.swift" with { type: "text" };
-import { machineProof, type MachineKey } from "../machine-key.ts";
+import {
+  createMachineKey,
+  machineProof,
+  type MachineKey,
+} from "../machine-key.ts";
 import {
   buildSwiftHelper,
   startDesktop,
   type DesktopPermissions,
 } from "./desktop.ts";
+import {
+  bwrapProblem,
+  bwrapShell,
+  SYSTEMD_UNIT,
+  systemdUnit,
+  tpmCreateKey,
+  tpmKey,
+  tpmProblem,
+  tpmPublicKey,
+  unitFolder,
+} from "./machine-linux.ts";
 import { runMachineDaemon, type MachineAuditEntry } from "./machine.ts";
 import { printSuccess, printWarning } from "./output.ts";
 import {
@@ -50,6 +65,7 @@ const SUDOERS_FILE = "/etc/sudoers.d/broods-machine";
 const VISUDO = "/usr/sbin/visudo";
 
 const DISPLAY_NAME = "Broods";
+const LINUX = process.platform === "linux";
 const SERVICE_DIR = join(homedir(), ".broods", "machine");
 const AUDIT_FILE = join(SERVICE_DIR, "audit.log");
 const CONFIG_FILE = join(SERVICE_DIR, "service.json");
@@ -66,6 +82,8 @@ export interface MachineServiceConfig {
   /** Absent in a setup written before screen control existed. */
   computer?: boolean;
   cwd: string;
+  /** Where the private key lives. Absent in a Mac setup made before Linux support. */
+  key?: "enclave" | "file" | "tpm";
   instance: string;
   lidClosed: boolean;
   mcpFile?: string;
@@ -132,7 +150,7 @@ export async function machineAgents(args: string[]): Promise<void> {
 /** What launchd runs. Serves until stopped, and exits 0 on a refusal a restart cannot fix. */
 export async function machineServe(): Promise<void> {
   const config = readConfig();
-  const key = enclaveKey(config.publicKey);
+  const key = await serviceKey(config);
   const stop = new AbortController();
   const onStop = (): void => stop.abort();
   process.on("SIGINT", onStop);
@@ -151,7 +169,7 @@ export async function machineServe(): Promise<void> {
     );
   const log = (line: string): void =>
     console.log(`${new Date().toISOString()} ${line}`);
-  const profile = shellSandboxProfile(homedir());
+  const profile = LINUX ? "" : shellSandboxProfile(homedir());
   let awake: ChildProcess | undefined;
   const power = config.lidClosed ? watchPower(log) : undefined;
   // The helper that started this died without stopping it; its successor starts a new one.
@@ -171,9 +189,11 @@ export async function machineServe(): Promise<void> {
         continue;
       }
       // Stops sleep on power while connected. It does not hold a closed lid.
-      awake ??= spawn(CAFFEINATE, ["-s", "-w", String(process.pid)], {
-        stdio: "ignore",
-      });
+      if (!LINUX) {
+        awake ??= spawn(CAFFEINATE, ["-s", "-w", String(process.pid)], {
+          stdio: "ignore",
+        });
+      }
       power?.pause(false);
       screen = config.computer ? await screenGrants(log) : undefined;
       status("connecting");
@@ -200,16 +220,19 @@ export async function machineServe(): Promise<void> {
           log: log,
           mcpFile: config.mcpFile,
           sandbox: config.sandbox,
-          shell: config.sandboxShell
-            ? (code): string[] => [
-                SANDBOX_EXEC,
-                "-p",
-                profile,
-                "/bin/bash",
-                "-lc",
-                code,
-              ]
-            : undefined,
+          shell: !config.sandboxShell
+            ? undefined
+            : LINUX
+              ? (code): string[] =>
+                  bwrapShell(code, homedir(), process.env.XDG_RUNTIME_DIR)
+              : (code): string[] => [
+                  SANDBOX_EXEC,
+                  "-p",
+                  profile,
+                  "/bin/bash",
+                  "-lc",
+                  code,
+                ],
           signal: run.signal,
         });
       } finally {
@@ -232,20 +255,22 @@ export async function machineServe(): Promise<void> {
   process.exit(0);
 }
 
-/** Registers this Mac with a Secure Enclave key and installs the service and its menu-bar icon. */
+/** Registers this computer with a hardware key and installs the service. */
 export async function machineSetup(
   args: string[],
   dashboardUrl: string,
 ): Promise<void> {
-  if (process.platform !== "darwin") {
-    throw new Error(
-      "broods machine setup is macOS only for now. On other systems run `broods machine <sandbox>` under your own service manager.",
-    );
-  }
+  const keyKind = setupKey(args);
   const name =
     positionalArgs(args)[0] ??
-    (hostname().split(".")[0] ?? "mac").toLowerCase();
+    (hostname().split(".")[0] ?? "computer").toLowerCase();
   const previous = existsSync(CONFIG_FILE) ? readConfig() : undefined;
+  const rotate = hasFlag(args, "--rotate");
+  if (previous && (previous.key ?? "enclave") !== keyKind && !rotate) {
+    throw new Error(
+      `${previous.sandbox} keeps its key in another place. Pass --rotate to replace the key, which disconnects it until setup finishes.`,
+    );
+  }
   mkdirSync(SERVICE_DIR, { recursive: true, mode: 0o700 });
   // Always a fresh approval in the browser: a login an agent's shell could read is not reused.
   const auth = await loginWithBrowser(dashboardUrl);
@@ -256,7 +281,8 @@ export async function machineSetup(
   const { allowedAgents, publicKey, sandboxId } = await registerComputer(
     client,
     name,
-    hasFlag(args, "--rotate"),
+    keyKind,
+    rotate,
     optionValue(args, "--agents")?.split(","),
   );
   const mcpFile = optionValue(args, "--mcp");
@@ -266,8 +292,9 @@ export async function machineSetup(
     computer: hasFlag(args, "--computer"),
     cwd: resolve(optionValue(args, "--cwd") ?? homedir()),
     instance: previous?.instance ?? crypto.randomUUID(),
+    key: keyKind,
     lidClosed: hasFlag(args, "--lid-closed"),
-    menu: !hasFlag(args, "--no-menu"),
+    menu: !LINUX && !hasFlag(args, "--no-menu"),
     ...(mcpFile ? { mcpFile: resolve(mcpFile) } : {}),
     publicKey: publicKey,
     sandbox: name,
@@ -279,7 +306,7 @@ export async function machineSetup(
   writePrivate(CONFIG_FILE, JSON.stringify(config, null, 2));
   rmSync(PAUSED_FILE, { force: true });
   rmSync(SCREEN_ASKED_FILE, { force: true });
-  installAgent(config.menu);
+  installService(config.menu);
   printSuccess(`${name} is registered and its service is installed`);
   const state = await waitForState("connected");
   console.log(
@@ -287,25 +314,12 @@ export async function machineSetup(
       ? `Connected to ${config.baseUrl} as ${name} (${sandboxId}).`
       : `Not connected yet (${state}). See \`broods machine status\` and ${LOG_FILE}.`,
   );
-  if (allowedAgents.length === 0) {
-    printWarning(
-      "It serves no agent yet. Allow one with `broods machine agents add <agentId>`, and list its name in the agent's sandboxes.",
-    );
-  }
-  const grants = config.computer
-    ? missingGrants(readStatus()?.screen)
-    : undefined;
-  if (grants) printWarning(`${grants[0]?.toUpperCase()}${grants.slice(1)}.`);
-  if (!config.lidClosed) {
-    console.log(
-      "It stays awake on power with the lid open. Add --lid-closed to keep it reachable with the lid closed while charging.",
-    );
-  }
+  setupNotices(config, allowedAgents.length);
 }
 
 /** Starts an installed service again after `stop`. */
 export function machineStart(): void {
-  installAgent(readConfig().menu);
+  installService(readConfig().menu);
   printSuccess("Service started");
 }
 
@@ -317,17 +331,27 @@ export function machineStatus(): void {
     return;
   }
   const config = readConfig();
-  const loaded = launchctl(["print", serviceTarget()]).status === 0;
+  const loaded = serviceLoaded();
   const status = readStatus();
-  const state = loaded ? (status?.state ?? "starting") : "stopped";
+  // A saved state is stale while systemd waits to restart a crashed service.
+  const state = !loaded
+    ? "stopped"
+    : serviceRunning()
+      ? (status?.state ?? "starting")
+      : "starting";
   console.log(
     [
       `${config.sandbox} (${config.sandboxId}) on ${config.baseUrl}`,
       `  state     ${state}${status?.detail ? ` (${status.detail})` : ""}${status ? `, since ${status.since}` : ""}`,
       `  service   ${loaded ? "loaded" : "not loaded, run `broods machine start`"}`,
+      `  key       ${{ enclave: "Secure Enclave", file: "a file in ~/.broods, copyable", tpm: "TPM chip" }[config.key ?? "enclave"]}`,
       `  bash      ${config.bash ? (config.sandboxShell ? "on, sandboxed away from ~/.broods" : "on, not sandboxed") : "off"}`,
-      `  screen    ${config.computer ? (missingGrants(status?.screen) ?? "agents can see and control it, outside the bash sandbox") : "off"}`,
-      `  lid       ${config.lidClosed ? "stays awake when closed, on power only" : "sleeps when closed"}`,
+      ...(LINUX
+        ? []
+        : [
+            `  screen    ${config.computer ? (missingGrants(status?.screen) ?? "agents can see and control it, outside the bash sandbox") : "off"}`,
+            `  lid       ${config.lidClosed ? "stays awake when closed, on power only" : "sleeps when closed"}`,
+          ]),
       `  folder    ${config.cwd}`,
       `  audit log ${AUDIT_FILE}`,
     ].join("\n"),
@@ -344,7 +368,8 @@ export function machineStop(): void {
 export async function machineUninstall(args: string[]): Promise<void> {
   const config = existsSync(CONFIG_FILE) ? readConfig() : undefined;
   unload();
-  rmSync(plistPath(), { force: true });
+  rmSync(serviceFile(), { force: true });
+  if (LINUX) systemctl(["daemon-reload"]);
   if (config?.lidClosed) removeSleepRule();
   if (!hasFlag(args, "--revoke") || !config) {
     printSuccess(
@@ -451,6 +476,23 @@ function appendAudit(entry: MachineAuditEntry): void {
   );
 }
 
+// Makes this computer's key on first use, or reads the public half of the one it has.
+async function createOrReadKey(
+  kind: NonNullable<MachineServiceConfig["key"]>,
+): Promise<string> {
+  const exists = existsSync(KEY_FILE);
+  if (kind === "enclave") return enclave(exists ? "pub" : "init");
+  if (kind === "tpm") {
+    return exists ? tpmPublicKey(KEY_FILE) : tpmCreateKey(KEY_FILE);
+  }
+  const key = await createMachineKey(
+    exists ? readFileSync(KEY_FILE, "utf8") : undefined,
+  );
+  if (!exists) writePrivate(KEY_FILE, key.privateKey);
+
+  return key.publicKey;
+}
+
 // Runs the Secure Enclave helper on this computer's key blob and returns what it printed.
 function enclave(command: "init" | "pub" | "sign", input?: string): string {
   const run = spawnSync(
@@ -470,18 +512,9 @@ function enclave(command: "init" | "pub" | "sign", input?: string): string {
   return run.stdout.trim();
 }
 
-function enclaveKey(publicKey: string): MachineKey {
-  return {
-    publicKey: publicKey,
-    sign: (message: string): Promise<Uint8Array> =>
-      Promise.resolve(
-        new Uint8Array(Buffer.from(enclave("sign", message), "base64")),
-      ),
-  };
-}
-
-// One launchd agent: the Broods helper, which runs the service and shows the menu-bar icon.
-function installAgent(menu: boolean): void {
+// macOS: one launchd agent, the Broods helper, which runs the service and shows the menu icon.
+// Linux: one systemd user unit that runs the service.
+function installService(menu: boolean): void {
   const entry = realpathSync(process.argv[1] ?? "");
   if (/\/(_npx|bunx-[^/]*)\//.test(entry)) {
     throw new Error(
@@ -489,6 +522,21 @@ function installAgent(menu: boolean): void {
     );
   }
   const path = process.env.PATH ?? "/usr/bin:/bin";
+  const command = [
+    stableBinary(process.execPath, path),
+    entry,
+    "machine",
+    "serve",
+  ];
+  if (LINUX) {
+    restartWith(
+      systemdUnit({ execStart: command, logFile: LOG_FILE, path: path }),
+    );
+    startUnit();
+
+    return;
+  }
+  // Built before the old service stops, so a failed Swift build leaves it running.
   const plist = launchdPlist({
     label: SERVICE_LABEL,
     programArguments: [
@@ -498,22 +546,42 @@ function installAgent(menu: boolean): void {
       serviceTarget(),
       menu ? "menu" : "headless",
       LOG_FILE,
-      stableBinary(process.execPath, path),
-      entry,
-      "machine",
-      "serve",
+      ...command,
     ],
     logFile: LOG_FILE,
     path: path,
   });
-  mkdirSync(join(homedir(), "Library", "LaunchAgents"), { recursive: true });
-  unload();
-  rmSync(STATUS_FILE, { force: true });
-  if (!existsSync(LOG_FILE)) writePrivate(LOG_FILE, "");
-  writeFileSync(plistPath(), plist);
-  const loaded = launchctl(["bootstrap", `gui/${userInfo().uid}`, plistPath()]);
+  restartWith(plist);
+  const loaded = launchctl([
+    "bootstrap",
+    `gui/${userInfo().uid}`,
+    serviceFile(),
+  ]);
   if (loaded.status !== 0) {
     throw new Error(`launchd refused the service: ${loaded.stderr.trim()}`);
+  }
+}
+
+// Lingering starts the user's systemd at boot, so the service runs before anyone logs in.
+function startUnit(): void {
+  systemctl(["daemon-reload"]);
+  const started = systemctl(["enable", "--now", SYSTEMD_UNIT]);
+  if (started.status !== 0) {
+    throw new Error(`systemd refused the service: ${started.stderr.trim()}`);
+  }
+  const user = userInfo().username;
+  const linger = spawnSync(
+    "loginctl",
+    ["show-user", user, "--property=Linger", "--value"],
+    { encoding: "utf8" },
+  );
+  if (
+    linger.stdout?.trim() !== "yes" &&
+    spawnSync("loginctl", ["enable-linger", user]).status !== 0
+  ) {
+    printWarning(
+      `It runs only while you are logged in. Run \`sudo loginctl enable-linger ${user}\` to run it from boot.`,
+    );
   }
 }
 
@@ -578,10 +646,6 @@ function pausedChange(signal: AbortSignal): Promise<void> {
   });
 }
 
-function plistPath(): string {
-  return join(homedir(), "Library", "LaunchAgents", `${SERVICE_LABEL}.plist`);
-}
-
 function readConfig(): MachineServiceConfig {
   if (!existsSync(CONFIG_FILE)) {
     throw new Error("Not set up on this computer. Run `broods machine setup`.");
@@ -600,19 +664,26 @@ function readStatus(): ServiceStatus | undefined {
   return status;
 }
 
-// Finds or creates the account-level record, puts this Mac's enclave key on it and sets its list.
+// Finds or creates the account-level record, puts this computer's key on it and sets its list.
 async function registerComputer(
   client: BroodsAccountClient,
   name: string,
+  keyKind: NonNullable<MachineServiceConfig["key"]>,
   rotate: boolean,
   agents: string[] | undefined,
 ): Promise<{ allowedAgents: string[]; publicKey: string; sandboxId: string }> {
-  const existing = (await client.listSandboxes()).find(
-    (entry): boolean =>
-      entry.name === name &&
-      entry.projectId === undefined &&
-      entry.config.provider === "machine",
+  const named = (await client.listSandboxes()).filter(
+    (entry): boolean => entry.name === name,
   );
+  const existing = named.find(
+    (entry): boolean =>
+      entry.projectId === undefined && entry.config.provider === "machine",
+  );
+  if (!existing && named.length > 0) {
+    throw new Error(
+      `Another sandbox of this account is named ${name}. Pass another name: broods machine setup <name>.`,
+    );
+  }
   const sandbox =
     existing ??
     (await client.createSandbox({
@@ -624,7 +695,7 @@ async function registerComputer(
     (entry): boolean => entry.sandboxId === sandbox.sandboxId,
   );
   if (rotate) rmSync(KEY_FILE, { force: true });
-  const publicKey = enclave(existsSync(KEY_FILE) ? "pub" : "init");
+  const publicKey = await createOrReadKey(keyKind);
   const ours = registered?.keyId === sha256(publicKey);
   if (registered && !ours && !rotate) {
     throw new Error(
@@ -678,16 +749,118 @@ function removeSleepRule(): void {
   spawnSync(SUDO, ["/bin/rm", "-f", SUDOERS_FILE], { stdio: "inherit" });
 }
 
+// Stops the old service and writes the new definition in its place.
+function restartWith(definition: string): void {
+  mkdirSync(join(serviceFile(), ".."), { recursive: true });
+  unload();
+  rmSync(STATUS_FILE, { force: true });
+  if (!existsSync(LOG_FILE)) writePrivate(LOG_FILE, "");
+  writeFileSync(serviceFile(), definition);
+}
+
+function serviceFile(): string {
+  return LINUX
+    ? join(unitFolder(), SYSTEMD_UNIT)
+    : join(homedir(), "Library", "LaunchAgents", `${SERVICE_LABEL}.plist`);
+}
+
+async function serviceKey(config: MachineServiceConfig): Promise<MachineKey> {
+  const kind = config.key ?? "enclave";
+  if (kind === "tpm") return tpmKey(KEY_FILE, config.publicKey);
+  if (kind === "file") return createMachineKey(readFileSync(KEY_FILE, "utf8"));
+
+  return {
+    publicKey: config.publicKey,
+    sign: (message: string): Promise<Uint8Array> =>
+      Promise.resolve(
+        new Uint8Array(Buffer.from(enclave("sign", message), "base64")),
+      ),
+  };
+}
+
+function serviceLoaded(): boolean {
+  return LINUX
+    ? systemctl(["is-enabled", "--quiet", SYSTEMD_UNIT]).status === 0
+    : launchctl(["print", serviceTarget()]).status === 0;
+}
+
+function serviceRunning(): boolean {
+  return LINUX
+    ? systemctl(["is-active", "--quiet", SYSTEMD_UNIT]).status === 0
+    : serviceLoaded();
+}
+
 function serviceTarget(): string {
   return `gui/${userInfo().uid}/${SERVICE_LABEL}`;
+}
+
+// Where the key lives. Refuses before the browser login when this computer lacks what it needs.
+function setupKey(args: string[]): NonNullable<MachineServiceConfig["key"]> {
+  if (!LINUX) {
+    if (process.platform === "darwin") return "enclave";
+    throw new Error(
+      "broods machine setup runs on macOS and Linux. Elsewhere run `broods machine <sandbox>` under your own service manager.",
+    );
+  }
+  const macOnly = ["--computer", "--lid-closed"].filter((flag): boolean =>
+    hasFlag(args, flag),
+  );
+  if (macOnly.length > 0) {
+    throw new Error(`${macOnly.join(" and ")} work on macOS only.`);
+  }
+  const software = hasFlag(args, "--software-key");
+  const key = software ? undefined : tpmProblem();
+  if (key) throw new Error(key);
+  const lock = hasFlag(args, "--no-sandbox") ? undefined : bwrapProblem();
+  if (lock) {
+    throw new Error(
+      `${lock}\nOr pass --no-sandbox to let agents' bash read ~/.broods.`,
+    );
+  }
+
+  return software ? "file" : "tpm";
+}
+
+// What setup tells the user once the service runs.
+function setupNotices(config: MachineServiceConfig, agents: number): void {
+  if (agents === 0) {
+    printWarning(
+      "It serves no agent yet. Allow one with `broods machine agents add <agentId>`, and list its name in the agent's sandboxes.",
+    );
+  }
+  const grants = config.computer
+    ? missingGrants(readStatus()?.screen)
+    : undefined;
+  if (grants) printWarning(`${grants[0]?.toUpperCase()}${grants.slice(1)}.`);
+  if (config.key === "file") {
+    printWarning(
+      "Its key is a file in ~/.broods, not in a TPM chip: anyone who copies the file can connect as this computer.",
+    );
+  }
+  if (!LINUX && !config.lidClosed) {
+    console.log(
+      "It stays awake on power with the lid open. Add --lid-closed to keep it reachable with the lid closed while charging.",
+    );
+  }
 }
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+function systemctl(args: string[]): { status: number | null; stderr: string } {
+  const run = spawnSync("systemctl", ["--user", ...args], { encoding: "utf8" });
+
+  return { status: run.status, stderr: run.stderr ?? "" };
+}
+
 // launchd answers a bootout before the process is gone, and refuses a bootstrap until it is.
 function unload(): void {
+  if (LINUX) {
+    systemctl(["disable", "--now", SYSTEMD_UNIT]);
+
+    return;
+  }
   launchctl(["bootout", serviceTarget()]);
   for (let tries = 0; tries < 50; tries += 1) {
     if (launchctl(["print", serviceTarget()]).status !== 0) return;
