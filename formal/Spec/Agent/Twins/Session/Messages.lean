@@ -286,7 +286,7 @@ def retainsReasoningParts (agentConfig : Json) : Bool :=
 private def isReasoning (part : Json) : Bool :=
   isType part "reasoning" || isType part "reasoning-file"
 
-/-- The AI SDK's `pruneMessages` with `reasoning: "all"`: an assistant's reasoning goes. -/
+/-- An assistant's reasoning goes; with `removeEmptyMessages`, `stripReasoningFromMessages`. -/
 def stripReasoningParts (messages : List Json) : List Json :=
   messages.map fun message =>
     if !isRole message "assistant" || !isArr (get message "content") then message
@@ -396,20 +396,42 @@ def prunedCallMarker (part : Json) : Json :=
     ("[called " ++ template (get part "toolName") ++ " " ++ shown ++
       "; call and result pruned from history]"))]
 
-/-- `withPrunedCallsMarked`: marks calls before `prunedBefore` that no tail part names. -/
-def withPrunedCallsMarked (messages : List Json) (prunedBefore : Int) : List Json :=
-  let keptIds := (messages.drop prunedBefore.toNat).flatMap fun message =>
-    (items (get message "content")).filterMap fun part =>
-      if has part "toolCallId" then some (get part "toolCallId") else none
-  messages.zipIdx.map fun pair =>
+/-- `lastMessageKeptIds`: the call and approval ids the last message names, plus each call an
+assistant's approval request ties to one of those approvals. -/
+def lastMessageKeptIds (messages : List Json) : List Json × List Json :=
+  match messages.getLast? with
+  | some last =>
+    if (isRole last "assistant" || isRole last "tool") && isArr (get last "content") then
+      let parts := items (get last "content")
+      let approvals := (parts.filter isApproval).map fun part => get part "approvalId"
+      let approved := (messages.filter fun message =>
+          isRole message "assistant" && isArr (get message "content")).flatMap fun message =>
+        ((items (get message "content")).filter fun part =>
+          isType part "tool-approval-request" && approvals.contains (get part "approvalId")).map
+          fun part => get part "toolCallId"
+      (((parts.filter isCallOrResult).map fun part => get part "toolCallId") ++ approved, approvals)
+    else ([], [])
+  | none => ([], [])
+
+/-- `withToolCallsPruned`: before the last message, drops each call, result and approval that
+`lastMessageKeptIds` does not keep, a dropped assistant call leaving a marker when `mark`. -/
+def withToolCallsPruned (mark : Bool) (messages : List Json) : List Json :=
+  let (calls, approvals) := lastMessageKeptIds messages
+  let keeps (part : Json) : Bool :=
+    if isCallOrResult part then calls.contains (get part "toolCallId")
+    else if isApproval part then approvals.contains (get part "approvalId")
+    else true
+  removeEmptyMessages (messages.zipIdx.map fun pair =>
     let message := pair.fst
-    if (pair.snd : Int) ≥ prunedBefore || !isRole message "assistant" ||
+    if pair.snd + 1 == messages.length ||
+        !(isRole message "assistant" || isRole message "tool") ||
         !isArr (get message "content") then message
     else
       spread message [("content", .arr ((items (get message "content")).flatMap fun part =>
-        if isType part "tool-call" && !keptIds.contains (get part "toolCallId") then
-          [prunedCallMarker part, part]
-        else [part]).toArray)]
+        if keeps part then [part]
+        else if mark && isRole message "assistant" && isType part "tool-call" then
+          [prunedCallMarker part]
+        else []).toArray)])
 
 /-- `pruneSessionMessages`. -/
 def pruneSessionMessages (messages : List Json) (agentConfig : Json) (mark : Bool := true) :
@@ -426,10 +448,9 @@ def pruneSessionMessages (messages : List Json) (agentConfig : Json) (mark : Boo
   if get (get (get agentConfig "session") "pruning") "enabled" == .bool false then model
   else if retains then removeEmptyMessages model
   else
-    let prunedBefore := (model.length : Int) - (kept : Int)
-    let marked :=
-      if mark && !approvalResume then withPrunedCallsMarked model prunedBefore else model
-    removeEmptyMessages (pruneToolCalls kept (withToolImagesKept marked prunedBefore))
+    let withImages := withToolImagesKept model ((model.length : Int) - (kept : Int))
+    if approvalResume then removeEmptyMessages (pruneToolCalls kept withImages)
+    else withToolCallsPruned mark withImages
 
 /-- `missingHarnessRole`, composing the entry projection and pruning. -/
 def missingHarnessRole (entries : List Json) (agentConfig : Json) : Except String Json := do

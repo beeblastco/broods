@@ -760,9 +760,115 @@ private def runCodeHook (call : Json) : Prog Json := do
     (fun error =>
       if !undef (field error "$unsupported") then throw error else pure failed)
 
-private def stripReasoningFromMessages (call : Json) : Prog Json :=
-  Prog.effect "pruneMessages"
-    [obj [("messages", Twin.callArg call 0), ("reasoning", toJson "all"), ("emptyMessages", toJson "remove")]]
+private def utf16Length (value : String) : Nat :=
+  value.toList.foldl (fun total c => total + if c.toNat > 65535 then 2 else 1) 0
+
+private def isReasoningPart (part : Json) : Bool :=
+  field part "type" == toJson "reasoning" || field part "type" == toJson "reasoning-file"
+
+private def hasContent (message : Json) : Bool :=
+  match field message "content" with
+  | .str s => !s.isEmpty
+  | other => !(items other).isEmpty
+
+private def stripReasoningFromMessages (call : Json) : Prog Json := do
+  let mut out : List Json := []
+  for message in items (Twin.callArg call 0) do
+    let content := field message "content"
+    if field message "role" != toJson "assistant" || content.getStr?.isOk ||
+        !(items content).any isReasoningPart then
+      if hasContent message then out := out ++ [message]
+    else
+      let mut kept : List Json := []
+      for part in items content do
+        if !truthy (← Prog.effect "isReasoningPart" [part]) then kept := kept ++ [part]
+      if !kept.isEmpty then out := out ++ [message.setObjVal! "content" (toJson kept)]
+  return toJson out
+
+private def setHas (set value : Json) : Bool :=
+  (items (field set "$set")).contains value
+
+private def keepsPart (args : Json) : Bool :=
+  let part := Twin.arg args 0
+  let kind := text (field part "type")
+  if kind == "tool-call" || kind == "tool-result" then setHas (Twin.arg args 1) (field part "toolCallId")
+  else if kind == "tool-approval-request" || kind == "tool-approval-response" then
+    setHas (Twin.arg args 2) (field part "approvalId")
+  else true
+
+private def lastMessageKeptIds (args : Json) : Json := Id.run do
+  let messages := items (Twin.arg args 0)
+  let add (list : List Json) (value : Json) : List Json :=
+    if list.contains value then list else list ++ [value]
+  let asSets (calls approvals : List Json) : Json :=
+    obj [("keptCallIds", obj [("$set", toJson calls)]),
+      ("keptApprovalIds", obj [("$set", toJson approvals)])]
+  let last := messages.getLast?.getD Twin.undefinedJson
+  let role := field last "role"
+  if (role != toJson "assistant" && role != toJson "tool") || (field last "content").getStr?.isOk then
+    return asSets [] []
+  let mut calls : List Json := []
+  let mut approvals : List Json := []
+  for part in items (field last "content") do
+    let kind := text (field part "type")
+    if kind == "tool-call" || kind == "tool-result" then calls := add calls (field part "toolCallId")
+    else if kind == "tool-approval-request" || kind == "tool-approval-response" then
+      approvals := add approvals (field part "approvalId")
+  if !approvals.isEmpty then
+    for message in messages do
+      if field message "role" == toJson "assistant" && !(field message "content").getStr?.isOk then
+        for part in items (field message "content") do
+          if field part "type" == toJson "tool-approval-request" &&
+              approvals.contains (field part "approvalId") then
+            calls := add calls (field part "toolCallId")
+  return asSets calls approvals
+
+private def cutToCodePoints (args : Json) : Json :=
+  let value := text (Twin.arg args 0)
+  let limit := (num (Twin.arg args 1)).toNat
+  toJson (if value.length ≤ limit then value else String.ofList (value.toList.take limit) ++ "...")
+
+/-- Whether the recorder tagged a value inside, such as `undefined`, which `JSON.stringify` drops. -/
+private def hasTag : Nat → Json → Bool
+  | 0, _ => true
+  | fuel + 1, .arr values => values.toList.any (hasTag fuel)
+  | fuel + 1, value@(.obj _) =>
+    (props value).any fun (key, inner) => (key.startsWith "$" && key != "$keys") || hasTag fuel inner
+  | _ + 1, _ => false
+
+private def prunedCallMarker (call : Json) : Prog Json := do
+  let part := Twin.callArg call 0
+  let input := field part "input"
+  if !undef input && hasTag 64 input then
+    return ← Prog.unsupported "the input holds a value the recorder tagged"
+  let json := if undef input then "" else Twin.jsonStringify 64 input
+  let shown ← if utf16Length json ≤ 120 then pure json
+    else text <$> Prog.effect "cutToCodePoints" [toJson json, toJson (120 : Nat)]
+  return obj [("type", toJson "text"),
+    ("text", toJson s!"[called {str (field part "toolName")} {shown}; call and result pruned from history]")]
+
+private def withToolCallsPruned (call : Json) : Prog Json := do
+  let messages := items (Twin.callArg call 0)
+  let mark := truthy (Twin.callArg call 1)
+  let ids ← Prog.effect "lastMessageKeptIds" [Twin.callArg call 0]
+  let keeps (part : Json) : Prog Bool := do
+    return truthy (← Prog.effect "keepsPart"
+      [part, field ids "keptCallIds", field ids "keptApprovalIds"])
+  let mut out : List Json := []
+  for (message, index) in messages.zipIdx do
+    let role := field message "role"
+    let content := field message "content"
+    if index + 1 == messages.length || (role != toJson "assistant" && role != toJson "tool") ||
+        content.getStr?.isOk then
+      if hasContent message then out := out ++ [message]
+    else
+      let mut kept : List Json := []
+      for part in items content do
+        if ← keeps part then kept := kept ++ [part]
+        else if role == toJson "assistant" && mark && field part "type" == toJson "tool-call" then
+          kept := kept ++ [← Prog.effect "prunedCallMarker" [part]]
+      if !kept.isEmpty then out := out ++ [message.setObjVal! "content" (toJson kept)]
+  return toJson out
 
 private def anyToolImage (values : List Json) : Prog Bool := do
   for item in values do
@@ -806,18 +912,17 @@ private def pruneSessionMessages (call : Json) : Prog Json := do
     else Prog.effect "stripReasoningFromMessages" [messages]
   let kept : Int := if approvalResume then 2 else 1
   if field (field (field config "session") "pruning") "enabled" == toJson false then return model
+  if retains then
+    return ← Prog.effect "pruneMessages"
+      [obj [("messages", model), ("reasoning", toJson "none"), ("toolCalls", toJson "none"),
+        ("emptyMessages", toJson "remove")]]
   let prunedBefore := toJson ((items model).length - kept)
-  let input ←
-    if retains then pure model
-    else do
-      let marked ←
-        if Twin.callArg call 2 == toJson false || approvalResume then pure model
-        else Prog.effect "withPrunedCallsMarked" [model, prunedBefore]
-      Prog.effect "withToolImagesKept" [marked, prunedBefore]
-  Prog.effect "pruneMessages"
-    [obj [("messages", input), ("reasoning", toJson "none"),
-      ("toolCalls", toJson (if retains then "none" else s!"before-last-{kept}-messages")),
-      ("emptyMessages", toJson "remove")]]
+  let withImages ← Prog.effect "withToolImagesKept" [model, prunedBefore]
+  if approvalResume then
+    return ← Prog.effect "pruneMessages"
+      [obj [("messages", withImages), ("reasoning", toJson "none"),
+        ("toolCalls", toJson s!"before-last-{kept}-messages"), ("emptyMessages", toJson "remove")]]
+  Prog.effect "withToolCallsPruned" [withImages, toJson (Twin.callArg call 2 != toJson false)]
 
 private def workspaceSandboxLimits (call : Json) : Prog Json := do
   let timeout ← Prog.effect "positiveIntegerEnv"
@@ -910,14 +1015,17 @@ private def moreTwins : List Twin :=
    traced hooks "sanitizeHookState" sanitizeHookState,
    traced hooks "runCodeHook" runCodeHook,
    traced pruning "stripReasoningFromMessages" stripReasoningFromMessages,
+   traced pruning "isReasoningPart" (fun call => pure (toJson (isReasoningPart (Twin.callArg call 0)))),
+   traced pruning "keepsPart" (fun call => pure (toJson (keepsPart (field call "args")))),
+   traced pruning "lastMessageKeptIds" (fun call => pure (lastMessageKeptIds (field call "args"))),
+   traced pruning "cutToCodePoints" (fun call => pure (cutToCodePoints (field call "args"))),
+   traced pruning "prunedCallMarker" prunedCallMarker,
+   traced pruning "withToolCallsPruned" withToolCallsPruned,
    traced pruning "withToolImagesKept" withToolImagesKept,
    traced pruning "pruneSessionMessages" pruneSessionMessages,
    traced "shared/sandbox.ts" "workspaceSandboxLimits" workspaceSandboxLimits,
    traced "shared/domain/accounts.ts" "normalizeCreateAccountInput" normalizeCreateAccountInput,
    traced "shared/domain/cron.ts" "withScheduledRunContext" withScheduledRunContext]
-
-private def utf16Length (value : String) : Nat :=
-  value.toList.foldl (fun total c => total + if c.toNat > 65535 then 2 else 1) 0
 
 private def summarizeBlocks (minSplit : Nat) (call : Json) : Prog Json := do
   let blocks := Twin.callArg call 0
