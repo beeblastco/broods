@@ -332,11 +332,31 @@ test("a runtime key opens an agent socket of its own stage", async (): Promise<v
   expect(upgrades).toEqual([
     {
       kind: "agent-test",
+      compress: true,
       corePath: "/v1/projects/project/stages/production/agents/endpoint-1",
       token: "bsk_runtime",
       coreBaseUrl: "https://core.example",
       accountId: "account-1",
     },
+  ]);
+});
+
+test("compresses socket frames only for a browser, which sends an Origin", async (): Promise<void> => {
+  globalThis.fetch = coreScopes();
+  const gateway = createGateway(gatewayConfig());
+  const { server, upgrades } = fakeServer();
+  const logs = (origin: string | null): Request =>
+    upgradeRequest("/v1/projects/project/stages/production/observability/ws", {
+      origin: origin,
+      token: "bdts_ticket",
+    });
+
+  await gateway.fetch(logs("https://broods.app"), server);
+  await gateway.fetch(logs(null), server);
+
+  expect(upgrades).toMatchObject([
+    { kind: "observability", compress: true },
+    { kind: "observability", compress: false },
   ]);
 });
 
@@ -744,11 +764,16 @@ function terminalUpgradeRequest(token: string): Request {
 
 function upgradeRequest(
   pathname: string,
-  options: { origin?: string; subprotocols?: string[]; token?: string } = {},
+  options: {
+    origin?: string | null;
+    subprotocols?: string[];
+    token?: string;
+  } = {},
 ): Request {
   const url = new URL(pathname, "https://gw.example");
   const headers = new Headers({ upgrade: "websocket" });
-  headers.set("origin", options.origin ?? "https://broods.app");
+  if (options.origin !== null)
+    headers.set("origin", options.origin ?? "https://broods.app");
   if (options.subprotocols)
     headers.set("sec-websocket-protocol", options.subprotocols.join(", "));
   if (options.token) headers.set("authorization", `Bearer ${options.token}`);

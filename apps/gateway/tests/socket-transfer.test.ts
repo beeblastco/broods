@@ -45,7 +45,7 @@ const WORDS =
   );
 
 type Measurement = { bytes: number; ceiling: number };
-type WireMessage = { opcode: number; text: string };
+type WireMessage = { deflated: boolean; opcode: number; text: string };
 type WireClient = {
   close: () => void;
   extensions: string;
@@ -126,6 +126,26 @@ test("the trace list backfill stays under its byte ceiling", async (): Promise<v
       rows,
       LIST_WIRE_BYTES_MAX,
     );
+  } finally {
+    client.close();
+  }
+});
+
+test("a client without an Origin gets the backfill uncompressed", async (): Promise<void> => {
+  const client = await wireClient(OBSERVABILITY_PATH, false);
+  try {
+    client.send({ type: "subscribe", stream: "traces", backfill: 5 });
+    const messages: WireMessage[] = [];
+    for (;;) {
+      const message = await client.next();
+      messages.push(message);
+      const parsed = JSON.parse(message.text) as ObservabilityServerMessage;
+      if (parsed.type === "backfill" && !parsed.more) break;
+    }
+
+    expect(client.extensions).toContain("permessage-deflate");
+    expect(messages.length).toBeGreaterThan(1);
+    expect(messages.some((message) => message.deflated)).toBe(false);
   } finally {
     client.close();
   }
@@ -268,7 +288,7 @@ function report(
 }
 
 // A browser's handshake, by hand: the WebSocket API hides both the extension and the bytes.
-function wireClient(path: string): Promise<WireClient> {
+function wireClient(path: string, origin = true): Promise<WireClient> {
   return new Promise((resolve, reject): void => {
     const socket: Socket = connect(server.port ?? 0, "127.0.0.1");
     let buffered = Buffer.alloc(0);
@@ -289,7 +309,11 @@ function wireClient(path: string): Promise<WireClient> {
             finishFlush: constants.Z_SYNC_FLUSH,
           })
         : payload;
-      ready.push({ opcode: opcode, text: body.toString("utf8") });
+      ready.push({
+        deflated: deflated,
+        opcode: opcode,
+        text: body.toString("utf8"),
+      });
       wake?.();
       wake = null;
     };
@@ -378,6 +402,7 @@ function wireClient(path: string): Promise<WireClient> {
       [
         `GET ${path} HTTP/1.1`,
         `Host: 127.0.0.1:${server.port}`,
+        ...(origin ? ["Origin: http://127.0.0.1"] : []),
         "Upgrade: websocket",
         "Connection: Upgrade",
         "Sec-WebSocket-Version: 13",

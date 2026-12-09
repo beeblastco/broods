@@ -30,6 +30,7 @@ import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge
 
 export type AgentTestGatewayData = {
   kind: "agent-test";
+  compress: boolean;
   corePath: string;
   token: string;
   coreBaseUrl: string;
@@ -994,7 +995,7 @@ function sendAgentTest(
   socket: Bun.ServerWebSocket<AgentTestGatewayData>,
   payload: WebSocketServerMessage,
 ): void {
-  socket.send(JSON.stringify(payload), true);
+  socket.send(JSON.stringify(payload), socket.data.compress);
 }
 
 function sendTerminalFrame(
