@@ -54,7 +54,7 @@ Performance
 
 - A cold page waits only on its own tab: other tabs load through their `panels.ts` loaders, a project's other pages and tabs download after the load event, one chunk at a time behind the page's own work (`warmProject`), interaction-only components mount on first want (`useEverTrue`), the palette subscribes once it is wanted.
 - Stream updates batch: at most one React commit per 50 ms (`STREAM_COMMIT_INTERVAL_MS` in `useAgentChat.ts`, held by `chatStream.spec.ts`).
-- A list past about 200 rows pages (the Tracing task list's Load more), virtualizes, or sets `content-visibility: auto` on its rows.
+- A list past about 200 rows pages (`LoadMore` loads the next page as the list end scrolls into view), virtualizes, or sets `content-visibility: auto` on its rows.
 
 # Tests
 

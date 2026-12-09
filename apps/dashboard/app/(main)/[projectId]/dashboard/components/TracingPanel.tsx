@@ -25,6 +25,7 @@ import {
   TraceTitle,
 } from "@/app/components/ui/trace";
 import {
+  historyEnd,
   isRootSpanKind,
   useObservabilityStream,
   type ObservabilitySpanRow,
@@ -505,14 +506,9 @@ interface TaskListPaneProps {
   stackChoices: ReadonlyMap<string, boolean>;
   onSelect: (root: ObservabilitySpanRow) => void;
   onToggleStack: (root: ObservabilitySpanRow, open: boolean) => void;
-  costs: ReadonlyMap<string, TaskCost | null>;
   emptyMessage: string;
-  shown: number;
-  total: number;
-  remaining: number;
+  end: ReturnType<typeof historyEnd>;
   onLoadMore: () => void;
-  hasOlder: boolean;
-  loading: boolean;
 }
 
 export interface TaskCost {
@@ -656,6 +652,16 @@ export function TracingPanel({
     [groups, visibleCount],
   );
   const remaining = groups.length - visibleGroups.length;
+  const loadMore = useCallback((): void => {
+    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    else loadOlder();
+  }, [remaining, loadOlder]);
+  const end = historyEnd({
+    status: status,
+    history: history,
+    hasOlder: hasOlder,
+    remaining: remaining,
+  });
 
   const selectedGroup = useMemo(() => {
     for (const group of visibleGroups) {
@@ -987,28 +993,18 @@ export function TracingPanel({
           stackChoices={stackChoices}
           onSelect={pickTask}
           onToggleStack={toggleStack}
-          costs={costs}
           emptyMessage={
-            entries.length === 0
+            entries.length === 0 || end.shownHistory === "loading"
               ? emptyStreamMessage(
-                  history,
+                  end.shownHistory,
                   error,
                   "traces",
-                  hasOlder
-                    ? "this page; load older results to continue"
-                    : "selected range",
+                  "selected range",
                 )
               : "No loaded tasks match the current filters."
           }
-          shown={groups.length}
-          total={allGroups.length}
-          remaining={remaining}
-          hasOlder={hasOlder}
-          loading={history === "loading"}
-          onLoadMore={() => {
-            setVisibleCount((count) => count + PAGE_SIZE);
-            if (remaining === 0) loadOlder();
-          }}
+          end={end}
+          onLoadMore={loadMore}
         />
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1389,26 +1385,6 @@ function costLabel(cost: TaskCost | null | undefined): string | undefined {
   if (cost === null) return "not priced";
 
   return `${formatUsd(cost.usd)}${cost.partial ? "+" : ""}`;
-}
-
-function costTotal(
-  rows: ListRow[],
-  costs: ReadonlyMap<string, TaskCost | null>,
-  paged: boolean,
-): string {
-  let total: TaskCost | null | undefined;
-  let unpriced = 0;
-  for (const { group, parent } of rows) {
-    if (parent !== null) continue;
-    const cost = costs.get(spanKey(group.root));
-    if (cost === null) unpriced += 1;
-    else if (cost !== undefined) total = addCost(total, cost);
-  }
-  const price = total
-    ? ` · ${formatUsd(total.usd)}${total.partial ? "+" : ""}${paged ? " shown" : ""}`
-    : "";
-
-  return `${price}${unpriced > 0 ? ` · ${unpriced} not priced` : ""}`;
 }
 
 function detailRows(span: ObservabilitySpanRow): DetailRow[] {
@@ -2707,14 +2683,9 @@ function TaskListPane({
   stackChoices,
   onSelect,
   onToggleStack,
-  costs,
   emptyMessage,
-  shown,
-  total,
-  remaining,
+  end,
   onLoadMore,
-  hasOlder,
-  loading,
 }: TaskListPaneProps): React.JSX.Element {
   return (
     <div
@@ -2762,19 +2733,14 @@ function TaskListPane({
           {emptyMessage}
         </p>
       )}
-      {!rail && (
-        <LoadMore
-          shown={shown}
-          total={total}
-          noun={["task", "tasks"]}
-          detail={costTotal(rows, costs, remaining > 0)}
-          pageSize={PAGE_SIZE}
-          remaining={remaining}
-          onLoad={onLoadMore}
-          hasOlder={hasOlder}
-          loading={loading}
-        />
-      )}
+      <LoadMore
+        more={!rail && end.more}
+        canLoad={!rail && end.canLoad}
+        failed={!rail && end.failed}
+        loading={end.loading}
+        label={rows.length === 0 ? "" : "Loading older tasks…"}
+        onLoad={onLoadMore}
+      />
     </div>
   );
 }

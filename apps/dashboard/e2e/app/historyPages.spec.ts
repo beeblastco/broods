@@ -79,14 +79,13 @@ test("history pages keep rows on failure and buffer live arrivals", async ({
   await expect(
     page.getByRole("cell", { name: "new live line", exact: true }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Load older results" }).click();
   await expect(
     page.getByText("History unavailable; retry", { exact: true }),
   ).toContainText("History unavailable");
   await expect(
     page.getByRole("cell", { name: "recent history", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Load older results" }).click();
+  await page.getByRole("button", { name: "Retry" }).click();
   await expect(
     page.getByRole("cell", { name: "older history", exact: true }),
   ).toBeVisible();
@@ -188,7 +187,7 @@ test("a history response without a matching range is not accepted as a page", as
           ...(attempt === 3
             ? { error: "Backend returned partial history" }
             : {}),
-          nextTo: Date.now() - 2000,
+          ...(attempt < 4 ? { nextTo: Date.now() - 2000 } : {}),
         }),
       );
     });
@@ -198,9 +197,7 @@ test("a history response without a matching range is not accepted as a page", as
   await expect(
     page.getByRole("cell", { name: "unbounded result", exact: true }),
   ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Load older results" }),
-  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect.poll(() => attempt).toBe(2);
   await expect(page.locator('[data-history-state="failed"]')).toBeVisible();
@@ -452,4 +449,112 @@ test("a live span between history chunks keeps its loaded trace", async ({
   await expect(
     page.getByText("between-chunks-tool", { exact: true }),
   ).toBeVisible();
+});
+
+test("the task list walks back empty history pages by itself and retries a failed one", async ({
+  page,
+}) => {
+  const traceId = "f".repeat(32);
+  const pages: Array<{ from: number; to: number }> = [];
+  await page.routeWebSocket(/\/observability\/ws$/, (socket) => {
+    socket.onMessage((raw) => {
+      const request = JSON.parse(String(raw)) as ObservabilityClientMessage;
+      if (request.type !== "subscribe" || !request.range) return;
+      if (!request.historyOnly) socket.send(JSON.stringify({ type: "ready" }));
+      else pages.push(request.range);
+      const older = request.range.to - 3_600_000;
+      const found = pages.length === 3;
+      const failed = pages.length === 2;
+      socket.send(
+        JSON.stringify({
+          type: "backfill",
+          stream: "traces",
+          range: request.range,
+          entries: found
+            ? [
+                {
+                  traceId: traceId,
+                  spanId: "older-root",
+                  name: "agent.task",
+                  kind: "task",
+                  status: "ok",
+                  startTimeMs: older - 60_000,
+                  endTimeMs: older - 59_000,
+                  durationMs: 1000,
+                  attributes: { "task.input": "run three hours back" },
+                },
+              ]
+            : [],
+          ...(found || failed ? {} : { nextTo: older }),
+          ...(failed ? { error: "Tempo search timed out" } : {}),
+        }),
+      );
+    });
+  });
+  await page.goto(`/${readProjectId()}/dashboard?tab=tracing&range=7d`);
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.locator(`#task-${traceId}`)).toBeVisible();
+  expect(pages).toHaveLength(3);
+  expect(pages[2]).toEqual(pages[1]);
+});
+
+test("the task list keeps its height while older pages load", async ({
+  page,
+}) => {
+  let requests = 0;
+  await page.routeWebSocket(/\/observability\/ws$/, (socket) => {
+    socket.onMessage((raw) => {
+      const request = JSON.parse(String(raw)) as ObservabilityClientMessage;
+      if (request.type !== "subscribe" || !request.range) return;
+      if (!request.historyOnly) socket.send(JSON.stringify({ type: "ready" }));
+      requests += 1;
+      const older = request.range.to - 3_600_000;
+      const last = requests === 5;
+      const root = {
+        traceId: String(requests).repeat(32),
+        spanId: "root",
+        name: "agent.task",
+        kind: "task",
+        status: "ok",
+        startTimeMs: older + 60_000,
+        endTimeMs: older + 61_000,
+        durationMs: 1000,
+        attributes: { "task.input": `run ${requests}` },
+      };
+      setTimeout(() => {
+        socket.send(
+          JSON.stringify({
+            type: "backfill",
+            stream: "traces",
+            range: request.range,
+            entries: requests === 1 || last ? [root] : [],
+            ...(last ? {} : { nextTo: older }),
+          }),
+        );
+      }, 100);
+    });
+  });
+  await page.addInitScript(() => {
+    const shrinks: number[] = [];
+    Object.assign(window, { shrinks: shrinks });
+    let last: [number, number] | null = null;
+    const tick = (): void => {
+      const pane = document.querySelector("[data-scroll-pane]");
+      if (pane) {
+        const rows = pane.querySelectorAll("[id^=task-]").length;
+        const height = Array.from(pane.children).reduce(
+          (sum, child) => sum + child.getBoundingClientRect().height,
+          0,
+        );
+        if (last && rows === last[0] && height < last[1]) shrinks.push(height);
+        last = [rows, height];
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await page.goto(`/${readProjectId()}/dashboard?tab=tracing&range=7d`);
+  await expect(page.locator("[id^=task-]")).toHaveCount(2);
+  expect(requests).toBe(5);
+  expect(await page.evaluate(() => Reflect.get(window, "shrinks"))).toEqual([]);
 });

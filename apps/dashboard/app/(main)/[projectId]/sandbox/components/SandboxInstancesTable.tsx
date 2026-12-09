@@ -5,6 +5,7 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
+  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -161,6 +162,10 @@ export function SandboxInstancesTable({
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const showMore = useCallback(
+    (): void => setVisibleCount(visibleCount + PAGE_SIZE),
+    [visibleCount],
+  );
   const lastRefresh = useRef<string | null>(null);
 
   const rows = useMemo((): TableRow[] => {
@@ -444,14 +449,17 @@ export function SandboxInstancesTable({
             {list.shown.length === 0 && (
               <EmptyState title="Nothing matches the current filters." />
             )}
+            <LoadMore
+              more={visible.length < list.shown.length}
+              canLoad={visible.length < list.shown.length}
+              label="Loading more rows…"
+              onLoad={showMore}
+            />
             {visible.length < list.shown.length && (
-              <LoadMore
+              <DataTableFooter
                 shown={visible.length}
                 total={list.shown.length}
                 noun={["row", "rows"]}
-                pageSize={PAGE_SIZE}
-                remaining={list.shown.length - visible.length}
-                onLoad={() => setVisibleCount((count) => count + PAGE_SIZE)}
               />
             )}
           </DetailSplit>
