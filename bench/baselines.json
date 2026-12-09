@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-10-23T09:42:53.848Z",
+  "recordedAt": "2026-12-09T02:48:06.630Z",
   "bun": "1.4.2",
   "platform": "linux",
   "arch": "x64",
@@ -9,167 +9,167 @@
   },
   "cases": {
     "gateway/websocket-path-match": {
-      "nsPerOp": 205.8,
+      "nsPerOp": 160.1,
       "ceilingNs": 700,
       "gate": "blocking"
     },
     "gateway/rate-limiter-allow": {
-      "nsPerOp": 49.1,
+      "nsPerOp": 40.4,
       "ceilingNs": 300,
       "gate": "blocking"
     },
     "core/server-route-request": {
-      "nsPerOp": 88.7,
+      "nsPerOp": 83.5,
       "ceilingNs": 500,
       "gate": "blocking"
     },
     "core/server-lower-request": {
-      "nsPerOp": 4298.4,
+      "nsPerOp": 3078,
       "ceilingNs": 16000,
       "gate": "blocking"
     },
     "core/bearer-token-extract": {
-      "nsPerOp": 100.6,
+      "nsPerOp": 74.5,
       "ceilingNs": 450,
       "gate": "blocking"
     },
     "core/timing-safe-token-compare": {
-      "nsPerOp": 1365.2,
+      "nsPerOp": 1058.7,
       "ceilingNs": 4500,
       "gate": "blocking"
     },
     "core/config-normalize": {
-      "nsPerOp": 3135.5,
+      "nsPerOp": 2640.2,
       "ceilingNs": 4500,
       "gate": "blocking"
     },
     "core/config-encrypt-decrypt": {
-      "nsPerOp": 12369.9,
+      "nsPerOp": 12528.7,
       "ceilingNs": 42000,
       "gate": "blocking"
     },
     "core/config-env-inject": {
-      "nsPerOp": 7941.4,
+      "nsPerOp": 6213.9,
       "ceilingNs": 33000,
       "gate": "blocking"
     },
     "core/log-redact-payload": {
-      "nsPerOp": 18190.8,
+      "nsPerOp": 17065.6,
       "ceilingNs": 135000,
       "gate": "blocking"
     },
     "core/log-redact-text-with-env-scan": {
-      "nsPerOp": 19236.8,
+      "nsPerOp": 16325.2,
       "ceilingNs": 100000,
       "gate": "blocking"
     },
     "core/log-redact-text-precomputed": {
-      "nsPerOp": 2677.7,
+      "nsPerOp": 1879.8,
       "ceilingNs": 8500,
       "gate": "blocking"
     },
     "core/log-collect-secret-values": {
-      "nsPerOp": 4956,
+      "nsPerOp": 3537.9,
       "ceilingNs": 36000,
       "gate": "blocking"
     },
     "core/runner-frame-parse": {
-      "nsPerOp": 380.7,
+      "nsPerOp": 289,
       "ceilingNs": 1400,
       "gate": "blocking"
     },
     "core/runner-frame-chunk-ingest": {
-      "nsPerOp": 5337.1,
+      "nsPerOp": 3974.6,
       "ceilingNs": 20000,
       "gate": "blocking"
     },
     "core/session-prune-40-messages": {
-      "nsPerOp": 8593.5,
+      "nsPerOp": 10573.8,
       "ceilingNs": 28000,
       "gate": "blocking"
     },
     "core/session-prune-200-messages": {
-      "nsPerOp": 37828.7,
+      "nsPerOp": 50869.2,
       "ceilingNs": 140000,
       "gate": "blocking"
     },
     "core/isolate-cold-run": {
-      "nsPerOp": 69142640,
+      "nsPerOp": 57093270,
       "ceilingNs": 1000000000,
       "gate": "blocking",
       "maxRegressionPct": 50
     },
     "core/isolate-warm-run": {
-      "nsPerOp": 2107791,
+      "nsPerOp": 1630087.6,
       "ceilingNs": 10000000,
       "gate": "informational",
       "maxRegressionPct": 50
     },
     "core/agent-run-first-token": {
-      "nsPerOp": 2501592.1,
+      "nsPerOp": 2507896.7,
       "ceilingNs": 20000000,
       "gate": "blocking",
       "maxRegressionPct": 50
     },
     "core/agent-run-text-turn": {
-      "nsPerOp": 1962993.6,
+      "nsPerOp": 2144665.4,
       "ceilingNs": 20000000,
       "gate": "blocking",
       "maxRegressionPct": 50
     },
     "core/agent-run-tool-turn": {
-      "nsPerOp": 3367831.4,
+      "nsPerOp": 3373181.9,
       "ceilingNs": 30000000,
       "gate": "blocking",
       "maxRegressionPct": 50
     },
     "convex/api-authorize-allow": {
-      "nsPerOp": 79.2,
+      "nsPerOp": 65.2,
       "ceilingNs": 400,
       "gate": "blocking"
     },
     "convex/api-authorize-default-deny": {
-      "nsPerOp": 76.5,
+      "nsPerOp": 62.2,
       "ceilingNs": 400,
       "gate": "blocking"
     },
     "convex/ingress-accept-take-settle": {
-      "nsPerOp": 1923050,
+      "nsPerOp": 1833327.2,
       "ceilingNs": 10000000,
       "gate": "informational",
       "maxRegressionPct": 50
     },
     "convex/session-save-get": {
-      "nsPerOp": 691804.7,
+      "nsPerOp": 519466.3,
       "ceilingNs": 10000000,
       "gate": "informational",
       "maxRegressionPct": 50
     },
     "convex/conversation-append-list": {
-      "nsPerOp": 926810.8,
+      "nsPerOp": 751918.6,
       "ceilingNs": 10000000,
       "gate": "informational",
       "maxRegressionPct": 50
     },
     "cli/compile-project-cached": {
-      "nsPerOp": 191561.6,
+      "nsPerOp": 117704.6,
       "ceilingNs": 1000000,
       "gate": "blocking"
     },
     "cli/compile-project-cold": {
-      "nsPerOp": 35789221,
+      "nsPerOp": 29243357,
       "ceilingNs": 500000000,
       "gate": "blocking",
       "maxRegressionPct": 50
     },
     "cli/startup-node": {
-      "nsPerOp": 73660661,
+      "nsPerOp": 61972919,
       "ceilingNs": 1000000000,
       "gate": "blocking",
       "maxRegressionPct": 50
     },
     "cli/startup-bun": {
-      "nsPerOp": 43899431,
+      "nsPerOp": 36570672,
       "ceilingNs": 500000000,
       "gate": "blocking",
       "maxRegressionPct": 50
