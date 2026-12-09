@@ -259,6 +259,64 @@ private def clientErrorData (call : Json) : Prog Json := do
 
 private def rpcSchema : Json := opaque_ "ZodMiniRecord"
 
+/-- JavaScript `<` on strings, by code unit, for ids that are ASCII. -/
+private def strLt (left right : String) : Bool := decide (left < right)
+
+private def insertBy (lt : Json → Json → Bool) (item : Json) : List Json → List Json
+  | [] => [item]
+  | head :: rest =>
+    if lt item head then item :: head :: rest else head :: insertBy lt item rest
+
+/-- A stable sort: an element goes after those it does not sort before. -/
+private def stableSort (lt : Json → Json → Bool) (values : List Json) : List Json :=
+  values.foldl (fun sorted item => insertBy lt item sorted) []
+
+/-- `liveSince ?? Infinity` ordering. A value with none never sorts before one with. -/
+private def liveBefore (left right : Json) : Bool :=
+  let leftSince := field left "liveSince"
+  let rightSince := field right "liveSince"
+  if nil leftSince then false
+  else if nil rightSince then true
+  else numGt rightSince leftSince
+
+/-- The `call` (arg1) and `respond` (arg2) callbacks `callerServerCall` runs inside itself. -/
+private def drainCaller (call : Unit → Prog Unit) (respond : Json → Prog Unit) : Prog Unit :=
+  Prog.drain (fun label args =>
+    match label with
+    | "arg1" => call ()
+    | "arg2" => respond (match args with | .arr xs => xs.getD 0 Twin.undefinedJson | _ => args)
+    | other => Prog.unsupported s!"callback {other}") 4
+
+/-- `connectedAgents`: the stage's agents with the server enabled, by agent id. -/
+private def connectedAgents (call : Json) : Prog Json := do
+  let accountId := Twin.callArg call 0
+  let record := Twin.callArg call 1
+  let _ ← Prog.effect "getStorage"
+  let agents ← Prog.effect "getStorage().agents.listForStage"
+    [accountId, field record "projectId", field record "stageId"]
+  let mut enabled : List Json := []
+  for agent in items agents do
+    let on ← Prog.effect "isToolEnabled"
+      [field (field (field agent "config") "mcp") (str (field record "serverId"))]
+    if truthy on then enabled := enabled ++ [agent]
+  drainSilent
+  return .arr (stableSort
+    (fun left right => strLt (str (field left "agentId")) (str (field right "agentId"))) enabled).toArray
+
+/-- `agentConnection`: the first agent whose entry for the server builds a connection, else the
+row alone. A client error moves on to the next agent; any other error is thrown. -/
+private def agentConnection (call : Json) : Prog Json := do
+  let record := Twin.callArg call 0
+  for agent in items (Twin.callArg call 1) do
+    let entry := field (field (field agent "config") "mcp") (str (field record "serverId"))
+    match ← Prog.attempt "mcpConnection" [record, field entry "headers", field entry "oauth"] with
+    | .ok connection => return connection
+    | .threw error _ =>
+      if field (field error "$error") "$class" != toJson "ClientError" then
+        return ← (.fail error : Prog Json)
+    | .pending => return ← Prog.unsupported "a connection never settled"
+  Prog.effect "mcpConnection" [record, Twin.undefinedJson]
+
 /-- `handleMcpServiceRpc`. -/
 private def handleMcpServiceRpc (call : Json) : Prog Json := do
   let accountId := Twin.callArg call 0
@@ -280,8 +338,9 @@ private def handleMcpServiceRpc (call : Json) : Prog Json := do
       if !truthy record || field record "status" != toJson "active" then
         pure (Sum.inl (← refuse 404 "MCP server not found"))
       else
-        let base ← Prog.effect "mcpConnection" [record, Twin.undefinedJson]
-        let sandbox ← Prog.effect "explorerSandboxTarget" [accountId, record]
+        let agents ← Prog.effect "connectedAgents" [accountId, record]
+        let base ← Prog.effect "agentConnection" [record, agents]
+        let sandbox ← Prog.effect "explorerSandboxTarget" [accountId, record, agents]
         pure (Sum.inr (if undef sandbox then base else set base "sandbox" sandbox))
     else do
       let probe ← Prog.effect "parseProbe" [field body "probe"]
@@ -295,53 +354,28 @@ private def handleMcpServiceRpc (call : Json) : Prog Json := do
   | .inl response => return response
   | .inr connection =>
     if method_ == toJson "tools/list" then
-      let tools ← Prog.effect "listMcpTools" [connection]
-      return ← Prog.effect "jsonResponse" [toJson (200 : Nat), obj [("tools", tools)]]
+      drainCaller (fun _ => do let _ ← Prog.attempt "listMcpTools" [connection])
+        fun tools => do
+          let _ ← Prog.effect "jsonResponse" [toJson (200 : Nat), obj [("tools", tools)]]
+      return ← Prog.effect "callerServerCall" [connection, obj [("$fn", toJson "")], obj [("$fn", toJson "")]]
     if !truthy (field body "toolName") || !isStr (field body "toolName") then
       return ← refuse 400 "tools/call needs a toolName"
     let args ← Prog.effect "parseOr" [rpcSchema, field body "args", obj []]
     let started ← Prog.effect "Date.now"
-    let signal ← Prog.effect "AbortSignal.timeout" [toJson (30000 : Nat)]
-    let result ← Prog.effect "callMcpToolResult"
-      [connection, field body "toolName", args, obj [("abortSignal", signal)]]
-    let finished ← Prog.effect "Date.now"
-    let duration :=
-      match finished, started with
-      | .num a, .num b => toJson (a.mantissa - b.mantissa)
-      | _, _ => .null
-    Prog.effect "jsonResponse"
-      [toJson (200 : Nat), obj [("result", result), ("durationMs", duration)]]
-
-/-- JavaScript `<` on strings, by code unit, for ids that are ASCII. -/
-private def strLt (left right : String) : Bool := decide (left < right)
-
-private def insertBy (lt : Json → Json → Bool) (item : Json) : List Json → List Json
-  | [] => [item]
-  | head :: rest =>
-    if lt item head then item :: head :: rest else head :: insertBy lt item rest
-
-/-- A stable sort: an element goes after those it does not sort before. -/
-private def stableSort (lt : Json → Json → Bool) (values : List Json) : List Json :=
-  values.foldl (fun sorted item => insertBy lt item sorted) []
-
-/-- `liveSince ?? Infinity` ordering. A value with none never sorts before one with. -/
-private def liveBefore (left right : Json) : Bool :=
-  let leftSince := field left "liveSince"
-  let rightSince := field right "liveSince"
-  if nil leftSince then false
-  else if nil rightSince then true
-  else numGt rightSince leftSince
-
-private def enabledAgents (record host : Json) : List Json → Prog (List Json)
-  | [] => pure []
-  | agent :: rest => do
-    let sandboxes := field (field agent "config") "sandboxes"
-    if !(items sandboxes).contains (field host "sandboxId") then
-      return ← enabledAgents record host rest
-    let enabled ← Prog.effect "isToolEnabled"
-      [field (field (field agent "config") "mcp") (str (field record "serverId"))]
-    let others ← enabledAgents record host rest
-    return if truthy enabled then agent :: others else others
+    drainCaller
+      (fun _ => do
+        let signal ← Prog.effect "AbortSignal.timeout" [toJson (30000 : Nat)]
+        let _ ← Prog.attempt "callMcpToolResult"
+          [connection, field body "toolName", args, obj [("abortSignal", signal)]])
+      fun result => do
+        let finished ← Prog.effect "Date.now"
+        let duration :=
+          match finished, started with
+          | .num a, .num b => toJson (a.mantissa - b.mantissa)
+          | _, _ => .null
+        let _ ← Prog.effect "jsonResponse"
+          [toJson (200 : Nat), obj [("result", result), ("durationMs", duration)]]
+    Prog.effect "callerServerCall" [connection, obj [("$fn", toJson "")], obj [("$fn", toJson "")]]
 
 /-- `explorerSandboxTarget`. -/
 private def explorerSandboxTarget (call : Json) : Prog Json := do
@@ -350,7 +384,7 @@ private def explorerSandboxTarget (call : Json) : Prog Json := do
   if field record "transport" != toJson "machine" then
     return Twin.undefinedJson
   let _ ← Prog.effect "getStorage"
-  let sandboxes ← Prog.effect "storage.sandboxConfigs.list" [accountId]
+  let sandboxes ← Prog.effect "getStorage().sandboxConfigs.list" [accountId]
   let host? := (items sandboxes).find? fun sandbox =>
     field sandbox "name" == field record "sandbox" && field sandbox "stageId" == field record "stageId"
   match host? with
@@ -358,12 +392,8 @@ private def explorerSandboxTarget (call : Json) : Prog Json := do
   | some host =>
     if field (field host "config") "provider" != toJson "lambda" then
       return Twin.undefinedJson
-    let agents ← Prog.effect "storage.agents.listForStage"
-      [accountId, field record "projectId", field record "stageId"]
-    let chosen ← enabledAgents record host (items agents)
-    drainSilent
-    let ordered := stableSort
-      (fun left right => strLt (str (field left "agentId")) (str (field right "agentId"))) chosen
+    let ordered := (items (Twin.callArg call 2)).filter fun agent =>
+      (items (field (field agent "config") "sandboxes")).contains (field host "sandboxId")
     let outcomes ← Prog.all (ordered.map fun agent =>
       ("agentSandboxCandidate", [accountId, record, agent, host]))
     let candidates ← outcomes.mapM fun outcome =>
@@ -472,6 +502,8 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/clientError.ts#clientErrorData" clientErrorData,
    Twin.traced "apps/core/src/accounts/mcp-service.ts#handleMcpServiceRpc" handleMcpServiceRpc,
    Twin.traced "apps/core/src/accounts/mcp-service.ts#explorerSandboxTarget" explorerSandboxTarget,
+   Twin.traced "apps/core/src/accounts/mcp-service.ts#connectedAgents" connectedAgents,
+   Twin.traced "apps/core/src/accounts/mcp-service.ts#agentConnection" agentConnection,
    Twin.traced "packages/convex/model/agentConfigCodec.ts#pruneEmpty" pruneEmpty,
    Twin.traced "packages/convex/model/agentRules.ts#assertAgentRuntimeRefs" assertAgentRuntimeRefs,
    Twin.traced (harness ++ "mcp-tasks.ts#createTaskServer") createTaskServer,

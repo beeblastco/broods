@@ -830,9 +830,12 @@ private def workspaceSandboxLimits (call : Json) : Prog Json := do
 
 private def normalizeCreateAccountInput (call : Json) : Prog Json := do
   let input ← parseRecord (Twin.callArg call 0)
-  if !truthy input then return ← Prog.throwError "Error" "Request body must include username"
+  let refuse := fun (message : String) => do
+    let error ← Prog.effect "new ClientError" [toJson message]
+    (.fail error : Prog Json)
+  if !truthy input then return ← refuse "Request body must include username"
   if (props input).any (·.1 == "config") then
-    return ← Prog.throwError "Error" "Agent config is created through /v1/agents"
+    return ← refuse "Agent config is created through /v1/agents"
   let username ← Prog.effect "requireString" [field input "username", toJson "username"]
   let description ← Prog.effect "optionalString" [field input "description", toJson "description"]
   return obj ([("username", username)] ++ if truthy description then [("description", description)] else [])

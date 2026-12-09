@@ -74,11 +74,11 @@ private def resolveOauth (call : Json) : Prog Json := do
   for key in ["clientId", "clientSecret", "refreshToken"] do
     let value := field merged key
     if undef value || value == toJson "" then
-      return ← Prog.throwError "Error" s!"config.mcp.{text (field record "serverId")} oauth is missing {key}"
+      return ← failClient s!"config.mcp.{text (field record "serverId")} oauth is missing {key}"
     let placeholder := Js.Re.seqs [.lit "${", .any (fun c => 'A' ≤ c && c ≤ 'Z'),
       .star (.any (fun c => ('A' ≤ c && c ≤ 'Z') || Js.isAsciiDigit c || c == '_')) true, .lit "}"]
     if Js.Re.test placeholder (text value) then
-      return ← Prog.throwError "Error"
+      return ← failClient
         ("config.mcp." ++ text (field record "serverId") ++ " oauth " ++ key ++
          " still carries a ${NAME} ref; set it in the agent config so it resolves at sync")
     result := Js.set result key value
@@ -1269,7 +1269,7 @@ private def mcpConnection (call : Json) : Prog Json := do
   let server := text (field record "serverId")
   match (Js.entries headers).find? (fun entry => Js.Re.test placeholder (text entry.2)) with
   | some (name, _) =>
-    return ← Prog.throwError "Error"
+    return ← failClient
       ("config.mcp." ++ server ++ " header " ++ name ++
        " still carries a ${NAME} ref; set it in the agent config so it resolves at sync")
   | none => pure ()
@@ -1277,7 +1277,7 @@ private def mcpConnection (call : Json) : Prog Json := do
   if truthy oauth then
     let authorization ← Prog.effect "authorizationHeaderName" [headers]
     if !undef authorization then
-      return ← Prog.throwError "Error"
+      return ← failClient
         s!"config.mcp.{server} sets both an {text authorization} header and oauth; oauth mints that header itself"
   let credential :=
     if field record "transport" == toJson "hosted" && !undef credentialValue then

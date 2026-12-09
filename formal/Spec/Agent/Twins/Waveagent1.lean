@@ -715,10 +715,18 @@ private def findCompaction (entries : List Json) : Prog Json := do
       if truth found then return toJson entry
   pure (toJson (-1 : Int))
 
-private def toRuntimeAgentConfig (call : Json) : Prog Json := do
-  let keys := ["agent", "harness", "model", "policy", "provider", "sandbox", "sandboxes", "workspaces", "session", "hooks", "tools", "mcp", "denyTools", "skills", "subagent", "scheduler", "browser", "policies", "publicAccess", "allowRunOverrides"]
+/-- `RUNTIME_CONFIG_KEYS` in `packages/convex/model/agentRules.ts`. -/
+private def runtimeConfigKeys : List String :=
+  ["agent", "harness", "model", "transcription", "policy", "provider", "sandbox", "sandboxes",
+   "workspaces", "session", "hooks", "tools", "mcp", "denyTools", "skills", "subagent", "scheduler",
+   "browser", "policies", "publicAccess", "allowRunOverrides"]
+
+private def runtimeConfigBranches (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
-  let selected := obj (keys.map fun k => (k, field config k))
+  return obj (runtimeConfigKeys.map fun k => (k, field config k))
+
+private def toRuntimeAgentConfig (call : Json) : Prog Json := do
+  let selected ← Prog.effect "runtimeConfigBranches" [Twin.callArg call 0]
   Prog.effect "normalizeAgentConfig" [selected, obj [], Json.mkObj [("$opaque", toJson "ZodMiniObject"), ("$fields", obj [("type", toJson "object")])]]
 
 private def steerHarnessTurn (call : Json) : Prog Json := do
@@ -763,6 +771,7 @@ private def callerTwins : List Twin :=
    Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#openCodeVariants" openCodeVariants,
    Twin.traced "apps/core/src/harness/session.ts#findLatestCompactionSummaryIndex" (fun c => findCompaction (arr (Twin.callArg c 0))),
    Twin.traced "apps/core/src/shared/domain/agent-config.ts#toRuntimeAgentConfig" toRuntimeAgentConfig,
+   Twin.traced "packages/convex/model/agentRules.ts#runtimeConfigBranches" runtimeConfigBranches,
    Twin.traced "apps/core/src/shared/domain/agent-config.ts#toChannelRuntimeAgentConfig" (fun c => do
      let config := Twin.callArg c 0
      let runtime ← Prog.effect "toRuntimeAgentConfig" [config]
