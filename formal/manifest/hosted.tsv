@@ -16,6 +16,7 @@ apps/lambda/child-runner.mjs	decision	open	Spec.Hosted.Model	formal/replay/hoste
 apps/lambda/handler.mjs	decision	open	Spec.Hosted.Model	formal/replay/hosted.test.ts	loaderKey and terminal_encoder_agrees; actual prefix checker replayed. OPEN: warm reuse/retirement; byte-chunk terminal forwarding; process/env/bundle lifecycle.
 apps/lambda/sandbox-log-forwarder.mjs	adapter	contract	Spec.Hosted.Contracts.LogExport		External endpoint/provider contract only; adapter cache/selection/redaction internals are not proved.
 packages/convex/model/mcp.ts	decision	open	Spec.Hosted.Model	formal/replay/hosted.test.ts	Cross-field assertMcpRow replayed. OPEN: complete normalization grammar/order; headers/env refs; OAuth fields; upload/source constraints; storage key.
+packages/convex/model/mcpSignIn.ts	glue	excluded			One constant, the token claim that names the org an MCP client picked; nothing to model.
 packages/convex/model/skillLimits.ts	glue	excluded			Constant/schema/tool wrapping and tool-name formatting; no execution decision claimed.
 packages/convex/model/skillRules.ts	decision	open	Spec.Hosted.Model	formal/replay/hosted.test.ts	skillPath replayed; skillName modelled. OPEN: Unicode trim; description/XML validation; simple YAML grammar; GitHub URL validation/encoding.
 apps/core/src/harness/mcp/authkit.ts	decision	open			Added by #1435. No model or twin yet: AuthKit token checks and protected-resource metadata remain.
