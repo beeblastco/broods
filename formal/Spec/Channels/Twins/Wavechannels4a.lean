@@ -122,7 +122,8 @@ private def whatsAppInbound (c : Json) : Prog Json := do
   let attachments := Twin.field parsed "attachments"
   return obj ([("eventId", .str ("whatsapp:" ++ text (get message "id"))),
       ("conversationKey", threadId), ("channelName", .str "whatsapp"), ("content", a c 3),
-      ("identity", obj ([("channelId", sender), ("userId", sender)] ++ named)),
+      ("identity", obj ([("workspaceRef", get raw "phoneNumberId"), ("channelId", sender),
+        ("userId", sender)] ++ named)),
       ("source", obj ([("messageId", get message "id"),
         ("phoneNumberId", get raw "phoneNumberId"), ("threadId", threadId),
         ("userWaId", sender)] ++ named))] ++

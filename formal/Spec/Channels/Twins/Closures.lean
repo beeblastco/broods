@@ -238,7 +238,7 @@ private def telegramQuestionClick (call callback updateId : Json) : Prog Json :=
        ("message_id", get message "message_id"),
        ("reply_markup", Json.mkObj [("inline_keyboard", .arr #[])])]]
   let parsed ← telegramParseMessage call message
-  let envelope ← Prog.effect "telegramEnvelope" [message, parsed, get callback "from"]
+  let envelope ← Prog.effect "telegramEnvelope" [message, parsed, get callback "from", mod call "botId"]
   return Json.mkObj
     [("kind", .str "message"), ("redelivers", .bool true),
      ("message", object
@@ -279,7 +279,7 @@ private def telegramParse (call : Json) : Prog Json := do
   let attachments ← Prog.effect "telegramAttachments"
     [mod call "transport", get message "sticker", parsed]
   let commandToken ← Prog.effect "telegramCommandToken" [message, botUsername]
-  let envelope ← Prog.effect "telegramEnvelope" [message, parsed, get message "from"]
+  let envelope ← Prog.effect "telegramEnvelope" [message, parsed, get message "from", mod call "botId"]
   let body ←
     if isTruthy (get message "sticker") then Prog.effect "stickerText" [get message "sticker"]
     else pure (Twin.field parsed "text")
@@ -455,7 +455,8 @@ private def zaloParse (call : Json) : Prog Json := do
         ("channelName", .str "zalo"),
         ("content", get media "text"),
         ("attachments", if hasAttachments then attachments else undef),
-        ("identity", object [("channelId", chatId), ("userId", senderId), ("userName", named)]),
+        ("identity", object [("workspaceRef", if isTruthy (mod call "botId") then mod call "botId" else undef),
+          ("channelId", chatId), ("userId", senderId), ("userName", named)]),
         ("source", object
           [("chatId", chatId), ("chatType", chatType), ("messageId", messageId),
            ("senderId", senderId), ("eventName", .str eventName), ("senderName", named),
@@ -1098,7 +1099,8 @@ private def twilioParse (call : Json) : Prog Json := do
         ("conversationKey", Twin.field parsed "threadId"), ("channelName", .str "twilio"),
         ("content", Twin.field parsed "text"),
         ("attachments", if hasAttachments then attachments else undef),
-        ("identity", object [("channelId", get payload "from"), ("userId", get payload "from")]),
+        ("identity", object [("workspaceRef", get payload "to"), ("channelId", get payload "from"),
+          ("userId", get payload "from")]),
         ("source", object
           [("from", get payload "from"), ("messageSid", get payload "messageSid"),
            ("to", get payload "to")])])]

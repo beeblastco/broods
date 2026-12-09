@@ -714,6 +714,13 @@ private def scalarText (v : Json) : String :=
   | .str s => s
   | other => other.compress
 
+/-- `botIdFromToken`: `/^(\d+):/`, the numeric id before a `<botId>:<secret>` token's colon. -/
+private def botIdFromTokenValue (c : Json) : Json :=
+  let token := (text (a c 0)).toList
+  let id := token.takeWhile Char.isDigit
+  if !id.isEmpty && (token.drop id.length).head? == some ':' then .str (String.ofList id)
+  else Twin.undefinedJson
+
 private def telegramEnvelopeValue (c : Json) : Json :=
   let message := a c 0
   let parsed := a c 1
@@ -724,7 +731,8 @@ private def telegramEnvelopeValue (c : Json) : Json :=
     ("source", obj [("chatId", chatId), ("messageId", Twin.field parsed "id"),
       ("messageThreadId", topic), ("threadId", Twin.field parsed "threadId"),
       ("fromUserId", get sender "id"), ("fromUsername", get sender "username")]),
-    ("identity", obj [("channelId", .str (scalarText chatId)),
+    ("identity", obj [("workspaceRef", if live (a c 3) then a c 3 else Twin.undefinedJson),
+      ("channelId", .str (scalarText chatId)),
       ("threadId", if topic == Twin.undefinedJson then topic else .str (scalarText topic)),
       ("userId", if live (get sender "id") then .str (scalarText (get sender "id")) else Twin.undefinedJson),
       ("userName", if live (get sender "username") then get sender "username" else Twin.undefinedJson)])]
@@ -1039,6 +1047,7 @@ private def fourthTwins : List Twin := [
   Twin.traced (forwarder "backoff" "backoffDelayMs") backoff,
   pureTwin (core "discord-channel" "discordStickers") (fun c => discordStickersValue (a c 0)),
   pureTwin (core "telegram-channel" "telegramEnvelope") telegramEnvelopeValue,
+  pureTwin (core "channels" "botIdFromToken") botIdFromTokenValue,
   Twin.traced (core "telegram-channel" "withReplyContext") (fun c =>
     if a c 1 == Twin.undefinedJson then pure (a c 0)
     else if (jsTrim (text (Twin.field (a c 1) "text"))).isEmpty then pure (a c 0)
