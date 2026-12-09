@@ -509,6 +509,7 @@ interface TaskListPaneProps {
   emptyMessage: string;
   canLoadMore: boolean;
   loadingOlder: boolean;
+  retryOlder: boolean;
   onLoadMore: () => void;
 }
 
@@ -654,8 +655,8 @@ export function TracingPanel({
   );
   const remaining = groups.length - visibleGroups.length;
   const loadMore = useCallback((): void => {
-    setVisibleCount((count) => count + PAGE_SIZE);
-    if (remaining === 0) loadOlder();
+    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    else loadOlder();
   }, [remaining, loadOlder]);
   // Older pages load on their own while the list end is in view, so the list reads as loading.
   const listHistory = hasOlder && history === "loaded" ? "loading" : history;
@@ -1001,11 +1002,12 @@ export function TracingPanel({
               : "No loaded tasks match the current filters."
           }
           canLoadMore={
+            status === "live" &&
             history !== "loading" &&
-            history !== "failed" &&
-            (remaining > 0 || hasOlder)
+            (remaining > 0 || (hasOlder && history !== "failed"))
           }
           loadingOlder={history === "loading"}
+          retryOlder={hasOlder && history === "failed" && remaining === 0}
           onLoadMore={loadMore}
         />
 
@@ -2688,6 +2690,7 @@ function TaskListPane({
   emptyMessage,
   canLoadMore,
   loadingOlder,
+  retryOlder,
   onLoadMore,
 }: TaskListPaneProps): React.JSX.Element {
   const watchEnd = useCallback(
@@ -2695,7 +2698,7 @@ function TaskListPane({
       if (!el || rail || !canLoadMore) return undefined;
       // A new observer reports at once, so each finished page re-checks the end is still in view.
       const observer = new IntersectionObserver(
-        (entries) => {
+        (entries): void => {
           if (!entries.some((entry) => entry.isIntersecting)) return;
           observer.disconnect();
           onLoadMore();
@@ -2759,6 +2762,20 @@ function TaskListPane({
         <p className="px-3 py-2 text-center text-xs text-muted-foreground">
           Loading older tasks…
         </p>
+      )}
+      {!rail && retryOlder && (
+        <div className="flex justify-center px-3 py-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            tone="muted"
+            onClick={onLoadMore}
+            className="cursor-pointer"
+          >
+            Retry older tasks
+          </Button>
+        </div>
       )}
       <div ref={watchEnd} className="h-px" />
     </div>

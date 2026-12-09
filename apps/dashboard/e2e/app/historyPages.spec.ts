@@ -454,7 +454,7 @@ test("a live span between history chunks keeps its loaded trace", async ({
   ).toBeVisible();
 });
 
-test("the task list walks back empty history pages by itself", async ({
+test("the task list walks back empty history pages by itself and retries a failed one", async ({
   page,
 }) => {
   const traceId = "f".repeat(32);
@@ -467,6 +467,7 @@ test("the task list walks back empty history pages by itself", async ({
       else pages.push(request.range);
       const older = request.range.to - 3_600_000;
       const found = pages.length === 3;
+      const failed = pages.length === 2;
       socket.send(
         JSON.stringify({
           type: "backfill",
@@ -487,12 +488,15 @@ test("the task list walks back empty history pages by itself", async ({
                 },
               ]
             : [],
-          ...(found ? {} : { nextTo: older }),
+          ...(found || failed ? {} : { nextTo: older }),
+          ...(failed ? { error: "Tempo search timed out" } : {}),
         }),
       );
     });
   });
   await page.goto(`/${readProjectId()}/dashboard?tab=tracing&range=7d`);
+  await page.getByRole("button", { name: "Retry older tasks" }).click();
   await expect(page.locator(`#task-${traceId}`)).toBeVisible();
   expect(pages).toHaveLength(3);
+  expect(pages[2]).toEqual(pages[1]);
 });
