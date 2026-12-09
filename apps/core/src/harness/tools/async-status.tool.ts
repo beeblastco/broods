@@ -190,7 +190,7 @@ function sandboxForNamespace(
   )?.sandbox;
 }
 
-function sandboxJobRef(input: unknown): SandboxJobRef | undefined {
+export function sandboxJobRef(input: unknown): SandboxJobRef | undefined {
   if (!input || typeof input !== "object") return undefined;
   const record = input as Record<string, unknown>;
   if (

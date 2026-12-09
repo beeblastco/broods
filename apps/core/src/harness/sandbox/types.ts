@@ -193,6 +193,8 @@ export interface SandboxExecutor {
   jobStatus?(request: SandboxJobRequest): Promise<SandboxJobStatus>;
   jobLogs?(request: SandboxJobRequest): Promise<SandboxJobLogs>;
   stopJob?(request: SandboxJobRequest): Promise<SandboxJobStatus>;
+  // A job's callback arrived: a provider that holds its sandbox up for running jobs lets go.
+  jobFinished?(request: SandboxJobRequest): Promise<void>;
   // Idempotent. With `expectedExternalId` the row drops only while it still names that
   // machine, so a key re-claimed meanwhile keeps its replacement.
   release?(request: SandboxReleaseRequest): Promise<void>;

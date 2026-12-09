@@ -3199,6 +3199,55 @@ describe("createSandboxExecutor", () => {
     expect(daytonaCreateMock).not.toHaveBeenCalled();
   });
 
+  it("restores Daytona's idle stop when a job's callback reports it finished", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    daytonaIdleExpiry = undefined;
+    const answer = (stdout: string) => async () => ({
+      reason: "exited",
+      exitCode: 0,
+      stdout: stdout,
+      stderr: "",
+      output: stdout,
+    });
+    daytonaRunMock
+      .mockImplementationOnce(answer("0\n"))
+      .mockImplementationOnce(answer("0\n"));
+
+    await createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+    }).jobFinished({ jobId: "job_1", reservationKey: "reservation-1" });
+
+    expect(daytonaUpdateLifecycleMock).toHaveBeenCalledWith({
+      idleExpirySeconds: 900,
+      onIdleTimeout: "stop",
+    });
+  });
+
+  it("refuses to forget a Daytona Cloud sandbox for a config that kept apiUrl", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await expect(
+      createSandboxExecutor({
+        provider: "daytona",
+        persistent: true,
+        options: {
+          apiKey: "self-hosted-key",
+          apiUrl: "https://daytona.example",
+        },
+      }).release({
+        reservationKey: "reservation-1",
+        expectedExternalId: "sbx_cloud1",
+      }),
+    ).rejects.toThrow("cannot release a Daytona Cloud sandbox");
+    expect(daytonaDeleteMock).not.toHaveBeenCalled();
+  });
+
   it("forgets, without calling Daytona, a sandbox whose config kept apiUrl", async () => {
     const {
       createSandboxExecutor,
