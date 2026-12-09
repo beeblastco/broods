@@ -1917,6 +1917,7 @@ function missingHarnessRole(
       modelIdentityFromModelConfig(agentConfig),
     ),
     agentConfig,
+    false,
   );
   // The reply the prompt starts after, and the ask the run's trace shows as its input.
   if (!messages.slice(0, -1).some((message) => message.role === "assistant")) {

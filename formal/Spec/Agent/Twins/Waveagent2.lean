@@ -810,7 +810,9 @@ private def pruneSessionMessages (call : Json) : Prog Json := do
   let input ←
     if retains then pure model
     else do
-      let marked ← Prog.effect "withPrunedCallsMarked" [model, prunedBefore]
+      let marked ←
+        if Twin.callArg call 2 == toJson false || approvalResume then pure model
+        else Prog.effect "withPrunedCallsMarked" [model, prunedBefore]
       Prog.effect "withToolImagesKept" [marked, prunedBefore]
   Prog.effect "pruneMessages"
     [obj [("messages", input), ("reasoning", toJson "none"),

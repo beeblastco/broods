@@ -884,7 +884,7 @@ def missingHarnessRole (call : Json) : Prog Json := do
   let active ← Prog.effect "projectActiveConversationEntries" [Twin.callArg call 0]
   let model ← Prog.effect "modelIdentityFromModelConfig" [config]
   let projected ← Prog.effect "projectEntriesToMessages" [active, model]
-  let messages := items (← Prog.effect "pruneSessionMessages" [projected, config])
+  let messages := items (← Prog.effect "pruneSessionMessages" [projected, config, toJson false])
   let hasRole (list : List Json) (role : String) : Bool :=
     list.any fun message => isStr (field message "role") role
   if !hasRole messages.dropLast "assistant" then return toJson "assistant"

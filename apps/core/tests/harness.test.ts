@@ -2068,7 +2068,7 @@ describe("runAgentLoop", () => {
         content: [
           {
             type: "text",
-            text: '[ran bash {"command":"make"}; call and result pruned from history]',
+            text: '[called bash {"command":"make"}; call and result pruned from history]',
           },
           { type: "text", text: "The build passes." },
         ],

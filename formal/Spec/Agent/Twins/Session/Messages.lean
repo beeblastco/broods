@@ -390,9 +390,10 @@ def withToolImagesKept (messages : List Json) (prunedBefore : Int) : List Json :
 /-- `prunedCallMarker`: the line a pruned call leaves in its reply. -/
 def prunedCallMarker (part : Json) : Json :=
   let input := if has part "input" then stringify 64 (get part "input") else ""
-  let shown := if Js.length input > 120 then Js.take input 120 ++ "..." else input
+  let shown :=
+    if input.length > 120 then String.ofList (input.toList.take 120) ++ "..." else input
   Json.mkObj [("type", "text"), ("text", .str
-    ("[ran " ++ template (get part "toolName") ++ " " ++ shown ++
+    ("[called " ++ template (get part "toolName") ++ " " ++ shown ++
       "; call and result pruned from history]"))]
 
 /-- `withPrunedCallsMarked`: marks calls before `prunedBefore` that no tail part names. -/
@@ -411,7 +412,8 @@ def withPrunedCallsMarked (messages : List Json) (prunedBefore : Int) : List Jso
         else [part]).toArray)]
 
 /-- `pruneSessionMessages`. -/
-def pruneSessionMessages (messages : List Json) (agentConfig : Json) : List Json :=
+def pruneSessionMessages (messages : List Json) (agentConfig : Json) (mark : Bool := true) :
+    List Json :=
   let approvalResume :=
     match messages.getLast? with
     | some last => isToolApprovalResponse last
@@ -420,14 +422,14 @@ def pruneSessionMessages (messages : List Json) (agentConfig : Json) : List Json
   let model :=
     if approvalResume || retains then messages
     else removeEmptyMessages (stripReasoningParts messages)
-  let kept := if approvalResume then 2 else 1
+  let kept : Nat := if approvalResume then 2 else 1
   if get (get (get agentConfig "session") "pruning") "enabled" == .bool false then model
   else if retains then removeEmptyMessages model
   else
-    removeEmptyMessages
-      (pruneToolCalls kept (withToolImagesKept
-        (withPrunedCallsMarked model ((model.length : Int) - (kept : Int)))
-        ((model.length : Int) - (kept : Int))))
+    let prunedBefore := (model.length : Int) - (kept : Int)
+    let marked :=
+      if mark && !approvalResume then withPrunedCallsMarked model prunedBefore else model
+    removeEmptyMessages (pruneToolCalls kept (withToolImagesKept marked prunedBefore))
 
 /-- `missingHarnessRole`, composing the entry projection and pruning. -/
 def missingHarnessRole (entries : List Json) (agentConfig : Json) : Except String Json := do
@@ -441,7 +443,7 @@ def missingHarnessRole (entries : List Json) (agentConfig : Json) : Except Strin
       toJson (template (get model "provider") ++ "/" ++ template (get model "modelId"))
     else .null
   let projected ← projectEntriesToMessages active identity
-  let messages := pruneSessionMessages projected agentConfig
+  let messages := pruneSessionMessages projected agentConfig false
   if !messages.dropLast.any fun message => isRole message "assistant" then return .str "assistant"
   return if messages.any fun message => isRole message "user" then .null else .str "user"
 

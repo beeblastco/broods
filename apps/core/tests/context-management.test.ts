@@ -656,7 +656,7 @@ describe("session pruning", () => {
         content: [
           {
             type: "text",
-            text: "[ran shot {}; call and result pruned from history]",
+            text: "[called shot {}; call and result pruned from history]",
           },
         ],
       },
@@ -777,13 +777,91 @@ describe("session pruning", () => {
         content: [
           {
             type: "text",
-            text: '[ran bash {"shell":"ls"}; call and result pruned from history]',
+            text: '[called bash {"shell":"ls"}; call and result pruned from history]',
           },
         ],
       },
       messages[3],
       messages[4],
     ] as actualAi.ModelMessage[]);
+  });
+
+  it("marks only the calls it prunes, cut on code points", async () => {
+    const { pruneSessionMessages } = await import("../src/harness/pruning.ts");
+    const command = `${"a".repeat(107)}🐝b`;
+    const messages = [
+      { role: "user", content: "search and echo" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "search-1",
+            toolName: "web_search",
+            input: { query: "bees" },
+            providerExecuted: true,
+          },
+          {
+            type: "tool-result",
+            toolCallId: "search-1",
+            toolName: "web_search",
+            output: { type: "json", value: [] },
+          },
+          {
+            type: "tool-call",
+            toolCallId: "echo-1",
+            toolName: "bash",
+            input: { command: command },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "echo-1",
+            toolName: "bash",
+            output: { type: "text", value: "ok" },
+          },
+        ],
+      },
+      { role: "user", content: "thanks" },
+    ] as actualAi.ModelMessage[];
+
+    expect(pruneSessionMessages(messages, {})[1]).toEqual({
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: '[called web_search {"query":"bees"}; call and result pruned from history]',
+        },
+        {
+          type: "text",
+          text: `[called bash {"command":"${"a".repeat(107)}🐝...; call and result pruned from history]`,
+        },
+      ],
+    });
+    expect(pruneSessionMessages(messages, {}, false)).toEqual([
+      messages[0],
+      messages[3],
+    ] as actualAi.ModelMessage[]);
+    // The call whose result sits in the kept tail stays, unmarked.
+    expect(pruneSessionMessages(messages.slice(0, 3), {})[1]).toEqual({
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: '[called web_search {"query":"bees"}; call and result pruned from history]',
+        },
+        {
+          type: "tool-call",
+          toolCallId: "echo-1",
+          toolName: "bash",
+          input: { command: command },
+        },
+      ],
+    });
   });
 
   it("keeps approval tool calls when the latest message is an approval response", async () => {

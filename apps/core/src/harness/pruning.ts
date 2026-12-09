@@ -1,5 +1,6 @@
 import {
   pruneMessages,
+  type AssistantModelMessage,
   type ImagePart,
   type ModelMessage,
   type TextPart,
@@ -13,9 +14,12 @@ import { toolContentItems, type ToolContentPart } from "./tools/utils.ts";
 const NO_IMAGES: readonly ImagePart[] = [];
 const MARKED_INPUT_CHARS = 120;
 
+type AssistantPart = Exclude<AssistantModelMessage["content"], string>[number];
+
 export function pruneSessionMessages(
   messages: ModelMessage[],
   agentConfig: AgentConfig,
+  markPrunedCalls = true,
 ): ModelMessage[] {
   const approvalResume = hasPendingToolApprovalResponse(messages);
   const retainsReasoning = retainsReasoningParts(agentConfig);
@@ -31,14 +35,16 @@ export function pruneSessionMessages(
   }
 
   const prunedBefore = modelMessages.length - keptMessages;
+  // A marker after old reasoning would keep it, and an approval resume does not strip reasoning.
+  const marked =
+    markPrunedCalls && !approvalResume
+      ? withPrunedCallsMarked(modelMessages, prunedBefore)
+      : modelMessages;
 
   return pruneMessages({
     messages: retainsReasoning
       ? modelMessages
-      : withToolImagesKept(
-          withPrunedCallsMarked(modelMessages, prunedBefore),
-          prunedBefore,
-        ),
+      : withToolImagesKept(marked, prunedBefore),
     // Not `before-last-message`: older stored-item references would lose their reasoning.
     reasoning: "none",
     // A pruned tool call orphans its reasoning item on a stored-item provider.
@@ -83,15 +89,16 @@ export function isToolApprovalResponseMessage(
 
 // A reply whose calls vanish reads as made up to the model, so each pruned call leaves a line.
 function prunedCallMarker(part: ToolCallPart): TextPart {
-  const input = JSON.stringify(part.input) ?? "";
+  // Code points, so the cut never leaves a lone surrogate a provider rejects.
+  const input = Array.from(JSON.stringify(part.input) ?? "");
   const shown =
     input.length > MARKED_INPUT_CHARS
-      ? `${input.slice(0, MARKED_INPUT_CHARS)}...`
-      : input;
+      ? `${input.slice(0, MARKED_INPUT_CHARS).join("")}...`
+      : input.join("");
 
   return {
     type: "text",
-    text: `[ran ${part.toolName} ${shown}; call and result pruned from history]`,
+    text: `[called ${part.toolName} ${shown}; call and result pruned from history]`,
   };
 }
 
@@ -141,7 +148,7 @@ function withPrunedCallsMarked(
 
     return {
       ...message,
-      content: message.content.flatMap((part) =>
+      content: message.content.flatMap((part): AssistantPart[] =>
         part.type === "tool-call" && !keptCallIds.has(part.toolCallId)
           ? [prunedCallMarker(part), part]
           : [part],
