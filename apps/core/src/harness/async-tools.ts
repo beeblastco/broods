@@ -10,6 +10,7 @@ import {
   SWEPT_HANDBACKS,
 } from "@broods/convex/model/subagentResults";
 import type { JSONValue } from "ai";
+import { holdsRefusedKey } from "../shared/convex/keys.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logError, logInfo } from "../shared/log.ts";
 import {
@@ -92,10 +93,14 @@ export function completionToParentMessage(
     `toolName: ${completion.toolName}`,
     `status: ${completion.status}`,
   ].join("\n");
-  const resultParts =
+  const parts =
     completion.status === "completed" && completion.response !== undefined
       ? modelValueToUserParts(completion.response)
       : [];
+  // The message is queued as an ingress event, which Convex stores with its keys as they are.
+  const resultParts = holdsRefusedKey(parts)
+    ? [{ type: "text" as const, text: formatUnknown(completion.response) }]
+    : parts;
   const prefix = `Async tool result injected into parent conversation.\n${metadata}\n\nInput:\n${formatUnknown(completion.input)}\n\nResult:\n`;
 
   return {

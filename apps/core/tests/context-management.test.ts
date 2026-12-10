@@ -1176,6 +1176,25 @@ describe("stored item persistence", () => {
         meta: { note: "x".repeat(300 * 1024) },
       }),
     ],
+    // Options on the output, beside the value the cut measures.
+    [
+      "large output options",
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            output: {
+              type: "text",
+              value: "y".repeat(740 * 1024),
+              providerOptions: { meta: { note: "x".repeat(350 * 1024) } },
+            },
+          },
+        ],
+      },
+    ],
     // A provider-executed result rides the assistant message.
     [
       "a provider-executed result",

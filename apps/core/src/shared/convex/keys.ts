@@ -64,9 +64,11 @@ function escapedNames(value: object): string[] | undefined {
     return undefined;
   }
 
-  return Object.keys(value).length === names.length + 1 &&
+  const defined = Object.values(value).filter((field) => field !== undefined);
+
+  return defined.length === names.length + 1 &&
     new Set(names).size === names.length &&
-    names.every((_, index) => Object.hasOwn(value, `~${index}`))
+    names.every((_, index) => Reflect.get(value, `~${index}`) !== undefined)
     ? names
     : undefined;
 }

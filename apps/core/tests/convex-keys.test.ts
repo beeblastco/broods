@@ -17,6 +17,10 @@ describe("Convex key escape", () => {
     ["`~` keys beside a refused key", { "~": 1, "~0": 2, $eq: 3, tag: 4 }],
     ["an object already in the escaped shape", { "~": '["a"]', "~0": 1 }],
     [
+      "the escaped shape once undefined fields drop",
+      { $eq: 1, other: { "~": '["x"]', "~0": 1, missing: undefined } },
+    ],
+    [
       "nested refused keys",
       { $and: [{ a: { $or: [{ $eq: { $in: [1, { $gt: 2 }] } }] } }] },
     ],

@@ -64,6 +64,15 @@ private def outcomeSettlement (args : Json) : Json :=
     obj [("status", .str "failed"), ("error", field o "error")]
   else obj [("status", .str "completed"), ("result", storableOutcome args)]
 
+/-- Wraps a twin that escapes a paused outcome: a plain recording loses key order and lone
+surrogates, so such an outcome is outside the model. -/
+private def pausedEscapeTwin (run : Json → Json) (args : Json) : Json :=
+  let o := Twin.arg args 0
+  if field o "status" == .str "awaiting_approval" &&
+      (ConvexKeys.nameOrderLostIn 256 o || ConvexKeys.replacementIn 256 o) then
+    Twin.unsupported "a paused outcome whose key order or lone surrogate a plain recording loses"
+  else run args
+
 private def loadedSettlementResult (args : Json) : Json :=
   let r := Twin.arg args 0
   if field r "status" == .str "awaiting_approval" then ConvexKeys.restoredKeysIn 256 r else r
@@ -1598,7 +1607,7 @@ def twins : List Twin := [
   traced "harness/questions" "openWorkAfterRun" openWorkAfterRun,
   plain "harness/questions" "answersFromText" answersFromText,
   plain "harness/questions" "formatQuestionsText" formatQuestionsText,
-  plain "harness/ingress" "outcomeSettlement" outcomeSettlement,
+  plain "harness/ingress" "outcomeSettlement" (pausedEscapeTwin outcomeSettlement),
   plain "shared/nats" "consumerStartPolicy" consumerStartPolicy,
   plain "harness/questions" "answersFromChoice" answersFromChoice,
   plain "harness/run-finalizer" "rootSpanStatus" rootSpanStatus,
@@ -1643,7 +1652,7 @@ def twins : List Twin := [
     for row in items (field owed "page") do
       page := page ++ [← Prog.effect "loadedAsyncToolResult" [row]]
     return spread owed [("page", toJson page)]),
-  plain "harness/async-agent-result" "storableOutcome" storableOutcome,
+  plain "harness/async-agent-result" "storableOutcome" (pausedEscapeTwin storableOutcome),
   plain "harness/async-agent-result" "loadedSettlementResult" loadedSettlementResult,
   plain "harness/async-tool-result" "loadedAsyncToolResult" loadedAsyncToolResult,
   traced "harness/async-tool-result" "verifyAsyncToolCompletionToken" (fun c =>

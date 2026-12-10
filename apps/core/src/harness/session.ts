@@ -2237,7 +2237,9 @@ function withStorableToolResults<P extends StoredContentPart>(
   const rest = {
     ...message,
     content: parts.map((part) =>
-      part.type === "tool-result" ? { ...part, output: null } : part,
+      part.type === "tool-result"
+        ? { ...part, output: { ...part.output, value: null } }
+        : part,
     ),
   };
   const restBytes = convexBytes(escaped ? escapedKeys(rest) : rest);

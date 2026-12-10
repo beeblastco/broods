@@ -1773,7 +1773,9 @@ private def withStorableToolResults (call : Json) : Prog Json := do
   if results == 0 then return Twin.callArg call 1
   let escaped ← Prog.effect "holdsRefusedKey" [message]
   let rest := merge message (obj [("content", toJson (parts.map fun part =>
-    if isResult part then merge part (Json.mkObj [("output", .null)]) else part))])
+    if isResult part then
+      merge part (Json.mkObj [("output", merge (field part "output") (Json.mkObj [("value", .null)]))])
+    else part))])
   let measured ← if truth escaped then Prog.effect "escapedKeys" [rest] else pure rest
   let size ← Prog.effect "convexBytes" [measured]
   let .ok restBytes := size.getNat? | Prog.unsupported "a size that is not a natural number"
