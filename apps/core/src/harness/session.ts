@@ -118,8 +118,9 @@ const UNDELIVERED_OUTPUTS: ReadonlySet<string> = new Set([
 export const OWNER_CHECK_INTERVAL_MS = 2_000;
 // Under Convex's 1 MiB document cap, leaving room for the rest of the row.
 const STORED_TOOL_MESSAGE_BYTES = 768 * 1024;
-// Object keys Convex refuses: a leading `$` (tool inputs like `{"$startsWith": ...}`) or non-ASCII.
-const CONVEX_REFUSED_KEY = /^\$|[^\x20-\x7e]/;
+// Object keys Convex refuses: a leading `$` (tool inputs like `{"$startsWith": ...}`), a character
+// outside printable ASCII, or more than 1,024 characters.
+const CONVEX_REFUSED_KEY = /^\$|[^\x20-\x7e]|^.{1025}/s;
 
 export type RunTrigger = "cron";
 
@@ -2180,14 +2181,16 @@ function storedEventBatches(
   return batches;
 }
 
+// A `for...in` walk: `Object.entries` costs about 4x more on a large tool result.
 function holdsConvexRefusedKey(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(holdsConvexRefusedKey);
   if (typeof value !== "object" || value === null) return false;
+  for (const key in value) {
+    if (CONVEX_REFUSED_KEY.test(key)) return true;
+    if (holdsConvexRefusedKey(Reflect.get(value, key))) return true;
+  }
 
-  return Object.entries(value).some(
-    ([key, field]): boolean =>
-      CONVEX_REFUSED_KEY.test(key) || holdsConvexRefusedKey(field),
-  );
+  return false;
 }
 
 function loadedEvent(event: StoredConversationEvent): StoredConversationEvent {

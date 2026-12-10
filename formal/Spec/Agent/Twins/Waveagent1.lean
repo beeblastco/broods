@@ -53,6 +53,39 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   let configured := arr (field (field opts "configuredApprovals") "$map")
   return if configured.any (fun p => Twin.arg p 0 == toJson name) then approval else Twin.undefinedJson
 
+/-- A key Convex refuses: a leading `$`, a character outside printable ASCII, or over 1,024. -/
+private def convexRefusedKey (key : String) : Bool :=
+  key.startsWith "$" || key.any (fun c => c.toNat < 0x20 || c.toNat > 0x7e) ||
+    key.length > 1024
+
+private def holdsConvexRefusedKeyIn : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr items => items.any (holdsConvexRefusedKeyIn fuel)
+  | fuel + 1, value@(.obj _) =>
+    !undef value && (fields value).any fun (key, item) =>
+      key != "$keys" && key != "$fields" &&
+        (convexRefusedKey key || holdsConvexRefusedKeyIn fuel item)
+  | _ + 1, _ => false
+
+private def storableEvent (call : Json) : Prog Json := do
+  let event := Twin.callArg call 0
+  let message := field event "message"
+  let content := field message "content"
+  if str (field message "role") == "system" then return event
+  if !truth (← Prog.effect "holdsConvexRefusedKey" [content]) then return event
+  return merge event (obj [("message", merge message (obj [("content", toJson ([] : List Json))])),
+    ("contentJson", toJson (Twin.jsonStringify 256 content))])
+
+private def loadedEvent (event : Json) : Json :=
+  match field event "contentJson" with
+  | .str text =>
+    match Json.parse text with
+    | .ok content =>
+      merge (obj ((fields event).filter (·.1 != "contentJson")))
+        (obj [("message", merge (field event "message") (obj [("content", content)]))])
+    | .error _ => Twin.unsupported "contentJson that is not JSON"
+  | _ => event
+
 private def loadPages (key opts : Json) (backward : Bool) : Nat → Json → List (List Json) → Prog Json
   | 0, _, _ => Prog.unsupported "pagination exceeds 256 pages"
   | fuel + 1, cursor, pages => do
@@ -62,8 +95,9 @@ private def loadPages (key opts : Json) (backward : Bool) : Nat → Json → Lis
           ("role", field opts "role"), ("stopAtRole", field opts "stopAtRole")]
       else obj [("conversationKey", key), ("afterCursor", cursor)]
     let page ← Prog.effect "runtime.query" [toJson "listConversationEvents", args]
-    let entries := (arr (field page "page")).map fun row =>
-      obj [("createdAt", field row "cursor"), ("event", field row "event")]
+    let entries ← (arr (field page "page")).mapM fun row => do
+      let event ← Prog.effect "loadedEvent" [field row "event"]
+      pure (obj [("createdAt", field row "cursor"), ("event", event)])
     let pages := pages ++ [entries]
     if truth (field page "isDone") then
       return toJson ((if backward then pages.reverse else pages).flatten)
@@ -96,6 +130,10 @@ private def storedEventBatches (args : Json) : Json := Id.run do
   let mut batch : List Json := []
   let mut bytes := 0
   for entry in arr (Twin.arg args 0) do
+    let message := field (field entry "event") "message"
+    if str (field message "role") != "system" &&
+        holdsConvexRefusedKeyIn 256 (field message "content") then
+      return Twin.unsupported "a row stored as JSON text: a plain recording drops its key order"
     let size := entry.compress.toUTF8.size
     if !batch.isEmpty && (bytes + size > 8 * 1024 * 1024 || batch.length >= 8000) then
       batches := batches ++ [toJson batch]
@@ -1755,6 +1793,10 @@ def twins : List Twin :=
   batch4Twins ++ batch3Twins ++ batch2Twins ++ batch1Twins ++ extraTwins ++ leafTwins ++ callerTwins ++ [Twin.traced "apps/core/src/harness/policy.ts#compatibilityApprovalStatus" compatibilityApprovalStatus,
    Twin.traced "apps/core/src/harness/session.ts#Session.loadConversationEntries" loadConversationEntries,
    plain "apps/core/src/harness/session.ts#storedEventBatches" storedEventBatches,
+   plain "apps/core/src/harness/session.ts#holdsConvexRefusedKey"
+     (fun args => toJson (holdsConvexRefusedKeyIn 256 (Twin.arg args 0))),
+   plain "apps/core/src/harness/session.ts#loadedEvent" (fun args => loadedEvent (Twin.arg args 0)),
+   Twin.traced "apps/core/src/harness/session.ts#storableEvent" storableEvent,
    Twin.traced "apps/core/src/harness/chatgpt.ts#completedResponse" completedResponse,
    Twin.traced "apps/core/src/harness/session.ts#splitIngressEvents" splitIngressEvents,
    Twin.traced "apps/core/src/harness/session.ts#withUnwrittenRows"
