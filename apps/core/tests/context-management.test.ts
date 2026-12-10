@@ -1076,7 +1076,7 @@ describe("stored item persistence", () => {
   it("stores a tool input key Convex refuses and replays it unchanged", async () => {
     const { runtime } = await import("../src/shared/convex/runtime.ts");
     const originalMutate = runtime.mutate.bind(runtime);
-    const filters = { folder: { $startsWith: "documents/papers/" } };
+    const filters = { folder: { $startsWith: "documents/papers/" }, "~tag": 1 };
     const step: ModelMessage[] = [
       {
         role: "assistant",
@@ -1118,6 +1118,7 @@ describe("stored item persistence", () => {
     } finally {
       runtime.mutate = originalMutate;
     }
+    expect(JSON.stringify(stored)).toContain('"~%24startsWith":');
     const history = await stubHistory([
       row({ role: "user", content: "search" }),
       ...stored,

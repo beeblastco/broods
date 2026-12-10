@@ -177,8 +177,7 @@ def Twin.moduleValue (call : Json) (name : String) : Json :=
   (((call.getObjVal? "module").toOption.bind fun table => (table.getObjVal? name).toOption)).getD
     Twin.undefinedJson
 
-/-- `JSON.stringify`, using the key order recorded in `$keys`. Without it keys come out sorted. A
-leading `$$` is the recorder's escape of a real `$`. -/
+/-- `JSON.stringify`, using the key order recorded in `$keys`. Without it keys come out sorted. -/
 def Twin.jsonStringify : Nat → Json → String
   | 0, _ => "null"
   | fuel + 1, value =>
@@ -191,8 +190,7 @@ def Twin.jsonStringify : Nat → Json → String
       let parts := order.filterMap fun key =>
         match key != "$keys" && key != "$fields", value.getObjVal? key with
         | true, .ok item =>
-          let name := if key.startsWith "$$" then key.drop 1 else key
-          some (Json.compress (toJson name) ++ ":" ++ Twin.jsonStringify fuel item)
+          some (Json.compress (toJson key) ++ ":" ++ Twin.jsonStringify fuel item)
         | _, _ => none
       "{" ++ ",".intercalate parts ++ "}"
     | other => other.compress

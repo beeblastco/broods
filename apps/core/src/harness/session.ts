@@ -118,9 +118,9 @@ const UNDELIVERED_OUTPUTS: ReadonlySet<string> = new Set([
 export const OWNER_CHECK_INTERVAL_MS = 2_000;
 // Under Convex's 1 MiB document cap, leaving room for the rest of the row.
 const STORED_TOOL_MESSAGE_BYTES = 768 * 1024;
-// Object keys Convex refuses: a leading `$` (tool inputs like `{"$startsWith": ...}`), a character
-// outside printable ASCII, or more than 1,024 characters.
-const CONVEX_REFUSED_KEY = /^\$|[^\x20-\x7e]|^.{1025}/s;
+// Keys stored as `~` + encodeURIComponent(key). Convex refuses a leading `$` (tool inputs like
+// `{"$startsWith": ...}`) or a character outside printable ASCII; a leading `~` marks the escape.
+const ESCAPED_KEY = /^[$~]|[^\x20-\x7e]/;
 
 export type RunTrigger = "cron";
 
@@ -223,8 +223,8 @@ interface StoredEventBase {
   metadata?: unknown;
   // `provider/modelId` of an assistant row: its reasoning and item ids replay to it alone.
   model?: string;
-  // The message content as JSON text, stored with `content: []` when it holds a key Convex refuses.
-  contentJson?: string;
+  // Set when the message's keys that match ESCAPED_KEY are stored escaped.
+  escapedKeys?: true;
 }
 
 interface MessageProducer {
@@ -2181,40 +2181,65 @@ function storedEventBatches(
   return batches;
 }
 
+// Walks what renamedKeys renames. Convex drops a field set to `undefined`, so its key is no reason.
 // A `for...in` walk: `Object.entries` costs about 4x more on a large tool result.
-function holdsConvexRefusedKey(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(holdsConvexRefusedKey);
-  if (typeof value !== "object" || value === null) return false;
+function holdsEscapedKey(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(holdsEscapedKey);
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    return false;
+  }
   for (const key in value) {
-    if (CONVEX_REFUSED_KEY.test(key)) return true;
-    if (holdsConvexRefusedKey(Reflect.get(value, key))) return true;
+    const item: unknown = Reflect.get(value, key);
+    if (item === undefined) continue;
+    if (ESCAPED_KEY.test(key) || holdsEscapedKey(item)) return true;
   }
 
   return false;
 }
 
 function loadedEvent(event: StoredConversationEvent): StoredConversationEvent {
-  if (event.contentJson === undefined) return event;
-  const { contentJson, ...stored } = event;
+  if (!event.escapedKeys) return event;
+  const { escapedKeys: _escapedKeys, ...stored } = event;
 
-  return {
-    ...stored,
-    message: { ...stored.message, content: JSON.parse(contentJson) },
-  };
+  return { ...stored, message: renamedKeys(stored.message, false) };
+}
+
+// Escapes or restores the keys of plain objects. Values stay as they are, `Uint8Array` included.
+function renamedKeys<T>(value: T, escape: boolean): T {
+  if (Array.isArray(value)) {
+    return value.map((item: unknown) => renamedKeys(item, escape)) as T;
+  }
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  ) {
+    return value;
+  }
+  const entries = Object.entries(value).map(([key, item]) => {
+    let name = key;
+    if (escape && ESCAPED_KEY.test(key)) name = `~${encodeURIComponent(key)}`;
+    if (!escape && key.startsWith("~")) name = decodeURIComponent(key.slice(1));
+
+    return [name, renamedKeys(item, escape)];
+  });
+
+  return Object.fromEntries(entries) as T;
 }
 
 function storableEvent(
   event: StoredConversationEvent,
 ): StoredConversationEvent {
-  const { message } = event;
-  if (message.role === "system" || !holdsConvexRefusedKey(message.content)) {
-    return event;
-  }
+  if (!holdsEscapedKey(event.message)) return event;
 
   return {
     ...event,
-    message: { ...message, content: [] },
-    contentJson: JSON.stringify(message.content),
+    message: renamedKeys(event.message, true),
+    escapedKeys: true,
   };
 }
 
