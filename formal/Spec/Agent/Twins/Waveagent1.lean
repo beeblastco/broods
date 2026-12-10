@@ -80,11 +80,12 @@ private def renamedKeysIn (escape : Bool) : Nat → Json → Json
     Json.mkObj (kvs.toList.map fun (key, item) => (renamedKey escape key, renamedKeysIn escape fuel item))
   | _ + 1, value => value
 
-/-- `storableEvent` over a plain recording. -/
+/-- `storableEvent` over a plain recording. Raw JSON has no undefined marker, so fields are set as
+they are. -/
 private def storedEvent (event : Json) : Json :=
   let message := field event "message"
   if !holdsRefusedKeyIn 256 message then event
-  else merge event (obj [("message", renamedKeysIn true 256 message), ("escapedKeys", toJson true)])
+  else (event.setObjVal! "message" (renamedKeysIn true 256 message)).setObjVal! "escapedKeys" (toJson true)
 
 private def storableEvent (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
@@ -93,10 +94,11 @@ private def storableEvent (call : Json) : Prog Json := do
   let renamed ← Prog.effect "renamedKeys" [message, toJson true]
   return merge event (obj [("message", renamed), ("escapedKeys", toJson true)])
 
+/-- `loadedEvent` over a plain recording, which is raw JSON. -/
 private def loadedEvent (event : Json) : Json :=
   if field event "escapedKeys" != toJson true then event
-  else merge (obj ((fields event).filter (·.1 != "escapedKeys")))
-    (obj [("message", renamedKeysIn false 256 (field event "message"))])
+  else (Json.mkObj ((fields event).filter (·.1 != "escapedKeys"))).setObjVal! "message"
+    (renamedKeysIn false 256 (field event "message"))
 
 private def loadPages (key opts : Json) (backward : Bool) : Nat → Json → List (List Json) → Prog Json
   | 0, _, _ => Prog.unsupported "pagination exceeds 256 pages"
@@ -142,7 +144,7 @@ private def storedEventBatches (args : Json) : Json := Id.run do
   let mut batch : List Json := []
   let mut bytes := 0
   for row in arr (Twin.arg args 0) do
-    let entry := merge row (obj [("event", storedEvent (field row "event"))])
+    let entry := row.setObjVal! "event" (storedEvent (field row "event"))
     let size := entry.compress.toUTF8.size
     if !batch.isEmpty && (bytes + size > 8 * 1024 * 1024 || batch.length >= 8000) then
       batches := batches ++ [toJson batch]
