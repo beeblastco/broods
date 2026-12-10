@@ -12,6 +12,7 @@ import {
 } from "bun:test";
 import * as actualAi from "ai";
 import type { ModelMessage, ToolCallPart, UserContent } from "ai";
+import { convexToJson } from "convex/values";
 import type {
   Session,
   StoredConversationEventPage,
@@ -1069,6 +1070,65 @@ describe("stored item persistence", () => {
       });
     } finally {
       runtime.mutate = originalMutate;
+    }
+  });
+
+  it("stores a tool input key Convex refuses and replays it unchanged", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const filters = { folder: { $startsWith: "documents/papers/" } };
+    const step: ModelMessage[] = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            input: { query: "BERT", filters: filters },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            output: { type: "json", value: { applied: filters } },
+          },
+        ],
+      },
+    ];
+    const stored: StoredRow[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      // The serializer the Convex client runs on every argument.
+      convexToJson(args);
+      stored.push(...args.events);
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession({});
+      await session.persistModelMessages(step);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+    const history = await stubHistory([
+      row({ role: "user", content: "search" }),
+      ...stored,
+    ]);
+    try {
+      const session = await newSession({});
+      const turn = await session.createTurnContext();
+
+      expect(turn.messages.slice(1)).toEqual(step);
+    } finally {
+      history.restore();
     }
   });
 

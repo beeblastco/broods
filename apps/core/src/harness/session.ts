@@ -118,6 +118,8 @@ const UNDELIVERED_OUTPUTS: ReadonlySet<string> = new Set([
 export const OWNER_CHECK_INTERVAL_MS = 2_000;
 // Under Convex's 1 MiB document cap, leaving room for the rest of the row.
 const STORED_TOOL_MESSAGE_BYTES = 768 * 1024;
+// Object keys Convex refuses: a leading `$` (tool inputs like `{"$startsWith": ...}`) or non-ASCII.
+const CONVEX_REFUSED_KEY = /^\$|[^\x20-\x7e]/;
 
 export type RunTrigger = "cron";
 
@@ -220,6 +222,8 @@ interface StoredEventBase {
   metadata?: unknown;
   // `provider/modelId` of an assistant row: its reasoning and item ids replay to it alone.
   model?: string;
+  // The message content as JSON text, stored with `content: []` when it holds a key Convex refuses.
+  contentJson?: string;
 }
 
 interface MessageProducer {
@@ -228,17 +232,9 @@ interface MessageProducer {
   retainsReasoning?: boolean;
 }
 
-interface StoredConversationEventBase<
-  TMessage extends ModelMessage,
-> extends StoredEventBase {
-  message: TMessage;
+interface StoredConversationEvent extends StoredEventBase {
+  message: ModelMessage;
 }
-
-type StoredConversationEvent =
-  | StoredConversationEventBase<UserModelMessage>
-  | StoredConversationEventBase<AssistantModelMessage>
-  | StoredConversationEventBase<ToolModelMessage>
-  | StoredConversationEventBase<SystemModelMessage>;
 
 interface StoredConversationEntry {
   createdAt: string;
@@ -1197,7 +1193,7 @@ export class Session {
       pages.push(
         result.page.map((row) => ({
           createdAt: row.cursor,
-          event: row.event,
+          event: loadedEvent(row.event),
         })),
       );
       if (result.isDone) {
@@ -2164,7 +2160,8 @@ function storedEventBatches(
   const batches: AppendedConversationEvent[][] = [];
   let batch: typeof events = [];
   let batchBytes = 0;
-  for (const entry of events) {
+  for (const row of events) {
+    const entry = { ...row, event: storableEvent(row.event) };
     const entryBytes = Buffer.byteLength(JSON.stringify(entry));
     if (
       batch.length > 0 &&
@@ -2181,6 +2178,41 @@ function storedEventBatches(
   if (batch.length > 0) batches.push(batch);
 
   return batches;
+}
+
+function holdsConvexRefusedKey(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(holdsConvexRefusedKey);
+  if (typeof value !== "object" || value === null) return false;
+
+  return Object.entries(value).some(
+    ([key, field]): boolean =>
+      CONVEX_REFUSED_KEY.test(key) || holdsConvexRefusedKey(field),
+  );
+}
+
+function loadedEvent(event: StoredConversationEvent): StoredConversationEvent {
+  if (event.contentJson === undefined) return event;
+  const { contentJson, ...stored } = event;
+
+  return {
+    ...stored,
+    message: { ...stored.message, content: JSON.parse(contentJson) },
+  };
+}
+
+function storableEvent(
+  event: StoredConversationEvent,
+): StoredConversationEvent {
+  const { message } = event;
+  if (message.role === "system" || !holdsConvexRefusedKey(message.content)) {
+    return event;
+  }
+
+  return {
+    ...event,
+    message: { ...message, content: [] },
+    contentJson: JSON.stringify(message.content),
+  };
 }
 
 // Drops snapshots whose cache has gone cold, so the map holds only warm conversations.
@@ -2204,14 +2236,12 @@ async function timePhase<T>(
   return result;
 }
 
-function toStoredConversationEvent<
-  TMessage extends StoredConversationEvent["message"],
->(
-  message: TMessage | null,
+function toStoredConversationEvent(
+  message: ModelMessage | null,
   sourceEventId: string,
   metadata?: unknown,
   model?: string,
-): StoredConversationEventBase<TMessage> | null {
+): StoredConversationEvent | null {
   return message
     ? {
         version: 1,
