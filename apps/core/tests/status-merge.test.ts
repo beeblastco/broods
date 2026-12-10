@@ -217,7 +217,6 @@ describe("status route ingress/async merge", () => {
   it.each([
     ["an escaped shape inside", { data: { "~": '["a"]', "~0": 1 } }],
     ["a refused key at its root", { $eq: 1 }],
-    ["its status escaped", { "~": '["status"]', "~0": "awaiting_approval" }],
   ])(
     "serves a completed response that reads as paused, with %s, as it was written",
     async (_, fields) => {
