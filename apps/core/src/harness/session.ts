@@ -1667,6 +1667,16 @@ function appendToLatestUserEvent(
   return [...events, { role: "user", content: parts }];
 }
 
+// Convex counts a number as 9 bytes and a field as its name plus one, so JSON text undercounts a
+// document. A value Convex cannot store, such as a `URL`, keeps its JSON length.
+function convexBytes(value: unknown): number {
+  try {
+    return getConvexSize(value as Value);
+  } catch {
+    return Buffer.byteLength(JSON.stringify(value));
+  }
+}
+
 function createSystemContextSnapshot(
   entries: StoredConversationEntry[],
 ): SystemContextSnapshot {
@@ -1902,6 +1912,13 @@ function isStorableMediaReference(
   );
 }
 
+function loadedEvent(event: StoredConversationEvent): StoredConversationEvent {
+  if (!event.escapedKeys) return event;
+  const { escapedKeys: _escapedKeys, ...stored } = event;
+
+  return { ...stored, message: restoredKeys(stored.message) };
+}
+
 // One claim per run lineage: the run a person started and every run continuing it.
 function memoryIndexSnapshotKey(
   conversationKey: string,
@@ -2107,6 +2124,19 @@ function splitIngressEvents(events: ConversationIngressEvent[]): {
   return { ephemeralSystem: ephemeralSystem, persisted: persisted };
 }
 
+function storableEvent(
+  event: StoredConversationEvent,
+): StoredConversationEvent {
+  // An escaped row holds no refused key, so a retried write leaves it as it is.
+  if (!holdsRefusedKey(event.message)) return event;
+
+  return {
+    ...event,
+    message: escapedKeys(event.message),
+    escapedKeys: true,
+  };
+}
+
 // Cut to text of its JSON past `limit`. `escaped` says storableEvent will escape the message, so
 // the result is measured that way.
 function storableToolResultOutput(
@@ -2190,68 +2220,6 @@ function storedEventBatches(
   if (batch.length > 0) batches.push(batch);
 
   return batches;
-}
-
-function loadedEvent(event: StoredConversationEvent): StoredConversationEvent {
-  if (!event.escapedKeys) return event;
-  const { escapedKeys: _escapedKeys, ...stored } = event;
-
-  return { ...stored, message: restoredKeys(stored.message) };
-}
-
-function storableEvent(
-  event: StoredConversationEvent,
-): StoredConversationEvent {
-  // An escaped row holds no refused key, so a retried write leaves it as it is.
-  if (!holdsRefusedKey(event.message)) return event;
-
-  return {
-    ...event,
-    message: escapedKeys(event.message),
-    escapedKeys: true,
-  };
-}
-
-// Convex counts a number as 9 bytes and a field as its name plus one, so JSON text undercounts a
-// document. A value Convex cannot store, such as a `URL`, keeps its JSON length.
-function convexBytes(value: unknown): number {
-  try {
-    return getConvexSize(value as Value);
-  } catch {
-    return Buffer.byteLength(JSON.stringify(value));
-  }
-}
-
-// Cuts each tool result to its share of what the rest of the message leaves under the cap, so one
-// oversized result cannot fail the write and end the run.
-function withStorableToolResults<P extends StoredContentPart>(
-  message: ModelMessage,
-  parts: P[],
-): P[] {
-  const count = parts.filter((part) => part.type === "tool-result").length;
-  if (count === 0) return parts;
-  const escaped = holdsRefusedKey(message);
-  const rest = {
-    ...message,
-    content: parts.map((part) =>
-      part.type === "tool-result"
-        ? { ...part, output: { ...part.output, value: null } }
-        : part,
-    ),
-  };
-  const restBytes = convexBytes(escaped ? escapedKeys(rest) : rest);
-  const limit = Math.floor(
-    Math.max(0, STORED_TOOL_MESSAGE_BYTES - restBytes) / count,
-  );
-
-  return parts.map((part) =>
-    part.type === "tool-result"
-      ? {
-          ...part,
-          output: storableToolResultOutput(part.output, limit, escaped),
-        }
-      : part,
-  );
 }
 
 // Drops snapshots whose cache has gone cold, so the map holds only warm conversations.
@@ -2363,6 +2331,38 @@ function withoutUnresolvedToolCalls(messages: ModelMessage[]): ModelMessage[] {
 
     return repaired.content.length > 0 ? [repaired] : [];
   });
+}
+
+// Cuts each tool result to its share of what the rest of the message leaves under the cap, so one
+// oversized result cannot fail the write and end the run.
+function withStorableToolResults<P extends StoredContentPart>(
+  message: ModelMessage,
+  parts: P[],
+): P[] {
+  const count = parts.filter((part) => part.type === "tool-result").length;
+  if (count === 0) return parts;
+  const escaped = holdsRefusedKey(message);
+  const rest = {
+    ...message,
+    content: parts.map((part) =>
+      part.type === "tool-result"
+        ? { ...part, output: { ...part.output, value: null } }
+        : part,
+    ),
+  };
+  const restBytes = convexBytes(escaped ? escapedKeys(rest) : rest);
+  const limit = Math.floor(
+    Math.max(0, STORED_TOOL_MESSAGE_BYTES - restBytes) / count,
+  );
+
+  return parts.map((part) =>
+    part.type === "tool-result"
+      ? {
+          ...part,
+          output: storableToolResultOutput(part.output, limit, escaped),
+        }
+      : part,
+  );
 }
 
 // A lease-free context write can land before this run's rows: merge by cursor.

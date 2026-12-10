@@ -181,14 +181,6 @@ export function modelValueToUserParts(value: JSONValue): UserContentPart[] {
   }
 }
 
-// For a result handed to a parent run as a queued message, which Convex stores with its keys as
-// they are: parts holding a key Convex refuses are handed over as the value's text.
-export function storableUserParts(value: JSONValue): UserContentPart[] {
-  const parts = modelValueToUserParts(value);
-
-  return holdsRefusedKey(parts) ? [textPart(formatJSONValue(value))] : parts;
-}
-
 // For uploaded tools: the SDK's default output conversion never validates what it wraps.
 export function normalizeToolResultOutput(output: unknown): ToolResultOutput {
   const parsed = parseToolResultOutput(output);
@@ -222,6 +214,14 @@ export function prependTextToUserParts(
   return first?.type === "text"
     ? [{ ...first, text: `${prefix}${first.text}` }, ...rest]
     : [{ type: "text", text: prefix }, ...parts];
+}
+
+// For a result handed to a parent run as a queued message, which Convex stores with its keys as
+// they are: parts holding a key Convex refuses are handed over as the value's text.
+export function storableUserParts(value: JSONValue): UserContentPart[] {
+  const parts = modelValueToUserParts(value);
+
+  return holdsRefusedKey(parts) ? [textPart(formatJSONValue(value))] : parts;
 }
 
 // Workspaces are not inherited: a predefined child keeps its own, whatever a record narrowed.

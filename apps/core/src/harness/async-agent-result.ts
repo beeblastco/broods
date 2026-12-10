@@ -78,6 +78,10 @@ export function listOwedAsyncAgentResults(options: {
 }> {
   return runtime.query("listOwedAsyncAgentResults", options);
 }
+export function loadedSettlementResult(result: unknown): unknown {
+  return readsAsPaused(result) ? restoredKeys(result) : result;
+}
+
 /**
  * Moves a subagent result's hand-back: `detached` when this run gives up, `stored` when the
  * parent is never told. A failed write is only logged: the recovery sweep delivers the row later.
@@ -120,10 +124,6 @@ export async function recordAsyncAgentResult(
 // Every writer escapes once; the readers restore exactly what reads as paused.
 export function storableOutcome<T>(outcome: T): T {
   return readsAsPaused(outcome) ? storableValue(outcome) : outcome;
-}
-
-export function loadedSettlementResult(result: unknown): unknown {
-  return readsAsPaused(result) ? restoredKeys(result) : result;
 }
 
 // Judged on the root as restoredKeys reads it, so escaping a root key never changes the answer.
