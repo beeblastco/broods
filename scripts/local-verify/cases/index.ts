@@ -34,6 +34,7 @@ import { projectUsage } from "./project-usage.ts";
 import { providerTools } from "./provider-tools.ts";
 import { queuedCompact } from "./queued-compact.ts";
 import { queuedFollowup } from "./queued-followup.ts";
+import { refusedKeys } from "./refused-keys.ts";
 import { runToken } from "./run-token.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
@@ -106,6 +107,7 @@ export const verifyCases: readonly VerifyCase[] = [
   projectUsage,
   modelPrices,
   modelTimeout,
+  refusedKeys,
   mcpHeaderEnv,
   workToolWebhooks,
   webhookHandshake,

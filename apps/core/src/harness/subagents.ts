@@ -85,8 +85,8 @@ import type {
   RunSubagentTaskInput,
 } from "./tools/run-subagent.tool.ts";
 import {
-  modelValueToUserParts,
   prependTextToUserParts,
+  storableUserParts,
   subagentConfig,
   VIRTUAL_AGENT_PREFIX,
   virtualSubagentConfig,
@@ -1999,7 +1999,7 @@ function completionToParentMessage(
   const visible = completion.visibleResult ?? completion.response;
   const resultParts =
     completion.status === "completed" && visible !== undefined
-      ? modelValueToUserParts(visible)
+      ? storableUserParts(visible)
       : [];
   if (completion.status === "awaiting_input") {
     return {

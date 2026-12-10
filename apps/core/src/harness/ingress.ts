@@ -22,7 +22,10 @@ import {
   TELEGRAM_INTEGRATION_PREFIX,
 } from "../shared/runtime-keys.ts";
 import { getStorage } from "../shared/storage.ts";
-import type { AsyncAgentOutcome } from "./async-agent-result.ts";
+import {
+  storableOutcome,
+  type AsyncAgentOutcome,
+} from "./async-agent-result.ts";
 
 export const CHANNEL_SESSION_KEY_FORMAT = `channel prefix plus platform ids, e.g. ${TELEGRAM_INTEGRATION_PREFIX}<chatId> (negative for groups), ${SLACK_INTEGRATION_PREFIX}<teamId>:<channelId>[:<threadTs>]`;
 const DEFAULT_INGRESS_TTL_MS = 15 * 60 * 1000;
@@ -587,7 +590,19 @@ export function settleIngress(options: {
   asyncResult?: AsyncResultSettlement;
   events?: OwnedEventRows;
 }): Promise<number> {
-  return runtime.mutate("settleIngress", options);
+  const { asyncResult } = options;
+
+  return runtime.mutate("settleIngress", {
+    ...storableSettlement(options),
+    ...(asyncResult
+      ? {
+          asyncResult: {
+            ...asyncResult,
+            outcome: storableOutcome(asyncResult.outcome),
+          },
+        }
+      : {}),
+  });
 }
 
 export function outcomeSettlement(
@@ -611,7 +626,7 @@ export async function takeNextIngress(
   const next = await runtime.mutate("takeNextIngress", {
     ...options,
     leaseTtlMs: DEFAULT_CONVERSATION_LEASE_TTL_MS,
-    ...(settle ? { settle: settle } : {}),
+    ...(settle ? { settle: storableSettlement(settle) } : {}),
     ...(events.length > 0 ? { events: events } : {}),
   });
   forgetOwner(options);
@@ -634,6 +649,14 @@ function forgetOwner(owner: LiveOwner): void {
   ) {
     liveOwners.delete(owner.conversationKey);
   }
+}
+
+// Every envelope result reaches Convex through settleIngress or takeNextIngress, so it is escaped
+// here once, whichever run wrote it.
+function storableSettlement<T extends { result?: unknown }>(settlement: T): T {
+  return settlement.result === undefined
+    ? settlement
+    : { ...settlement, result: storableOutcome(settlement.result) };
 }
 
 function trackOwner(owner: LiveOwner): void {

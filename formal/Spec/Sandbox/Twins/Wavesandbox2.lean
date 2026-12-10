@@ -1005,6 +1005,13 @@ private def modelValueToUserParts (call : Json) : Prog Json := do
     return toJson parts
   | other => Prog.unsupported s!"output type {other}"
 
+private def storableUserParts (call : Json) : Prog Json := do
+  let value := Twin.callArg call 0
+  let parts ← Prog.effect "modelValueToUserParts" [value]
+  if !truthy (← Prog.effect "holdsRefusedKey" [parts]) then return parts
+  let text ← Prog.effect "formatJSONValue" [value]
+  return toJson [← Prog.effect "textPart" [text]]
+
 private def normalizeToolResultOutput (call : Json) : Prog Json := do
   let output := Twin.callArg call 0
   let parsed ← Prog.effect "parseToolResultOutput" [output]
@@ -1537,6 +1544,7 @@ def twins : List Twin :=
    Twin.traced "apps/core/src/harness/tools/utils.ts#urlToolContentPartToUserPart" urlToolContentPartToUserPart,
    Twin.traced "apps/core/src/harness/tools/utils.ts#toolContentPartToUserPart" toolContentPartToUserPart,
    Twin.traced "apps/core/src/harness/tools/utils.ts#modelValueToUserParts" modelValueToUserParts,
+   Twin.traced "apps/core/src/harness/tools/utils.ts#storableUserParts" storableUserParts,
    Twin.traced "apps/core/src/harness/tools/utils.ts#normalizeToolResultOutput" normalizeToolResultOutput,
    Twin.traced "apps/core/src/harness/tools/utils.ts#getOwnedSubagent" getOwnedSubagent,
    Twin.traced "apps/core/src/harness/tools/sandbox-stand-in.ts#customTool" customTool,

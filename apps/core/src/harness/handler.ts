@@ -81,6 +81,7 @@ import {
 import {
   createPendingAsyncAgentResult,
   getAsyncAgentResult,
+  loadedSettlementResult,
   recordAsyncAgentResult,
   type AsyncAgentOutcome,
 } from "./async-agent-result.ts";
@@ -2193,7 +2194,7 @@ async function handleStatusRequest(
               event.publicEventId,
             )
           : undefined,
-      result: result.result,
+      result: loadedSettlementResult(result.result),
       stoppedByUser: result.stoppedByUser ? true : undefined,
       response: asyncResult?.response,
       approvals: asyncResult?.approvals,

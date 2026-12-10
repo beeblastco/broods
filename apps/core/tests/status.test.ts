@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { convexToJson, jsonToConvex, type Value } from "convex/values";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import {
   createDetachedAsyncToolResult,
+  getAsyncToolResult,
+  listOwedAsyncToolResults,
+  markAsyncToolResultCompleted,
   settleAsyncToolResultFromCallback,
   verifyAsyncToolCompletionToken,
 } from "../src/harness/async-tool-result.ts";
+import { listOpenQuestions } from "../src/harness/questions.ts";
 
 const originalQuery = runtime.query.bind(runtime);
 const originalMutation = runtime.mutate.bind(runtime);
@@ -71,4 +76,82 @@ describe("async tool result persistence", () => {
       error: "boom",
     });
   });
+
+  it.each([
+    ["a callback", settleAsyncToolResultFromCallback],
+    ["async_status", markAsyncToolResultCompleted],
+  ])(
+    "stores input and response keys Convex refuses, completed by %s, and reads them back unchanged",
+    async (_, complete) => {
+      const input = {
+        questions: [],
+        answerBy: "2999-01-01T00:00:00.000Z",
+        filters: { $startsWith: "docs/" },
+        "~tag": 1,
+      };
+      const response = { rows: [{ $id: 1 }] };
+      let row: Record<string, unknown> = {};
+      runtime.mutate = (async (name: string, args: Value) => {
+        const wire = jsonToConvex(convexToJson(args)) as Record<
+          string,
+          unknown
+        >;
+        row =
+          name === "createAsyncToolResult"
+            ? {
+                ...wire,
+                status: "processing",
+                createdAt: "t0",
+                updatedAt: "t0",
+                expiresAt: 1,
+              }
+            : { ...row, status: wire.status, response: wire.response };
+
+        return name === "createAsyncToolResult" ? true : row;
+      }) as never;
+      runtime.query = (async (name: string) => {
+        if (name === "listPendingAsyncToolResults") return [row];
+        if (name === "listOwedAsyncToolResults") {
+          return { page: [row], cursor: "", isDone: true };
+        }
+
+        return row;
+      }) as never;
+      await createDetachedAsyncToolResult({
+        eventId: "event-1",
+        tag: "ask_questions",
+        resultId: "result-1",
+        conversationKey: "conversation-1",
+        toolName: "ask_questions",
+        toolCallId: "call-1",
+        input: input,
+        delivery: { kind: "async" },
+      });
+      const open = await listOpenQuestions("conversation-1");
+      await complete({
+        resultId: "result-1",
+        status: "completed",
+        response: response,
+      });
+      const owed = await listOwedAsyncToolResults({
+        handback: "pending",
+        status: "completed",
+        updatedAfter: "t0",
+        updatedBefore: "t1",
+        cursor: null,
+      });
+
+      expect(JSON.stringify(row)).toContain(
+        '{"~":"[\\"$startsWith\\"]","~0":"docs/"}',
+      );
+      expect(JSON.stringify(row)).toContain('{"~":"[\\"$id\\"]","~0":1}');
+      expect(open[0]?.record.input).toEqual(structuredClone(input));
+      expect(owed.page[0]).toMatchObject(
+        structuredClone({ input: input, response: response }),
+      );
+      expect(await getAsyncToolResult("result-1")).toMatchObject(
+        structuredClone({ input: input, response: response }),
+      );
+    },
+  );
 });

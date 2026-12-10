@@ -13,6 +13,29 @@ type TestToolExecute = {
 };
 
 describe("completionToParentMessage", () => {
+  it("hands back a result whose options hold keys Convex refuses as text", async () => {
+    const { completionToParentMessage } =
+      await import("../src/harness/async-tools.ts");
+    const { convexToJson } = await import("convex/values");
+    const message = completionToParentMessage({
+      resultId: "async_tool_1",
+      toolName: "kb__search",
+      input: {},
+      status: "completed",
+      response: {
+        type: "text",
+        value: "answer",
+        providerOptions: { example: { $meta: 1 } },
+      },
+    });
+
+    expect(() =>
+      convexToJson(JSON.parse(JSON.stringify(message.content))),
+    ).not.toThrow();
+    expect(JSON.stringify(message.content)).toContain("$meta");
+    expect(JSON.stringify(message.content)).toContain("answer");
+  });
+
   it("injects file and image outputs as native user file parts", async () => {
     const { completionToParentMessage } =
       await import("../src/harness/async-tools.ts");

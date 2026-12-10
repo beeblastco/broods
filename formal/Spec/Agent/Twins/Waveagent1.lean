@@ -1,9 +1,12 @@
 import Spec.Twin
 import Spec.Access.Twins.Crypto
+import Spec.Access.Twins.Js
+import Spec.Agent.Twins.ConvexKeys
 
 namespace Spec.Agent.Waveagent1
 
 open Lean Spec
+open Spec.ConvexKeys (holdsRefusedKeyIn escapedKeysIn restoredKeysIn storableValueIn)
 
 private def field (v : Json) (k : String) : Json :=
   (v.getObjVal? k).toOption.getD Twin.undefinedJson
@@ -53,6 +56,36 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   let configured := arr (field (field opts "configuredApprovals") "$map")
   return if configured.any (fun p => Twin.arg p 0 == toJson name) then approval else Twin.undefinedJson
 
+/-- A twin of a `keys.ts` function. A lone surrogate reaches Lean as U+FFFD, so such a call is
+outside the model, as is a list of names when `ordered` says the result has one. -/
+private def keyTwin (ordered : Bool) (run : Nat → Json → Json) (args : Json) : Json :=
+  let value := Twin.arg args 0
+  if Spec.ConvexKeys.replacementIn 256 value then
+    Twin.unsupported "U+FFFD, which a lone surrogate also parses to"
+  else if ordered && Spec.ConvexKeys.nameOrderLostIn 256 value then
+    Twin.unsupported "names of two or more keys, whose order a plain recording loses"
+  else run 256 value
+
+/-- `storableEvent` over a plain recording. Raw JSON has no undefined marker, so fields are set as
+they are. -/
+private def storedEvent (event : Json) : Json :=
+  let message := field event "message"
+  if !holdsRefusedKeyIn 256 message then event
+  else (event.setObjVal! "message" (escapedKeysIn 256 message)).setObjVal! "escapedKeys" (toJson true)
+
+private def storableEvent (call : Json) : Prog Json := do
+  let event := Twin.callArg call 0
+  let message := field event "message"
+  if !truth (← Prog.effect "holdsRefusedKey" [message]) then return event
+  let renamed ← Prog.effect "escapedKeys" [message]
+  return merge event (obj [("message", renamed), ("escapedKeys", toJson true)])
+
+/-- `loadedEvent` over a plain recording, which is raw JSON. -/
+private def loadedEvent (event : Json) : Json :=
+  if field event "escapedKeys" != toJson true then event
+  else (Json.mkObj ((fields event).filter (·.1 != "escapedKeys"))).setObjVal! "message"
+    (restoredKeysIn 256 (field event "message"))
+
 private def loadPages (key opts : Json) (backward : Bool) : Nat → Json → List (List Json) → Prog Json
   | 0, _, _ => Prog.unsupported "pagination exceeds 256 pages"
   | fuel + 1, cursor, pages => do
@@ -62,8 +95,9 @@ private def loadPages (key opts : Json) (backward : Bool) : Nat → Json → Lis
           ("role", field opts "role"), ("stopAtRole", field opts "stopAtRole")]
       else obj [("conversationKey", key), ("afterCursor", cursor)]
     let page ← Prog.effect "runtime.query" [toJson "listConversationEvents", args]
-    let entries := (arr (field page "page")).map fun row =>
-      obj [("createdAt", field row "cursor"), ("event", field row "event")]
+    let entries ← (arr (field page "page")).mapM fun row => do
+      let event ← Prog.effect "loadedEvent" [field row "event"]
+      pure (obj [("createdAt", field row "cursor"), ("event", event)])
     let pages := pages ++ [entries]
     if truth (field page "isDone") then
       return toJson ((if backward then pages.reverse else pages).flatten)
@@ -92,10 +126,17 @@ private def readHarnessPages (call : Json) : Nat → Json → List Json → Prog
     readHarnessPages call fuel (field page "nextSequence") entries
 
 private def storedEventBatches (args : Json) : Json := Id.run do
+  let escapedOutsideModel (row : Json) : Bool :=
+    let message := field (field row "event") "message"
+    holdsRefusedKeyIn 256 message &&
+      (Spec.ConvexKeys.nameOrderLostIn 256 message || Spec.ConvexKeys.replacementIn 256 message)
+  if (arr (Twin.arg args 0)).any escapedOutsideModel then
+    return Twin.unsupported "an escaped row whose key order or lone surrogate a plain recording loses"
   let mut batches : List Json := []
   let mut batch : List Json := []
   let mut bytes := 0
-  for entry in arr (Twin.arg args 0) do
+  for row in arr (Twin.arg args 0) do
+    let entry := row.setObjVal! "event" (storedEvent (field row "event"))
     let size := entry.compress.toUTF8.size
     if !batch.isEmpty && (bytes + size > 8 * 1024 * 1024 || batch.length >= 8000) then
       batches := batches ++ [toJson batch]
@@ -647,7 +688,8 @@ private def sanitizeAssistantMessage (call : Json) : Prog Json := do
     let accepted ← Prog.effect "isPersistedAssistantContentPart" [part]
     if truth accepted && (truth (Twin.callArg call 1) || field part "type" != toJson "reasoning") then
       content := content ++ [part]
-  pure (if content.isEmpty then Json.null else merge message (obj [("content", toJson content)]))
+  let capped ← Prog.effect "withStorableToolResults" [message, toJson content]
+  pure (if (arr capped).isEmpty then Json.null else merge message (obj [("content", capped)]))
 
 private def sanitizeUserMessage (call : Json) : Prog Json := do
   let message := Twin.callArg call 0
@@ -1136,8 +1178,33 @@ private def urlsAsText : Nat → Json → Json
   | fuel + 1, .obj fields =>
     match fields.toList with
     | [("$url", .str href)] => .str href
-    | entries => Json.mkObj (entries.map fun entry => (entry.1, urlsAsText fuel entry.2))
+    | entries => Json.mkObj (entries.map fun (key, item) => (key, urlsAsText fuel item))
   | _, value => value
+
+/-- `withinConvexShape`: arrays up to 8,192 items, objects up to 1,024 fields, nesting to 16. -/
+private def withinConvexShape : Nat → Nat → Json → Bool
+  | 0, _, _ => false
+  | fuel + 1, depth, .arr items =>
+    depth ≤ 16 && items.size ≤ 8192 && items.all (withinConvexShape fuel (depth + 1))
+  | fuel + 1, depth, .obj kvs =>
+    depth ≤ 16 && kvs.size ≤ 1024 && kvs.toList.all (withinConvexShape fuel (depth + 1) ·.2)
+  | _ + 1, _, _ => true
+
+/-- `getConvexSize`: a number is 9 bytes, a string 2 plus its UTF-8, a field its name plus one. -/
+private def convexSize : Nat → Json → Nat
+  | 0, _ => 0
+  | _ + 1, .null => 1
+  | _ + 1, .bool _ => 1
+  | _ + 1, .num _ => 9
+  | _ + 1, .str text => 2 + text.utf8ByteSize
+  | fuel + 1, .arr items => items.foldl (fun total item => total + convexSize fuel item) 2
+  | fuel + 1, .obj kvs =>
+    kvs.toList.foldl (fun total (key, item) => total + key.utf8ByteSize + 1 + convexSize fuel item) 2
+
+/-- `fitsConvex`: the size and shape of what is stored, escaped when `escaped` says so. -/
+private def fitsConvex (value : Json) (depth limit : Nat) (escaped : Bool) : Bool :=
+  let stored := if escaped then escapedKeysIn 256 value else value
+  convexSize 256 stored <= limit && withinConvexShape 256 depth stored
 
 private def storableToolResultOutput (call : Json) : Prog Json := do
   let output := Twin.callArg call 0
@@ -1166,11 +1233,14 @@ private def storableToolResultOutput (call : Json) : Prog Json := do
       else kept
     stored := merge output (Json.mkObj [("value", .arr value.toArray)])
   let value := field stored "value"
-  let serialized := match value with
+  let json := match value with
     | .str text => text
-    | _ => Twin.jsonStringify 64 (urlsAsText 64 value)
-  let text ← Prog.effect "truncateText" [toJson serialized, limit]
-  if !truth (field text "truncated") then return stored
+    | _ => Twin.recordedJsonStringify 64 (urlsAsText 64 value)
+  let .ok cap := limit.getNat? | Prog.unsupported "a limit that is not a natural number"
+  if json.utf8ByteSize <= cap * 8 then
+    if truth (← Prog.effect "fitsConvex" [value, toJson (7 : Nat), limit, Twin.callArg call 2]) then
+      return stored
+  let text ← Prog.effect "truncateText" [toJson json, limit]
   pure (obj [("type", toJson (if kind == toJson "error-text" || kind == toJson "error-json" then "error-text" else "text")),
     ("value", field text "value")])
 
@@ -1703,17 +1773,33 @@ private def sanitizeToolMessage (call : Json) : Prog Json := do
   let message := Twin.callArg call 0
   let parts := (arr (field message "content")).filter fun p =>
     field p "type" == toJson "tool-approval-response" || field p "type" == toJson "tool-result"
-  let results := (parts.filter (field · "type" == toJson "tool-result")).length
-  let limit := (768 * 1024) / max results 1
+  let content ← Prog.effect "withStorableToolResults" [message, toJson parts]
+  pure (if (arr content).isEmpty then Json.null
+    else merge message (Json.mkObj [("content", content)]))
+
+private def withStorableToolResults (call : Json) : Prog Json := do
+  let message := Twin.callArg call 0
+  let parts := arr (Twin.callArg call 1)
+  let isResult (part : Json) : Bool := field part "type" == toJson "tool-result"
+  let results := (parts.filter isResult).length
+  if results == 0 then return Twin.callArg call 1
+  let escaped ← Prog.effect "holdsRefusedKey" [message]
+  let rest := merge message (obj [("content", toJson (parts.map fun part =>
+    if isResult part then
+      merge part (Json.mkObj [("output", merge (field part "output") (Json.mkObj [("value", .null)]))])
+    else part))])
+  let measured ← if truth escaped then Prog.effect "escapedKeys" [rest] else pure rest
+  let size ← Prog.effect "convexBytes" [measured]
+  let .ok restBytes := size.getNat? | Prog.unsupported "a size that is not a natural number"
+  let limit := (768 * 1024 - restBytes) / results
   let mut content : List Json := []
   for part in parts do
-    if field part "type" == toJson "tool-result" then
-      let output ← Prog.effect "storableToolResultOutput" [field part "output", toJson limit]
+    if isResult part then
+      let output ← Prog.effect "storableToolResultOutput" [field part "output", toJson limit, escaped]
       content := content ++ [merge part (Json.mkObj [("output", output)])]
     else
       content := content ++ [part]
-  pure (if content.isEmpty then Json.null
-    else merge message (Json.mkObj [("content", .arr content.toArray)]))
+  return toJson content
 
 private def parseOwnedSkillPath (call : Json) : Prog Json := do
   let path := Twin.callArg call 1
@@ -1755,6 +1841,21 @@ def twins : List Twin :=
   batch4Twins ++ batch3Twins ++ batch2Twins ++ batch1Twins ++ extraTwins ++ leafTwins ++ callerTwins ++ [Twin.traced "apps/core/src/harness/policy.ts#compatibilityApprovalStatus" compatibilityApprovalStatus,
    Twin.traced "apps/core/src/harness/session.ts#Session.loadConversationEntries" loadConversationEntries,
    plain "apps/core/src/harness/session.ts#storedEventBatches" storedEventBatches,
+   plain "apps/core/src/shared/convex/keys.ts#holdsRefusedKey"
+     (fun args => toJson (holdsRefusedKeyIn 256 (Twin.arg args 0))),
+   plain "apps/core/src/shared/convex/keys.ts#escapedKeys" (keyTwin true escapedKeysIn),
+   plain "apps/core/src/shared/convex/keys.ts#restoredKeys" (keyTwin false restoredKeysIn),
+   plain "apps/core/src/shared/convex/keys.ts#storableValue" (keyTwin true storableValueIn),
+   Twin.traced "apps/core/src/harness/session.ts#withStorableToolResults" withStorableToolResults,
+   plain "apps/core/src/shared/convex/keys.ts#fitsConvex" (fun args =>
+     match (Twin.arg args 1).getNat?, (Twin.arg args 2).getNat? with
+     | .ok depth, .ok limit =>
+       if Spec.ConvexKeys.replacementIn 256 (Twin.arg args 0) then
+         Twin.unsupported "U+FFFD, which a lone surrogate also parses to"
+       else toJson (fitsConvex (Twin.arg args 0) depth limit (truth (Twin.arg args 3)))
+     | _, _ => Twin.unsupported "a depth or limit that is not a natural number"),
+   plain "apps/core/src/harness/session.ts#loadedEvent" (fun args => loadedEvent (Twin.arg args 0)),
+   Twin.traced "apps/core/src/harness/session.ts#storableEvent" storableEvent,
    Twin.traced "apps/core/src/harness/chatgpt.ts#completedResponse" completedResponse,
    Twin.traced "apps/core/src/harness/session.ts#splitIngressEvents" splitIngressEvents,
    Twin.traced "apps/core/src/harness/session.ts#withUnwrittenRows"
