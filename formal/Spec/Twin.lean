@@ -195,6 +195,26 @@ def Twin.jsonStringify : Nat → Json → String
       "{" ++ ",".intercalate parts ++ "}"
     | other => other.compress
 
+/-- `JSON.stringify` of a traced value. A `$$` key is the recorder's escape of a real `$` key, so a
+real `$keys` field is written out, never read as the recorded key order. -/
+def Twin.recordedJsonStringify : Nat → Json → String
+  | 0, _ => "null"
+  | fuel + 1, value =>
+    match value with
+    | .arr items => "[" ++ ",".intercalate (items.toList.map (Twin.recordedJsonStringify fuel)) ++ "]"
+    | .obj kvs =>
+      let order : List String := match value.getObjVal? "$keys" with
+        | .ok (.arr keys) => keys.toList.filterMap (fun key => (Json.getStr? key).toOption)
+        | _ => kvs.keys
+      let parts := order.filterMap fun key =>
+        match key != "$keys" && key != "$fields", value.getObjVal? key with
+        | true, .ok item =>
+          let name := if key.startsWith "$$" then (key.drop 1).toString else key
+          some (Json.compress (toJson name) ++ ":" ++ Twin.recordedJsonStringify fuel item)
+        | _, _ => none
+      "{" ++ ",".intercalate parts ++ "}"
+    | other => other.compress
+
 /-- What a recorded promise resolved to, when it had by the time it was recorded. -/
 def Twin.resolved (value : Json) : Json :=
   Twin.field value "$resolved"

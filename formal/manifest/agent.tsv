@@ -29,6 +29,7 @@ apps/core/src/harness/tool-execute.ts	decision	open			Remaining: complete functi
 apps/core/src/harness/transcribe.ts	adapter	contract	Spec.Agent.Contracts		External harness/provider/sandbox effects supplied through HarnessAdapter or ProviderAdapter; implementations and service internals not proved.
 apps/core/src/harness/usage-metering.ts	decision	open	Spec.Agent.Model	formal/replay/agent.test.ts	TaskTotals replayed; remaining: cache-write extraction, CPU ledger, timing tracker and attribute projection model/replay.
 apps/core/src/shared/cache-digest.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.
+apps/core/src/shared/convex/keys.ts	decision	open			Escape of keys Convex refuses and its restore; plain twins in Waveagent1 over Spec.ConvexKeys.
 apps/core/src/shared/discord-wire.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.
 apps/core/src/shared/domain/account-hooks.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.
 apps/core/src/shared/domain/accounts.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.

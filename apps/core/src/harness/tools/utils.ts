@@ -11,6 +11,7 @@ import {
   applyRunOverrides,
   type AgentConfig,
 } from "../../shared/domain/agent-config.ts";
+import { holdsRefusedKey } from "../../shared/convex/keys.ts";
 import { MAX_IMAGE_BYTES } from "../../shared/media-types.ts";
 import {
   parseAccountAgentScopedKey,
@@ -213,6 +214,14 @@ export function prependTextToUserParts(
   return first?.type === "text"
     ? [{ ...first, text: `${prefix}${first.text}` }, ...rest]
     : [{ type: "text", text: prefix }, ...parts];
+}
+
+// For a result handed to a parent run as a queued message, which Convex stores with its keys as
+// they are: parts holding a key Convex refuses are handed over as the value's text.
+export function storableUserParts(value: JSONValue): UserContentPart[] {
+  const parts = modelValueToUserParts(value);
+
+  return holdsRefusedKey(parts) ? [textPart(formatJSONValue(value))] : parts;
 }
 
 // Workspaces are not inherited: a predefined child keeps its own, whatever a record narrowed.

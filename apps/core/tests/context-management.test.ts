@@ -11,7 +11,14 @@ import {
   spyOn,
 } from "bun:test";
 import * as actualAi from "ai";
-import type { ModelMessage, ToolCallPart, UserContent } from "ai";
+import type {
+  JSONValue,
+  ModelMessage,
+  ToolCallPart,
+  ToolResultPart,
+  UserContent,
+} from "ai";
+import { convexToJson, getConvexSize, jsonToConvex } from "convex/values";
 import type {
   Session,
   StoredConversationEventPage,
@@ -1070,6 +1077,196 @@ describe("stored item persistence", () => {
     } finally {
       runtime.mutate = originalMutate;
     }
+  });
+
+  it("stores a tool input key Convex refuses and replays it unchanged", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const filters = { folder: { $startsWith: "documents/papers/" }, "~tag": 1 };
+    const step: ModelMessage[] = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            input: { query: "BERT", filters: filters },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            output: { type: "json", value: { applied: filters } },
+          },
+        ],
+      },
+    ];
+    const stored: StoredRow[] = [];
+    let writes = 0;
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"stepIngressBoundary">>[1],
+    ) => {
+      // The Convex client's wire conversion, run on every argument.
+      const wire = jsonToConvex(convexToJson(args)) as typeof args;
+      writes += 1;
+      // The step write fails before it commits, so the lease release writes its rows again.
+      if (writes === 1) throw new Error("network");
+      stored.push(...(wire.events ?? []));
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const { Session } = await import("../src/harness/session.ts");
+      const session = new Session({
+        eventId: "event",
+        conversationKey: "conversation",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: {},
+        ownerGeneration: 3,
+      });
+      await expect(session.stepBoundary(step)).rejects.toThrow("network");
+      await session.flushPendingStoredEvents();
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+    expect(JSON.stringify(stored)).toContain(
+      '{"~":"[\\"$startsWith\\"]","~0":"documents/papers/"}',
+    );
+    const history = await stubHistory([
+      row({ role: "user", content: "search" }),
+      ...stored,
+    ]);
+    try {
+      const session = await newSession({});
+      const turn = await session.createTurnContext();
+
+      expect(turn.messages.slice(1)).toEqual(step);
+    } finally {
+      history.restore();
+    }
+  });
+
+  it.each<[string, ModelMessage]>([
+    // 720 KB as JSON, 1.17 MB to Convex: every number is 9 bytes.
+    ["numbers", toolResult(rows(90_000, { a: 1 }))],
+    // 910 KB to Convex, more once each `$` key is escaped.
+    ["refused keys", toolResult(rows(70_000, { $: 1 }))],
+    // 736 KB to Convex, 1.2 MB once a `$` key elsewhere in the message escapes each object.
+    [
+      "escaped shapes beside a refused key",
+      toolResult(rows(32_000, { "~": '["a"]', "~0": 1 }), { $meta: {} }),
+    ],
+    [
+      "an array over 8,192 items",
+      toolResult(Array.from({ length: 8_193 }, () => 1)),
+    ],
+    ["a result nested past Convex's depth", toolResult(nested(11))],
+    // The rest of the message leaves less than the whole cap.
+    [
+      "a large providerOptions",
+      toolResult("y".repeat(760 * 1024), {
+        meta: { note: "x".repeat(300 * 1024) },
+      }),
+    ],
+    // Options on the output, beside the value the cut measures.
+    [
+      "large output options",
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            output: {
+              type: "text",
+              value: "y".repeat(740 * 1024),
+              providerOptions: { meta: { note: "x".repeat(350 * 1024) } },
+            },
+          },
+        ],
+      },
+    ],
+    // A provider-executed result rides the assistant message.
+    [
+      "a provider-executed result",
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "web_search",
+            output: {
+              type: "json",
+              value: rows(90_000, { a: 1 }),
+            },
+          },
+        ],
+      },
+    ],
+  ])(
+    "keeps a step with %s under Convex's document limit",
+    async (_, message) => {
+      const { runtime } = await import("../src/shared/convex/runtime.ts");
+      const originalMutate = runtime.mutate.bind(runtime);
+      const sizes: number[] = [];
+      runtime.mutate = (async (
+        _name: string,
+        args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+      ) => {
+        convexToJson(args);
+        sizes.push(...args.events.map((row) => getConvexSize(row.event)));
+        for (const row of args.events) {
+          const shape = shapeOf(row);
+          expect(shape.depth).toBeLessThanOrEqual(16);
+          expect(shape.items).toBeLessThanOrEqual(8_192);
+        }
+
+        return null;
+      }) as typeof runtime.mutate;
+      try {
+        const session = await newSession({});
+        await session.persistModelMessages([message]);
+      } finally {
+        runtime.mutate = originalMutate;
+      }
+
+      expect(sizes).toHaveLength(1);
+      expect(sizes[0]).toBeLessThan(1024 * 1024 - 4096);
+    },
+  );
+
+  it("keeps a result whose JSON is over its share but whose Convex size fits", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: unknown[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event.message));
+
+      return null;
+    }) as typeof runtime.mutate;
+    // 1.2 MB as JSON, 200 KB to Convex: every `false` is one byte.
+    const message = toolResult(rows(200_000, false));
+    try {
+      const session = await newSession({});
+      await session.persistModelMessages([message]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    expect(stored).toEqual([message]);
   });
 
   it("splits a history too big for one mutation into ordered writes", async () => {
@@ -2350,4 +2547,56 @@ function userRows(count: number): StoredConversationEventPage["page"] {
       message: { role: "user", content: `message ${index}` },
     },
   }));
+}
+
+function toolResult(
+  value: JSONValue,
+  providerOptions?: ToolResultPart["providerOptions"],
+): ModelMessage {
+  const output: ToolResultPart["output"] =
+    typeof value === "string"
+      ? { type: "text", value: value }
+      : { type: "json", value: value };
+
+  return {
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: "call-1",
+        toolName: "kb__search",
+        output: output,
+        ...(providerOptions ? { providerOptions: providerOptions } : {}),
+      },
+    ],
+  };
+}
+
+function nested(levels: number): JSONValue {
+  let value: JSONValue = 1;
+  for (let level = 0; level < levels; level += 1) value = { a: value };
+
+  return value;
+}
+
+// `count` copies of `item`, in arrays short enough for Convex.
+function rows(count: number, item: JSONValue): JSONValue[][] {
+  return Array.from({ length: Math.ceil(count / 5_000) }, (_, chunk) =>
+    Array.from({ length: Math.min(5_000, count - chunk * 5_000) }, () => item),
+  );
+}
+
+// How deep `value` nests and its longest array, as Convex limits a document.
+function shapeOf(value: unknown): { depth: number; items: number } {
+  if (typeof value !== "object" || value === null)
+    return { depth: 0, items: 0 };
+  const items = Array.isArray(value) ? value : Object.values(value);
+
+  return items.map(shapeOf).reduce(
+    (shape, item) => ({
+      depth: Math.max(shape.depth, item.depth + 1),
+      items: Math.max(shape.items, item.items),
+    }),
+    { depth: 1, items: Array.isArray(value) ? value.length : 0 },
+  );
 }

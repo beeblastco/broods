@@ -4,6 +4,11 @@ import type {
   SweptHandback,
 } from "@broods/convex/model/subagentResults";
 import type { JSONValue } from "ai";
+import {
+  restoredKeys,
+  restoredRoot,
+  storableValue,
+} from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logError } from "../shared/log.ts";
@@ -51,10 +56,14 @@ export function createPendingAsyncAgentResult(options: {
 }): Promise<boolean> {
   return runtime.mutate("createAsyncAgentResult", options);
 }
-export function getAsyncAgentResult(
+export async function getAsyncAgentResult(
   eventId: string,
 ): Promise<AsyncAgentResultRecord | null> {
-  return runtime.query("getAsyncAgentResult", { eventId: eventId });
+  const row = await runtime.query("getAsyncAgentResult", { eventId: eventId });
+
+  return row?.approvals
+    ? { ...row, approvals: restoredKeys(row.approvals) }
+    : row;
 }
 export function listOwedAsyncAgentResults(options: {
   handback: SweptHandback;
@@ -69,6 +78,10 @@ export function listOwedAsyncAgentResults(options: {
 }> {
   return runtime.query("listOwedAsyncAgentResults", options);
 }
+export function loadedSettlementResult(result: unknown): unknown {
+  return readsAsPaused(result) ? restoredKeys(result) : result;
+}
+
 /**
  * Moves a subagent result's hand-back: `detached` when this run gives up, `stored` when the
  * parent is never told. A failed write is only logged: the recovery sweep delivers the row later.
@@ -101,7 +114,26 @@ export async function recordAsyncAgentResult(
 ): Promise<void> {
   await runtime.mutate("updateAsyncAgentResult", {
     eventId: eventId,
-    ...outcome,
+    ...storableOutcome(outcome),
     ...guard,
   });
+}
+
+// An approval's input is the model's tool input, so it is stored by storableValue. An envelope
+// result reads as paused by its status alone, so a completed response that reads so is escaped too.
+// Every writer escapes once; the readers restore exactly what reads as paused.
+export function storableOutcome<T>(outcome: T): T {
+  return readsAsPaused(outcome) ? storableValue(outcome) : outcome;
+}
+
+// Judged on the root as restoredKeys reads it, so escaping a root key never changes the answer.
+function readsAsPaused(value: unknown): boolean {
+  const root = restoredRoot(value);
+
+  return (
+    typeof root === "object" &&
+    root !== null &&
+    "status" in root &&
+    root.status === "awaiting_approval"
+  );
 }

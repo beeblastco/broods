@@ -20,10 +20,7 @@ import {
 import type { ContinuationOutcome } from "./responses.ts";
 import type { IngressUserMessage } from "./session.ts";
 import { lostResultWindows } from "./subagents.ts";
-import {
-  modelValueToUserParts,
-  prependTextToUserParts,
-} from "./tools/utils.ts";
+import { prependTextToUserParts, storableUserParts } from "./tools/utils.ts";
 
 /** Resumes a conversation with a settled row; the handler's `continueAfterAsyncToolSettlement`. */
 export type AsyncToolSettlementResumer = (
@@ -94,7 +91,7 @@ export function completionToParentMessage(
   ].join("\n");
   const resultParts =
     completion.status === "completed" && completion.response !== undefined
-      ? modelValueToUserParts(completion.response)
+      ? storableUserParts(completion.response)
       : [];
   const prefix = `Async tool result injected into parent conversation.\n${metadata}\n\nInput:\n${formatUnknown(completion.input)}\n\nResult:\n`;
 
