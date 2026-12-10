@@ -224,10 +224,20 @@ private def optKey (present : Bool) (key : String) (value : Json) : List (String
 private def spread (value : Json) (extra : List (String × Json)) : Json :=
   extra.foldl (fun acc entry => acc.setObjVal! entry.1 entry.2) value
 
+/-- A receiver field as the recorder keeps it: an object or array `depth` levels down is a marker. -/
+private def fieldAsRecorded : Nat → Json → Json
+  | 0, value@(.arr _) => Json.mkObj [("$opaque", toJson "too-deep")]
+  | 0, value@(.obj _) => if isUndef value then value else Json.mkObj [("$opaque", toJson "too-deep")]
+  | n + 1, .arr values => .arr (values.map (fieldAsRecorded n))
+  | n + 1, .obj kvs => Json.mkObj (kvs.toList.map fun (key, item) =>
+    (key, if key == "$keys" then item else fieldAsRecorded n item))
+  | _, value => value
+
 /-- `Session.writeFenced`. The pending rows are taken at entry and put back, with the ones given, when
 anything fails. Rows another caller queues during the write are not stated. -/
 def writeFenced (call : Json) : Prog Json := do
   let before := thisField call "pendingStoredEvents"
+  if truncated before then return ← Prog.unsupported "the pending rows are cut off in the recording"
   let pending := items before
   let rows := (pending ++ items (Twin.callArg call 0)).map fun row =>
     let key := field row "dedupeKey"
@@ -241,7 +251,8 @@ def writeFenced (call : Json) : Prog Json := do
         let _ ← Prog.effect "this.appendConversationEvents" [batch]
       Prog.effect "write" [inline, arr rows])
     (fun error => do
-      Prog.setChanged "self.pendingStoredEvents" before (arr rows)
+      -- A row's message content sits past the recorder's field depth.
+      Prog.setChanged "self.pendingStoredEvents" before (fieldAsRecorded 4 (arr rows))
       throw error)
   Prog.setChanged "self.pendingStoredEvents" before (arr [])
   return result
@@ -249,6 +260,9 @@ def writeFenced (call : Json) : Prog Json := do
 /-- `Session.flushPendingStoredEvents` -/
 def flushPendingStoredEvents (call : Json) : Prog Json := do
   if (items (thisField call "pendingStoredEvents")).isEmpty then return undef
+  let _ : Json ← .input fun
+    | none => pure undef
+    | some (_, args) => Prog.effect "this.appendStoredEvents" [Twin.arg args 0]
   let _ ← Prog.effect "this.writeFenced"
     [arr [], Json.mkObj [("$fn", toJson "")]]
   return undef

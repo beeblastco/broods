@@ -54,20 +54,20 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   let configured := arr (field (field opts "configuredApprovals") "$map")
   return if configured.any (fun p => Twin.arg p 0 == toJson name) then approval else Twin.undefinedJson
 
-/-- A key stored as `~` + `encodeURIComponent(key)`: a leading `$` or `~`, or a character outside
-printable ASCII. -/
-private def escapedKey (key : String) : Bool :=
-  key.startsWith "$" || key.startsWith "~" || key.any (fun c => c.toNat < 0x20 || c.toNat > 0x7e)
+/-- A key Convex refuses: a leading `$`, or a character outside printable ASCII. -/
+private def refusedKey (key : String) : Bool :=
+  key.startsWith "$" || key.any (fun c => c.toNat < 0x20 || c.toNat > 0x7e)
 
-/-- `holdsEscapedKey` over a plain recording, which is raw JSON. -/
-private def holdsEscapedKeyIn : Nat → Json → Bool
+/-- `holdsRefusedKey` over a plain recording, which is raw JSON. -/
+private def holdsRefusedKeyIn : Nat → Json → Bool
   | 0, _ => false
-  | fuel + 1, .arr items => items.any (holdsEscapedKeyIn fuel)
-  | fuel + 1, .obj kvs => kvs.toList.any fun (key, item) => escapedKey key || holdsEscapedKeyIn fuel item
+  | fuel + 1, .arr items => items.any (holdsRefusedKeyIn fuel)
+  | fuel + 1, .obj kvs => kvs.toList.any fun (key, item) => refusedKey key || holdsRefusedKeyIn fuel item
   | _ + 1, _ => false
 
+/-- In a row holding a refused key, it and every `~` key are stored as `~` + `encodeURIComponent`. -/
 private def renamedKey (escape : Bool) (key : String) : String :=
-  if escape && escapedKey key then "~" ++ Spec.Access.Js.encodeURIComponent key
+  if escape && (refusedKey key || key.startsWith "~") then "~" ++ Spec.Access.Js.encodeURIComponent key
   else if !escape && key.startsWith "~" then
     (Spec.Access.Js.decodeURIComponent (key.drop 1).toString).getD key
   else key
@@ -83,13 +83,13 @@ private def renamedKeysIn (escape : Bool) : Nat → Json → Json
 /-- `storableEvent` over a plain recording. -/
 private def storedEvent (event : Json) : Json :=
   let message := field event "message"
-  if !holdsEscapedKeyIn 256 message then event
+  if !holdsRefusedKeyIn 256 message then event
   else merge event (obj [("message", renamedKeysIn true 256 message), ("escapedKeys", toJson true)])
 
 private def storableEvent (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let message := field event "message"
-  if !truth (← Prog.effect "holdsEscapedKey" [message]) then return event
+  if !truth (← Prog.effect "holdsRefusedKey" [message]) then return event
   let renamed ← Prog.effect "renamedKeys" [message, toJson true]
   return merge event (obj [("message", renamed), ("escapedKeys", toJson true)])
 
@@ -1217,9 +1217,12 @@ private def storableToolResultOutput (call : Json) : Prog Json := do
       else kept
     stored := merge output (Json.mkObj [("value", .arr value.toArray)])
   let value := field stored "value"
-  let serialized := match value with
-    | .str text => text
-    | _ => Twin.jsonStringify 64 (urlsAsText 64 value)
+  let serialized ← match value with
+    | .str text => pure text
+    | _ => do
+      let escaped ← if truth (← Prog.effect "holdsRefusedKey" [value])
+        then Prog.effect "renamedKeys" [value, toJson true] else pure value
+      pure (Twin.jsonStringify 64 (urlsAsText 64 escaped))
   let text ← Prog.effect "truncateText" [toJson serialized, limit]
   if !truth (field text "truncated") then return stored
   pure (obj [("type", toJson (if kind == toJson "error-text" || kind == toJson "error-json" then "error-text" else "text")),
@@ -1806,8 +1809,8 @@ def twins : List Twin :=
   batch4Twins ++ batch3Twins ++ batch2Twins ++ batch1Twins ++ extraTwins ++ leafTwins ++ callerTwins ++ [Twin.traced "apps/core/src/harness/policy.ts#compatibilityApprovalStatus" compatibilityApprovalStatus,
    Twin.traced "apps/core/src/harness/session.ts#Session.loadConversationEntries" loadConversationEntries,
    plain "apps/core/src/harness/session.ts#storedEventBatches" storedEventBatches,
-   plain "apps/core/src/harness/session.ts#holdsEscapedKey"
-     (fun args => toJson (holdsEscapedKeyIn 256 (Twin.arg args 0))),
+   plain "apps/core/src/harness/session.ts#holdsRefusedKey"
+     (fun args => toJson (holdsRefusedKeyIn 256 (Twin.arg args 0))),
    plain "apps/core/src/harness/session.ts#renamedKeys"
      (fun args => renamedKeysIn (truth (Twin.arg args 1)) 256 (Twin.arg args 0)),
    plain "apps/core/src/harness/session.ts#loadedEvent" (fun args => loadedEvent (Twin.arg args 0)),

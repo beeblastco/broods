@@ -12,7 +12,7 @@ import {
 } from "bun:test";
 import * as actualAi from "ai";
 import type { ModelMessage, ToolCallPart, UserContent } from "ai";
-import { convexToJson } from "convex/values";
+import { convexToJson, jsonToConvex } from "convex/values";
 import type {
   Session,
   StoredConversationEventPage,
@@ -1102,19 +1102,32 @@ describe("stored item persistence", () => {
       },
     ];
     const stored: StoredRow[] = [];
+    let writes = 0;
     runtime.mutate = (async (
       _name: string,
-      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+      args: Parameters<typeof runtime.mutate<"stepIngressBoundary">>[1],
     ) => {
-      // The serializer the Convex client runs on every argument.
-      convexToJson(args);
-      stored.push(...args.events);
+      // The Convex client's wire conversion, run on every argument.
+      const wire = jsonToConvex(convexToJson(args)) as typeof args;
+      writes += 1;
+      // The step write fails before it commits, so the lease release writes its rows again.
+      if (writes === 1) throw new Error("network");
+      stored.push(...(wire.events ?? []));
 
       return null;
     }) as typeof runtime.mutate;
     try {
-      const session = await newSession({});
-      await session.persistModelMessages(step);
+      const { Session } = await import("../src/harness/session.ts");
+      const session = new Session({
+        eventId: "event",
+        conversationKey: "conversation",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: {},
+        ownerGeneration: 3,
+      });
+      await expect(session.stepBoundary(step)).rejects.toThrow("network");
+      await session.flushPendingStoredEvents();
     } finally {
       runtime.mutate = originalMutate;
     }
@@ -1131,6 +1144,52 @@ describe("stored item persistence", () => {
     } finally {
       history.restore();
     }
+  });
+
+  it("caps a tool result with refused keys by its escaped size", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    // 720 KB as JSON, under the 768 KiB cap, and about 990 KB once each `$` key is escaped.
+    const value = Array.from({ length: 90_000 }, () => ({ $: 1 }));
+    const stored: StoredRow[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      convexToJson(args);
+      stored.push(...args.events);
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession({});
+      await session.persistModelMessages([
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "call-1",
+              toolName: "kb__search",
+              output: { type: "json", value: value },
+            },
+          ],
+        },
+      ]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    const [part] = stored[0]?.event.message.content ?? [];
+    const output =
+      typeof part === "object" && part.type === "tool-result"
+        ? part.output
+        : null;
+
+    const text = output?.type === "text" ? output.value : "";
+
+    expect(output?.type).toBe("text");
+    expect(Buffer.byteLength(text)).toBeLessThan(768 * 1024 + 32);
   });
 
   it("splits a history too big for one mutation into ordered writes", async () => {
