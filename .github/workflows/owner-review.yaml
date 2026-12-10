@@ -35,7 +35,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
         run: |
-          if ! list=$(gh api "repos/$REPO/contents/.github/high-risk-paths?ref=$BASE" -H "Accept: application/vnd.github.raw"); then
+          if ! list=$(gh api "repos/$REPO/contents/.github/high-risk-paths?ref=$BASE" -H "Accept: application/vnd.github.raw" 2>err); then
+            grep -q 'HTTP 404' err || { cat err; exit 1; }
             echo "No .github/high-risk-paths on the base."
             exit 0
           fi
@@ -43,9 +44,9 @@ jobs:
           [ -n "$patterns" ] || { echo "The high-risk path list is empty."; exit 0; }
           names='.filename, (.previous_filename // empty)'
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq ".[] | $names")
-          # compare lists at most 300 files: past that, or on failure, check every PR file.
+          # Only a plain push forward, under compare's 300-file cap, narrows the check.
           if [ "$ACTION" = synchronize ] && cmp=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER") &&
-            [ "$(jq '.files | length' <<<"$cmp")" -lt 300 ]; then
+            [ "$(jq -r .status <<<"$cmp")" = ahead ] && [ "$(jq '.files | length' <<<"$cmp")" -lt 300 ]; then
             pushed=$(jq -r ".files[] | $names" <<<"$cmp")
             files=$(comm -12 <(sort -u <<<"$files") <(sort -u <<<"$pushed"))
           fi
