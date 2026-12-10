@@ -262,7 +262,10 @@ def flushPendingStoredEvents (call : Json) : Prog Json := do
   if (items (thisField call "pendingStoredEvents")).isEmpty then return undef
   let _ : Json ← .input fun
     | none => pure undef
-    | some (_, args) => Prog.effect "this.appendStoredEvents" [Twin.arg args 0]
+    | some (_, args) => do
+      -- A rejected retry rejects `writeFenced` too, which is where the flush throws.
+      let _ ← Prog.attempt "this.appendStoredEvents" [Twin.arg args 0]
+      pure undef
   let _ ← Prog.effect "this.writeFenced"
     [arr [], Json.mkObj [("$fn", toJson "")]]
   return undef
