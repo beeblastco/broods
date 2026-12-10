@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Config.Twins.Js
 
 /-! Twins' model of `apps/core/src/shared/convex/keys.ts`: the keys Convex refuses and their escape. -/
 
@@ -58,7 +59,7 @@ def escapedKeysIn : Nat → Json → Json
   | fuel + 1, .obj kvs =>
     let entries := kvs.toList.map fun (key, item) => (key, escapedKeysIn fuel item)
     if renamedObj kvs.toList then
-      Json.mkObj (("~", .str (Json.arr (entries.map (Json.str ·.1)).toArray).compress) ::
+      Json.mkObj (("~", .str ("[" ++ ",".intercalate (entries.map (Spec.Js.quote ·.1)) ++ "]")) ::
         entries.zipIdx.map fun ((_, item), index) => (s!"~{index}", item))
     else Json.mkObj entries
   | _ + 1, value => value

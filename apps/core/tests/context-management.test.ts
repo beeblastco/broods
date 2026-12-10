@@ -1245,6 +1245,30 @@ describe("stored item persistence", () => {
     },
   );
 
+  it("keeps a result whose JSON is over its share but whose Convex size fits", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: unknown[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event.message));
+
+      return null;
+    }) as typeof runtime.mutate;
+    // 1.2 MB as JSON, 200 KB to Convex: every `false` is one byte.
+    const message = toolResult(rows(200_000, false));
+    try {
+      const session = await newSession({});
+      await session.persistModelMessages([message]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    expect(stored).toEqual([message]);
+  });
+
   it("splits a history too big for one mutation into ordered writes", async () => {
     const { Session } = await import("../src/harness/session.ts");
     const { runtime } = await import("../src/shared/convex/runtime.ts");

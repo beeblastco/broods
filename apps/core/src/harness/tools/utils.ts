@@ -11,6 +11,7 @@ import {
   applyRunOverrides,
   type AgentConfig,
 } from "../../shared/domain/agent-config.ts";
+import { holdsRefusedKey } from "../../shared/convex/keys.ts";
 import { MAX_IMAGE_BYTES } from "../../shared/media-types.ts";
 import {
   parseAccountAgentScopedKey,
@@ -178,6 +179,14 @@ export function modelValueToUserParts(value: JSONValue): UserContentPart[] {
     case "content":
       return output.value.map(toolContentPartToUserPart);
   }
+}
+
+// For a result handed to a parent run as a queued message, which Convex stores with its keys as
+// they are: parts holding a key Convex refuses are handed over as the value's text.
+export function storableUserParts(value: JSONValue): UserContentPart[] {
+  const parts = modelValueToUserParts(value);
+
+  return holdsRefusedKey(parts) ? [textPart(formatJSONValue(value))] : parts;
 }
 
 // For uploaded tools: the SDK's default output conversion never validates what it wraps.

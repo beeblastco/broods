@@ -516,7 +516,7 @@ private def completionToParentMessage (call : Json) : Prog Json := do
   let visible := fallback (field completion "visibleResult") (field completion "response")
   let parts ←
     if status == toJson "completed" && !undef visible then
-      Prog.effect "modelValueToUserParts" [visible]
+      Prog.effect "storableUserParts" [visible]
     else pure (.arr #[])
   let dedupeKey ← Prog.effect "subagentResultDedupeKey" [field completion "eventId", status]
   let message := fun (content : Json) =>
