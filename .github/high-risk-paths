@@ -1,7 +1,7 @@
 # Paths where a wrong change is costly to undo: users' data, auth and keys, sandbox isolation,
-# the front door, deploy and review config, prices. One extended regex per line, matched against
-# repo paths. A PR that changes one gets the owner-review label (.github/workflows/owner-review.yaml).
-# package.json files never match: dependency bumps are not owner-review changes by themselves.
+# the front door, deploy and review config, prices. One extended regex per line. A PR that
+# changes a match gets the owner-review label (.github/workflows/owner-review.yaml).
+# package.json files never match: a dependency bump alone needs no owner review.
 ^packages/convex/schema\.ts$
 ^packages/convex/(auth[^/]*|access|apiKeys|accountApiKeys|deployKeys|environmentVariables)\.ts$
 ^packages/convex/account/
