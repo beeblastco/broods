@@ -364,7 +364,7 @@ private def jsonResponse (args : Json) : Json :=
   let pairs := (entries (obj normalized)).map fun (k, v) => Json.arr #[.str k, v]
   obj [("$response", obj [("status", Twin.arg args 0), ("headers", .arr pairs.toArray),
     ("body", if Twin.arg args 1 == Twin.undefinedJson then obj [("$undefined", .bool true)]
-      else .str (Twin.jsonStringify 64 (Twin.arg args 1)))])]
+      else .str (Twin.jsonStringify 64 (Twin.realKeys 64 (Twin.arg args 1))))])]
 
 private def bytesOf (v : Json) : List UInt8 := Crypto.base64Decode (text (field v "$bytes"))
 private def bytesJson (xs : List UInt8) : Json :=

@@ -81,7 +81,9 @@ import {
 import {
   createPendingAsyncAgentResult,
   getAsyncAgentResult,
+  loadedSettlementResult,
   recordAsyncAgentResult,
+  storableOutcome,
   type AsyncAgentOutcome,
 } from "./async-agent-result.ts";
 import {
@@ -2193,7 +2195,7 @@ async function handleStatusRequest(
               event.publicEventId,
             )
           : undefined,
-      result: result.result,
+      result: loadedSettlementResult(result.result),
       stoppedByUser: result.stoppedByUser ? true : undefined,
       response: asyncResult?.response,
       approvals: asyncResult?.approvals,
@@ -3176,7 +3178,10 @@ async function settleAsyncRun(
   const { status, ...settlement } = outcomeSettlement(outcome);
   const settled = await session?.settleIngress(status, {
     ...settlement,
-    asyncResult: { eventIds: asyncResultEventIds(event), outcome: outcome },
+    asyncResult: {
+      eventIds: asyncResultEventIds(event),
+      outcome: storableOutcome(outcome),
+    },
   });
   if (!settled) await recordAsyncRun(event, outcome);
 }

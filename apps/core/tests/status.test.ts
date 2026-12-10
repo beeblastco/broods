@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { convexToJson, jsonToConvex, type Value } from "convex/values";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import {
   createDetachedAsyncToolResult,
+  getAsyncToolResult,
   settleAsyncToolResultFromCallback,
   verifyAsyncToolCompletionToken,
 } from "../src/harness/async-tool-result.ts";
@@ -69,6 +71,50 @@ describe("async tool result persistence", () => {
       status: "failed",
       onlyWhenProcessing: true,
       error: "boom",
+    });
+  });
+
+  it("stores input and response keys Convex refuses and reads them back unchanged", async () => {
+    const input = { filters: { $startsWith: "docs/" }, "~tag": 1 };
+    const response = { rows: [{ $id: 1 }] };
+    let row: Record<string, unknown> = {};
+    runtime.mutate = (async (name: string, args: Value) => {
+      const wire = jsonToConvex(convexToJson(args)) as Record<string, unknown>;
+      row =
+        name === "createAsyncToolResult"
+          ? {
+              ...wire,
+              status: "processing",
+              createdAt: "t0",
+              updatedAt: "t0",
+              expiresAt: 1,
+            }
+          : { ...row, status: wire.status, response: wire.response };
+
+      return name === "createAsyncToolResult" ? true : row;
+    }) as never;
+    runtime.query = (async () => row) as never;
+    await createDetachedAsyncToolResult({
+      eventId: "event-1",
+      tag: "bash",
+      resultId: "result-1",
+      conversationKey: "conversation-1",
+      toolName: "kb__search",
+      toolCallId: "call-1",
+      input: input,
+      delivery: { kind: "async" },
+    });
+    const settled = await settleAsyncToolResultFromCallback({
+      resultId: "result-1",
+      status: "completed",
+      response: response,
+    });
+
+    expect(JSON.stringify(row)).toContain('"~%24startsWith":"docs/"');
+    expect(settled).toMatchObject({ input: input, response: response });
+    expect(await getAsyncToolResult("result-1")).toMatchObject({
+      input: input,
+      response: response,
     });
   });
 });

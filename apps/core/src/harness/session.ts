@@ -14,6 +14,8 @@ import {
 import type { Attachment } from "chat";
 import type { ChannelActions } from "../shared/channels.ts";
 import { harnessEntryBatches } from "@broods/convex/model/harnessSessionEntries";
+import { getConvexSize, type Value } from "convex/values";
+import { holdsRefusedKey, renamedKeys } from "../shared/convex/keys.ts";
 import { runtime, type HarnessSessionEntry } from "../shared/convex/runtime.ts";
 import {
   channelPartitionOf,
@@ -118,10 +120,6 @@ const UNDELIVERED_OUTPUTS: ReadonlySet<string> = new Set([
 export const OWNER_CHECK_INTERVAL_MS = 2_000;
 // Under Convex's 1 MiB document cap, leaving room for the rest of the row.
 const STORED_TOOL_MESSAGE_BYTES = 768 * 1024;
-// Keys Convex refuses: a leading `$` (tool inputs like `{"$startsWith": ...}`) or a character
-// outside printable ASCII. A row holding one stores it, and any `~` key, as
-// `~` + encodeURIComponent(key).
-const CONVEX_REFUSED_KEY = /^\$|[^\x20-\x7e]/;
 
 export type RunTrigger = "cron";
 
@@ -224,7 +222,7 @@ interface StoredEventBase {
   metadata?: unknown;
   // `provider/modelId` of an assistant row: its reasoning and item ids replay to it alone.
   model?: string;
-  // Set when the message's keys are stored escaped, see CONVEX_REFUSED_KEY.
+  // Set when the message's keys are stored escaped, see renamedKeys.
   escapedKeys?: true;
 }
 
@@ -2045,9 +2043,13 @@ function sanitizeToolMessage(
   const limit = Math.floor(
     STORED_TOOL_MESSAGE_BYTES / Math.max(resultCount, 1),
   );
+  const escaped = holdsRefusedKey(message);
   const content = parts.map((part): ToolModelMessage["content"][number] =>
     part.type === "tool-result"
-      ? { ...part, output: storableToolResultOutput(part.output, limit) }
+      ? {
+          ...part,
+          output: storableToolResultOutput(part.output, limit, escaped),
+        }
       : part,
   );
 
@@ -2103,10 +2105,12 @@ function splitIngressEvents(events: ConversationIngressEvent[]): {
   return { ephemeralSystem: ephemeralSystem, persisted: persisted };
 }
 
-// Truncated past `limit`, so one oversized result cannot fail the write and end the run.
+// Truncated past `limit`, so one oversized result cannot fail the write and end the run. `escaped`
+// says storableEvent will escape the message's keys, so the result is measured that way.
 function storableToolResultOutput(
   output: ToolResultPart["output"],
   limit: number,
+  escaped: boolean,
 ): ToolResultPart["output"] {
   if (output.type === "execution-denied") {
     return output;
@@ -2137,20 +2141,13 @@ function storableToolResultOutput(
           : [{ type: "text", text: ATTACHMENT_NOT_RETAINED }],
     };
   }
-  // Measured as stored: escaped keys can be three times longer.
-  const text = truncateText(
-    typeof stored.value === "string"
-      ? stored.value
-      : JSON.stringify(
-          holdsRefusedKey(stored.value)
-            ? renamedKeys(stored.value, true)
-            : stored.value,
-        ),
-    limit,
-  );
-  if (!text.truncated) {
+  const value = escaped ? renamedKeys(stored.value, true) : stored.value;
+  const json = typeof value === "string" ? value : JSON.stringify(value);
+  // Convex counts at most 9 bytes per byte of JSON (a one-digit number), so most skip the count.
+  if (Buffer.byteLength(json) * 9 <= limit || convexBytes(value) <= limit) {
     return stored;
   }
+  const text = truncateText(json, limit);
 
   return {
     type:
@@ -2187,49 +2184,11 @@ function storedEventBatches(
   return batches;
 }
 
-// Walks object literals and null-prototype dictionaries, the objects Convex stores field by field.
-// Convex drops a field set to `undefined`, so its key is no reason.
-// A `for...in` walk: `Object.entries` costs about 4x more on a large tool result.
-function holdsRefusedKey(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(holdsRefusedKey);
-  if (typeof value !== "object" || value === null) return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return false;
-  for (const key in value) {
-    const item: unknown = Reflect.get(value, key);
-    if (item === undefined) continue;
-    if (CONVEX_REFUSED_KEY.test(key) || holdsRefusedKey(item)) return true;
-  }
-
-  return false;
-}
-
 function loadedEvent(event: StoredConversationEvent): StoredConversationEvent {
   if (!event.escapedKeys) return event;
   const { escapedKeys: _escapedKeys, ...stored } = event;
 
   return { ...stored, message: renamedKeys(stored.message, false) };
-}
-
-// Escapes or restores keys in what holdsRefusedKey walks. Values stay as they are.
-function renamedKeys<T>(value: T, escape: boolean): T {
-  if (Array.isArray(value)) {
-    return value.map((item: unknown) => renamedKeys(item, escape)) as T;
-  }
-  if (typeof value !== "object" || value === null) return value;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return value;
-  const entries = Object.entries(value).map(([key, item]) => {
-    let name = key;
-    if (escape && (CONVEX_REFUSED_KEY.test(key) || key.startsWith("~"))) {
-      name = `~${encodeURIComponent(key)}`;
-    }
-    if (!escape && key.startsWith("~")) name = decodeURIComponent(key.slice(1));
-
-    return [name, renamedKeys(item, escape)];
-  });
-
-  return Object.fromEntries(entries) as T;
 }
 
 function storableEvent(
@@ -2243,6 +2202,16 @@ function storableEvent(
     message: renamedKeys(event.message, true),
     escapedKeys: true,
   };
+}
+
+// Convex counts a number as 9 bytes and a field as its name plus one, so JSON text undercounts a
+// document. A value Convex cannot store, such as a `URL`, keeps its JSON length.
+function convexBytes(value: unknown): number {
+  try {
+    return getConvexSize(value as Value);
+  } catch {
+    return Buffer.byteLength(JSON.stringify(value));
+  }
 }
 
 // Drops snapshots whose cache has gone cold, so the map holds only warm conversations.

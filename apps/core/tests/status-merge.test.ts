@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { convexToJson, jsonToConvex, type Value } from "convex/values";
+import {
+  recordAsyncAgentResult,
+  type AsyncAgentOutcome,
+} from "../src/harness/async-agent-result.ts";
+import { outcomeSettlement } from "../src/harness/ingress.ts";
 import {
   hashAccountSecret,
   type AccountRecord,
@@ -34,6 +40,7 @@ const APPROVALS = [
 ];
 
 const originalQuery = runtime.query.bind(runtime);
+const originalMutate = runtime.mutate.bind(runtime);
 let ingressRow: Record<string, unknown> | null;
 let asyncRow: Record<string, unknown> | null;
 
@@ -60,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   resetStorageForTests();
   runtime.query = originalQuery;
+  runtime.mutate = originalMutate;
 });
 
 function statusRequest(): Promise<Response> {
@@ -117,6 +125,47 @@ describe("status route ingress/async merge", () => {
       status: "awaiting_approval",
       approvals: APPROVALS,
       conversationKey: "conversation-1",
+    });
+  });
+
+  it("serves an approval input with keys Convex refuses as the model wrote it", async () => {
+    const approvals = [
+      {
+        approvalId: "approval-1",
+        toolCallId: "call-1",
+        toolName: "kb__search",
+        input: { filters: { $eq: 1 }, "~tag": 1 },
+      },
+    ];
+    const outcome: AsyncAgentOutcome = {
+      status: "awaiting_approval",
+      approvals: approvals,
+    };
+    const writes: Record<string, unknown>[] = [];
+    runtime.mutate = (async (_name: string, args: Value) => {
+      writes.push(jsonToConvex(convexToJson(args)) as Record<string, unknown>);
+
+      return null;
+    }) as never;
+    await recordAsyncAgentResult(SCOPED_EVENT_ID, outcome);
+    ingressRow = ingress({
+      result: jsonToConvex(
+        convexToJson(outcomeSettlement(outcome).result as Value),
+      ),
+    });
+    asyncRow = {
+      ...writes[0],
+      conversationKey: SCOPED_CONVERSATION_KEY,
+      createdAt: "2026-06-01T00:00:00.000Z",
+      updatedAt: "2026-06-01T00:00:01.000Z",
+      expiresAt: 1780000000,
+    };
+
+    const payload = await responseJson(await statusRequest());
+    expect(JSON.stringify(writes[0])).toContain('"~%24eq":1');
+    expect(payload).toMatchObject({
+      approvals: approvals,
+      result: outcome,
     });
   });
 

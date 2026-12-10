@@ -22,7 +22,10 @@ import {
   TELEGRAM_INTEGRATION_PREFIX,
 } from "../shared/runtime-keys.ts";
 import { getStorage } from "../shared/storage.ts";
-import type { AsyncAgentOutcome } from "./async-agent-result.ts";
+import {
+  storableOutcome,
+  type AsyncAgentOutcome,
+} from "./async-agent-result.ts";
 
 export const CHANNEL_SESSION_KEY_FORMAT = `channel prefix plus platform ids, e.g. ${TELEGRAM_INTEGRATION_PREFIX}<chatId> (negative for groups), ${SLACK_INTEGRATION_PREFIX}<teamId>:<channelId>[:<threadTs>]`;
 const DEFAULT_INGRESS_TTL_MS = 15 * 60 * 1000;
@@ -600,7 +603,7 @@ export function outcomeSettlement(
     return { status: "failed", error: outcome.error };
   }
 
-  return { status: "completed", result: outcome };
+  return { status: "completed", result: storableOutcome(outcome) };
 }
 
 export async function takeNextIngress(

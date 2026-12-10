@@ -2,6 +2,7 @@ import Spec.Twin
 import Spec.Access.Twins.Js
 import Spec.Access.Twins.Crypto
 import Spec.Agent.Twins.Continuation
+import Spec.Agent.Twins.ConvexKeys
 import Spec.Runs.Twins.Wave12
 
 namespace Spec.Runs.Waveruns1
@@ -50,13 +51,28 @@ private def formatQuestionsText (args : Json) : Json :=
         if truthy (field opt "description") then " - " ++ text (field opt "description") else "") ++
       ["Or reply with your own answer."])))
 
+/-- `storableOutcome`: a paused outcome's approval inputs are stored with escaped keys. -/
+private def storableOutcome (args : Json) : Json :=
+  let o := Twin.arg args 0
+  if field o "status" == .str "awaiting_approval" then ConvexKeys.renamedKeysIn true 256 o else o
+
 private def outcomeSettlement (args : Json) : Json :=
   let o := Twin.arg args 0
   if field o "status" == .str "completed" then
     obj [("status", .str "completed"), ("result", field o "response")]
   else if field o "status" == .str "failed" then
     obj [("status", .str "failed"), ("error", field o "error")]
-  else obj [("status", .str "completed"), ("result", o)]
+  else obj [("status", .str "completed"), ("result", storableOutcome args)]
+
+private def loadedSettlementResult (args : Json) : Json :=
+  let r := Twin.arg args 0
+  if field r "status" == .str "awaiting_approval" then ConvexKeys.renamedKeysIn false 256 r else r
+
+private def loadedAsyncToolResult (args : Json) : Json :=
+  let row := Twin.arg args 0
+  let response := field row "response"
+  spread row ([("input", ConvexKeys.renamedKeysIn false 256 (field row "input"))] ++
+    if undef response then [] else [("response", ConvexKeys.renamedKeysIn false 256 response)])
 
 private def rootSpanStatus (args : Json) : Json :=
   let w := Twin.arg args 1
@@ -203,6 +219,7 @@ private def createConvexClient (call : Json) : Prog Json := do
 private def createDetachedAsyncToolResult (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let input ← Prog.effect "redactWithRunSecrets" [field options "input"]
+  let input ← Prog.effect "renamedKeys" [input, .bool true]
   let row := obj ((Access.Js.entries options).filter fun x => x.1 != "eventId" && x.1 != "tag")
   Prog.effect "runtime.mutate" [.str "createAsyncToolResult", spread row
     [("input", input), ("parentEventId", .str (text (field options "eventId") ++ ":" ++
@@ -225,9 +242,11 @@ private def settleAsyncToolResultFromCallback (call : Json) : Prog Json := do
   let value := if completed then field options "response"
     else if undef error || error == .null then .str "Async tool call failed" else error
   let safe ← Prog.effect "redactWithRunSecrets" [value, secrets]
-  Prog.effect "runtime.mutate" [.str "updateAsyncToolResult", obj
+  let safe ← if completed then Prog.effect "renamedKeys" [safe, .bool true] else pure safe
+  let row ← Prog.effect "runtime.mutate" [.str "updateAsyncToolResult", obj
     [("resultId", field options "resultId"), ("status", field options "status"),
       ("onlyWhenProcessing", .bool true), (if completed then "response" else "error", safe)]]
+  if truthy row then Prog.effect "loadedAsyncToolResult" [row] else pure row
 
 private def resumeAfterYield (call : Json) : Prog Json := do
   let session := Twin.callArg call 0
@@ -363,7 +382,8 @@ private def runParentContinuationLoop (call : Json) : Prog Json := do
   | .pending => Prog.unsupported "parent passes unfinished"
 
 private def recordAsyncAgentResult (call : Json) : Prog Json := do
-  let row := spread (obj [("eventId", Twin.callArg call 0)]) (Access.Js.entries (Twin.callArg call 1))
+  let outcome ← Prog.effect "storableOutcome" [Twin.callArg call 1]
+  let row := spread (obj [("eventId", Twin.callArg call 0)]) (Access.Js.entries outcome)
   let guard := Twin.callArg call 2
   let row := if undef guard then row else spread row (Access.Js.entries guard)
   let _ ← Prog.effect "runtime.mutate" [.str "updateAsyncAgentResult", row]
@@ -666,7 +686,8 @@ private def listOpenQuestions (call : Json) : Prog Json := do
     obj [("conversationKey", key), ("toolName", .str "ask_questions")]]
   let mut open_ : List Json := []
   for row in items rows do
-    let one ← Prog.effect "openQuestion" [row, key]
+    let loaded ← Prog.effect "loadedAsyncToolResult" [row]
+    let one ← Prog.effect "openQuestion" [loaded, key]
     if !undef one then open_ := open_ ++ [one]
   return toJson open_
 
@@ -836,13 +857,14 @@ private def handleStatusRequest (call : Json) : Prog Json := do
   let some rowUpdated := if truthy asyncResult then
       (scheduledMillis (text (field asyncResult "updatedAt"))).map Int.toNat else some 0
     | Prog.unsupported "row updatedAt outside UTC ISO instants"
+  let settled ← Prog.effect "loadedSettlementResult" [field result "result"]
   let plainError := field result "error"
   let error := if undef plainError || plainError == .null then field asyncResult "error" else plainError
   let body ← Prog.effect "stripUndefined" [obj [("runId", field event "runId"),
     ("eventId", field event "publicEventId"), ("agentId", field event "agentId"),
     ("conversationKey", key), ("status", status), ("requestedMode", field result "requestedMode"),
     ("appliedMode", field result "appliedMode"), ("appliedToEventId", applied),
-    ("result", field result "result"),
+    ("result", settled),
     ("stoppedByUser", if truthy (field result "stoppedByUser") then .bool true else Twin.undefinedJson),
     ("response", field asyncResult "response"), ("approvals", field asyncResult "approvals"),
     ("questions", field asyncResult "questions"),
@@ -1010,9 +1032,10 @@ private def settleAsyncRun (call : Json) : Prog Json := do
   let settlement ← Prog.effect "outcomeSettlement" [outcome]
   let settled ← if undef session then pure Twin.undefinedJson else do
     let ids ← Prog.effect "asyncResultEventIds" [event]
+    let stored ← Prog.effect "storableOutcome" [outcome]
     let rest := obj ((Access.Js.entries settlement).filter (·.1 != "status"))
     Prog.effect "session?.settleIngress" [field settlement "status",
-      spread rest [("asyncResult", obj [("eventIds", ids), ("outcome", outcome)])]]
+      spread rest [("asyncResult", obj [("eventIds", ids), ("outcome", stored)])]]
   if !truthy settled then
     let _ ← Prog.effect "recordAsyncRun" [event, outcome]
   return Twin.undefinedJson
@@ -1558,8 +1581,11 @@ def twins : List Twin := [
   traced "harness/async-agent-result" "recordAsyncAgentResult" recordAsyncAgentResult,
   traced "harness/async-agent-result" "createPendingAsyncAgentResult" (fun c =>
     Prog.effect "runtime.mutate" [.str "createAsyncAgentResult", Twin.callArg c 0]),
-  traced "harness/async-agent-result" "getAsyncAgentResult" (fun c =>
-    Prog.effect "runtime.query" [.str "getAsyncAgentResult", obj [("eventId", Twin.callArg c 0)]]),
+  traced "harness/async-agent-result" "getAsyncAgentResult" (fun c => do
+    let row ← Prog.effect "runtime.query" [.str "getAsyncAgentResult", obj [("eventId", Twin.callArg c 0)]]
+    if !truthy (field row "approvals") then return row
+    let approvals ← Prog.effect "renamedKeys" [field row "approvals", .bool false]
+    return spread row [("approvals", approvals)]),
   traced "harness/async-agent-result" "listOwedAsyncAgentResults" (queryOptions "listOwedAsyncAgentResults"),
   traced "harness/handler" "claimSession" (fun _ => do
     let claimed ← Prog.effect "session.claim"
@@ -1602,9 +1628,19 @@ def twins : List Twin := [
   plain "shared/nats" "subjectToken" (fun a => .str (Access.Crypto.base64UrlEncode (text (Twin.arg a 0)).toUTF8.toList)),
   plain "harness/continuation" "isRunnableModelInput" (fun a => toJson (runnable (Twin.arg a 0))),
   traced "harness/connections" "expiresSoon" expiresSoon,
-  traced "harness/async-tool-result" "getAsyncToolResult" (queryId "getAsyncToolResult"),
+  traced "harness/async-tool-result" "getAsyncToolResult" (fun c => do
+    let row ← queryId "getAsyncToolResult" c
+    if truthy row then Prog.effect "loadedAsyncToolResult" [row] else pure row),
   traced "harness/async-tool-result" "markAsyncToolResultFailed" markAsyncToolResultFailed,
-  traced "harness/async-tool-result" "listOwedAsyncToolResults" (queryOptions "listOwedAsyncToolResults"),
+  traced "harness/async-tool-result" "listOwedAsyncToolResults" (fun c => do
+    let owed ← queryOptions "listOwedAsyncToolResults" c
+    let mut page : List Json := []
+    for row in items (field owed "page") do
+      page := page ++ [← Prog.effect "loadedAsyncToolResult" [row]]
+    return spread owed [("page", toJson page)]),
+  plain "harness/async-agent-result" "storableOutcome" storableOutcome,
+  plain "harness/async-agent-result" "loadedSettlementResult" loadedSettlementResult,
+  plain "harness/async-tool-result" "loadedAsyncToolResult" loadedAsyncToolResult,
   traced "harness/async-tool-result" "verifyAsyncToolCompletionToken" (fun c =>
     Prog.effect "runtime.query" [.str "getAsyncToolToken", obj
       [("resultId", Twin.callArg c 0), ("completionToken", Twin.callArg c 1)]])

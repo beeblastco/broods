@@ -9,6 +9,7 @@ import { runtime } from "../shared/convex/runtime.ts";
 import { logWarn } from "../shared/log.ts";
 import {
   getAsyncToolResult,
+  loadedAsyncToolResult,
   markAsyncToolResultFailed,
   settleAsyncToolResultFromCallback,
   type AsyncToolResultRecord,
@@ -125,7 +126,9 @@ export async function listOpenQuestions(
   });
 
   return rows
-    .map((row): OpenQuestion | undefined => openQuestion(row, conversationKey))
+    .map((row): OpenQuestion | undefined =>
+      openQuestion(loadedAsyncToolResult(row), conversationKey),
+    )
     .filter((open): open is OpenQuestion => open !== undefined);
 }
 

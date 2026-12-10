@@ -4,6 +4,7 @@ import type {
   SweptHandback,
 } from "@broods/convex/model/subagentResults";
 import type { JSONValue } from "ai";
+import { renamedKeys } from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logError } from "../shared/log.ts";
@@ -51,10 +52,14 @@ export function createPendingAsyncAgentResult(options: {
 }): Promise<boolean> {
   return runtime.mutate("createAsyncAgentResult", options);
 }
-export function getAsyncAgentResult(
+export async function getAsyncAgentResult(
   eventId: string,
 ): Promise<AsyncAgentResultRecord | null> {
-  return runtime.query("getAsyncAgentResult", { eventId: eventId });
+  const row = await runtime.query("getAsyncAgentResult", { eventId: eventId });
+
+  return row?.approvals
+    ? { ...row, approvals: renamedKeys(row.approvals, false) }
+    : row;
 }
 export function listOwedAsyncAgentResults(options: {
   handback: SweptHandback;
@@ -101,7 +106,26 @@ export async function recordAsyncAgentResult(
 ): Promise<void> {
   await runtime.mutate("updateAsyncAgentResult", {
     eventId: eventId,
-    ...outcome,
+    ...storableOutcome(outcome),
     ...guard,
   });
+}
+
+// An approval's input is the model's tool input, so its keys are stored escaped, see renamedKeys.
+// Every writer escapes the outcome once; the readers restore it.
+export function storableOutcome(outcome: AsyncAgentOutcome): AsyncAgentOutcome {
+  return outcome.status === "awaiting_approval"
+    ? renamedKeys(outcome, true)
+    : outcome;
+}
+
+// Restores a paused run's envelope result, which outcomeSettlement stores escaped.
+export function loadedSettlementResult(result: unknown): unknown {
+  const paused =
+    typeof result === "object" &&
+    result !== null &&
+    "status" in result &&
+    result.status === "awaiting_approval";
+
+  return paused ? renamedKeys(result, false) : result;
 }

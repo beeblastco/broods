@@ -5,6 +5,7 @@ import type {
 } from "@broods/convex/model/subagentResults";
 import type { JSONValue } from "ai";
 import type { ChannelIdentity } from "../shared/channels.ts";
+import { renamedKeys } from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import {
@@ -72,7 +73,7 @@ export function createDetachedAsyncToolResult(options: {
 
   return runtime.mutate("createAsyncToolResult", {
     ...row,
-    input: redactWithRunSecrets(options.input),
+    input: renamedKeys(redactWithRunSecrets(options.input), true),
     parentEventId: `${eventId}:${tag}:${options.resultId}`,
   });
 }
@@ -85,10 +86,12 @@ export function askingEventId(
   return tagged.slice(0, tagged.lastIndexOf(":"));
 }
 /** Reads one async tool row; the handler uses it for callbacks, answers and continuation runs. */
-export function getAsyncToolResult(
+export async function getAsyncToolResult(
   resultId: string,
 ): Promise<AsyncToolResultRecord | null> {
-  return runtime.query("getAsyncToolResult", { resultId: resultId });
+  const row = await runtime.query("getAsyncToolResult", { resultId: resultId });
+
+  return row && loadedAsyncToolResult(row);
 }
 /** Settles a still-processing row as completed; `async_status` calls it. */
 export async function markAsyncToolResultCompleted(options: {
@@ -98,7 +101,7 @@ export async function markAsyncToolResultCompleted(options: {
   await runtime.mutate("updateAsyncToolResult", {
     resultId: options.resultId,
     status: "completed",
-    response: redactWithRunSecrets(options.response),
+    response: renamedKeys(redactWithRunSecrets(options.response), true),
     onlyWhenProcessing: true,
   });
 }
@@ -113,7 +116,7 @@ export async function markAsyncToolResultFailed(options: {
     onlyWhenProcessing: true,
   });
 }
-export function listOwedAsyncToolResults(options: {
+export async function listOwedAsyncToolResults(options: {
   handback: SweptHandback;
   status: AsyncToolStatus;
   updatedAfter: string;
@@ -124,7 +127,9 @@ export function listOwedAsyncToolResults(options: {
   cursor: string;
   isDone: boolean;
 }> {
-  return runtime.query("listOwedAsyncToolResults", options);
+  const owed = await runtime.query("listOwedAsyncToolResults", options);
+
+  return { ...owed, page: owed.page.map(loadedAsyncToolResult) };
 }
 // True when a queued continuation will deliver it: the caller must not hand it over itself.
 export async function markAsyncToolHandback(
@@ -160,7 +165,7 @@ export function asyncToolContinuationEventId(
 }
 
 // A callback runs outside any run's context, so it passes the run's `secretValues` itself.
-export function settleAsyncToolResultFromCallback(options: {
+export async function settleAsyncToolResultFromCallback(options: {
   resultId: string;
   status: "completed" | "failed";
   response?: JSONValue;
@@ -168,13 +173,17 @@ export function settleAsyncToolResultFromCallback(options: {
   secretValues?: readonly string[];
 }): Promise<AsyncToolResultRecord | null> {
   const secretValues = [...runSecretValues(), ...(options.secretValues ?? [])];
-
-  return runtime.mutate("updateAsyncToolResult", {
+  const row = await runtime.mutate("updateAsyncToolResult", {
     resultId: options.resultId,
     status: options.status,
     onlyWhenProcessing: true,
     ...(options.status === "completed"
-      ? { response: redactWithRunSecrets(options.response, secretValues) }
+      ? {
+          response: renamedKeys(
+            redactWithRunSecrets(options.response, secretValues),
+            true,
+          ),
+        }
       : {
           error: redactWithRunSecrets(
             options.error ?? "Async tool call failed",
@@ -182,6 +191,20 @@ export function settleAsyncToolResultFromCallback(options: {
           ),
         }),
   });
+
+  return row && loadedAsyncToolResult(row);
+}
+// Restores the `input` and `response` keys every writer stores escaped, see renamedKeys.
+export function loadedAsyncToolResult(
+  row: AsyncToolResultRecord,
+): AsyncToolResultRecord {
+  return {
+    ...row,
+    input: renamedKeys(row.input, false),
+    ...(row.response === undefined
+      ? {}
+      : { response: renamedKeys(row.response, false) }),
+  };
 }
 export function verifyAsyncToolCompletionToken(
   resultId: string,

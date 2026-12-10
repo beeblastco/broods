@@ -177,6 +177,20 @@ def Twin.moduleValue (call : Json) (name : String) : Json :=
   (((call.getObjVal? "module").toOption.bind fun table => (table.getObjVal? name).toOption)).getD
     Twin.undefinedJson
 
+/-- A traced value with the recorder's `$$` escape of a real `$` key undone, in `$keys` too. -/
+def Twin.realKeys : Nat → Json → Json
+  | 0, value => value
+  | fuel + 1, .arr items => .arr (items.map (Twin.realKeys fuel))
+  | fuel + 1, .obj kvs =>
+    let real (key : String) : String := if key.startsWith "$$" then (key.drop 1).toString else key
+    Json.mkObj (kvs.toList.map fun (key, item) =>
+      if key == "$keys" then
+        (key, .arr ((item.getArr?.toOption.getD #[]).map fun
+          | .str name => .str (real name)
+          | other => other))
+      else (real key, Twin.realKeys fuel item))
+  | _, value => value
+
 /-- `JSON.stringify`, using the key order recorded in `$keys`. Without it keys come out sorted. -/
 def Twin.jsonStringify : Nat → Json → String
   | 0, _ => "null"
