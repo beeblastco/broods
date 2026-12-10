@@ -124,6 +124,8 @@ const UNDELIVERED_OUTPUTS: ReadonlySet<string> = new Set([
 export const OWNER_CHECK_INTERVAL_MS = 2_000;
 // Under Convex's 1 MiB document cap, leaving room for the rest of the row.
 const STORED_TOOL_MESSAGE_BYTES = 768 * 1024;
+// A tool result's value nests in its row's event, message, content, part and output.
+const TOOL_RESULT_DEPTH = 7;
 
 export type RunTrigger = "cron";
 
@@ -2144,10 +2146,11 @@ function storableToolResultOutput(
     typeof stored.value === "string"
       ? stored.value
       : JSON.stringify(stored.value);
+  const value = escaped ? escapedKeys(stored.value) : stored.value;
   // Convex counts at most 9 bytes per byte of JSON (a one-digit number), so most skip the count.
   if (
-    Buffer.byteLength(json) * 9 <= limit ||
-    convexBytes(escaped ? escapedKeys(stored.value) : stored.value) <= limit
+    (Buffer.byteLength(json) * 9 <= limit || convexBytes(value) <= limit) &&
+    withinConvexShape(value, TOOL_RESULT_DEPTH)
   ) {
     return stored;
   }
@@ -2246,6 +2249,23 @@ function withStorableToolResults<P extends StoredContentPart>(
         }
       : part,
   );
+}
+
+// Convex refuses an array over 8,192 items, an object over 1,024 fields, or a document nested past
+// 16 levels.
+function withinConvexShape(value: unknown, depth: number): boolean {
+  const pending: [unknown, number][] = [[value, depth]];
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const [item, level] = next;
+    if (typeof item !== "object" || item === null) continue;
+    const items = Array.isArray(item) ? item : Object.values(item);
+    if (level > 16 || items.length > (Array.isArray(item) ? 8192 : 1024)) {
+      return false;
+    }
+    for (const child of items) pending.push([child, level + 1]);
+  }
+
+  return true;
 }
 
 // Drops snapshots whose cache has gone cold, so the map holds only warm conversations.

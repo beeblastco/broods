@@ -141,8 +141,10 @@ describe("async tool result persistence", () => {
         cursor: null,
       });
 
-      expect(JSON.stringify(row)).toContain('{"~":[["$startsWith","docs/"]]}');
-      expect(JSON.stringify(row)).toContain('{"~":[["$id",1]]}');
+      expect(JSON.stringify(row)).toContain(
+        '{"~":"[\\"$startsWith\\"]","~0":"docs/"}',
+      );
+      expect(JSON.stringify(row)).toContain('{"~":"[\\"$id\\"]","~0":1}');
       expect(open[0]?.record.input).toEqual(structuredClone(input));
       expect(owed.page[0]).toMatchObject(
         structuredClone({ input: input, response: response }),

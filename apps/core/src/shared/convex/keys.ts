@@ -1,51 +1,73 @@
 // Field names Convex refuses: a leading `$` (tool inputs like `{"$startsWith": ...}`), a character
 // outside printable ASCII, or more than 1,024 characters.
 const REFUSED_KEY = /^\$|[^\x20-\x7e]|^[\s\S]{1025}/;
-// What escapedKeys moves into pairs: refused names, and `~` names so a `~` key marks pairs alone.
-const PAIRED_KEY = /^[$~]|[^\x20-\x7e]|^[\s\S]{1025}/;
-const PAIRS = "~";
+// What makes escapedKeys rename an object: refused names, and `~` names so a `~` key is ours.
+const ESCAPED_KEY = /^[$~]|[^\x20-\x7e]|^[\s\S]{1025}/;
+const NAMES = "~";
 
-// An object holding a key Convex refuses, or a `~` key, is stored as `{"~": [[key, value], ...]}`:
-// keys become strings, which Convex stores as they are. Values stay as they are.
+// An object holding a key Convex refuses, or a `~` key, is stored as
+// `{"~": "<JSON of its keys>", "~0": value0, ...}`. Values keep their depth and stay as they are.
 export function escapedKeys<T>(value: T): T {
   if (Array.isArray(value)) return value.map(escapedKeys) as T;
   if (!storedByField(value)) return value;
   const entries = Object.entries(value).filter(
     ([, item]) => item !== undefined,
   );
-  const escaped = entries.map(([key, item]) => [key, escapedKeys(item)]);
+  const renamed = entries.some(([key]) => ESCAPED_KEY.test(key));
 
-  return (
-    entries.some(([key]) => PAIRED_KEY.test(key))
-      ? { [PAIRS]: escaped }
-      : Object.fromEntries(escaped)
-  ) as T;
+  return Object.fromEntries([
+    ...(renamed ? [[NAMES, JSON.stringify(entries.map(([key]) => key))]] : []),
+    ...entries.map(([key, item], index) => [
+      renamed ? `~${index}` : key,
+      escapedKeys(item),
+    ]),
+  ]) as T;
 }
 
 export function holdsRefusedKey(value: unknown): boolean {
   return holdsKey(value, REFUSED_KEY);
 }
 
-// Undoes escapedKeys: only an object whose one key is `~` holding pairs changes.
+// Undoes escapedKeys. An object not in its exact shape keeps its keys.
 export function restoredKeys<T>(value: T): T {
   if (Array.isArray(value)) return value.map(restoredKeys) as T;
   if (!storedByField(value)) return value;
-  const pairs: unknown = Reflect.get(value, PAIRS);
-  if (Object.keys(value).length === 1 && Array.isArray(pairs)) {
-    return Object.fromEntries(
-      pairs.map(([key, item]: [string, unknown]) => [key, restoredKeys(item)]),
-    ) as T;
-  }
+  const names = escapedNames(value);
+  const entries = names
+    ? names.map((name, index) => [name, Reflect.get(value, `~${index}`)])
+    : Object.entries(value);
 
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, restoredKeys(item)]),
+    entries.map(([key, item]) => [key, restoredKeys(item)]),
   ) as T;
 }
 
 // For a field read without a flag: escaped when it holds a refused or `~` key, so a stored `~`
-// key always marks pairs. Each writer calls it once; readers call restoredKeys.
+// key is always escapedKeys'. Each writer calls it once; readers call restoredKeys.
 export function storableValue<T>(value: T): T {
-  return holdsKey(value, PAIRED_KEY) ? escapedKeys(value) : value;
+  return holdsKey(value, ESCAPED_KEY) ? escapedKeys(value) : value;
+}
+
+function escapedNames(value: object): string[] | undefined {
+  const stored: unknown = Reflect.get(value, NAMES);
+  if (typeof stored !== "string") return undefined;
+  let names: unknown;
+  try {
+    names = JSON.parse(stored);
+  } catch {
+    return undefined;
+  }
+  if (
+    !Array.isArray(names) ||
+    !names.every((name: unknown): name is string => typeof name === "string")
+  ) {
+    return undefined;
+  }
+
+  return Object.keys(value).length === names.length + 1 &&
+    names.every((_, index) => Object.hasOwn(value, `~${index}`))
+    ? names
+    : undefined;
 }
 
 // A `for...in` walk: `Object.entries` costs about 4x more on a large tool result. A field set to

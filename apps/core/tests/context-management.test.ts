@@ -1138,7 +1138,7 @@ describe("stored item persistence", () => {
       runtime.mutate = originalMutate;
     }
     expect(JSON.stringify(stored)).toContain(
-      '{"~":[["$startsWith","documents/papers/"]]}',
+      '{"~":"[\\"$startsWith\\"]","~0":"documents/papers/"}',
     );
     const history = await stubHistory([
       row({ role: "user", content: "search" }),
@@ -1156,20 +1156,19 @@ describe("stored item persistence", () => {
 
   it.each<[string, ModelMessage]>([
     // 720 KB as JSON, 1.17 MB to Convex: every number is 9 bytes.
-    ["numbers", toolResult(Array.from({ length: 90_000 }, () => ({ a: 1 })))],
+    ["numbers", toolResult(rows(90_000, { a: 1 }))],
     // 910 KB to Convex, more once each `$` key is escaped.
-    [
-      "refused keys",
-      toolResult(Array.from({ length: 70_000 }, () => ({ $: 1 }))),
-    ],
-    // Legal keys that a `$` key elsewhere in the message makes escaped too.
+    ["refused keys", toolResult(rows(70_000, { $: 1 }))],
+    // 700 KB to Convex, 1.2 MB once a `$` key elsewhere in the message escapes each `~a`.
     [
       "keys escaped by providerOptions",
-      toolResult(
-        Array.from({ length: 40_000 }, () => ({ "~        ": "x" })),
-        { $meta: {} },
-      ),
+      toolResult(rows(50_000, { "~a": 1 }), { $meta: {} }),
     ],
+    [
+      "an array over 8,192 items",
+      toolResult(Array.from({ length: 8_193 }, () => 1)),
+    ],
+    ["a result nested past Convex's depth", toolResult(nested(11))],
     // The rest of the message leaves less than the whole cap.
     [
       "a large providerOptions",
@@ -1189,7 +1188,7 @@ describe("stored item persistence", () => {
             toolName: "web_search",
             output: {
               type: "json",
-              value: Array.from({ length: 90_000 }, () => ({ a: 1 })),
+              value: rows(90_000, { a: 1 }),
             },
           },
         ],
@@ -1207,6 +1206,11 @@ describe("stored item persistence", () => {
       ) => {
         convexToJson(args);
         sizes.push(...args.events.map((row) => getConvexSize(row.event)));
+        for (const row of args.events) {
+          const shape = shapeOf(row);
+          expect(shape.depth).toBeLessThanOrEqual(16);
+          expect(shape.items).toBeLessThanOrEqual(8_192);
+        }
 
         return null;
       }) as typeof runtime.mutate;
@@ -2523,4 +2527,33 @@ function toolResult(
       },
     ],
   };
+}
+
+function nested(levels: number): JSONValue {
+  let value: JSONValue = 1;
+  for (let level = 0; level < levels; level += 1) value = { a: value };
+
+  return value;
+}
+
+// `count` copies of `item`, in arrays short enough for Convex.
+function rows(count: number, item: JSONValue): JSONValue[][] {
+  return Array.from({ length: Math.ceil(count / 5_000) }, (_, chunk) =>
+    Array.from({ length: Math.min(5_000, count - chunk * 5_000) }, () => item),
+  );
+}
+
+// How deep `value` nests and its longest array, as Convex limits a document.
+function shapeOf(value: unknown): { depth: number; items: number } {
+  if (typeof value !== "object" || value === null)
+    return { depth: 0, items: 0 };
+  const items = Array.isArray(value) ? value : Object.values(value);
+
+  return items.map(shapeOf).reduce(
+    (shape, item) => ({
+      depth: Math.max(shape.depth, item.depth + 1),
+      items: Math.max(shape.items, item.items),
+    }),
+    { depth: 1, items: Array.isArray(value) ? value.length : 0 },
+  );
 }

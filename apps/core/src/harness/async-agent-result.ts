@@ -57,11 +57,9 @@ export async function getAsyncAgentResult(
 ): Promise<AsyncAgentResultRecord | null> {
   const row = await runtime.query("getAsyncAgentResult", { eventId: eventId });
 
-  return row?.approvals
-    ? { ...row, approvals: restoredKeys(row.approvals) }
-    : row;
+  return row && restoredKeys(row);
 }
-export function listOwedAsyncAgentResults(options: {
+export async function listOwedAsyncAgentResults(options: {
   handback: SweptHandback;
   status: AsyncAgentStatus;
   updatedAfter: string;
@@ -72,7 +70,9 @@ export function listOwedAsyncAgentResults(options: {
   cursor: string;
   isDone: boolean;
 }> {
-  return runtime.query("listOwedAsyncAgentResults", options);
+  const owed = await runtime.query("listOwedAsyncAgentResults", options);
+
+  return { ...owed, page: owed.page.map((row) => restoredKeys(row)) };
 }
 /**
  * Moves a subagent result's hand-back: `detached` when this run gives up, `stored` when the
@@ -106,26 +106,7 @@ export async function recordAsyncAgentResult(
 ): Promise<void> {
   await runtime.mutate("updateAsyncAgentResult", {
     eventId: eventId,
-    ...storableOutcome(outcome),
+    ...storableValue(outcome),
     ...guard,
   });
-}
-
-// An approval's input is the model's tool input, so it is stored by storableValue. Every writer
-// escapes the outcome once; the readers restore it.
-export function storableOutcome(outcome: AsyncAgentOutcome): AsyncAgentOutcome {
-  return outcome.status === "awaiting_approval"
-    ? storableValue(outcome)
-    : outcome;
-}
-
-// Restores a paused run's envelope result, which outcomeSettlement stores escaped.
-export function loadedSettlementResult(result: unknown): unknown {
-  const paused =
-    typeof result === "object" &&
-    result !== null &&
-    "status" in result &&
-    result.status === "awaiting_approval";
-
-  return paused ? restoredKeys(result) : result;
 }

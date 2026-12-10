@@ -4,7 +4,11 @@ import {
   recordAsyncAgentResult,
   type AsyncAgentOutcome,
 } from "../src/harness/async-agent-result.ts";
-import { outcomeSettlement, settleIngress } from "../src/harness/ingress.ts";
+import {
+  outcomeSettlement,
+  settleIngress,
+  takeNextIngress,
+} from "../src/harness/ingress.ts";
 import {
   hashAccountSecret,
   type AccountRecord,
@@ -30,6 +34,11 @@ const ACCOUNT: AccountRecord = {
 const RUN_ID = `run_${"a".repeat(32)}`;
 const SCOPED_EVENT_ID = "acct:acct_1:agent:agent_1:api:one";
 const SCOPED_CONVERSATION_KEY = "acct:acct_1:agent:agent_1:api:conversation-1";
+const OWNER = {
+  conversationKey: SCOPED_CONVERSATION_KEY,
+  ownerEventId: SCOPED_EVENT_ID,
+  ownerGeneration: 1,
+};
 const APPROVALS = [
   {
     approvalId: "approval-1",
@@ -140,9 +149,7 @@ describe("status route ingress/async merge", () => {
       "the run's settle",
       async (outcome) => {
         await settleIngress({
-          conversationKey: SCOPED_CONVERSATION_KEY,
-          ownerEventId: SCOPED_EVENT_ID,
-          ownerGeneration: 1,
+          ...OWNER,
           ...outcomeSettlement(outcome),
           asyncResult: { eventIds: [SCOPED_EVENT_ID], outcome: outcome },
         });
@@ -155,18 +162,17 @@ describe("status route ingress/async merge", () => {
       },
     ],
     [
-      "the fallback row",
+      "a takeNext settle and the fallback row",
       async (outcome) => {
+        await takeNextIngress(OWNER, outcomeSettlement(outcome));
         await recordAsyncAgentResult(SCOPED_EVENT_ID, outcome);
+        const settled = writes[0] as { settle: { result: unknown } };
 
-        return {
-          result: wire(outcomeSettlement(outcome).result),
-          row: writes[0] ?? {},
-        };
+        return { result: settled.settle.result, row: writes[1] ?? {} };
       },
     ],
   ])(
-    "serves an approval input with keys Convex refuses, written by %s, as the model wrote it",
+    "serves a run whose output holds keys Convex refuses, written by %s, as the model wrote it",
     async (_, write) => {
       const approvals = [
         {
@@ -176,32 +182,45 @@ describe("status route ingress/async merge", () => {
           input: { filters: { $eq: 1 }, "~tag": 1 },
         },
       ];
-      const outcome: AsyncAgentOutcome = {
+      const response = {
         status: "awaiting_approval",
-        approvals: approvals,
+        data: { "~": '["word"]', "~0": 2 },
+        $id: 1,
       };
-      runtime.mutate = (async (_name: string, args: Value) => {
-        writes.push(wire(args) as Record<string, unknown>);
+      const outcomes: AsyncAgentOutcome[] = [
+        { status: "awaiting_approval", approvals: approvals },
+        { status: "completed", response: response },
+      ];
+      for (const outcome of outcomes) {
+        writes.length = 0;
+        runtime.mutate = (async (_name: string, args: Value) => {
+          writes.push(wire(args) as Record<string, unknown>);
 
-        return null;
-      }) as never;
-      const stored = await write(outcome);
-      ingressRow = ingress({ result: stored.result });
-      asyncRow = {
-        ...stored.row,
-        eventId: SCOPED_EVENT_ID,
-        conversationKey: SCOPED_CONVERSATION_KEY,
-        createdAt: "2026-06-01T00:00:00.000Z",
-        updatedAt: "2026-06-01T00:00:01.000Z",
-        expiresAt: 1780000000,
-      };
+          return null;
+        }) as never;
+        const stored = await write(outcome);
+        ingressRow = ingress({ result: stored.result });
+        asyncRow = {
+          ...stored.row,
+          eventId: SCOPED_EVENT_ID,
+          conversationKey: SCOPED_CONVERSATION_KEY,
+          createdAt: "2026-06-01T00:00:00.000Z",
+          updatedAt: "2026-06-01T00:00:01.000Z",
+          expiresAt: 1780000000,
+        };
 
-      const payload = await responseJson(await statusRequest());
-      expect(JSON.stringify(stored)).toContain('{"~":[["$eq",1]]}');
-      expect(payload).toMatchObject({
-        approvals: structuredClone(approvals),
-        result: structuredClone(outcome),
-      });
+        const payload = await responseJson(await statusRequest());
+        // wire() throws on a key Convex refuses, so reaching here means both writes were stored.
+        expect(JSON.stringify(stored)).toContain('"~0"');
+        expect(payload).toMatchObject({
+          result: structuredClone(
+            outcome.status === "completed" ? response : outcome,
+          ),
+          ...(outcome.status === "completed"
+            ? { response: structuredClone(response) }
+            : { approvals: structuredClone(approvals) }),
+        });
+      }
     },
   );
 
