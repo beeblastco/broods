@@ -4,7 +4,11 @@ import type {
   SweptHandback,
 } from "@broods/convex/model/subagentResults";
 import type { JSONValue } from "ai";
-import { restoredKeys, storableValue } from "../shared/convex/keys.ts";
+import {
+  restoredKeys,
+  restoredRoot,
+  storableValue,
+} from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logError } from "../shared/log.ts";
@@ -122,11 +126,14 @@ export function loadedSettlementResult(result: unknown): unknown {
   return readsAsPaused(result) ? restoredKeys(result) : result;
 }
 
+// Judged on the root as restoredKeys reads it, so escaping a root key never changes the answer.
 function readsAsPaused(value: unknown): boolean {
+  const root = restoredRoot(value);
+
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "status" in value &&
-    value.status === "awaiting_approval"
+    typeof root === "object" &&
+    root !== null &&
+    "status" in root &&
+    root.status === "awaiting_approval"
   );
 }

@@ -592,31 +592,30 @@ export function settleIngress(options: {
 }): Promise<number> {
   const { asyncResult } = options;
 
-  return runtime.mutate(
-    "settleIngress",
-    asyncResult
+  return runtime.mutate("settleIngress", {
+    ...storableSettlement(options),
+    ...(asyncResult
       ? {
-          ...options,
           asyncResult: {
             ...asyncResult,
             outcome: storableOutcome(asyncResult.outcome),
           },
         }
-      : options,
-  );
+      : {}),
+  });
 }
 
 export function outcomeSettlement(
   outcome: AsyncAgentOutcome,
 ): IngressSettlement {
   if (outcome.status === "completed") {
-    return { status: "completed", result: storableOutcome(outcome.response) };
+    return { status: "completed", result: outcome.response };
   }
   if (outcome.status === "failed") {
     return { status: "failed", error: outcome.error };
   }
 
-  return { status: "completed", result: storableOutcome(outcome) };
+  return { status: "completed", result: outcome };
 }
 
 export async function takeNextIngress(
@@ -627,7 +626,7 @@ export async function takeNextIngress(
   const next = await runtime.mutate("takeNextIngress", {
     ...options,
     leaseTtlMs: DEFAULT_CONVERSATION_LEASE_TTL_MS,
-    ...(settle ? { settle: settle } : {}),
+    ...(settle ? { settle: storableSettlement(settle) } : {}),
     ...(events.length > 0 ? { events: events } : {}),
   });
   forgetOwner(options);
@@ -650,6 +649,14 @@ function forgetOwner(owner: LiveOwner): void {
   ) {
     liveOwners.delete(owner.conversationKey);
   }
+}
+
+// Every envelope result reaches Convex through settleIngress or takeNextIngress, so it is escaped
+// here once, whichever run wrote it.
+function storableSettlement<T extends { result?: unknown }>(settlement: T): T {
+  return settlement.result === undefined
+    ? settlement
+    : { ...settlement, result: storableOutcome(settlement.result) };
 }
 
 function trackOwner(owner: LiveOwner): void {

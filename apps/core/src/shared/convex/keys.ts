@@ -87,6 +87,20 @@ export function restoredKeys<T>(value: T): T {
   ) as T;
 }
 
+// The top-level fields of a stored value as restoredKeys reads them, their values left as stored.
+export function restoredRoot(value: unknown): unknown {
+  if (!storedByField(value)) return value;
+  let root: object = value;
+  for (let names = escapedNames(root); names; names = escapedNames(root)) {
+    const stored = root;
+    root = Object.fromEntries(
+      names.map((name, index) => [name, Reflect.get(stored, `~${index}`)]),
+    );
+  }
+
+  return root;
+}
+
 // For a field read without a flag: escaped when it holds a refused key or an object already in
 // the escaped shape. Each writer calls it once; readers call restoredKeys.
 export function storableValue<T>(value: T): T {

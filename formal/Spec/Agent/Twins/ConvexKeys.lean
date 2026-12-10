@@ -19,6 +19,16 @@ def escapedNames (kvs : List (String × Json)) : Option (List String) := do
   let distinct := names.all fun name => names.count name == 1
   if kvs.length == names.length + 1 && distinct && indexed then some names else none
 
+/-- `restoredRoot`: the top-level fields as `restoredKeys` reads them, their values as stored. -/
+def restoredRootIn : Nat → Json → Json
+  | 0, value => value
+  | fuel + 1, .obj kvs =>
+    match escapedNames kvs.toList with
+    | some names => restoredRootIn fuel (Json.mkObj (names.zipIdx.map fun (name, index) =>
+        (name, (kvs.toList.lookup s!"~{index}").getD .null)))
+    | none => .obj kvs
+  | _ + 1, value => value
+
 /-- An object `escapedKeys` renames: one holding a refused key, or one already in its shape. -/
 def renamedObj (kvs : List (String × Json)) : Bool :=
   kvs.any (refusedKey ·.1) || (escapedNames kvs).isSome

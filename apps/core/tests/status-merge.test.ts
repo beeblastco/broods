@@ -4,7 +4,12 @@ import {
   recordAsyncAgentResult,
   type AsyncAgentOutcome,
 } from "../src/harness/async-agent-result.ts";
-import { outcomeSettlement, settleIngress } from "../src/harness/ingress.ts";
+import { turnSettlement } from "../src/harness/continuation.ts";
+import {
+  outcomeSettlement,
+  settleIngress,
+  takeNextIngress,
+} from "../src/harness/ingress.ts";
 import {
   hashAccountSecret,
   type AccountRecord,
@@ -30,6 +35,11 @@ const ACCOUNT: AccountRecord = {
 const RUN_ID = `run_${"a".repeat(32)}`;
 const SCOPED_EVENT_ID = "acct:acct_1:agent:agent_1:api:one";
 const SCOPED_CONVERSATION_KEY = "acct:acct_1:agent:agent_1:api:conversation-1";
+const OWNER = {
+  conversationKey: SCOPED_CONVERSATION_KEY,
+  ownerEventId: SCOPED_EVENT_ID,
+  ownerGeneration: 1,
+};
 const APPROVALS = [
   {
     approvalId: "approval-1",
@@ -157,12 +167,11 @@ describe("status route ingress/async merge", () => {
     [
       "the fallback row",
       async (outcome) => {
+        await takeNextIngress(OWNER, outcomeSettlement(outcome));
         await recordAsyncAgentResult(SCOPED_EVENT_ID, outcome);
+        const settled = writes[0] as { settle: { result: unknown } };
 
-        return {
-          result: wire(outcomeSettlement(outcome).result),
-          row: writes[0] ?? {},
-        };
+        return { result: settled.settle.result, row: writes[1] ?? {} };
       },
     ],
   ])(
@@ -205,21 +214,39 @@ describe("status route ingress/async merge", () => {
     },
   );
 
-  it("serves a completed response that reads as paused as it was written", async () => {
-    const response = {
-      status: "awaiting_approval",
-      data: { "~": '["a"]', "~0": 1 },
-      filters: { $eq: 1 },
-    };
-    const settled = outcomeSettlement({
-      status: "completed",
-      response: response,
-    });
-    ingressRow = ingress({ result: wire(settled.result) });
+  it.each([
+    ["an escaped shape inside", { data: { "~": '["a"]', "~0": 1 } }],
+    ["a refused key at its root", { $eq: 1 }],
+    ["its status escaped", { "~": '["status"]', "~0": "awaiting_approval" }],
+  ])(
+    "serves a completed response that reads as paused, with %s, as it was written",
+    async (_, fields) => {
+      const response = { status: "awaiting_approval", ...fields };
+      runtime.mutate = (async (_name: string, args: Value) => {
+        writes.push(wire(args) as Record<string, unknown>);
 
-    const payload = await responseJson(await statusRequest());
-    expect(payload).toMatchObject({ result: structuredClone(response) });
-  });
+        return null;
+      }) as never;
+      // Async and subagent runs settle by outcomeSettlement, direct runs by turnSettlement.
+      for (const settlement of [
+        outcomeSettlement({ status: "completed", response: response }),
+        turnSettlement({
+          didFail: false,
+          failureText: null,
+          finalResponse: response,
+          approvals: [],
+          questions: [],
+        }),
+      ]) {
+        writes.length = 0;
+        await settleIngress({ ...OWNER, ...settlement });
+        ingressRow = ingress({ result: writes[0]?.result });
+
+        const payload = await responseJson(await statusRequest());
+        expect(payload).toMatchObject({ result: structuredClone(response) });
+      }
+    },
+  );
 
   it("keeps polling alive while detached async tools are still running", async () => {
     ingressRow = ingress({
