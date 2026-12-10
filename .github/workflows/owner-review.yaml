@@ -1,5 +1,6 @@
 # Blocks merging while a pull request carries the `owner-review` label. Agents add
-# the label to a long-term change; the owner removes it after reviewing it himself.
+# the label to a long-term change, and this job adds it when a change touches a path
+# in .github/high-risk-paths; the owner removes it after reviewing it himself.
 # Make the `owner-review` check required on the default branch.
 
 name: Owner review
@@ -14,8 +15,42 @@ jobs:
   owner-review:
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: read
+      contents: read
+      pull-requests: write
     steps:
+      # The list comes from the base, so a PR cannot edit its own way past it. After a
+      # push, only files that push changed count, so a reviewed PR is not relabeled for
+      # a base merge. Label events and re-runs skip this, or removing the label would undo itself.
+      - name: Label a change to a high-risk path
+        if: github.event.action != 'labeled' && github.event.action != 'unlabeled' && github.run_attempt == 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          ACTION: ${{ github.event.action }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          if ! list=$(gh api "repos/$REPO/contents/.github/high-risk-paths?ref=$BASE" -H "Accept: application/vnd.github.raw"); then
+            echo "No .github/high-risk-paths on the base."
+            exit 0
+          fi
+          patterns=$(grep -v -E '^[[:space:]]*(#|$)' <<<"$list" || true)
+          [ -n "$patterns" ] || { echo "The high-risk path list is empty."; exit 0; }
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
+          if [ "$ACTION" = synchronize ]; then
+            pushed=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --jq '.files[].filename')
+            files=$(comm -12 <(sort -u <<<"$files") <(sort -u <<<"$pushed"))
+          fi
+          hits=$(grep -v -E '(^|/)package\.json$' <<<"$files" | grep -E -f <(printf '%s\n' "$patterns") || true)
+          if [ -z "$hits" ]; then
+            echo "No high-risk path changed."
+            exit 0
+          fi
+          printf 'High-risk paths changed:\n%s\n' "$hits"
+          gh api -X POST "repos/$REPO/issues/$PR/labels" -f 'labels[]=owner-review' >/dev/null
+
       # Read the labels live, not from the event: a re-run replays the original
       # event, so an old passing run would otherwise clear the check.
       - name: Fail while the owner-review label is set
