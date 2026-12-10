@@ -2146,13 +2146,17 @@ function storableToolResultOutput(
     typeof stored.value === "string"
       ? stored.value
       : JSON.stringify(stored.value);
-  const value = escaped ? escapedKeys(stored.value) : stored.value;
-  // Convex counts at most 9 bytes per byte of JSON (a one-digit number), so most skip the count.
-  if (
-    (Buffer.byteLength(json) * 9 <= limit || convexBytes(value) <= limit) &&
-    withinConvexShape(value, TOOL_RESULT_DEPTH)
-  ) {
-    return stored;
+  const bytes = Buffer.byteLength(json);
+  // Convex counts at most 9 bytes per byte of JSON (a one-digit number), so most skip the count,
+  // and at least one per 6 (`false,`), so a result far over the limit is cut without it.
+  if (bytes <= limit * 8) {
+    const value = escaped ? escapedKeys(stored.value) : stored.value;
+    if (
+      (bytes * 9 <= limit || convexBytes(value) <= limit) &&
+      withinConvexShape(value, TOOL_RESULT_DEPTH)
+    ) {
+      return stored;
+    }
   }
   const text = truncateText(json, limit);
 

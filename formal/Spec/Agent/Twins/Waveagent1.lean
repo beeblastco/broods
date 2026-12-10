@@ -1221,12 +1221,13 @@ private def storableToolResultOutput (call : Json) : Prog Json := do
     | .str text => text
     | _ => Twin.recordedJsonStringify 64 (urlsAsText 64 value)
   let .ok cap := limit.getNat? | Prog.unsupported "a limit that is not a natural number"
-  let measured ← if truth (Twin.callArg call 2) then Prog.effect "escapedKeys" [value] else pure value
-  let fits ← if json.utf8ByteSize * 9 <= cap then pure true else do
-    let size ← Prog.effect "convexBytes" [measured]
-    pure (size.getNat?.toOption.any (· <= cap))
-  if fits && truth (← Prog.effect "withinConvexShape" [measured, toJson (7 : Nat)]) then
-    return stored
+  if json.utf8ByteSize <= cap * 8 then
+    let measured ← if truth (Twin.callArg call 2) then Prog.effect "escapedKeys" [value] else pure value
+    let fits ← if json.utf8ByteSize * 9 <= cap then pure true else do
+      let size ← Prog.effect "convexBytes" [measured]
+      pure (size.getNat?.toOption.any (· <= cap))
+    if fits && truth (← Prog.effect "withinConvexShape" [measured, toJson (7 : Nat)]) then
+      return stored
   let text ← Prog.effect "truncateText" [toJson json, limit]
   pure (obj [("type", toJson (if kind == toJson "error-text" || kind == toJson "error-json" then "error-text" else "text")),
     ("value", field text "value")])
