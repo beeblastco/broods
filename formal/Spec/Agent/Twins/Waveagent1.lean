@@ -126,6 +126,12 @@ private def readHarnessPages (call : Json) : Nat → Json → List Json → Prog
     readHarnessPages call fuel (field page "nextSequence") entries
 
 private def storedEventBatches (args : Json) : Json := Id.run do
+  let escapedOutsideModel (row : Json) : Bool :=
+    let message := field (field row "event") "message"
+    holdsRefusedKeyIn 256 message &&
+      (Spec.ConvexKeys.nameOrderLostIn 256 message || Spec.ConvexKeys.replacementIn 256 message)
+  if (arr (Twin.arg args 0)).any escapedOutsideModel then
+    return Twin.unsupported "an escaped row whose key order or lone surrogate a plain recording loses"
   let mut batches : List Json := []
   let mut batch : List Json := []
   let mut bytes := 0

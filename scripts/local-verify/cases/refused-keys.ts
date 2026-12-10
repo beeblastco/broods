@@ -9,7 +9,7 @@ const INPUT = {
   filter: { $and: [{ $or: [{ status: { $in: ["open"] } }] }] },
 };
 const OUTPUT = {
-  "\ud800": 1,
+  [String.fromCharCode(0xd800)]: 1,
   "�": 2,
   "~": 3,
   [`$${"k".repeat(1_100)}`]: 4,
@@ -25,7 +25,10 @@ export async function refusedKeys(context: VerifyContext): Promise<void> {
   const { accountId } = await context.account.getAccount();
   const conversationKey = `acct:${accountId}:agent:refused-keys:api:${context.runId}`;
   const message = toolStep(INPUT, OUTPUT);
-  const append = (cursor: string, event: unknown): boolean =>
+  const append = (
+    cursor: string,
+    event: unknown,
+  ): { ok: boolean; output: string } =>
     context.convex([
       "run",
       "runtime:appendConversationEvent",
@@ -33,17 +36,22 @@ export async function refusedKeys(context: VerifyContext): Promise<void> {
         conversationKey: conversationKey,
         events: [{ cursor: cursor, event: event }],
       }),
-    ]).ok;
+    ]);
 
+  const raw = append("0001", { message: toolStep(INPUT, 1) });
   assertStep(
-    "Convex refuses the step as the model wrote it",
-    !append("0001", { message: message }),
-    "the raw step was stored",
+    "Convex refuses a `$` key as the model wrote it",
+    !raw.ok && raw.output.includes("reserved"),
+    raw.output.slice(-300),
   );
+  const escaped = append("0002", {
+    message: escapedKeys(message),
+    escapedKeys: true,
+  });
   assertStep(
     "Convex stores the escaped step",
-    append("0002", { message: escapedKeys(message), escapedKeys: true }),
-    "the escaped step was refused",
+    escaped.ok,
+    escaped.output.slice(-300),
   );
   const history = convexResult<History>(
     context,
@@ -59,15 +67,17 @@ export async function refusedKeys(context: VerifyContext): Promise<void> {
   );
 
   // Core's cut counts a tool result's value from level 7 of its row (TOOL_RESULT_DEPTH).
+  const fits = append("0003", { message: toolStep({}, nested(10)) });
   assertStep(
     "Convex stores a tool result nested 10 levels",
-    append("0003", { message: toolStep({}, nested(10)) }),
-    "refused",
+    fits.ok,
+    fits.output.slice(-300),
   );
+  const deep = append("0004", { message: toolStep({}, nested(11)) });
   assertStep(
-    "Convex refuses a tool result nested 11 levels",
-    !append("0004", { message: toolStep({}, nested(11)) }),
-    "stored",
+    "Convex refuses a tool result nested 11 levels for its depth",
+    !deep.ok && /nest|depth/i.test(deep.output),
+    deep.output.slice(-300),
   );
 }
 

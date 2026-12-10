@@ -10,8 +10,12 @@ describe("Convex key escape", () => {
       { [`$${" ".repeat(1_023)}`]: 1 },
     ],
     ["a key over 1,024 characters", { ["k".repeat(1_100)]: 1 }],
-    ["a lone surrogate beside U+FFFD", { "\ud800": 1, "�": 2 }],
+    [
+      "a lone surrogate beside U+FFFD",
+      { [String.fromCharCode(0xd800)]: 1, "�": 2 },
+    ],
     ["`~` keys beside a refused key", { "~": 1, "~0": 2, $eq: 3, tag: 4 }],
+    ["an object already in the escaped shape", { "~": '["a"]', "~0": 1 }],
     [
       "nested refused keys",
       { $and: [{ a: { $or: [{ $eq: { $in: [1, { $gt: 2 }] } }] } }] },
@@ -33,8 +37,17 @@ describe("Convex key escape", () => {
     ["names that are not strings", { "~": "[1]", "~0": 1 }],
     ["a missing value", { "~": '["a","b"]', "~0": 1 }],
     ["an extra field", { "~": '["a"]', "~0": 1, b: 2 }],
+    ["repeated names", { "~": '["a","a"]', "~0": 1, "~1": 2 }],
   ])("reads %s as it is", (_, value) => {
     expect(restoredKeys(value)).toEqual(value);
+  });
+
+  it("stores `~` keys Convex accepts as they are, so a full object stays within its fields", () => {
+    const value = Object.fromEntries(
+      Array.from({ length: 1_024 }, (_, index) => [`~${index}`, index]),
+    );
+
+    expect(storableValue(value)).toBe(value);
   });
 });
 

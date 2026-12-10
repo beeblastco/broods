@@ -12,7 +12,6 @@ import {
   channelRuntimeAgentConfig,
   resolveChannelAgentId,
 } from "../shared/domain/channel-record.ts";
-import { storableValue } from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import {
   accountAgentScopedKey,
@@ -23,7 +22,10 @@ import {
   TELEGRAM_INTEGRATION_PREFIX,
 } from "../shared/runtime-keys.ts";
 import { getStorage } from "../shared/storage.ts";
-import type { AsyncAgentOutcome } from "./async-agent-result.ts";
+import {
+  storableOutcome,
+  type AsyncAgentOutcome,
+} from "./async-agent-result.ts";
 
 export const CHANNEL_SESSION_KEY_FORMAT = `channel prefix plus platform ids, e.g. ${TELEGRAM_INTEGRATION_PREFIX}<chatId> (negative for groups), ${SLACK_INTEGRATION_PREFIX}<teamId>:<channelId>[:<threadTs>]`;
 const DEFAULT_INGRESS_TTL_MS = 15 * 60 * 1000;
@@ -588,20 +590,20 @@ export function settleIngress(options: {
   asyncResult?: AsyncResultSettlement;
   events?: OwnedEventRows;
 }): Promise<number> {
-  const { asyncResult, result } = options;
+  const { asyncResult } = options;
 
-  return runtime.mutate("settleIngress", {
-    ...options,
-    ...(result !== undefined ? { result: storableValue(result) } : {}),
-    ...(asyncResult
+  return runtime.mutate(
+    "settleIngress",
+    asyncResult
       ? {
+          ...options,
           asyncResult: {
             ...asyncResult,
-            outcome: storableValue(asyncResult.outcome),
+            outcome: storableOutcome(asyncResult.outcome),
           },
         }
-      : {}),
-  });
+      : options,
+  );
 }
 
 export function outcomeSettlement(
@@ -614,7 +616,7 @@ export function outcomeSettlement(
     return { status: "failed", error: outcome.error };
   }
 
-  return { status: "completed", result: outcome };
+  return { status: "completed", result: storableOutcome(outcome) };
 }
 
 export async function takeNextIngress(
@@ -625,9 +627,7 @@ export async function takeNextIngress(
   const next = await runtime.mutate("takeNextIngress", {
     ...options,
     leaseTtlMs: DEFAULT_CONVERSATION_LEASE_TTL_MS,
-    ...(settle
-      ? { settle: { ...settle, result: storableValue(settle.result) } }
-      : {}),
+    ...(settle ? { settle: settle } : {}),
     ...(events.length > 0 ? { events: events } : {}),
   });
   forgetOwner(options);

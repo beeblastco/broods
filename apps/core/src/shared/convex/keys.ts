@@ -1,19 +1,19 @@
 // Field names Convex refuses: a leading `$` (tool inputs like `{"$startsWith": ...}`), a character
 // outside printable ASCII, or more than 1,024 characters.
 const REFUSED_KEY = /^\$|[^\x20-\x7e]|^[\s\S]{1025}/;
-// What makes escapedKeys rename an object: refused names, and `~` names so a `~` key is ours.
-const ESCAPED_KEY = /^[$~]|[^\x20-\x7e]|^[\s\S]{1025}/;
 const NAMES = "~";
 
-// An object holding a key Convex refuses, or a `~` key, is stored as
-// `{"~": "<JSON of its keys>", "~0": value0, ...}`. Values keep their depth and stay as they are.
+// An object holding a key Convex refuses is stored as `{"~": "<JSON of its keys>", "~0": value0,
+// ...}`, and so is one already in that shape, so restoredKeys undoes exactly this.
 export function escapedKeys<T>(value: T): T {
   if (Array.isArray(value)) return value.map(escapedKeys) as T;
   if (!storedByField(value)) return value;
   const entries = Object.entries(value).filter(
     ([, item]) => item !== undefined,
   );
-  const renamed = entries.some(([key]) => ESCAPED_KEY.test(key));
+  const renamed =
+    entries.some(([key]) => REFUSED_KEY.test(key)) ||
+    escapedNames(value) !== undefined;
 
   return Object.fromEntries([
     ...(renamed ? [[NAMES, JSON.stringify(entries.map(([key]) => key))]] : []),
@@ -25,7 +25,7 @@ export function escapedKeys<T>(value: T): T {
 }
 
 export function holdsRefusedKey(value: unknown): boolean {
-  return holdsKey(value, REFUSED_KEY);
+  return holdsEscape(value, false);
 }
 
 // Undoes escapedKeys. An object not in its exact shape keeps its keys.
@@ -42,10 +42,10 @@ export function restoredKeys<T>(value: T): T {
   ) as T;
 }
 
-// For a field read without a flag: escaped when it holds a refused or `~` key, so a stored `~`
-// key is always escapedKeys'. Each writer calls it once; readers call restoredKeys.
+// For a field read without a flag: escaped when it holds a refused key or an object already in
+// the escaped shape. Each writer calls it once; readers call restoredKeys.
 export function storableValue<T>(value: T): T {
-  return holdsKey(value, ESCAPED_KEY) ? escapedKeys(value) : value;
+  return holdsEscape(value, true) ? escapedKeys(value) : value;
 }
 
 function escapedNames(value: object): string[] | undefined {
@@ -65,21 +65,23 @@ function escapedNames(value: object): string[] | undefined {
   }
 
   return Object.keys(value).length === names.length + 1 &&
+    new Set(names).size === names.length &&
     names.every((_, index) => Object.hasOwn(value, `~${index}`))
     ? names
     : undefined;
 }
 
 // A `for...in` walk: `Object.entries` costs about 4x more on a large tool result. A field set to
-// `undefined` is dropped by Convex, so its key is no reason.
-function holdsKey(value: unknown, pattern: RegExp): boolean {
+// `undefined` is dropped by Convex, so its key is no reason. `named` also counts escaped shapes.
+function holdsEscape(value: unknown, named: boolean): boolean {
   if (Array.isArray(value))
-    return value.some((item) => holdsKey(item, pattern));
+    return value.some((item) => holdsEscape(item, named));
   if (!storedByField(value)) return false;
+  if (named && escapedNames(value)) return true;
   for (const key in value) {
     const item: unknown = Reflect.get(value, key);
     if (item === undefined) continue;
-    if (pattern.test(key) || holdsKey(item, pattern)) return true;
+    if (REFUSED_KEY.test(key) || holdsEscape(item, named)) return true;
   }
 
   return false;
