@@ -610,7 +610,7 @@ export function outcomeSettlement(
   outcome: AsyncAgentOutcome,
 ): IngressSettlement {
   if (outcome.status === "completed") {
-    return { status: "completed", result: outcome.response };
+    return { status: "completed", result: storableOutcome(outcome.response) };
   }
   if (outcome.status === "failed") {
     return { status: "failed", error: outcome.error };

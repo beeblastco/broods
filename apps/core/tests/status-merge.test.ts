@@ -205,6 +205,22 @@ describe("status route ingress/async merge", () => {
     },
   );
 
+  it("serves a completed response that reads as paused as it was written", async () => {
+    const response = {
+      status: "awaiting_approval",
+      data: { "~": '["a"]', "~0": 1 },
+      filters: { $eq: 1 },
+    };
+    const settled = outcomeSettlement({
+      status: "completed",
+      response: response,
+    });
+    ingressRow = ingress({ result: wire(settled.result) });
+
+    const payload = await responseJson(await statusRequest());
+    expect(payload).toMatchObject({ result: structuredClone(response) });
+  });
+
   it("keeps polling alive while detached async tools are still running", async () => {
     ingressRow = ingress({
       result: { status: "waiting_for_async_tools" },

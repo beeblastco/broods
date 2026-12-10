@@ -111,21 +111,22 @@ export async function recordAsyncAgentResult(
   });
 }
 
-// An approval's input is the model's tool input, so it is stored by storableValue. Every writer
-// escapes the outcome once; the readers restore it.
-export function storableOutcome(outcome: AsyncAgentOutcome): AsyncAgentOutcome {
-  return outcome.status === "awaiting_approval"
-    ? storableValue(outcome)
-    : outcome;
+// An approval's input is the model's tool input, so it is stored by storableValue. An envelope
+// result reads as paused by its status alone, so a completed response that reads so is escaped too.
+// Every writer escapes once; the readers restore exactly what reads as paused.
+export function storableOutcome<T>(outcome: T): T {
+  return readsAsPaused(outcome) ? storableValue(outcome) : outcome;
 }
 
-// Restores a paused run's envelope result, which outcomeSettlement stores escaped.
 export function loadedSettlementResult(result: unknown): unknown {
-  const paused =
-    typeof result === "object" &&
-    result !== null &&
-    "status" in result &&
-    result.status === "awaiting_approval";
+  return readsAsPaused(result) ? restoredKeys(result) : result;
+}
 
-  return paused ? restoredKeys(result) : result;
+function readsAsPaused(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "status" in value &&
+    value.status === "awaiting_approval"
+  );
 }

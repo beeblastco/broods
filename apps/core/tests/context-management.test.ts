@@ -1159,10 +1159,10 @@ describe("stored item persistence", () => {
     ["numbers", toolResult(rows(90_000, { a: 1 }))],
     // 910 KB to Convex, more once each `$` key is escaped.
     ["refused keys", toolResult(rows(70_000, { $: 1 }))],
-    // 700 KB to Convex, 1.2 MB once a `$` key elsewhere in the message escapes each `~a`.
+    // 736 KB to Convex, 1.2 MB once a `$` key elsewhere in the message escapes each object.
     [
-      "keys escaped by providerOptions",
-      toolResult(rows(50_000, { "~a": 1 }), { $meta: {} }),
+      "escaped shapes beside a refused key",
+      toolResult(rows(32_000, { "~": '["a"]', "~0": 1 }), { $meta: {} }),
     ],
     [
       "an array over 8,192 items",

@@ -51,26 +51,30 @@ private def formatQuestionsText (args : Json) : Json :=
         if truthy (field opt "description") then " - " ++ text (field opt "description") else "") ++
       ["Or reply with your own answer."])))
 
-/-- `storableOutcome`: a paused outcome's approval inputs are stored with escaped keys. -/
-private def storableOutcome (args : Json) : Json :=
-  let o := Twin.arg args 0
-  if field o "status" == .str "awaiting_approval" then ConvexKeys.storableValueIn 256 o else o
+private def readsAsPaused (v : Json) : Bool := field v "status" == .str "awaiting_approval"
+
+/-- `storableOutcome`: a value that reads as paused is stored with escaped keys. -/
+private def storableOutcomeIn (o : Json) : Json :=
+  if readsAsPaused o then ConvexKeys.storableValueIn 256 o else o
+
+private def storableOutcome (args : Json) : Json := storableOutcomeIn (Twin.arg args 0)
+
+/-- The value `outcomeSettlement` stores as the envelope result. -/
+private def settledValue (o : Json) : Json :=
+  if field o "status" == .str "completed" then field o "response" else o
 
 private def outcomeSettlement (args : Json) : Json :=
   let o := Twin.arg args 0
-  if field o "status" == .str "completed" then
-    obj [("status", .str "completed"), ("result", field o "response")]
-  else if field o "status" == .str "failed" then
+  if field o "status" == .str "failed" then
     obj [("status", .str "failed"), ("error", field o "error")]
-  else obj [("status", .str "completed"), ("result", storableOutcome args)]
+  else obj [("status", .str "completed"), ("result", storableOutcomeIn (settledValue o))]
 
-/-- Wraps a twin that escapes a paused outcome: a plain recording loses key order and lone
-surrogates, so such an outcome is outside the model. -/
-private def pausedEscapeTwin (run : Json → Json) (args : Json) : Json :=
-  let o := Twin.arg args 0
-  if field o "status" == .str "awaiting_approval" &&
-      (ConvexKeys.nameOrderLostIn 256 o || ConvexKeys.replacementIn 256 o) then
-    Twin.unsupported "a paused outcome whose key order or lone surrogate a plain recording loses"
+/-- Wraps a twin that escapes what `pick` stores when it reads as paused: a plain recording loses
+key order and lone surrogates, so such a value is outside the model. -/
+private def pausedEscapeTwin (pick : Json → Json) (run : Json → Json) (args : Json) : Json :=
+  let o := pick (Twin.arg args 0)
+  if readsAsPaused o && (ConvexKeys.nameOrderLostIn 256 o || ConvexKeys.replacementIn 256 o) then
+    Twin.unsupported "a paused-looking value whose key order or lone surrogate a recording loses"
   else run args
 
 private def loadedSettlementResult (args : Json) : Json :=
@@ -1612,7 +1616,7 @@ def twins : List Twin := [
   traced "harness/questions" "openWorkAfterRun" openWorkAfterRun,
   plain "harness/questions" "answersFromText" answersFromText,
   plain "harness/questions" "formatQuestionsText" formatQuestionsText,
-  plain "harness/ingress" "outcomeSettlement" (pausedEscapeTwin outcomeSettlement),
+  plain "harness/ingress" "outcomeSettlement" (pausedEscapeTwin settledValue outcomeSettlement),
   plain "shared/nats" "consumerStartPolicy" consumerStartPolicy,
   plain "harness/questions" "answersFromChoice" answersFromChoice,
   plain "harness/run-finalizer" "rootSpanStatus" rootSpanStatus,
@@ -1657,7 +1661,7 @@ def twins : List Twin := [
     for row in items (field owed "page") do
       page := page ++ [← Prog.effect "loadedAsyncToolResult" [row]]
     return spread owed [("page", toJson page)]),
-  plain "harness/async-agent-result" "storableOutcome" (pausedEscapeTwin storableOutcome),
+  plain "harness/async-agent-result" "storableOutcome" (pausedEscapeTwin id storableOutcome),
   plain "harness/async-agent-result" "loadedSettlementResult" loadedSettlementResult,
   plain "harness/async-tool-result" "loadedAsyncToolResult" loadedAsyncToolResult,
   traced "harness/async-tool-result" "verifyAsyncToolCompletionToken" (fun c =>
