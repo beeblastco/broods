@@ -10,7 +10,7 @@
       "runAgentLoopUntilSubagentsIdle": "3c3b220ade82471c"
     },
     "apps/core/src/harness/async-tool-result.ts": {
-      "settleAsyncToolResultFromCallback": "f89e0de06692eb81"
+      "settleAsyncToolResultFromCallback": "440f3fc92a28f4c0"
     },
     "packages/convex/runtime.ts": {
       "updateAsyncToolResult": "5a10c52e0c30063e",

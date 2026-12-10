@@ -4,7 +4,7 @@ import {
   recordAsyncAgentResult,
   type AsyncAgentOutcome,
 } from "../src/harness/async-agent-result.ts";
-import { outcomeSettlement } from "../src/harness/ingress.ts";
+import { outcomeSettlement, settleIngress } from "../src/harness/ingress.ts";
 import {
   hashAccountSecret,
   type AccountRecord,
@@ -39,8 +39,14 @@ const APPROVALS = [
   },
 ];
 
+interface StoredRun {
+  result: unknown;
+  row: Record<string, unknown>;
+}
+
 const originalQuery = runtime.query.bind(runtime);
 const originalMutate = runtime.mutate.bind(runtime);
+const writes: Record<string, unknown>[] = [];
 let ingressRow: Record<string, unknown> | null;
 let asyncRow: Record<string, unknown> | null;
 
@@ -68,6 +74,7 @@ afterEach(() => {
   resetStorageForTests();
   runtime.query = originalQuery;
   runtime.mutate = originalMutate;
+  writes.length = 0;
 });
 
 function statusRequest(): Promise<Response> {
@@ -128,46 +135,75 @@ describe("status route ingress/async merge", () => {
     });
   });
 
-  it("serves an approval input with keys Convex refuses as the model wrote it", async () => {
-    const approvals = [
-      {
-        approvalId: "approval-1",
-        toolCallId: "call-1",
-        toolName: "kb__search",
-        input: { filters: { $eq: 1 }, "~tag": 1 },
+  it.each<[string, (outcome: AsyncAgentOutcome) => Promise<StoredRun>]>([
+    [
+      "the run's settle",
+      async (outcome) => {
+        await settleIngress({
+          conversationKey: SCOPED_CONVERSATION_KEY,
+          ownerEventId: SCOPED_EVENT_ID,
+          ownerGeneration: 1,
+          ...outcomeSettlement(outcome),
+          asyncResult: { eventIds: [SCOPED_EVENT_ID], outcome: outcome },
+        });
+        const settled = writes[0] as {
+          result: unknown;
+          asyncResult: { outcome: Record<string, unknown> };
+        };
+
+        return { result: settled.result, row: settled.asyncResult.outcome };
       },
-    ];
-    const outcome: AsyncAgentOutcome = {
-      status: "awaiting_approval",
-      approvals: approvals,
-    };
-    const writes: Record<string, unknown>[] = [];
-    runtime.mutate = (async (_name: string, args: Value) => {
-      writes.push(jsonToConvex(convexToJson(args)) as Record<string, unknown>);
+    ],
+    [
+      "the fallback row",
+      async (outcome) => {
+        await recordAsyncAgentResult(SCOPED_EVENT_ID, outcome);
 
-      return null;
-    }) as never;
-    await recordAsyncAgentResult(SCOPED_EVENT_ID, outcome);
-    ingressRow = ingress({
-      result: jsonToConvex(
-        convexToJson(outcomeSettlement(outcome).result as Value),
-      ),
-    });
-    asyncRow = {
-      ...writes[0],
-      conversationKey: SCOPED_CONVERSATION_KEY,
-      createdAt: "2026-06-01T00:00:00.000Z",
-      updatedAt: "2026-06-01T00:00:01.000Z",
-      expiresAt: 1780000000,
-    };
+        return {
+          result: wire(outcomeSettlement(outcome).result),
+          row: writes[0] ?? {},
+        };
+      },
+    ],
+  ])(
+    "serves an approval input with keys Convex refuses, written by %s, as the model wrote it",
+    async (_, write) => {
+      const approvals = [
+        {
+          approvalId: "approval-1",
+          toolCallId: "call-1",
+          toolName: "kb__search",
+          input: { filters: { $eq: 1 }, "~tag": 1 },
+        },
+      ];
+      const outcome: AsyncAgentOutcome = {
+        status: "awaiting_approval",
+        approvals: approvals,
+      };
+      runtime.mutate = (async (_name: string, args: Value) => {
+        writes.push(wire(args) as Record<string, unknown>);
 
-    const payload = await responseJson(await statusRequest());
-    expect(JSON.stringify(writes[0])).toContain('"~%24eq":1');
-    expect(payload).toMatchObject({
-      approvals: approvals,
-      result: outcome,
-    });
-  });
+        return null;
+      }) as never;
+      const stored = await write(outcome);
+      ingressRow = ingress({ result: stored.result });
+      asyncRow = {
+        ...stored.row,
+        eventId: SCOPED_EVENT_ID,
+        conversationKey: SCOPED_CONVERSATION_KEY,
+        createdAt: "2026-06-01T00:00:00.000Z",
+        updatedAt: "2026-06-01T00:00:01.000Z",
+        expiresAt: 1780000000,
+      };
+
+      const payload = await responseJson(await statusRequest());
+      expect(JSON.stringify(stored)).toContain('{"~":[["$eq",1]]}');
+      expect(payload).toMatchObject({
+        approvals: structuredClone(approvals),
+        result: structuredClone(outcome),
+      });
+    },
+  );
 
   it("keeps polling alive while detached async tools are still running", async () => {
     ingressRow = ingress({
@@ -247,3 +283,7 @@ describe("status route ingress/async merge", () => {
     expect(response.status).toBe(404);
   });
 });
+
+function wire(value: unknown): unknown {
+  return jsonToConvex(convexToJson(value as Value));
+}

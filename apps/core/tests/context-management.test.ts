@@ -11,7 +11,13 @@ import {
   spyOn,
 } from "bun:test";
 import * as actualAi from "ai";
-import type { ModelMessage, ToolCallPart, UserContent } from "ai";
+import type {
+  JSONValue,
+  ModelMessage,
+  ToolCallPart,
+  ToolResultPart,
+  UserContent,
+} from "ai";
 import { convexToJson, getConvexSize, jsonToConvex } from "convex/values";
 import type {
   Session,
@@ -1131,7 +1137,9 @@ describe("stored item persistence", () => {
     } finally {
       runtime.mutate = originalMutate;
     }
-    expect(JSON.stringify(stored)).toContain('"~%24startsWith":');
+    expect(JSON.stringify(stored)).toContain(
+      '{"~":[["$startsWith","documents/papers/"]]}',
+    );
     const history = await stubHistory([
       row({ role: "user", content: "search" }),
       ...stored,
@@ -1146,24 +1154,50 @@ describe("stored item persistence", () => {
     }
   });
 
-  it.each([
+  it.each<[string, ModelMessage]>([
     // 720 KB as JSON, 1.17 MB to Convex: every number is 9 bytes.
-    ["numbers", Array.from({ length: 90_000 }, () => ({ a: 1 })), undefined],
-    // 910 KB to Convex, 1.12 MB once each `$` key is escaped.
+    ["numbers", toolResult(Array.from({ length: 90_000 }, () => ({ a: 1 })))],
+    // 910 KB to Convex, more once each `$` key is escaped.
     [
       "refused keys",
-      Array.from({ length: 70_000 }, () => ({ $: 1 })),
-      undefined,
+      toolResult(Array.from({ length: 70_000 }, () => ({ $: 1 }))),
     ],
-    // Legal keys that grow threefold when a `$` key elsewhere in the message escapes them.
+    // Legal keys that a `$` key elsewhere in the message makes escaped too.
     [
       "keys escaped by providerOptions",
-      Array.from({ length: 40_000 }, () => ({ "~        ": "x" })),
-      { $meta: {} },
+      toolResult(
+        Array.from({ length: 40_000 }, () => ({ "~        ": "x" })),
+        { $meta: {} },
+      ),
+    ],
+    // The rest of the message leaves less than the whole cap.
+    [
+      "a large providerOptions",
+      toolResult("y".repeat(760 * 1024), {
+        meta: { note: "x".repeat(300 * 1024) },
+      }),
+    ],
+    // A provider-executed result rides the assistant message.
+    [
+      "a provider-executed result",
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "web_search",
+            output: {
+              type: "json",
+              value: Array.from({ length: 90_000 }, () => ({ a: 1 })),
+            },
+          },
+        ],
+      },
     ],
   ])(
-    "keeps a tool result of %s under Convex's document limit",
-    async (_, value, options) => {
+    "keeps a step with %s under Convex's document limit",
+    async (_, message) => {
       const { runtime } = await import("../src/shared/convex/runtime.ts");
       const originalMutate = runtime.mutate.bind(runtime);
       const sizes: number[] = [];
@@ -1178,20 +1212,7 @@ describe("stored item persistence", () => {
       }) as typeof runtime.mutate;
       try {
         const session = await newSession({});
-        await session.persistModelMessages([
-          {
-            role: "tool",
-            content: [
-              {
-                type: "tool-result",
-                toolCallId: "call-1",
-                toolName: "kb__search",
-                output: { type: "json", value: value },
-                ...(options ? { providerOptions: options } : {}),
-              },
-            ],
-          },
-        ]);
+        await session.persistModelMessages([message]);
       } finally {
         runtime.mutate = originalMutate;
       }
@@ -2479,4 +2500,27 @@ function userRows(count: number): StoredConversationEventPage["page"] {
       message: { role: "user", content: `message ${index}` },
     },
   }));
+}
+
+function toolResult(
+  value: JSONValue,
+  providerOptions?: ToolResultPart["providerOptions"],
+): ModelMessage {
+  const output: ToolResultPart["output"] =
+    typeof value === "string"
+      ? { type: "text", value: value }
+      : { type: "json", value: value };
+
+  return {
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: "call-1",
+        toolName: "kb__search",
+        output: output,
+        ...(providerOptions ? { providerOptions: providerOptions } : {}),
+      },
+    ],
+  };
 }

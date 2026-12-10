@@ -127,7 +127,8 @@ def sanitizeAssistantMessage (call : Json) : Prog Json := do
     let kept ← Prog.effect "isPersistedAssistantContentPart" [part]
     return isTrue kept && (retains || !isStr (field part "type") "reasoning"))
     (items (field message "content"))
-  return if content.isEmpty then Json.null else setKey message "content" (arr content)
+  let content ← Prog.effect "withStorableToolResults" [message, arr content]
+  return if (items content).isEmpty then Json.null else setKey message "content" content
 
 /-- `safeStringify`. A value the recorder could not carry is outside the model. -/
 def safeStringify (call : Json) : Prog Json := do

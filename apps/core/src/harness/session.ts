@@ -15,7 +15,11 @@ import type { Attachment } from "chat";
 import type { ChannelActions } from "../shared/channels.ts";
 import { harnessEntryBatches } from "@broods/convex/model/harnessSessionEntries";
 import { getConvexSize, type Value } from "convex/values";
-import { holdsRefusedKey, renamedKeys } from "../shared/convex/keys.ts";
+import {
+  escapedKeys,
+  holdsRefusedKey,
+  restoredKeys,
+} from "../shared/convex/keys.ts";
 import { runtime, type HarnessSessionEntry } from "../shared/convex/runtime.ts";
 import {
   channelPartitionOf,
@@ -216,13 +220,17 @@ export interface StoredHarnessSession {
   reservationKey?: string;
 }
 
+type StoredContentPart =
+  | Exclude<AssistantModelMessage["content"], string>[number]
+  | ToolModelMessage["content"][number];
+
 interface StoredEventBase {
   version: 1;
   sourceEventId: string;
   metadata?: unknown;
   // `provider/modelId` of an assistant row: its reasoning and item ids replay to it alone.
   model?: string;
-  // Set when the message's keys are stored escaped, see renamedKeys.
+  // Set when the message's keys are stored escaped, see escapedKeys.
   escapedKeys?: true;
 }
 
@@ -2024,10 +2032,13 @@ function sanitizeAssistantMessage(
     return message;
   }
 
-  const content = message.content.filter(
-    (part) =>
-      isPersistedAssistantContentPart(part) &&
-      (retainsReasoning || part.type !== "reasoning"),
+  const content = withStorableToolResults(
+    message,
+    message.content.filter(
+      (part) =>
+        isPersistedAssistantContentPart(part) &&
+        (retainsReasoning || part.type !== "reasoning"),
+    ),
   );
 
   return content.length > 0 ? { ...message, content: content } : null;
@@ -2036,21 +2047,9 @@ function sanitizeAssistantMessage(
 function sanitizeToolMessage(
   message: ToolModelMessage,
 ): ToolModelMessage | null {
-  const parts = message.content.filter(isPersistedToolContentPart);
-  const resultCount = parts.filter(
-    (part): boolean => part.type === "tool-result",
-  ).length;
-  const limit = Math.floor(
-    STORED_TOOL_MESSAGE_BYTES / Math.max(resultCount, 1),
-  );
-  const escaped = holdsRefusedKey(message);
-  const content = parts.map((part): ToolModelMessage["content"][number] =>
-    part.type === "tool-result"
-      ? {
-          ...part,
-          output: storableToolResultOutput(part.output, limit, escaped),
-        }
-      : part,
+  const content = withStorableToolResults(
+    message,
+    message.content.filter(isPersistedToolContentPart),
   );
 
   return content.length > 0 ? { ...message, content: content } : null;
@@ -2105,8 +2104,8 @@ function splitIngressEvents(events: ConversationIngressEvent[]): {
   return { ephemeralSystem: ephemeralSystem, persisted: persisted };
 }
 
-// Truncated past `limit`, so one oversized result cannot fail the write and end the run. `escaped`
-// says storableEvent will escape the message's keys, so the result is measured that way.
+// Cut to text of its JSON past `limit`. `escaped` says storableEvent will escape the message, so
+// the result is measured that way.
 function storableToolResultOutput(
   output: ToolResultPart["output"],
   limit: number,
@@ -2141,10 +2140,15 @@ function storableToolResultOutput(
           : [{ type: "text", text: ATTACHMENT_NOT_RETAINED }],
     };
   }
-  const value = escaped ? renamedKeys(stored.value, true) : stored.value;
-  const json = typeof value === "string" ? value : JSON.stringify(value);
+  const json =
+    typeof stored.value === "string"
+      ? stored.value
+      : JSON.stringify(stored.value);
   // Convex counts at most 9 bytes per byte of JSON (a one-digit number), so most skip the count.
-  if (Buffer.byteLength(json) * 9 <= limit || convexBytes(value) <= limit) {
+  if (
+    Buffer.byteLength(json) * 9 <= limit ||
+    convexBytes(escaped ? escapedKeys(stored.value) : stored.value) <= limit
+  ) {
     return stored;
   }
   const text = truncateText(json, limit);
@@ -2188,7 +2192,7 @@ function loadedEvent(event: StoredConversationEvent): StoredConversationEvent {
   if (!event.escapedKeys) return event;
   const { escapedKeys: _escapedKeys, ...stored } = event;
 
-  return { ...stored, message: renamedKeys(stored.message, false) };
+  return { ...stored, message: restoredKeys(stored.message) };
 }
 
 function storableEvent(
@@ -2199,7 +2203,7 @@ function storableEvent(
 
   return {
     ...event,
-    message: renamedKeys(event.message, true),
+    message: escapedKeys(event.message),
     escapedKeys: true,
   };
 }
@@ -2212,6 +2216,36 @@ function convexBytes(value: unknown): number {
   } catch {
     return Buffer.byteLength(JSON.stringify(value));
   }
+}
+
+// Cuts each tool result to its share of what the rest of the message leaves under the cap, so one
+// oversized result cannot fail the write and end the run.
+function withStorableToolResults<P extends StoredContentPart>(
+  message: ModelMessage,
+  parts: P[],
+): P[] {
+  const count = parts.filter((part) => part.type === "tool-result").length;
+  if (count === 0) return parts;
+  const escaped = holdsRefusedKey(message);
+  const rest = {
+    ...message,
+    content: parts.map((part) =>
+      part.type === "tool-result" ? { ...part, output: null } : part,
+    ),
+  };
+  const restBytes = convexBytes(escaped ? escapedKeys(rest) : rest);
+  const limit = Math.floor(
+    Math.max(0, STORED_TOOL_MESSAGE_BYTES - restBytes) / count,
+  );
+
+  return parts.map((part) =>
+    part.type === "tool-result"
+      ? {
+          ...part,
+          output: storableToolResultOutput(part.output, limit, escaped),
+        }
+      : part,
+  );
 }
 
 // Drops snapshots whose cache has gone cold, so the map holds only warm conversations.

@@ -177,20 +177,6 @@ def Twin.moduleValue (call : Json) (name : String) : Json :=
   (((call.getObjVal? "module").toOption.bind fun table => (table.getObjVal? name).toOption)).getD
     Twin.undefinedJson
 
-/-- A traced value with the recorder's `$$` escape of a real `$` key undone, in `$keys` too. -/
-def Twin.realKeys : Nat → Json → Json
-  | 0, value => value
-  | fuel + 1, .arr items => .arr (items.map (Twin.realKeys fuel))
-  | fuel + 1, .obj kvs =>
-    let real (key : String) : String := if key.startsWith "$$" then (key.drop 1).toString else key
-    Json.mkObj (kvs.toList.map fun (key, item) =>
-      if key == "$keys" then
-        (key, .arr ((item.getArr?.toOption.getD #[]).map fun
-          | .str name => .str (real name)
-          | other => other))
-      else (real key, Twin.realKeys fuel item))
-  | _, value => value
-
 /-- `JSON.stringify`, using the key order recorded in `$keys`. Without it keys come out sorted. -/
 def Twin.jsonStringify : Nat → Json → String
   | 0, _ => "null"
@@ -205,6 +191,26 @@ def Twin.jsonStringify : Nat → Json → String
         match key != "$keys" && key != "$fields", value.getObjVal? key with
         | true, .ok item =>
           some (Json.compress (toJson key) ++ ":" ++ Twin.jsonStringify fuel item)
+        | _, _ => none
+      "{" ++ ",".intercalate parts ++ "}"
+    | other => other.compress
+
+/-- `JSON.stringify` of a traced value. A `$$` key is the recorder's escape of a real `$` key, so a
+real `$keys` field is written out, never read as the recorded key order. -/
+def Twin.recordedJsonStringify : Nat → Json → String
+  | 0, _ => "null"
+  | fuel + 1, value =>
+    match value with
+    | .arr items => "[" ++ ",".intercalate (items.toList.map (Twin.recordedJsonStringify fuel)) ++ "]"
+    | .obj kvs =>
+      let order : List String := match value.getObjVal? "$keys" with
+        | .ok (.arr keys) => keys.toList.filterMap (fun key => (Json.getStr? key).toOption)
+        | _ => kvs.keys
+      let parts := order.filterMap fun key =>
+        match key != "$keys" && key != "$fields", value.getObjVal? key with
+        | true, .ok item =>
+          let name := if key.startsWith "$$" then (key.drop 1).toString else key
+          some (Json.compress (toJson name) ++ ":" ++ Twin.recordedJsonStringify fuel item)
         | _, _ => none
       "{" ++ ",".intercalate parts ++ "}"
     | other => other.compress

@@ -5,7 +5,7 @@ import type {
 } from "@broods/convex/model/subagentResults";
 import type { JSONValue } from "ai";
 import type { ChannelIdentity } from "../shared/channels.ts";
-import { renamedKeys } from "../shared/convex/keys.ts";
+import { restoredKeys, storableValue } from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import {
@@ -73,7 +73,7 @@ export function createDetachedAsyncToolResult(options: {
 
   return runtime.mutate("createAsyncToolResult", {
     ...row,
-    input: renamedKeys(redactWithRunSecrets(options.input), true),
+    input: storableValue(redactWithRunSecrets(options.input)),
     parentEventId: `${eventId}:${tag}:${options.resultId}`,
   });
 }
@@ -101,7 +101,7 @@ export async function markAsyncToolResultCompleted(options: {
   await runtime.mutate("updateAsyncToolResult", {
     resultId: options.resultId,
     status: "completed",
-    response: renamedKeys(redactWithRunSecrets(options.response), true),
+    response: storableValue(redactWithRunSecrets(options.response)),
     onlyWhenProcessing: true,
   });
 }
@@ -129,7 +129,7 @@ export async function listOwedAsyncToolResults(options: {
 }> {
   const owed = await runtime.query("listOwedAsyncToolResults", options);
 
-  return { ...owed, page: owed.page.map(loadedAsyncToolResult) };
+  return { ...owed, page: owed.page.map((row) => loadedAsyncToolResult(row)) };
 }
 // True when a queued continuation will deliver it: the caller must not hand it over itself.
 export async function markAsyncToolHandback(
@@ -179,9 +179,8 @@ export async function settleAsyncToolResultFromCallback(options: {
     onlyWhenProcessing: true,
     ...(options.status === "completed"
       ? {
-          response: renamedKeys(
+          response: storableValue(
             redactWithRunSecrets(options.response, secretValues),
-            true,
           ),
         }
       : {
@@ -194,16 +193,16 @@ export async function settleAsyncToolResultFromCallback(options: {
 
   return row && loadedAsyncToolResult(row);
 }
-// Restores the `input` and `response` keys every writer stores escaped, see renamedKeys.
+// Restores the `input` and `response` every writer stores by storableValue.
 export function loadedAsyncToolResult(
   row: AsyncToolResultRecord,
 ): AsyncToolResultRecord {
   return {
     ...row,
-    input: renamedKeys(row.input, false),
+    input: restoredKeys(row.input),
     ...(row.response === undefined
       ? {}
-      : { response: renamedKeys(row.response, false) }),
+      : { response: restoredKeys(row.response) }),
   };
 }
 export function verifyAsyncToolCompletionToken(

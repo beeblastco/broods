@@ -6,7 +6,7 @@ import Spec.Agent.Twins.ConvexKeys
 namespace Spec.Agent.Waveagent1
 
 open Lean Spec
-open Spec.ConvexKeys (holdsRefusedKeyIn renamedKeysIn)
+open Spec.ConvexKeys (holdsRefusedKeyIn escapedKeysIn restoredKeysIn storableValueIn)
 
 private def field (v : Json) (k : String) : Json :=
   (v.getObjVal? k).toOption.getD Twin.undefinedJson
@@ -56,35 +56,35 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   let configured := arr (field (field opts "configuredApprovals") "$map")
   return if configured.any (fun p => Twin.arg p 0 == toJson name) then approval else Twin.undefinedJson
 
-/-- Convex's `getConvexSize` over a plain recording, which is raw JSON. -/
-private def convexSizeIn : Nat → Json → Nat
-  | 0, _ => 0
-  | _ + 1, .null | _ + 1, .bool _ => 1
-  | _ + 1, .num _ => 9
-  | _ + 1, .str text => 2 + text.utf8ByteSize
-  | fuel + 1, .arr items => items.foldl (fun size item => size + convexSizeIn fuel item) 2
-  | fuel + 1, .obj kvs =>
-    kvs.toList.foldl (fun size (key, item) => size + key.utf8ByteSize + 1 + convexSizeIn fuel item) 2
+/-- A twin of a `keys.ts` function. A lone surrogate reaches Lean as U+FFFD, so such a call is
+outside the model, as is a pairs order when `ordered` says the result has one. -/
+private def keyTwin (ordered : Bool) (run : Nat → Json → Json) (args : Json) : Json :=
+  let value := Twin.arg args 0
+  if Spec.ConvexKeys.replacementIn 256 value then
+    Twin.unsupported "U+FFFD, which a lone surrogate also parses to"
+  else if ordered && Spec.ConvexKeys.pairOrderLostIn 256 value then
+    Twin.unsupported "pairs from two or more keys, whose order a plain recording loses"
+  else run 256 value
 
 /-- `storableEvent` over a plain recording. Raw JSON has no undefined marker, so fields are set as
 they are. -/
 private def storedEvent (event : Json) : Json :=
   let message := field event "message"
   if !holdsRefusedKeyIn 256 message then event
-  else (event.setObjVal! "message" (renamedKeysIn true 256 message)).setObjVal! "escapedKeys" (toJson true)
+  else (event.setObjVal! "message" (escapedKeysIn 256 message)).setObjVal! "escapedKeys" (toJson true)
 
 private def storableEvent (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let message := field event "message"
   if !truth (← Prog.effect "holdsRefusedKey" [message]) then return event
-  let renamed ← Prog.effect "renamedKeys" [message, toJson true]
+  let renamed ← Prog.effect "escapedKeys" [message]
   return merge event (obj [("message", renamed), ("escapedKeys", toJson true)])
 
 /-- `loadedEvent` over a plain recording, which is raw JSON. -/
 private def loadedEvent (event : Json) : Json :=
   if field event "escapedKeys" != toJson true then event
   else (Json.mkObj ((fields event).filter (·.1 != "escapedKeys"))).setObjVal! "message"
-    (renamedKeysIn false 256 (field event "message"))
+    (restoredKeysIn 256 (field event "message"))
 
 private def loadPages (key opts : Json) (backward : Bool) : Nat → Json → List (List Json) → Prog Json
   | 0, _, _ => Prog.unsupported "pagination exceeds 256 pages"
@@ -682,7 +682,8 @@ private def sanitizeAssistantMessage (call : Json) : Prog Json := do
     let accepted ← Prog.effect "isPersistedAssistantContentPart" [part]
     if truth accepted && (truth (Twin.callArg call 1) || field part "type" != toJson "reasoning") then
       content := content ++ [part]
-  pure (if content.isEmpty then Json.null else merge message (obj [("content", toJson content)]))
+  let capped ← Prog.effect "withStorableToolResults" [message, toJson content]
+  pure (if (arr capped).isEmpty then Json.null else merge message (obj [("content", capped)]))
 
 private def sanitizeUserMessage (call : Json) : Prog Json := do
   let message := Twin.callArg call 0
@@ -1164,18 +1165,14 @@ private def formatWorkspaceHarnessSystemPrompt (call : Json) : Prog Json := do
       "1. Use read to inspect files and glob to find files by pattern.\n2. When more than one workspace is configured, pass the workspace field to select one; omitted means the default workspace."
   pure (toJson ("<workspace>\nA persistent workspace is attached. " ++ tools ++ "\n\nConfigured workspaces:\n" ++ list ++ "\n\nGuidance:\n" ++ guidance ++ "\n</workspace>"))
 
-/-- A recorded `URL` serialises as its string under `JSON.stringify`, and a `$$` key is the
-recorder's escape of a real `$` key. -/
+/-- A recorded `URL` serialises as its string under `JSON.stringify`. -/
 private def urlsAsText : Nat → Json → Json
   | 0, value => value
   | fuel + 1, .arr items => .arr (items.map (urlsAsText fuel))
   | fuel + 1, .obj fields =>
-    let real (key : String) := if key.startsWith "$$" then (key.drop 1).toString else key
     match fields.toList with
     | [("$url", .str href)] => .str href
-    | entries => Json.mkObj (entries.map fun (key, item) =>
-      if key == "$keys" then (key, .arr ((arr item).map fun name => toJson (real (str name))).toArray)
-      else (real key, urlsAsText fuel item))
+    | entries => Json.mkObj (entries.map fun (key, item) => (key, urlsAsText fuel item))
   | _, value => value
 
 private def storableToolResultOutput (call : Json) : Prog Json := do
@@ -1204,14 +1201,14 @@ private def storableToolResultOutput (call : Json) : Prog Json := do
         ("$keys", toJson ["type", "text"])]]
       else kept
     stored := merge output (Json.mkObj [("value", .arr value.toArray)])
-  let value ← if truth (Twin.callArg call 2)
-    then Prog.effect "renamedKeys" [field stored "value", toJson true] else pure (field stored "value")
+  let value := field stored "value"
   let json := match value with
     | .str text => text
-    | _ => Twin.jsonStringify 64 (urlsAsText 64 value)
+    | _ => Twin.recordedJsonStringify 64 (urlsAsText 64 value)
   let .ok cap := limit.getNat? | Prog.unsupported "a limit that is not a natural number"
   if json.utf8ByteSize * 9 <= cap then return stored
-  let size ← Prog.effect "convexBytes" [value]
+  let measured ← if truth (Twin.callArg call 2) then Prog.effect "escapedKeys" [value] else pure value
+  let size ← Prog.effect "convexBytes" [measured]
   if (size.getNat?.toOption.any (· <= cap)) then return stored
   let text ← Prog.effect "truncateText" [toJson json, limit]
   pure (obj [("type", toJson (if kind == toJson "error-text" || kind == toJson "error-json" then "error-text" else "text")),
@@ -1746,18 +1743,31 @@ private def sanitizeToolMessage (call : Json) : Prog Json := do
   let message := Twin.callArg call 0
   let parts := (arr (field message "content")).filter fun p =>
     field p "type" == toJson "tool-approval-response" || field p "type" == toJson "tool-result"
-  let results := (parts.filter (field · "type" == toJson "tool-result")).length
-  let limit := (768 * 1024) / max results 1
+  let content ← Prog.effect "withStorableToolResults" [message, toJson parts]
+  pure (if (arr content).isEmpty then Json.null
+    else merge message (Json.mkObj [("content", content)]))
+
+private def withStorableToolResults (call : Json) : Prog Json := do
+  let message := Twin.callArg call 0
+  let parts := arr (Twin.callArg call 1)
+  let isResult (part : Json) : Bool := field part "type" == toJson "tool-result"
+  let results := (parts.filter isResult).length
+  if results == 0 then return Twin.callArg call 1
   let escaped ← Prog.effect "holdsRefusedKey" [message]
+  let rest := merge message (obj [("content", toJson (parts.map fun part =>
+    if isResult part then merge part (Json.mkObj [("output", .null)]) else part))])
+  let measured ← if truth escaped then Prog.effect "escapedKeys" [rest] else pure rest
+  let size ← Prog.effect "convexBytes" [measured]
+  let .ok restBytes := size.getNat? | Prog.unsupported "a size that is not a natural number"
+  let limit := (768 * 1024 - restBytes) / results
   let mut content : List Json := []
   for part in parts do
-    if field part "type" == toJson "tool-result" then
+    if isResult part then
       let output ← Prog.effect "storableToolResultOutput" [field part "output", toJson limit, escaped]
       content := content ++ [merge part (Json.mkObj [("output", output)])]
     else
       content := content ++ [part]
-  pure (if content.isEmpty then Json.null
-    else merge message (Json.mkObj [("content", .arr content.toArray)]))
+  return toJson content
 
 private def parseOwnedSkillPath (call : Json) : Prog Json := do
   let path := Twin.callArg call 1
@@ -1801,9 +1811,10 @@ def twins : List Twin :=
    plain "apps/core/src/harness/session.ts#storedEventBatches" storedEventBatches,
    plain "apps/core/src/shared/convex/keys.ts#holdsRefusedKey"
      (fun args => toJson (holdsRefusedKeyIn 256 (Twin.arg args 0))),
-   plain "apps/core/src/shared/convex/keys.ts#renamedKeys"
-     (fun args => renamedKeysIn (truth (Twin.arg args 1)) 256 (Twin.arg args 0)),
-   plain "apps/core/src/harness/session.ts#convexBytes" (fun args => toJson (convexSizeIn 256 (Twin.arg args 0))),
+   plain "apps/core/src/shared/convex/keys.ts#escapedKeys" (keyTwin true escapedKeysIn),
+   plain "apps/core/src/shared/convex/keys.ts#restoredKeys" (keyTwin false restoredKeysIn),
+   plain "apps/core/src/shared/convex/keys.ts#storableValue" (keyTwin true storableValueIn),
+   Twin.traced "apps/core/src/harness/session.ts#withStorableToolResults" withStorableToolResults,
    plain "apps/core/src/harness/session.ts#loadedEvent" (fun args => loadedEvent (Twin.arg args 0)),
    Twin.traced "apps/core/src/harness/session.ts#storableEvent" storableEvent,
    Twin.traced "apps/core/src/harness/chatgpt.ts#completedResponse" completedResponse,

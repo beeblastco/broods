@@ -590,7 +590,20 @@ export function settleIngress(options: {
   asyncResult?: AsyncResultSettlement;
   events?: OwnedEventRows;
 }): Promise<number> {
-  return runtime.mutate("settleIngress", options);
+  const { asyncResult } = options;
+
+  return runtime.mutate(
+    "settleIngress",
+    asyncResult
+      ? {
+          ...options,
+          asyncResult: {
+            ...asyncResult,
+            outcome: storableOutcome(asyncResult.outcome),
+          },
+        }
+      : options,
+  );
 }
 
 export function outcomeSettlement(

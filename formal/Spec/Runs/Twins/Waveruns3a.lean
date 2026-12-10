@@ -598,7 +598,7 @@ def bindAsyncToolResultSandbox (call : Json) : Prog Json :=
 def markAsyncToolResultCompleted (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let response ← Prog.effect "redactWithRunSecrets" [field options "response"]
-  let response ← Prog.effect "renamedKeys" [response, toJson true]
+  let response ← Prog.effect "storableValue" [response]
   let _ ← Prog.effect "runtime.mutate" ["updateAsyncToolResult", Json.mkObj
     [("resultId", field options "resultId"), ("status", "completed"), ("response", response),
      ("onlyWhenProcessing", toJson true)]]
