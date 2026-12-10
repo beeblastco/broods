@@ -17,6 +17,7 @@ import { harnessEntryBatches } from "@broods/convex/model/harnessSessionEntries"
 import { getConvexSize, type Value } from "convex/values";
 import {
   escapedKeys,
+  fitsConvex,
   holdsRefusedKey,
   restoredKeys,
 } from "../shared/convex/keys.ts";
@@ -2147,16 +2148,12 @@ function storableToolResultOutput(
       ? stored.value
       : JSON.stringify(stored.value);
   const bytes = Buffer.byteLength(json);
-  // Convex counts at most 9 bytes per byte of JSON (a one-digit number), so most skip the count,
-  // and at least one per 6 (`false,`), so a result far over the limit is cut without it.
-  if (bytes <= limit * 8) {
-    const value = escaped ? escapedKeys(stored.value) : stored.value;
-    if (
-      (bytes * 9 <= limit || convexBytes(value) <= limit) &&
-      withinConvexShape(value, TOOL_RESULT_DEPTH)
-    ) {
-      return stored;
-    }
+  // Convex counts at least one byte per 6 of JSON (`false,`), so a result far over is cut unwalked.
+  if (
+    bytes <= limit * 8 &&
+    fitsConvex(stored.value, TOOL_RESULT_DEPTH, limit, escaped)
+  ) {
+    return stored;
   }
   const text = truncateText(json, limit);
 
@@ -2255,23 +2252,6 @@ function withStorableToolResults<P extends StoredContentPart>(
         }
       : part,
   );
-}
-
-// Convex refuses an array over 8,192 items, an object over 1,024 fields, or a document nested past
-// 16 levels.
-function withinConvexShape(value: unknown, depth: number): boolean {
-  const pending: [unknown, number][] = [[value, depth]];
-  for (let next = pending.pop(); next; next = pending.pop()) {
-    const [item, level] = next;
-    if (typeof item !== "object" || item === null) continue;
-    const items = Array.isArray(item) ? item : Object.values(item);
-    if (level > 16 || items.length > (Array.isArray(item) ? 8192 : 1024)) {
-      return false;
-    }
-    for (const child of items) pending.push([child, level + 1]);
-  }
-
-  return true;
 }
 
 // Drops snapshots whose cache has gone cold, so the map holds only warm conversations.

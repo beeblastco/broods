@@ -1,6 +1,16 @@
 import { describe, expect, it } from "bun:test";
-import { convexToJson, jsonToConvex, type Value } from "convex/values";
-import { restoredKeys, storableValue } from "../src/shared/convex/keys.ts";
+import {
+  convexToJson,
+  getConvexSize,
+  jsonToConvex,
+  type Value,
+} from "convex/values";
+import {
+  escapedKeys,
+  fitsConvex,
+  restoredKeys,
+  storableValue,
+} from "../src/shared/convex/keys.ts";
 
 describe("Convex key escape", () => {
   it.each([
@@ -52,6 +62,31 @@ describe("Convex key escape", () => {
     );
 
     expect(storableValue(value)).toBe(value);
+  });
+
+  it.each([
+    ["plain values", { a: [1, "é", null, true, { b: "x".repeat(600) }] }],
+    ["refused keys", { $and: [{ fé: { $in: [1, 2] } }], tag: "t" }],
+    ["the escaped shape", { other: { "~": '["x"]', "~0": 1 }, $eq: 1 }],
+    ["undefined fields", { $eq: 1, gone: undefined, kept: [2] }],
+  ])("measures %s as Convex counts what is stored", (_, value) => {
+    for (const escaped of [false, true]) {
+      const size = getConvexSize(
+        (escaped ? escapedKeys(value) : value) as Value,
+      );
+
+      expect(fitsConvex(value, 1, size, escaped)).toBe(true);
+      expect(fitsConvex(value, 1, size - 1, escaped)).toBe(false);
+    }
+  });
+
+  it("counts the name list as a field of an escaped object", () => {
+    const value = Object.fromEntries(
+      Array.from({ length: 1_024 }, (_, index) => [`$${index}`, index]),
+    );
+
+    expect(fitsConvex(value, 1, Infinity, false)).toBe(true);
+    expect(fitsConvex(value, 1, Infinity, true)).toBe(false);
   });
 });
 

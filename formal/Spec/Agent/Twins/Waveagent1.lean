@@ -1190,6 +1190,22 @@ private def withinConvexShape : Nat → Nat → Json → Bool
     depth ≤ 16 && kvs.size ≤ 1024 && kvs.toList.all (withinConvexShape fuel (depth + 1) ·.2)
   | _ + 1, _, _ => true
 
+/-- `getConvexSize`: a number is 9 bytes, a string 2 plus its UTF-8, a field its name plus one. -/
+private def convexSize : Nat → Json → Nat
+  | 0, _ => 0
+  | _ + 1, .null => 1
+  | _ + 1, .bool _ => 1
+  | _ + 1, .num _ => 9
+  | _ + 1, .str text => 2 + text.utf8ByteSize
+  | fuel + 1, .arr items => items.foldl (fun total item => total + convexSize fuel item) 2
+  | fuel + 1, .obj kvs =>
+    kvs.toList.foldl (fun total (key, item) => total + key.utf8ByteSize + 1 + convexSize fuel item) 2
+
+/-- `fitsConvex`: the size and shape of what is stored, escaped when `escaped` says so. -/
+private def fitsConvex (value : Json) (depth limit : Nat) (escaped : Bool) : Bool :=
+  let stored := if escaped then escapedKeysIn 256 value else value
+  convexSize 256 stored <= limit && withinConvexShape 256 depth stored
+
 private def storableToolResultOutput (call : Json) : Prog Json := do
   let output := Twin.callArg call 0
   let limit := Twin.callArg call 1
@@ -1222,11 +1238,7 @@ private def storableToolResultOutput (call : Json) : Prog Json := do
     | _ => Twin.recordedJsonStringify 64 (urlsAsText 64 value)
   let .ok cap := limit.getNat? | Prog.unsupported "a limit that is not a natural number"
   if json.utf8ByteSize <= cap * 8 then
-    let measured ← if truth (Twin.callArg call 2) then Prog.effect "escapedKeys" [value] else pure value
-    let fits ← if json.utf8ByteSize * 9 <= cap then pure true else do
-      let size ← Prog.effect "convexBytes" [measured]
-      pure (size.getNat?.toOption.any (· <= cap))
-    if fits && truth (← Prog.effect "withinConvexShape" [measured, toJson (7 : Nat)]) then
+    if truth (← Prog.effect "fitsConvex" [value, toJson (7 : Nat), limit, Twin.callArg call 2]) then
       return stored
   let text ← Prog.effect "truncateText" [toJson json, limit]
   pure (obj [("type", toJson (if kind == toJson "error-text" || kind == toJson "error-json" then "error-text" else "text")),
@@ -1835,10 +1847,13 @@ def twins : List Twin :=
    plain "apps/core/src/shared/convex/keys.ts#restoredKeys" (keyTwin false restoredKeysIn),
    plain "apps/core/src/shared/convex/keys.ts#storableValue" (keyTwin true storableValueIn),
    Twin.traced "apps/core/src/harness/session.ts#withStorableToolResults" withStorableToolResults,
-   plain "apps/core/src/harness/session.ts#withinConvexShape" (fun args =>
-     match (Twin.arg args 1).getNat? with
-     | .ok depth => toJson (withinConvexShape 256 depth (Twin.arg args 0))
-     | .error _ => Twin.unsupported "a depth that is not a natural number"),
+   plain "apps/core/src/shared/convex/keys.ts#fitsConvex" (fun args =>
+     match (Twin.arg args 1).getNat?, (Twin.arg args 2).getNat? with
+     | .ok depth, .ok limit =>
+       if Spec.ConvexKeys.replacementIn 256 (Twin.arg args 0) then
+         Twin.unsupported "U+FFFD, which a lone surrogate also parses to"
+       else toJson (fitsConvex (Twin.arg args 0) depth limit (truth (Twin.arg args 3)))
+     | _, _ => Twin.unsupported "a depth or limit that is not a natural number"),
    plain "apps/core/src/harness/session.ts#loadedEvent" (fun args => loadedEvent (Twin.arg args 0)),
    Twin.traced "apps/core/src/harness/session.ts#storableEvent" storableEvent,
    Twin.traced "apps/core/src/harness/chatgpt.ts#completedResponse" completedResponse,

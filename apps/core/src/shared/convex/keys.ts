@@ -24,6 +24,51 @@ export function escapedKeys<T>(value: T): T {
   ]) as T;
 }
 
+// Whether a value nested from level `depth` fits `limit` bytes as Convex counts them (a number is
+// 9, a field its name plus one) and Convex's shape. `escaped` measures it as escapedKeys stores it.
+export function fitsConvex(
+  value: unknown,
+  depth: number,
+  limit: number,
+  escaped: boolean,
+): boolean {
+  let bytes = 0;
+  const pending: [unknown, number][] = [[value, depth]];
+  for (let next = pending.pop(); next && bytes <= limit; next = pending.pop()) {
+    const [item, level] = next;
+    if (typeof item === "string") bytes += 2 + Buffer.byteLength(item);
+    else if (typeof item === "number" || typeof item === "bigint") bytes += 9;
+    else if (typeof item === "boolean" || item === null) bytes += 1;
+    else if (Array.isArray(item)) {
+      if (level > 16 || item.length > 8192) return false;
+      bytes += 2;
+      for (const child of item) pending.push([child, level + 1]);
+    } else if (storedByField(item)) {
+      const keys: string[] = [];
+      for (const key in item) {
+        const child: unknown = Reflect.get(item, key);
+        if (child === undefined) continue;
+        keys.push(key);
+        pending.push([child, level + 1]);
+      }
+      const renamed =
+        escaped &&
+        (keys.some((key) => REFUSED_KEY.test(key)) ||
+          escapedNames(item) !== undefined);
+      if (level > 16 || keys.length + (renamed ? 1 : 0) > 1024) return false;
+      bytes += 2;
+      if (renamed) bytes += 4 + Buffer.byteLength(JSON.stringify(keys));
+      for (const [index, key] of keys.entries()) {
+        bytes += 1 + (renamed ? `~${index}`.length : Buffer.byteLength(key));
+      }
+    } else if (item !== undefined) {
+      bytes += Buffer.byteLength(JSON.stringify(item) ?? "");
+    }
+  }
+
+  return bytes <= limit;
+}
+
 export function holdsRefusedKey(value: unknown): boolean {
   return holdsEscape(value, false);
 }

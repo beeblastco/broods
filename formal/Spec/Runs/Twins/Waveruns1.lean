@@ -402,6 +402,11 @@ private def completionToParentMessage (call : Json) : Prog Json := do
   let c := Twin.callArg call 0
   let parts ← if field c "status" == .str "completed" && !undef (field c "response") then
     Prog.effect "modelValueToUserParts" [field c "response"] else pure (toJson ([] : List Json))
+  let refused ← Prog.effect "holdsRefusedKey" [parts]
+  let parts ← if truthy refused then do
+      let response ← Prog.effect "formatUnknown" [field c "response"]
+      pure (toJson [obj [("type", .str "text"), ("text", response)]])
+    else pure parts
   let input ← Prog.effect "formatUnknown" [field c "input"]
   let pre :=  "Async tool result injected into parent conversation.\nstatusId: " ++ text (field c "resultId") ++
     "\ntoolName: " ++ text (field c "toolName") ++ "\nstatus: " ++ text (field c "status") ++
