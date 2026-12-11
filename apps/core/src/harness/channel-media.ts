@@ -784,7 +784,9 @@ async function resolveMediaReference(
   agentConfig: AgentConfig,
   replay: SealedReplay,
 ): Promise<{ bytes: Buffer } | { note: string }> {
-  const omitted = { note: `[${reference.name} is not shown here]` };
+  const omitted = {
+    note: `[${reference.name} is over this turn's attachment limit and is not shown]`,
+  };
   const charged = (bytes: Buffer): { bytes: Buffer } | { note: string } => {
     if (bytes.byteLength > replay.remainingBytes) {
       return omitted;

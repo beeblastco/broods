@@ -1010,6 +1010,13 @@ describe("rehydrateStoredMedia", () => {
         Array.isArray(message.content) ? message.content[0]!.type : "",
       ),
     ).toEqual(["text", "text", "image", "image", "image"]);
+    // The file still exists, so the note names the limit instead of calling it gone.
+    expect(messages[0]!.content).toEqual([
+      {
+        type: "text",
+        text: "[photo.png is over this turn's attachment limit and is not shown]",
+      },
+    ]);
   });
 
   it("counts references toward the replayed image limit", async () => {
