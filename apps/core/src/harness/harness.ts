@@ -133,6 +133,7 @@ import { createRunSpanTracker, type RunSpanTracker } from "./run-spans.ts";
 import {
   stripEnvelopeFieldsFromMessages,
   type ConversationIngressEvent,
+  type RunSchedule,
   type Session,
   type TurnContextSnapshot,
 } from "./session.ts";
@@ -400,6 +401,7 @@ export async function runAgentLoop(
       ? { "principal.agentId": session.principal.agentId }
       : {}),
     ...(principalChain ? { "principal.chain": principalChain } : {}),
+    ...scheduleAttributes(session.schedule),
     "task.id": session.eventId,
     "task.state": "running",
     "task.delivery": session.delivery?.kind ?? "direct",
@@ -1680,7 +1682,11 @@ export function recordFailedTurn(
     name,
     {
       startTime: startedAt,
-      attributes: { ...observabilityAttributes(scope), "task.state": "failed" },
+      attributes: {
+        ...observabilityAttributes(scope),
+        ...scheduleAttributes(session.schedule),
+        "task.state": "failed",
+      },
     },
     otelTraceApi.setSpanContext(otelContextApi.active(), {
       traceId: traceId,
@@ -1703,7 +1709,10 @@ export function recordFailedTurn(
     endpointId: session.endpointId,
     agentId: session.agentId,
     conversationKey: session.conversationKey,
-    attributes: { "task.state": "failed" },
+    attributes: {
+      ...scheduleAttributes(session.schedule),
+      "task.state": "failed",
+    },
     error: message,
   });
 }
@@ -2500,6 +2509,19 @@ function startRunRoot(
       },
       publish: publishSpan,
     }),
+  };
+}
+
+// What the dashboard names a scheduled run by, in place of its model-facing wrapper.
+function scheduleAttributes(
+  schedule: RunSchedule | undefined,
+): Record<string, string> {
+  if (!schedule) return {};
+
+  return {
+    "cron.name": schedule.name,
+    "cron.schedule": schedule.expression,
+    ...(schedule.timezone ? { "cron.timezone": schedule.timezone } : {}),
   };
 }
 

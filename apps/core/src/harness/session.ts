@@ -130,6 +130,12 @@ const TOOL_RESULT_DEPTH = 7;
 
 export type RunTrigger = "cron";
 
+export interface RunSchedule {
+  name: string;
+  expression: string;
+  timezone?: string;
+}
+
 /**
  * A user message as ingress carries it. `metadata` is hook data kept on the stored-event envelope,
  * never in the model message. `dedupeKey` keys its saved row: a resume carries its result's
@@ -283,6 +289,7 @@ export interface SessionOptions {
   ownerGeneration?: number;
   channelActions?: ChannelActions;
   trigger?: RunTrigger;
+  schedule?: RunSchedule;
   persist?: boolean;
   principal?: Principal;
   /** A subagent mounts the folder of the user conversation that started it. */
@@ -310,6 +317,7 @@ export class Session {
   readonly ownerGeneration: number | undefined;
   readonly channelActions: ChannelActions | undefined;
   readonly trigger: RunTrigger | undefined;
+  readonly schedule: RunSchedule | undefined;
   readonly principal: Principal | undefined;
   readonly userConversationKey: string | undefined;
   // A # field, so no JSON.stringify or log of the session carries it.
@@ -353,6 +361,7 @@ export class Session {
     this.ownerGeneration = options.ownerGeneration;
     this.channelActions = options.channelActions;
     this.trigger = options.trigger;
+    this.schedule = options.schedule;
     this.principal = options.principal;
     this.#userCredential = options.userCredential;
     this.persist = options.persist ?? true;
