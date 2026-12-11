@@ -10,6 +10,9 @@ import {
   setSystemTime,
   spyOn,
 } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { requestBodyText } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
@@ -1278,6 +1281,62 @@ describe("WorkdirSandboxExecutor.run", () => {
     );
     expect(mount).toMatch(/date -u -s @\d+[^\n]*\n?[^\n]*mount-s3/);
   });
+
+  // Runs the real remount script in sh.
+  // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
+  it.skipIf(!Bun.which("flock"))(
+    "lets the next remount take the lock while the first mount-s3 daemon runs",
+    async (): Promise<void> => {
+      process.env.SANDBOX_MOUNT_ROLE_ARN =
+        "arn:aws:iam::123456789012:role/sandbox-mount";
+      storedSandboxExternalId = "sbx_stored";
+      reconnectState = "resuming";
+      mountCheckExitCode = 1;
+      const root = mkdtempSync(join(tmpdir(), "workdir-mount-"));
+      const pids = join(root, "daemon.pids");
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE, workspaceRoot: root },
+      });
+      await executor.run({
+        code: "ls",
+        namespace: NS,
+        workspaceRoot: root,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      const mount =
+        execCommands().find((cmd): boolean => cmd.includes("mount-s3")) ?? "";
+      // Stubs keep the host clock and mounts untouched; mount-s3 forks a daemon like the real one.
+      const stubs = {
+        "mount-s3": `sleep 30 >/dev/null 2>&1 & echo $! >> '${pids}'`,
+        date: "exit 0",
+        fusermount: "exit 0",
+        mountpoint: "exit 1",
+      };
+      for (const [name, body] of Object.entries(stubs)) {
+        writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, {
+          mode: 0o755,
+        });
+      }
+      const env = { PATH: `${root}:${process.env.PATH}` };
+
+      try {
+        const first = Bun.spawnSync(["sh", "-c", mount], { env: env });
+        const second = Bun.spawnSync(["timeout", "3", "sh", "-c", mount], {
+          env: env,
+        });
+        expect(first.exitCode).toBe(0);
+        expect(second.exitCode).toBe(0);
+      } finally {
+        for (const pid of readFileSync(pids, "utf8").trim().split("\n")) {
+          process.kill(Number(pid));
+        }
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("leaves the guest clock alone when the reservation is already running", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
