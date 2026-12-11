@@ -51,13 +51,11 @@ export function formatTime(ms: number): string {
 }
 
 export function formatDuration(ms: number): string {
-  if (ms >= 3_600_000) {
-    return `${Math.floor(ms / 3_600_000)}h ${Math.floor((ms % 3_600_000) / 60_000)}m`;
-  }
-  if (ms >= 60_000) {
-    return `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
-  }
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 9950) return `${(ms / 1000).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 
-  return `${Math.round(ms)}ms`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
 }
