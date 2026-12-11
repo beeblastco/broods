@@ -76,6 +76,10 @@ test("a cold load stays within its JS budget, every chunk cacheable", async ({
     const firstLoad = scripts.filter((request) =>
       html.includes(new URL(request.url()).pathname),
     );
+    expect(
+      firstLoad.length,
+      `the ${probe.name} document names its scripts`,
+    ).toBeGreaterThan(0);
     const responses = await Promise.all(
       firstLoad.map((request) => request.response()),
     );

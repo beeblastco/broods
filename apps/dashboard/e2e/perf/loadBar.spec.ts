@@ -1,9 +1,9 @@
 import { expect, test, type Browser } from "@playwright/test";
 import { checkPerfBaseline, type PerfReading } from "../lib/perfBaseline";
 import {
-  BASE_URL,
   hasProbe,
   MISSING_PROBE,
+  probeAccount,
   readProjectId,
   SIGNED_IN_CONTEXT,
 } from "../lib/session";
@@ -25,6 +25,7 @@ interface Visit {
   ready: number;
   convexResult: number;
   liveOpen: number | undefined;
+  devServer: boolean;
 }
 
 declare global {
@@ -41,9 +42,8 @@ const COLD_VISITS = 2;
 const READY_TIMEOUT_MS = 30_000;
 // Held after the page looks done: one that falls back to loading restarts its clock.
 const SETTLE_MS = 1_000;
-const ON_STACK = ["localhost", "127.0.0.1"].includes(
-  new URL(BASE_URL).hostname,
-);
+// The admin key signs in to the stack only, as in `checkPerfBaseline`.
+const ON_STACK = Boolean(probeAccount.adminKey);
 
 const PROJECT_PAGES: LoadPage[] = [
   { name: "Architecture", path: "" },
@@ -55,12 +55,15 @@ const PROJECT_PAGES: LoadPage[] = [
   { name: "Scheduler", path: "/scheduler" },
   { name: "Sandbox", path: "/sandbox" },
   { name: "Snapshots", path: "/sandbox?tab=snapshots" },
+  { name: "SandboxSecurity", path: "/sandbox?tab=security" },
+  { name: "SandboxNetworking", path: "/sandbox?tab=networking" },
   { name: "Settings", path: "/settings" },
   { name: "SettingsGit", path: "/settings?tab=git" },
   { name: "SettingsVariables", path: "/settings?tab=variables" },
   { name: "SettingsKeys", path: "/settings?tab=keys" },
   { name: "SettingsWebhooks", path: "/settings?tab=webhooks" },
   { name: "SettingsPolicies", path: "/settings?tab=policies" },
+  { name: "SettingsDanger", path: "/settings?tab=danger" },
 ];
 const ACCOUNT_PAGES: LoadPage[] = [
   { name: "Projects", path: "/projects" },
@@ -68,8 +71,12 @@ const ACCOUNT_PAGES: LoadPage[] = [
   { name: "OrgUsage", path: "/settings/org?tab=usage" },
   { name: "OrgMembers", path: "/settings/org?tab=members" },
   { name: "OrgRoles", path: "/settings/org?tab=roles" },
+  { name: "OrgPolicies", path: "/settings/org?tab=policies" },
+  { name: "OrgPermissions", path: "/settings/org?tab=permissions" },
   { name: "OrgApiAccess", path: "/settings/org?tab=api-access" },
+  { name: "OrgDanger", path: "/settings/org?tab=danger" },
   { name: "Account", path: "/settings/account" },
+  { name: "AccountDanger", path: "/settings/account?tab=danger" },
 ];
 
 test.skip(!hasProbe(), MISSING_PROBE);
@@ -97,15 +104,15 @@ test("every page has its content and its connections inside the load bar, cold",
   });
 
   for (const page of pages) {
-    // The faster of two cold visits counts: a shared runner swings by hundreds of ms.
+    // The faster of two cold visits counts: a shared runner swings by hundreds of ms. A visit
+    // still loading after the settle wait reads 0 and is no candidate.
     let best: Visit | undefined;
     for (let visit = 0; visit < COLD_VISITS; visit++) {
       const seen = await coldVisit(browser, page);
-      if (!best || seen.ready < best.ready) best = seen;
+      test.skip(seen.devServer, "next dev compiles on demand; run on a build");
+      if (seen.ready > 0 && (!best || seen.ready < best.ready)) best = seen;
     }
-    expect(best?.ready, `${page.name}: content never settled`).toBeGreaterThan(
-      0,
-    );
+    expect(best, `${page.name}: content never settled`).toBeDefined();
     if (!best) continue;
     readings[`load.ready.${page.name}`] = timing(best.ready);
     slowestConvex = Math.max(slowestConvex, best.convexResult);
@@ -129,27 +136,29 @@ async function coldVisit(browser: Browser, target: LoadPage): Promise<Visit> {
   await client.send("Network.enable");
   let origin: number | undefined;
   const sockets = new Map<string, Socket>();
-  client.on("Network.requestWillBeSent", (event) => {
+  client.on("Network.requestWillBeSent", (event): void => {
     if (event.type === "Document") origin ??= event.timestamp;
   });
-  client.on("Network.webSocketCreated", (event) => {
+  client.on("Network.webSocketCreated", (event): void => {
     sockets.set(event.requestId, { url: event.url, frames: [] });
   });
-  client.on("Network.webSocketHandshakeResponseReceived", (event) => {
+  client.on("Network.webSocketHandshakeResponseReceived", (event): void => {
     const socket = sockets.get(event.requestId);
     if (socket) socket.open = event.timestamp;
   });
-  client.on("Network.webSocketFrameReceived", (event) => {
+  client.on("Network.webSocketFrameReceived", (event): void => {
     sockets.get(event.requestId)?.frames.push(event.timestamp);
   });
   await page.addInitScript(watchContentReady);
   await page.goto(target.path, { waitUntil: "commit" });
   const readyAt = (): Promise<number> =>
-    page.evaluate(() => window.loadBarReady ?? 0);
+    page.evaluate((): number => window.loadBarReady ?? 0);
   const convex = (): Socket | undefined =>
     [...sockets.values()].find((socket) => socket.url.includes("/sync"));
   const live = (): Socket | undefined =>
-    [...sockets.values()].find((socket) => !socket.url.includes("/sync"));
+    [...sockets.values()].find((socket) =>
+      socket.url.includes("/observability/ws"),
+    );
   // The first Convex frame only acknowledges the connect; the second carries query results.
   const missing = async (): Promise<string> =>
     [
@@ -177,6 +186,9 @@ async function coldVisit(browser: Browser, target: LoadPage): Promise<Visit> {
     ready: ready,
     convexResult: since(convex()?.frames[1]),
     liveOpen: liveOpen === undefined ? undefined : since(liveOpen),
+    devServer: [...sockets.values()].some((socket) =>
+      socket.url.includes("/_next/hmr"),
+    ),
   };
 }
 
@@ -193,7 +205,7 @@ function watchContentReady(): void {
     if (!shown) window.loadBarReady = undefined;
     else window.loadBarReady ??= performance.now();
   };
-  new MutationObserver(() => {
+  new MutationObserver((): void => {
     if (queued) return;
     queued = true;
     requestAnimationFrame(check);
