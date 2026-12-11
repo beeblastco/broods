@@ -153,7 +153,7 @@ export function DetailsTab({
   const [syncedApiKey, setSyncedApiKey] = useState(deploymentApiKey);
   if (deploymentApiKey !== syncedApiKey) {
     setSyncedApiKey(deploymentApiKey);
-    setShowApiKey(Boolean(deploymentApiKey));
+    setShowApiKey(false);
   }
   const [outputSchemaText, setOutputSchemaText] = useState("");
   const [hasEditedOutputSchema, setHasEditedOutputSchema] = useState(false);

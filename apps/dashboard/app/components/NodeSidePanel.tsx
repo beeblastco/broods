@@ -708,6 +708,15 @@ export const NodeSidePanel = memo(function NodeSidePanel({
         </div>
       )}
 
+      {isAgent && agentConfigId && agentConfig === null && (
+        <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
+          <p className="text-sm text-warning">
+            This agent&apos;s configuration is gone. Deploy the agent again, or
+            delete the node in Settings.
+          </p>
+        </div>
+      )}
+
       {collidesWithCode && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
           <p className="text-sm text-warning">
@@ -896,6 +905,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               <ResourceConfigTab
                 nodeType={isWorkspace ? "workspace" : "sandbox"}
                 data={nodeData}
+                managedByCode={isCodeManaged}
                 onUpdateNodeData={(patch): void =>
                   onUpdateNodeData(node.id, patch)
                 }

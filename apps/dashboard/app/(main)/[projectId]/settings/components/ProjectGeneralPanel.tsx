@@ -27,7 +27,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
   const [description, setDescription] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [syncedProject, setSyncedProject] = useState(project);
+  const [syncedProject, setSyncedProject] = useState<typeof project>(undefined);
 
   // Adjusted during render, not in an effect, to skip a cascading re-render.
   if (project && project !== syncedProject) {

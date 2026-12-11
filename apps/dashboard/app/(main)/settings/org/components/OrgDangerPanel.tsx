@@ -15,7 +15,7 @@ interface Props {
 }
 
 export function OrgDangerPanel({ org }: Props): React.JSX.Element {
-  const { canWrite } = useOrgRole();
+  const { role } = useOrgRole();
   const router = useRouter();
   const removeOrg = useMutation(api.org.orgs.remove);
 
@@ -51,14 +51,14 @@ export function OrgDangerPanel({ org }: Props): React.JSX.Element {
               scheduled jobs. The action cannot be undone.
             </p>
           </div>
-          {canWrite && (
+          {role === "owner" && (
             <Button
               variant="destructive"
               size="sm"
               className="cursor-pointer"
               onClick={() => setDeleteOpen(true)}
             >
-              Delete
+              Delete organization
             </Button>
           )}
         </div>

@@ -71,10 +71,12 @@ const HARNESS_FEATURES = [
 export function ResourceConfigTab({
   nodeType,
   data,
+  managedByCode,
   onUpdateNodeData,
 }: {
   nodeType: "workspace" | "sandbox";
   data: BaseNodeData;
+  managedByCode: boolean;
   onUpdateNodeData: UpdateNodeData;
 }): React.JSX.Element {
   const fallback =
@@ -87,11 +89,13 @@ export function ResourceConfigTab({
       <BranchEditor
         title={nodeType === "workspace" ? "Workspace Config" : "Sandbox Config"}
         value={data.config ?? fallback}
-        onSave={(config) =>
-          onUpdateNodeData({
-            config: parseOr(configObject, config, fallback),
-          })
-        }
+        locked={managedByCode}
+        onSave={(config): void => {
+          const parsed =
+            config === undefined ? fallback : parseOr(configObject, config);
+          if (!parsed) throw new Error("Write the config as a JSON object.");
+          onUpdateNodeData({ config: parsed });
+        }}
       />
     </div>
   );
