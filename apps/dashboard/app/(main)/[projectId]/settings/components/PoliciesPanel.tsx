@@ -176,12 +176,10 @@ export function PoliciesPanel({
                     )}
                   </span>
                 </DataTableCell>
-                <DataTableCell
-                  muted
-                  className="max-w-96 truncate"
-                  title={policy.description}
-                >
-                  {policy.description || "—"}
+                <DataTableCell muted title={policy.description}>
+                  <span className="block max-w-96 truncate">
+                    {policy.description || "—"}
+                  </span>
                 </DataTableCell>
                 <DataTableCell muted className="tabular-nums">
                   {policy.agents === undefined

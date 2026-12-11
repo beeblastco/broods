@@ -248,13 +248,14 @@ export function WebhooksPanel({
                     {webhook.agentName}
                   </span>
                 </DataTableCell>
-                <DataTableCell
-                  className="max-w-80 truncate"
-                  title={webhook.url}
-                >
-                  {webhook.url || (
-                    <span className="text-muted-foreground">(no URL set)</span>
-                  )}
+                <DataTableCell title={webhook.url}>
+                  <span className="block max-w-80 truncate">
+                    {webhook.url || (
+                      <span className="text-muted-foreground">
+                        (no URL set)
+                      </span>
+                    )}
+                  </span>
                 </DataTableCell>
                 <DataTableCell>
                   <span className="flex flex-wrap gap-1">
@@ -294,9 +295,13 @@ export function WebhooksPanel({
                         : "bg-destructive/15 text-destructive hover:bg-destructive/25",
                     )}
                     title={
-                      webhook.enabled
-                        ? "Active, click to disable"
-                        : "Inactive, click to enable"
+                      !canWrite
+                        ? webhook.enabled
+                          ? "Active"
+                          : "Inactive"
+                        : webhook.enabled
+                          ? "Active, click to disable"
+                          : "Inactive, click to enable"
                     }
                   >
                     <span

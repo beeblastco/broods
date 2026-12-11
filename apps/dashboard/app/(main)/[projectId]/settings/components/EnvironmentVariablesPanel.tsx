@@ -282,15 +282,17 @@ export function EnvironmentVariablesPanel({
 
               return (
                 <DataTableRow key={v._id}>
-                  <DataTableCell className="max-w-64 truncate font-mono font-medium">
-                    {v.name}
+                  <DataTableCell className="font-mono font-medium">
+                    <span className="block max-w-64 truncate">{v.name}</span>
                   </DataTableCell>
-                  <DataTableCell className="max-w-96 truncate font-mono">
-                    {shown !== undefined
-                      ? shown || (
-                          <span className="text-muted-foreground">empty</span>
-                        )
-                      : "••••••••"}
+                  <DataTableCell className="font-mono">
+                    <span className="block max-w-96 truncate">
+                      {shown !== undefined
+                        ? shown || (
+                            <span className="text-muted-foreground">empty</span>
+                          )
+                        : "••••••••"}
+                    </span>
                   </DataTableCell>
                   <DataTableCell muted>{formatDate(v.updatedAt)}</DataTableCell>
                   <DataTableCell align="right">
