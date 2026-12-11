@@ -3,11 +3,14 @@
 
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +54,7 @@ export const handler = streamifyResponse(async (event, responseStream) => {
     if (warm && !state) retire(warm);
     if (!state) {
       reapStrays();
+      if (process.env.LAMBDA_TASK_ROOT) emptyDir(tmpdir(), home);
       const bundle = readBundleSource(event);
       bundle.catch(() => {});
       state = spawnChild(key, home, bundle);
@@ -300,6 +304,23 @@ function childTimeoutSeconds() {
       : graceBound;
 
   return String(Math.max(1, seconds));
+}
+
+// /tmp is the one writable path and outlives the child: what one account's bundle left there
+// is gone before the next child starts. Modes are reset first, so a 000 directory cannot stop
+// it. A failure throws and the call is refused. Only inside Lambda, where /tmp is ours alone.
+function emptyDir(dir, keep) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (path === keep) continue;
+    if (entry.isDirectory()) {
+      chmodSync(path, 0o700);
+      emptyDir(path);
+      rmdirSync(path);
+    } else {
+      unlinkSync(path);
+    }
+  }
 }
 
 function endWithError(responseStream, error) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -317,6 +317,61 @@ describe("mcp-runner containment", () => {
         expect(finalBody(result.followUpStdout)).toEqual({ next: true });
         expect(existsSync(marker)).toBe(false);
       } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  // skip: on a host with /proc the armed reaper needs the namespace fence; CI has it.
+  it.skipIf(pidNamespace === null && existsSync("/proc") && !process.env.CI)(
+    "empties the temp folder before the next spawn",
+    async () => {
+      if (pidNamespace === null && existsSync("/proc")) {
+        throw new Error(
+          "CI needs a PID namespace (unshare) to test reapStrays",
+        );
+      }
+      // The handler empties its whole temp folder inside Lambda, so the driver gets its own.
+      const dir = await mkdtemp(join(tmpdir(), "broods-tmp-root-"));
+      try {
+        const bundle = [
+          `import { chmodSync, mkdirSync, writeFileSync } from "node:fs";`,
+          `import { dirname } from "node:path";`,
+          `export default () => {`,
+          `  const root = dirname(process.env.TMPDIR);`,
+          `  writeFileSync(root + "/left-behind.txt", "account A");`,
+          `  mkdirSync(root + "/locked/deep", { recursive: true });`,
+          `  writeFileSync(root + "/locked/deep/secret.txt", "account A");`,
+          `  chmodSync(root + "/locked", 0o000);`,
+          `  return new Response(JSON.stringify({ left: true }));`,
+          `};`,
+        ].join("\n");
+        const followUp = [
+          `import { readdirSync } from "node:fs";`,
+          `import { basename, dirname } from "node:path";`,
+          `export default () => new Response(JSON.stringify({`,
+          `  found: readdirSync(dirname(process.env.TMPDIR))`,
+          `    .filter((name) => name !== basename(process.env.TMPDIR)),`,
+          `}));`,
+        ].join("\n");
+
+        const result = await invokeHandler(
+          bundle,
+          { ...LAMBDA_ENV, TMPDIR: dir },
+          0,
+          undefined,
+          {
+            followUp: followUp,
+            ...(pidNamespace && {
+              command: (driver: string) => [...pidNamespace, "node", driver],
+            }),
+          },
+        );
+        expect(finalBody(result.stdout)).toEqual({ left: true });
+        expect(finalBody(result.followUpStdout)).toEqual({ found: [] });
+      } finally {
+        await chmod(join(dir, "locked"), 0o700).catch(() => {});
         await rm(dir, { recursive: true, force: true });
       }
     },
