@@ -2303,6 +2303,49 @@ test("fetchTempoBackfill hands traces over newest first, a chunk at a time", asy
   }
 });
 
+test("fetchTempoBackfill returns the newest traces when Tempo hits its search limit", async () => {
+  const originalFetch = globalThis.fetch;
+  // 600 traces ten minutes apart; at its limit Tempo answers with the oldest matches.
+  const nowS = Math.floor(Date.now() / 1_000);
+  const hits = Array.from({ length: 600 }, (_, index) => ({
+    traceID: `t${index}`,
+    startTimeUnixNano: `${BigInt(nowS - (600 - index) * 600) * 1_000_000_000n}`,
+  }));
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(requestUrl(input));
+    if (url.pathname === "/api/search") {
+      const fromNs = BigInt(url.searchParams.get("start")!) * 1_000_000_000n;
+      const matching = hits.filter(
+        (hit) => BigInt(hit.startTimeUnixNano) >= fromNs,
+      );
+
+      return json({
+        traces: matching.slice(0, Number(url.searchParams.get("limit"))),
+      });
+    }
+
+    return json({
+      batches: [
+        tempoBatch({
+          traceId: url.pathname.slice(url.pathname.lastIndexOf("/") + 1),
+          spanId: "root",
+        }),
+      ],
+    });
+  }) as unknown as typeof fetch;
+
+  try {
+    const chunks = await Array.fromAsync(
+      fetchTempoBackfill("http://tempo.example", TEST_SCOPE, 3),
+    );
+    expect(
+      chunks.flatMap((chunk) => chunk.rows.map((row) => row.traceId)),
+    ).toEqual(["t599", "t598", "t597"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("fetchTempoBackfill drops spans from other scopes in a matched trace", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {

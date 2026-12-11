@@ -862,7 +862,9 @@ export async function* fetchTempoBackfill(
   let pageStart = range
     ? Math.max(start, Math.floor(range.to / 1_000) - 3600)
     : start;
-  let searchLimit = range ? limit + 1 : limit;
+  let searchLimit = range ? limit + 1 : MAX_OBSERVABILITY_BACKFILL + 1;
+  let tooMany = start;
+  let tooFew = end;
   let summaries: Array<{ traceID: string; startTimeUnixNano?: string }> = [];
   while (true) {
     url.searchParams.set("start", String(pageStart));
@@ -876,7 +878,20 @@ export async function* fetchTempoBackfill(
       traces?: typeof summaries;
     };
     summaries = body.traces ?? [];
-    if (!range) break;
+    if (!range) {
+      // Tempo 2.7 returns arbitrary matches when its limit is hit, so narrow until the newest fit.
+      const truncated = summaries.length >= searchLimit;
+      if (!truncated && (summaries.length >= limit || pageStart === start))
+        break;
+      if (truncated) tooMany = pageStart;
+      else tooFew = pageStart;
+      if (tooFew - tooMany <= 1)
+        throw new Error(
+          "Too many traces in one second. Narrow the query or increase the page size.",
+        );
+      pageStart = Math.floor((tooMany + tooFew) / 2);
+      continue;
+    }
     const matching = summaries.filter((row): boolean => {
       const startedAt = Number(
         BigInt(row.startTimeUnixNano ?? "0") / NS_PER_MS,
@@ -914,11 +929,13 @@ export async function* fetchTempoBackfill(
     searchLimit = limit + 1;
   }
   const page = {
-    rows: summaries.toSorted((a, b): number =>
-      BigInt(b.startTimeUnixNano ?? "0") > BigInt(a.startTimeUnixNano ?? "0")
-        ? 1
-        : -1,
-    ),
+    rows: summaries
+      .toSorted((a, b): number =>
+        BigInt(b.startTimeUnixNano ?? "0") > BigInt(a.startTimeUnixNano ?? "0")
+          ? 1
+          : -1,
+      )
+      .slice(0, limit),
     nextTo:
       range && pageStart * 1000 > range.from ? pageStart * 1000 : undefined,
   };
