@@ -684,11 +684,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         `workdir sandbox ${externalId} is ${sandbox.state}${reason ? `: ${reason}` : ""}`,
       );
     }
-    if (
-      sandbox.state === "stopped" ||
-      sandbox.state === "standby" ||
-      resumesInFlight.has(sandbox.id)
-    ) {
+    if (sandbox.state === "stopped" || sandbox.state === "standby") {
       await resumeWithClock(sandbox);
     }
 
@@ -783,6 +779,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const now = Math.floor(Date.now() / 1000);
     const result = await sandbox.exec(
       [
+        // Parallel calls after a resume would otherwise unmount each other's fresh mount.
+        `exec 9>${shellQuote(`${mountPath}.lock`)} && flock 9;`,
         `if ! { ${freshMountScript(mountPath, now)}; }; then`,
         `fusermount -u ${quotedPath} 2>/dev/null || umount -l ${quotedPath} 2>/dev/null;`,
         `${clockScript()} 2>&1;`,
