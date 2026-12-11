@@ -14,6 +14,8 @@ import {
   scopedDirectEventId,
 } from "../src/shared/runtime-keys.ts";
 import type { AuthContext, StageTicketScope } from "../src/shared/auth.ts";
+import type { AgentRecord } from "../src/shared/domain/agents.ts";
+import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 import { coreRequest } from "./helpers/http.ts";
 
 const STAGE_TICKET: StageTicketScope = {
@@ -3154,5 +3156,109 @@ describe("runtime key with a user token", () => {
       (await userStatusRead("bsu:alice:chat_1", undefined, TEST_AGENT))
         .statusCode,
     ).toBe(403);
+  });
+});
+
+describe("scoped key (auth kind role)", () => {
+  const KEY = {
+    accountId: TEST_ACCOUNT.accountId,
+    roleId: "key_1",
+    policy: {
+      version: 1 as const,
+      rules: [
+        {
+          id: "key",
+          effect: "allow" as const,
+          actions: ["runs:read", "runs:write"],
+        },
+      ],
+    },
+    projectId: "proj_1",
+    stageId: "stage_1",
+  };
+  const asKey =
+    (roleId = KEY.roleId) =>
+    async (): Promise<AuthContext> => ({
+      kind: "role",
+      account: TEST_ACCOUNT,
+      role: { ...KEY, roleId: roleId },
+    });
+
+  beforeEach((): void => {
+    const stage: Partial<Storage["agents"]> = {
+      listForStage: async (): Promise<AgentRecord[]> => [TEST_AGENT_PRIVATE],
+    };
+    setStorageForTests({ agents: stage } as Storage);
+  });
+
+  afterEach((): void => {
+    setStorageForTests(null);
+  });
+
+  it("runs its stage's agents under its own namespace, and no other agent", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const turn = (agentId: string): Promise<ResponseShape> =>
+      routeIncomingEvent(
+        createEvent(
+          { ...USER_TURN, agentId: agentId },
+          { authorization: "Bearer bask_scoped" },
+          { addDefaultAgentId: false },
+        ),
+        createHandlers({
+          handleDirectRequest: async (event) => {
+            handled.push(event);
+
+            return { statusCode: 200, body: "ok" };
+          },
+        }),
+        { authResolver: asKey() },
+      );
+
+    expect((await turn(TEST_AGENT_PRIVATE.agentId)).statusCode).toBe(200);
+    expect(handled[0]?.publicEventId).toBe("bsu:#key_1:one");
+    expect(handled[0]?.publicConversationKey).toBe("bsu:#key_1:chat_1");
+    expect(handled[0]?.principalChain).toEqual([
+      { kind: "api", keyKind: "role" },
+    ]);
+    expect((await turn(TEST_AGENT.agentId)).statusCode).toBe(404);
+  });
+
+  it("reads back only its own runs", async () => {
+    const stage: Partial<Storage["agents"]> = {
+      listForStage: async (): Promise<AgentRecord[]> => [TEST_AGENT],
+    };
+    setStorageForTests({ agents: stage } as Storage);
+    const read = (
+      conversationKey: string,
+      roleId?: string,
+    ): Promise<ResponseShape> =>
+      routeIncomingEvent(
+        createEvent(
+          undefined,
+          { authorization: "Bearer bask_scoped" },
+          { method: "GET", rawPath: `/v1/runs/${TEST_RUN_ID}` },
+        ),
+        createHandlers({
+          handleStatusRequest: async () => ({ statusCode: 200, body: "{}" }),
+        }),
+        {
+          authResolver: asKey(roleId),
+          ingressStatusLoader: async ({ runId }) =>
+            ingressStatus(
+              scopedDirectEventId(
+                TEST_ACCOUNT.accountId,
+                TEST_AGENT.agentId,
+                "one",
+              ),
+              conversationKey,
+              TEST_AGENT.agentId,
+              runId,
+            ),
+        },
+      );
+
+    expect((await read("bsu:#key_1:chat_1")).statusCode).toBe(200);
+    expect((await read("bsu:#key_1:chat_1", "key_2")).statusCode).toBe(404);
+    expect((await read("chat_1")).statusCode).toBe(404);
   });
 });

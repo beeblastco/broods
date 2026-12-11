@@ -1,6 +1,11 @@
 import { z } from "zod/mini";
 import type { ApiErrorInit } from "@broods/convex/model/apiError";
 import {
+  authorize,
+  rolePrincipal,
+  type RolePrincipal,
+} from "@broods/convex/model/apiAuthorization";
+import {
   userConversationKey,
   userConversationPrefix,
   type UserToken,
@@ -556,7 +561,8 @@ async function handleHttpRequest(
     const account =
       auth?.kind === "account" ||
       auth?.kind === "deployment" ||
-      auth?.kind === "agent"
+      auth?.kind === "agent" ||
+      auth?.kind === "role"
         ? auth.account
         : null;
     if (!account) {
@@ -595,6 +601,12 @@ async function handleHttpRequest(
       }
       if (auth?.kind === "agent" && ingress.agentId !== auth.agentId) {
         return runTokenScopeResponse(auth.agentId);
+      }
+      // Another caller's run answers like a missing one, so a role learns nothing of it.
+      if (auth?.kind === "role" && !(await roleReachesRun(auth.role, parsed))) {
+        return errorResponse(404, `No run ${target.runId}`, {
+          code: "run_not_found",
+        });
       }
 
       return handlers.handleStatusRequest(parsed);
@@ -812,7 +824,11 @@ async function handleHttpRequest(
   ) {
     return unauthorizedResponse();
   }
-  if (auth?.kind !== "deployment" && auth?.kind !== "account") {
+  if (
+    auth?.kind !== "deployment" &&
+    auth?.kind !== "account" &&
+    auth?.kind !== "role"
+  ) {
     return unauthorizedResponse();
   }
   const deployment = auth.kind === "deployment" ? auth : undefined;
@@ -826,6 +842,7 @@ async function handleHttpRequest(
         auth.account,
         context,
         deployment,
+        auth.kind === "role" ? auth.role : undefined,
       )),
       principalChain: [
         ...(deployment?.user
@@ -2197,6 +2214,7 @@ async function parseDirectPayload(
   account: AccountRecord,
   context: Pick<HttpRoutingContext, "agentLoader" | "deploymentLoader">,
   deploymentAuth?: Extract<AuthContext, { kind: "deployment" }>,
+  role?: RolePrincipal,
 ): Promise<DirectInboundEvent> {
   let parsed: unknown;
 
@@ -2235,12 +2253,22 @@ async function parseDirectPayload(
       ? context.deploymentLoader(account.accountId, agentId)
       : Promise.resolve(null),
   ]);
-  if (!agent) {
+  if (
+    !agent ||
+    (role &&
+      !(await roleStageAgents(role, "runs:write")).some(
+        ({ agentId }) => agentId === agent.agentId,
+      ))
+  ) {
     throw new DirectNotFoundError("Agent not found");
   }
   const embeddableKey = admitStageCredential(deploymentAuth, agent, deployment);
   // Only the embeddable key acts for a user; a ticket or an account key speaks for the stage.
-  const user = embeddableKey ? deploymentAuth?.user : undefined;
+  const user = embeddableKey
+    ? deploymentAuth?.user
+    : role
+      ? roleNamespace(role)
+      : undefined;
   if (embeddableKey && !user && agent.requireUserToken === true) {
     throw new DirectForbiddenError(userTokenRequiredMessage(agent.agentId), {
       code: "user_token_required",
@@ -2255,7 +2283,7 @@ async function parseDirectPayload(
     continuation,
     account.accountId,
     agent.agentId,
-    embeddableKey ? { user: user } : null,
+    embeddableKey || role ? { user: user } : null,
   );
 
   const events = parseDirectIngressEvents(record);
@@ -2376,6 +2404,42 @@ function userScopedEventId(user: UserToken, requested: string): string {
   return `${prefix}${assertValidPublicEventId(bare.startsWith(prefix) ? bare.slice(prefix.length) : bare)}`;
 }
 
+// `#` is outside a user token's id pattern, so no signed user token can reach a role's runs.
+function roleNamespace(role: RolePrincipal): UserToken {
+  return { userId: `#${role.roleId}`, expiresAt: Number.MAX_SAFE_INTEGER };
+}
+
+async function roleReachesRun(
+  role: RolePrincipal,
+  run: StatusInboundEvent,
+): Promise<boolean> {
+  const agents = await roleStageAgents(role, "runs:read");
+  if (!agents.some(({ agentId }) => agentId === run.agentId)) {
+    return false;
+  }
+  const publicKey = publicConversationKeyFromScoped(
+    run.ingress.conversationKey,
+    run.accountId,
+    run.agentId,
+  );
+
+  return embeddableKeyReaches(roleNamespace(role), publicKey);
+}
+
+async function roleStageAgents(
+  role: RolePrincipal,
+  action: "runs:read" | "runs:write",
+): Promise<AgentRecord[]> {
+  const stage = roleRunStage(role, action);
+  if (!stage) return [];
+
+  return getStorage().agents.listForStage(
+    role.accountId,
+    stage.projectId,
+    stage.stageId,
+  );
+}
+
 function userTokenRequiredMessage(agentId: string): string {
   return `Agent ${agentId} requires a signed user token with the runtime key. Send it in the X-Broods-User-Token header (signUserToken in the broods SDK), or turn the requirement off for this agent.`;
 }
@@ -2416,6 +2480,7 @@ export async function listRunnableAgents(
   if (auth.kind === "account") {
     return agents.listForAccount(auth.account.accountId);
   }
+  if (auth.kind === "role") return roleStageAgents(auth.role, "runs:write");
   if (auth.kind !== "deployment") return [];
   if (!auth.stageTicket && auth.user?.conversations !== undefined) return [];
   const stage = await agents.listForEndpoint(
@@ -2430,6 +2495,22 @@ export async function listRunnableAgents(
           agent.config.publicAccess === true &&
           (agent.requireUserToken !== true || auth.user !== undefined),
       );
+}
+
+/** A role's pinned stage when it may take `action` on runs there; an unpinned role gets none. */
+export function roleRunStage(
+  role: RolePrincipal,
+  action: "runs:read" | "runs:write",
+): { projectId: string; stageId: string } | null {
+  const { projectId, stageId } = role;
+  if (projectId === undefined || stageId === undefined) return null;
+  const decision = authorize(rolePrincipal(role), action, {
+    type: "runs",
+    projectId: projectId,
+    stageId: stageId,
+  });
+
+  return decision.allow ? { projectId: projectId, stageId: stageId } : null;
 }
 
 /** Throws unless the credential reaches the agent; true only for the embeddable key. */

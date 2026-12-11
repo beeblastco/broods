@@ -5587,6 +5587,8 @@ components:
                 mcp:write,
                 policies:read,
                 policies:write,
+                runs:read,
+                runs:write,
                 sandboxes:read,
                 sandboxes:write,
                 skills:read,
@@ -5899,7 +5901,7 @@ components:
                       kind: { type: string, enum: [api] }
                       keyKind:
                         type: string
-                        enum: [account, deployment, cron]
+                        enum: [account, deployment, cron, role]
                   - type: object
                     required: [kind, agentId]
                     properties:

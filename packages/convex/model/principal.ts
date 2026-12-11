@@ -15,6 +15,7 @@ export const principalLinkValidator = v.union(
       v.literal("account"),
       v.literal("deployment"),
       v.literal("cron"),
+      v.literal("role"),
     ),
   }),
   v.object({ kind: v.literal("agent"), agentId: v.string() }),

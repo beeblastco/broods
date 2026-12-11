@@ -98,6 +98,7 @@ const AREA_LABELS: Record<ApiResourceType, string> = {
   hooks: "Hooks",
   mcp: "MCP servers",
   policies: "Policies",
+  runs: "Runs",
   sandboxes: "Sandboxes",
   skills: "Skills",
   workspaces: "Workspaces",

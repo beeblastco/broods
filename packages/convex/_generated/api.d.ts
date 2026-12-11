@@ -327,6 +327,8 @@ export declare const api: {
           | "mcp:write"
           | "policies:read"
           | "policies:write"
+          | "runs:read"
+          | "runs:write"
           | "sandboxes:read"
           | "sandboxes:write"
           | "skills:read"
@@ -372,6 +374,8 @@ export declare const api: {
           | "mcp:write"
           | "policies:read"
           | "policies:write"
+          | "runs:read"
+          | "runs:write"
           | "sandboxes:read"
           | "sandboxes:write"
           | "skills:read"
@@ -1065,6 +1069,8 @@ export declare const api: {
             | "mcp:write"
             | "policies:read"
             | "policies:write"
+            | "runs:read"
+            | "runs:write"
             | "sandboxes:read"
             | "sandboxes:write"
             | "skills:read"
@@ -4827,7 +4833,10 @@ export declare const internal: {
             agentId?: string;
             chain?: Array<
               | { channel?: string; id: string; kind: "user"; name?: string }
-              | { keyKind: "account" | "deployment" | "cron"; kind: "api" }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
               | { agentId: string; kind: "agent" }
             >;
             email?: string;
@@ -4898,7 +4907,10 @@ export declare const internal: {
             agentId?: string;
             chain?: Array<
               | { channel?: string; id: string; kind: "user"; name?: string }
-              | { keyKind: "account" | "deployment" | "cron"; kind: "api" }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
               | { agentId: string; kind: "agent" }
             >;
             email?: string;
@@ -9045,7 +9057,7 @@ export declare const internal: {
         outputTokens: number;
         principalChain?: Array<
           | { channel?: string; id: string; kind: "user"; name?: string }
-          | { keyKind: "account" | "deployment" | "cron"; kind: "api" }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
           | { agentId: string; kind: "agent" }
         >;
         reasoningTokens: number;

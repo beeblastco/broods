@@ -28,6 +28,9 @@ const ACCOUNT: AccountRecord = {
 };
 const CREDENTIALS: Record<string, AuthContext> = {
   account: { kind: "account", account: ACCOUNT },
+  runner: scopedKey(["runs:write"], true),
+  reader: scopedKey(["runs:read", "agents:read"], true),
+  unpinned: scopedKey(["runs:write"], false),
   frontend: {
     kind: "deployment",
     account: ACCOUNT,
@@ -216,6 +219,54 @@ describe("handleMcpRequest", () => {
 
     expect(await ids("account")).toEqual(["private", "public"]);
     expect(await ids("frontend")).toEqual(["public"]);
+  });
+
+  it("lists its stage's agents for a pinned key with runs:write, none without the pin or the action", async () => {
+    const stages: string[] = [];
+    const stubs: StorageStubs = {
+      agents: {
+        listForStage: async (
+          _accountId: string,
+          projectId: string,
+          stageId: string,
+        ): Promise<AgentRecord[]> => {
+          stages.push(`${projectId}/${stageId}`);
+
+          return [agent("private", false)];
+        },
+        scopes: async (): Promise<Map<string, AgentScope>> => new Map(),
+      },
+    };
+    setStorageForTests(stubs as Storage);
+    const ids = async (token: string): Promise<string[]> =>
+      (await listedAgents({}, token)).map(({ id }) => id);
+
+    expect(await ids("runner")).toEqual(["private"]);
+    expect(stages).toEqual(["proj_1/stage_1"]);
+    const none = await rpc(
+      mcpRequest(
+        "tools/call",
+        { name: "list_agents", arguments: {} },
+        { token: "reader" },
+      ),
+      replayOf({}),
+    );
+    expect(JSON.stringify(none.result)).toContain("No agents match");
+    expect(JSON.stringify(none.result)).toBe(
+      JSON.stringify(
+        (
+          await rpc(
+            mcpRequest(
+              "tools/call",
+              { name: "list_agents", arguments: {} },
+              { token: "unpinned" },
+            ),
+            replayOf({}),
+          )
+        ).result,
+      ),
+    );
+    expect(stages).toEqual(["proj_1/stage_1"]);
   });
 
   it("lists each agent with its project and stage, and filters by them", async () => {
@@ -737,6 +788,22 @@ interface ListedAgent {
 interface FakeReplay {
   posts: CoreRequest[];
   replay: (request: CoreRequest) => Promise<Response>;
+}
+
+function scopedKey(actions: string[], pinned: boolean): AuthContext {
+  return {
+    kind: "role",
+    account: ACCOUNT,
+    role: {
+      accountId: "acct_1",
+      roleId: `key_${actions.join("_")}`,
+      policy: {
+        version: 1,
+        rules: [{ id: "key", effect: "allow", actions: actions }],
+      },
+      ...(pinned ? { projectId: "proj_1", stageId: "stage_1" } : {}),
+    },
+  };
 }
 
 function agent(agentId: string, publicAccess: boolean): AgentRecord {

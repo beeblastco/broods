@@ -48,7 +48,7 @@ import {
 } from "../shared/runtime-keys.ts";
 import { asyncToolContinuationEventId } from "./async-tool-result.ts";
 import { getIngressStatusByEventId } from "./ingress.ts";
-import { listRunnableAgents } from "./integrations.ts";
+import { listRunnableAgents, roleRunStage } from "./integrations.ts";
 import {
   MCP_PATH,
   mcpUnauthorized,
@@ -546,9 +546,11 @@ function approvalRequest(approvals: ToolApprovalSummary[]): ElicitRequestV2 {
  */
 async function cancelTask(caller: McpCaller, taskId: string): Promise<void> {
   const { auth } = caller;
-  if (auth.kind !== "account" && auth.kind !== "deployment") {
-    throw unknownTask(taskId);
-  }
+  const mayRun =
+    auth.kind === "account" ||
+    auth.kind === "deployment" ||
+    (auth.kind === "role" && roleRunStage(auth.role, "runs:write") !== null);
+  if (!mayRun) throw unknownTask(taskId);
   const { root, current } = await resolveTask(caller, taskId);
   if (FINISHED_STATUSES.has(current.status)) return;
   await runtime.mutate("stopIngressOwner", {
