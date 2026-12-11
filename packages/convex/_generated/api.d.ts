@@ -5842,6 +5842,23 @@ export declare const internal: {
           token: string;
         }
       >;
+      removeByAccount: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; authId: string; stageId: string },
+        | null
+        | "forbidden"
+        | {
+            agentCount: number;
+            deploymentRegion?: "ap-southeast-1" | "eu-west-1" | "us-east-1";
+            id: Id<"stages">;
+            isDefault: boolean;
+            kind: "development" | "production" | "custom";
+            name: string;
+            updatedAt: number;
+            variableCount: number;
+          }
+      >;
     };
     sync: {
       deleteResourceBySecretHash: FunctionReference<

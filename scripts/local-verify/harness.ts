@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 
 import type { BroodsAccountClient } from "../../packages/broods/src/account.ts";
@@ -336,6 +337,46 @@ export function convexResult<T = unknown>(
   assertStep(step, cli.ok, cli.output.slice(-300));
 
   return convexOutputJson(cli.output) as T;
+}
+
+/** `convex run` as the self-hosted admin, the way the dashboard calls it signed in. */
+export function adminRun(fn: string, args: Record<string, unknown>): string[] {
+  return ["run", "--identity", SELF_HOST_IDENTITY, fn, JSON.stringify(args)];
+}
+
+/** A `broods login` token for the admin's active org, collected by verifier as the CLI does. */
+export async function cliLogin(context: VerifyContext): Promise<string> {
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const asAdmin = async (
+    fn: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> => {
+    const cli = await context.convexAsync(adminRun(fn, args));
+    assertStep(`${fn} answers the admin`, cli.ok, cli.output.slice(-300));
+
+    return convexOutputJson(cli.output);
+  };
+  const org = (await asAdmin("dashboardReads:activeOrg", {})) as {
+    _id: string;
+  };
+  await asAdmin("cli/auth:approveLogin", {
+    codeChallenge: challenge,
+    orgId: org._id,
+  });
+  const response = await fetch(`${context.edgeUrl}/v1/account/auth/exchange`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code_verifier: verifier }),
+  });
+  const body = (await response.json()) as { token?: string };
+  assertStep(
+    "the admin logs the CLI in",
+    Boolean(body.token),
+    String(response.status),
+  );
+
+  return body.token ?? "";
 }
 
 /** The result `convex run` printed: JSON after any log lines, nothing for null. */

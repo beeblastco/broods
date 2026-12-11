@@ -596,7 +596,7 @@ private def listPages (call : Json) : Nat → Json → List Json → Prog Json
 
 /-- `putS3ObjectUrl`. -/
 private def putS3ObjectUrl (call : Json) : Prog Json := do
-  let client ← Prog.effect "awsClient"
+  let client ← Prog.effect "signingClient"
   let command ← Prog.effect "new PutObjectCommand"
     [obj [("Bucket", Twin.callArg call 0), ("Key", Twin.callArg call 1)]]
   Prog.effect "getSignedUrl"

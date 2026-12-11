@@ -861,7 +861,9 @@ private def sandboxConfigs (call : Json) : Prog Json := do
 
 private def getS3ObjectUrl (call : Json) : Prog Json := do
   let options := Twin.callArg call 2
-  let client ← Prog.effect "awsClient" [field options "access"]
+  let access := field options "access"
+  let client ← if access == Twin.undefinedJson || access == .null
+    then Prog.effect "signingClient" else Prog.effect "awsClient" [access]
   let command ← Prog.effect "new GetObjectCommand" [obj [("Bucket", Twin.callArg call 0), ("Key", Twin.callArg call 1)]]
   Prog.effect "getSignedUrl" [client, command,
     obj [("expiresIn", nullish (field options "expiresInSeconds") (toJson (300 : Nat)))]]
