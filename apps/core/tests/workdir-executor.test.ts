@@ -1288,10 +1288,10 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(mount).toMatch(/date -u -s @\d+[^\n]*\n?[^\n]*mount-s3/);
   });
 
-  // Runs the real remount script in sh.
+  // Runs the real remount script in sh, which is dash on CI as in the guest.
   // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
   it.skipIf(!Bun.which("flock"))(
-    "lets the next remount take the lock while the first mount-s3 daemon runs",
+    "mounts a nested namespace and lets the next remount take the lock while the first mount-s3 daemon runs",
     async (): Promise<void> => {
       process.env.SANDBOX_MOUNT_ROLE_ARN =
         "arn:aws:iam::123456789012:role/sandbox-mount";
@@ -1300,41 +1300,45 @@ describe("WorkdirSandboxExecutor.run", () => {
       mountCheckExitCode = 1;
       const root = mkdtempSync(join(tmpdir(), "workdir-mount-"));
       const pids = join(root, "daemon.pids");
-      const executor = await newExecutor({
-        provider: "sandbox",
-        persistent: true,
-        options: { workdirUrl: BASE, workspaceRoot: root },
-      });
-      await executor.run({
-        code: "ls",
-        namespace: NS,
-        workspaceRoot: root,
-        timeoutSeconds: 30,
-        outputLimitBytes: 4096,
-      });
-      const mount =
-        execCommands().find((cmd): boolean => cmd.includes("mount-s3")) ?? "";
-      // Stubs keep the host clock and mounts untouched; mount-s3 forks a daemon like the real one.
-      const stubs = {
-        "mount-s3": `sleep 30 >/dev/null 2>&1 & echo $! >> '${pids}'`,
-        date: "exit 0",
-        fusermount: "exit 0",
-        mountpoint: "exit 1",
-      };
-      for (const [name, body] of Object.entries(stubs)) {
-        writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, {
-          mode: 0o755,
-        });
-      }
-      const env = { PATH: `${root}:${process.env.PATH}` };
-      expect(mount).not.toBe("");
 
       try {
+        const executor = await newExecutor({
+          provider: "sandbox",
+          persistent: true,
+          options: { workdirUrl: BASE, workspaceRoot: root },
+        });
+        // An agent-isolated workspace: the lock's parent folder does not exist yet.
+        await executor.run({
+          code: "ls",
+          namespace: `${NS}/agent/fs-agent`,
+          workspaceRoot: root,
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        });
+        const mount =
+          execCommands().find((cmd): boolean => cmd.includes("mount-s3")) ?? "";
+        // Stubs spare the host clock and mounts; mount-s3 forks a daemon like the real one.
+        const stubs = {
+          "mount-s3": `sleep 30 >/dev/null 2>&1 & echo $! >> '${pids}'`,
+          date: "exit 0",
+          fusermount: "exit 0",
+          mountpoint: "exit 1",
+        };
+        for (const [name, body] of Object.entries(stubs)) {
+          writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, {
+            mode: 0o755,
+          });
+        }
+        const env = { PATH: `${root}:${process.env.PATH}` };
+        expect(mount).not.toBe("");
+
         const first = Bun.spawnSync(["sh", "-c", mount], { env: env });
+        expect(first.stderr.toString()).toBe("");
+        expect(first.exitCode).toBe(0);
+        expect(existsSync(pids)).toBe(true);
         const second = Bun.spawnSync(["timeout", "3", "sh", "-c", mount], {
           env: env,
         });
-        expect(first.exitCode).toBe(0);
         expect(second.exitCode).toBe(0);
       } finally {
         // kill, not process.kill: a daemon that already exited must not hide the assertion.
