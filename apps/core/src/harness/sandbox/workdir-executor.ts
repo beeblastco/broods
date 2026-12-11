@@ -777,6 +777,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       [
         `if ! { ${freshMountScript(mountPath, now)}; }; then`,
         `fusermount -u ${quotedPath} 2>/dev/null || umount -l ${quotedPath} 2>/dev/null;`,
+        `${clockScript()} 2>&1;`,
         `mkdir -p ${quotedPath} && mount-s3 ${mountArgs} && echo ${now} > "$stamp_file";`,
         `fi`,
       ].join("\n"),
@@ -910,17 +911,22 @@ function mapWorkdirState(state: unknown): SandboxInstanceInfo["state"] {
 
 // A resumed guest's clock stays where it stopped and the image runs no time sync,
 // so S3 refuses every request mount-s3 signs with it (RequestTimeTooSkewed).
+// Best effort: a throw here would reach #acquireWithState, which deletes a "gone" sandbox.
 async function resumeWithClock(sandbox: Sandbox): Promise<void> {
   await sandbox.resume();
-  const result = await sandbox.exec(
-    `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`,
-  );
-  if (result.exit_code !== 0) {
+  try {
+    const result = await sandbox.exec(clockScript());
+    if (result.exit_code !== 0) throw new Error(result.stderr || result.stdout);
+  } catch (error) {
     logWarn("workdir sandbox clock sync failed", {
       sandboxId: sandbox.id,
-      error: result.stderr || result.stdout,
+      error: toErrorMessage(error),
     });
   }
+}
+
+function clockScript(): string {
+  return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
 }
 
 // The SDK types `data` private, and a failed sandbox's `error` in it has no getter.

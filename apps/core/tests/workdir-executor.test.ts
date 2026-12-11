@@ -1186,6 +1186,53 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(commands[3]).toBe("timeout -k 5 30 bash -c 'ls'");
   });
 
+  it("keeps a resumed reservation when setting its clock is refused", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "stopped";
+    execRefusal = 404;
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await executor
+      .run({
+        code: "echo resumed",
+        reservationKey: "tool:acct_1",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      })
+      .catch((): void => {});
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("sets the guest clock in the remount, for a caller that found the reservation resuming", async (): Promise<void> => {
+    process.env.SANDBOX_MOUNT_ROLE_ARN =
+      "arn:aws:iam::123456789012:role/sandbox-mount";
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "resuming";
+    mountCheckExitCode = 1;
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
+    });
+
+    await executor.run({
+      code: "ls",
+      namespace: NS,
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    const mount = execCommands().find((cmd): boolean =>
+      cmd.includes("mount-s3"),
+    );
+    expect(mount).toMatch(/date -u -s @\d+[^\n]*\n?[^\n]*mount-s3/);
+  });
+
   it("leaves the guest clock alone when the reservation is already running", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     reconnectState = "running";
