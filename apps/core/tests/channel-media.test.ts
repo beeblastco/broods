@@ -1019,6 +1019,40 @@ describe("rehydrateStoredMedia", () => {
     ]);
   });
 
+  it("shows every reference of the newest message, whatever the budget", async () => {
+    const large = Buffer.concat([PNG_BYTES, Buffer.alloc(5 * 1024 * 1024)]);
+    const fileIds = [0, 1, 2, 3, 4].map((i): string => `file-own-${i}`);
+    for (const fileId of fileIds) {
+      await ingestInboundAttachments(
+        [
+          {
+            ...imageAttachment(),
+            fetchData: async (): Promise<Buffer> => large,
+            fetchMetadata: { fileId: fileId },
+          },
+        ],
+        {
+          accountId: ACCOUNT,
+          channelName: "telegram",
+          eventId: `evt-${fileId}`,
+        },
+      );
+    }
+
+    // A queued message is replayed from its references, and 25 MiB of them is over the budget.
+    const [queued] = await rehydrateStoredMedia(
+      [storedMessage(...fileIds)],
+      modelConfig("openai"),
+      ACCOUNT,
+    );
+
+    expect(
+      Array.isArray(queued!.content)
+        ? queued!.content.map((part): string => part.type)
+        : [],
+    ).toEqual(["image", "image", "image", "image", "image"]);
+  });
+
   it("counts references toward the replayed image limit", async () => {
     const stored: ModelMessage[] = [];
     for (let i = 0; i < 21; i += 1) {
@@ -1501,16 +1535,14 @@ function storageWithWorkspace(): Storage {
   } as never;
 }
 
-function storedMessage(fileId: string): ModelMessage {
+function storedMessage(...fileIds: string[]): ModelMessage {
   return {
     role: "user",
-    content: [
-      {
-        type: "image",
-        image: `broods-media://telegram/photo.png?fileId=${fileId}&mediaType=image%2Fpng&type=image`,
-        mediaType: "image/png",
-      },
-    ],
+    content: fileIds.map((fileId): ImagePart => ({
+      type: "image",
+      image: `broods-media://telegram/photo.png?fileId=${fileId}&mediaType=image%2Fpng&type=image`,
+      mediaType: "image/png",
+    })),
   };
 }
 

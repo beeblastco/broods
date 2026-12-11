@@ -262,8 +262,11 @@ export async function rehydrateStoredMedia(
 
   // Newest first, one message at a time, so the oldest pictures are the ones past the budget.
   const replayed: ModelMessage[] = [];
-  for (const message of (await withOldMediaOmitted(messages)).toReversed()) {
-    replayed.push(await rehydrateMessage(message, agentConfig, replay));
+  const newestFirst = (await withOldMediaOmitted(messages)).toReversed();
+  for (const [index, message] of newestFirst.entries()) {
+    replayed.push(
+      await rehydrateMessage(message, agentConfig, replay, index === 0),
+    );
   }
 
   return replayed.toReversed();
@@ -687,6 +690,7 @@ async function rehydrateMessage(
   message: ModelMessage,
   agentConfig: AgentConfig,
   replay: SealedReplay,
+  newest: boolean,
 ): Promise<ModelMessage> {
   if (message.role === "tool") {
     return rehydrateToolMessage(message, replay);
@@ -728,7 +732,12 @@ async function rehydrateMessage(
           ? { ...part, image: sealed.bytes }
           : { ...part, data: sealed.bytes };
       }
-      const media = await resolveMediaReference(reference, agentConfig, replay);
+      const media = await resolveMediaReference(
+        reference,
+        agentConfig,
+        replay,
+        newest,
+      );
       if ("note" in media) {
         return { type: "text", text: media.note };
       }
@@ -779,19 +788,24 @@ function replayedImageLink(part: UserContentPart): string | null {
 }
 
 // Charged like a sealed link, and cached per account: the reference alone names no owner.
+// The newest message is a queued or steered turn's own input: never dropped for the budget.
 async function resolveMediaReference(
   reference: MediaReference,
   agentConfig: AgentConfig,
   replay: SealedReplay,
+  newest: boolean,
 ): Promise<{ bytes: Buffer } | { note: string }> {
   const omitted = {
     note: `[${reference.name} is over this turn's attachment limit and is not shown]`,
   };
   const charged = (bytes: Buffer): { bytes: Buffer } | { note: string } => {
-    if (bytes.byteLength > replay.remainingBytes) {
+    if (!newest && bytes.byteLength > replay.remainingBytes) {
       return omitted;
     }
-    replay.remainingBytes -= bytes.byteLength;
+    replay.remainingBytes = Math.max(
+      0,
+      replay.remainingBytes - bytes.byteLength,
+    );
 
     return { bytes: bytes };
   };
@@ -802,7 +816,7 @@ async function resolveMediaReference(
   if (cached) {
     return charged(cached);
   }
-  if (replay.remainingBytes <= 0) {
+  if (!newest && replay.remainingBytes <= 0) {
     return omitted;
   }
   try {
