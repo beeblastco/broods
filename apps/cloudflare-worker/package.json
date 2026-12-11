@@ -16,10 +16,10 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261205.1",
+    "@cloudflare/workers-types": "^5.20261207.1",
     "@types/bun": "^1.4.5",
-    "miniflare": "5.20261203.0-beta",
-    "wrangler": "^4.171.1"
+    "miniflare": "5.20261207.0",
+    "wrangler": "^4.172.0"
   },
   "peerDependencies": {
     "typescript": "^7.0.2"

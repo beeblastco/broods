@@ -14,9 +14,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261205.1",
+    "@cloudflare/workers-types": "^5.20261207.1",
     "@types/bun": "^1.4.5",
-    "wrangler": "^4.171.1"
+    "wrangler": "^4.172.0"
   },
   "peerDependencies": {
     "typescript": "^7.0.2"
