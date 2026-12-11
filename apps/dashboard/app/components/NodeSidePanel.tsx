@@ -149,6 +149,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   onRequestDelete,
   onUpdateNodeLabel,
   onUpdateNodeData,
+  closing = false,
 }: {
   node: Node | null;
   /** `performance.now()` of the selecting click. */
@@ -157,6 +158,8 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   onRequestDelete: (nodeId: string) => void;
   onUpdateNodeLabel: (nodeId: string, label: string) => void;
   onUpdateNodeData: (nodeId: string, patch: Partial<BaseNodeData>) => void;
+  /** True while the panel fades out with its last node, which it still renders. */
+  closing?: boolean;
 }): React.JSX.Element {
   const nodeData = node?.data as BaseNodeData | undefined;
   const nodeType = (node?.type ?? "agent") as NodeType;
@@ -255,10 +258,11 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     }
   }
 
-  const [tabSyncedNodeId, setTabSyncedNodeId] = useState(node?.id);
-  if (node?.id !== tabSyncedNodeId) {
-    setTabSyncedNodeId(node?.id);
-    setActiveTab("details");
+  const openNodeId = closing ? undefined : node?.id;
+  const [tabSyncedNodeId, setTabSyncedNodeId] = useState(openNodeId);
+  if (openNodeId !== tabSyncedNodeId) {
+    setTabSyncedNodeId(openNodeId);
+    if (openNodeId !== undefined) setActiveTab("details");
     setOpening(opening + 1);
     setGeneratedKey(undefined);
   }
