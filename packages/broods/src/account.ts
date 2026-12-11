@@ -301,6 +301,7 @@ export interface AccountMcp {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
+  sensitive?: boolean | string[];
   disabled: boolean;
   status: string;
   createdAt: string;
@@ -321,6 +322,7 @@ export interface CreateMcpInput {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
+  sensitive?: boolean | string[];
   runtime?: McpRuntime;
 }
 
@@ -336,6 +338,7 @@ export interface UpdateMcpInput {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
+  sensitive?: boolean | string[];
   runtime?: McpRuntime;
   disabled?: boolean;
 }

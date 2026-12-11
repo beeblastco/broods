@@ -656,6 +656,7 @@ interface ConvexMcpDoc {
   oauth?: McpOauth;
   connection?: object;
   allowedTools?: string[];
+  sensitive?: boolean | string[];
   disabled?: boolean;
   status: "active" | "deleted";
   createdAt: number;
@@ -691,6 +692,7 @@ function mcpFromConvex(doc: ConvexMcpDoc | null): McpRecord | null {
     ...(doc.allowedTools !== undefined
       ? { allowedTools: doc.allowedTools }
       : {}),
+    ...(doc.sensitive !== undefined ? { sensitive: doc.sensitive } : {}),
     ...(doc.disabled !== undefined ? { disabled: doc.disabled } : {}),
     status: doc.status,
     createdAt: new Date(doc.createdAt).toISOString(),
