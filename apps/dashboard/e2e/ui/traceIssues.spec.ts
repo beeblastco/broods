@@ -32,6 +32,25 @@ test("a live run shows its failures and retries on the row and the time axis", a
   ).toHaveCount(2);
 });
 
+test("a selected task row keeps its colour under the pointer", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, { traces: liveRun() });
+  await page.goto(`/ui-gallery?tab=tracing&range=30d&trace=${TRACE_ID}`);
+
+  const row = page.locator(`#task-${TRACE_ID}`).locator("xpath=..");
+  await expect(row.getByRole("button").first()).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  const selected = await row.evaluate(
+    (element) => getComputedStyle(element).backgroundColor,
+  );
+  await row.hover();
+  await page.waitForTimeout(300);
+  await expect(row).toHaveCSS("background-color", selected);
+});
+
 test("an open span sits under the trace header and folds the task list", async ({
   page,
 }) => {

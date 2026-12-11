@@ -2007,8 +2007,8 @@ function ErrorRow({
     <tr
       onClick={onClick}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition-colors hover:bg-accent/20",
-        isSelected && "bg-accent",
+        "cursor-pointer border-b border-border/40 transition-colors",
+        isSelected ? "bg-accent" : "hover:bg-accent/20",
       )}
     >
       <td
@@ -2088,8 +2088,8 @@ function WideRow({
       onClick={onClick}
       className={cn(
         "border-b border-border/40 transition-colors",
-        onClick && "cursor-pointer hover:bg-accent/20",
-        isSelected && "bg-accent",
+        onClick && "cursor-pointer",
+        isSelected ? "bg-accent" : onClick && "hover:bg-accent/20",
       )}
     >
       <td
@@ -2548,8 +2548,8 @@ function SpanRow({
       onClick={onClick}
       data-span-key={spanKey(span)}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition hover:bg-accent/20",
-        isSelected && "bg-accent",
+        "cursor-pointer border-b border-border/40 transition",
+        isSelected ? "bg-accent" : "hover:bg-accent/20",
         !isRootSpanKind(span.kind) && "text-foreground/80",
         highlighted && "animate-trace-flash",
         live && "starting:opacity-0",
@@ -2852,8 +2852,8 @@ const TaskListRow = memo(function TaskListRow({
   return (
     <div
       className={cn(
-        "flex h-7.5 items-center border-b border-border/40 text-xs transition-colors hover:bg-accent/20",
-        isSelected && "bg-accent",
+        "flex h-7.5 items-center border-b border-border/40 text-xs transition-colors",
+        isSelected ? "bg-accent" : "hover:bg-accent/20",
       )}
     >
       <button
