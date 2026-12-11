@@ -11,9 +11,14 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { assertStageName } from "../lib/slug";
 import { cliLoginTokenHash, resolveActiveCliToken } from "./auth";
-import { duplicateStageContents, kindForStageName } from "../stage";
+import {
+  duplicateStageContents,
+  kindForStageName,
+  removeStage,
+} from "../stage";
 import { stageNameEquals, resolveProject } from "../model/projectScope";
 import { orgIdOf } from "../model/ownership/org";
+import { getProjectForRole } from "../model/ownership/project";
 import { byDefaultThenName } from "../model/defaultStage";
 import { json, jsonError, methodNotAllowed } from "../model/httpJson";
 import {
@@ -188,7 +193,30 @@ export const httpHandle = httpAction(async (ctx, req): Promise<Response> => {
         : jsonError(404, `Project ${body.project} was not found`);
     }
 
-    return methodNotAllowed(["GET", "POST"]);
+    if (req.method === "DELETE") {
+      const stageId =
+        new URL(req.url).searchParams.get("stageId")?.trim() ?? "";
+      if (!stageId) {
+        return jsonError(400, "A stageId query parameter is required");
+      }
+      const deleted = await ctx.runMutation(
+        internal.cli.stages.removeByAccount,
+        {
+          accountId: resolved.accountId,
+          authId: resolved.authId,
+          stageId: stageId,
+        },
+      );
+      if (deleted === "forbidden") {
+        return jsonError(403, "Deleting a stage requires an org admin role");
+      }
+
+      return deleted
+        ? json({ deleted: deleted })
+        : jsonError(404, "Stage was not found");
+    }
+
+    return methodNotAllowed(["GET", "POST", "DELETE"]);
   } catch (error) {
     const clientError = clientErrorResponse(error);
     if (clientError) return clientError;
@@ -413,6 +441,39 @@ export const listByAccount = internalQuery({
     }
 
     return stages.sort(byDefaultThenName);
+  },
+});
+
+// By id, as the project delete. Re-checks the role: a demoted admin is refused.
+export const removeByAccount = internalMutation({
+  args: {
+    accountId: v.id("accounts"),
+    authId: v.string(),
+    stageId: v.string(),
+  },
+  returns: v.union(v.null(), v.literal("forbidden"), stageValidator),
+  handler: async (ctx, args) => {
+    const account = await ctx.db.get(args.accountId);
+    if (!account || account.status !== "active") return null;
+
+    const stageId = ctx.db.normalizeId("stages", args.stageId);
+    const stage = stageId && (await ctx.db.get(stageId));
+    if (!stage) return null;
+    const projectDoc = await ctx.db.get(stage.projectId);
+    if (!projectDoc || projectDoc.orgId !== orgIdOf(ctx, account)) return null;
+
+    const authorized = await getProjectForRole(
+      ctx,
+      args.authId,
+      projectDoc._id,
+      "admin",
+    );
+    if (!authorized) return "forbidden";
+
+    const summary = await summarize(ctx, projectDoc._id, stage);
+    await removeStage(ctx, stage);
+
+    return summary;
   },
 });
 

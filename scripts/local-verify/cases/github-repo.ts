@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,9 +12,10 @@ import {
   type FakeRepo,
 } from "../fake-github.ts";
 import {
+  adminRun,
   assertStep,
+  cliLogin,
   convexOutputJson,
-  SELF_HOST_IDENTITY,
   type VerifyContext,
 } from "../harness.ts";
 
@@ -488,7 +488,7 @@ async function linkFromCli(run: Run): Promise<void> {
   const { slug } = await newProject(run, "gh-cli");
   const cli = new BroodsSyncClient({
     baseUrl: context.edgeUrl,
-    token: await cliLogin(run),
+    token: await cliLogin(run.context),
   });
   const repos = await cli.githubRepos(slug);
   assertStep(
@@ -711,36 +711,6 @@ function deploy(
   };
 }
 
-// A `broods login` token for the admin: an approved login, collected by verifier as the CLI does.
-async function cliLogin(run: Run): Promise<string> {
-  const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  const org = (await run.asAdmin(
-    "dashboardReads:activeOrg",
-    {},
-  )) as Doc<"orgs">;
-  await run.asAdmin("cli/auth:approveLogin", {
-    codeChallenge: challenge,
-    orgId: org._id,
-  });
-  const response = await fetch(
-    `${run.context.edgeUrl}/v1/account/auth/exchange`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code_verifier: verifier }),
-    },
-  );
-  const body = (await response.json()) as { token?: string };
-  assertStep(
-    "the admin logs the CLI in",
-    Boolean(body.token),
-    String(response.status),
-  );
-
-  return body.token ?? "";
-}
-
 // The branches an environment lets deploy, joined.
 function deployBranches(
   repo: FakeRepo | undefined,
@@ -861,9 +831,4 @@ function writeFiles(root: string, files: Map<string, string> | null): void {
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, content);
   }
-}
-
-// `convex run` as the self-hosted admin, the way the dashboard calls it signed in.
-function adminRun(fn: string, args: Record<string, unknown>): string[] {
-  return ["run", "--identity", SELF_HOST_IDENTITY, fn, JSON.stringify(args)];
 }
