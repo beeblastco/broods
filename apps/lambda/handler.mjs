@@ -2,11 +2,13 @@
 // The child is containment, not a trust boundary: it shares our UID, so keep the role empty.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmdirSync,
   rmSync,
   statSync,
@@ -309,19 +311,21 @@ function childTimeoutSeconds() {
   return String(Math.max(1, seconds));
 }
 
-// Empties the working directory. It walks by chdir with its own stack, since a bundle can nest
-// folders past the path limit and the call stack, and resets modes, since 000 stops a read.
+// Empties the working directory against a hostile bundle: names are read as bytes and a folder
+// is renamed before it is entered (a name need not be UTF-8, chdir takes a string), the walk is
+// by chdir with its own stack (deeper than the path limit or call stack), and modes are reset.
 function emptyDir() {
-  const open = [{ entries: readdirSync(".", { withFileTypes: true }) }];
+  const list = () =>
+    readdirSync(".", { withFileTypes: true, encoding: "buffer" });
+  const open = [{ entries: list() }];
   for (;;) {
     const entry = open.at(-1).entries.pop();
     if (entry?.isDirectory()) {
-      chmodSync(entry.name, 0o700);
-      process.chdir(entry.name);
-      open.push({
-        name: entry.name,
-        entries: readdirSync(".", { withFileTypes: true }),
-      });
+      const name = randomUUID();
+      renameSync(entry.name, name);
+      chmodSync(name, 0o700);
+      process.chdir(name);
+      open.push({ name: name, entries: list() });
     } else if (entry) {
       unlinkSync(entry.name);
     } else {

@@ -355,6 +355,11 @@ describe("mcp-runner containment", () => {
           `  chmodSync(root + "/locked", 0o000);`,
           // 60 folders of 100 characters: past the 4096 character path limit.
           `  process.chdir(root);`,
+          // Names that are not UTF-8: Linux takes them, macOS refuses and the fixture is skipped.
+          `  try {`,
+          `    mkdirSync(Buffer.from([0x62, 0xff]));`,
+          `    writeFileSync(Buffer.from([0x62, 0xff, 0x2f, 0x66, 0xff]), "account A");`,
+          `  } catch {}`,
           `  for (let depth = 0; depth < 60; depth += 1) {`,
           `    mkdirSync("d".repeat(100));`,
           `    process.chdir("d".repeat(100));`,
