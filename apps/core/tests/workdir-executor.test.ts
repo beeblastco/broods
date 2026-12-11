@@ -10,7 +10,13 @@ import {
   setSystemTime,
   spyOn,
 } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requestBodyText } from "./helpers/http.ts";
@@ -1321,6 +1327,7 @@ describe("WorkdirSandboxExecutor.run", () => {
         });
       }
       const env = { PATH: `${root}:${process.env.PATH}` };
+      expect(mount).not.toBe("");
 
       try {
         const first = Bun.spawnSync(["sh", "-c", mount], { env: env });
@@ -1330,9 +1337,11 @@ describe("WorkdirSandboxExecutor.run", () => {
         expect(first.exitCode).toBe(0);
         expect(second.exitCode).toBe(0);
       } finally {
-        for (const pid of readFileSync(pids, "utf8").trim().split("\n")) {
-          process.kill(Number(pid));
-        }
+        // kill, not process.kill: a daemon that already exited must not hide the assertion.
+        const daemons = existsSync(pids)
+          ? readFileSync(pids, "utf8").trim().split("\n")
+          : [];
+        Bun.spawnSync(["kill", ...daemons]);
         rmSync(root, { recursive: true, force: true });
       }
     },
