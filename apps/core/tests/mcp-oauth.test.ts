@@ -9,6 +9,7 @@ import {
   clearMcpOauthTokens,
   mcpAccessToken,
   mcpOauthTokenCacheKey,
+  tokenGrant,
   type ResolvedMcpOauth,
 } from "../src/harness/mcp/oauth.ts";
 import type { SandboxExecutorConfig } from "../src/harness/sandbox/types.ts";
@@ -180,6 +181,33 @@ describe("mcp oauth access tokens", () => {
     await expect(mcpAccessToken("gmail", resolvedOauth())).rejects.toThrow(
       /MCP server gmail: OAuth token refresh.*invalid_grant/,
     );
+  });
+
+  it("stops reading a token response past the size cap and sets a deadline on the call", async () => {
+    let pulls = 0;
+    let signal: AbortSignal | null | undefined;
+    const grant = tokenGrant(
+      TOKEN_URL,
+      { refresh_token: "r" },
+      (_url, init) => {
+        signal = init.signal;
+
+        return Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull: function (controller): void {
+                pulls += 1;
+                controller.enqueue(new Uint8Array(64 * 1024));
+              },
+            }),
+          ),
+        );
+      },
+    );
+
+    await expect(grant).rejects.toThrow("token response is too large");
+    expect(pulls).toBeLessThan(32);
+    expect(signal).toBeInstanceOf(AbortSignal);
   });
 
   it("retries after a failed mint instead of caching the error", async () => {

@@ -1,13 +1,15 @@
 import { cacheDigest } from "../../shared/cache-digest.ts";
 import type { McpOauth } from "../../shared/domain/mcp.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { publicHostFetch } from "../../shared/http.ts";
+import { publicHostFetch, readCappedBody } from "../../shared/http.ts";
 
 export const DEFAULT_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 
 const DEFAULT_EXPIRES_IN_SECONDS = 3600;
 const MAX_ERROR_BODY_LENGTH = 512;
 const MAX_TOKEN_CACHE_ENTRIES = 256;
+const MAX_TOKEN_RESPONSE_BYTES = 1024 * 1024;
+const TOKEN_GRANT_TIMEOUT_MS = 15_000;
 export const REFRESH_MARGIN_MS = 60_000;
 
 const tokenCache = new Map<string, Promise<MintedToken>>();
@@ -90,8 +92,12 @@ export async function tokenGrant(
       grant_type: "refresh_token",
       ...form,
     }).toString(),
+    // The token host is tenant-chosen: the deadline covers the body too.
+    signal: AbortSignal.timeout(TOKEN_GRANT_TIMEOUT_MS),
   });
-  const text = await response.text();
+  const body = await readCappedBody(response, MAX_TOKEN_RESPONSE_BYTES);
+  if (!body) throw new Error("token response is too large");
+  const text = body.toString("utf8");
   if (!response.ok) {
     throw new Error(
       `status ${response.status} ${text.slice(0, MAX_ERROR_BODY_LENGTH)}`,
