@@ -407,6 +407,7 @@ function managesCredentials(method: string, pathname: string): boolean {
       pathname === "/v1/account/assume-role" ||
       pathname.startsWith("/v1/account/connections/") ||
       pathname === "/v1/account" ||
+      pathname === "/v1/account/keys" ||
       pathname.startsWith("/v1/audit/") ||
       pathname.endsWith("/rotate-secret"))
   );

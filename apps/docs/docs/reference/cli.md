@@ -367,6 +367,16 @@ Prints the stage's tokens, invocations, model calls and run time.
 broods usage [--range <1h|3h|1d|7d|30d|1y>] [--json]
 ```
 
+## keys
+
+Mints a scoped key that starts and reads its own runs on the current stage, over `/mcp` and `/v1/runs`, and nothing else. Give it to an MCP client or a script that runs without you. Needs the account key or an owner or admin `broods login`; a login lent to the dashboard agent is refused.
+
+```bash
+broods keys create [--expires <n>d|<n>h] [--name <name>] [--json]
+```
+
+`--expires` defaults to `30d` and goes up to `365d`. The key prints once. Revoke it on the dashboard's API keys page.
+
 ## stream
 
 Live-tails logs for the whole project and stage until Ctrl+C. No backfill.

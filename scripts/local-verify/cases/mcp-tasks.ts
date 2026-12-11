@@ -431,8 +431,8 @@ async function questionRoundTrip(
 }
 
 /**
- * A scoped key pinned to one stage with `runs:write` lists and runs that stage's agents
- * and reads back only its own tasks. Without the pin or the action it lists none.
+ * A key minted at `POST /v1/account/keys` lists and runs its stage's agents and reads back
+ * only its own tasks. A key without the stage pin or `runs:write` lists none.
  */
 async function scopedKeyTasks(
   context: VerifyContext,
@@ -547,8 +547,14 @@ async function scopedKeyTasks(
       .error?.code === -32602;
 
   const hour = Date.now() + 60 * 60 * 1000;
-  const runner = mint(["runs:read", "runs:write"], true, hour);
-  const neighbour = mint(["runs:read", "runs:write"], true, hour);
+  const stageKey = async (): Promise<string> =>
+    (
+      await context.account.createStageKey(
+        { project: `${key}-pinned`, stage: "development" },
+        { expiresInSeconds: 3600 },
+      )
+    ).token;
+  const [runner, neighbour] = await Promise.all([stageKey(), stageKey()]);
   const seen = await listed(runner);
   assertStep(
     "a pinned key with runs:write lists its stage's agents and no other",
