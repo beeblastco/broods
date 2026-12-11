@@ -2559,7 +2559,7 @@ function assertRunOverridesAllowed(
     (overrides !== undefined || events.some((event) => event.role === "system"))
   ) {
     throw new DirectForbiddenError(
-      `Agent ${agent.agentId} does not accept system messages or model overrides from a runtime key. Set allowRunOverrides: true and redeploy to allow them.`,
+      `Agent ${agent.agentId} does not accept system messages or model overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.`,
       { code: "run_overrides_disabled", param: "allowRunOverrides" },
     );
   }

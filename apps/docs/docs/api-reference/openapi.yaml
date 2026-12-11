@@ -332,7 +332,7 @@ paths:
                 runOverridesDisabled:
                   value:
                     error:
-                      message: "Agent agent_... does not accept system messages or model overrides from a runtime key. Set allowRunOverrides: true and redeploy to allow them."
+                      message: "Agent agent_... does not accept system messages or model overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them."
                       type: permission_error
                       code: run_overrides_disabled
                       param: allowRunOverrides
