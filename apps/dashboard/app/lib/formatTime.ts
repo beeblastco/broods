@@ -31,7 +31,7 @@ export function formatAge(ms: number, now: number): string {
   if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`;
   if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
 
-  return DATE.format(ms);
+  return formatDate(ms);
 }
 
 export function formatDate(ms: number): string {

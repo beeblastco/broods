@@ -372,7 +372,7 @@ const STATUS_TABS: ReadonlyArray<{
   { label: "All", status: null, token: null },
   { label: "Running", status: "running", token: "running" },
   { label: "Failed", status: "error", token: "failed" },
-  { label: "Needs input", status: "needs_input", token: "needs_input" },
+  { label: "Input", status: "needs_input", token: "needs_input" },
 ];
 
 const LIVE_TICK_MS = 1000;
@@ -1717,7 +1717,7 @@ function runTraceIds(group: SpanGroup): string[] {
     .map((span) => span.traceId);
 }
 
-// Null with no `status:` token (the All tab); undefined for a status no tab covers.
+// Null with no `status:` token (the All tab); a status no tab covers matches no tab.
 function statusOf(filter: string): SpanStatus | null | undefined {
   const token = parseQuery(filter, TASK_QUERY_FIELDS).fields.find(
     ({ field }) => field === "status",
@@ -2710,7 +2710,7 @@ function TaskListPane({
       )}
     >
       <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background px-1.5">
-        <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+        <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 items-center overflow-x-auto">
           {STATUS_TABS.filter(
             (tab) => !rail || tab.status === statusFilter,
           ).map((tab) => (
@@ -2722,7 +2722,7 @@ function TaskListPane({
               aria-pressed={tab.status === statusFilter}
               onClick={(event) => {
                 event.currentTarget.scrollIntoView(SCROLL_NEAREST);
-                onStatus(tab.token);
+                if (tab.status !== statusFilter) onStatus(tab.token);
               }}
             >
               {tab.label}{" "}
@@ -2816,6 +2816,7 @@ const TaskListRow = memo(function TaskListRow({
         className={cn(
           "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left",
           isSubagent ? "pl-7" : "pl-3",
+          subagents.length === 0 && (rail ? "pr-3" : "pr-6"),
         )}
       >
         <StatusDot tone={tone} label={status} />
@@ -2828,7 +2829,7 @@ const TaskListRow = memo(function TaskListRow({
             <span
               className={cn(
                 "truncate",
-                cause ? "max-w-1/2 min-w-0 text-destructive" : "shrink-0",
+                cause ? "max-w-1/3 min-w-0 text-destructive" : "shrink-0",
                 !cause &&
                   (waiting ? "text-needs-input" : "text-muted-foreground"),
               )}
@@ -2841,7 +2842,7 @@ const TaskListRow = memo(function TaskListRow({
           </>
         )}
       </button>
-      {subagents.length > 0 ? (
+      {subagents.length > 0 && (
         <button
           type="button"
           onClick={() => onToggleStack(root, !stackOpen)}
@@ -2855,8 +2856,6 @@ const TaskListRow = memo(function TaskListRow({
         >
           +{subagents.length}
         </button>
-      ) : (
-        <span className="w-6 shrink-0" />
       )}
     </div>
   );
