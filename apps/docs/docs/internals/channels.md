@@ -222,7 +222,7 @@ flowchart LR
 
 - Download happens after parse and before admission, so a queued turn still carries its media. Each adapter uses the provider's own auth, and Slack and Teams only send their token to their own hosts.
 - The attachment store is a managed-bucket prefix no sandbox mounts, so the link survives the agent tidying its workspace. Nothing is inlined as base64. Deleting the account deletes the store.
-- Without a workspace, a later turn re-reads the provider's copy, so the provider decides how long media works (a Telegram file id lasts, a Discord link expires within a day).
+- Without a workspace, a later turn re-reads the provider's copy, so the provider decides how long media works (a Telegram file id lasts, a Discord link expires within a day). Those re-reads count toward the same per-turn replay limits as stored links: 20 pictures, oldest dropped first, and 20 MiB, filled from the newest message back, where a file that does not fit is named in a note and a smaller older one can still be shown. The newest message's own files are always shown, so a file larger than 20 MiB is shown only while its message is the newest. Core's in-memory copy is kept per account.
 - Limits: 6 MB per picture, 25 MB otherwise, ten attachments per message (`src/shared/media-types.ts`, `channel-media.ts`). An unreadable attachment becomes a line of text.
 - Transcription fails fast at ingest, and the note says whether the provider was busy, refused the file, or has no speech-to-text. `config.transcription` names another provider or model: `provider` defaults to `config.model.provider`, `modelId` to that provider's default.
 
