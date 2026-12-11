@@ -39,6 +39,7 @@ import { refusedKeys } from "./refused-keys.ts";
 import { runToken } from "./run-token.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
+import { stageDelete } from "./stage-delete.ts";
 import { statusReadHandback } from "./status-read-handback.ts";
 import { steerAtBoundary } from "./steer-at-boundary.ts";
 import { streamedBurst } from "./streamed-burst.ts";
@@ -100,6 +101,7 @@ export const verifyCases: readonly VerifyCase[] = [
   manifestSync,
   largeSkillSync,
   stageSource,
+  stageDelete,
   applyTicket,
   observabilityTicket,
   devWatch,
