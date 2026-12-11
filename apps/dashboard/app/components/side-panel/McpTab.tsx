@@ -5,15 +5,16 @@ import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
+import type { McpSource } from "@/app/components/SourcePickerDialog";
 import { toErrorMessage } from "@/app/lib/errors";
 import { formatSource } from "@/app/lib/formatSource";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
-import { useAction, useQuery } from "convex/react";
+import { useAction } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Check } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 // CodeMirror measures the DOM as it mounts, so it cannot be prerendered.
 const CodeEditor = dynamic(
@@ -60,31 +61,34 @@ type SaveState =
   | { kind: "failed"; message: string }
   | { kind: "saved"; toolCount: number; verified: boolean };
 
+/** Keyed by node id, so the add picker's `mcpSource` in `nodeConfig` seeds a fresh form.
+ * `server` is the node's row from the side panel, undefined while it loads. */
 export function McpTab({
   projectId,
   stageId,
   nodeId,
   nodeLabel,
+  nodeConfig,
+  server,
 }: {
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null;
   nodeId: string;
   nodeLabel: string;
+  nodeConfig: Record<string, unknown> | undefined;
+  server: Doc<"mcp"> | null | undefined;
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
   const canQuery = !!projectId && !!stageId;
-  const server = useQuery(
-    api.mcp.getByNode,
-    canQuery
-      ? { projectId: projectId, stageId: stageId, nodeId: nodeId }
-      : "skip",
-  );
   const saveForNode = useAction(api.mcp.saveForNode);
 
-  const form = useServerForm(server);
+  const form = useServerForm(server, nodeConfig);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     activeTransport,
+    awaitingFile,
     headersJson,
+    loadFile,
     setHeadersJson,
     setSourceCode,
     setTransport,
@@ -104,6 +108,16 @@ export function McpTab({
       setSourceCode((current) =>
         current === sourceCode ? formatted : current,
       );
+      setSaveState({ kind: "idle" });
+    } catch (error) {
+      setSaveState({ kind: "failed", message: toErrorMessage(error) });
+    }
+  }
+
+  async function handleFile(file: File | undefined): Promise<void> {
+    if (!file) return;
+    try {
+      loadFile(await file.text());
       setSaveState({ kind: "idle" });
     } catch (error) {
       setSaveState({ kind: "failed", message: toErrorMessage(error) });
@@ -180,12 +194,54 @@ export function McpTab({
     return <BundleManagedNotice server={server} />;
   }
 
+  const fileInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept=".ts,.mts,.js,.mjs"
+      className="hidden"
+      onChange={(e) => {
+        void handleFile(e.target.files?.[0]);
+        e.currentTarget.value = "";
+      }}
+    />
+  );
+  const transportField = (
+    <div className="flex flex-col gap-1.5">
+      <SectionHeader>Transport</SectionHeader>
+      <TransportToggle active={activeTransport} onChange={setTransport} />
+    </div>
+  );
+
+  if (awaitingFile) {
+    return (
+      <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+        {fileInput}
+        {transportField}
+        <div className="flex flex-col items-start gap-2">
+          <p className="text-xs text-muted-foreground">
+            One .ts or .js file whose default export is a createMcpHandler
+            server. It may import @modelcontextprotocol/server, zod and Node
+            built-ins.
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-8 text-xs"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            Choose file
+          </Button>
+        </div>
+        <SaveError state={saveState} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Transport</SectionHeader>
-        <TransportToggle active={activeTransport} onChange={setTransport} />
-      </div>
+      {fileInput}
+      {transportField}
 
       {activeTransport === "hosted" ? (
         <>
@@ -241,23 +297,30 @@ export function McpTab({
         </p>
       </div>
 
-      {saveState.kind === "failed" && (
-        <p role="alert" className="text-xs text-destructive">
-          {saveState.message}
-        </p>
-      )}
+      <SaveError state={saveState} />
 
       <div className="flex items-center gap-2" data-save-state={saveState.kind}>
         {activeTransport === "hosted" && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 text-xs"
-            disabled={isFormatting || isSaving}
-            onClick={handleFormat}
-          >
-            {isFormatting ? "Formatting…" : "Format"}
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs"
+              disabled={isFormatting || isSaving}
+              onClick={handleFormat}
+            >
+              {isFormatting ? "Formatting…" : "Format"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs"
+              disabled={isFormatting || isSaving}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Upload file
+            </Button>
+          </>
         )}
         {canWrite && (
           <Button
@@ -353,6 +416,16 @@ function parseHeaders(headersJson: string): Record<string, string> | undefined {
   return parsed as Record<string, string>;
 }
 
+function SaveError({ state }: { state: SaveState }): React.JSX.Element | null {
+  if (state.kind !== "failed") return null;
+
+  return (
+    <p role="alert" className="text-xs text-destructive">
+      {state.message}
+    </p>
+  );
+}
+
 function SavedBadge({ state }: { state: SaveState }): React.JSX.Element | null {
   if (state.kind !== "saved") return null;
 
@@ -381,7 +454,7 @@ function TransportToggle({
         className="h-8 text-xs"
         onClick={() => onChange("hosted")}
       >
-        Hosted (write Node code)
+        Hosted
       </Button>
       <Button
         size="sm"
@@ -395,9 +468,14 @@ function TransportToggle({
   );
 }
 
-function useServerForm(server: Doc<"mcp"> | null | undefined): {
+function useServerForm(
+  server: Doc<"mcp"> | null | undefined,
+  nodeConfig: Record<string, unknown> | undefined,
+): {
   activeTransport: "hosted" | "http";
+  awaitingFile: boolean;
   headersJson: string;
+  loadFile: (sourceCode: string) => void;
   setHeadersJson: (value: string) => void;
   setSourceCode: React.Dispatch<React.SetStateAction<string>>;
   setTransport: (value: "hosted" | "http") => void;
@@ -409,6 +487,8 @@ function useServerForm(server: Doc<"mcp"> | null | undefined): {
   const [sourceCode, setSourceCode] = useState(DEFAULT_SOURCE);
   const [url, setUrl] = useState("");
   const [headersJson, setHeadersJson] = useState("");
+  const [fileLoaded, setFileLoaded] = useState(false);
+  const source = nodeConfig?.mcpSource as McpSource | undefined;
   const [syncedServer, setSyncedServer] = useState<unknown>(undefined);
   if (server !== undefined && server !== syncedServer) {
     setSyncedServer(server);
@@ -422,12 +502,23 @@ function useServerForm(server: Doc<"mcp"> | null | undefined): {
     }
   }
 
+  const activeTransport =
+    transport ??
+    (server?.transport === "machine" ? null : server?.transport) ??
+    (source === "http" ? "http" : "hosted");
+
   return {
-    activeTransport:
-      transport ??
-      (server?.transport === "machine" ? null : server?.transport) ??
-      "hosted",
+    activeTransport: activeTransport,
+    awaitingFile:
+      activeTransport === "hosted" &&
+      source === "upload" &&
+      !server &&
+      !fileLoaded,
     headersJson: headersJson,
+    loadFile: (code: string): void => {
+      setSourceCode(code);
+      setFileLoaded(true);
+    },
     setHeadersJson: setHeadersJson,
     setSourceCode: setSourceCode,
     setTransport: setTransport,

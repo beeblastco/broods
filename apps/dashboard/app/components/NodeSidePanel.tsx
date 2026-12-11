@@ -878,10 +878,13 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               className="flex flex-col overflow-hidden"
             >
               <McpTab
+                key={node.id}
                 projectId={projectId}
                 stageId={stageId}
                 nodeId={node.id}
                 nodeLabel={editName || nodeData.label}
+                nodeConfig={nodeData.config}
+                server={mcpServer}
               />
             </TabsContent>
           )}
@@ -918,6 +921,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 projectId={projectId}
                 stageId={stageId}
                 nodeId={node.id}
+                server={mcpServer}
               />
             </TabsContent>
           )}

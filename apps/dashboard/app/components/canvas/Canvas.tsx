@@ -43,6 +43,10 @@ import { RunsOnEdge } from "@/app/components/canvas/RunsOnEdge";
 import { SubagentEdge } from "@/app/components/canvas/SubagentEdge";
 import { AgentNode } from "@/app/components/node/Agent";
 import type { BaseNodeData } from "@/app/components/node/BaseNode";
+import type {
+  McpSource,
+  SkillSource,
+} from "@/app/components/SourcePickerDialog";
 import { FrameNode } from "@/app/components/node/FrameNode";
 import { SandboxNode } from "@/app/components/node/Sandbox";
 import { SkillNode } from "@/app/components/node/Skill";
@@ -188,9 +192,16 @@ const NodeDeleteDialog = dynamic(
     ),
   { loading: (): null => null },
 );
+const McpSourcePickerDialog = dynamic(
+  () =>
+    import("@/app/components/SourcePickerDialog").then(
+      (mod) => mod.McpSourcePickerDialog,
+    ),
+  { loading: (): null => null },
+);
 const SkillSourcePickerDialog = dynamic(
   () =>
-    import("@/app/components/SkillSourcePickerDialog").then(
+    import("@/app/components/SourcePickerDialog").then(
       (mod) => mod.SkillSourcePickerDialog,
     ),
   { loading: (): null => null },
@@ -510,7 +521,7 @@ function CanvasInner({
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const emptyGuideRef = useRef<HTMLDivElement>(null);
-  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+  const [addPicker, setAddPicker] = useState<"mcp" | "skill" | null>(null);
   const [configDialogOpen, setConfigDialogOpen] = useState(false);
   const [agentCreatePosition, setAgentCreatePosition] =
     useState<FlowPosition | null>(null);
@@ -1097,7 +1108,12 @@ function CanvasInner({
     (frame: CanvasFrame) => {
       const template = NODE_TEMPLATES.find((item) => item.type === frame.kind);
       if (!template) return;
-      addNode(template.type, template.label, undefined, frame.ownerIds);
+      addNode(
+        template.type,
+        template.label,
+        frame.kind === "mcp" ? { config: { mcpSource: frame.key } } : undefined,
+        frame.ownerIds,
+      );
     },
     [addNode],
   );
@@ -1276,7 +1292,7 @@ function CanvasInner({
     setSourcePickerOpen(true);
   }, [getFreeAddPosition]);
   useShortcut("canvas.addAgent", () => canWrite && onOpenSourcePicker());
-  useShortcut("canvas.addSkill", () => canWrite && setSkillPickerOpen(true));
+  useShortcut("canvas.addSkill", () => canWrite && setAddPicker("skill"));
   useShortcut(
     "canvas.addSandbox",
     () => canWrite && addNode("sandbox", "Sandbox"),
@@ -1285,7 +1301,7 @@ function CanvasInner({
     "canvas.addWorkspace",
     () => canWrite && addNode("workspace", "Workspace"),
   );
-  useShortcut("canvas.addMcp", () => canWrite && addNode("mcp", "MCP"));
+  useShortcut("canvas.addMcp", () => canWrite && setAddPicker("mcp"));
 
   // The Broods agent dock's canvas steps land here, checked like a drag would be.
   const saveMcp = useAction(api.mcp.saveForNode);
@@ -1396,8 +1412,19 @@ function CanvasInner({
     scheduleSave();
   }, [scheduleSave]);
 
+  const closeAddPicker = useCallback((open: boolean): void => {
+    if (!open) setAddPicker(null);
+  }, []);
+
+  const onMcpSelect = useCallback(
+    (source: McpSource) => {
+      addNode("mcp", "MCP", { config: { mcpSource: source } });
+    },
+    [addNode],
+  );
+
   const onSkillSelect = useCallback(
-    (source: "files" | "github" | "json") => {
+    (source: SkillSource) => {
       addNode("skill", "Skill", { config: { skillSource: source } });
     },
     [addNode],
@@ -1683,7 +1710,7 @@ function CanvasInner({
   const sidePanelWanted = useEverTrue(selectedNode !== null);
   const sourcePickerWanted = useEverTrue(sourcePickerOpen);
   const configDialogWanted = useEverTrue(configDialogOpen);
-  const skillPickerWanted = useEverTrue(skillPickerOpen);
+  const addPickerWanted = useEverTrue(addPicker !== null);
 
   return (
     <InfraAnalysisProvider value={infraAnalysis}>
@@ -1755,8 +1782,8 @@ function CanvasInner({
                       onClick={() =>
                         type === "agent"
                           ? onOpenSourcePicker()
-                          : type === "skill"
-                            ? setSkillPickerOpen(true)
+                          : type === "skill" || type === "mcp"
+                            ? setAddPicker(type)
                             : addNode(type, label)
                       }
                     >
@@ -1829,12 +1856,19 @@ function CanvasInner({
           />
         )}
 
-        {skillPickerWanted && (
-          <SkillSourcePickerDialog
-            open={skillPickerOpen}
-            onOpenChange={setSkillPickerOpen}
-            onSelect={onSkillSelect}
-          />
+        {addPickerWanted && (
+          <>
+            <McpSourcePickerDialog
+              open={addPicker === "mcp"}
+              onOpenChange={closeAddPicker}
+              onSelect={onMcpSelect}
+            />
+            <SkillSourcePickerDialog
+              open={addPicker === "skill"}
+              onOpenChange={closeAddPicker}
+              onSelect={onSkillSelect}
+            />
+          </>
         )}
       </div>
     </InfraAnalysisProvider>
