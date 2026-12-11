@@ -11,7 +11,11 @@ import {
 } from "../../model/accountSecrets";
 import { roleDenial, rolePrincipal } from "../../model/apiAuthorization";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
-import { nonEmptyString, parseInput } from "../../model/inputSchema";
+import {
+  nonEmptyString,
+  parseInput,
+  positiveInteger,
+} from "../../model/inputSchema";
 import {
   auditActorForAuth,
   getAccountById,
@@ -31,12 +35,14 @@ type AccountHttpRoute =
   | { kind: "self" }
   | { kind: "selfRotate" }
   | { kind: "selfStorageTrust" }
+  | { kind: "selfKeys" }
   | { kind: "adminList" }
   | { kind: "adminRecord"; accountId: string }
   | { kind: "adminRotate"; accountId: string }
   | { kind: "adminUnknown" };
 
 const MAX_AUDIT_RETENTION_DAYS = 3650;
+const MAX_KEY_LIFETIME_SECONDS = 365 * 24 * 60 * 60;
 
 const RETENTION_DAYS_ERROR = `must be an integer between 1 and ${MAX_AUDIT_RETENTION_DAYS}, or null`;
 const ACCOUNT_UPDATE_INPUT = z.looseObject(
@@ -62,6 +68,16 @@ const ACCOUNT_UPDATE_INPUT = z.looseObject(
   { error: "Request body must be an object" },
 );
 
+const STAGE_KEY_INPUT = z.object(
+  {
+    project: nonEmptyString,
+    stage: nonEmptyString,
+    expiresInSeconds: positiveInteger(MAX_KEY_LIFETIME_SECONDS),
+    name: z.optional(nonEmptyString),
+  },
+  { error: "Request body must be an object" },
+);
+
 type AccountUpdateInput = {
   username?: string;
   description?: string | null;
@@ -76,7 +92,8 @@ export async function handleAccountRoute(
   if (
     route.kind === "self" ||
     route.kind === "selfRotate" ||
-    route.kind === "selfStorageTrust"
+    route.kind === "selfStorageTrust" ||
+    route.kind === "selfKeys"
   )
     return await handleSelfAccountRoute(ctx, req, route);
 
@@ -132,7 +149,7 @@ async function handleSelfAccountRoute(
   req: Request,
   route: Extract<
     AccountHttpRoute,
-    { kind: "self" | "selfRotate" | "selfStorageTrust" }
+    { kind: "self" | "selfRotate" | "selfStorageTrust" | "selfKeys" }
   >,
 ): Promise<Response> {
   const accountAuth = await requireSelfAccount(ctx, req);
@@ -149,6 +166,18 @@ async function handleSelfAccountRoute(
       403,
       "Scoped keys, role sessions and CLI logins may not rotate the account key",
     );
+  }
+  if (route.kind === "selfKeys") {
+    // Like role management: a key that could mint keys could mint wider ones.
+    if (accountAuth.kind === "role") {
+      return jsonError(
+        403,
+        "Minting a key requires the account key or a CLI login",
+      );
+    }
+    if (req.method !== "POST") return methodNotAllowed(["POST"]);
+
+    return await createStageKeyResponse(ctx, req, accountAuth, actor);
   }
   if (accountAuth.kind === "role") {
     const denial = roleDenial(rolePrincipal(accountAuth.role), req.method, {
@@ -188,6 +217,7 @@ export function parseAccountRoute(pathname: string): AccountHttpRoute | null {
   if (pathname === "/v1/account/rotate-secret") return { kind: "selfRotate" };
   if (pathname === "/v1/account/storage-trust")
     return { kind: "selfStorageTrust" };
+  if (pathname === "/v1/account/keys") return { kind: "selfKeys" };
   if (pathname === "/v1/accounts") return { kind: "adminList" };
   if (!pathname.startsWith("/v1/accounts/")) return null;
 
@@ -200,6 +230,40 @@ export function parseAccountRoute(pathname: string): AccountHttpRoute | null {
     return { kind: "adminRotate", accountId: decodeURIComponent(rotate[1]) };
 
   return { kind: "adminUnknown" };
+}
+
+async function createStageKeyResponse(
+  ctx: ActionCtx,
+  req: Request,
+  auth: Extract<ConfigAuth, { kind: "account" }>,
+  actor: AuditActor,
+): Promise<Response> {
+  const input = parseInput(STAGE_KEY_INPUT, await parseJsonRequest(req), "");
+  const expiresAt = Date.now() + input.expiresInSeconds * 1000;
+  const name = input.name?.trim() || `${input.project}/${input.stage} runs`;
+  const key = await ctx.runMutation(internal.accountApiKeys.createStageKey, {
+    accountId: auth.account._id,
+    project: input.project,
+    stage: input.stage,
+    name: name,
+    expiresAt: expiresAt,
+    createdByAuthId: auth.cliLogin?.authId,
+    actor: actor,
+  });
+  if (!key) return jsonError(404, `No stage ${input.project}/${input.stage}`);
+
+  return json(
+    {
+      keyId: key.keyId,
+      token: key.token,
+      keyHint: key.keyHint,
+      name: name,
+      project: input.project,
+      stage: input.stage,
+      expiresAt: new Date(expiresAt).toISOString(),
+    },
+    201,
+  );
 }
 
 function normalizeAccountUpdateInput(value: unknown): AccountUpdateInput {

@@ -350,6 +350,17 @@ export interface SkillUploadInput {
   url?: string;
 }
 
+/** `token` is shown only once. The key reaches this stage's `/mcp` and `/v1/runs`, no more. */
+export interface StageKey {
+  keyId: string;
+  token: string;
+  keyHint: string;
+  name: string;
+  project: string;
+  stage: string;
+  expiresAt: string;
+}
+
 export interface RotateSecretResult {
   account: BroodsAccount;
   secret: string;
@@ -700,6 +711,30 @@ export class BroodsAccountClient {
         "/v1/account/assume-role",
         404,
         "Role not found",
+      );
+
+    return result;
+  }
+
+  /**
+   * Mints a scoped key that may start and read its own runs on one stage, for an MCP client or
+   * script that runs without you. It must expire: `expiresInSeconds` is at most a year.
+   */
+  async createStageKey(
+    scope: StageScope,
+    input: { expiresInSeconds: number; name?: string },
+  ): Promise<StageKey> {
+    const path = "/v1/account/keys";
+    const result = await this.request<StageKey>("POST", path, {
+      ...scope,
+      ...input,
+    });
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        path,
+        404,
+        `No stage ${scope.project}/${scope.stage}`,
       );
 
     return result;

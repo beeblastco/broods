@@ -1289,6 +1289,71 @@ paths:
                       updatedAt: "2026-05-01T00:00:00.000Z"
                     secret: bask_new...
 
+  /v1/account/keys:
+    post:
+      tags:
+        - Accounts
+      summary: Mint a stage run key
+      description: >-
+        Mints a scoped key pinned to one stage with `runs:read` and
+        `runs:write`, for an MCP client or script that runs without a person.
+        It starts and reads only its own runs on `/mcp` and `/v1/runs`. It
+        always expires, after at most 365 days. Needs the account key or an
+        owner or admin CLI login; scoped keys, role sessions and a login lent
+        to the dashboard agent get 403. `token` is returned only here.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, stage, expiresInSeconds]
+              properties:
+                project:
+                  type: string
+                stage:
+                  type: string
+                expiresInSeconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 31536000
+                name:
+                  type: string
+                  description: Defaults to `<project>/<stage> runs`.
+      responses:
+        "201":
+          description: Key minted
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [keyId, token, keyHint, name, project, stage, expiresAt]
+                properties:
+                  keyId:
+                    type: string
+                  token:
+                    type: string
+                  keyHint:
+                    type: string
+                  name:
+                    type: string
+                  project:
+                    type: string
+                  stage:
+                    type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+        "400":
+          description: Missing or out-of-range field
+        "403":
+          description: The caller may not mint keys
+        "404":
+          description: No such project and stage in this account
+
   /v1/account/storage-trust:
     get:
       tags:

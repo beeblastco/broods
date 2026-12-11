@@ -55,7 +55,7 @@ Whether a tool call asks first is the agent's own config, the same as on every o
 
 The rules are the ones `POST /v1/runs` applies: an agent you can list is a run you can start, and plan limits count each `ask_agent` call as a run.
 
-For a client with no person and no browser (CI, a server, a cloud session), make a scoped key pinned to one stage with Runs set to Read and write, and give it an expiry. Its runs and conversations live under the key's own namespace: it reads, answers and cancels only the tasks it started, and no other caller reads its tasks. Role sessions of one role share that role's namespace.
+For a client with no person and no browser (CI, a server, a cloud session), run `broods keys create --expires 30d` in the project. It prints a scoped key pinned to the current stage with Runs set to Read and write, which expires after at most a year. The dashboard's API keys page makes the same key. Its runs and conversations live under the key's own namespace: it reads, answers and cancels only the tasks it started, and no other caller reads its tasks. Role sessions of one role share that role's namespace.
 
 ## Task states
 

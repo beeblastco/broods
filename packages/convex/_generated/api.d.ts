@@ -4040,6 +4040,51 @@ export declare const internal: {
       >;
     };
   };
+  accountApiKeys: {
+    createStageKey: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        accountId: Id<"accounts">;
+        actor: {
+          agentId?: string;
+          chain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
+          email?: string;
+          id?: string;
+          kind:
+            | "dashboardUser"
+            | "apiAccountSecret"
+            | "accountApiKey"
+            | "admin"
+            | "service"
+            | "cli"
+            | "deployKey"
+            | "role"
+            | "agent";
+          name?: string;
+        };
+        createdByAuthId?: string;
+        expiresAt: number;
+        name: string;
+        project: string;
+        stage: string;
+      },
+      {
+        keyHint: string;
+        keyId: Id<"accountApiKeys">;
+        projectId: Id<"projects">;
+        stageId: Id<"stages">;
+        token: string;
+      } | null
+    >;
+  };
   agent: {
     agents: {
       create: FunctionReference<

@@ -265,6 +265,102 @@ describe("making scoped account keys", () => {
   });
 });
 
+describe("minting a stage key over the config plane", () => {
+  test("the account key mints a runs-only key pinned to the stage, with an audit row", async () => {
+    const t = keyTest();
+    const seeded = await seed(t);
+    const response = await mintStageKey(t, ACCOUNT_SECRET, {
+      project: "demo-app",
+      stage: "development",
+      expiresInSeconds: 3600,
+    });
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as {
+      keyId: Id<"accountApiKeys">;
+      token: string;
+      name: string;
+      expiresAt: string;
+    };
+    expect(body.token).toMatch(/^bask_/);
+    expect(body.name).toBe("demo-app/development runs");
+    expect(Date.parse(body.expiresAt)).toBeGreaterThan(Date.now());
+
+    const stored = await t.run(async (ctx) => await ctx.db.get(body.keyId));
+    expect(stored).toMatchObject({
+      projectId: seeded.projectId,
+      stageId: seeded.stageId,
+      keyHash: await sha256Hex(body.token),
+      policy: { rules: [{ actions: ["runs:read", "runs:write"] }] },
+    });
+    expect(stored?.createdBy).toBeUndefined();
+    const audit = await t.run(
+      async (ctx) => await ctx.db.query("auditEvents").collect(),
+    );
+    expect(audit.map((row) => [row.action, row.actor.kind])).toContainEqual([
+      "account-key-created",
+      "apiAccountSecret",
+    ]);
+
+    // Runs only: the config plane holds nothing for it.
+    expect((await get(t, body.token, "/v1/agents")).status).toBe(403);
+    const minted = await mintStageKey(t, body.token, {
+      project: "demo-app",
+      stage: "development",
+      expiresInSeconds: 60,
+    });
+    expect(minted.status).toBe(403);
+  });
+
+  test("a CLI login mints as its user; a lent login may not", async () => {
+    const t = keyTest();
+    const seeded = await seed(t);
+    const cli = await seedCliLogin(t, seeded, "bcli_owner");
+    const lent = await seedCliLogin(t, seeded, "bcli_lent", true);
+    const input = {
+      project: "demo-app",
+      stage: "development",
+      expiresInSeconds: 60,
+      name: "claude desktop",
+    };
+
+    const response = await mintStageKey(t, cli, input);
+    expect(response.status).toBe(201);
+    const { keyId } = (await response.json()) as {
+      keyId: Id<"accountApiKeys">;
+    };
+    const stored = await t.run(async (ctx) => await ctx.db.get(keyId));
+    expect(stored?.name).toBe("claude desktop");
+    expect(stored?.createdBy).toBeDefined();
+    expect((await mintStageKey(t, lent, input)).status).toBe(403);
+  });
+
+  test("an unknown stage, a missing expiry or one past a year is refused", async () => {
+    const t = keyTest();
+    await seed(t);
+    const unknown = await mintStageKey(t, ACCOUNT_SECRET, {
+      project: "demo-app",
+      stage: "production",
+      expiresInSeconds: 60,
+    });
+    expect(unknown.status).toBe(404);
+    const forever = await mintStageKey(t, ACCOUNT_SECRET, {
+      project: "demo-app",
+      stage: "development",
+    });
+    expect(forever.status).toBe(400);
+    const tooLong = await mintStageKey(t, ACCOUNT_SECRET, {
+      project: "demo-app",
+      stage: "development",
+      expiresInSeconds: 366 * 24 * 60 * 60,
+    });
+    expect(tooLong.status).toBe(400);
+    const keys = await t.run(
+      async (ctx) => await ctx.db.query("accountApiKeys").collect(),
+    );
+    expect(keys).toHaveLength(0);
+  });
+});
+
 async function createKey(
   t: T,
   seeded: Seeded,
@@ -287,6 +383,44 @@ async function get(t: T, token: string, path: string): Promise<Response> {
   return await t.fetch(path, {
     headers: { Authorization: `Bearer ${token}` },
   });
+}
+
+async function mintStageKey(
+  t: T,
+  token: string,
+  body: Record<string, string | number>,
+): Promise<Response> {
+  return await t.fetch("/v1/account/keys", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function seedCliLogin(
+  t: T,
+  seeded: Seeded,
+  token: string,
+  lentToAgent?: true,
+): Promise<string> {
+  const tokenHash = await sha256Hex(token);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("cliTokens", {
+      tokenHash: tokenHash,
+      authId: AUTH_ID,
+      orgId: seeded.orgId,
+      accountId: seeded.accountId,
+      status: "active",
+      expiresAt: Date.now() + 60_000,
+      createdAt: Date.now(),
+      ...(lentToAgent ? { lentToAgent: lentToAgent } : {}),
+    });
+  });
+
+  return token;
 }
 
 function keyTest(): ReturnType<typeof convexTest> {

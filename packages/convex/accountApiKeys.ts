@@ -3,9 +3,13 @@
  * stage. The org's own account key lives in `accounts.secretHash`, rotated in `org/lifecycle`.
  */
 
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { mutation, type MutationCtx } from "./_generated/server";
+import {
+  internalMutation,
+  mutation,
+  type MutationCtx,
+} from "./_generated/server";
 import { resolveRoleScope } from "./account/roles";
 import { authKit } from "./auth";
 import { requireDashboardPermission } from "./model/access";
@@ -27,10 +31,22 @@ import {
   type PolicyDocument,
 } from "./model/policyDocument";
 import { userByAuthId } from "./model/ownership/org";
+import { resolveProjectStage } from "./model/projectScope";
+import { auditEventsFields } from "./schema";
 
 export const keyActionsValidator = v.array(
   v.union(...API_POLICY_ACTIONS.map((action) => v.literal(action))),
 );
+
+const stageKeyValidator = v.object({
+  keyId: v.id("accountApiKeys"),
+  token: v.string(),
+  keyHint: v.string(),
+  projectId: v.id("projects"),
+  stageId: v.id("stages"),
+});
+
+type StageKey = Infer<typeof stageKeyValidator>;
 
 type KeyWriter = {
   account: Doc<"accounts">;
@@ -158,6 +174,71 @@ export const update = mutation({
     });
 
     return key._id;
+  },
+});
+
+/** The key `broods keys create` hands out: runs only, pinned to one stage, always expiring. */
+export const createStageKey = internalMutation({
+  args: {
+    accountId: v.id("accounts"),
+    project: v.string(),
+    stage: v.string(),
+    name: v.string(),
+    expiresAt: v.number(),
+    createdByAuthId: v.optional(v.string()),
+    actor: auditEventsFields.actor,
+  },
+  returns: v.union(stageKeyValidator, v.null()),
+  handler: async (ctx, args): Promise<StageKey | null> => {
+    const account = await ctx.db.get(args.accountId);
+    if (!account) return null;
+    const scope = await resolveProjectStage(
+      ctx,
+      account,
+      args.project,
+      args.stage,
+    );
+    if (!scope) return null;
+    const creator = args.createdByAuthId
+      ? await userByAuthId(ctx, args.createdByAuthId)
+      : null;
+    const token = randomToken(ACCOUNT_KEY_PREFIX);
+    const hint = keyHint(ACCOUNT_KEY_PREFIX, token);
+    const now = Date.now();
+    const keyId = await ctx.db.insert("accountApiKeys", {
+      accountId: account._id,
+      projectId: scope.projectDoc._id,
+      stageId: scope.stageDoc._id,
+      name: args.name,
+      keyHash: await sha256Hex(token),
+      keyHint: hint,
+      policy: keyPolicy(["runs:read", "runs:write"]),
+      expiresAt: args.expiresAt,
+      createdBy: creator?._id,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await appendAuditEvent(ctx.db, {
+      accountId: account._id,
+      projectId: scope.projectDoc._id,
+      stageId: scope.stageDoc._id,
+      actor: args.actor,
+      action: "account-key-created",
+      resource: { kind: "accountApiKey", id: keyId, name: args.name },
+      summary: `account key created: ${args.name}`,
+      detailsJson: auditDetailsJson({
+        actions: ["runs:read", "runs:write"],
+        expiresAt: args.expiresAt,
+      }),
+    });
+
+    return {
+      keyId: keyId,
+      token: token,
+      keyHint: hint,
+      projectId: scope.projectDoc._id,
+      stageId: scope.stageDoc._id,
+    };
   },
 });
 
