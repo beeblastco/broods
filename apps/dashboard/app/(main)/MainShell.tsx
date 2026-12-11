@@ -16,7 +16,7 @@ import {
   readOnboardingSecret,
   subscribeOnboardingSecret,
 } from "@/app/lib/onboardingSecret";
-import { warmOpenRoute } from "@/app/lib/routeIntent";
+import { warmOpenTab } from "@/app/lib/routeIntent";
 import { CONVEX_ID_SHAPE } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import { useSession } from "@/app/lib/session";
@@ -40,8 +40,9 @@ import {
 
 const SYNC_RETRY_MS = 5_000;
 
-// The open page's chunks start with the shell's script, not after hydration finds them.
-warmOpenRoute();
+// The open tab's chunk starts with the shell's script. The page's own chunk does not: landing
+// before the load event, it would count against the first-load JS budget.
+warmOpenTab();
 
 // `loading` gives it a Suspense boundary; without one its download suspends the whole shell.
 const OnboardingDialog = dynamic(
