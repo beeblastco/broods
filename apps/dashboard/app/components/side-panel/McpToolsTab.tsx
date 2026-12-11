@@ -15,7 +15,6 @@ import { useEffect, useState } from "react";
 type RemoteTool = FunctionReturnType<typeof api.mcp.listTools>[number];
 type RunResult = FunctionReturnType<typeof api.mcp.callTool>;
 
-/** `server` is undefined while its row loads; the tab lists nothing until the row exists. */
 export function McpToolsTab({
   projectId,
   stageId,

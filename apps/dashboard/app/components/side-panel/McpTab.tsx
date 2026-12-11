@@ -61,8 +61,7 @@ type SaveState =
   | { kind: "failed"; message: string }
   | { kind: "saved"; toolCount: number; verified: boolean };
 
-/** Keyed by node id, so the add picker's `mcpSource` in `nodeConfig` seeds a fresh form.
- * `server` is the node's row from the side panel, undefined while it loads. */
+/** Keyed by node id, so the add picker's `mcpSource` in `nodeConfig` seeds a fresh form. */
 export function McpTab({
   projectId,
   stageId,
@@ -198,9 +197,9 @@ export function McpTab({
     <input
       ref={fileInputRef}
       type="file"
-      accept=".ts,.mts,.js,.mjs"
+      accept=".ts,.js"
       className="hidden"
-      onChange={(e) => {
+      onChange={(e): void => {
         void handleFile(e.target.files?.[0]);
         e.currentTarget.value = "";
       }}

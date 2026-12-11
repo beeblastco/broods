@@ -1111,7 +1111,9 @@ function CanvasInner({
       addNode(
         template.type,
         template.label,
-        frame.kind === "mcp" ? { config: { mcpSource: frame.key } } : undefined,
+        frame.kind === "mcp" && frame.key === "http"
+          ? { config: { mcpSource: "http" } }
+          : undefined,
         frame.ownerIds,
       );
     },
@@ -1417,7 +1419,7 @@ function CanvasInner({
   }, []);
 
   const onMcpSelect = useCallback(
-    (source: McpSource) => {
+    (source: McpSource): void => {
       addNode("mcp", "MCP", { config: { mcpSource: source } });
     },
     [addNode],
