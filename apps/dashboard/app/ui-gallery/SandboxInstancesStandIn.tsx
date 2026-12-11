@@ -11,6 +11,7 @@ const MINUTE = 60_000;
 const PROJECT_ID = "p57cse242n9pww5nknkyzpk1w98fw859" as Id<"projects">;
 const ACCOUNT_ID = "a00000000000000000000000000000001" as Id<"accounts">;
 const CONFIG_ID = "c00000000000000000000000000000001" as Id<"sandboxConfigs">;
+const STAGE_ID = "s00000000000000000000000000000001" as Id<"stages">;
 
 function instance(
   id: string,
@@ -108,6 +109,24 @@ const MACHINES: MachineConnection[] = [
     connectedAt: NOW - 300 * MINUTE,
     lastSeenAt: NOW,
     name: "office-mbp",
+    allowedAgents: ["agent-triage", "agent-retired"],
+  },
+  {
+    _id: "m00000000000000000000000000000002" as Id<"machineConnections">,
+    _creationTime: NOW - 90 * MINUTE,
+    accountId: ACCOUNT_ID,
+    projectId: PROJECT_ID,
+    sandboxConfigId: CONFIG_ID,
+    stageId: STAGE_ID,
+    connectionId: "conn-2",
+    hostname: "build-box",
+    platform: "linux",
+    computer: false,
+    mcp: ["echo"],
+    connectedAt: NOW - 90 * MINUTE,
+    lastSeenAt: NOW - 30 * MINUTE,
+    disconnectedAt: NOW - 30 * MINUTE,
+    name: "build-box",
   },
 ];
 

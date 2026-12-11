@@ -389,7 +389,7 @@ function SplitBar({
     total !== null && total > 0 && parts.every((part) => part.amount !== null);
 
   return (
-    <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
+    <div className="flex h-1.5 overflow-hidden rounded-full bg-foreground/10">
       <div
         className="flex h-full w-(--bar-width) gap-px overflow-hidden rounded-full"
         style={{ "--bar-width": `${Math.min(share, 100)}%` }}
@@ -554,7 +554,7 @@ function ProjectsTable({
                   ))}
                   <TableCell>
                     <span className="flex items-center gap-2">
-                      <span className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                      <span className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/10">
                         <span
                           className="h-full w-(--bar-width) rounded-full bg-(--series-color)"
                           style={{

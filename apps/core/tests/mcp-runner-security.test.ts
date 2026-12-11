@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -29,6 +29,12 @@ const pidNamespace = ((): string[] | null => {
 
   return null;
 })();
+
+// The armed reaper reads /proc: a host that has one needs the namespace fence. CI has it.
+const reaperUnfenced = pidNamespace === null && existsSync("/proc");
+const fencedDriver = pidNamespace && {
+  command: (driver: string): string[] => [...pidNamespace, "node", driver],
+};
 
 interface HostedResponse {
   status: number;
@@ -118,6 +124,9 @@ async function invokeHandler(
     ],
   };
   try {
+    // Inside Lambda the handler empties its whole temp folder, so no driver gets the host's.
+    const driverTmp = join(dir, "tmp");
+    await mkdir(driverTmp);
     const driver = join(dir, "driver.mjs");
     await writeFile(
       driver,
@@ -171,7 +180,7 @@ async function invokeHandler(
       const [file, ...args] = options.command?.(driver) ?? ["node", driver];
       const child = spawn(file!, args, {
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...hostEnv, ...parentEnv },
+        env: { ...hostEnv, TMPDIR: driverTmp, ...parentEnv },
       });
       let out = "";
       let err = "";
@@ -316,6 +325,106 @@ describe("mcp-runner containment", () => {
         expect(finalBody(result.stdout)).toEqual({ spawned: true });
         expect(finalBody(result.followUpStdout)).toEqual({ next: true });
         expect(existsSync(marker)).toBe(false);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  // skip: an armed reaper with no namespace fence would kill the host's processes.
+  it.skipIf(reaperUnfenced && !process.env.CI)(
+    "empties the temp folder before the next spawn",
+    async () => {
+      if (reaperUnfenced) {
+        throw new Error(
+          "CI needs a PID namespace (unshare) to test reapStrays",
+        );
+      }
+      // Its own folder, so a run that leaves the locked directory behind can still be cleaned.
+      const dir = await mkdtemp(join(tmpdir(), "broods-tmp-root-"));
+      try {
+        const bundle = [
+          `import { chmodSync, mkdirSync, writeFileSync } from "node:fs";`,
+          `import { dirname } from "node:path";`,
+          `export default () => {`,
+          `  const root = dirname(process.env.TMPDIR);`,
+          `  writeFileSync(root + "/left-behind.txt", "account A");`,
+          `  mkdirSync(root + "/locked/deep", { recursive: true });`,
+          `  writeFileSync(root + "/locked/deep/secret.txt", "account A");`,
+          `  chmodSync(root + "/locked", 0o000);`,
+          // 60 folders of 100 characters: past the 4096 character path limit.
+          `  process.chdir(root);`,
+          // Names that are not UTF-8: Linux takes them, macOS refuses them.
+          `  let raw = true;`,
+          `  try {`,
+          `    mkdirSync(Buffer.from([0x62, 0xff]));`,
+          `    writeFileSync(Buffer.from([0x62, 0xff, 0x2f, 0x66, 0xff]), "account A");`,
+          `  } catch {`,
+          `    raw = false;`,
+          `  }`,
+          `  for (let depth = 0; depth < 60; depth += 1) {`,
+          `    mkdirSync("d".repeat(100));`,
+          `    process.chdir("d".repeat(100));`,
+          `  }`,
+          `  writeFileSync("deep.txt", "account A");`,
+          `  return new Response(JSON.stringify({ left: true, raw: raw }));`,
+          `};`,
+        ].join("\n");
+        const followUp = [
+          `import { readdirSync } from "node:fs";`,
+          `import { basename, dirname } from "node:path";`,
+          `export default () => new Response(JSON.stringify({`,
+          `  found: readdirSync(dirname(process.env.TMPDIR))`,
+          `    .filter((name) => name !== basename(process.env.TMPDIR)),`,
+          `}));`,
+        ].join("\n");
+
+        const result = await invokeHandler(
+          bundle,
+          { ...LAMBDA_ENV, TMPDIR: dir },
+          0,
+          undefined,
+          { followUp: followUp, ...fencedDriver },
+        );
+        expect(finalBody(result.stdout)).toEqual({
+          left: true,
+          raw: process.platform === "linux",
+        });
+        expect(finalBody(result.followUpStdout)).toEqual({ found: [] });
+      } finally {
+        // What a failed run leaves is deeper than node's own remove can reach.
+        await chmod(join(dir, "locked"), 0o700).catch(() => {});
+        Bun.spawnSync(["rm", "-rf", dir]);
+      }
+    },
+    30_000,
+  );
+
+  // skip: an armed reaper with no namespace fence would kill the host's processes.
+  it.skipIf(reaperUnfenced && !process.env.CI)(
+    "refuses the call when the temp folder cannot be emptied",
+    async () => {
+      if (reaperUnfenced) {
+        throw new Error(
+          "CI needs a PID namespace (unshare) to test reapStrays",
+        );
+      }
+      const dir = await mkdtemp(join(tmpdir(), "broods-tmp-root-"));
+      try {
+        const missing = join(dir, "missing");
+        const result = await invokeHandler(
+          `export default () => new Response("ran");`,
+          { ...LAMBDA_ENV, TMPDIR: missing },
+          0,
+          undefined,
+          { ...fencedDriver },
+        );
+
+        // The cause names a path another account may have left, so only this text goes out.
+        expect(parseFrames(result.stdout)).toEqual([
+          { t: "error", error: "mcp runner could not empty its temp folder" },
+        ]);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

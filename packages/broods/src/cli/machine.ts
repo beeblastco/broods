@@ -191,6 +191,9 @@ export async function runMachineDaemon(
         mcp,
       );
       if (options.signal.aborted) return;
+      if (closed.reason === MACHINE_CLOSE.registered.reason) {
+        throw new Error(registeredRefusal(options.sandbox));
+      }
       if (FATAL_CLOSE_CODES.has(closed.code)) {
         throw new Error(
           closed.reason || `core closed the socket (${closed.code})`,
@@ -507,4 +510,9 @@ function serveOnce(
     socket.onerror = (): void => finish(1006, "connection failed");
     socket.onclose = (event): void => finish(event.code, event.reason);
   });
+}
+
+// Why a login cannot connect a computer registered with setup, and what to run on it instead.
+function registeredRefusal(sandbox: string): string {
+  return `${sandbox} is registered with \`broods machine setup\`, so only its background service connects, not \`broods machine ${sandbox}\`. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it. To change what it serves, such as --computer, run \`broods machine setup ${sandbox}\` there again: it resets every option you leave out, except --agents.`;
 }

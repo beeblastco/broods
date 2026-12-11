@@ -19,10 +19,14 @@ test("this project leads each resource, and its piece of the bar is its share of
   await expect(sandbox).toContainText("129.8 h");
   await expect(sandbox).toContainText("65%");
 
-  const track = (await sandbox.locator("div.bg-muted").boundingBox())!;
-  const used = (await sandbox.locator("div.bg-muted > div").boundingBox())!;
+  const track = (await sandbox
+    .locator("div[class~='bg-foreground/10']")
+    .boundingBox())!;
+  const used = (await sandbox
+    .locator("div[class~='bg-foreground/10'] > div")
+    .boundingBox())!;
   const own = (await sandbox
-    .locator("div.bg-muted > div > div")
+    .locator("div[class~='bg-foreground/10'] > div > div")
     .first()
     .boundingBox())!;
   expect(used.width / track.width).toBeCloseTo(0.649, 1);

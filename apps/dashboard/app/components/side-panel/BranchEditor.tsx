@@ -14,12 +14,14 @@ export function BranchEditor({
   title,
   value,
   onSave,
+  locked = false,
 }: {
   title: string;
   value: unknown;
   onSave: (parsed: unknown) => Promise<void> | void;
+  locked?: boolean;
 }): React.JSX.Element {
-  const { canWrite } = useOrgRole();
+  const editable = useOrgRole().canWrite && !locked;
   const serialized = useMemo(
     () =>
       value === undefined || value === null
@@ -84,7 +86,7 @@ export function BranchEditor({
         aria-describedby={error !== null ? errorId : undefined}
         rows={8}
         className="min-h-32 resize-y"
-        readOnly={!canWrite}
+        readOnly={!editable}
       />
       {error && (
         <p id={errorId} role="alert" className="text-xs text-destructive">
@@ -92,7 +94,7 @@ export function BranchEditor({
         </p>
       )}
       <div className="flex items-center gap-2">
-        {canWrite && (
+        {editable && (
           <Button
             size="sm"
             variant="outline"

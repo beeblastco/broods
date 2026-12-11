@@ -956,6 +956,128 @@ describe("rehydrateStoredMedia", () => {
     expect(readS3BytesMock).toHaveBeenCalledTimes(4);
   });
 
+  it("keeps a cached reference to the account it arrived for", async () => {
+    await ingestInboundAttachments(
+      [{ ...imageAttachment(), fetchMetadata: { fileId: "file-private" } }],
+      { accountId: ACCOUNT, channelName: "telegram", eventId: "evt-private" },
+    );
+    const replayAs = async (accountId: string): Promise<unknown> =>
+      (
+        await rehydrateStoredMedia(
+          [storedMessage("file-private")],
+          modelConfig("openai"),
+          accountId,
+        )
+      )[0]?.content;
+
+    expect(await replayAs("acct_other")).toEqual([
+      {
+        type: "text",
+        text: "[photo.png is no longer available from telegram]",
+      },
+    ]);
+    expect(await replayAs(ACCOUNT)).toEqual([
+      { type: "image", image: PNG_BYTES, mediaType: "image/png" },
+    ]);
+  });
+
+  it("charges references to the replay budget, newest first", async () => {
+    const large = Buffer.concat([PNG_BYTES, Buffer.alloc(5 * 1024 * 1024)]);
+    const stored: ModelMessage[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      await ingestInboundAttachments(
+        [
+          {
+            ...imageAttachment(),
+            fetchData: async (): Promise<Buffer> => large,
+            fetchMetadata: { fileId: `file-budget-${i}` },
+          },
+        ],
+        { accountId: ACCOUNT, channelName: "telegram", eventId: `evt-b${i}` },
+      );
+      stored.push(storedMessage(`file-budget-${i}`));
+    }
+
+    const messages = await rehydrateStoredMedia(
+      stored,
+      modelConfig("openai"),
+      ACCOUNT,
+    );
+
+    // Each is just over 5 MiB, so three fit the 20 MiB budget and the two oldest do not.
+    expect(
+      messages.map((message): string =>
+        Array.isArray(message.content) ? message.content[0]!.type : "",
+      ),
+    ).toEqual(["text", "text", "image", "image", "image"]);
+    // The file still exists, so the note names the limit instead of calling it gone.
+    expect(messages[0]!.content).toEqual([
+      {
+        type: "text",
+        text: "[photo.png is over this turn's attachment limit and is not shown]",
+      },
+    ]);
+  });
+
+  it("shows every reference of the newest message, whatever the budget", async () => {
+    const large = Buffer.concat([PNG_BYTES, Buffer.alloc(5 * 1024 * 1024)]);
+    const fileIds = [0, 1, 2, 3, 4].map((i): string => `file-own-${i}`);
+    for (const fileId of fileIds) {
+      await ingestInboundAttachments(
+        [
+          {
+            ...imageAttachment(),
+            fetchData: async (): Promise<Buffer> => large,
+            fetchMetadata: { fileId: fileId },
+          },
+        ],
+        {
+          accountId: ACCOUNT,
+          channelName: "telegram",
+          eventId: `evt-${fileId}`,
+        },
+      );
+    }
+
+    // A queued message is replayed from its references, and 25 MiB of them is over the budget.
+    const [queued] = await rehydrateStoredMedia(
+      [storedMessage(...fileIds)],
+      modelConfig("openai"),
+      ACCOUNT,
+    );
+
+    expect(
+      Array.isArray(queued!.content)
+        ? queued!.content.map((part): string => part.type)
+        : [],
+    ).toEqual(["image", "image", "image", "image", "image"]);
+  });
+
+  it("counts references toward the replayed image limit", async () => {
+    const stored: ModelMessage[] = [];
+    for (let i = 0; i < 21; i += 1) {
+      await ingestInboundAttachments(
+        [{ ...imageAttachment(), fetchMetadata: { fileId: `file-n${i}` } }],
+        { accountId: ACCOUNT, channelName: "telegram", eventId: `evt-n${i}` },
+      );
+      stored.push(storedMessage(`file-n${i}`));
+    }
+
+    const messages = await rehydrateStoredMedia(
+      stored,
+      modelConfig("openai"),
+      ACCOUNT,
+    );
+
+    // One over the limit of 20 omits a whole batch of 10, oldest first.
+    expect(
+      messages.filter(
+        (message): boolean =>
+          Array.isArray(message.content) && message.content[0]!.type === "text",
+      ),
+    ).toHaveLength(10);
+  });
+
   it("leaves a conversation with no references untouched", async () => {
     const messages = [
       {
@@ -1413,16 +1535,14 @@ function storageWithWorkspace(): Storage {
   } as never;
 }
 
-function storedMessage(fileId: string): ModelMessage {
+function storedMessage(...fileIds: string[]): ModelMessage {
   return {
     role: "user",
-    content: [
-      {
-        type: "image",
-        image: `broods-media://telegram/photo.png?fileId=${fileId}&mediaType=image%2Fpng&type=image`,
-        mediaType: "image/png",
-      },
-    ],
+    content: fileIds.map((fileId): ImagePart => ({
+      type: "image",
+      image: `broods-media://telegram/photo.png?fileId=${fileId}&mediaType=image%2Fpng&type=image`,
+      mediaType: "image/png",
+    })),
   };
 }
 
