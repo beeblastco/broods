@@ -236,10 +236,16 @@ private def reserved (request : Json) : Prog (Option Json) := do
   let some id ← reservedId request | return none
   return some (← Prog.effect "this.#client.sandboxes.get" [id])
 
-/-- `WorkdirSandboxExecutor.suspend` and `resume`. -/
+/-- `WorkdirSandboxExecutor.suspend`. -/
 private def workdirToggle (label : String) (call : Json) : Prog Json := do
   if let some _ ← reserved (Twin.callArg call 0) then
     let _ ← Prog.effect label
+  return undef
+
+/-- `WorkdirSandboxExecutor.resume`. -/
+private def workdirResume (call : Json) : Prog Json := do
+  if let some sandbox ← reserved (Twin.callArg call 0) then
+    let _ ← Prog.effect "resumeWithClock" [sandbox]
   return undef
 
 /-- `WorkdirSandboxExecutor.snapshot`. -/
@@ -753,7 +759,7 @@ def twins : List Spec.Twin :=
    Twin.traced (core ++ "shared/sandbox-sizes.ts#resolveSandboxSpecs") resolveSandboxSpecs,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.snapshot") workdirSnapshot,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.suspend") (workdirToggle "sandbox.pause"),
-   Twin.traced (workdir ++ "WorkdirSandboxExecutor.resume") (workdirToggle "sandbox.resume"),
+   Twin.traced (workdir ++ "WorkdirSandboxExecutor.resume") workdirResume,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.getInstanceInfo") workdirInstanceInfo,
    Twin.traced (workdir ++ "workdirRecordError") workdirRecordError,
    Twin.traced (workdirDriver ++ "readFile") workdirReadFile,

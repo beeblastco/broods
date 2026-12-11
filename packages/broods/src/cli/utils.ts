@@ -1,9 +1,8 @@
-import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
+import type { Interface, ReadLineOptions } from "node:readline/promises";
 import { Writable } from "node:stream";
 import {
   gatewayUrlForDashboard,
@@ -162,7 +161,7 @@ export async function requireAuth(baseUrl?: string): Promise<StoredAuthConfig> {
 
 export async function promptConfirm(question: string): Promise<boolean> {
   if (!input.isTTY) return false;
-  const rl = createInterface({ input: input, output: output });
+  const rl = await openReadline({ input: input, output: output });
   try {
     const answer = (await rl.question(`${question} [y/N] `))
       .trim()
@@ -182,18 +181,18 @@ export async function promptSecret(
   label: string,
   options: { optional?: boolean } = {},
 ): Promise<string> {
-  output.write(`${label}: `);
   const muted = new Writable({
     write: (_chunk, _encoding, callback): void => callback(),
   });
   const terminal = input.isTTY === true;
-  const rl = createInterface({
+  const rl = await openReadline({
     input: input,
     output: muted,
     terminal: terminal,
     // A CRLF split across two pipe chunks is one line break, however late the LF.
     crlfDelay: Infinity,
   });
+  output.write(`${label}: `);
   try {
     const lines: string[] = [];
     for await (const line of rl) {
@@ -240,7 +239,7 @@ export async function promptSelect<T>(
     fallback === undefined
       ? `Choose 1-${options.length}: `
       : `Choose 1-${options.length} [${fallback + 1}]: `;
-  const rl = createInterface({ input: input, output: output });
+  const rl = await openReadline({ input: input, output: output });
   try {
     for (;;) {
       const answer = (await rl.question(question)).trim();
@@ -268,7 +267,7 @@ export async function promptSelectOrText<T extends object>(
   });
 
   const range = options.length > 0 ? `Choose 1-${options.length}, or ` : "";
-  const rl = createInterface({ input: input, output: output });
+  const rl = await openReadline({ input: input, output: output });
   try {
     const answer = (
       await rl.question(`${range}${freeText.hint} [${freeText.defaultValue}]: `)
@@ -291,7 +290,7 @@ export async function promptText(
   defaultValue?: string,
 ): Promise<string> {
   if (!input.isTTY) return defaultValue ?? "";
-  const rl = createInterface({ input: input, output: output });
+  const rl = await openReadline({ input: input, output: output });
   try {
     const answer = (
       await rl.question(
@@ -319,13 +318,16 @@ export function openBrowser(url: string): void {
   child.unref();
 }
 
-export function waitForCallback<T>(
+export async function waitForCallback<T>(
   expectedState: string,
   options: CallbackOptions<T>,
 ): Promise<{
   code: { callbackUrl: string; promise: Promise<T> };
   close: () => void;
 }> {
+  // Lazy: only `broods connect` waits for a provider's callback on an HTTP server.
+  const { createServer } = await import("node:http");
+
   return new Promise((resolve, reject): void => {
     const server = createServer((req, res): void => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -431,6 +433,13 @@ async function loginBaseUrl(dashboard: string): Promise<string> {
   }
 
   return stripTrailingSlash(config.base_url);
+}
+
+// Lazy: only a prompt needs readline.
+async function openReadline(options: ReadLineOptions): Promise<Interface> {
+  const { createInterface } = await import("node:readline/promises");
+
+  return createInterface(options);
 }
 
 async function pollLogin(

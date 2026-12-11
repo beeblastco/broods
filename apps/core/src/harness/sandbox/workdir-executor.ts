@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { ClientError } from "@broods/convex/model/clientError";
 import {
   Client,
@@ -780,11 +781,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const result = await sandbox.exec(
       [
         // Parallel calls after a resume would otherwise unmount each other's fresh mount.
-        `exec 9>${shellQuote(`${mountPath}.lock`)} && flock 9;`,
+        // mkdir first: an agent-isolated namespace's parent folder may not exist yet.
+        `mkdir -p ${shellQuote(posix.dirname(mountPath))} && exec 9>${shellQuote(`${mountPath}.lock`)} && flock 9;`,
         `if ! { ${freshMountScript(mountPath, now)}; }; then`,
         `fusermount -u ${quotedPath} 2>/dev/null || umount -l ${quotedPath} 2>/dev/null;`,
         `${clockScript()} 2>&1;`,
-        `mkdir -p ${quotedPath} && mount-s3 ${mountArgs} && echo ${now} > "$stamp_file";`,
+        // 9>&-: the mount-s3 daemon would otherwise inherit the lock and hold it for good.
+        `mkdir -p ${quotedPath} && mount-s3 ${mountArgs} 9>&- && echo ${now} > "$stamp_file";`,
         `fi`,
       ].join("\n"),
       {

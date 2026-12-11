@@ -142,6 +142,9 @@ export function EnvironmentVariablesPanel({
   return (
     <>
       <Section description="Environment variables for this stage.">
+        {variables === undefined && (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        )}
         {variables && variables.length === 0 && (
           <p className="text-sm text-muted-foreground">No variables yet.</p>
         )}
