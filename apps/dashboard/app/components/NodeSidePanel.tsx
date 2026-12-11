@@ -149,6 +149,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   onRequestDelete,
   onUpdateNodeLabel,
   onUpdateNodeData,
+  closing = false,
 }: {
   node: Node | null;
   /** `performance.now()` of the selecting click. */
@@ -157,6 +158,8 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   onRequestDelete: (nodeId: string) => void;
   onUpdateNodeLabel: (nodeId: string, label: string) => void;
   onUpdateNodeData: (nodeId: string, patch: Partial<BaseNodeData>) => void;
+  /** True while the panel fades out with its last node, which it still renders. */
+  closing?: boolean;
 }): React.JSX.Element {
   const nodeData = node?.data as BaseNodeData | undefined;
   const nodeType = (node?.type ?? "agent") as NodeType;
@@ -205,7 +208,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     api.agent.config.update,
   ).withOptimisticUpdate(applyAgentConfigUpdate);
   const ensureDeployment = useMutation(api.agent.deployments.ensureForStage);
-  const rotateDeployment = useMutation(api.agent.deployments.rotate);
 
   const activeDeployment =
     useQuery(
@@ -235,9 +237,13 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const [isSaving, setIsSaving] = useState(false);
 
   const [isSavingKey, setIsSavingKey] = useState(false);
-  const [deploymentApiKey, setDeploymentApiKey] = useState<string | undefined>(
-    undefined,
-  );
+  // Opening the panel or switching node starts a new opening; an older key reply never shows.
+  const [opening, setOpening] = useState(0);
+  const [generatedKey, setGeneratedKey] = useState<
+    { opening: number; key: string } | undefined
+  >(undefined);
+  const deploymentApiKey =
+    generatedKey?.opening === opening ? generatedKey.key : undefined;
   const [activeTab, setActiveTab] = useState("details");
 
   // nameSource is never undefined, so the first render syncs the name too.
@@ -252,21 +258,14 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     }
   }
 
-  const [tabSyncedNodeId, setTabSyncedNodeId] = useState(node?.id);
-  if (node?.id !== tabSyncedNodeId) {
-    setTabSyncedNodeId(node?.id);
-    setActiveTab("details");
+  const openNodeId = closing ? undefined : node?.id;
+  const [tabSyncedNodeId, setTabSyncedNodeId] = useState(openNodeId);
+  if (openNodeId !== tabSyncedNodeId) {
+    setTabSyncedNodeId(openNodeId);
+    if (openNodeId !== undefined) setActiveTab("details");
+    setOpening(opening + 1);
+    setGeneratedKey(undefined);
   }
-
-  const deploymentKeySync = activeDeployment?.endpointId ?? "";
-  const [syncedDeploymentKey, setSyncedDeploymentKey] =
-    useState(deploymentKeySync);
-  if (deploymentKeySync !== syncedDeploymentKey) {
-    setSyncedDeploymentKey(deploymentKeySync);
-    setDeploymentApiKey(undefined);
-  }
-  const resolvedDeploymentApiKey =
-    deploymentApiKey ?? stageSession ?? undefined;
 
   const nameChanged = isAgent
     ? agentConfig && editName.trim() !== agentConfig.name
@@ -313,9 +312,9 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
     if (!isConnectedToAgent) {
       return {
-        text: "Unconnected",
-        color: "bg-destructive",
-        variant: "destructive",
+        text: "Not connected",
+        color: "bg-muted-foreground",
+        variant: "secondary",
       };
     }
 
@@ -479,42 +478,26 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     [agentConfigId, updateConfig],
   );
 
-  // The plaintext comes back once: keep it so the panel can reveal it until the next rotation.
-  const ensureRuntimeKey = useCallback(
-    async (rotate: boolean) => {
-      // false tells the caller nothing was minted, so a no-op never reads as a rotation.
-      if (!isAgent || !projectId || !stageId) return false;
+  // The plaintext comes back once: keep it so the panel can show it until the panel closes.
+  const handleGenerateKey = useCallback(async (): Promise<boolean> => {
+    if (!isAgent || !projectId || !stageId) return false;
 
-      setIsSavingKey(true);
-      try {
-        const result = rotate
-          ? await rotateDeployment({
-              projectId: projectId,
-              stageId: stageId,
-            })
-          : await ensureDeployment({
-              projectId: projectId,
-              stageId: stageId,
-            });
-        if (result?.rawApiKey) {
-          setDeploymentApiKey(result.rawApiKey);
-        }
-
-        return true;
-      } finally {
-        setIsSavingKey(false);
+    const forOpening = opening;
+    setIsSavingKey(true);
+    try {
+      const result = await ensureDeployment({
+        projectId: projectId,
+        stageId: stageId,
+      });
+      if (result?.rawApiKey) {
+        setGeneratedKey({ opening: forOpening, key: result.rawApiKey });
       }
-    },
-    [isAgent, projectId, stageId, ensureDeployment, rotateDeployment],
-  );
-  const handleGenerateKey = useCallback(
-    () => ensureRuntimeKey(false),
-    [ensureRuntimeKey],
-  );
-  const handleRotateKey = useCallback(
-    () => ensureRuntimeKey(true),
-    [ensureRuntimeKey],
-  );
+
+      return true;
+    } finally {
+      setIsSavingKey(false);
+    }
+  }, [isAgent, projectId, stageId, opening, ensureDeployment]);
 
   const handleUpdateToolConfig = useCallback(
     async (toolName: string, config: Record<string, unknown> | null) => {
@@ -708,6 +691,15 @@ export const NodeSidePanel = memo(function NodeSidePanel({
         </div>
       )}
 
+      {isAgent && agentConfigId && agentConfig === null && (
+        <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
+          <p className="text-sm text-warning">
+            This agent&apos;s configuration is gone. Deploy the agent again, or
+            delete the node in Settings.
+          </p>
+        </div>
+      )}
+
       {collidesWithCode && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
           <p className="text-sm text-warning">
@@ -755,13 +747,12 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 projectId={projectId}
                 stageId={stageId}
                 activeDeployment={activeDeployment}
-                deploymentApiKey={resolvedDeploymentApiKey}
+                deploymentApiKey={deploymentApiKey}
                 editName={editName}
                 setEditName={setEditName}
                 onSaveName={handleSaveName}
                 onUpdateOutputFormat={handleUpdateOutputFormat}
                 onGenerateKey={handleGenerateKey}
-                onRotateKey={handleRotateKey}
                 isSavingKey={isSavingKey}
                 selectedProvider={selectedProvider}
                 onSaveModelSettings={handleSaveModelSettings}
@@ -797,6 +788,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 editName={editName}
                 setEditName={setEditName}
                 onSaveName={handleSaveName}
+                managedByCode={isCodeManaged}
                 onUpdateNodeData={(patch): void =>
                   onUpdateNodeData(node.id, patch)
                 }
@@ -896,6 +888,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               <ResourceConfigTab
                 nodeType={isWorkspace ? "workspace" : "sandbox"}
                 data={nodeData}
+                managedByCode={isCodeManaged}
                 onUpdateNodeData={(patch): void =>
                   onUpdateNodeData(node.id, patch)
                 }

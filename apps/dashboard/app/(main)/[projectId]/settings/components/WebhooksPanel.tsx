@@ -1,6 +1,7 @@
 "use client";
 
 // Edits write straight to `config.hooks.webhooks`, the agent config the harness delivers from.
+import { PageLink } from "@/app/components/EmptyState";
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
 import { IconTooltip } from "@/app/components/IconTooltip";
@@ -141,7 +142,8 @@ export function WebhooksPanel({
         )}
         {agents && agents.length === 0 && (
           <p className="text-sm text-muted-foreground">
-            No agents in this stage yet.
+            No agents in this stage yet. Add one on the{" "}
+            <PageLink href={`/${projectId}`}>Architecture canvas</PageLink>.
           </p>
         )}
 

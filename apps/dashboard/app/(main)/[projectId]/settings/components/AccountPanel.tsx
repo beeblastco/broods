@@ -105,6 +105,7 @@ export function AccountPanel(): React.JSX.Element {
 
       return;
     }
+    const submitted = draft;
     setIsSavingProfile(true);
     setSaveError(null);
     setSaveNotice(null);
@@ -113,7 +114,7 @@ export function AccountPanel(): React.JSX.Element {
         name: trimmedName,
         accountHandle: normalizedHandle || undefined,
       });
-      setDraft(null);
+      setDraft((current) => (current === submitted ? null : current));
       setSaveNotice("Changes saved.");
     } catch (error) {
       setSaveError(toErrorMessage(error));
@@ -207,9 +208,11 @@ export function AccountPanel(): React.JSX.Element {
               type="submit"
               size="sm"
               className={
-                isSavingProfile ? "cursor-not-allowed" : "cursor-pointer"
+                isSavingProfile || !hasProfileChanges
+                  ? "cursor-not-allowed"
+                  : "cursor-pointer"
               }
-              disabled={isSavingProfile}
+              disabled={isSavingProfile || !hasProfileChanges}
             >
               {isSavingProfile ? "Saving..." : "Save changes"}
             </Button>

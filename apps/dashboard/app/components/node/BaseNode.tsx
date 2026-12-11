@@ -132,8 +132,8 @@ export function BaseNode({
     statusColor = config.color;
     statusText = config.text;
   } else if (!isConnectedToAgent) {
-    statusColor = "bg-destructive";
-    statusText = "Unconnected";
+    statusColor = "bg-muted-foreground";
+    statusText = "Not connected";
   } else if (liveStatus) {
     statusColor = liveStatus.color;
     statusText = liveStatus.label;
@@ -145,9 +145,7 @@ export function BaseNode({
 
   const borderClass = data.proposal
     ? REMOVED_BORDER[data.proposal]
-    : !isConnectedToAgent
-      ? "border-destructive/40 hover:border-destructive/60"
-      : "border-border hover:border-foreground/25";
+    : "border-border hover:border-foreground/25";
   const stateText = stateLine(workspaceState);
   const details: Array<{ key: string; part: React.ReactNode }> = [
     { key: "subtitle", part: subtitle },
