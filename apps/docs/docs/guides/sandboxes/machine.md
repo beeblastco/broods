@@ -6,6 +6,20 @@ Your computer opens no port. `broods machine <sandbox>` holds one WebSocket to t
 
 Keep `permissionMode` on `ask`. With `bypass` the agent runs any command on your computer without asking.
 
+## Two ways to connect
+
+|                       | Terminal session         | Registered computer                                          |
+| --------------------- | ------------------------ | ------------------------------------------------------------ |
+| Start                 | `broods machine my-mac`  | `broods machine setup my-mac` once                           |
+| Connected while       | the command runs         | the computer is on: a service reconnects by itself           |
+| Signs in with         | your `broods login`      | its own key, in the Secure Enclave or TPM                    |
+| Agents it serves      | any agent that lists it  | only the agents on its list, in any stage that lists it      |
+| Check it              | the terminal output      | `broods machine status`                                      |
+| Bring it back         | run the command again    | `broods machine start`                                       |
+| Change what it serves | restart with other flags | run `setup` again with every flag you want, `--agents` aside |
+
+Pick one per sandbox name. Once a name is registered, only its service connects: `broods machine my-mac` on a login is refused, on that computer and any other. `broods machine` with no arguments shows whether this computer is registered, its service state and what to run next.
+
 ## Configure
 
 ```ts title="broods/index.ts"
@@ -65,8 +79,11 @@ It asks you to approve in the browser, registers the Mac on the account under a 
 broods machine status                  # connected or not, and how it is set up
 broods machine agents add <agentId>    # also: list, remove
 broods machine stop                    # until `broods machine start`
+broods machine start                   # after stop, or to resume a menu-bar pause
 broods machine uninstall --revoke      # remove the service, the registration and the key
 ```
+
+`broods machine` with no arguments shows this computer's service state and what to run next. A registered computer connects only through its service: `broods machine my-mac` is refused, and running `setup` again is how you change what it serves, such as adding `--computer`. Setup resets every option you leave out, so repeat the ones you want to keep. `--agents` is the exception: leave it out and the current list stays.
 
 - The key never leaves the Secure Enclave. Nothing on disk can be copied to another computer, and a Mac without an enclave is refused instead of getting a weaker key.
 - Agent commands run in the macOS sandbox with `~/.broods` blocked, so an agent's shell cannot open your `broods login`, the key file or the service's files. A command that starts its own sandbox fails inside it. `--no-sandbox` turns this off. The sandbox stops a direct read, not an agent set on getting out: commands still run as you, with your other files and programs in reach. Allow only agents you would hand a terminal to.
@@ -186,4 +203,14 @@ The daemon starts a server on its first call and keeps it running. The platform 
 
 - No workspaces. The file tools need the workspace mount, which a computer does not have. A run is refused when a workspace would inherit a machine, so give that workspace its own sandbox or `sandbox: null`. Use `bash` for files.
 - No background jobs, snapshots, suspend or resume.
-- The dashboard lists a connected computer under Sandboxes, Instances with its connection state, size, connect time, last seen time and the command that starts it. The size is the CPU count, memory and home disk the daemon reports when it connects; a daemon from an older CLI reports none, and the size shows `?` until you update and restart it. It has no image, trace or lifecycle controls.
+- The dashboard lists a connected computer under Sandboxes, Instances. Its detail panel shows the connection state, whether it is a terminal session or a registered computer, the stages and agents it serves, host, size, what it serves, connect, last seen and disconnect times, and the commands to run on that computer. The size is the CPU count, memory and home disk the daemon reports when it connects; a daemon from an older CLI reports none, and the size shows `?` until you update and restart it. It has no image, trace or lifecycle controls.
+
+## Troubleshooting
+
+| You see                                                                                                                                                    | It means                                                                       | Do                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox is registered to a computer, only its key connects`, or `my-mac is registered with broods machine setup, so only its background service connects` | The name was registered with `setup`, and a login tried to connect it.         | On that computer, `broods machine status`; `broods machine start` if it is stopped. To serve something new, such as `--computer`, run `broods machine setup my-mac` again with every option you want: it resets the ones you leave out, except `--agents`. |
+| `Already connected from another daemon (host)`                                                                                                             | Another terminal session holds the record.                                     | Stop it there, or pass `--force`.                                                                                                                                                                                                                          |
+| `No machine sandbox with that name in this account`                                                                                                        | No `machine` record has that name in this stage, or your role cannot write it. | Check the name in `broods/index.ts` and deploy the stage.                                                                                                                                                                                                  |
+| A tool call fails with `does not allow this agent`                                                                                                         | The registered computer's list does not have the agent.                        | `broods machine agents add <agentId>` on that computer.                                                                                                                                                                                                    |
+| `broods machine status` says `stopped` or `paused`                                                                                                         | The service was stopped, or paused from the menu bar.                          | `broods machine start`.                                                                                                                                                                                                                                    |

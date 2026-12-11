@@ -27,9 +27,9 @@ const FRAME_KIND_ORDER: Record<FrameKind, number> = {
 };
 
 const MCP_FRAME_LABELS: Record<McpTransport, string> = {
-  http: "MCP · url",
-  hosted: "MCP · hosted",
-  machine: "MCP · your computer",
+  http: "MCP external",
+  hosted: "MCP hosted",
+  machine: "MCP your computer",
 };
 
 export type CanvasFrame = {

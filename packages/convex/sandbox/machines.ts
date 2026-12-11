@@ -1,4 +1,4 @@
-import { v, type ObjectType } from "convex/values";
+import { v, type Infer, type ObjectType } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
@@ -20,11 +20,13 @@ const namedConnection = v.object({
   _id: v.id("machineConnections"),
   _creationTime: v.number(),
   name: v.string(),
+  // Only on a computer registered with `broods machine setup`: the agents its key serves.
+  allowedAgents: v.optional(v.array(v.string())),
 });
 
 type ConnectionRef = ObjectType<typeof connectionRef>;
 
-type NamedConnection = Doc<"machineConnections"> & { name: string };
+type NamedConnection = Infer<typeof namedConnection>;
 
 export const connected = internalMutation({
   args: {
@@ -113,8 +115,17 @@ export const listForActiveOrg = query({
       [...rows, ...accountLevel].map(
         async (row): Promise<NamedConnection | null> => {
           const config = await ctx.db.get(row.sandboxConfigId);
+          if (!config) return null;
+          const key = await ctx.db
+            .query("machineKeys")
+            .withIndex("by_sandboxConfigId", (q) =>
+              q.eq("sandboxConfigId", row.sandboxConfigId),
+            )
+            .unique();
 
-          return config ? { ...row, name: config.name } : null;
+          return key
+            ? { ...row, name: config.name, allowedAgents: key.allowedAgents }
+            : { ...row, name: config.name };
         },
       ),
     );

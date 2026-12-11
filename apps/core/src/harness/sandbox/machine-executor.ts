@@ -40,8 +40,6 @@ import { configString, mergeSandboxEnv, truncateText } from "./utils.ts";
 const COMPUTER_REPLY_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
 const MACHINE_PROOF_WINDOW_MS = 60_000;
-const REGISTERED_REASON =
-  "sandbox is registered to a computer, only its key connects";
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
 const REPLY_GRACE_MS = 5_000;
@@ -445,10 +443,10 @@ async function claimSandbox(
     return;
   }
   if (registered || current?.sandboxConfigId !== pinned) {
-    socket.close(
-      MACHINE_CLOSE.unauthorized.code,
-      registered ? REGISTERED_REASON : MACHINE_CLOSE.unauthorized.reason,
-    );
+    const refusal = registered
+      ? MACHINE_CLOSE.registered
+      : MACHINE_CLOSE.unauthorized;
+    socket.close(refusal.code, refusal.reason);
 
     return;
   }
@@ -791,7 +789,10 @@ async function revalidate(
     return;
   }
   if (registered) {
-    socket.close(MACHINE_CLOSE.unauthorized.code, REGISTERED_REASON);
+    socket.close(
+      MACHINE_CLOSE.registered.code,
+      MACHINE_CLOSE.registered.reason,
+    );
 
     return;
   }

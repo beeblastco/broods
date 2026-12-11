@@ -162,7 +162,7 @@ import {
   workspaceReadContext,
 } from "./sandbox/s3-mount.ts";
 import { channelPolicyIdentity, evaluateChannelInvoke } from "./policy.ts";
-import type { ConversationIngressEvent } from "./session.ts";
+import type { ConversationIngressEvent, RunSchedule } from "./session.ts";
 import { WORKER_QUEUE_FULL } from "./worker-queue.ts";
 import {
   conversationFilesSchema,
@@ -261,6 +261,7 @@ export interface DirectInboundEvent {
     source: Record<string, unknown>;
   };
   cronRun?: { cronId: string; runId: string };
+  schedule?: RunSchedule;
   // Absent on a rebuilt envelope: nothing is guessed.
   principalChain?: PrincipalLink[];
   // The user token's credential: in memory only, never on an envelope, ledger row or log.

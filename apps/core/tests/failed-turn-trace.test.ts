@@ -77,3 +77,31 @@ it("records a failed task on the trace id the turn's logs carry", async () => {
     "task.state": "failed",
   });
 });
+
+it("names a failed scheduled run by its schedule, minus the agent's secrets", async () => {
+  const session = new Session({
+    eventId: "event-2",
+    conversationKey: "acct:acct_1:agent:agent_1:cron:cron_1",
+    accountId: "acct_1",
+    agentId: "agent_1",
+    agentConfig: { envVars: { NOTIFY_TOKEN: "s3cret" } },
+    trigger: "cron",
+    schedule: {
+      name: "standup with s3cret",
+      expression: "cron(0 9 * * ? *)",
+      timezone: "Europe/Amsterdam",
+    },
+  });
+
+  await runWithObservabilityScope(async () => {
+    recordFailedTurn(session, Date.now() - 250, new Error("no model key"));
+  });
+
+  const [span] = exporter.getFinishedSpans();
+  expect(span?.name).toBe("agent.cron");
+  expect(span?.attributes).toMatchObject({
+    "cron.name": "standup with [redacted]",
+    "cron.schedule": "cron(0 9 * * ? *)",
+    "cron.timezone": "Europe/Amsterdam",
+  });
+});

@@ -32,6 +32,7 @@ import {
   type TaskWaitingOn,
 } from "@/app/hooks/useObservabilityStream";
 import { agentEndpointPath, resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
+import { describeSchedule } from "@/app/lib/cronSchedule";
 import { formatNumber } from "@/app/lib/formatNumber";
 import {
   formatAge,
@@ -1681,6 +1682,18 @@ function rowLabel(span: ObservabilitySpanRow): string {
     : spanLabel(span);
 }
 
+function scheduleOf(root: ObservabilitySpanRow): string | null {
+  const expression = root.attributes?.["cron.schedule"];
+  const timezone = root.attributes?.["cron.timezone"];
+
+  return root.kind === "cron" && typeof expression === "string"
+    ? describeSchedule(
+        expression,
+        typeof timezone === "string" ? timezone : undefined,
+      )
+    : null;
+}
+
 function spanKey(span: ObservabilitySpanRow): string {
   return `${span.traceId}:${span.spanId}`;
 }
@@ -1702,6 +1715,11 @@ function spanLabel(span: ObservabilitySpanRow): string {
     return typeof label === "string" ? label : span.name;
   }
   if (span.kind === "subtask") return subagentName(span);
+  if (span.kind === "cron") {
+    const name = span.attributes?.["cron.name"];
+
+    return typeof name === "string" && name ? name : "Scheduled run";
+  }
   const input = span.attributes?.["task.input"];
   if (typeof input === "string" && input) return input;
   const taskId = span.attributes?.["task.id"];
@@ -2018,8 +2036,8 @@ function ErrorRow({
     <tr
       onClick={onClick}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition-colors",
-        isSelected ? "bg-accent" : "hover:bg-accent/20",
+        "h-7.5 cursor-pointer border-b border-border/40 transition-colors",
+        isSelected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
       <td
@@ -2098,9 +2116,9 @@ function WideRow({
     <tr
       onClick={onClick}
       className={cn(
-        "border-b border-border/40 transition-colors",
+        "h-7.5 border-b border-border/40 transition-colors",
         onClick && "cursor-pointer",
-        isSelected ? "bg-accent" : onClick && "hover:bg-accent/20",
+        isSelected ? "bg-accent" : onClick && "hover:bg-accent/50",
       )}
     >
       <td
@@ -2133,7 +2151,7 @@ function RowDuration({
       : durationMs;
 
   return (
-    <td className="px-3 py-1.5 text-right font-mono whitespace-nowrap tabular-nums">
+    <td className="px-3 py-1.5 text-right whitespace-nowrap tabular-nums">
       {shownMs > 0 ? formatDuration(shownMs) : "—"}
     </td>
   );
@@ -2346,7 +2364,7 @@ function SpanLine({
   span: ObservabilitySpanRow;
 }): React.JSX.Element {
   if (isTaskRow) {
-    const name = spanLabel(span);
+    const name = span.kind === "cron" ? "scheduled run" : spanLabel(span);
 
     return (
       <span className="block min-w-0 truncate font-medium" title={name}>
@@ -2559,8 +2577,8 @@ function SpanRow({
       onClick={onClick}
       data-span-key={spanKey(span)}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition",
-        isSelected ? "bg-accent" : "hover:bg-accent/20",
+        "h-7.5 cursor-pointer border-b border-border/40 transition",
+        isSelected ? "bg-accent" : "hover:bg-accent/50",
         !isRootSpanKind(span.kind) && "text-foreground/80",
         highlighted && "animate-trace-flash",
         live && "starting:opacity-0",
@@ -2759,14 +2777,15 @@ function TaskListPane({
         rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
       )}
     >
-      <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background pr-1.5 pl-0.5">
+      <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background pr-px">
         <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 scroll-pe-(--fade-size) items-center overflow-x-auto py-1 pl-1">
           {STATUS_TABS.filter(
             (tab) => !rail || tab.status === statusFilter,
           ).map((tab) => {
-            const count = (
+            const found = statusCounts.get(tab.status) ?? 0;
+            const count = (found > 0 || countsPartial) && (
               <span className="text-muted-foreground tabular-nums">
-                {statusCounts.get(tab.status) ?? 0}
+                {found}
                 {countsPartial && "+"}
               </span>
             );
@@ -2864,7 +2883,7 @@ const TaskListRow = memo(function TaskListRow({
     <div
       className={cn(
         "flex h-7.5 items-center border-b border-border/40 text-xs transition-colors",
-        isSelected ? "bg-accent" : "hover:bg-accent/20",
+        isSelected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
       <button
@@ -2886,7 +2905,13 @@ const TaskListRow = memo(function TaskListRow({
           subagents.length === 0 && (rail ? "pr-3" : "pr-6"),
         )}
       >
-        <StatusDot tone={tone} label={tone === "ended" ? tone : status} />
+        {tone === "ok" ? (
+          <span title={status} className="relative size-2 shrink-0">
+            <span className="sr-only">{status}</span>
+          </span>
+        ) : (
+          <StatusDot tone={tone} label={tone === "ended" ? tone : status} />
+        )}
         {isSubagent && (
           <DitherAvatarSVG seed={request} size={14} className="shrink-0" />
         )}
@@ -2901,12 +2926,13 @@ const TaskListRow = memo(function TaskListRow({
                   : "shrink-0",
                 waiting
                   ? "text-needs-input"
-                  : !cause && "text-muted-foreground",
+                  : !cause &&
+                      "min-w-10 text-right text-muted-foreground tabular-nums",
               )}
             >
               {waiting ?? cause ?? age}
             </span>
-            <span className="w-13 shrink-0 text-right font-mono text-muted-foreground tabular-nums">
+            <span className="w-13 shrink-0 text-right text-muted-foreground tabular-nums">
               {formatDuration(taskDurationMs)}
             </span>
           </>
@@ -2920,7 +2946,7 @@ const TaskListRow = memo(function TaskListRow({
           aria-label={`${stackOpen ? "Hide" : "Show"} subagents (${subagents.length})`}
           title={subagents.join(", ")}
           className={cn(
-            "h-full w-6 shrink-0 cursor-pointer font-mono text-3xs tabular-nums transition-colors hover:text-foreground",
+            "h-full w-6 shrink-0 cursor-pointer text-3xs tabular-nums transition-colors hover:text-foreground",
             stackOpen ? "text-foreground" : "text-muted-foreground",
           )}
         >
@@ -2975,6 +3001,7 @@ function TaskWaterfall({
     );
   };
   const request = spanLabel(root);
+  const schedule = scheduleOf(root);
   const ancestors = chain.slice(0, -1);
   const failedRun = runs.findLast((span) => span.error);
   const run = failedRun ?? runs.at(-1) ?? root;
@@ -2998,7 +3025,7 @@ function TaskWaterfall({
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2 text-xs">
+      <div className="flex min-h-9.5 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1 text-xs">
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           {ancestors.map((ancestor) => (
             <span
@@ -3019,6 +3046,14 @@ function TaskWaterfall({
           <span className="min-w-0 truncate font-medium" title={request}>
             {request}
           </span>
+          {schedule && (
+            <span
+              className="min-w-0 truncate text-muted-foreground"
+              title={schedule}
+            >
+              {schedule}
+            </span>
+          )}
         </span>
         {[
           { found: failures, word: "failed", tone: "text-destructive" },
@@ -3114,13 +3149,15 @@ function TaskWaterfall({
                 <col className="w-19" />
                 <col className="w-(--timeline-width)" />
               </colgroup>
-              <thead className="sticky top-0 z-10 border-b border-border bg-card/95">
+              <thead className="sticky top-0 z-10 border-b border-border/60 bg-card/95">
                 <tr className="text-left text-muted-foreground">
-                  <th className="px-3 py-2 font-medium">Started</th>
-                  <th className="px-3 py-2 font-medium">Span</th>
-                  <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="px-3 py-2 text-right font-medium">Duration</th>
-                  <th className="px-3 py-2">
+                  <th className="h-7.5 px-3 font-medium">Started</th>
+                  <th className="h-7.5 px-3 font-medium">Span</th>
+                  <th className="h-7.5 px-3 font-medium">Status</th>
+                  <th className="h-7.5 px-3 text-right font-medium">
+                    Duration
+                  </th>
+                  <th className="h-7.5 px-3">
                     <TimelineAxis issues={issues.all} onPick={showSpan} />
                   </th>
                 </tr>
@@ -3356,7 +3393,9 @@ function TimingChip({
   return (
     <span className="whitespace-nowrap">
       {label}{" "}
-      <span className="font-mono text-foreground/80">{formatDuration(ms)}</span>
+      <span className="text-foreground/80 tabular-nums">
+        {formatDuration(ms)}
+      </span>
     </span>
   );
 }
