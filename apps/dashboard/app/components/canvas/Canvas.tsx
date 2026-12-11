@@ -1820,6 +1820,7 @@ function CanvasInner({
             {(node) => (
               <NodeSidePanel
                 node={node}
+                closing={selectedNode === null}
                 selectedAt={selectedAt}
                 onClose={onPaneClick}
                 onRequestDelete={requestNodeDelete}
