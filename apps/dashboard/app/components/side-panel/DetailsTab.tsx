@@ -1,5 +1,6 @@
 "use client";
 
+import { PageLink } from "@/app/components/EmptyState";
 import { CopyButton } from "@/app/components/CopyButton";
 import { ChannelsSection } from "@/app/components/side-panel/ChannelsSection";
 import {
@@ -720,15 +721,12 @@ export function DetailsTab({
               )}
               <p className="text-xs text-muted-foreground">
                 {deploymentApiKey
-                  ? "Shown once. Copy it now; "
+                  ? "Copy it now. "
                   : "One per stage, shared by its agents. "}
-                See or rotate it in{" "}
-                <Link
-                  href={`/${projectId}/settings?tab=keys`}
-                  className="cursor-pointer underline underline-offset-4"
-                >
-                  Settings › Keys
-                </Link>
+                See or rotate it on{" "}
+                <PageLink href={`/${projectId}/dashboard?tab=api-key`}>
+                  Runtime key
+                </PageLink>
                 .
               </p>
             </div>

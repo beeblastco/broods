@@ -234,9 +234,13 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const [isSaving, setIsSaving] = useState(false);
 
   const [isSavingKey, setIsSavingKey] = useState(false);
-  const [deploymentApiKey, setDeploymentApiKey] = useState<string | undefined>(
-    undefined,
-  );
+  // Opening the panel or switching node starts a new opening; an older key reply never shows.
+  const [opening, setOpening] = useState(0);
+  const [generatedKey, setGeneratedKey] = useState<
+    { opening: number; key: string } | undefined
+  >(undefined);
+  const deploymentApiKey =
+    generatedKey?.opening === opening ? generatedKey.key : undefined;
   const [activeTab, setActiveTab] = useState("details");
 
   // nameSource is never undefined, so the first render syncs the name too.
@@ -255,14 +259,8 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   if (node?.id !== tabSyncedNodeId) {
     setTabSyncedNodeId(node?.id);
     setActiveTab("details");
-  }
-
-  const deploymentKeySync = activeDeployment?.endpointId ?? "";
-  const [syncedDeploymentKey, setSyncedDeploymentKey] =
-    useState(deploymentKeySync);
-  if (deploymentKeySync !== syncedDeploymentKey) {
-    setSyncedDeploymentKey(deploymentKeySync);
-    setDeploymentApiKey(undefined);
+    setOpening(opening + 1);
+    setGeneratedKey(undefined);
   }
 
   const nameChanged = isAgent
@@ -480,19 +478,22 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const handleGenerateKey = useCallback(async (): Promise<boolean> => {
     if (!isAgent || !projectId || !stageId) return false;
 
+    const forOpening = opening;
     setIsSavingKey(true);
     try {
       const result = await ensureDeployment({
         projectId: projectId,
         stageId: stageId,
       });
-      if (result?.rawApiKey) setDeploymentApiKey(result.rawApiKey);
+      if (result?.rawApiKey) {
+        setGeneratedKey({ opening: forOpening, key: result.rawApiKey });
+      }
 
       return true;
     } finally {
       setIsSavingKey(false);
     }
-  }, [isAgent, projectId, stageId, ensureDeployment]);
+  }, [isAgent, projectId, stageId, opening, ensureDeployment]);
 
   const handleUpdateToolConfig = useCallback(
     async (toolName: string, config: Record<string, unknown> | null) => {
@@ -783,6 +784,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 editName={editName}
                 setEditName={setEditName}
                 onSaveName={handleSaveName}
+                managedByCode={isCodeManaged}
                 onUpdateNodeData={(patch): void =>
                   onUpdateNodeData(node.id, patch)
                 }

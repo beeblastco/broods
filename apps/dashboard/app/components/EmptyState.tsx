@@ -7,6 +7,7 @@ import {
 } from "@/app/components/ui/tooltip";
 import { Lock } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
+import { useParams, useSearchParams } from "next/navigation";
 import type { ReactNode } from "react";
 
 export function EmptyState({
@@ -66,7 +67,6 @@ export function LockedValue({
   );
 }
 
-/** A page an empty state names, linked in its own sentence. */
 export function PageLink({
   href,
   children,
@@ -75,12 +75,19 @@ export function PageLink({
   children: ReactNode;
 }): React.JSX.Element {
   const { handlers } = useRouteIntent();
+  const { projectId } = useParams<{ projectId?: string }>();
+  const stage = useSearchParams().get("stage");
+  // A project link keeps the open stage, or it lands on the default one.
+  const target =
+    stage && projectId && href.startsWith(`/${projectId}`)
+      ? `${href}${href.includes("?") ? "&" : "?"}stage=${stage}`
+      : href;
 
   return (
     <a
-      href={href}
+      href={target}
       className="cursor-pointer text-foreground underline underline-offset-3"
-      {...handlers(href)}
+      {...handlers(target)}
     >
       {children}
     </a>
