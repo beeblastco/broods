@@ -234,9 +234,12 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const [isSaving, setIsSaving] = useState(false);
 
   const [isSavingKey, setIsSavingKey] = useState(false);
-  const [deploymentApiKey, setDeploymentApiKey] = useState<string | undefined>(
-    undefined,
-  );
+  // Tagged with its node: a key minted after the panel moved on never shows on another node.
+  const [generatedKey, setGeneratedKey] = useState<
+    { nodeId: string; key: string } | undefined
+  >(undefined);
+  const deploymentApiKey =
+    generatedKey?.nodeId === node?.id ? generatedKey?.key : undefined;
   const [activeTab, setActiveTab] = useState("details");
 
   // nameSource is never undefined, so the first render syncs the name too.
@@ -255,7 +258,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   if (node?.id !== tabSyncedNodeId) {
     setTabSyncedNodeId(node?.id);
     setActiveTab("details");
-    setDeploymentApiKey(undefined);
+    setGeneratedKey(undefined);
   }
 
   const deploymentKeySync = activeDeployment?.endpointId ?? "";
@@ -263,7 +266,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     useState(deploymentKeySync);
   if (deploymentKeySync !== syncedDeploymentKey) {
     setSyncedDeploymentKey(deploymentKeySync);
-    setDeploymentApiKey(undefined);
+    setGeneratedKey(undefined);
   }
 
   const nameChanged = isAgent
@@ -479,7 +482,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
   // The plaintext comes back once: keep it so the panel can show it until the panel closes.
   const handleGenerateKey = useCallback(async (): Promise<boolean> => {
-    if (!isAgent || !projectId || !stageId) return false;
+    if (!isAgent || !projectId || !stageId || !nodeId) return false;
 
     setIsSavingKey(true);
     try {
@@ -487,13 +490,15 @@ export const NodeSidePanel = memo(function NodeSidePanel({
         projectId: projectId,
         stageId: stageId,
       });
-      if (result?.rawApiKey) setDeploymentApiKey(result.rawApiKey);
+      if (result?.rawApiKey) {
+        setGeneratedKey({ nodeId: nodeId, key: result.rawApiKey });
+      }
 
       return true;
     } finally {
       setIsSavingKey(false);
     }
-  }, [isAgent, projectId, stageId, ensureDeployment]);
+  }, [isAgent, projectId, stageId, nodeId, ensureDeployment]);
 
   const handleUpdateToolConfig = useCallback(
     async (toolName: string, config: Record<string, unknown> | null) => {

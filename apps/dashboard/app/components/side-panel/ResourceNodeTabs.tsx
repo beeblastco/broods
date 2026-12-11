@@ -492,6 +492,7 @@ export function WorkspaceResourceDetailsTab({
                 />
                 <StorageTrustFields
                   staleExternalId={auth.externalId !== undefined}
+                  disabled={managedByCode}
                   onDropExternalId={() =>
                     setStorage({
                       auth: {
@@ -540,9 +541,11 @@ export function WorkspaceResourceDetailsTab({
 
 function StorageTrustFields({
   staleExternalId,
+  disabled = false,
   onDropExternalId,
 }: {
   staleExternalId: boolean;
+  disabled?: boolean;
   onDropExternalId: () => void;
 }): React.JSX.Element {
   const loadTrust = useMutation(api.account.storageTrust.getForActiveOrg);
@@ -576,6 +579,8 @@ function StorageTrustFields({
             type="button"
             variant="outline"
             size="xs"
+            className={disabled ? "cursor-not-allowed" : "cursor-pointer"}
+            disabled={disabled}
             onClick={onDropExternalId}
           >
             Remove
