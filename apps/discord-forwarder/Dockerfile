@@ -30,7 +30,7 @@ COPY apps/core/src/shared/discord-wire.ts ./apps/core/src/shared/discord-wire.ts
 COPY apps/discord-forwarder ./apps/discord-forwarder
 RUN bun build apps/discord-forwarder/src/main.ts --compile --minify --outfile /out/discord-forwarder
 
-FROM alpine:3.22 AS runner
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000
