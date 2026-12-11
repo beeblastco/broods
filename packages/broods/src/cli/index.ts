@@ -2890,13 +2890,11 @@ async function machine(args: string[]): Promise<void> {
 
     return;
   }
-  if (sandbox === service.machineRegisteredSandbox()) {
-    throw new Error(
-      `${sandbox} is this computer, registered with \`broods machine setup\`, so it connects through its background service, not this command. \`broods machine status\` shows it and \`broods machine start\` runs it. To change what it serves, such as --computer, run \`broods machine setup ${sandbox}\` again with those options.`,
-    );
-  }
-  const { resolveMachineTarget, runMachineDaemon } =
+  const { registeredRefusal, resolveMachineTarget, runMachineDaemon } =
     await import("./machine.ts");
+  if (sandbox === service.machineRegisteredSandbox()) {
+    throw new Error(registeredRefusal(sandbox));
+  }
   loadBroodsRuntimeConfig(findProjectRoot(process.cwd()) ?? process.cwd());
   const target = resolveMachineTarget(
     {

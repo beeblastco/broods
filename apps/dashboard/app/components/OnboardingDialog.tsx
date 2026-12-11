@@ -1,6 +1,7 @@
 "use client";
 
 import { CopyButton } from "@/app/components/CopyButton";
+import { DocsLink } from "@/app/components/DocsLink";
 import { Button } from "@/app/components/ui/button";
 import {
   Dialog,
@@ -11,7 +12,7 @@ import {
 } from "@/app/components/ui/dialog";
 import { Input } from "@/app/components/ui/input";
 import { cn } from "@/app/lib/utils";
-import { ArrowUpRight, Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 // The starter agent reads env("OPENAI_API_KEY"); `broods dev` pushes it from .env.local.
@@ -175,26 +176,6 @@ function CommandBlock({ commands }: { commands: string[] }): React.JSX.Element {
         <CopyButton value={commands.join("\n")} label="commands" />
       </div>
     </div>
-  );
-}
-
-function DocsLink({
-  href,
-  children,
-}: {
-  href: string;
-  children: ReactNode;
-}): React.JSX.Element {
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-foreground underline decoration-muted-foreground/60 underline-offset-4 transition-colors hover:decoration-foreground"
-    >
-      {children}
-      <ArrowUpRight className="size-3" />
-    </a>
   );
 }
 

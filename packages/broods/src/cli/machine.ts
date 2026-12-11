@@ -67,6 +67,11 @@ export interface MachineDaemonOptions {
   signal: AbortSignal;
 }
 
+/** Why a login cannot connect a computer registered with setup, and what to run on it instead. */
+export function registeredRefusal(sandbox: string): string {
+  return `${sandbox} is registered with \`broods machine setup\`, so only its background service connects, not \`broods machine ${sandbox}\`. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it. To change what it serves, such as --computer, run \`broods machine setup ${sandbox}\` there again with those options.`;
+}
+
 /** Falls back to the remembered target only when no flag, env or project folder names a project. */
 export function resolveMachineTarget(
   found: Partial<StoredMachineTarget>,
@@ -192,9 +197,7 @@ export async function runMachineDaemon(
       );
       if (options.signal.aborted) return;
       if (closed.reason === MACHINE_CLOSE.registered.reason) {
-        throw new Error(
-          `${options.sandbox} was registered with \`broods machine setup\`, so only its background service connects. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it.`,
-        );
+        throw new Error(registeredRefusal(options.sandbox));
       }
       if (FATAL_CLOSE_CODES.has(closed.code)) {
         throw new Error(

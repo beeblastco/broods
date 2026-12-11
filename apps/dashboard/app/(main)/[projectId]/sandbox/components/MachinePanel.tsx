@@ -2,10 +2,12 @@
 
 import { CopyButton } from "@/app/components/CopyButton";
 import { DetailPanel } from "@/app/components/DetailSplit";
+import { DocsLink } from "@/app/components/DocsLink";
 import {
   isRegisteredMachine,
   MACHINE_STATE_LABEL,
-  machineSetupCommand,
+  machineFlags,
+  machineStartCommand,
   machineState,
   type MachineConnection,
 } from "@/app/lib/machineConnection";
@@ -25,6 +27,12 @@ type Agent = Pick<Doc<"agents">, "_id" | "name">;
 interface MachineCommand {
   command: string;
   purpose: string;
+}
+
+interface MachineMode {
+  runsAs: string;
+  hint: string;
+  commands: MachineCommand[];
 }
 
 export function MachinePanel({
@@ -48,9 +56,7 @@ export function MachinePanel({
     ...machine.mcp.map((server): string => `mcp: ${server}`),
   ];
   const host = [machine.hostname, machine.platform].filter(Boolean).join(" · ");
-  const commands = registered
-    ? serviceCommands(machine)
-    : terminalCommands(machine);
+  const mode = registered ? serviceMode(machine) : terminalMode(machine);
 
   return (
     <DetailPanel
@@ -69,17 +75,14 @@ export function MachinePanel({
     >
       <div className="rounded-lg border border-border bg-card px-4">
         <DetailField label="Status" value={MACHINE_STATE_LABEL[state]} />
-        <DetailField
-          label="Runs as"
-          value={
-            registered
-              ? "Background service, its own key"
-              : "Terminal session, your login"
-          }
-        />
+        <DetailField label="Runs as" value={mode.runsAs} />
         <DetailField
           label="Stages"
-          value={registered ? "Any stage whose agents list it" : "This stage"}
+          value={
+            machine.stageId === undefined
+              ? "Any stage whose agents list it"
+              : "This stage"
+          }
         />
         {registered && (
           <DetailField
@@ -119,20 +122,10 @@ export function MachinePanel({
           On that computer
         </h4>
         <p className="mt-1 text-xs text-muted-foreground">
-          {registered
-            ? "It connects by itself after a restart or a network drop."
-            : "It stays connected while the command runs."}{" "}
-          <a
-            href={DOCS_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="cursor-pointer text-foreground underline underline-offset-2"
-          >
-            Machine guide
-          </a>
+          {mode.hint} <DocsLink href={DOCS_URL}>Machine guide</DocsLink>
         </p>
         <div className="mt-2 flex flex-col gap-2">
-          {commands.map(({ command, purpose }): React.JSX.Element => (
+          {mode.commands.map(({ command, purpose }): React.JSX.Element => (
             <div key={command}>
               <div className="text-2xs text-muted-foreground">{purpose}</div>
               <div className="mt-1 flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
@@ -158,34 +151,46 @@ function allowedAgentNames(ids: string[], agents: Agent[]): string {
   return ids.map((id): string => names.get(id) ?? id).join(", ");
 }
 
-function serviceCommands(machine: MachineConnection): MachineCommand[] {
-  return [
-    { command: "broods machine status", purpose: "Check the service" },
-    {
-      command: "broods machine start",
-      purpose: "Start it after stop, or resume a pause",
-    },
-    {
-      command: "broods machine agents add <agentId>",
-      purpose: "Let an agent use it",
-    },
-    {
-      command: machineSetupCommand(machine.name, machine, true),
-      purpose: "Change what it serves",
-    },
-  ];
+function serviceMode(machine: MachineConnection): MachineMode {
+  return {
+    runsAs: "Background service, its own key",
+    hint: "It connects by itself after a restart or a network drop.",
+    commands: [
+      { command: "broods machine status", purpose: "Check the service" },
+      {
+        command: machineStartCommand(machine.name, machine),
+        purpose: "Start it after stop, or resume a pause",
+      },
+      {
+        command: "broods machine agents add <agentId>",
+        purpose: "Let an agent use it",
+      },
+      {
+        command: [
+          "broods machine setup",
+          machine.name,
+          ...machineFlags(machine),
+        ].join(" "),
+        purpose: "Change what it serves",
+      },
+    ],
+  };
 }
 
-function terminalCommands(machine: MachineConnection): MachineCommand[] {
-  return [
-    {
-      command: machineSetupCommand(machine.name, machine, false),
-      purpose: "Connect it again",
-    },
-    {
-      command: "broods machine setup <new-name>",
-      purpose:
-        "Keep a computer connected without a terminal, under a name of its own",
-    },
-  ];
+function terminalMode(machine: MachineConnection): MachineMode {
+  return {
+    runsAs: "Terminal session, your login",
+    hint: "It stays connected while the command runs.",
+    commands: [
+      {
+        command: machineStartCommand(machine.name, machine),
+        purpose: "Connect it again",
+      },
+      {
+        command: "broods machine setup <new-name>",
+        purpose:
+          "Keep a computer connected without a terminal, under a name of its own",
+      },
+    ],
+  };
 }

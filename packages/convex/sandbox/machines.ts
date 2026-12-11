@@ -1,4 +1,4 @@
-import { v, type ObjectType } from "convex/values";
+import { v, type Infer, type ObjectType } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
@@ -26,10 +26,7 @@ const namedConnection = v.object({
 
 type ConnectionRef = ObjectType<typeof connectionRef>;
 
-type NamedConnection = Doc<"machineConnections"> & {
-  name: string;
-  allowedAgents?: string[];
-};
+type NamedConnection = Infer<typeof namedConnection>;
 
 export const connected = internalMutation({
   args: {
@@ -114,20 +111,22 @@ export const listForActiveOrg = query({
           .eq("stageId", undefined),
       )
       .take(100);
+    const keys = await ctx.db
+      .query("machineKeys")
+      .withIndex("by_accountId", (q) => q.eq("accountId", account._id))
+      .take(200);
+    const allowed = new Map(
+      keys.map((key) => [key.sandboxConfigId, key.allowedAgents]),
+    );
     const named = await Promise.all(
       [...rows, ...accountLevel].map(
         async (row): Promise<NamedConnection | null> => {
           const config = await ctx.db.get(row.sandboxConfigId);
           if (!config) return null;
-          const key = await ctx.db
-            .query("machineKeys")
-            .withIndex("by_sandboxConfigId", (q) =>
-              q.eq("sandboxConfigId", row.sandboxConfigId),
-            )
-            .unique();
+          const allowedAgents = allowed.get(row.sandboxConfigId);
 
-          return key
-            ? { ...row, name: config.name, allowedAgents: key.allowedAgents }
+          return allowedAgents
+            ? { ...row, name: config.name, allowedAgents: allowedAgents }
             : { ...row, name: config.name };
         },
       ),

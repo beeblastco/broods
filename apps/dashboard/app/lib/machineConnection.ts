@@ -32,20 +32,14 @@ export function isRegisteredMachine(
   return connection?.allowedAgents !== undefined;
 }
 
-/** `broods machine [setup] <name>` with the flags the computer last connected with. */
-export function machineSetupCommand(
-  name: string,
+/** The flags the computer last connected with, to repeat on `broods machine [setup] <name>`. */
+export function machineFlags(
   connection: MachineConnection | null | undefined,
-  setup: boolean,
-): string {
-  const flags = [
+): string[] {
+  return [
     ...(connection?.computer ? ["--computer"] : []),
     ...(connection?.mcp.length ? ["--mcp <file>"] : []),
   ];
-
-  return ["broods machine", ...(setup ? ["setup"] : []), name, ...flags].join(
-    " ",
-  );
 }
 
 /** A registered computer's service comes back with `start`; any other runs in a terminal. */
@@ -55,7 +49,7 @@ export function machineStartCommand(
 ): string {
   return isRegisteredMachine(connection)
     ? "broods machine start"
-    : machineSetupCommand(name, connection, false);
+    : ["broods machine", name, ...machineFlags(connection)].join(" ");
 }
 
 export function machineState(

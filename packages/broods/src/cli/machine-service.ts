@@ -813,7 +813,9 @@ function serviceState(
 ): ServiceStatus["state"] | "starting" {
   if (!loaded) return "stopped";
 
-  return serviceRunning() ? (status?.state ?? "starting") : "starting";
+  const running = LINUX ? serviceRunning() : loaded;
+
+  return running ? (status?.state ?? "starting") : "starting";
 }
 
 function serviceTarget(): string {
