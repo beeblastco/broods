@@ -83,6 +83,10 @@ const DEFAULT_S3_SECRET_NAMES = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
 const AUTO_STOP_MIN_SECONDS = 30;
 const AUTO_STOP_MAX_SECONDS = 60 * 60;
 
+// workdir refuses a second resume while one runs (409), so parallel calls share it.
+// Core runs one replica, so an in-memory map sees every caller.
+const resumesInFlight = new Map<string, Promise<void>>();
+
 interface WorkdirPtyToken {
   token: string;
 }
@@ -680,7 +684,11 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         `workdir sandbox ${externalId} is ${sandbox.state}${reason ? `: ${reason}` : ""}`,
       );
     }
-    if (sandbox.state === "stopped" || sandbox.state === "standby") {
+    if (
+      sandbox.state === "stopped" ||
+      sandbox.state === "standby" ||
+      resumesInFlight.has(sandbox.id)
+    ) {
       await resumeWithClock(sandbox);
     }
 
@@ -912,17 +920,27 @@ function mapWorkdirState(state: unknown): SandboxInstanceInfo["state"] {
 // A resumed guest's clock stays where it stopped and the image runs no time sync,
 // so S3 refuses every request mount-s3 signs with it (RequestTimeTooSkewed).
 // Best effort: a throw here would reach #acquireWithState, which deletes a "gone" sandbox.
-async function resumeWithClock(sandbox: Sandbox): Promise<void> {
-  await sandbox.resume();
-  try {
-    const result = await sandbox.exec(clockScript());
-    if (result.exit_code !== 0) throw new Error(result.stderr || result.stdout);
-  } catch (error) {
-    logWarn("workdir sandbox clock sync failed", {
-      sandboxId: sandbox.id,
-      error: toErrorMessage(error),
-    });
-  }
+function resumeWithClock(sandbox: Sandbox): Promise<void> {
+  const pending = resumesInFlight.get(sandbox.id);
+  if (pending) return pending;
+  const resume = (async (): Promise<void> => {
+    await sandbox.resume();
+    try {
+      const result = await sandbox.exec(clockScript());
+      if (result.exit_code !== 0)
+        throw new Error(result.stderr || result.stdout);
+    } catch (error) {
+      logWarn("workdir sandbox clock sync failed", {
+        sandboxId: sandbox.id,
+        error: toErrorMessage(error),
+      });
+    }
+  })().finally((): void => {
+    resumesInFlight.delete(sandbox.id);
+  });
+  resumesInFlight.set(sandbox.id, resume);
+
+  return resume;
 }
 
 function clockScript(): string {
