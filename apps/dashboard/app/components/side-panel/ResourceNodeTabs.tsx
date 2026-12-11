@@ -573,7 +573,10 @@ function StorageTrustFields({
         <div className="flex items-center justify-between gap-3">
           <p className="text-2xs text-warning">
             This workspace sets its own external id, which is no longer
-            accepted. Remove it and trust the id below instead.
+            accepted.{" "}
+            {disabled
+              ? "Remove it in code and trust the id below instead."
+              : "Remove it and trust the id below instead."}
           </p>
           <Button
             type="button"

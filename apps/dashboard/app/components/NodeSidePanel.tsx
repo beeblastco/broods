@@ -234,7 +234,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const [isSaving, setIsSaving] = useState(false);
 
   const [isSavingKey, setIsSavingKey] = useState(false);
-  // Each open of the panel is one opening; a key answered after it closed never shows.
+  // Opening the panel or switching node starts a new opening; an older key reply never shows.
   const [opening, setOpening] = useState(0);
   const [generatedKey, setGeneratedKey] = useState<
     { opening: number; key: string } | undefined
