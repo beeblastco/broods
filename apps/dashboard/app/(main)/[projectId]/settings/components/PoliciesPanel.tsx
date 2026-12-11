@@ -130,7 +130,7 @@ export function PoliciesPanel({
           Reusable runtime authorization policies for agents.
         </p>
       </div>
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <Toolbar>
           <SearchInput
             value={list.query}

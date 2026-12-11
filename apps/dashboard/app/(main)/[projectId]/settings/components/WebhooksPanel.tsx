@@ -201,7 +201,7 @@ export function WebhooksPanel({
           SDK read their URL and secret from environment variables.
         </p>
       </div>
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <Toolbar>
           <SearchInput
             value={list.query}

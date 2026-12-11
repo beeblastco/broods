@@ -182,7 +182,7 @@ export function EnvironmentVariablesPanel({
           Set per stage. Values stay masked until revealed.
         </p>
       </div>
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <Toolbar>
           <SearchInput
             value={list.query}
