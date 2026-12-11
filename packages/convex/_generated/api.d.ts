@@ -2014,6 +2014,7 @@ export declare const api: {
           _creationTime: number;
           _id: Id<"machineConnections">;
           accountId: Id<"accounts">;
+          allowedAgents?: Array<string>;
           computer: boolean;
           connectedAt: number;
           connectionId: string;
