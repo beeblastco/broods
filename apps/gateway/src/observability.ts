@@ -867,6 +867,7 @@ export async function* fetchTempoBackfill(
   let searchLimit = range ? limit + 1 : MAX_OBSERVABILITY_BACKFILL + 1;
   let tooMany: number | undefined;
   let tooFew = end;
+  let newestComplete: typeof summaries | undefined;
   let summaries: Array<{ traceID: string; startTimeUnixNano?: string }> = [];
   while (true) {
     url.searchParams.set("start", String(pageStart));
@@ -897,6 +898,7 @@ export async function* fetchTempoBackfill(
         break;
       } else {
         tooFew = pageStart;
+        newestComplete = matching;
         // Widen from the last hour to a day, then the whole window, until the page fills.
         if (tooMany === undefined) {
           pageStart = Math.max(start, end - (end - pageStart) * 24);
@@ -924,10 +926,16 @@ export async function* fetchTempoBackfill(
       searchLimit = limit + 1;
     }
     // Tempo 2.7 returns arbitrary matches at its limit, not the newest: bisect until they fit.
-    if (tooFew - tooMany <= 1)
+    if (tooFew - tooMany <= 1) {
+      // A page a few traces short beats an error; only the ranged path pages on.
+      if (newestComplete) {
+        summaries = newestComplete;
+        break;
+      }
       throw new Error(
         "Too many traces in one second. Narrow the query or increase the page size.",
       );
+    }
     pageStart = Math.floor((tooMany + tooFew) / 2);
   }
   const page = {

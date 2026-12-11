@@ -2383,6 +2383,17 @@ test("fetchTempoBackfill returns the newest traces when Tempo hits its search li
         3,
       ),
     ).toEqual(["new", "short1", "short0"]);
+    // Runs last 90 s, one a minute: no window holds exactly 500 that started in it.
+    const busyLongRuns = Array.from({ length: 4_000 }, (_, index) =>
+      hit(
+        `b${index}`,
+        nowS - (4_000 - index) * 60,
+        nowS - (4_000 - index) * 60 + 90,
+      ),
+    );
+    const newest = await newestIds(busyLongRuns, 500);
+    expect(newest.length).toBeGreaterThan(490);
+    expect(newest[0]).toBe("b3999");
   } finally {
     globalThis.fetch = originalFetch;
   }
