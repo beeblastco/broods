@@ -1,5 +1,6 @@
 "use client";
 
+import { PageLink } from "@/app/components/EmptyState";
 import { CopyButton } from "@/app/components/CopyButton";
 import { ChannelsSection } from "@/app/components/side-panel/ChannelsSection";
 import {
@@ -723,12 +724,9 @@ export function DetailsTab({
                   ? "Copy it now. "
                   : "One per stage, shared by its agents. "}
                 See or rotate it on{" "}
-                <Link
-                  href={`/${projectId}/dashboard?tab=api-key`}
-                  className="cursor-pointer underline underline-offset-4"
-                >
+                <PageLink href={`/${projectId}/dashboard?tab=api-key`}>
                   Runtime key
-                </Link>
+                </PageLink>
                 .
               </p>
             </div>
