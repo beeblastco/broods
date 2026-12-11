@@ -700,7 +700,8 @@ export default $config({
       name: resourceName("core-runtime", stage, region),
     });
 
-    // Sandboxes get short-lived, prefix-scoped sessions of this role, never core's own keys.
+    // Sandboxes get prefix-scoped sessions of this role; core signs presigned URLs with an
+    // unscoped one, so every sandbox assume must pass a session policy.
     const sandboxS3MountRole = new aws.iam.Role("SandboxS3MountRole", {
       name: resourceName("sandbox-s3mount", stage, region),
       assumeRolePolicy: $jsonStringify({
@@ -749,6 +750,12 @@ export default $config({
             Effect: "Allow",
             Action: ["s3:ListBucket"],
             Resource: [skillsBucketArn],
+          },
+          // Core signs hosted MCP bundle URLs with this role (src/shared/s3.ts signingClient).
+          {
+            Effect: "Allow",
+            Action: ["s3:GetObject"],
+            Resource: [`${toolBundlesBucketArn}/*`],
           },
         ],
       }),
