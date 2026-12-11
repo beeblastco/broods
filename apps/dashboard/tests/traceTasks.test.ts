@@ -203,6 +203,17 @@ describe("task search", () => {
     expect(matches("status:error nothing-here")).toBe(false);
   });
 
+  test("a run with no end span is running for 16 minutes, then under no status", () => {
+    const [group] = groupSpans([root("open", 1_000, 1_000, "running", {})]);
+    const running = parseTaskQuery("status:running");
+
+    expect(matchesTaskQuery(group, running, 1_000 + 15 * 60_000)).toBe(true);
+    expect(matchesTaskQuery(group, running, 1_000 + 17 * 60_000)).toBe(false);
+    expect(
+      matchesTaskQuery(group, parseTaskQuery(""), 1_000 + 17 * 60_000),
+    ).toBe(true);
+  });
+
   test("matches a task on what its subagents ran", () => {
     const parent = root("parent", 1_000, 9_000, "ok", { "task.id": TASK_ID });
     const subagent = root("sub", 2_000, 5_000, "ok", {

@@ -399,7 +399,7 @@ const TIMELINE_WIDTH = "clamp(22cqw, 100cqw - 33.25rem, 40cqw)";
 // Values arrive lowercased.
 const QUERY_MATCHERS: Record<
   TaskQueryField,
-  (group: SpanGroup, value: string) => boolean
+  (group: SpanGroup, value: string, now: number) => boolean
 > = {
   agent: (group, value) =>
     allSpans(group).some(
@@ -424,8 +424,8 @@ const QUERY_MATCHERS: Record<
           : span.error.toLowerCase().includes(value)),
     ),
   // A run that lost its end span is drawn as ended, so it is under no status.
-  status: (group, value) =>
-    STATUS_ALIASES[value] === group.status && groupTone(group) !== "ended",
+  status: (group, value, now) =>
+    STATUS_ALIASES[value] === group.status && groupTone(group, now) !== "ended",
   tool: (group, value) =>
     allSpans(group).some(
       (span) =>
@@ -662,18 +662,14 @@ export function TracingPanel({
       if (root.startTimeMs < bounds.from || root.startTimeMs > bounds.to) {
         continue;
       }
-      if (!matchesTaskQuery(group, anyStatus)) continue;
+      if (!matchesTaskQuery(group, anyStatus, now)) continue;
       counts.set(null, (counts.get(null) ?? 0) + 1);
       // On the rows' clock, so a run counts as running exactly while its dot says so.
-      const tone = groupTone(group, now);
-      if (tone !== "ended") {
+      if (groupTone(group, now) !== "ended") {
         counts.set(group.status, (counts.get(group.status) ?? 0) + 1);
       }
       if (
-        statuses.every(
-          ({ value }) =>
-            tone !== "ended" && STATUS_ALIASES[value] === group.status,
-        )
+        statuses.every(({ value }) => QUERY_MATCHERS.status(group, value, now))
       ) {
         matched.push(group);
       }
@@ -1236,10 +1232,14 @@ export function failureCause(group: SpanGroup): string | null {
     : error;
 }
 
-export function matchesTaskQuery(group: SpanGroup, query: TaskQuery): boolean {
+export function matchesTaskQuery(
+  group: SpanGroup,
+  query: TaskQuery,
+  now = Date.now(),
+): boolean {
   if (
     !query.fields.every(({ field, value }) =>
-      QUERY_MATCHERS[field](group, value),
+      QUERY_MATCHERS[field](group, value, now),
     )
   ) {
     return false;
