@@ -663,10 +663,14 @@ export function TracingPanel({
         continue;
       }
       if (!matchesTaskQuery(group, anyStatus, now)) continue;
-      counts.set(null, (counts.get(null) ?? 0) + 1);
-      // On the rows' clock, so a run counts as running exactly while its dot says so.
-      if (groupTone(group, now) !== "ended") {
-        counts.set(group.status, (counts.get(group.status) ?? 0) + 1);
+      // Through the tab's own matcher, so a count is what its tab lists.
+      for (const tab of STATUS_TABS) {
+        if (
+          tab.token === null ||
+          QUERY_MATCHERS.status(group, tab.token, now)
+        ) {
+          counts.set(tab.status, (counts.get(tab.status) ?? 0) + 1);
+        }
       }
       if (
         statuses.every(({ value }) => QUERY_MATCHERS.status(group, value, now))
@@ -1256,11 +1260,13 @@ export function withStatusFilter(filter: string, token: string | null): string {
   const kept = splitTokens(filter).filter(
     (word) => !word.toLowerCase().startsWith("status:"),
   );
-  // First, since the search box stops making chips at the first free word. The trailing
-  // space makes a chip of a token that stands alone.
+  // First, since the search box stops making chips at the first free word.
   const next = token === null ? kept : [`status:${token}`, ...kept];
+  // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
+  // ending: a space added after an unfinished quote would become part of its value.
+  const finished = kept.length === 0 ? token !== null : /\s$/.test(filter);
 
-  return next.length > 0 ? `${next.join(" ")} ` : "";
+  return `${next.join(" ")}${finished ? " " : ""}`;
 }
 
 export function taskChannel(root: ObservabilitySpanRow): string {
@@ -2854,7 +2860,7 @@ const TaskListRow = memo(function TaskListRow({
           subagents.length === 0 && (rail ? "pr-3" : "pr-6"),
         )}
       >
-        <StatusDot tone={tone} label={status} />
+        <StatusDot tone={tone} label={tone === "ended" ? tone : status} />
         {isSubagent && (
           <DitherAvatarSVG seed={request} size={14} className="shrink-0" />
         )}

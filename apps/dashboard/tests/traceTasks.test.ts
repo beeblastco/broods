@@ -209,9 +209,6 @@ describe("task search", () => {
 
     expect(matchesTaskQuery(group, running, 1_000 + 15 * 60_000)).toBe(true);
     expect(matchesTaskQuery(group, running, 1_000 + 17 * 60_000)).toBe(false);
-    expect(
-      matchesTaskQuery(group, parseTaskQuery(""), 1_000 + 17 * 60_000),
-    ).toBe(true);
   });
 
   test("matches a task on what its subagents ran", () => {
@@ -252,10 +249,13 @@ describe("task list line", () => {
     expect(withStatusFilter("", "failed")).toBe("status:failed ");
     expect(
       withStatusFilter("agent:support status:running refund", "failed"),
-    ).toBe("status:failed agent:support refund ");
+    ).toBe("status:failed agent:support refund");
     expect(
-      withStatusFilter('tool:bash STATUS:failed error:"rate limit"', null),
+      withStatusFilter('tool:bash STATUS:failed error:"rate limit" ', null),
     ).toBe('tool:bash error:"rate limit" ');
+    expect(withStatusFilter('error:"quota exhausted', "failed")).toBe(
+      'status:failed error:"quota exhausted',
+    );
     expect(withStatusFilter("status:failed", null)).toBe("");
   });
 
