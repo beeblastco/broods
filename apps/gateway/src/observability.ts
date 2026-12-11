@@ -872,7 +872,14 @@ export async function* fetchTempoBackfill(
   while (true) {
     url.searchParams.set("start", String(pageStart));
     url.searchParams.set("limit", String(searchLimit));
-    const response = await fetch(url.toString(), { signal: searchBudget });
+    let response: Response;
+    try {
+      response = await fetch(url.toString(), { signal: searchBudget });
+    } catch (error) {
+      if (!searchBudget.aborted || !newestComplete?.length) throw error;
+      summaries = newestComplete;
+      break;
+    }
     if (!response.ok)
       throw new Error(`Tempo search failed with HTTP ${response.status}`);
     const body = (await response.json()) as {
@@ -928,7 +935,7 @@ export async function* fetchTempoBackfill(
     // Tempo 2.7 returns arbitrary matches at its limit, not the newest: bisect until they fit.
     if (tooFew - tooMany <= 1) {
       // A page a few traces short beats an error; only the ranged path pages on.
-      if (newestComplete) {
+      if (newestComplete?.length) {
         summaries = newestComplete;
         break;
       }
