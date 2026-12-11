@@ -1682,7 +1682,6 @@ function rowLabel(span: ObservabilitySpanRow): string {
     : spanLabel(span);
 }
 
-// A scheduled run's cadence in words, from what core records on its root span.
 function scheduleOf(root: ObservabilitySpanRow): string | null {
   const expression = root.attributes?.["cron.schedule"];
   const timezone = root.attributes?.["cron.timezone"];
@@ -2037,7 +2036,7 @@ function ErrorRow({
     <tr
       onClick={onClick}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition-colors",
+        "h-7.5 cursor-pointer border-b border-border/40 transition-colors",
         isSelected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
@@ -2117,7 +2116,7 @@ function WideRow({
     <tr
       onClick={onClick}
       className={cn(
-        "border-b border-border/40 transition-colors",
+        "h-7.5 border-b border-border/40 transition-colors",
         onClick && "cursor-pointer",
         isSelected ? "bg-accent" : onClick && "hover:bg-accent/50",
       )}
@@ -2906,12 +2905,12 @@ const TaskListRow = memo(function TaskListRow({
           subagents.length === 0 && (rail ? "pr-3" : "pr-6"),
         )}
       >
-        {tone === "ok" || tone === "ended" ? (
-          <span className="size-2 shrink-0">
-            <span className="sr-only">{tone === "ended" ? tone : status}</span>
+        {tone === "ok" ? (
+          <span className="relative size-2 shrink-0">
+            <span className="sr-only">{status}</span>
           </span>
         ) : (
-          <StatusDot tone={tone} label={status} />
+          <StatusDot tone={tone} label={tone === "ended" ? tone : status} />
         )}
         {isSubagent && (
           <DitherAvatarSVG seed={request} size={14} className="shrink-0" />
@@ -2928,7 +2927,7 @@ const TaskListRow = memo(function TaskListRow({
                 waiting
                   ? "text-needs-input"
                   : !cause &&
-                      "w-10 text-right text-muted-foreground tabular-nums",
+                      "min-w-10 text-right text-muted-foreground tabular-nums",
               )}
             >
               {waiting ?? cause ?? age}
@@ -2947,7 +2946,7 @@ const TaskListRow = memo(function TaskListRow({
           aria-label={`${stackOpen ? "Hide" : "Show"} subagents (${subagents.length})`}
           title={subagents.join(", ")}
           className={cn(
-            "h-full w-6 shrink-0 cursor-pointer font-mono text-3xs tabular-nums transition-colors hover:text-foreground",
+            "h-full w-6 shrink-0 cursor-pointer text-3xs tabular-nums transition-colors hover:text-foreground",
             stackOpen ? "text-foreground" : "text-muted-foreground",
           )}
         >
@@ -3048,7 +3047,12 @@ function TaskWaterfall({
             {request}
           </span>
           {schedule && (
-            <span className="shrink-0 text-muted-foreground">{schedule}</span>
+            <span
+              className="min-w-0 truncate text-muted-foreground"
+              title={schedule}
+            >
+              {schedule}
+            </span>
           )}
         </span>
         {[
@@ -3389,7 +3393,9 @@ function TimingChip({
   return (
     <span className="whitespace-nowrap">
       {label}{" "}
-      <span className="font-mono text-foreground/80">{formatDuration(ms)}</span>
+      <span className="text-foreground/80 tabular-nums">
+        {formatDuration(ms)}
+      </span>
     </span>
   );
 }

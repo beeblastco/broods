@@ -4,6 +4,7 @@ import { formatDuration } from "../app/lib/formatTime";
 describe("formatDuration", () => {
   test("picks the unit a span or run row reads best in", () => {
     expect(formatDuration(812)).toBe("812ms");
+    expect(formatDuration(999.6)).toBe("1.0s");
     expect(formatDuration(4_100)).toBe("4.1s");
     expect(formatDuration(9_960)).toBe("10s");
     expect(formatDuration(27_150)).toBe("27s");
