@@ -959,6 +959,7 @@ private def directSession (call : Json) : Prog Json := do
     (["endpointId", "projectSlug", "stageSlug", "ownerGeneration"].map fun k => (k, field event k)) ++
     [("channelActions", if actions == .null then Twin.undefinedJson else actions),
      ("trigger", if truthy (field event "cronRun") then .str "cron" else Twin.undefinedJson),
+     ("schedule", field event "schedule"),
      ("principal", principal), ("userCredential", field event "userCredential")])]
 
 private def settleFailedIngressAndDrain (call : Json) : Prog Json := do
@@ -1033,7 +1034,10 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   let events ← Prog.effect "withScheduledRunContext" [job, firedAt]
   return spread (obj [("accountId", account), ("agentId", agentId), ("runId", runId), ("eventId", eventId),
     ("publicEventId", publicEventId), ("publicConversationKey", publicKey), ("events", events),
-    ("requestedMode", .str "reject"), ("idempotencyKey", publicEventId)]) (Access.Js.entries target)
+    ("requestedMode", .str "reject"), ("idempotencyKey", publicEventId),
+    ("schedule", obj ([("name", field job "name"), ("expression", field job "scheduleExpression")] ++
+      if truthy (field job "timezone") then [("timezone", field job "timezone")] else []))])
+    (Access.Js.entries target)
 
 private def openCronRun (call : Json) : Prog Json := do
   let job := Twin.callArg call 0
