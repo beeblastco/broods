@@ -32,7 +32,7 @@ const SIGNER_REFRESH_MARGIN_MS = 15 * 60 * 1000;
 
 let defaultClient: AwsS3Client | undefined;
 const accessClients = new WeakMap<S3Access, AwsS3Client>();
-let signer: { client: Promise<AwsS3Client>; staleAt: number } | undefined;
+let signer: { access: Promise<S3Access>; staleAt: number } | undefined;
 
 // Clients are cached by this object's identity: pass it as is, since a copy builds a new client.
 export interface S3Access {
@@ -454,7 +454,7 @@ export async function writeS3Object(
   }
 }
 
-async function assumeSigner(roleArn: string): Promise<AwsS3Client> {
+async function assumeSigner(roleArn: string): Promise<S3Access> {
   const result = await new STSClient({}).send(
     new AssumeRoleCommand({
       RoleArn: roleArn,
@@ -471,14 +471,13 @@ async function assumeSigner(roleArn: string): Promise<AwsS3Client> {
     throw new Error("Failed to assume the presign role");
   }
 
-  return new AwsS3Client({
-    region: process.env.AWS_REGION,
+  return {
     credentials: {
       accessKeyId: credentials.AccessKeyId,
       secretAccessKey: credentials.SecretAccessKey,
       sessionToken: credentials.SessionToken,
     },
-  });
+  };
 }
 
 function awsClient(access?: S3Access): AwsS3Client {
@@ -574,16 +573,16 @@ async function signingClient(): Promise<AwsS3Client> {
   const roleArn = optionalEnv("SANDBOX_MOUNT_ROLE_ARN");
   if (!roleArn) return awsClient();
   if (!signer || Date.now() >= signer.staleAt) {
-    const client = assumeSigner(roleArn);
+    const access = assumeSigner(roleArn);
     signer = {
-      client: client,
+      access: access,
       staleAt:
         Date.now() + SIGNER_SESSION_SECONDS * 1000 - SIGNER_REFRESH_MARGIN_MS,
     };
-    void client.catch((): void => {
-      if (signer?.client === client) signer = undefined;
+    void access.catch((): void => {
+      if (signer?.access === access) signer = undefined;
     });
   }
 
-  return await signer.client;
+  return awsClient(await signer.access);
 }
