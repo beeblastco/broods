@@ -670,11 +670,15 @@ function readConfig(): MachineServiceConfig {
   return config;
 }
 
+// Undefined while the service is mid-write or has removed the file: the next read sees it whole.
 function readStatus(): ServiceStatus | undefined {
-  if (!existsSync(STATUS_FILE)) return undefined;
-  const status: ServiceStatus = JSON.parse(readFileSync(STATUS_FILE, "utf8"));
+  try {
+    const status: ServiceStatus = JSON.parse(readFileSync(STATUS_FILE, "utf8"));
 
-  return status;
+    return status;
+  } catch {
+    return undefined;
+  }
 }
 
 // Finds or creates the account-level record, puts this computer's key on it and sets its list.

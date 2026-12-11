@@ -349,7 +349,7 @@ service: run setup again to change what it serves.
 Without a subcommand:
 
 Connects this computer, while the command runs, to a sandbox record whose
-provider is "machine" and that no computer registered with setup. Agents
+provider is "machine" and that has not been registered with setup. Agents
 on that sandbox run their bash tool here, as you, with your PATH and
 environment. Reconnects after a network drop; Ctrl+C stops it.
 

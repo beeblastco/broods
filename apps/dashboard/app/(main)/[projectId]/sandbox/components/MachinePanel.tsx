@@ -168,7 +168,7 @@ function serviceMode(machine: MachineConnection): MachineMode {
           machine.name,
           ...machineFlags(machine),
         ].join(" "),
-        purpose: "Change, replaces every option",
+        purpose: "Change, resets options left out",
       },
     ],
   };
