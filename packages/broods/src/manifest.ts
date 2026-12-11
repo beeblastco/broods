@@ -1670,8 +1670,10 @@ function transpileInlineHookBundle(
       (entry): string => `  ${JSON.stringify(entry.event)}: ${entry.source},`,
     )
     .join("\n")}\n};\n`;
+  // Outside the try: a missing esbuild is not the hook's fault.
+  const { transformSync } = loadEsbuild();
   try {
-    return loadEsbuild().transformSync(moduleSource, { loader: "ts" }).code;
+    return transformSync(moduleSource, { loader: "ts" }).code;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(

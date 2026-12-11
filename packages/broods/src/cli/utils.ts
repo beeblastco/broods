@@ -323,7 +323,7 @@ export async function waitForCallback<T>(
   code: { callbackUrl: string; promise: Promise<T> };
   close: () => void;
 }> {
-  // Lazy: only a browser login needs an HTTP server.
+  // Lazy: only `broods connect` waits for a provider's callback on an HTTP server.
   const { createServer } = await import("node:http");
 
   return new Promise((resolve, reject): void => {
