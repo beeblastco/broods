@@ -32,23 +32,26 @@ test("a live run shows its failures and retries on the row and the time axis", a
   ).toHaveCount(2);
 });
 
-test("a selected task row keeps its colour under the pointer", async ({
+test("a linked run flashes, and a clicked task row keeps its selected colour with no flash", async ({
   page,
 }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await answerObservabilitySocket(page, { traces: liveRun() });
   await page.goto(`/ui-gallery?tab=tracing&range=30d&trace=${TRACE_ID}`);
+  const flash = page.locator(".animate-trace-flash");
+  await expect(flash).toHaveCount(1);
 
-  const row = page.locator(`#task-${TRACE_ID}`).locator("xpath=..");
-  await expect(row.getByRole("button").first()).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
-  const selected = await row.evaluate(
+  const task = page.locator(`#task-${TRACE_ID}`);
+  const row = task.locator("xpath=..");
+  await task.click();
+  await expect(task).toHaveAttribute("aria-current", "true");
+  await expect(row).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const underPointer = await row.evaluate(
     (element) => getComputedStyle(element).backgroundColor,
   );
-  await row.hover();
-  await page.waitForTimeout(300);
-  await expect(row).toHaveCSS("background-color", selected);
+  await page.mouse.move(0, 0);
+  await expect(row).toHaveCSS("background-color", underPointer);
+  await expect(flash).toHaveCount(0);
 });
 
 test("an open span sits under the trace header and folds the task list", async ({

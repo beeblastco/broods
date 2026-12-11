@@ -78,8 +78,8 @@ export function QuestionCard({
                   onClick={() =>
                     choose(question.id, { kind: "option", label: option.label })
                   }
-                  className={`grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-2 rounded-sm px-1.5 py-1 text-left transition-colors hover:bg-accent/40 ${
-                    selected ? "bg-accent/60" : ""
+                  className={`grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-2 rounded-sm px-1.5 py-1 text-left transition-colors ${
+                    selected ? "bg-accent/60" : "hover:bg-accent/40"
                   }`}
                 >
                   <span

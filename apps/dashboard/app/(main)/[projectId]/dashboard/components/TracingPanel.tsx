@@ -497,7 +497,7 @@ interface TimelineScale {
 
 interface WaterfallView {
   costs: ReadonlyMap<string, TaskCost | null>;
-  focusTraceId: string | null;
+  flashTraceId: string | null;
   group: SpanGroup;
   issues: RunIssues;
   live: boolean;
@@ -563,6 +563,8 @@ export function TracingPanel({
     "trace",
     parseAsTraceId,
   );
+  // The run a link or the URL opened: its first row flashes. A click in the list clears it.
+  const [flashTraceId, setFlashTraceId] = useState(focusTraceId);
   const [toggled, setToggled] = useState<Set<string>>(new Set());
   const [railChosen, setRail] = useRemembered(LIST_RAIL_KEY, false);
   const [listKept, setListKept] = useState(false);
@@ -853,6 +855,7 @@ export function TracingPanel({
     (root: ObservabilitySpanRow): void => {
       setSelectedTaskKey(spanKey(root));
       setSelectedKey(null);
+      setFlashTraceId(null);
       focusedRef.current = `${root.traceId}:${refocusNonce}`;
       void setFocusTraceId(root.traceId, {
         limitUrlUpdates: debounce(200),
@@ -918,6 +921,7 @@ export function TracingPanel({
   const focusTrace = useCallback(
     (traceId: string) => {
       setRefocusNonce((nonce) => nonce + 1);
+      setFlashTraceId(traceId);
       void setFocusTraceId(traceId);
     },
     [setFocusTraceId],
@@ -1094,7 +1098,7 @@ export function TracingPanel({
               onPickRun={pickTask}
               view={{
                 costs: costs,
-                focusTraceId: focusTraceId,
+                flashTraceId: flashTraceId,
                 group: selectedGroup,
                 onFocusTrace: focusTrace,
                 onSelect: (key) =>
@@ -3383,7 +3387,7 @@ function renderSpanRows(
       onClick={select}
       group={view.group}
       taskRunning={rootLive}
-      highlighted={isRoot && span.traceId === view.focusTraceId}
+      highlighted={isRoot && span.traceId === view.flashTraceId}
       cost={costLabel(view.costs.get(key))}
       onFocusTrace={view.onFocusTrace}
       issue={issue}
