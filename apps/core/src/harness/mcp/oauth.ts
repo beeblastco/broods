@@ -96,7 +96,9 @@ export async function tokenGrant(
     signal: AbortSignal.timeout(TOKEN_GRANT_TIMEOUT_MS),
   });
   const body = await readCappedBody(response, MAX_TOKEN_RESPONSE_BYTES);
-  if (!body) throw new Error("token response is too large");
+  if (!body) {
+    throw new Error(`status ${response.status} token response is too large`);
+  }
   const text = body.toString("utf8");
   if (!response.ok) {
     throw new Error(

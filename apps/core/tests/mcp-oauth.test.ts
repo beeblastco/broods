@@ -205,7 +205,9 @@ describe("mcp oauth access tokens", () => {
       },
     );
 
-    await expect(grant).rejects.toThrow("token response is too large");
+    await expect(grant).rejects.toThrow(
+      "status 200 token response is too large",
+    );
     expect(pulls).toBeLessThan(32);
     expect(signal).toBeInstanceOf(AbortSignal);
   });
