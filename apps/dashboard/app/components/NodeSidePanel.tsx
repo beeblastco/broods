@@ -234,12 +234,13 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const [isSaving, setIsSaving] = useState(false);
 
   const [isSavingKey, setIsSavingKey] = useState(false);
-  // Tagged with its node: a key minted after the panel moved on never shows on another node.
+  // Each open of the panel is one opening; a key answered after it closed never shows.
+  const [opening, setOpening] = useState(0);
   const [generatedKey, setGeneratedKey] = useState<
-    { nodeId: string; key: string } | undefined
+    { opening: number; key: string } | undefined
   >(undefined);
   const deploymentApiKey =
-    generatedKey?.nodeId === node?.id ? generatedKey?.key : undefined;
+    generatedKey?.opening === opening ? generatedKey.key : undefined;
   const [activeTab, setActiveTab] = useState("details");
 
   // nameSource is never undefined, so the first render syncs the name too.
@@ -258,6 +259,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   if (node?.id !== tabSyncedNodeId) {
     setTabSyncedNodeId(node?.id);
     setActiveTab("details");
+    setOpening(opening + 1);
     setGeneratedKey(undefined);
   }
 
@@ -474,8 +476,9 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
   // The plaintext comes back once: keep it so the panel can show it until the panel closes.
   const handleGenerateKey = useCallback(async (): Promise<boolean> => {
-    if (!isAgent || !projectId || !stageId || !nodeId) return false;
+    if (!isAgent || !projectId || !stageId) return false;
 
+    const forOpening = opening;
     setIsSavingKey(true);
     try {
       const result = await ensureDeployment({
@@ -483,14 +486,14 @@ export const NodeSidePanel = memo(function NodeSidePanel({
         stageId: stageId,
       });
       if (result?.rawApiKey) {
-        setGeneratedKey({ nodeId: nodeId, key: result.rawApiKey });
+        setGeneratedKey({ opening: forOpening, key: result.rawApiKey });
       }
 
       return true;
     } finally {
       setIsSavingKey(false);
     }
-  }, [isAgent, projectId, stageId, nodeId, ensureDeployment]);
+  }, [isAgent, projectId, stageId, opening, ensureDeployment]);
 
   const handleUpdateToolConfig = useCallback(
     async (toolName: string, config: Record<string, unknown> | null) => {
