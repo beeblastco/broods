@@ -11,13 +11,14 @@ import {
   DataTableHeader,
   DataTableRow,
 } from "@/app/components/DataTable";
-import { EmptyState } from "@/app/components/EmptyState";
+import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { StatusWord } from "@/app/components/StatusDot";
 import { Toolbar } from "@/app/components/Toolbar";
 import { useListState } from "@/app/hooks/useListState";
 import type { SortKey } from "@/app/lib/tableState";
 import type { Doc } from "@broods/convex/_generated/dataModel";
+import { useParams } from "next/navigation";
 import {
   egressBadge,
   formatProvider,
@@ -40,11 +41,11 @@ interface Props {
 const COPY = {
   security: {
     column: "Permission mode",
-    note: "Tool-approval policy enforced per sandbox (edit applies, ask prompts, bypass skips checks). Set it on the sandbox config.",
+    note: "Tool-approval policy enforced per sandbox (edit applies, ask prompts, bypass skips checks).",
   },
   networking: {
     column: "Egress",
-    note: "Outbound network policy per sandbox (deny-all blocks egress, restricted allowlists, allow-all opens the internet). Set it on the sandbox config.",
+    note: "Outbound network policy per sandbox (deny-all blocks egress, restricted allowlists, allow-all opens the internet).",
   },
 } as const;
 
@@ -71,6 +72,13 @@ export function SandboxPolicyTable({
   dimension,
 }: Props): React.JSX.Element {
   const copy = COPY[dimension];
+  const { projectId } = useParams<{ projectId: string }>();
+  const note = (
+    <>
+      {copy.note} Set it on the{" "}
+      <PageLink href={`/${projectId}`}>sandbox config</PageLink>.
+    </>
+  );
   const list = useListState({
     rows: instances,
     fields: QUERY_FIELDS,
@@ -81,9 +89,7 @@ export function SandboxPolicyTable({
   });
 
   if (instances.length === 0) {
-    return (
-      <EmptyState title="No running sandbox instances." detail={copy.note} />
-    );
+    return <EmptyState title="No running sandbox instances." detail={note} />;
   }
 
   return (
@@ -144,7 +150,7 @@ export function SandboxPolicyTable({
           noun={["instance", "instances"]}
         />
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">{copy.note}</p>
+      <p className="mt-2 text-xs text-muted-foreground">{note}</p>
     </div>
   );
 }

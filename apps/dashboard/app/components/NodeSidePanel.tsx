@@ -205,7 +205,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     api.agent.config.update,
   ).withOptimisticUpdate(applyAgentConfigUpdate);
   const ensureDeployment = useMutation(api.agent.deployments.ensureForStage);
-  const rotateDeployment = useMutation(api.agent.deployments.rotate);
 
   const activeDeployment =
     useQuery(
@@ -265,8 +264,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     setSyncedDeploymentKey(deploymentKeySync);
     setDeploymentApiKey(undefined);
   }
-  const resolvedDeploymentApiKey =
-    deploymentApiKey ?? stageSession ?? undefined;
 
   const nameChanged = isAgent
     ? agentConfig && editName.trim() !== agentConfig.name
@@ -313,9 +310,9 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
     if (!isConnectedToAgent) {
       return {
-        text: "Unconnected",
-        color: "bg-destructive",
-        variant: "destructive",
+        text: "Not connected",
+        color: "bg-muted-foreground",
+        variant: "secondary",
       };
     }
 
@@ -479,42 +476,23 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     [agentConfigId, updateConfig],
   );
 
-  // The plaintext comes back once: keep it so the panel can reveal it until the next rotation.
-  const ensureRuntimeKey = useCallback(
-    async (rotate: boolean) => {
-      // false tells the caller nothing was minted, so a no-op never reads as a rotation.
-      if (!isAgent || !projectId || !stageId) return false;
+  // The plaintext comes back once: keep it so the panel can show it until the panel closes.
+  const handleGenerateKey = useCallback(async (): Promise<boolean> => {
+    if (!isAgent || !projectId || !stageId) return false;
 
-      setIsSavingKey(true);
-      try {
-        const result = rotate
-          ? await rotateDeployment({
-              projectId: projectId,
-              stageId: stageId,
-            })
-          : await ensureDeployment({
-              projectId: projectId,
-              stageId: stageId,
-            });
-        if (result?.rawApiKey) {
-          setDeploymentApiKey(result.rawApiKey);
-        }
+    setIsSavingKey(true);
+    try {
+      const result = await ensureDeployment({
+        projectId: projectId,
+        stageId: stageId,
+      });
+      if (result?.rawApiKey) setDeploymentApiKey(result.rawApiKey);
 
-        return true;
-      } finally {
-        setIsSavingKey(false);
-      }
-    },
-    [isAgent, projectId, stageId, ensureDeployment, rotateDeployment],
-  );
-  const handleGenerateKey = useCallback(
-    () => ensureRuntimeKey(false),
-    [ensureRuntimeKey],
-  );
-  const handleRotateKey = useCallback(
-    () => ensureRuntimeKey(true),
-    [ensureRuntimeKey],
-  );
+      return true;
+    } finally {
+      setIsSavingKey(false);
+    }
+  }, [isAgent, projectId, stageId, ensureDeployment]);
 
   const handleUpdateToolConfig = useCallback(
     async (toolName: string, config: Record<string, unknown> | null) => {
@@ -764,13 +742,12 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 projectId={projectId}
                 stageId={stageId}
                 activeDeployment={activeDeployment}
-                deploymentApiKey={resolvedDeploymentApiKey}
+                deploymentApiKey={deploymentApiKey}
                 editName={editName}
                 setEditName={setEditName}
                 onSaveName={handleSaveName}
                 onUpdateOutputFormat={handleUpdateOutputFormat}
                 onGenerateKey={handleGenerateKey}
-                onRotateKey={handleRotateKey}
                 isSavingKey={isSavingKey}
                 selectedProvider={selectedProvider}
                 onSaveModelSettings={handleSaveModelSettings}

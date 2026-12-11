@@ -1,9 +1,12 @@
+"use client";
+
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/app/components/ui/tooltip";
 import { Lock } from "lucide-react";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import type { ReactNode } from "react";
 
 export function EmptyState({
@@ -13,7 +16,7 @@ export function EmptyState({
   icon,
 }: {
   title: string;
-  detail?: string;
+  detail?: ReactNode;
   action?: ReactNode;
   icon?: ReactNode;
 }): React.JSX.Element {
@@ -60,5 +63,26 @@ export function LockedValue({
       </TooltipTrigger>
       <TooltipContent>{reason}</TooltipContent>
     </Tooltip>
+  );
+}
+
+/** A page an empty state names, linked in its own sentence. */
+export function PageLink({
+  href,
+  children,
+}: {
+  href: string;
+  children: ReactNode;
+}): React.JSX.Element {
+  const { handlers } = useRouteIntent();
+
+  return (
+    <a
+      href={href}
+      className="cursor-pointer text-foreground underline underline-offset-3"
+      {...handlers(href)}
+    >
+      {children}
+    </a>
   );
 }
