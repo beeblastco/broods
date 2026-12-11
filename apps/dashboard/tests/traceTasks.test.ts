@@ -256,6 +256,9 @@ describe("task list line", () => {
     expect(withStatusFilter('error:"quota exhausted', "failed")).toBe(
       'status:failed error:"quota exhausted',
     );
+    expect(withStatusFilter('error:"quota ', "failed")).toBe(
+      'status:failed error:"quota ',
+    );
     expect(withStatusFilter("status:failed", null)).toBe("");
   });
 

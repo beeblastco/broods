@@ -1261,12 +1261,12 @@ export function withStatusFilter(filter: string, token: string | null): string {
     (word) => !word.toLowerCase().startsWith("status:"),
   );
   // First, since the search box stops making chips at the first free word.
-  const next = token === null ? kept : [`status:${token}`, ...kept];
+  const text = (token === null ? kept : [`status:${token}`, ...kept]).join(" ");
   // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
-  // ending: a space added after an unfinished quote would become part of its value.
+  // ending, which an unfinished quote already carries inside its last token.
   const finished = kept.length === 0 ? token !== null : /\s$/.test(filter);
 
-  return `${next.join(" ")}${finished ? " " : ""}`;
+  return finished && !/\s$/.test(text) ? `${text} ` : text;
 }
 
 export function taskChannel(root: ObservabilitySpanRow): string {
