@@ -664,16 +664,23 @@ export function TracingPanel({
       }
       if (!matchesTaskQuery(group, anyStatus)) continue;
       counts.set(null, (counts.get(null) ?? 0) + 1);
-      if (groupTone(group) !== "ended") {
+      // On the rows' clock, so a run counts as running exactly while its dot says so.
+      const tone = groupTone(group, now);
+      if (tone !== "ended") {
         counts.set(group.status, (counts.get(group.status) ?? 0) + 1);
       }
-      if (statuses.every(({ value }) => QUERY_MATCHERS.status(group, value))) {
+      if (
+        statuses.every(
+          ({ value }) =>
+            tone !== "ended" && STATUS_ALIASES[value] === group.status,
+        )
+      ) {
         matched.push(group);
       }
     }
 
     return { groups: matched, statusCounts: counts };
-  }, [allGroups, deferredFilter, bounds]);
+  }, [allGroups, deferredFilter, bounds, now]);
   const statusFilter = statusOf(filter);
   const points = useMemo<VolumePoint[]>(
     () =>
@@ -1505,8 +1512,8 @@ function flipped(current: Set<string>, key: string): Set<string> {
   return next;
 }
 
-function groupTone(group: SpanGroup): StatusTone {
-  return group.status === "running" && !isTaskRunning(group.latest)
+function groupTone(group: SpanGroup, now = Date.now()): StatusTone {
+  return group.status === "running" && !isTaskRunning(group.latest, now)
     ? "ended"
     : STATUS_TONE[group.status];
 }
@@ -1537,10 +1544,9 @@ function isStale(span: ObservabilitySpanRow, taskRunning: boolean): boolean {
   return span.status === "running" && !taskRunning;
 }
 
-function isTaskRunning(root: ObservabilitySpanRow): boolean {
+function isTaskRunning(root: ObservabilitySpanRow, now = Date.now()): boolean {
   return (
-    root.status === "running" &&
-    Date.now() - root.startTimeMs < TASK_MAX_RUNTIME_MS
+    root.status === "running" && now - root.startTimeMs < TASK_MAX_RUNTIME_MS
   );
 }
 
@@ -2768,7 +2774,7 @@ function TaskListPane({
           key={spanKey(group.root)}
           root={group.root}
           status={group.status}
-          tone={groupTone(group)}
+          tone={groupTone(group, now)}
           taskDurationMs={group.taskDurationMs}
           cause={failureCause(group)}
           age={rail ? "" : formatAge(group.root.startTimeMs, now)}
