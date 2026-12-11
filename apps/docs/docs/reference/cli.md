@@ -80,7 +80,7 @@ Every command except `mcp` and `update` accepts these:
 
 `broods -v` prints the CLI version. `org`, `stage`, `env`, `agent`, `project` and `machine` print their help page when run without a subcommand.
 
-Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `project delete`, and `remove` means `env rm`.
+Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `delete`, and `remove` means `env rm`.
 
 ## init
 
@@ -446,15 +446,18 @@ Lists, switches and creates stages in the current project.
 broods stage list
 broods stage create staging --from development [--use]
 broods stage use staging
+broods stage delete staging [--yes]
 ```
 
 | Flag             | Description                                                                    |
 | ---------------- | ------------------------------------------------------------------------------ |
 | `--from <stage>` | Deep-copy agent configs, MCP servers, canvas and every env var from that stage |
 | `--use`          | Switch to the new stage right away                                             |
+| `--yes`          | Skip the `delete` confirmation prompt                                          |
 
 - Without `--from` the new stage is empty. Cloned secrets live in both stages, so removing one later means removing it twice.
 - `use` writes `BROODS_STAGE` and refreshes `BROODS_API_KEY`, since the runtime key is per stage. Run `broods dev` afterwards to sync your resources there.
+- `delete` removes the stage with its agent configs, canvas, environment variables, keys, MCP servers, sandboxes and workspace files. Skills and hooks the stage deployed stay in the account, and another stage can manage them again on its next deploy. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
 - `development` and `production` are reserved names. Other names must be lowercase letters, digits and dashes, such as `staging` or `qa-2`, because they appear in URLs and log labels.
 
 ## machine
@@ -506,7 +509,7 @@ The server enforces these guards itself.
 - `list-runs` and `read-logs` default to the last hour. Supply epoch-millisecond `from` and `to` for an older range; follow `nextTo` with the same `from` to continue. Empty pages may have older results. `incomplete` means retry the same page.
 - `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit` and `read-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
 - A stage-scoped resource refuses a call with no scope.
-- `rotate-secret` and `delete-project` stay unregistered unless `BROODS_MCP_ALLOW_DESTRUCTIVE=1` is exported in the shell that starts the server. A value in `.env` or `.env.local` is ignored, since the agent can write those files.
+- `rotate-secret`, `delete-project` and `delete-stage` stay unregistered unless `BROODS_MCP_ALLOW_DESTRUCTIVE=1` is exported in the shell that starts the server. A value in `.env` or `.env.local` is ignored, since the agent can write those files.
 
 See [Security](../guides/security.md) for minting a role session.
 
