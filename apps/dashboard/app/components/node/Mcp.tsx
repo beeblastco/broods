@@ -9,9 +9,9 @@ import type { NodeProps } from "@xyflow/react";
 import { Plug } from "lucide-react";
 
 const TRANSPORT_SUBTITLE: Record<StageMcpServer["transport"], string> = {
-  hosted: "hosted · bundle",
-  http: "external · url",
-  machine: "your computer · stdio",
+  hosted: "hosted",
+  http: "external",
+  machine: "your computer",
 };
 
 /** A machine server's card keeps unconnectable side handles for its runs-on edge. */
@@ -62,7 +62,5 @@ function transportSubtitle(
 ): string | undefined {
   if (server === undefined) return undefined;
 
-  return server.sandbox
-    ? `${server.sandbox} · stdio`
-    : TRANSPORT_SUBTITLE[server.transport];
+  return server.sandbox || TRANSPORT_SUBTITLE[server.transport];
 }
