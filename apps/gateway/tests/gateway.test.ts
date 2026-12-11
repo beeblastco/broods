@@ -2176,7 +2176,12 @@ test("fetchTempoBackfill asks Tempo again after a failed or expired lookup", asy
   globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
     const url = requestUrl(input);
     if (url.includes("/api/search"))
-      return json({ traces: [{ traceID: "aaa" }, { traceID: "bbb" }] });
+      return json({
+        traces: [
+          { traceID: "aaa", startTimeUnixNano: RECENT_START_NS },
+          { traceID: "bbb", startTimeUnixNano: RECENT_START_NS },
+        ],
+      });
     const traceId = url.slice(url.lastIndexOf("/") + 1);
     lookups.push(traceId);
     if (traceId === "bbb" && lookups.length <= 2)
@@ -2247,7 +2252,12 @@ test("fetchTempoBackfill keeps recovered rows and counts failed detail fetches",
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.includes("/api/search"))
-      return json({ traces: [{ traceID: "aaa" }, { traceID: "bbb" }] });
+      return json({
+        traces: [
+          { traceID: "aaa", startTimeUnixNano: RECENT_START_NS },
+          { traceID: "bbb", startTimeUnixNano: RECENT_START_NS },
+        ],
+      });
     if (url.includes("/api/traces/aaa"))
       return json({
         batches: [tempoBatch({ traceId: "aaa", spanId: "root" })],
@@ -2306,24 +2316,32 @@ test("fetchTempoBackfill hands traces over newest first, a chunk at a time", asy
 test("fetchTempoBackfill returns the newest traces when Tempo hits its search limit", async () => {
   const originalFetch = globalThis.fetch;
   const nowS = Math.floor(Date.now() / 1_000);
+  const hit = (
+    traceID: string,
+    startS: number,
+    endS = startS,
+  ): { traceID: string; startTimeUnixNano: string; endS: number } => ({
+    traceID: traceID,
+    startTimeUnixNano: `${BigInt(startS) * 1_000_000_000n}`,
+    endS: endS,
+  });
+  const spaced = (count: number, spacingS: number): ReturnType<typeof hit>[] =>
+    Array.from({ length: count }, (_, index) =>
+      hit(`t${index}`, nowS - (count - index) * spacingS),
+    );
   const newestIds = async (
-    count: number,
-    spacingS: number,
+    hits: ReturnType<typeof hit>[],
     limit: number,
   ): Promise<string[]> => {
-    const hits = Array.from({ length: count }, (_, index) => ({
-      traceID: `t${index}`,
-      startTimeUnixNano: `${BigInt(nowS - (count - index) * spacingS) * 1_000_000_000n}`,
-    }));
-    // At its limit Tempo answers with the oldest matches, as 2.7 may.
+    // Like Tempo 2.7: overlapping traces match, and at its limit the oldest come back.
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = new URL(requestUrl(input));
       if (url.pathname === "/api/search") {
-        const fromNs = BigInt(url.searchParams.get("start")!) * 1_000_000_000n;
+        const fromS = Number(url.searchParams.get("start"));
 
         return json({
           traces: hits
-            .filter((hit) => BigInt(hit.startTimeUnixNano) >= fromNs)
+            .filter((candidate) => candidate.endS >= fromS)
             .slice(0, Number(url.searchParams.get("limit"))),
         });
       }
@@ -2345,8 +2363,26 @@ test("fetchTempoBackfill returns the newest traces when Tempo hits its search li
   };
 
   try {
-    expect(await newestIds(2_000, 1, 3)).toEqual(["t1999", "t1998", "t1997"]);
-    expect(await newestIds(2, 3 * 86_400, 5)).toEqual(["t1", "t0"]);
+    expect(await newestIds(spaced(2_000, 1), 3)).toEqual([
+      "t1999",
+      "t1998",
+      "t1997",
+    ]);
+    expect(await newestIds(spaced(2, 3 * 86_400), 5)).toEqual(["t1", "t0"]);
+    const longRuns = Array.from({ length: 5 }, (_, index) =>
+      hit(`long${index}`, nowS - 2 * 86_400 + index, nowS),
+    );
+    expect(
+      await newestIds(
+        [
+          ...longRuns,
+          hit("short0", nowS - 7_300),
+          hit("short1", nowS - 7_200),
+          hit("new", nowS - 60),
+        ],
+        3,
+      ),
+    ).toEqual(["new", "short1", "short0"]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -2357,7 +2393,9 @@ test("fetchTempoBackfill drops spans from other scopes in a matched trace", asyn
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.includes("/api/search"))
-      return json({ traces: [{ traceID: "aaa" }] });
+      return json({
+        traces: [{ traceID: "aaa", startTimeUnixNano: RECENT_START_NS }],
+      });
 
     return json({
       batches: [
@@ -2478,7 +2516,12 @@ test("a traces backfill closes with the count of lookups Tempo could not serve",
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.includes("/api/search"))
-      return json({ traces: [{ traceID: "aaa" }, { traceID: "bbb" }] });
+      return json({
+        traces: [
+          { traceID: "aaa", startTimeUnixNano: RECENT_START_NS },
+          { traceID: "bbb", startTimeUnixNano: RECENT_START_NS },
+        ],
+      });
     if (url.includes("/api/traces/aaa"))
       return json({
         batches: [tempoBatch({ traceId: "aaa", spanId: "root" })],
@@ -3695,12 +3738,16 @@ async function runtimeKeyExecute(agentId: string): Promise<{
 }
 
 // Oldest first, as Tempo may list them: t0 is the oldest.
+// Inside the last hour, where a backfill without a range searches first.
+const RECENT_START_NS = `${BigInt(Math.floor(Date.now() / 1_000) - 60) * 1_000_000_000n}`;
+
 function tempoSearchHits(
   count: number,
+  firstS = Math.floor(Date.now() / 1_000) - count - 1,
 ): Array<{ traceID: string; startTimeUnixNano: string }> {
   return Array.from({ length: count }, (_, index) => ({
     traceID: `t${index}`,
-    startTimeUnixNano: `${(index + 1) * 1_000_000_000}`,
+    startTimeUnixNano: `${BigInt(firstS + index + 1) * 1_000_000_000n}`,
   }));
 }
 
@@ -4439,7 +4486,7 @@ test("bounded trace chunks and their closer echo the requested range", async () 
   const range = { from: 0, to: 3000 };
   globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
     if (requestUrl(input).includes("/api/search"))
-      return json({ traces: tempoSearchHits(1) });
+      return json({ traces: tempoSearchHits(1, 0) });
 
     return json({ batches: [tempoBatch({ traceId: "t0", spanId: "root" })] });
   }) as typeof fetch;

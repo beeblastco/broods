@@ -859,7 +859,7 @@ export async function* fetchTempoBackfill(
 
   const budget = range ? AbortSignal.timeout(12_000) : undefined;
   const searchBudget = budget ?? AbortSignal.timeout(TEMPO_SEARCH_TIMEOUT_MS);
-  // Anchored on range.to, not the rounded-up end: an hour range is exactly one page.
+  // Starts an hour before range.to (an hour range is one page) or before now without a range.
   let pageStart = Math.max(
     start,
     (range ? Math.floor(range.to / 1_000) : end) - 3600,
@@ -879,10 +879,23 @@ export async function* fetchTempoBackfill(
     };
     summaries = body.traces ?? [];
     const truncated = summaries.length >= searchLimit;
+    // Tempo includes traces that started earlier but overlap the requested window.
+    const matching = summaries.filter((row): boolean => {
+      const startedAt = Number(
+        BigInt(row.startTimeUnixNano ?? "0") / NS_PER_MS,
+      );
+
+      return (
+        startedAt >= Math.max(range?.from ?? 0, pageStart * 1000) &&
+        startedAt < (range?.to ?? Infinity)
+      );
+    });
     if (!range) {
       if (truncated) tooMany = pageStart;
-      else if (summaries.length >= limit || pageStart === start) break;
-      else {
+      else if (matching.length >= limit || pageStart === start) {
+        summaries = matching;
+        break;
+      } else {
         tooFew = pageStart;
         // Widen from the last hour to a day, then the whole window, until the page fills.
         if (tooMany === undefined) {
@@ -891,21 +904,10 @@ export async function* fetchTempoBackfill(
         }
       }
     } else {
-      const matching = summaries.filter((row): boolean => {
-        const startedAt = Number(
-          BigInt(row.startTimeUnixNano ?? "0") / NS_PER_MS,
-        );
-
-        return (
-          startedAt >= Math.max(range.from, pageStart * 1000) &&
-          startedAt < range.to
-        );
-      });
       if (!truncated && matching.length <= limit) {
         summaries = matching;
         break;
       }
-      // Tempo includes traces that started earlier but overlap the requested window.
       if (
         truncated &&
         matching.length < summaries.length &&
