@@ -629,8 +629,16 @@ private def thirdTwins : List Twin := [
     if reference != .null then return .bool true
     let sealed ← Prog.effect "sealedMediaLink" [a c 0]
     return .bool (sealed != .null)),
-  Twin.traced (media "sealedImageLink") (fun c =>
-    if get (a c 0) "type" == .str "image" then Prog.effect "sealedMediaLink" [a c 0] else pure .null),
+  Twin.traced (media "replayedImageLink") (fun c => do
+    let part := a c 0
+    let kind := get part "type"
+    if kind != .str "image" &&
+        !(kind == .str "file" && (text (get part "mediaType")).startsWith "image") then
+      return .null
+    let sealed ← Prog.effect "sealedMediaLink" [part]
+    if !missing sealed then return sealed
+    let reference ← Prog.effect "mediaReferenceOf" [part]
+    return nullish (get reference "url") .null),
   Twin.traced (media "assertWithinLimit") (fun c => do
     let limit ← Prog.effect "limitForMediaType" [if (a c 1) == .null then Twin.undefinedJson else a c 1]
     if nat (a c 0) > nat limit then
@@ -1033,13 +1041,22 @@ private def sealedInTool (part : Json) : Json :=
   if get part "type" == .str "file-url" && (text (get part "mediaType")).startsWith "image" &&
     ((text value).splitOn "/v1/media/").length > 1 then value else .null
 
+/-- `replayedImageLink`: a picture's sealed link, else its `broods-media:` reference. -/
+private def replayedInMessage (part : Json) : Json :=
+  let kind := text (get part "type")
+  if kind != "image" && !(kind == "file" && (text (get part "mediaType")).startsWith "image") then
+    .null
+  else if sealedInMessage part != .null then sealedInMessage part
+  else
+    let value := get part (if kind == "image" then "image" else "data")
+    if string value && (text value).startsWith "broods-media://" then value else .null
+
 private def imageLinksValue (c : Json) : Prog Json := do
   let message := a c 0
   let role := get message "role"
   let links ←
     if role == .str "user" && !string (get message "content") then
-      pure ((items (get message "content")).map fun part =>
-        if get part "type" == .str "image" then sealedInMessage part else .null)
+      pure ((items (get message "content")).map replayedInMessage)
     else if role == .str "tool" then do
       let parts ← Prog.effect "toolContentItems" [message]
       pure ((items parts).map sealedInTool)
@@ -1433,10 +1450,32 @@ private def readSealed (c : Json) : Prog Json := do
     return Json.mkObj [("bytes", bytes)])
     (fun _ => pure .null)
 
+private def chargeReplay (c : Json) : Prog Json := do
+  let remaining := nat (get (a c 0) "remainingBytes")
+  let bytes := nat (a c 1)
+  if !live (a c 2) && bytes > remaining then return .bool false
+  Prog.setChanged "args.0.remainingBytes" (get (a c 0) "remainingBytes")
+    (toJson (remaining - bytes))
+  return .bool true
+
+/-- `resolveMediaReference`: the parts of one message resolve together, so after a download the
+budget may hold a sibling's charge; the twin sees it at entry and opts out there (L17). -/
 private def resolveReference (c : Json) : Prog Json := do
   let reference := a c 0
-  let cached ← Prog.effect "cachedMedia" [get reference "url"]
-  if live cached then return cached
+  let replay := a c 2
+  let newest := live (a c 3)
+  let remaining := nat (get replay "remainingBytes")
+  let omitted := obj [("note",
+    .str s!"[{text (get reference "name")} is over this turn's attachment limit and is not shown]")]
+  let charged (bytes : Json) : Prog Json := do
+    let kept ← Prog.effect "chargeReplay" [replay, toJson (byteLength bytes), a c 3]
+    return if live kept then obj [("bytes", bytes)] else omitted
+  let account := get replay "accountId"
+  let key ← if live account
+    then Prog.effect "mediaReferenceKey" [account, get reference "url"] else pure Twin.undefinedJson
+  let cached ← if live key then Prog.effect "cachedMedia" [key] else pure Twin.undefinedJson
+  if live cached then return ← charged cached
+  if !newest && remaining == 0 then return omitted
   Prog.catchFail (do
     let metadataUrl := get (get reference "metadata") "url"
     let attachment := Json.mkObj ([("type", get reference "type"), ("name", get reference "name"),
@@ -1447,14 +1486,17 @@ private def resolveReference (c : Json) : Prog Json := do
       then Prog.effect "adapter?.rehydrateAttachment" [attachment] else pure Twin.undefinedJson
     let bytes ← Prog.effect "readAttachmentBytes" [nullish rehydrated attachment]
     let _ ← Prog.effect "assertWithinLimit" [toJson (byteLength bytes), get reference "mediaType"]
-    let _ ← Prog.effect "cacheMedia" [get reference "url", bytes]
-    return bytes)
-    (fun _ => pure .null)
+    if live key then
+      let _ ← Prog.effect "cacheMedia" [key, bytes]
+    Prog.unsupported "remainingBytes read after the download may hold a sibling's charge (L17)")
+    (fun e => if get e "$unsupported" != Twin.undefinedJson then .fail e else
+      pure (obj [("note", .str
+        s!"[{text (get reference "name")} is no longer available from {text (get reference "channelName")}]")]))
 
 private def withBytes (part bytes : Json) : Json :=
   setField part (if get part "type" == .str "image" then "image" else "data") bytes
 
-private def rehydratePart (provider config replay part : Json) : Prog Json := do
+private def rehydratePart (provider config replay newest part : Json) : Prog Json := do
   let kind := get part "type"
   if kind != .str "image" && kind != .str "file" then return part
   if kind == .str "file" then
@@ -1472,10 +1514,10 @@ private def rehydratePart (provider config replay part : Json) : Prog Json := do
     if get sealed "gone" != Twin.undefinedJson then
       return textPart s!"[{text (get sealed "gone")} is no longer available]"
     return withBytes part (get sealed "bytes")
-  let bytes ← Prog.effect "resolveMediaReference" [reference, config]
-  if !live bytes then
-    return textPart s!"[{text (get reference "name")} is no longer available from {text (get reference "channelName")}]"
-  return withBytes part bytes
+  let media ← Prog.effect "resolveMediaReference" [reference, config, replay, newest]
+  if get media "note" != Twin.undefinedJson then
+    return Json.mkObj [("type", .str "text"), ("text", get media "note")]
+  return withBytes part (get media "bytes")
 
 private def rehydrateMessageValue (c : Json) : Prog Json := do
   let message := a c 0
@@ -1486,7 +1528,7 @@ private def rehydrateMessageValue (c : Json) : Prog Json := do
   let media := parts.filter fun p => get p "type" == .str "image" || get p "type" == .str "file"
   if media.length > 1 then return ← Prog.unsupported "concurrent media parts interleave"
   let provider := get (get (a c 1) "model") "provider"
-  let content ← parts.mapM (rehydratePart provider (a c 1) (a c 2))
+  let content ← parts.mapM (rehydratePart provider (a c 1) (a c 2) (a c 3))
   return setField message "content" (jarr content)
 
 /-- Runs a `mapToolItems` callback for every item entered, threading state through. -/
@@ -1542,9 +1584,7 @@ private def toolItems (message : Json) : List Json :=
 private def linksOf (message : Json) : List Json :=
   let role := get message "role"
   if role == .str "user" && !string (get message "content") then
-    (items (get message "content")).map (fun part =>
-      if get part "type" == .str "image" then sealedInMessage part else .null)
-      |>.filter (· != .null)
+    (items (get message "content")).map replayedInMessage |>.filter (· != .null)
   else if role == .str "tool" then (toolItems message).map sealedInTool |>.filter (· != .null)
   else []
 
@@ -1567,7 +1607,7 @@ private def withOldOmitted (c : Json) : Prog Json := do
     if role == .str "user" && !string (get message "content") then
       let mut parts : List Json := []
       for part in items (get message "content") do
-        let link ← Prog.effect "sealedImageLink" [part]
+        let link ← Prog.effect "replayedImageLink" [part]
         let (left, shown) := omitLink toOmit link part
         toOmit := left
         parts := parts ++ [shown]
@@ -1636,7 +1676,7 @@ private def storedInMessage (part : Json) : Bool :=
   ["image", "file"].contains kind && string value &&
     ((text value).startsWith "broods-media://" || sealedInMessage part != .null)
 
-/-- Bytes a rehydrated message charged to the budget: only sealed links are charged. -/
+/-- Bytes a rehydrated message charged to the budget: sealed links and references. -/
 private def replayCharge (original result : Json) : Nat :=
   if get original "role" == .str "tool" then
     ((toolItems original).zip (toolItems result)).foldl (fun sum pair =>
@@ -1645,7 +1685,7 @@ private def replayCharge (original result : Json) : Nat :=
   else
     ((items (get original "content")).zip (items (get result "content"))).foldl (fun sum pair =>
       let key := if get pair.1 "type" == .str "image" then "image" else "data"
-      if sealedInMessage pair.1 != .null then sum + byteLength (get pair.2 key) else sum) 0
+      if storedInMessage pair.1 then sum + byteLength (get pair.2 key) else sum) 0
 
 private def rehydrateStored (c : Json) : Prog Json := do
   let messages := items (a c 0)
@@ -1662,10 +1702,12 @@ private def rehydrateStored (c : Json) : Prog Json := do
   let mut remaining : Nat := 20971520
   let trimmed ← Prog.effect "withOldMediaOmitted" [a c 0]
   let mut out : List Json := []
+  let mut newest := true
   for message in (items trimmed).reverse do
     let replay := obj [("accountId", a c 2), ("remainingBytes", toJson remaining)]
-    let result ← Prog.effect "rehydrateMessage" [message, a c 1, replay]
+    let result ← Prog.effect "rehydrateMessage" [message, a c 1, replay, .bool newest]
     remaining := remaining - replayCharge message result
+    newest := false
     out := result :: out
   return jarr out
 
@@ -1680,6 +1722,7 @@ private def fifthTwins : List Twin := [
   Twin.traced (core "discord-channel" "discordUploads") discordUploadsValue,
   Twin.traced (media "ingestInboundAttachments") ingest,
   Twin.traced (media "readSealedMedia") readSealed,
+  Twin.traced (media "chargeReplay") chargeReplay,
   Twin.traced (media "resolveMediaReference") resolveReference,
   Twin.traced (media "rehydrateMessage") rehydrateMessageValue,
   Twin.traced (media "rehydrateToolMessage") rehydrateTool,
@@ -1732,6 +1775,7 @@ def twins : List Spec.Twin := fifthTwins ++ fourthTwins ++ moreTwins ++ thirdTwi
     let tail := (url.splitOn "/").getLast!
     .str (if tail != "" && (tail.splitOn ".").length > 1 then tail
       else if get att "type" == .str "image" then "file.png" else "file")),
+  pureTwin (media "mediaReferenceKey") (fun c => .str (text (a c 0) ++ "\n" ++ text (a c 1))),
   pureTwin (media "sealedMediaLink") (fun c =>
     let p := a c 0
     let t := text (get p "type")
