@@ -54,7 +54,6 @@ export async function completeMcpSignIn(
   }
 }
 
-/** The AuthKit URL a sign-in that just completed continues to, if one is waiting. */
 export async function continueUrl(): Promise<string | undefined> {
   return (await cookies()).get(CONTINUE_COOKIE)?.value;
 }
@@ -82,7 +81,7 @@ export function loggedFailure(error: unknown): string {
 async function continuePath(url: string): Promise<string> {
   (await cookies()).set(CONTINUE_COOKIE, url, {
     httpOnly: true,
-    maxAge: 120,
+    maxAge: 60,
     path: "/",
     sameSite: "lax",
     secure: true,
