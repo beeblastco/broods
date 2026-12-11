@@ -784,7 +784,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         `if ! { ${freshMountScript(mountPath, now)}; }; then`,
         `fusermount -u ${quotedPath} 2>/dev/null || umount -l ${quotedPath} 2>/dev/null;`,
         `${clockScript()} 2>&1;`,
-        `mkdir -p ${quotedPath} && mount-s3 ${mountArgs} && echo ${now} > "$stamp_file";`,
+        // 9>&-: the mount-s3 daemon would otherwise inherit the lock and hold it for good.
+        `mkdir -p ${quotedPath} && mount-s3 ${mountArgs} 9>&- && echo ${now} > "$stamp_file";`,
         `fi`,
       ].join("\n"),
       {
