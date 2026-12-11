@@ -136,6 +136,9 @@ export function WebhooksPanel({
   return (
     <>
       <Section description="Outbound event webhooks delivered to your services. Each agent can register several. Add one, toggle it active or inactive, or remove it. (Webhooks defined in code via the SDK resolve their URL/secret from environment variables.)">
+        {agents === undefined && (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        )}
         {agents && agents.length === 0 && (
           <p className="text-sm text-muted-foreground">
             No agents in this stage yet.
