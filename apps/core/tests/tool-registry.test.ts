@@ -1482,6 +1482,11 @@ describe("connected MCP servers", () => {
       "search__status",
     ]);
     expect(await hidden(mcpRecord())).toEqual([]);
+    // A name the server does not offer may be a typo: nothing is left visible.
+    expect(await hidden(mcpRecord({ sensitive: ["qeury"] }))).toEqual([
+      "search__query",
+      "search__status",
+    ]);
   });
 
   it("offers a sign-in tool for a remote server that answers 401, never for a hosted one", async () => {

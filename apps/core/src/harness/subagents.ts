@@ -161,6 +161,8 @@ interface SubagentCompletion {
   error?: string;
   question?: string;
   exchangeId?: string;
+  // The child held a sensitive tool's content, so its answer may quote it.
+  sensitive?: true;
   // What the parent actually sees, after subagent.visibility + an onSubagentFinish
   // hook. Undefined => render the raw response.
   visibleResult?: JSONValue;
@@ -1350,9 +1352,8 @@ export class SubagentCoordinator {
     finish: ChildFinish,
   ): Promise<SubagentCompletion> {
     // Its answer may quote what a sensitive tool returned.
-    if (childSession.holdsSensitiveContent) {
-      this.parentSession.holdsSensitiveContent = true;
-    }
+    const sensitive = childSession.holdsSensitiveContent;
+    if (sensitive) this.parentSession.holdsSensitiveContent = true;
     if (finish.status === "awaiting_input") {
       // History pruning drops older tool calls, so without this line the resumed child no longer
       // sees that it asked. Losing it risks a repeated question, never the question itself.
@@ -1387,6 +1388,7 @@ export class SubagentCoordinator {
 
     return {
       ...taskMetadata(task),
+      ...(sensitive ? { sensitive: true } : {}),
       ...(finish.status === "completed"
         ? finish
         : {
@@ -1668,7 +1670,7 @@ export class SubagentCoordinator {
     await this.resumeParent(
       this.parentSession,
       taskId,
-      message,
+      completion.sensitive ? { ...message, sensitive: true } : message,
       completion.eventId,
     ).catch((error: unknown): void => {
       logError("Failed to resume the parent with a late subagent message", {

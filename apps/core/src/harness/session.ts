@@ -144,6 +144,8 @@ export interface RunSchedule {
 export type IngressUserMessage = UserModelMessage & {
   metadata?: unknown;
   dedupeKey?: string;
+  // Quotes a sensitive tool's content: stored marked, and the session storing it holds it.
+  sensitive?: true;
 };
 
 export type ConversationIngressEvent =
@@ -1501,6 +1503,7 @@ export class Session {
         this.eventId,
         producer,
       );
+      if (created?.sensitive) this.holdsSensitiveContent = true;
       const event =
         created && this.holdsSensitiveContent
           ? { ...created, sensitive: true as const }
@@ -1543,14 +1546,16 @@ export function createStoredEventFromModelMessage(
       const {
         metadata,
         dedupeKey: _dedupeKey,
+        sensitive,
         ...userMessage
       } = message as IngressUserMessage;
-
-      return toStoredConversationEvent(
+      const event = toStoredConversationEvent(
         sanitizeUserMessage(userMessage),
         sourceEventId,
         metadata,
       );
+
+      return event && sensitive ? { ...event, sensitive: true } : event;
     }
     case "assistant":
       return toStoredConversationEvent(
@@ -1640,7 +1645,8 @@ export function stripEnvelopeFieldsFromMessages(
     if (
       !("metadata" in message) &&
       !("createdAt" in message) &&
-      !("dedupeKey" in message)
+      !("dedupeKey" in message) &&
+      !("sensitive" in message)
     ) {
       return message;
     }
@@ -1648,9 +1654,12 @@ export function stripEnvelopeFieldsFromMessages(
       metadata: _metadata,
       createdAt: _createdAt,
       dedupeKey: _dedupeKey,
+      sensitive: _sensitive,
       ...rest
     } = message as ModelMessage &
-      Partial<Pick<IngressUserMessage, "metadata" | "dedupeKey">> & {
+      Partial<
+        Pick<IngressUserMessage, "metadata" | "dedupeKey" | "sensitive">
+      > & {
         createdAt?: string;
       };
 

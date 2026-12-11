@@ -65,6 +65,8 @@ Once a run calls one of those tools, everything the run records from then on is 
 - What the run recorded before its first sensitive call keeps its content. It never held the sensitive data.
 - The conversation is marked too, because later runs replay its history to the model. Every later run in that conversation, and every subagent it starts, records metadata only from its first step. Start a new conversation to see content again.
 - A run held for approval of a sensitive tool counts as having called it.
+- A subagent that calls one marks the run it answers to, even when its answer arrives after that run ended.
+- A listed tool name the server does not offer, such as a typo, hides every tool of that server and logs a warning.
 - The decision log of a [policy](policies.md) leaves out the input of that tool, and of every tool after it in the run.
 - Errors are kept as they are. A tool that puts sensitive data in its error message puts it in the trace.
 - Marking a server applies from the next call. A conversation that called it before it was marked keeps tracing its history until it records a sensitive call.

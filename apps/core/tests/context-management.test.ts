@@ -2038,6 +2038,36 @@ describe("auto-compaction after a turn", () => {
     expect(stored.map((event) => event.sensitive)).toEqual([undefined, true]);
   });
 
+  it("holds sensitive content once it stores a message marked sensitive", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: { sensitive?: true; message: unknown }[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event));
+
+      return null;
+    }) as typeof runtime.mutate;
+    const session = await newSession({});
+    try {
+      await session.persistModelMessages([
+        { role: "user", content: "a late answer", sensitive: true },
+      ]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    expect(session.holdsSensitiveContent).toBe(true);
+    expect(stored).toEqual([
+      expect.objectContaining({
+        sensitive: true,
+        message: { role: "user", content: "a late answer" },
+      }),
+    ]);
+  });
+
   it("leaves a conversation that is never stored alone", async () => {
     const { Session } = await import("../src/harness/session.ts");
     const ephemeral = new Session({
