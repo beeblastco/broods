@@ -112,11 +112,17 @@ private def storeBody (att index context bytes claimed : Json) (received : Nat) 
   if !live workspace || !live accountId then
     let reference ← referenceValue att mediaType name channel
     let referenceCall := ("mediaReferenceUrl", [att, mediaType, name, channel])
-    let outcomes ← Prog.all [transcribe, referenceCall]
+    let keyed := match reference with
+      | some url => if live accountId then some url else none
+      | none => none
+    let keyCall := match keyed with
+      | some url => [("mediaReferenceKey", [accountId, Json.str url])]
+      | none => []
+    let outcomes ← Prog.all ([transcribe, referenceCall] ++ keyCall)
     if let some error := firstThrown (outcomes.drop 1) then
       return ← throw error
-    if let some url := reference then
-      let _ ← Prog.effect "cacheMedia" [Json.str url, bytes]
+    if let some url := keyed then
+      let _ ← Prog.effect "cacheMedia" [Json.str s!"{text accountId}\n{url}", bytes]
     if let some error := firstThrown (outcomes.take 1) then
       return ← throw error
     let transcript := outcomeValue (outcomes.headD .pending)
