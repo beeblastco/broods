@@ -301,12 +301,14 @@ export function WorkspaceResourceDetailsTab({
   editName,
   setEditName,
   onSaveName,
+  managedByCode = false,
   onUpdateNodeData,
 }: {
   data: BaseNodeData;
   editName: string;
   setEditName: (name: string) => void;
   onSaveName: () => void;
+  managedByCode?: boolean;
   onUpdateNodeData: UpdateNodeData;
 }): React.JSX.Element {
   const config = parseOr(configObject, data.config, WORKSPACE_DEFAULT_CONFIG);
@@ -380,6 +382,12 @@ export function WorkspaceResourceDetailsTab({
 
       <div className="flex flex-col gap-3">
         <SectionHeader>Workspace config</SectionHeader>
+        {managedByCode && (
+          <p className="text-2xs text-muted-foreground">
+            Defined in code. Edit the workspace in your broods project and
+            deploy.
+          </p>
+        )}
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-medium text-foreground">Storage</span>
           <Select items={{ s3: "S3-compatible" }} value="s3" disabled>
@@ -394,6 +402,7 @@ export function WorkspaceResourceDetailsTab({
         <ToggleRow
           label="Bring your own bucket"
           description="Mount your S3 bucket instead of the managed one."
+          disabled={managedByCode}
           checked={ownBucket}
           onCheckedChange={(own) => {
             setOwnBucket(own);
@@ -406,18 +415,21 @@ export function WorkspaceResourceDetailsTab({
           <ExpandBlock>
             <TextField
               label="Bucket"
+              disabled={managedByCode}
               value={typeof storage.bucket === "string" ? storage.bucket : ""}
               placeholder="my-workspace-bucket"
               onCommit={(bucket) => setStorage({ bucket: bucket || undefined })}
             />
             <TextField
               label="Region"
+              disabled={managedByCode}
               value={typeof storage.region === "string" ? storage.region : ""}
               placeholder="eu-west-1"
               onCommit={(region) => setStorage({ region: region || undefined })}
             />
             <TextField
               label="Endpoint"
+              disabled={managedByCode}
               value={
                 typeof storage.endpoint === "string" ? storage.endpoint : ""
               }
@@ -428,6 +440,7 @@ export function WorkspaceResourceDetailsTab({
             />
             <TextField
               label="Prefix"
+              disabled={managedByCode}
               value={typeof storage.prefix === "string" ? storage.prefix : ""}
               placeholder="teams/support"
               onCommit={(prefix) => setStorage({ prefix: prefix || undefined })}
@@ -441,6 +454,7 @@ export function WorkspaceResourceDetailsTab({
             ) : (
               <SelectField
                 label="Auth"
+                disabled={managedByCode}
                 value={auth.type === "assumeRole" ? "assumeRole" : "managed"}
                 onValueChange={(type) =>
                   setStorage({
@@ -466,6 +480,7 @@ export function WorkspaceResourceDetailsTab({
               <ExpandBlock>
                 <TextField
                   label="Role ARN"
+                  disabled={managedByCode}
                   value={typeof auth.roleArn === "string" ? auth.roleArn : ""}
                   placeholder="arn:aws:iam::123456789012:role/BroodsWorkspace"
                   // Rebuilt, not spread: a stored customer externalId is refused now.
@@ -494,6 +509,7 @@ export function WorkspaceResourceDetailsTab({
         <ToggleRow
           label="Isolation"
           description="Split the filesystem per conversation instead of sharing one root."
+          disabled={managedByCode}
           checked={isolation !== undefined}
           onCheckedChange={(checked) =>
             setConfig({ isolation: checked ? "conversation" : undefined })
@@ -758,11 +774,13 @@ function TextField({
   label,
   value,
   placeholder,
+  disabled = false,
   onCommit,
 }: {
   label: string;
   value: string;
   placeholder?: string;
+  disabled?: boolean;
   onCommit: (value: string) => void;
 }): React.JSX.Element {
   return (
@@ -771,6 +789,7 @@ function TextField({
       <Input
         defaultValue={value}
         placeholder={placeholder}
+        disabled={disabled}
         className="h-8 font-mono text-xs"
         onBlur={(event) => {
           const next = event.currentTarget.value.trim();

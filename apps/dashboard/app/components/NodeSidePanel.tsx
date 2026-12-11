@@ -255,6 +255,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   if (node?.id !== tabSyncedNodeId) {
     setTabSyncedNodeId(node?.id);
     setActiveTab("details");
+    setDeploymentApiKey(undefined);
   }
 
   const deploymentKeySync = activeDeployment?.endpointId ?? "";
@@ -783,6 +784,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 editName={editName}
                 setEditName={setEditName}
                 onSaveName={handleSaveName}
+                managedByCode={isCodeManaged}
                 onUpdateNodeData={(patch): void =>
                   onUpdateNodeData(node.id, patch)
                 }

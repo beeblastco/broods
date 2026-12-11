@@ -720,14 +720,14 @@ export function DetailsTab({
               )}
               <p className="text-xs text-muted-foreground">
                 {deploymentApiKey
-                  ? "Shown once. Copy it now; "
+                  ? "Copy it now. "
                   : "One per stage, shared by its agents. "}
-                See or rotate it in{" "}
+                See or rotate it on{" "}
                 <Link
-                  href={`/${projectId}/settings?tab=keys`}
+                  href={`/${projectId}/dashboard?tab=api-key`}
                   className="cursor-pointer underline underline-offset-4"
                 >
-                  Settings › Keys
+                  Runtime key
                 </Link>
                 .
               </p>

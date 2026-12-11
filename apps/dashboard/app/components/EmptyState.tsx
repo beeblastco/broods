@@ -66,7 +66,6 @@ export function LockedValue({
   );
 }
 
-/** A page an empty state names, linked in its own sentence. */
 export function PageLink({
   href,
   children,
