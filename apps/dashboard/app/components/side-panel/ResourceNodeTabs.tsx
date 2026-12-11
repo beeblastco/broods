@@ -28,6 +28,7 @@ import { useMachineConnection } from "@/app/hooks/useMachineConnection";
 import { useNow } from "@/app/hooks/useNow";
 import { useStage } from "@/app/hooks/useStage";
 import {
+  isRegisteredMachine,
   MACHINE_STATE_LABEL,
   MACHINE_TONE,
   machineStartCommand,
@@ -670,7 +671,10 @@ function MachineConnectionStatus({
         {machineStartCommand(name, connection)}
       </code>
       <p className="text-2xs text-muted-foreground">
-        Run it on that computer. Internet and persistence don&apos;t apply.
+        {isRegisteredMachine(connection)
+          ? "Run it on that computer if its service stopped; broods machine status there shows more."
+          : "Run it on that computer."}{" "}
+        Internet and persistence don&apos;t apply.
       </p>
     </div>
   );
