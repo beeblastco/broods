@@ -64,32 +64,17 @@ test("a cold load stays within its JS budget, every chunk cacheable", async ({
       if (socket.url().includes("/_next/hmr")) devServer = true;
     });
 
-    await page.goto(probe.path(), { waitUntil: "load" });
+    const navigation = await page.goto(probe.path(), { waitUntil: "load" });
     // HMR opens as the page boots, so this skips before a cold dev compile times a wait out.
     if (devServer) await context.close();
     test.skip(devServer, "next dev ships dev chunks; run against a build");
     await waitForReady(probe.ready(page));
     await waitForReady(page.locator('[data-hydrated="true"]'));
-    // The page's own clock: posthog-js is requested inside the load event, a millisecond after
-    // it starts, which the test process's clock cannot tell apart.
-    const beforeLoad = new Set(
-      await page.evaluate((): string[] => {
-        const navigation = performance
-          .getEntriesByType("navigation")
-          .find(
-            (entry): entry is PerformanceNavigationTiming =>
-              entry instanceof PerformanceNavigationTiming,
-          );
-        const loadStart = navigation?.loadEventStart ?? 0;
-
-        return performance
-          .getEntriesByType("resource")
-          .filter((entry) => entry.startTime < loadStart)
-          .map((entry) => entry.name);
-      }),
-    );
+    // The scripts the document mentions are the shell's. A chunk the app asks for itself (the
+    // page's own, warmed at script start, or posthog-js) lands before or after the load event.
+    const html = (await navigation?.text()) ?? "";
     const firstLoad = scripts.filter((request) =>
-      beforeLoad.has(request.url()),
+      html.includes(new URL(request.url()).pathname),
     );
     const responses = await Promise.all(
       firstLoad.map((request) => request.response()),
