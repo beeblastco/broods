@@ -322,8 +322,14 @@ under its own key, and installs a background service that reconnects by
 itself. On a Mac the key stays in the Secure Enclave, and the service starts
 at login with a menu-bar icon and keeps the Mac awake on power. On Linux the
 key stays in the TPM chip (unless --software-key), and a systemd user service
-starts at boot. Agents
-reach it once they are on its list (agents add) and name it in their sandboxes.
+starts at boot. Agents reach it once they are on its list (agents add) and
+name it in their sandboxes. A registered computer connects only through its
+service: run setup again to change what it serves.
+
+  status                Show whether the service is connected and how it is set up
+  start                 Run the service after stop, or resume it after a menu-bar pause
+  stop                  Stop the service until start or the next setup
+  uninstall [--revoke]  Remove the service; --revoke also revokes the registration and key
 
   setup options:
   --cwd <dir>           Working directory for commands (default: your home folder)
@@ -342,7 +348,8 @@ reach it once they are on its list (agents add) and name it in their sandboxes.
 
 Without a subcommand:
 
-Connects this computer to a sandbox record whose provider is "machine". Agents
+Connects this computer, while the command runs, to a sandbox record whose
+provider is "machine" and that no computer registered with setup. Agents
 on that sandbox run their bash tool here, as you, with your PATH and
 environment. Reconnects after a network drop; Ctrl+C stops it.
 
@@ -2875,10 +2882,18 @@ async function machine(args: string[]): Promise<void> {
   }
   if (await machineService(args)) return;
   const sandbox = positionalArgs(args)[0];
+  const service = await import("./machine-service.ts");
   if (!sandbox) {
-    console.log(renderCommandHelp("machine", args));
+    const summary = service.machineSummary();
+    const help = renderCommandHelp("machine", args);
+    console.log(summary ? `${summary}\n${help}` : help);
 
     return;
+  }
+  if (sandbox === service.machineRegisteredSandbox()) {
+    throw new Error(
+      `${sandbox} is this computer, registered with \`broods machine setup\`, so it connects through its background service, not this command. \`broods machine status\` shows it and \`broods machine start\` runs it. To change what it serves, such as --computer, run \`broods machine setup ${sandbox}\` again with those options.`,
+    );
   }
   const { resolveMachineTarget, runMachineDaemon } =
     await import("./machine.ts");

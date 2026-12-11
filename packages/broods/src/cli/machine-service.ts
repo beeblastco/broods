@@ -317,8 +317,14 @@ export async function machineSetup(
   setupNotices(config, allowedAgents.length);
 }
 
-/** Starts an installed service again after `stop`. */
+/** The sandbox this computer registered with setup, for refusing a login connection to it. */
+export function machineRegisteredSandbox(): string | undefined {
+  return existsSync(CONFIG_FILE) ? readConfig().sandbox : undefined;
+}
+
+/** Starts an installed service again after `stop`, or resumes one paused from the menu bar. */
 export function machineStart(): void {
+  rmSync(PAUSED_FILE, { force: true });
   installService(readConfig().menu);
   printSuccess("Service started");
 }
@@ -333,12 +339,7 @@ export function machineStatus(): void {
   const config = readConfig();
   const loaded = serviceLoaded();
   const status = readStatus();
-  // A saved state is stale while systemd waits to restart a crashed service.
-  const state = !loaded
-    ? "stopped"
-    : serviceRunning()
-      ? (status?.state ?? "starting")
-      : "starting";
+  const state = serviceState(loaded, status);
   console.log(
     [
       `${config.sandbox} (${config.sandboxId}) on ${config.baseUrl}`,
@@ -356,6 +357,21 @@ export function machineStatus(): void {
       `  audit log ${AUDIT_FILE}`,
     ].join("\n"),
   );
+}
+
+/** One line on this computer's service and the command that moves it on, for `broods machine`. */
+export function machineSummary(): string | undefined {
+  if (!existsSync(CONFIG_FILE)) return undefined;
+  const sandbox = readConfig().sandbox;
+  const state = serviceState(serviceLoaded(), readStatus());
+  const next =
+    state === "stopped" || state === "paused"
+      ? "run `broods machine start`"
+      : state === "connected"
+        ? "agents on its list can reach it"
+        : "see `broods machine status`";
+
+  return `  this computer  ${sandbox}, ${state}: ${next}`;
 }
 
 /** Stops the service and its menu-bar icon until `start` or the next `setup`. */
@@ -788,6 +804,16 @@ function serviceRunning(): boolean {
   return LINUX
     ? systemctl(["is-active", "--quiet", SYSTEMD_UNIT]).status === 0
     : serviceLoaded();
+}
+
+// A saved state is stale while systemd waits to restart a crashed service.
+function serviceState(
+  loaded: boolean,
+  status: ServiceStatus | undefined,
+): ServiceStatus["state"] | "starting" {
+  if (!loaded) return "stopped";
+
+  return serviceRunning() ? (status?.state ?? "starting") : "starting";
 }
 
 function serviceTarget(): string {

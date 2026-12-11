@@ -191,6 +191,11 @@ export async function runMachineDaemon(
         mcp,
       );
       if (options.signal.aborted) return;
+      if (closed.reason === MACHINE_CLOSE.registered.reason) {
+        throw new Error(
+          `${options.sandbox} was registered with \`broods machine setup\`, so only its background service connects. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it.`,
+        );
+      }
       if (FATAL_CLOSE_CODES.has(closed.code)) {
         throw new Error(
           closed.reason || `core closed the socket (${closed.code})`,

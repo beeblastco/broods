@@ -108,6 +108,23 @@ const MACHINES: MachineConnection[] = [
     connectedAt: NOW - 300 * MINUTE,
     lastSeenAt: NOW,
     name: "office-mbp",
+    allowedAgents: ["agent-triage", "agent-retired"],
+  },
+  {
+    _id: "m00000000000000000000000000000002" as Id<"machineConnections">,
+    _creationTime: NOW - 90 * MINUTE,
+    accountId: ACCOUNT_ID,
+    projectId: PROJECT_ID,
+    sandboxConfigId: CONFIG_ID,
+    connectionId: "conn-2",
+    hostname: "build-box",
+    platform: "linux",
+    computer: false,
+    mcp: ["echo"],
+    connectedAt: NOW - 90 * MINUTE,
+    lastSeenAt: NOW - 30 * MINUTE,
+    disconnectedAt: NOW - 30 * MINUTE,
+    name: "build-box",
   },
 ];
 
