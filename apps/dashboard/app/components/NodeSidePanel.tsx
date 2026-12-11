@@ -261,14 +261,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     setGeneratedKey(undefined);
   }
 
-  const deploymentKeySync = activeDeployment?.endpointId ?? "";
-  const [syncedDeploymentKey, setSyncedDeploymentKey] =
-    useState(deploymentKeySync);
-  if (deploymentKeySync !== syncedDeploymentKey) {
-    setSyncedDeploymentKey(deploymentKeySync);
-    setGeneratedKey(undefined);
-  }
-
   const nameChanged = isAgent
     ? agentConfig && editName.trim() !== agentConfig.name
     : nodeData && editName.trim() !== nodeData.label;
