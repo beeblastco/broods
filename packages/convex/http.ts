@@ -107,6 +107,12 @@ http.route({
 });
 
 http.route({
+  path: "/v1/account/stages",
+  method: "DELETE",
+  handler: cliStagesHttp,
+});
+
+http.route({
   path: "/v1/account/stage-session",
   method: "POST",
   handler: cliStageSessionHttp,
