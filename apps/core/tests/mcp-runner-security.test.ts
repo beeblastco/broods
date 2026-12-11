@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -29,6 +29,12 @@ const pidNamespace = ((): string[] | null => {
 
   return null;
 })();
+
+// The armed reaper reads /proc: a host that has one needs the namespace fence. CI has it.
+const reaperUnfenced = pidNamespace === null && existsSync("/proc");
+const fencedDriver = pidNamespace && {
+  command: (driver: string): string[] => [...pidNamespace, "node", driver],
+};
 
 interface HostedResponse {
   status: number;
@@ -118,6 +124,9 @@ async function invokeHandler(
     ],
   };
   try {
+    // Inside Lambda the handler empties its whole temp folder, so no driver gets the host's.
+    const driverTmp = join(dir, "tmp");
+    await mkdir(driverTmp);
     const driver = join(dir, "driver.mjs");
     await writeFile(
       driver,
@@ -171,7 +180,7 @@ async function invokeHandler(
       const [file, ...args] = options.command?.(driver) ?? ["node", driver];
       const child = spawn(file!, args, {
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...hostEnv, ...parentEnv },
+        env: { ...hostEnv, TMPDIR: driverTmp, ...parentEnv },
       });
       let out = "";
       let err = "";
@@ -323,16 +332,16 @@ describe("mcp-runner containment", () => {
     30_000,
   );
 
-  // skip: on a host with /proc the armed reaper needs the namespace fence; CI has it.
-  it.skipIf(pidNamespace === null && existsSync("/proc") && !process.env.CI)(
+  // skip: an armed reaper with no namespace fence would kill the host's processes.
+  it.skipIf(reaperUnfenced && !process.env.CI)(
     "empties the temp folder before the next spawn",
     async () => {
-      if (pidNamespace === null && existsSync("/proc")) {
+      if (reaperUnfenced) {
         throw new Error(
           "CI needs a PID namespace (unshare) to test reapStrays",
         );
       }
-      // The handler empties its whole temp folder inside Lambda, so the driver gets its own.
+      // Its own folder, so a run that leaves the locked directory behind can still be cleaned.
       const dir = await mkdtemp(join(tmpdir(), "broods-tmp-root-"));
       try {
         const bundle = [
@@ -361,17 +370,43 @@ describe("mcp-runner containment", () => {
           { ...LAMBDA_ENV, TMPDIR: dir },
           0,
           undefined,
-          {
-            followUp: followUp,
-            ...(pidNamespace && {
-              command: (driver: string) => [...pidNamespace, "node", driver],
-            }),
-          },
+          { followUp: followUp, ...fencedDriver },
         );
         expect(finalBody(result.stdout)).toEqual({ left: true });
         expect(finalBody(result.followUpStdout)).toEqual({ found: [] });
       } finally {
         await chmod(join(dir, "locked"), 0o700).catch(() => {});
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  // skip: an armed reaper with no namespace fence would kill the host's processes.
+  it.skipIf(reaperUnfenced && !process.env.CI)(
+    "refuses the call when the temp folder cannot be emptied",
+    async () => {
+      if (reaperUnfenced) {
+        throw new Error(
+          "CI needs a PID namespace (unshare) to test reapStrays",
+        );
+      }
+      const dir = await mkdtemp(join(tmpdir(), "broods-tmp-root-"));
+      try {
+        const missing = join(dir, "missing");
+        const result = await invokeHandler(
+          `export default () => new Response("ran");`,
+          { ...LAMBDA_ENV, TMPDIR: missing },
+          0,
+          undefined,
+          { ...fencedDriver },
+        );
+
+        // The cause names a path another account may have left, so only this text goes out.
+        expect(parseFrames(result.stdout)).toEqual([
+          { t: "error", error: "mcp runner could not empty its temp folder" },
+        ]);
+      } finally {
         await rm(dir, { recursive: true, force: true });
       }
     },

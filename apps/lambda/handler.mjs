@@ -46,7 +46,7 @@ export const handler = streamifyResponse(async (event, responseStream) => {
 
     return;
   }
-  const home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
+  let home = null;
   let state = null;
   try {
     const key = reuseKey(event);
@@ -54,7 +54,10 @@ export const handler = streamifyResponse(async (event, responseStream) => {
     if (warm && !state) retire(warm);
     if (!state) {
       reapStrays();
-      if (process.env.LAMBDA_TASK_ROOT) emptyDir(tmpdir(), home);
+      emptyTmp();
+    }
+    home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
+    if (!state) {
       const bundle = readBundleSource(event);
       bundle.catch(() => {});
       state = spawnChild(key, home, bundle);
@@ -74,7 +77,7 @@ export const handler = streamifyResponse(async (event, responseStream) => {
       error instanceof Error ? error.message : String(error),
     );
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    if (home) rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -306,13 +309,10 @@ function childTimeoutSeconds() {
   return String(Math.max(1, seconds));
 }
 
-// /tmp is the one writable path and outlives the child: what one account's bundle left there
-// is gone before the next child starts. Modes are reset first, so a 000 directory cannot stop
-// it. A failure throws and the call is refused. Only inside Lambda, where /tmp is ours alone.
-function emptyDir(dir, keep) {
+// Modes are reset first: a directory left at 000 would stop a plain recursive remove.
+function emptyDir(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    if (path === keep) continue;
     if (entry.isDirectory()) {
       chmodSync(path, 0o700);
       emptyDir(path);
@@ -320,6 +320,18 @@ function emptyDir(dir, keep) {
     } else {
       unlinkSync(path);
     }
+  }
+}
+
+// /tmp outlives the child: what one account's bundle left is gone before the next child starts.
+// A failure refuses the call under a fixed message: the cause names another account's file.
+// Only inside Lambda, where /tmp is ours alone.
+function emptyTmp() {
+  if (!process.env.LAMBDA_TASK_ROOT) return;
+  try {
+    emptyDir(tmpdir());
+  } catch {
+    throw new Error("mcp runner could not empty its temp folder");
   }
 }
 
