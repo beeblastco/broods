@@ -4398,13 +4398,15 @@ components:
         a stage credential.
         A role session token (`bsts_...`, minted by
         `POST /v1/account/assume-role`) works on the config-plane routes,
-        limited to its role's policy; it gets 401 on `/v1/runs` and every run
-        URL, and role management under `/v1/roles*` refuses it.
+        limited to its role's policy, and role management under `/v1/roles*`
+        refuses it. On `/v1/runs` it works only when pinned to one stage with
+        `runs:write` (start) or `runs:read` (read back), and only on runs it
+        started; the endpoint-addressed run URLs refuse it.
         A scoped account key (also `bask_...`, made on the dashboard's
         Organization › API access) works like a role session: limited to its
-        permissions, project/stage scope and expiry, 401 on `/v1/runs` and
-        every run URL, and it cannot assume roles, manage roles or rotate the
-        account key.
+        permissions, project/stage scope and expiry, with the same `/v1/runs`
+        rule, and it cannot assume roles, manage roles or rotate the account
+        key.
         A CLI login token (`bcli_...`, from `broods login`) works on every
         account route like the account key, for its owner or admin while they
         keep that role, except rotating the account key (403). The login the

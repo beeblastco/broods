@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { RolePrincipal } from "@broods/convex/model/apiAuthorization";
 import type { UserToken } from "@broods/convex/model/userToken";
 import {
   createIncomingEventRouter,
@@ -3176,11 +3177,14 @@ describe("scoped key (auth kind role)", () => {
     stageId: "stage_1",
   };
   const asKey =
-    (roleId = KEY.roleId): (() => Promise<AuthContext>) =>
+    (
+      roleId = KEY.roleId,
+      policy: RolePrincipal["policy"] = KEY.policy,
+    ): (() => Promise<AuthContext>) =>
     async (): Promise<AuthContext> => ({
       kind: "role",
       account: TEST_ACCOUNT,
-      role: { ...KEY, roleId: roleId },
+      role: { ...KEY, roleId: roleId, policy: policy },
     });
 
   // Every agent sits in the key's stage but `outside`.
@@ -3264,6 +3268,7 @@ describe("scoped key (auth kind role)", () => {
     const read = (
       conversationKey: string,
       roleId?: string,
+      policy?: RolePrincipal["policy"],
     ): Promise<ResponseShape> =>
       routeIncomingEvent(
         createEvent(
@@ -3275,7 +3280,7 @@ describe("scoped key (auth kind role)", () => {
           handleStatusRequest: async () => ({ statusCode: 200, body: "{}" }),
         }),
         {
-          authResolver: asKey(roleId),
+          authResolver: asKey(roleId, policy),
           ingressStatusLoader: async ({ runId }) =>
             ingressStatus(
               scopedDirectEventId(
@@ -3293,5 +3298,15 @@ describe("scoped key (auth kind role)", () => {
     expect((await read("bsu:#key_1:chat_1")).statusCode).toBe(200);
     expect((await read("bsu:#key_1:chat_1", "key_2")).statusCode).toBe(404);
     expect((await read("chat_1")).statusCode).toBe(404);
+    const readDenied: RolePrincipal["policy"] = {
+      version: 1,
+      rules: [
+        ...KEY.policy.rules,
+        { id: "no-read", effect: "deny", actions: ["runs:read"] },
+      ],
+    };
+    expect(
+      (await read("bsu:#key_1:chat_1", undefined, readDenied)).statusCode,
+    ).toBe(404);
   });
 });

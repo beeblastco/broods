@@ -2501,7 +2501,7 @@ export async function listRunnableAgents(
       );
 }
 
-/** Whether a pinned role may take one of `actions` on runs of `agentId`, an agent of its stage. */
+/** Whether a pinned role may take one of `actions` on runs of `agentId` and denies none of them. */
 export async function roleMayRun(
   role: RolePrincipal,
   agentId: string,
@@ -2521,7 +2521,15 @@ export async function roleMayRun(
     stageId: scope.stageId,
   };
 
-  return actions.some((action) => authorize(principal, action, resource).allow);
+  const decisions = actions.map((action) =>
+    authorize(principal, action, resource),
+  );
+  // A rule that denies one of the actions outranks another action's allow.
+  const denied = decisions.some(
+    ({ allow, matchedRuleIds }) => !allow && matchedRuleIds.length > 0,
+  );
+
+  return !denied && decisions.some(({ allow }) => allow);
 }
 
 /** Throws unless the credential reaches the agent; true only for the embeddable key. */
