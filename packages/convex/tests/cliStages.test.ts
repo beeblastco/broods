@@ -204,6 +204,161 @@ describe("createByAccount", () => {
   });
 });
 
+const remove = (
+  t: T,
+  accountId: Id<"accounts">,
+  stageId: string,
+  authId = AUTH_ID,
+) =>
+  t.mutation(internal.cli.stages.removeByAccount, {
+    accountId: accountId,
+    authId: authId,
+    stageId: stageId,
+  });
+
+describe("removeByAccount", () => {
+  test("deletes the stage and its contents, and keeps the other stage's", async () => {
+    const t = stageTest();
+    const { accountId, projectId, stageId } = await seedProject(t);
+    const created = await create(t, accountId, {
+      project: "demo-app",
+      name: "staging",
+      duplicateFrom: "development",
+    });
+
+    const deleted = await remove(t, accountId, created!.stage.id);
+
+    expect(deleted).toMatchObject({ name: "staging", variableCount: 2 });
+    const stages = await list(t, accountId, "demo-app");
+    expect(stages?.map((stage) => stage.name)).toEqual(["Development"]);
+    expect(stages?.[0]?.variableCount).toBe(2);
+    const variables = await t.run(async (ctx) =>
+      ctx.db
+        .query("environmentVariables")
+        .withIndex("by_projectId_and_stageId", (q) =>
+          q.eq("projectId", projectId),
+        )
+        .collect(),
+    );
+    expect(new Set(variables.map((entry) => entry.stageId))).toEqual(
+      new Set([stageId]),
+    );
+  });
+
+  test("frees the account-wide hooks the deleted stage managed", async () => {
+    const t = stageTest();
+    const { accountId, projectId } = await seedProject(t);
+    const created = await create(t, accountId, {
+      project: "demo-app",
+      name: "staging",
+    });
+    await t.run(async (ctx) => {
+      await ctx.db.insert("cliExternalResources", {
+        accountId: accountId,
+        projectId: projectId,
+        stageId: created!.stage.id,
+        kind: "hook" as const,
+        name: "shared-hooks",
+        externalId: `${accountId}/shared-hooks`,
+        config: {},
+        updatedAt: Date.now(),
+      });
+    });
+    const managedElsewhere = (): Promise<string[]> =>
+      t
+        .query(internal.cli.sync.listExternalResourcesForAccount, {
+          accountId: accountId,
+          project: "demo-app",
+          stage: "development",
+        })
+        .then((rows) =>
+          rows
+            .filter((row) => !row.own)
+            .map((row) => `${row.kind}:${row.name}`),
+        );
+    expect(await managedElsewhere()).toEqual(["hook:shared-hooks"]);
+
+    await remove(t, accountId, created!.stage.id);
+
+    expect(await managedElsewhere()).toEqual([]);
+  });
+
+  test("refuses the default stage", async () => {
+    const t = stageTest();
+    const { accountId, stageId } = await seedProject(t);
+
+    await expect(remove(t, accountId, stageId)).rejects.toThrow(
+      /default stage cannot be deleted/,
+    );
+    expect(await list(t, accountId, "demo-app")).toHaveLength(1);
+  });
+
+  test("answers forbidden for a caller without an admin role", async () => {
+    const t = stageTest();
+    const { accountId, projectId } = await seedProject(t);
+    const created = await create(t, accountId, {
+      project: "demo-app",
+      name: "staging",
+    });
+    await t.run(async (ctx) => {
+      const project = await ctx.db.get(projectId);
+      const userId = await ctx.db.insert("users", {
+        authId: "auth_member",
+        email: "member@example.com",
+        name: "member",
+        plan: "free" as const,
+      });
+      await ctx.db.insert("orgMembers", {
+        orgId: project!.orgId,
+        userId: userId,
+        role: "member" as const,
+        createdAt: Date.now(),
+      });
+    });
+
+    expect(await remove(t, accountId, created!.stage.id, "auth_member")).toBe(
+      "forbidden",
+    );
+    expect(await list(t, accountId, "demo-app")).toHaveLength(2);
+  });
+
+  test("returns null for an unknown stage and for another org's stage", async () => {
+    const t = stageTest();
+    const { accountId } = await seedProject(t);
+    const foreignStage = await t.run(async (ctx) => {
+      const orgId = await ctx.db.insert("orgs", {
+        name: "other",
+        slug: "other",
+        ownerAuthId: AUTH_ID,
+        plan: "free" as const,
+        createdAt: Date.now(),
+      });
+      const projectId = await ctx.db.insert("projects", {
+        authId: AUTH_ID,
+        orgId: orgId,
+        name: "theirs",
+        slug: "theirs",
+        updatedAt: Date.now(),
+      });
+
+      return await ctx.db.insert("stages", {
+        authId: AUTH_ID,
+        projectId: projectId,
+        name: "staging",
+        kind: "custom" as const,
+        isDefault: false,
+        updatedAt: Date.now(),
+      });
+    });
+
+    expect(await remove(t, accountId, "never-existed")).toBeNull();
+    expect(await remove(t, accountId, foreignStage)).toBeNull();
+    await t.run(async (ctx) => {
+      expect(await ctx.db.get(foreignStage)).not.toBeNull();
+    });
+  });
+});
+
 describe("stage names are slugs", () => {
   test("rejects a custom name that would not survive a URL", async () => {
     const t = stageTest();
