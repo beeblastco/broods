@@ -11,6 +11,7 @@ const MINUTE = 60_000;
 const PROJECT_ID = "p57cse242n9pww5nknkyzpk1w98fw859" as Id<"projects">;
 const ACCOUNT_ID = "a00000000000000000000000000000001" as Id<"accounts">;
 const CONFIG_ID = "c00000000000000000000000000000001" as Id<"sandboxConfigs">;
+const STAGE_ID = "s00000000000000000000000000000001" as Id<"stages">;
 
 function instance(
   id: string,
@@ -116,6 +117,7 @@ const MACHINES: MachineConnection[] = [
     accountId: ACCOUNT_ID,
     projectId: PROJECT_ID,
     sandboxConfigId: CONFIG_ID,
+    stageId: STAGE_ID,
     connectionId: "conn-2",
     hostname: "build-box",
     platform: "linux",

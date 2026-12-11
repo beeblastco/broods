@@ -2882,19 +2882,16 @@ async function machine(args: string[]): Promise<void> {
   }
   if (await machineService(args)) return;
   const sandbox = positionalArgs(args)[0];
-  const service = await import("./machine-service.ts");
   if (!sandbox) {
-    const summary = service.machineSummary();
+    const { machineSummary } = await import("./machine-service.ts");
+    const summary = machineSummary();
     const help = renderCommandHelp("machine", args);
     console.log(summary ? `${summary}\n${help}` : help);
 
     return;
   }
-  const { registeredRefusal, resolveMachineTarget, runMachineDaemon } =
+  const { resolveMachineTarget, runMachineDaemon } =
     await import("./machine.ts");
-  if (sandbox === service.machineRegisteredSandbox()) {
-    throw new Error(registeredRefusal(sandbox));
-  }
   loadBroodsRuntimeConfig(findProjectRoot(process.cwd()) ?? process.cwd());
   const target = resolveMachineTarget(
     {

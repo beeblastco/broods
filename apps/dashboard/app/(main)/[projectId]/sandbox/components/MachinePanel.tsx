@@ -31,7 +31,6 @@ interface MachineCommand {
 
 interface MachineMode {
   runsAs: string;
-  hint: string;
   commands: MachineCommand[];
 }
 
@@ -117,26 +116,25 @@ export function MachinePanel({
         )}
       </div>
 
-      <div className="mt-5">
+      <div className="mt-5 flex items-baseline justify-between gap-4">
         <h4 className="text-sm font-medium text-foreground">
           On that computer
         </h4>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {mode.hint} <DocsLink href={DOCS_URL}>Machine guide</DocsLink>
-        </p>
-        <div className="mt-2 flex flex-col gap-2">
-          {mode.commands.map(({ command, purpose }): React.JSX.Element => (
-            <div key={command}>
-              <div className="text-2xs text-muted-foreground">{purpose}</div>
-              <div className="mt-1 flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2">
-                <code className="min-w-0 flex-1 font-mono text-xs break-all text-foreground">
-                  {command}
-                </code>
+        <DocsLink href={DOCS_URL}>Machine guide</DocsLink>
+      </div>
+      <div className="mt-2 rounded-lg border border-border bg-card px-4">
+        {mode.commands.map(({ command, purpose }): React.JSX.Element => (
+          <DetailField
+            key={command}
+            label={purpose}
+            value={
+              <span className="flex items-center justify-end gap-2">
+                <code className="font-mono break-words">{command}</code>
                 <CopyButton value={command} label="command" />
-              </div>
-            </div>
-          ))}
-        </div>
+              </span>
+            }
+          />
+        ))}
       </div>
     </DetailPanel>
   );
@@ -153,17 +151,16 @@ function allowedAgentNames(ids: string[], agents: Agent[]): string {
 
 function serviceMode(machine: MachineConnection): MachineMode {
   return {
-    runsAs: "Background service, its own key",
-    hint: "It connects by itself after a restart or a network drop.",
+    runsAs: "Background service, own key",
     commands: [
-      { command: "broods machine status", purpose: "Check the service" },
+      { command: "broods machine status", purpose: "Check" },
       {
         command: machineStartCommand(machine.name, machine),
-        purpose: "Start it after stop, or resume a pause",
+        purpose: "Start or resume",
       },
       {
         command: "broods machine agents add <agentId>",
-        purpose: "Let an agent use it",
+        purpose: "Allow an agent",
       },
       {
         command: [
@@ -171,7 +168,7 @@ function serviceMode(machine: MachineConnection): MachineMode {
           machine.name,
           ...machineFlags(machine),
         ].join(" "),
-        purpose: "Change what it serves",
+        purpose: "Change, replaces every option",
       },
     ],
   };
@@ -180,16 +177,14 @@ function serviceMode(machine: MachineConnection): MachineMode {
 function terminalMode(machine: MachineConnection): MachineMode {
   return {
     runsAs: "Terminal session, your login",
-    hint: "It stays connected while the command runs.",
     commands: [
       {
         command: machineStartCommand(machine.name, machine),
-        purpose: "Connect it again",
+        purpose: "Connect",
       },
       {
         command: "broods machine setup <new-name>",
-        purpose:
-          "Keep a computer connected without a terminal, under a name of its own",
+        purpose: "Run without a terminal, new name",
       },
     ],
   };

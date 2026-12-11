@@ -317,11 +317,6 @@ export async function machineSetup(
   setupNotices(config, allowedAgents.length);
 }
 
-/** The sandbox this computer registered with setup, for refusing a login connection to it. */
-export function machineRegisteredSandbox(): string | undefined {
-  return existsSync(CONFIG_FILE) ? readConfig().sandbox : undefined;
-}
-
 /** Starts an installed service again after `stop`, or resumes one paused from the menu bar. */
 export function machineStart(): void {
   rmSync(PAUSED_FILE, { force: true });
@@ -359,25 +354,27 @@ export function machineStatus(): void {
   );
 }
 
+/** Stops the service and its menu-bar icon until `start` or the next `setup`. */
+export function machineStop(): void {
+  unload();
+  printSuccess("Service stopped. `broods machine start` runs it again.");
+}
+
 /** One line on this computer's service and the command that moves it on, for `broods machine`. */
 export function machineSummary(): string | undefined {
   if (!existsSync(CONFIG_FILE)) return undefined;
   const sandbox = readConfig().sandbox;
-  const state = serviceState(serviceLoaded(), readStatus());
-  const next =
-    state === "stopped" || state === "paused"
+  const status = readStatus();
+  const state = serviceState(serviceLoaded(), status);
+  const next = status?.detail
+    ? `${status.detail}, see \`broods machine status\``
+    : state === "stopped" || state === "paused"
       ? "run `broods machine start`"
       : state === "connected"
         ? "agents on its list can reach it"
         : "see `broods machine status`";
 
   return `  this computer  ${sandbox}, ${state}: ${next}`;
-}
-
-/** Stops the service and its menu-bar icon until `start` or the next `setup`. */
-export function machineStop(): void {
-  unload();
-  printSuccess("Service stopped. `broods machine start` runs it again.");
 }
 
 /** Removes the service. With --revoke it also revokes the registration and deletes the key. */

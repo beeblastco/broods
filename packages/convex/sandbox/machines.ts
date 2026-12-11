@@ -111,22 +111,20 @@ export const listForActiveOrg = query({
           .eq("stageId", undefined),
       )
       .take(100);
-    const keys = await ctx.db
-      .query("machineKeys")
-      .withIndex("by_accountId", (q) => q.eq("accountId", account._id))
-      .take(200);
-    const allowed = new Map(
-      keys.map((key) => [key.sandboxConfigId, key.allowedAgents]),
-    );
     const named = await Promise.all(
       [...rows, ...accountLevel].map(
         async (row): Promise<NamedConnection | null> => {
           const config = await ctx.db.get(row.sandboxConfigId);
           if (!config) return null;
-          const allowedAgents = allowed.get(row.sandboxConfigId);
+          const key = await ctx.db
+            .query("machineKeys")
+            .withIndex("by_sandboxConfigId", (q) =>
+              q.eq("sandboxConfigId", row.sandboxConfigId),
+            )
+            .unique();
 
-          return allowedAgents
-            ? { ...row, name: config.name, allowedAgents: allowedAgents }
+          return key
+            ? { ...row, name: config.name, allowedAgents: key.allowedAgents }
             : { ...row, name: config.name };
         },
       ),
