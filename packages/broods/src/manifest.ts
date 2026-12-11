@@ -17,13 +17,7 @@ import type {
   CliManifest,
   CliManifestResource,
 } from "./contracts.ts";
-import {
-  build as esbuild,
-  transformSync,
-  type BuildFailure,
-  type Plugin,
-  type StdinOptions,
-} from "esbuild";
+import type { BuildFailure, Plugin, StdinOptions } from "esbuild";
 import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "../../convex/model/envRefs.ts";
 import {
   AGENT_PROVIDER_NAMES,
@@ -370,6 +364,11 @@ async function listTypeScriptFiles(root: string): Promise<string[]> {
   );
 }
 
+// Lazy: esbuild takes ~15 ms to load and only a project compile needs it.
+function loadEsbuild(): typeof import("esbuild") {
+  return module.createRequire(import.meta.url)("esbuild");
+}
+
 async function loadExports(files: string[]): Promise<ExportedValue[]> {
   registerTypeScriptLoader();
   const values: ExportedValue[] = [];
@@ -449,7 +448,7 @@ function registerTypeScriptLoader(): void {
       return {
         format: "module",
         shortCircuit: true,
-        source: transformSync(readFileSync(path, "utf8"), {
+        source: loadEsbuild().transformSync(readFileSync(path, "utf8"), {
           loader: "ts",
           format: "esm",
           sourcefile: path,
@@ -1672,7 +1671,7 @@ function transpileInlineHookBundle(
     )
     .join("\n")}\n};\n`;
   try {
-    return transformSync(moduleSource, { loader: "ts" }).code;
+    return loadEsbuild().transformSync(moduleSource, { loader: "ts" }).code;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(
@@ -1743,6 +1742,7 @@ async function buildBundleModule(options: {
   plugins?: Plugin[];
   workers?: boolean;
 }): Promise<string> {
+  const { build: esbuild } = loadEsbuild();
   const build = await esbuild({
     stdin: options.stdin,
     // esbuild names modules relative to this dir, so the hash ignores the cwd.
