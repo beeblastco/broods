@@ -518,6 +518,8 @@ interface TaskListPaneProps {
   selectedGroup: SpanGroup | null;
   stackChoices: ReadonlyMap<string, boolean>;
   statusFilter: SpanStatus | null | undefined;
+  /** Older history is not loaded yet, so each count is a floor. */
+  countsPartial: boolean;
   statusCounts: ReadonlyMap<SpanStatus | null, number>;
   onFold: () => void;
   onStatus: (token: string | null) => void;
@@ -1025,6 +1027,7 @@ export function TracingPanel({
           stackChoices={stackChoices}
           statusFilter={statusFilter}
           statusCounts={statusCounts}
+          countsPartial={hasOlder}
           onFold={() => {
             setRail(!rail);
             setListKept(rail);
@@ -1717,13 +1720,17 @@ function runTraceIds(group: SpanGroup): string[] {
     .map((span) => span.traceId);
 }
 
-// Null with no `status:` token (the All tab); a status no tab covers matches no tab.
+// Null with no `status:` token (the All tab). Tokens that disagree, like a status no tab
+// covers, match no tab.
 function statusOf(filter: string): SpanStatus | null | undefined {
-  const token = parseQuery(filter, TASK_QUERY_FIELDS).fields.find(
-    ({ field }) => field === "status",
-  );
+  const statuses = parseQuery(filter, TASK_QUERY_FIELDS)
+    .fields.filter(({ field }) => field === "status")
+    .map(({ value }) => STATUS_ALIASES[value]);
+  if (statuses.length === 0) return null;
 
-  return token ? STATUS_ALIASES[token.value] : null;
+  return statuses.every((status) => status === statuses[0])
+    ? statuses[0]
+    : undefined;
 }
 
 function stopRowClick(event: MouseEvent): void {
@@ -2693,6 +2700,7 @@ function TaskListPane({
   stackChoices,
   statusFilter,
   statusCounts,
+  countsPartial,
   onFold,
   onStatus,
   onSelect,
@@ -2713,24 +2721,38 @@ function TaskListPane({
         <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 items-center overflow-x-auto">
           {STATUS_TABS.filter(
             (tab) => !rail || tab.status === statusFilter,
-          ).map((tab) => (
-            <Button
-              key={tab.label}
-              variant="nav"
-              size="xs"
-              data-active={tab.status === statusFilter}
-              aria-pressed={tab.status === statusFilter}
-              onClick={(event) => {
-                event.currentTarget.scrollIntoView(SCROLL_NEAREST);
-                if (tab.status !== statusFilter) onStatus(tab.token);
-              }}
-            >
-              {tab.label}{" "}
+          ).map((tab) => {
+            const count = (
               <span className="text-muted-foreground tabular-nums">
                 {statusCounts.get(tab.status) ?? 0}
+                {countsPartial && "+"}
               </span>
-            </Button>
-          ))}
+            );
+
+            // Folded, the one tab left could only pick itself, so it is a label.
+            return rail ? (
+              <span
+                key={tab.label}
+                className="flex gap-1 px-2 text-xs font-medium"
+              >
+                {tab.label} {count}
+              </span>
+            ) : (
+              <Button
+                key={tab.label}
+                variant="nav"
+                size="xs"
+                data-active={tab.status === statusFilter}
+                aria-pressed={tab.status === statusFilter}
+                onClick={(event) => {
+                  event.currentTarget.scrollIntoView(SCROLL_NEAREST);
+                  if (tab.status !== statusFilter) onStatus(tab.token);
+                }}
+              >
+                {tab.label} {count}
+              </Button>
+            );
+          })}
         </div>
         {rows.length > 0 && <TaskListFold rail={rail} onToggle={onFold} />}
       </div>
