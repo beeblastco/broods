@@ -71,6 +71,25 @@ test("createStage posts the project, name and clone source", async (): Promise<v
   });
 });
 
+test("deleteStage deletes by stage id and answers null for a stage that is gone", async (): Promise<void> => {
+  let found = true;
+  const { client, calls } = clientWith((): Response =>
+    found
+      ? Response.json({ deleted: STAGE })
+      : Response.json({ error: "Stage was not found" }, { status: 404 }),
+  );
+
+  const deleted = await client.deleteStage("env 1");
+  found = false;
+
+  expect(deleted).toEqual(STAGE);
+  expect(await client.deleteStage("env 1")).toBeNull();
+  expect(calls[0]).toEqual({
+    url: "https://convex.example.com/v1/account/stages?stageId=env%201",
+    method: "DELETE",
+  });
+});
+
 test("listStages rejects a non-JSON 404 as a missing stages route", async (): Promise<void> => {
   const { client } = clientWith(
     (): Response => new Response("Not Found", { status: 404 }),

@@ -429,6 +429,24 @@ export function registerDestructive(
           return await cli.deleteProject(projectId);
         }),
     );
+
+    server.registerTool(
+      "delete-stage",
+      {
+        description:
+          "Delete one stage and everything under it: agents, canvas, env vars, keys, MCP servers, sandboxes and workspace files. The default stage is refused. Takes a stage id from list-stages and requires confirm:true.",
+        inputSchema: { stageId: z.string().min(1), confirm: CONFIRM_FIELD },
+      },
+      async ({ stageId, confirm }): Promise<CallToolResult> =>
+        await attempt(async (): Promise<CliStage | null> => {
+          assertConfirmed(
+            confirm,
+            `Stage '${stageId}' and everything under it goes away: name it, get the owner's agreement, then retry.`,
+          );
+
+          return await cli.deleteStage(stageId);
+        }),
+    );
   }
 }
 
