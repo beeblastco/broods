@@ -114,7 +114,7 @@ private def workdirReconnect (externalId : Json) : Prog Json := do
   if mapped == jsStr "error" || mapped == jsStr "terminating" then
     return ← Prog.unsupported "workdirRecordError on a dead sandbox"
   if state == jsStr "stopped" || state == jsStr "standby" then
-    let _ ← Prog.effect "sandbox.resume"
+    let _ ← Prog.effect "resumeWithClock" [sandbox]
   return sandbox
 
 /-- `#workDir`. -/

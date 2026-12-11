@@ -179,7 +179,7 @@ private def reconnect (externalId : Json) : Prog Json := do
       [toJson s!"workdir sandbox {str externalId} is {str rawState}{suffix}"]
     Prog.fail gone
   if same rawState (toJson "stopped") || same rawState (toJson "standby") then
-    let _ ← Prog.effect "sandbox.resume"
+    let _ ← Prog.effect "resumeWithClock" [sandbox]
   return sandbox
 
 private def metadataOf (request : Json) : Json := field request "metadata"
@@ -285,12 +285,18 @@ private def mountS3 (call request mount : Json) : Prog Unit := do
   let mountArgs := " ".intercalate (parts.map shellQuoted)
   let quotedPath ← Prog.effect "shellQuote" [toJson path]
   let now ← floorSeconds (← Prog.effect "Date.now")
+  let parent ← Prog.effect "posix.dirname" [toJson path]
+  let quotedParent ← Prog.effect "shellQuote" [parent]
+  let quotedLock ← Prog.effect "shellQuote" [toJson s!"{path}.lock"]
   let fresh ← Prog.effect "freshMountScript" [toJson path, toJson now]
+  let clock ← Prog.effect "clockScript"
   let quoted := str quotedPath
   let script := "\n".intercalate
-    [s!"if ! \{ {str fresh}; }; then",
+    [s!"mkdir -p {str quotedParent} && exec 9>{str quotedLock} && flock 9;",
+     s!"if ! \{ {str fresh}; }; then",
      s!"fusermount -u {quoted} 2>/dev/null || umount -l {quoted} 2>/dev/null;",
-     s!"mkdir -p {quoted} && mount-s3 {mountArgs} && echo {now} > \"$stamp_file\";",
+     s!"{str clock} 2>&1;",
+     s!"mkdir -p {quoted} && mount-s3 {mountArgs} 9>&- && echo {now} > \"$stamp_file\";",
      "fi"]
   let credentials := match field mount "credentials" with
     | .obj entries => entries.toList

@@ -586,7 +586,7 @@ private def wdReconnect (externalId : Json) : Prog Json := do
       [jsStr s!"workdir sandbox {str externalId} is {str rawState}{suffix}"]
     return ← Prog.fail gone
   if rawState == jsStr "stopped" || rawState == jsStr "standby" then
-    let _ ← Prog.effect "sandbox.resume"
+    let _ ← Prog.effect "resumeWithClock" [sandbox]
   return sandbox
 
 /-- `#workspaceRoot` of the workdir executor. -/
