@@ -1,23 +1,45 @@
 "use client";
 
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCell,
+  DataTableFooter,
+  DataTableHead,
+  DataTableHeader,
+  DataTableRow,
+} from "@/app/components/DataTable";
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
+import { EmptyState } from "@/app/components/EmptyState";
 import { IconTooltip } from "@/app/components/IconTooltip";
-import { Section } from "@/app/components/Section";
+import { SearchInput } from "@/app/components/SearchInput";
+import { useShortcut } from "@/app/components/ShortcutProvider";
+import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
-import { useOrgRole } from "@/app/hooks/useOrgRole";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/app/components/ui/dialog";
 import { Input } from "@/app/components/ui/input";
+import { Label } from "@/app/components/ui/label";
 import { Textarea } from "@/app/components/ui/textarea";
+import { useListState } from "@/app/hooks/useListState";
+import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { toErrorMessage } from "@/app/lib/errors";
+import type { SortKey } from "@/app/lib/tableState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
-import { toErrorMessage } from "@/app/lib/errors";
+import { useMemo, useState } from "react";
 
-interface Props {
-  projectId: Id<"projects">;
-  stageId: Id<"stages"> | null;
-}
+type Policy = Doc<"agentPolicies">;
+type PolicyRow = Policy & { agents: number | undefined };
+type Column = "name" | "description" | "agents";
 
 const DEFAULT_POLICY_DOCUMENT = {
   version: 1,
@@ -32,6 +54,19 @@ const DEFAULT_POLICY_DOCUMENT = {
   ],
 };
 
+const NO_FIELDS: readonly never[] = [];
+
+const SORT_KEY: Record<Column, (policy: PolicyRow) => SortKey> = {
+  name: (policy) => policy.name,
+  description: (policy) => policy.description ?? null,
+  agents: (policy) => policy.agents ?? null,
+};
+
+interface Props {
+  projectId: Id<"projects">;
+  stageId: Id<"stages"> | null;
+}
+
 export function PoliciesPanel({
   projectId,
   stageId,
@@ -40,47 +75,218 @@ export function PoliciesPanel({
   const policies = useQuery(
     api.agent.policies.listForStage,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
-  ) as Doc<"agentPolicies">[] | undefined;
+  ) as Policy[] | undefined;
   const usageCounts = useQuery(
     api.agent.policies.usageCounts,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
   ) as Record<string, number> | undefined;
+  const removePolicy = useMutation(api.agent.policies.remove);
+  const rows = useMemo(
+    () =>
+      (policies ?? []).map((policy) => ({
+        ...policy,
+        agents:
+          usageCounts === undefined
+            ? undefined
+            : (usageCounts[policy._id] ?? 0),
+      })),
+    [policies, usageCounts],
+  );
+  const list = useListState({
+    rows: rows,
+    fields: NO_FIELDS,
+    initialSort: { column: "name", dir: "asc" },
+    sortKey: SORT_KEY,
+    text: policyText,
+  });
+
+  const [editing, setEditing] = useState<Policy | "new" | null>(null);
+  const [deletingPolicy, setDeletingPolicy] = useState<Policy | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  useShortcut("table.create", () => canWrite && stageId && setEditing("new"));
+
+  async function deletePolicy(): Promise<void> {
+    if (!deletingPolicy) return;
+    setIsDeleting(true);
+    try {
+      await removePolicy({ policyId: deletingPolicy._id });
+      setDeletingPolicy(null);
+    } finally {
+      setIsDeleting(false);
+    }
+  }
+
+  if (policies === undefined && stageId) {
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
+  }
+  const total = policies?.length ?? 0;
+
+  return (
+    <section className="grid gap-2">
+      <div>
+        <h2 className="text-sm font-semibold">Policies</h2>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Reusable runtime authorization policies for agents.
+        </p>
+      </div>
+      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+        <Toolbar>
+          <SearchInput
+            value={list.query}
+            onChange={list.setQuery}
+            fields={NO_FIELDS}
+            placeholder="Search policies"
+          />
+          {canWrite && (
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              disabled={!stageId}
+              onClick={() => setEditing("new")}
+            >
+              <Plus className="size-4" />
+              New policy
+            </Button>
+          )}
+        </Toolbar>
+        <DataTable>
+          <DataTableHeader>
+            <tr>
+              <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
+              <DataTableHead sort={list.sortFor("description")}>
+                Description
+              </DataTableHead>
+              <DataTableHead sort={list.sortFor("agents")}>
+                Agents
+              </DataTableHead>
+              <DataTableHead align="right" />
+            </tr>
+          </DataTableHeader>
+          <DataTableBody>
+            {list.shown.map((policy) => (
+              <DataTableRow key={policy._id}>
+                <DataTableCell className="font-medium">
+                  <span className="inline-flex items-center gap-1.5">
+                    {policy.name}
+                    {policy.managedBy === "cli" && (
+                      <span className="rounded border border-border px-1 text-3xs text-muted-foreground uppercase">
+                        CLI
+                      </span>
+                    )}
+                  </span>
+                </DataTableCell>
+                <DataTableCell muted title={policy.description}>
+                  <span className="block max-w-96 truncate">
+                    {policy.description || "—"}
+                  </span>
+                </DataTableCell>
+                <DataTableCell muted className="tabular-nums">
+                  {policy.agents === undefined
+                    ? "…"
+                    : `${policy.agents} agent${policy.agents === 1 ? "" : "s"}`}
+                </DataTableCell>
+                <DataTableCell align="right">
+                  {canWrite && (
+                    <>
+                      <IconTooltip label={`Edit ${policy.name}`}>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          tone="muted"
+                          className="cursor-pointer"
+                          onClick={() => setEditing(policy)}
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
+                      </IconTooltip>
+                      <IconTooltip label={`Delete ${policy.name}`}>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          tone="muted-destructive"
+                          className="cursor-pointer"
+                          onClick={() => setDeletingPolicy(policy)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </IconTooltip>
+                    </>
+                  )}
+                </DataTableCell>
+              </DataTableRow>
+            ))}
+          </DataTableBody>
+        </DataTable>
+        {!stageId ? (
+          <EmptyState title="Select a stage to manage policies." />
+        ) : (
+          list.shown.length === 0 && (
+            <EmptyState
+              title={
+                total === 0
+                  ? "No policies yet."
+                  : "No policies match the search."
+              }
+            />
+          )
+        )}
+        <DataTableFooter
+          shown={list.shown.length}
+          total={total}
+          noun={["policy", "policies"]}
+        />
+      </div>
+
+      {editing && stageId && (
+        <PolicyDialog
+          projectId={projectId}
+          stageId={stageId}
+          policy={editing === "new" ? undefined : editing}
+          onClose={() => setEditing(null)}
+        />
+      )}
+      {deletingPolicy && (
+        <DeleteConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setDeletingPolicy(null);
+          }}
+          resourceName={deletingPolicy.name}
+          resourceType="policy"
+          critical={false}
+          onConfirm={deletePolicy}
+          isDeleting={isDeleting}
+        />
+      )}
+    </section>
+  );
+}
+
+// Creates a policy when `policy` is absent, edits it otherwise.
+function PolicyDialog({
+  projectId,
+  stageId,
+  policy,
+  onClose,
+}: {
+  projectId: Id<"projects">;
+  stageId: Id<"stages">;
+  policy?: Policy;
+  onClose: () => void;
+}): React.JSX.Element {
   const createPolicy = useMutation(api.agent.policies.create);
   const updatePolicy = useMutation(api.agent.policies.update);
-  const removePolicy = useMutation(api.agent.policies.remove);
-
-  const [editing, setEditing] = useState<Doc<"agentPolicies"> | "new" | null>(
-    null,
-  );
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
+  const [name, setName] = useState(policy?.name ?? "");
+  const [description, setDescription] = useState(policy?.description ?? "");
   const [documentText, setDocumentText] = useState(
-    JSON.stringify(DEFAULT_POLICY_DOCUMENT, null, 2),
+    JSON.stringify(policy?.document ?? DEFAULT_POLICY_DOCUMENT, null, 2),
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [deletingPolicy, setDeletingPolicy] =
-    useState<Doc<"agentPolicies"> | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
-
-  function beginNew(): void {
-    setEditing("new");
-    setName("");
-    setDescription("");
-    setDocumentText(JSON.stringify(DEFAULT_POLICY_DOCUMENT, null, 2));
-    setError(null);
-  }
-
-  function beginEdit(policy: Doc<"agentPolicies">): void {
-    setEditing(policy);
-    setName(policy.name);
-    setDescription(policy.description ?? "");
-    setDocumentText(JSON.stringify(policy.document, null, 2));
-    setError(null);
-  }
 
   async function savePolicy(): Promise<void> {
-    if (!stageId || !name.trim()) return;
+    if (!name.trim()) return;
     let document: unknown;
     try {
       document = JSON.parse(documentText);
@@ -92,7 +298,14 @@ export function PoliciesPanel({
     setBusy(true);
     setError(null);
     try {
-      if (editing === "new") {
+      if (policy) {
+        await updatePolicy({
+          policyId: policy._id,
+          name: name.trim(),
+          description: description.trim() || null,
+          document: document,
+        });
+      } else {
         await createPolicy({
           projectId: projectId,
           stageId: stageId,
@@ -100,15 +313,8 @@ export function PoliciesPanel({
           description: description.trim() || undefined,
           document: document,
         });
-      } else if (editing) {
-        await updatePolicy({
-          policyId: editing._id,
-          name: name.trim(),
-          description: description.trim() || null,
-          document: document,
-        });
       }
-      setEditing(null);
+      onClose();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -116,171 +322,88 @@ export function PoliciesPanel({
     }
   }
 
-  async function deletePolicy(): Promise<void> {
-    if (!deletingPolicy) return;
-    setIsDeleting(true);
-    try {
-      await removePolicy({ policyId: deletingPolicy._id });
-      setDeletingPolicy(null);
-      if (editing && editing !== "new" && editing._id === deletingPolicy._id)
-        setEditing(null);
-    } finally {
-      setIsDeleting(false);
-    }
-  }
-
-  if (!stageId) {
-    return (
-      <Section description="Reusable runtime authorization policies for agents.">
-        <p className="text-sm text-muted-foreground">
-          Select a stage to manage policies.
-        </p>
-      </Section>
-    );
-  }
-
   return (
-    <>
-      <Section description="Reusable runtime authorization policies for agents.">
-        <div className="flex justify-end">
-          {canWrite && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="cursor-pointer"
-              onClick={beginNew}
-            >
-              <Plus className="mr-1 size-3.5" />
-              New policy
-            </Button>
-          )}
-        </div>
-        <div className="grid gap-2">
-          {policies?.map((policy) => (
-            <div
-              key={policy._id}
-              className="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <p className="truncate text-sm font-medium text-foreground">
-                    {policy.name}
-                  </p>
-                  {policy.managedBy === "cli" && (
-                    <span className="shrink-0 rounded border border-border px-1 text-3xs uppercase text-muted-foreground">
-                      CLI
-                    </span>
-                  )}
-                </div>
-                {policy.description && (
-                  <p className="truncate text-xs text-muted-foreground">
-                    {policy.description}
-                  </p>
-                )}
-              </div>
-              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                {usageCounts === undefined
-                  ? "…"
-                  : `${usageCounts[policy._id] ?? 0} agent${(usageCounts[policy._id] ?? 0) === 1 ? "" : "s"}`}
-              </span>
-              {canWrite && (
-                <>
-                  <IconTooltip label={`Edit ${policy.name}`}>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      tone="muted"
-                      className="cursor-pointer"
-                      onClick={() => beginEdit(policy)}
-                    >
-                      <Pencil className="size-3.5" />
-                    </Button>
-                  </IconTooltip>
-                  <IconTooltip label={`Delete ${policy.name}`}>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      tone="muted-destructive"
-                      className="cursor-pointer"
-                      onClick={() => setDeletingPolicy(policy)}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  </IconTooltip>
-                </>
-              )}
-            </div>
-          ))}
-          {policies === undefined && (
-            <p className="text-sm text-muted-foreground">Loading…</p>
-          )}
-          {policies && policies.length === 0 && (
-            <p className="text-sm text-muted-foreground">No policies yet.</p>
-          )}
-        </div>
-
-        {editing && (
-          <div className="grid gap-3 rounded-md border border-border bg-muted/20 p-3">
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{policy ? "Edit policy" : "New policy"}</DialogTitle>
+          <DialogDescription>
+            Rules this stage&apos;s agents run under, as a JSON document.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3 py-2">
+          <div className="grid gap-1">
+            <Label htmlFor="policy-name" variant="muted" className="text-xs">
+              Name
+            </Label>
             <Input
+              id="policy-name"
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="Policy name"
-              aria-label="Policy name"
-              className="text-sm"
             />
+          </div>
+          <div className="grid gap-1">
+            <Label
+              htmlFor="policy-description"
+              variant="muted"
+              className="text-xs"
+            >
+              Description
+            </Label>
             <Input
+              id="policy-description"
               value={description}
               onChange={(event) => setDescription(event.target.value)}
               placeholder="Description"
-              aria-label="Policy description"
-              className="text-sm"
             />
+          </div>
+          <div className="grid gap-1">
+            <Label
+              htmlFor="policy-document"
+              variant="muted"
+              className="text-xs"
+            >
+              Document
+            </Label>
             <Textarea
+              id="policy-document"
+              variant="code"
               value={documentText}
               onChange={(event) => setDocumentText(event.target.value)}
-              aria-label="Policy document"
-              className="min-h-64 font-mono text-xs"
+              className="max-h-96 min-h-64"
             />
-            {error && (
-              <p role="alert" className="text-xs text-destructive">
-                {error}
-              </p>
-            )}
-            <div className="flex justify-end gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="cursor-pointer"
-                onClick={() => setEditing(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                className="cursor-pointer"
-                disabled={busy || !name.trim()}
-                onClick={savePolicy}
-              >
-                {busy ? "Saving..." : "Save"}
-              </Button>
-            </div>
           </div>
-        )}
-      </Section>
-
-      {deletingPolicy && (
-        <DeleteConfirmDialog
-          open={deletingPolicy !== null}
-          onOpenChange={(open) => {
-            if (!open) setDeletingPolicy(null);
-          }}
-          resourceName={deletingPolicy.name}
-          resourceType="policy"
-          critical={false}
-          onConfirm={deletePolicy}
-          isDeleting={isDeleting}
-        />
-      )}
-    </>
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="cursor-pointer"
+            onClick={onClose}
+            disabled={busy}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            className="cursor-pointer"
+            disabled={busy || !name.trim()}
+            onClick={savePolicy}
+          >
+            {busy ? "Saving…" : policy ? "Save" : "Create"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
+}
+
+function policyText(policy: PolicyRow): string {
+  return `${policy.name} ${policy.description ?? ""}`;
 }
