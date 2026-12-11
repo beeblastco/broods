@@ -11,7 +11,7 @@ import {
 import { DeleteZone } from "@/app/components/DangerZone";
 import { DetailRows, type DetailRow } from "@/app/components/DetailSections";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
-import { EmptyState } from "@/app/components/EmptyState";
+import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusWord } from "@/app/components/StatusDot";
@@ -297,9 +297,15 @@ function RolePanel({
         </p>
       ) : attached.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          {policies.length === 0
-            ? "No policies in the organization yet. Make one under Policies, then attach it here."
-            : "No policies yet. Attach one to give the role its permissions."}
+          {policies.length === 0 ? (
+            <>
+              No policies in the organization yet. Make one under{" "}
+              <PageLink href="/settings/org?tab=policies">Policies</PageLink>,
+              then attach it here.
+            </>
+          ) : (
+            "No policies yet. Attach one to give the role its permissions."
+          )}
         </p>
       ) : (
         <DataTable>
@@ -519,7 +525,9 @@ function RoleDialog({
             </Label>
             {policies.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                No policies yet. Make one under Policies first.
+                No policies yet. Make one under{" "}
+                <PageLink href="/settings/org?tab=policies">Policies</PageLink>{" "}
+                first.
               </p>
             ) : (
               <div className="grid gap-1.5">

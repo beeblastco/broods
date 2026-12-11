@@ -1,6 +1,6 @@
 "use client";
 
-import { EmptyState } from "@/app/components/EmptyState";
+import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
@@ -54,7 +54,15 @@ export function CronsPage(): React.JSX.Element {
       return (
         <EmptyState
           title="This project has no agents yet."
-          detail="Add an agent on the Architecture canvas before scheduling a run."
+          detail={
+            <>
+              Add an agent on the{" "}
+              <PageLink href={`/${typedProjectId}`}>
+                Architecture canvas
+              </PageLink>{" "}
+              before scheduling a run.
+            </>
+          }
         />
       );
     }

@@ -1,5 +1,6 @@
 "use client";
 
+import { PLAN_CONFIGS } from "@/app/lib/pricing";
 import { Section } from "@/app/components/Section";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -100,8 +101,8 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
             Plan
           </Label>
           <div>
-            <Badge variant="secondary" className="text-xs uppercase">
-              {org.plan}
+            <Badge variant="secondary" className="text-xs">
+              {PLAN_CONFIGS[org.plan].label}
             </Badge>
           </div>
         </div>

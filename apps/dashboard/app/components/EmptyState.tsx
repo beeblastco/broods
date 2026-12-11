@@ -1,9 +1,13 @@
+"use client";
+
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/app/components/ui/tooltip";
 import { Lock } from "lucide-react";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
+import { useParams, useSearchParams } from "next/navigation";
 import type { ReactNode } from "react";
 
 export function EmptyState({
@@ -13,7 +17,7 @@ export function EmptyState({
   icon,
 }: {
   title: string;
-  detail?: string;
+  detail?: ReactNode;
   action?: ReactNode;
   icon?: ReactNode;
 }): React.JSX.Element {
@@ -60,5 +64,32 @@ export function LockedValue({
       </TooltipTrigger>
       <TooltipContent>{reason}</TooltipContent>
     </Tooltip>
+  );
+}
+
+export function PageLink({
+  href,
+  children,
+}: {
+  href: string;
+  children: ReactNode;
+}): React.JSX.Element {
+  const { handlers } = useRouteIntent();
+  const { projectId } = useParams<{ projectId?: string }>();
+  const stage = useSearchParams().get("stage");
+  // A project link keeps the open stage, or it lands on the default one.
+  const target =
+    stage && projectId && href.startsWith(`/${projectId}`)
+      ? `${href}${href.includes("?") ? "&" : "?"}stage=${stage}`
+      : href;
+
+  return (
+    <a
+      href={target}
+      className="cursor-pointer text-foreground underline underline-offset-3"
+      {...handlers(target)}
+    >
+      {children}
+    </a>
   );
 }
