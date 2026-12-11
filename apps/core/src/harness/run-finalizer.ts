@@ -43,6 +43,8 @@ export interface RunFinalizerInputs {
   modelId: string | undefined;
   taskInput: string;
   serialize: (value: unknown) => string;
+  // Turns a redacted error message into what the trace records; the message itself by default.
+  recordError?: (error: Error, message: string) => string;
   spans: Pick<RunSpanTracker, "closeOrphans">;
   stepTiming: Pick<StepTimingTracker, "attemptAttributes" | "clear">;
   taskTotals: TaskTotals;
@@ -113,8 +115,15 @@ async function settleRun(
   const rootStatus = rootSpanStatus(status, waitingOn);
 
   const context = getObservabilityContext();
+  const recordError =
+    inputs.recordError ?? ((_error: Error, message: string): string => message);
   const sanitizedError = error
-    ? new Error(redactSensitiveText(error.message, context?.secretValues))
+    ? new Error(
+        recordError(
+          error,
+          redactSensitiveText(error.message, context?.secretValues),
+        ),
+      )
     : undefined;
 
   const endTimeMs = root.startTimeMs + durationMs;

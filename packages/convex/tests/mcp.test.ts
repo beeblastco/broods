@@ -231,6 +231,24 @@ describe("normalizeMcpInput", () => {
     expect(input.allowedTools).toEqual(["query", "fetch_doc"]);
   });
 
+  test("takes sensitive as a switch or a list of tool names", async () => {
+    const sensitive = async (value: unknown): Promise<unknown> =>
+      (
+        await normalizeMcpInput(
+          { sensitive: value },
+          { requireConnection: false },
+        )
+      ).sensitive;
+
+    expect(await sensitive(true)).toBe(true);
+    expect(await sensitive(false)).toBe(false);
+    expect(await sensitive(["get_balance"])).toEqual(["get_balance"]);
+    await expect(sensitive("yes")).rejects.toThrow(
+      "sensitive must be a boolean or an array of tool names",
+    );
+    await expect(sensitive(["a b"])).rejects.toThrow("sensitive entries");
+  });
+
   test("requires name and url on create", async () => {
     await expect(
       normalizeMcpInput({ url: SERVER_URL }, { requireConnection: true }),

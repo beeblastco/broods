@@ -163,6 +163,12 @@ export interface McpDefinitionConfig {
     tokenUrl?: string;
   };
   allowedTools?: string[];
+  /**
+   * Keep this server's tool data out of traces: `true` for every tool, or the tool names listed.
+   * Once a run calls one, its traces from then on, and every later run of the conversation,
+   * keep names, timings, tokens and errors, with each input and output replaced by a keyed hash.
+   */
+  sensitive?: boolean | string[];
 }
 
 export type ChannelType =

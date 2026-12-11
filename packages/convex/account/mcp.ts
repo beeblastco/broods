@@ -67,6 +67,7 @@ export const create = internalMutation({
     headers: v.optional(v.record(v.string(), v.string())),
     oauth: mcpFields.oauth,
     allowedTools: v.optional(v.array(v.string())),
+    sensitive: mcpFields.sensitive,
     disabled: v.optional(v.boolean()),
     nodeId: v.optional(v.string()),
     sourceCode: v.optional(v.string()),
@@ -128,6 +129,7 @@ export const create = internalMutation({
       headers: args.headers,
       oauth: args.oauth,
       allowedTools: args.allowedTools,
+      sensitive: args.sensitive,
       disabled: args.disabled,
       nodeId: args.nodeId,
       sourceCode: args.sourceCode,
@@ -408,6 +410,7 @@ export const update = internalMutation({
     headers: v.optional(v.record(v.string(), v.string())),
     oauth: mcpFields.oauth,
     allowedTools: v.optional(v.array(v.string())),
+    sensitive: mcpFields.sensitive,
     disabled: v.optional(v.boolean()),
     sourceCode: v.optional(v.string()),
     clear: v.optional(
@@ -536,6 +539,7 @@ function updatePatch(
     headers?: Record<string, string>;
     oauth?: McpOauth;
     allowedTools?: string[];
+    sensitive?: boolean | string[];
     disabled?: boolean;
     sourceCode?: string;
   },
@@ -563,6 +567,7 @@ function updatePatch(
     ...(args.allowedTools !== undefined
       ? { allowedTools: args.allowedTools }
       : {}),
+    ...(args.sensitive !== undefined ? { sensitive: args.sensitive } : {}),
     ...(args.disabled !== undefined ? { disabled: args.disabled } : {}),
     ...(args.sourceCode !== undefined ? { sourceCode: args.sourceCode } : {}),
     ...transportClears(args.transport),
