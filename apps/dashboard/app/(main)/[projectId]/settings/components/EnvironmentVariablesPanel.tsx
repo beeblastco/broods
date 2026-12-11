@@ -370,7 +370,7 @@ export function EnvironmentVariablesPanel({
 
       {deletingVar && (
         <DeleteConfirmDialog
-          open={deletingVar !== null}
+          open
           onOpenChange={(open) => {
             if (!open) setDeletingVar(null);
           }}

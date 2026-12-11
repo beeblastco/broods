@@ -248,7 +248,7 @@ export function PoliciesPanel({
       )}
       {deletingPolicy && (
         <DeleteConfirmDialog
-          open={deletingPolicy !== null}
+          open
           onOpenChange={(open) => {
             if (!open) setDeletingPolicy(null);
           }}
