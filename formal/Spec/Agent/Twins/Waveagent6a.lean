@@ -542,6 +542,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let principalChain ←
     if truthy principal then Prog.effect "principalChainLabel" [principal] else pure undef
   let tracedEnvironment ← trace c environment
+  let scheduled ← Prog.effect "scheduleAttributes" [sessionField session "schedule"]
   let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [messages]
   let tracedMessages ← trace c mediaFree
   let system1 ← systemAttributes c
@@ -556,6 +557,7 @@ def runAgentLoop (call : Json) : Prog Json := do
     ([("agent.environment", tracedEnvironment)] ++
      (if truthy principal then [("principal.agentId", get principal "agentId")] else []) ++
      (if truthy principalChain then [("principal.chain", principalChain)] else []) ++
+     entries scheduled ++
      [("task.id", eventId), ("task.state", toJson "running"),
       ("task.delivery", if nullish delivery then toJson "direct" else delivery),
       ("task.input", taskInput), ("agent.message_count", toJson (lengthOf messages)),
@@ -816,6 +818,7 @@ def recordFailedTurn (call : Json) : Prog Json := do
   let trigger := sessionField session "trigger"
   let kind := if nullish trigger then toJson "task" else trigger
   let name := toJson ("agent." ++ (kind.getStr?.toOption.getD ""))
+  let scheduled ← Prog.effect "scheduleAttributes" [sessionField session "schedule"]
   let described ← Prog.effect "errorMessage" [error]
   let message ← Prog.effect "redactSensitiveText" [described, get context "secretValues"]
   let endTime ← Prog.effect "Date.now"
@@ -827,7 +830,8 @@ def recordFailedTurn (call : Json) : Prog Json := do
   let _ ← Prog.effect "getTracer().startSpan"
     [name,
      obj [("startTime", startedAt),
-          ("attributes", obj (scopeAttributes scope ++ [("task.state", toJson "failed")]))],
+          ("attributes", obj (scopeAttributes scope ++ entries scheduled ++
+            [("task.state", toJson "failed")]))],
      parent]
   let _ ← Prog.effect "otelSpan.setStatus" [obj [("code", toJson (2 : Nat)), ("message", message)]]
   let _ ← Prog.effect "otelSpan.end" [endTime]
@@ -842,8 +846,19 @@ def recordFailedTurn (call : Json) : Prog Json := do
        ("endpointId", sessionField session "endpointId"),
        ("agentId", sessionField session "agentId"),
        ("conversationKey", sessionField session "conversationKey"),
-       ("attributes", obj [("task.state", toJson "failed")]), ("error", message)]]
+       ("attributes", obj (entries scheduled ++ [("task.state", toJson "failed")])),
+       ("error", message)]]
   pure undef
+
+/-- `scheduleAttributes`: what a scheduled run's root span says about its schedule. -/
+def scheduleAttributes (call : Json) : Prog Json := do
+  let schedule := Twin.callArg call 0
+  if !truthy schedule then return obj []
+  let context := Twin.observabilityContext call
+  let name ← Prog.effect "redactSensitiveText" [get schedule "name", get context "secretValues"]
+  let timezone := get schedule "timezone"
+  pure (obj ([("cron.name", name), ("cron.schedule", get schedule "expression")] ++
+    (if truthy timezone then [("cron.timezone", timezone)] else [])))
 
 private def finalizeLabel : String :=
   "createRunFinalizer({ session: session, root: { span: root.span, traceId: root.traceId, spanId: root.spanId, name: `agent.${kind}`, kind: kind, startTimeMs: startedAt, }, // The dashboard prices a trace by the model its root names (`runModel`). rootAttributes: (): Record<string, string> => ({ \"task.id\": session.eventId, \"task.delivery\": session.delivery?.kind ?? \"direct\", \"task.input\": taskInput, \"model.provider\": modelProvider, \"model.id\": modelId, }), modelProvider: modelProvider, modelId: modelId, taskInput: taskInput, serialize: serialize, spans: root.spans, stepTiming: createStepTimingTracker(serialize), taskTotals: taskTotals, sandboxCpu: createSandboxCpuLedger(), openWork: (): Promise<RunOpenWork> => Promise.resolve({ questions: [] }), publish: publishSpan, recordUsage: recordTaskUsage, release: (): void => {}, restoreObservabilityContext: (): void => {}, }).finalize"
@@ -909,6 +924,7 @@ def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/harness.ts#runAgentLoop" runAgentLoop,
    Twin.traced "apps/core/src/harness/harness.ts#errorMessage" errorMessage,
    Twin.traced "apps/core/src/harness/harness.ts#recordFailedTurn" recordFailedTurn,
+   Twin.traced "apps/core/src/harness/harness.ts#scheduleAttributes" scheduleAttributes,
    Twin.traced "apps/core/src/harness/harness.ts#recordCompactionTask" recordCompactionTask]
 
 end Spec.Agent.Waveagent6a

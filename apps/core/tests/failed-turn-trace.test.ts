@@ -86,20 +86,31 @@ it("names a failed scheduled run by its schedule", async () => {
     agentId: "agent_1",
     trigger: "cron",
     schedule: {
-      name: "daily-standup",
+      name: "standup with s3cret",
       expression: "cron(0 9 * * ? *)",
       timezone: "Europe/Amsterdam",
     },
   });
 
   await runWithObservabilityScope(async () => {
+    setObservabilityContext({
+      accountId: "acct_1",
+      project: "support",
+      stage: "development",
+      endpointId: "ep_1",
+      agentId: "agent_1",
+      conversationKey: session.conversationKey,
+      traceId: TRACE_ID,
+      otelContext: otelContextApi.active(),
+      secretValues: ["s3cret"],
+    });
     recordFailedTurn(session, Date.now() - 250, new Error("no model key"));
   });
 
   const [span] = exporter.getFinishedSpans();
   expect(span?.name).toBe("agent.cron");
   expect(span?.attributes).toMatchObject({
-    "cron.name": "daily-standup",
+    "cron.name": "standup with [redacted]",
     "cron.schedule": "cron(0 9 * * ? *)",
     "cron.timezone": "Europe/Amsterdam",
   });

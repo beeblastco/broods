@@ -1673,6 +1673,7 @@ export function recordFailedTurn(
   const scope = sessionObservabilityScope(session);
   const kind: ObservabilitySpanRow["kind"] = session.trigger ?? "task";
   const name = `agent.${kind}`;
+  const scheduled = scheduleAttributes(session.schedule);
   const message = redactSensitiveText(
     errorMessage(error),
     context?.secretValues,
@@ -1684,7 +1685,7 @@ export function recordFailedTurn(
       startTime: startedAt,
       attributes: {
         ...observabilityAttributes(scope),
-        ...scheduleAttributes(session.schedule),
+        ...scheduled,
         "task.state": "failed",
       },
     },
@@ -1709,10 +1710,7 @@ export function recordFailedTurn(
     endpointId: session.endpointId,
     agentId: session.agentId,
     conversationKey: session.conversationKey,
-    attributes: {
-      ...scheduleAttributes(session.schedule),
-      "task.state": "failed",
-    },
+    attributes: { ...scheduled, "task.state": "failed" },
     error: message,
   });
 }
@@ -2512,14 +2510,16 @@ function startRunRoot(
   };
 }
 
-// What the dashboard names a scheduled run by, in place of its model-facing wrapper.
 function scheduleAttributes(
   schedule: RunSchedule | undefined,
 ): Record<string, string> {
   if (!schedule) return {};
 
   return {
-    "cron.name": schedule.name,
+    "cron.name": redactSensitiveText(
+      schedule.name,
+      getObservabilityContext()?.secretValues,
+    ),
     "cron.schedule": schedule.expression,
     ...(schedule.timezone ? { "cron.timezone": schedule.timezone } : {}),
   };
