@@ -60,6 +60,11 @@ describe("tabPanelLoader", () => {
     expect(tabPanelLoader("/p1/settings?stage=s1")).toBeUndefined();
   });
 
+  test("nothing for a tab named after an inherited object method", () => {
+    expect(tabPanelLoader("/p1/dashboard?tab=constructor")).toBeUndefined();
+    expect(tabPanelLoader("/settings/org?tab=toString")).toBeUndefined();
+  });
+
   test("nothing for a page without split tabs", () => {
     expect(tabPanelLoader("/p1")).toBeUndefined();
     expect(tabPanelLoader("/p1/scheduler?tab=tracing")).toBeUndefined();

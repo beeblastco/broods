@@ -33,11 +33,9 @@ export const CONNECTION_TONE: Record<
 export function StatusDot({
   tone,
   label = tone,
-  className,
 }: {
   tone: StatusTone;
   label?: string;
-  className?: string;
 }): React.JSX.Element {
   // `relative` keeps the sr-only label in the table's scroll box; unpositioned, each row's
   // label stretches the document and scrollIntoView slides the whole page.
@@ -47,7 +45,6 @@ export function StatusDot({
       className={cn(
         "relative inline-block size-2 shrink-0 rounded-full forced-color-adjust-none",
         STATUS_TONE_BG[tone],
-        className,
       )}
     >
       <span className="sr-only">{label}</span>

@@ -36,6 +36,9 @@ const PAGES: ProbePage[] = [
 interface FirstLoad {
   jsRequests: number;
   jsBytes: number;
+  /** Every script the visit asked for by the time it was ready and quiet, warmed ones too. */
+  readyJsRequests: number;
+  readyJsBytes: number;
 }
 
 interface ProbePage {
@@ -64,33 +67,27 @@ test("a cold load stays within its JS budget, every chunk cacheable", async ({
       if (socket.url().includes("/_next/hmr")) devServer = true;
     });
 
-    await page.goto(probe.path(), { waitUntil: "load" });
+    const navigation = await page.goto(probe.path(), { waitUntil: "load" });
     // HMR opens as the page boots, so this skips before a cold dev compile times a wait out.
     if (devServer) await context.close();
     test.skip(devServer, "next dev ships dev chunks; run against a build");
     await waitForReady(probe.ready(page));
     await waitForReady(page.locator('[data-hydrated="true"]'));
-    // The page's own clock: posthog-js is requested inside the load event, a millisecond after
-    // it starts, which the test process's clock cannot tell apart.
-    const beforeLoad = new Set(
-      await page.evaluate((): string[] => {
-        const navigation = performance
-          .getEntriesByType("navigation")
-          .find(
-            (entry): entry is PerformanceNavigationTiming =>
-              entry instanceof PerformanceNavigationTiming,
-          );
-        const loadStart = navigation?.loadEventStart ?? 0;
-
-        return performance
-          .getEntriesByType("resource")
-          .filter((entry) => entry.startTime < loadStart)
-          .map((entry) => entry.name);
-      }),
+    // Quiet, so the chunks the app warms and loads for itself are all in the list.
+    await page.waitForLoadState("networkidle");
+    const readyScripts = await Promise.all(
+      scripts.map(async (request) => (await request.response())?.body()),
     );
+    // The scripts the document mentions are the shell's. A chunk the app asks for itself (the
+    // page's own, warmed at script start, or posthog-js) lands before or after the load event.
+    const html = (await navigation?.text()) ?? "";
     const firstLoad = scripts.filter((request) =>
-      beforeLoad.has(request.url()),
+      html.includes(new URL(request.url()).pathname),
     );
+    expect(
+      firstLoad.length,
+      `the ${probe.name} document names its scripts`,
+    ).toBeGreaterThan(0);
     const responses = await Promise.all(
       firstLoad.map((request) => request.response()),
     );
@@ -119,6 +116,11 @@ test("a cold load stays within its JS budget, every chunk cacheable", async ({
       jsRequests: firstLoad.length,
       // Decoded: Chrome's encoded size counts a CDN's HTTP/2 headers, about 1 kB a chunk.
       jsBytes: bodies.reduce((sum, body) => sum + body.byteLength, 0),
+      readyJsRequests: readyScripts.length,
+      readyJsBytes: readyScripts.reduce(
+        (sum, body) => sum + (body?.byteLength ?? 0),
+        0,
+      ),
     };
   }
 
@@ -139,6 +141,24 @@ test("a cold load stays within its JS budget, every chunk cacheable", async ({
         [
           `first-load.${name}.jsBytes`,
           { value: load.jsBytes, gate: "blocking", maxRegressionPct: 5 },
+        ],
+        // What the document's count leaves out: the page's own chunk and anything else the
+        // app loads before it is ready. Reported until a few CI runs show it holds still.
+        [
+          `first-load.${name}.readyJsRequests`,
+          {
+            value: load.readyJsRequests,
+            gate: "informational",
+            maxRegressionPct: 5,
+          },
+        ],
+        [
+          `first-load.${name}.readyJsBytes`,
+          {
+            value: load.readyJsBytes,
+            gate: "informational",
+            maxRegressionPct: 5,
+          },
         ],
       ]),
     ),
