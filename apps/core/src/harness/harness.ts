@@ -144,6 +144,7 @@ import {
   type RunOpenWork,
 } from "./questions.ts";
 import { serializeToolCalls, wrapToolsWithOwnerFence } from "./tool-execute.ts";
+import { hashTraceContent } from "./trace-content.ts";
 import { COMPUTER_TOOL_NAME } from "./tools/computer.tool.ts";
 import { createTools } from "./tools/index.ts";
 import type { SandboxStandIn } from "./tools/sandbox-stand-in.ts";
@@ -370,6 +371,17 @@ export async function runAgentLoop(
       getObservabilityContext()?.secretValues ?? [],
       MAX_TRACE_ATTRIBUTE_CHARS,
     );
+  // Once the run holds a sensitive tool's content, conversation content is traced as a hash.
+  const contentAttribute = (value: unknown): string =>
+    session.holdsSensitiveContent
+      ? hashTraceContent(session.accountId, value)
+      : traceAttribute(value);
+  const sensitiveTools = new Set<string>();
+  const holdSensitiveContent = (toolNames: string[]): void => {
+    if (toolNames.some((name) => sensitiveTools.has(name))) {
+      session.holdsSensitiveContent = true;
+    }
+  };
 
   // A harness run reads its machine status once its session holds the machine.
   const agentMachine =
@@ -388,10 +400,9 @@ export async function runAgentLoop(
   const environment = session.environmentText(
     agentMachine ? formatSandboxStatus(agentMachine) : [],
   );
-  const taskInput = traceAttribute(latestUserText(turnContext.messages)).slice(
-    0,
-    MAX_TASK_INPUT_CHARS,
-  );
+  const taskInput = contentAttribute(
+    latestUserText(turnContext.messages),
+  ).slice(0, MAX_TASK_INPUT_CHARS);
   const principalChain =
     session.principal && principalChainLabel(session.principal);
   let rootRunningAttributes: Record<string, string | number | boolean> = {
@@ -408,10 +419,10 @@ export async function runAgentLoop(
     "agent.message_count": turnContext.messages.length,
     "model.provider": configuredModel.providerName,
     "model.id": agentConfig.model?.modelId ?? "unknown",
-    "model.input": traceAttribute(
+    "model.input": contentAttribute(
       messagesWithoutMediaBytes(turnContext.messages),
     ),
-    ...systemTraceAttributes(turnContext.system, traceAttribute),
+    ...systemTraceAttributes(turnContext.system, contentAttribute),
     ...(rootEventId(session.eventId) !== session.eventId
       ? { "task.root_id": rootEventId(session.eventId) }
       : {}),
@@ -495,12 +506,12 @@ export async function runAgentLoop(
     },
     rootAttributes: (): Record<string, string | number | boolean> => ({
       ...rootRunningAttributes,
-      ...systemTraceAttributes(turnContext.system, traceAttribute),
+      ...systemTraceAttributes(turnContext.system, contentAttribute),
     }),
     modelProvider: configuredModel.providerName,
     modelId: agentConfig.model?.modelId,
     taskInput: taskInput,
-    serialize: traceAttribute,
+    serialize: contentAttribute,
     spans: spans,
     stepTiming: stepTiming,
     taskTotals: taskTotals,
@@ -557,6 +568,7 @@ export async function runAgentLoop(
         approvalRequirements: configuredApprovals,
         sandboxStandIns: sandboxStandIns,
         policyMcpIdsByName: policyMcpIdsByName,
+        sensitiveTools: sensitiveTools,
         sandboxMetadata: sandboxMetadata,
         ...(channelDelivery && session.channelActions
           ? {
@@ -635,6 +647,8 @@ export async function runAgentLoop(
     {
       mcpIdsByName: policyMcpIdsByName,
       sandboxes: sandboxes,
+      hidesInput: (toolName: string): boolean =>
+        session.holdsSensitiveContent || sensitiveTools.has(toolName),
     },
   ).catch(failSetup);
   const { approval: toolApproval, startStep: startApprovalStep } =
@@ -767,7 +781,7 @@ export async function runAgentLoop(
 
   rootRunningAttributes = {
     ...rootRunningAttributes,
-    ...systemTraceAttributes(turnContext.system, traceAttribute),
+    ...systemTraceAttributes(turnContext.system, contentAttribute),
     "agent.tools": traceAttribute(Object.keys(tools)),
     "agent.tool_count": Object.keys(tools).length,
   };
@@ -941,13 +955,14 @@ export async function runAgentLoop(
       spans.open("model.step", stepNumber, now, undefined, {
         "agent.step_number": stepNumber,
         "step.state": "running",
-        "model.input": traceAttribute(messagesWithoutMediaBytes(messages)),
-        ...systemTraceAttributes(turnContext.system, traceAttribute),
+        "model.input": contentAttribute(messagesWithoutMediaBytes(messages)),
+        ...systemTraceAttributes(turnContext.system, contentAttribute),
       });
     },
     onToolExecutionStart: async ({ toolCall }) => {
       // Before any await: the SDK gets here in the model's call order.
       reserveComputerTurn(toolCall);
+      holdSensitiveContent([toolCall.toolName]);
       const stepNumber = stepTiming.activeStep();
       const now = Date.now();
       if (
@@ -962,7 +977,7 @@ export async function runAgentLoop(
         "tool.name": toolCall.toolName,
         "tool.call_id": toolCall.toolCallId,
         "tool.state": "running",
-        "tool.input": traceAttribute(toolCall.input),
+        "tool.input": contentAttribute(toolCall.input),
         ...(stepNumber !== undefined
           ? { "agent.step_number": stepNumber }
           : {}),
@@ -998,7 +1013,7 @@ export async function runAgentLoop(
         });
       const toolSpanEndMs = tracked.startTimeMs + toolDurationMs;
       const toolInput =
-        tracked.attributes["tool.input"] ?? traceAttribute(toolCall.input);
+        tracked.attributes["tool.input"] ?? contentAttribute(toolCall.input);
       const outputErrorText = toolOutputErrorText(output);
       const toolSucceeded =
         toolOutput.type === "tool-result" && !outputErrorText;
@@ -1016,7 +1031,7 @@ export async function runAgentLoop(
           }
         : {};
       const outputAttributes = toolSucceeded
-        ? { "tool.output": traceAttribute(outputWithoutMediaBytes(output)) }
+        ? { "tool.output": contentAttribute(outputWithoutMediaBytes(output)) }
         : {};
       spans.close(
         tracked,
@@ -1086,6 +1101,8 @@ export async function runAgentLoop(
       text,
       reasoningText,
     }) => {
+      // A call held for approval never executes, yet its input is in this step.
+      holdSensitiveContent(toolCalls.map((toolCall) => toolCall.toolName));
       const startedAt = stepTiming.stepStartMs(stepNumber);
       const durationMs =
         startedAt === undefined ? undefined : Date.now() - startedAt;
@@ -1189,10 +1206,10 @@ export async function runAgentLoop(
             ...stepTokens,
             cacheWriteTokens: stepCacheWriteTokens,
           }),
-          "model.response": traceAttribute(text),
-          "model.reasoning": traceAttribute(reasoningText ?? ""),
-          "model.tool_calls": traceAttribute(toolCalls),
-          "model.tool_results": traceAttribute(
+          "model.response": contentAttribute(text),
+          "model.reasoning": contentAttribute(reasoningText ?? ""),
+          "model.tool_calls": contentAttribute(toolCalls),
+          "model.tool_results": contentAttribute(
             toolResults.map((result) => ({
               ...result,
               output: outputWithoutMediaBytes(result.output),

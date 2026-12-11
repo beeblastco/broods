@@ -122,6 +122,8 @@ export interface ToolContext {
   approvalRequirements?: Map<string, true>;
   sandboxStandIns?: Map<string, SandboxStandIn>;
   policyMcpIdsByName?: Map<string, string>;
+  // Filled with the model-facing names of every sensitive MCP tool.
+  sensitiveTools?: Set<string>;
   channel?: ChannelToolContext;
 }
 
@@ -531,6 +533,17 @@ async function registerMcpTools(
       if (server.serverConfig.needsApproval === true)
         context.approvalRequirements?.set(name, true);
       context.policyMcpIdsByName?.set(name, server.serverId);
+    }
+    const sensitive = server.record.sensitive;
+    for (const remote of server.remoteTools) {
+      if (
+        sensitive === true ||
+        (Array.isArray(sensitive) && sensitive.includes(remote.name))
+      ) {
+        context.sensitiveTools?.add(
+          mcpToolName(server.record.name, remote.name),
+        );
+      }
     }
     Object.assign(tools, serverTools);
   }

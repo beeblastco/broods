@@ -241,6 +241,8 @@ interface StoredEventBase {
   model?: string;
   // Set when the message's keys are stored escaped, see escapedKeys.
   escapedKeys?: true;
+  // Written while the conversation held a sensitive tool's content: later runs trace no content.
+  sensitive?: true;
 }
 
 interface MessageProducer {
@@ -296,6 +298,7 @@ export interface SessionOptions {
   userConversationKey?: string | undefined;
   /** From the live request's user token only; never stored, so a rebuilt run has none. */
   userCredential?: string | undefined;
+  holdsSensitiveContent?: boolean;
 }
 
 export interface IngestedChannelEvents {
@@ -320,6 +323,8 @@ export class Session {
   readonly schedule: RunSchedule | undefined;
   readonly principal: Principal | undefined;
   readonly userConversationKey: string | undefined;
+  // Once true, this run traces no content and every event it stores is marked `sensitive`.
+  holdsSensitiveContent: boolean;
   // A # field, so no JSON.stringify or log of the session carries it.
   readonly #userCredential: string | undefined;
   private readonly agentConfig: AgentConfig;
@@ -365,6 +370,7 @@ export class Session {
     this.principal = options.principal;
     this.#userCredential = options.userCredential;
     this.persist = options.persist ?? true;
+    this.holdsSensitiveContent = options.holdsSensitiveContent ?? false;
     this.userConversationKey =
       options.userConversationKey ??
       (isUserConversationKey(this.conversationKey)
@@ -724,6 +730,7 @@ export class Session {
     instructions: string,
   ): Promise<CompactionResult | null> {
     const entries = await this.loadConversationEntries();
+    this.noteSensitiveEntries(entries);
     const activeEntries = projectActiveConversationEntries(entries);
     const systemContextSnapshot = createSystemContextSnapshot(entries);
     // Not rehydrated: the summarizer needs only the text around stored media.
@@ -804,6 +811,7 @@ export class Session {
       timePhase(phases, "skillsMs", () => this.loadSkillMetadata()),
       timePhase(phases, "subagentsMs", () => this.loadSubagentMetadata()),
     ]);
+    this.noteSensitiveEntries(history.entries);
     const systemContextSnapshot = createSystemContextSnapshot(history.entries);
     let messages = history.messages;
     const { system } = await this.buildSystemPromptParts(
@@ -1433,6 +1441,12 @@ export class Session {
     return { entries: entries, messages: messages };
   }
 
+  private noteSensitiveEntries(entries: StoredConversationEntry[]): void {
+    if (entries.some(({ event }) => event.sensitive === true)) {
+      this.holdsSensitiveContent = true;
+    }
+  }
+
   private nextCreatedAt(): string {
     const sequence = String(this.messageSequence).padStart(4, "0");
     this.messageSequence += 1;
@@ -1482,11 +1496,15 @@ export class Session {
         : await sealConversationMedia(messages, this.accountId);
 
     return sealed.flatMap((message, index): AppendedConversationEvent[] => {
-      const event = createStoredEventFromModelMessage(
+      const created = createStoredEventFromModelMessage(
         message,
         this.eventId,
         producer,
       );
+      const event =
+        created && this.holdsSensitiveContent
+          ? { ...created, sensitive: true as const }
+          : created;
       const source = messages[index];
       const dedupeKey =
         dedupeKeys?.[index] ??

@@ -1226,6 +1226,8 @@ export class SubagentCoordinator {
       policyDelivery: this.parentSession.policyDelivery,
       userConversationKey: this.parentSession.userConversationKey,
       userCredential: this.parentSession.userCredential,
+      // Its task and inherited context may quote what a sensitive tool returned.
+      holdsSensitiveContent: this.parentSession.holdsSensitiveContent,
       principal: this.parentSession.principal
         ? runPrincipal(
             {
@@ -1347,6 +1349,10 @@ export class SubagentCoordinator {
     task: ResolvedSubagentTask,
     finish: ChildFinish,
   ): Promise<SubagentCompletion> {
+    // Its answer may quote what a sensitive tool returned.
+    if (childSession.holdsSensitiveContent) {
+      this.parentSession.holdsSensitiveContent = true;
+    }
     if (finish.status === "awaiting_input") {
       // History pruning drops older tool calls, so without this line the resumed child no longer
       // sees that it asked. Losing it risks a repeated question, never the question itself.

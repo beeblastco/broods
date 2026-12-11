@@ -1265,6 +1265,7 @@ async function syncMcpResources(
       ...(input.allowedTools !== undefined
         ? { allowedTools: input.allowedTools }
         : {}),
+      ...(input.sensitive !== undefined ? { sensitive: input.sensitive } : {}),
       // The manifest is the whole server: a dropped `runtime` means "auto".
       ...(input.transport === "hosted"
         ? { runtime: input.runtime ?? "auto" }
