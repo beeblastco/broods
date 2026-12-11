@@ -60,7 +60,7 @@ export const bank = defineMcp({
 });
 ```
 
-Once a run calls one of those tools, everything the run records from then on is metadata only: step and tool names, timings, token counts, status and errors. Every input and output, the model's reasoning and response, the system prompt and the final reply are replaced by `hmac-sha256:` and a hash of the content. The hash is keyed per account, so a short value such as a balance cannot be guessed from it, but the same content in the same account always gives the same hash, so you can still tell whether two calls saw the same thing. The dashboard shows such a section as "sensitive, content hidden".
+Once a run calls one of those tools, everything the run records from then on is metadata only: step and tool names, timings, token counts and status. Every input and output, the model's reasoning and response, the system prompt and the final reply are replaced by `hmac-sha256:` and a hash of the content. The hash is keyed per account, so a short value such as a balance cannot be guessed from it, but the same content in the same account always gives the same hash, so you can still tell whether two calls saw the same thing. The dashboard shows such a section as "sensitive, content hidden".
 
 - What the run recorded before its first sensitive call keeps its content. It never held the sensitive data.
 - The conversation is marked too, because later runs replay its history to the model. Every later run in that conversation, and every subagent it starts, records metadata only from its first step. Start a new conversation to see content again.
@@ -68,7 +68,7 @@ Once a run calls one of those tools, everything the run records from then on is 
 - A subagent that calls one marks the run it answers to, even when its answer arrives after that run ended.
 - A listed tool name the server does not offer, such as a typo, hides every tool of that server and logs a warning.
 - The decision log of a [policy](policies.md) leaves out the input of that tool, and of every tool after it in the run.
-- Errors are kept as they are. A tool that puts sensitive data in its error message puts it in the trace.
+- An error is recorded as its type and a hash of its message, such as `resource_missing: hmac-sha256:...`. The type comes from the error's own `code`, `type` or `name` (letters, digits, `_`, `.` and `-`, at most 64 characters), else `error`. The model still gets the full error text, so it can recover.
 - Marking a server applies from the next call. A conversation that called it before it was marked keeps tracing its history until it records a sensitive call.
 - The conversation itself still holds the data, since the model needs it: the run's answer, its stream and the stored history are unchanged, and so are [webhooks](webhooks.md) and [hooks](hooks.md) you send events to.
 

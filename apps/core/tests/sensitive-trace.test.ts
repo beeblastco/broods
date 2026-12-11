@@ -9,6 +9,7 @@ import * as actualTools from "../src/harness/tools/index.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 
 const BALANCE = "4242.17-BALANCE";
+const CUSTOMER_EMAIL = "jane@example.com";
 const USAGE = {
   inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 5, text: 5, reasoning: 0 },
@@ -60,6 +61,15 @@ await mock.module("../src/harness/tools/index.ts", () => ({
         execute: async (): Promise<{ balance: string }> => ({
           balance: BALANCE,
         }),
+      }),
+      bank__find_customer: tool({
+        inputSchema: jsonSchema<{ id: string }>({ type: "object" }),
+        execute: async (): Promise<string> => {
+          throw Object.assign(
+            new Error(`No such customer: ${CUSTOMER_EMAIL}`),
+            { code: "resource_missing" },
+          );
+        },
       }),
       notes__echo: tool({
         inputSchema: jsonSchema<{ text: string }>({ type: "object" }),
@@ -141,6 +151,45 @@ it("hashes from the start a run whose conversation already holds sensitive conte
   );
 });
 
+it("records a sensitive tool's error as its type and a hash, while the model sees the text", async () => {
+  sensitiveTools = ["bank__find_customer"];
+  await runTurn(false, [
+    step(toolCall("bank__find_customer", { id: "cus_1" })),
+    step(textReply("That customer does not exist.")),
+  ]);
+
+  const failed = finalSpans().find(
+    (span) => span.attributes?.["tool.name"] === "bank__find_customer",
+  );
+  expect(failed?.attributes?.["tool.state"]).toBe("failed");
+  expect(failed?.error).toMatch(/^resource_missing: hmac-sha256:[0-9a-f]{64}$/);
+  const logs = published.filter((row) => !row.subject.includes(".traces."));
+  expect(logs.map((row) => row.data).join("\n")).toContain(
+    `Tool call failed: bank__find_customer in`,
+  );
+  expect(published.map((row) => row.data).join("\n")).not.toContain(
+    CUSTOMER_EMAIL,
+  );
+  expect(stdout).toContain("resource_missing: hmac-sha256:");
+  expect(stdout).not.toContain(CUSTOMER_EMAIL);
+  expect(JSON.stringify(model.doStreamCalls[1]?.prompt)).toContain(
+    `No such customer: ${CUSTOMER_EMAIL}`,
+  );
+});
+
+it("types an error by its own fields, never its message", async () => {
+  process.env.STAGE_TICKET_SECRET = "stage-secret";
+  const { hashedErrorText } = await import("../src/harness/trace-content.ts");
+  const type = (error: unknown): string =>
+    hashedErrorText("acct", error, "text").split(":")[0]!;
+
+  expect(type(Object.assign(new Error("x"), { code: -32602 }))).toBe("-32602");
+  expect(type(new DOMException("late", "TimeoutError"))).toBe("TimeoutError");
+  expect(type(new Error("resource_missing"))).toBe("error");
+  expect(type(Object.assign(new Error("x"), { code: "a@b c" }))).toBe("error");
+  expect(type({ code: "x".repeat(80) })).toHaveLength(64);
+});
+
 it("hashes equal content to the same value within an account only", async () => {
   process.env.STAGE_TICKET_SECRET = "stage-secret";
   const { hashTraceContent } = await import("../src/harness/trace-content.ts");
@@ -153,13 +202,16 @@ it("hashes equal content to the same value within an account only", async () => 
   );
 });
 
-async function runTurn(holdsSensitiveContent: boolean): Promise<FakeSession> {
+async function runTurn(
+  holdsSensitiveContent: boolean,
+  steps: ReadableStream<LanguageModelV4StreamPart>[] = [
+    step(toolCall("bank__get_balance", { account: "chk" })),
+    step(toolCall("notes__echo", { text: "4242.17" })),
+    step(textReply("Your balance is 4242.17.")),
+  ],
+): Promise<FakeSession> {
   model = new MockLanguageModelV4({
-    doStream: [
-      { stream: step(toolCall("bank__get_balance", { account: "chk" })) },
-      { stream: step(toolCall("notes__echo", { text: "4242.17" })) },
-      { stream: step(textReply("Your balance is 4242.17.")) },
-    ],
+    doStream: steps.map((stream) => ({ stream: stream })),
   });
   const session: FakeSession = {
     holdsSensitiveContent: holdsSensitiveContent,

@@ -144,7 +144,7 @@ import {
   type RunOpenWork,
 } from "./questions.ts";
 import { serializeToolCalls, wrapToolsWithOwnerFence } from "./tool-execute.ts";
-import { hashTraceContent } from "./trace-content.ts";
+import { hashedErrorText, hashTraceContent } from "./trace-content.ts";
 import { COMPUTER_TOOL_NAME } from "./tools/computer.tool.ts";
 import { createTools } from "./tools/index.ts";
 import type { SandboxStandIn } from "./tools/sandbox-stand-in.ts";
@@ -376,6 +376,15 @@ export async function runAgentLoop(
     session.holdsSensitiveContent
       ? hashTraceContent(session.accountId, value)
       : traceAttribute(value);
+  // The model still gets the full error; only what is recorded keeps its type and a hash.
+  const recordedError = (error: unknown, message: string): string =>
+    session.holdsSensitiveContent
+      ? hashedErrorText(session.accountId, error, message)
+      : message;
+  const recordedErrorDetails = (
+    error: unknown,
+  ): Record<string, unknown> | undefined =>
+    session.holdsSensitiveContent ? undefined : serializeError(error);
   const sensitiveTools = new Set<string>();
   const holdSensitiveContent = (toolNames: string[]): void => {
     if (toolNames.some((name) => sensitiveTools.has(name))) {
@@ -512,6 +521,7 @@ export async function runAgentLoop(
     modelId: agentConfig.model?.modelId,
     taskInput: taskInput,
     serialize: contentAttribute,
+    recordError: recordedError,
     spans: spans,
     stepTiming: stepTiming,
     taskTotals: taskTotals,
@@ -729,7 +739,7 @@ export async function runAgentLoop(
       }
       logError("Auto-compaction failed; the turn keeps its full history", {
         ...logContext,
-        error: errorMessage(err),
+        error: recordedError(err, errorMessage(err)),
       });
     }
     if (compacted) {
@@ -1023,6 +1033,8 @@ export async function runAgentLoop(
             outputErrorText ?? errorMessage(error),
             getObservabilityContext()?.secretValues,
           );
+      const recordedErrorText =
+        errorText === undefined ? undefined : recordedError(error, errorText);
       const compute = sandboxCpu.takeToolCompute(toolCall.toolCallId);
       const computeAttributes = compute
         ? {
@@ -1046,7 +1058,7 @@ export async function runAgentLoop(
             ? { "agent.step_number": stepNumber }
             : {}),
         },
-        errorText,
+        recordedErrorText,
       );
 
       recordToolCallSummary(toolCallSummaries, toolCall, {
@@ -1080,11 +1092,11 @@ export async function runAgentLoop(
       }
 
       logError(
-        `Tool call failed: ${toolCall.toolName} in ${formatDuration(toolDurationMs)}${errorText ? `: ${errorText}` : ""}`,
+        `Tool call failed: ${toolCall.toolName} in ${formatDuration(toolDurationMs)}${recordedErrorText ? `: ${recordedErrorText}` : ""}`,
         {
           ...details,
-          error: errorText ?? errorMessage(error),
-          errorDetails: serializeError(error),
+          error: recordedErrorText,
+          errorDetails: recordedErrorDetails(error),
         },
       );
     },
@@ -1242,8 +1254,9 @@ export async function runAgentLoop(
       didFail = true;
       failureText = errorText;
       terminalError = error instanceof Error ? error : new Error(errorText);
+      const recordedErrorText = recordedError(error, errorText);
       logError(
-        `Agent loop failed after ${formatDuration(Date.now() - runStartedAt)}${tools.toolsUsed.length > 0 ? ` using ${tools.toolsUsed.join(", ")}` : ""}: ${errorText}`,
+        `Agent loop failed after ${formatDuration(Date.now() - runStartedAt)}${tools.toolsUsed.length > 0 ? ` using ${tools.toolsUsed.join(", ")}` : ""}: ${recordedErrorText}`,
         {
           eventType: "model.invocation.failed",
           ...logContext,
@@ -1251,8 +1264,8 @@ export async function runAgentLoop(
           toolsUsed: tools.toolsUsed,
           toolUsage: tools.toolUsage,
           toolCalls: tools.toolCalls,
-          error: errorText,
-          errorDetails: serializeError(error),
+          error: recordedErrorText,
+          errorDetails: recordedErrorDetails(error),
         },
       );
 
@@ -1458,8 +1471,8 @@ export async function runAgentLoop(
           toolsUsed: tools.toolsUsed,
           toolUsage: tools.toolUsage,
           toolCalls: tools.toolCalls,
-          error: errorText,
-          errorDetails: serializeError(err),
+          error: recordedError(err, errorText),
+          errorDetails: recordedErrorDetails(err),
         });
 
         await reply?.onErrorText(errorText).catch(() => {});
@@ -1590,7 +1603,7 @@ export async function runAgentLoop(
           {
             eventId: session.eventId,
             conversationKey: session.conversationKey,
-            error: message,
+            error: recordedError(error, message),
           },
         );
       }
@@ -1690,10 +1703,13 @@ export function recordFailedTurn(
   const kind: ObservabilitySpanRow["kind"] = session.trigger ?? "task";
   const name = `agent.${kind}`;
   const scheduled = scheduleAttributes(session);
-  const message = redactSensitiveText(
+  const redacted = redactSensitiveText(
     errorMessage(error),
     context?.secretValues,
   );
+  const message = session.holdsSensitiveContent
+    ? hashedErrorText(session.accountId, error, redacted)
+    : redacted;
   const endTimeMs = Date.now();
   const otelSpan = getTracer().startSpan(
     name,

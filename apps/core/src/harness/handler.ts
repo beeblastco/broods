@@ -156,6 +156,7 @@ import { handleMcpRequest } from "./mcp-tasks.ts";
 import { LiveNatsPublisher } from "./nats-publisher.ts";
 import { createSandboxExecutor } from "./sandbox/index.ts";
 import { sandboxJobRef } from "./tools/async-status.tool.ts";
+import { hashedErrorText } from "./trace-content.ts";
 import {
   admitRun,
   refundRun,
@@ -3020,7 +3021,9 @@ async function streamDirectContinuation(
       streamFailureText ?? (err instanceof Error ? err.message : String(err));
     logError("Direct continuation stream failed", {
       eventId: event.eventId,
-      error: error,
+      error: session.holdsSensitiveContent
+        ? hashedErrorText(session.accountId, err, error)
+        : error,
     });
     // Before draining: promoting queued work moves the owner generation and would drop the frame.
     await session

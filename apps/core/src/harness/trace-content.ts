@@ -2,6 +2,8 @@ import { createHmac, hkdfSync } from "node:crypto";
 import { requireEnv } from "../shared/env.ts";
 
 const CONTENT_HASH_PREFIX = "hmac-sha256:";
+const ERROR_TYPE = /^[A-Za-z0-9_.-]+$/;
+const MAX_ERROR_TYPE_CHARS = 64;
 
 const HKDF_INFO = "broods-trace-content";
 const KEY_BYTES = 32;
@@ -18,6 +20,15 @@ export function hashTraceContent(
     .digest("hex");
 
   return `${CONTENT_HASH_PREFIX}${digest}`;
+}
+
+// What a marked run records for an error: the type it carries and a hash of its message.
+export function hashedErrorText(
+  accountId: string | undefined,
+  error: unknown,
+  message: string,
+): string {
+  return `${errorType(error)}: ${hashTraceContent(accountId, message)}`;
 }
 
 function accountKey(accountId: string): Buffer {
@@ -42,4 +53,24 @@ function canonicalJson(value: unknown): string {
         : item,
     ) ?? "null"
   );
+}
+
+// Read from the error's own fields, never from its message.
+function errorType(error: unknown): string {
+  if (error === null || typeof error !== "object") return "error";
+  // A DOMException's numeric code is legacy; its name (TimeoutError) is the type.
+  const code =
+    "code" in error && !(error instanceof DOMException)
+      ? error.code
+      : undefined;
+  const type = "type" in error ? error.type : undefined;
+  const name = "name" in error ? error.name : undefined;
+  for (const candidate of [code, type, name]) {
+    const text = typeof candidate === "number" ? String(candidate) : candidate;
+    if (typeof text === "string" && text !== "Error" && ERROR_TYPE.test(text)) {
+      return text.slice(0, MAX_ERROR_TYPE_CHARS);
+    }
+  }
+
+  return "error";
 }
