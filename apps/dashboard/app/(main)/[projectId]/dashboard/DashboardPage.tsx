@@ -1,5 +1,6 @@
 "use client";
 
+import { lazyComponent } from "@/app/components/LazyComponent";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
@@ -9,7 +10,6 @@ import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
-import dynamic from "next/dynamic";
 import { useParams, useSearchParams } from "next/navigation";
 import { useCallback, useState } from "react";
 import { MonitoringPanel } from "./components/MonitoringPanel";
@@ -37,19 +37,11 @@ function ColumnLoading(): React.JSX.Element {
   return <p className="text-sm text-muted-foreground">Loading…</p>;
 }
 
-// `loading` gives each its own Suspense boundary instead of the route's loading.tsx.
-// Turbopack reads the options statically, so each call spells them out.
-const TracingPanel = dynamic(loadTracingPanel, {
-  loading: ObservabilityLoading,
-});
-const TokensUsagePanel = dynamic(loadTokensUsagePanel, {
-  loading: ColumnLoading,
-});
-const BillingPanel = dynamic(loadBillingPanel, { loading: ColumnLoading });
-const RuntimeKeyView = dynamic(loadRuntimeKeyView, { loading: ColumnLoading });
-const RuntimeKeyDialog = dynamic(loadRuntimeKeyDialog, {
-  loading: (): null => null,
-});
+const TracingPanel = lazyComponent(loadTracingPanel, ObservabilityLoading);
+const TokensUsagePanel = lazyComponent(loadTokensUsagePanel, ColumnLoading);
+const BillingPanel = lazyComponent(loadBillingPanel, ColumnLoading);
+const RuntimeKeyView = lazyComponent(loadRuntimeKeyView, ColumnLoading);
+const RuntimeKeyDialog = lazyComponent(loadRuntimeKeyDialog, (): null => null);
 
 export function DashboardPage(): React.JSX.Element {
   const params = useParams<{ projectId: string }>();
