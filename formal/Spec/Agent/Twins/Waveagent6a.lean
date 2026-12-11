@@ -542,7 +542,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let principalChain ←
     if truthy principal then Prog.effect "principalChainLabel" [principal] else pure undef
   let tracedEnvironment ← trace c environment
-  let scheduled ← Prog.effect "scheduleAttributes" [sessionField session "schedule"]
+  let scheduled ← Prog.effect "scheduleAttributes" [session]
   let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [messages]
   let tracedMessages ← trace c mediaFree
   let system1 ← systemAttributes c
@@ -818,7 +818,7 @@ def recordFailedTurn (call : Json) : Prog Json := do
   let trigger := sessionField session "trigger"
   let kind := if nullish trigger then toJson "task" else trigger
   let name := toJson ("agent." ++ (kind.getStr?.toOption.getD ""))
-  let scheduled ← Prog.effect "scheduleAttributes" [sessionField session "schedule"]
+  let scheduled ← Prog.effect "scheduleAttributes" [session]
   let described ← Prog.effect "errorMessage" [error]
   let message ← Prog.effect "redactSensitiveText" [described, get context "secretValues"]
   let endTime ← Prog.effect "Date.now"
@@ -852,10 +852,10 @@ def recordFailedTurn (call : Json) : Prog Json := do
 
 /-- `scheduleAttributes`: what a scheduled run's root span says about its schedule. -/
 def scheduleAttributes (call : Json) : Prog Json := do
-  let schedule := Twin.callArg call 0
+  let schedule := sessionField (Twin.callArg call 0) "schedule"
   if !truthy schedule then return obj []
-  let context := Twin.observabilityContext call
-  let name ← Prog.effect "redactSensitiveText" [get schedule "name", get context "secretValues"]
+  let secrets ← Prog.effect "session.secretValues"
+  let name ← Prog.effect "redactSensitiveText" [get schedule "name", secrets]
   let timezone := get schedule "timezone"
   pure (obj ([("cron.name", name), ("cron.schedule", get schedule "expression")] ++
     (if truthy timezone then [("cron.timezone", timezone)] else [])))

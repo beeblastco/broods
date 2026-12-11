@@ -133,7 +133,6 @@ import { createRunSpanTracker, type RunSpanTracker } from "./run-spans.ts";
 import {
   stripEnvelopeFieldsFromMessages,
   type ConversationIngressEvent,
-  type RunSchedule,
   type Session,
   type TurnContextSnapshot,
 } from "./session.ts";
@@ -401,7 +400,7 @@ export async function runAgentLoop(
       ? { "principal.agentId": session.principal.agentId }
       : {}),
     ...(principalChain ? { "principal.chain": principalChain } : {}),
-    ...scheduleAttributes(session.schedule),
+    ...scheduleAttributes(session),
     "task.id": session.eventId,
     "task.state": "running",
     "task.delivery": session.delivery?.kind ?? "direct",
@@ -1673,7 +1672,7 @@ export function recordFailedTurn(
   const scope = sessionObservabilityScope(session);
   const kind: ObservabilitySpanRow["kind"] = session.trigger ?? "task";
   const name = `agent.${kind}`;
-  const scheduled = scheduleAttributes(session.schedule);
+  const scheduled = scheduleAttributes(session);
   const message = redactSensitiveText(
     errorMessage(error),
     context?.secretValues,
@@ -2510,16 +2509,12 @@ function startRunRoot(
   };
 }
 
-function scheduleAttributes(
-  schedule: RunSchedule | undefined,
-): Record<string, string> {
+function scheduleAttributes(session: Session): Record<string, string> {
+  const schedule = session.schedule;
   if (!schedule) return {};
 
   return {
-    "cron.name": redactSensitiveText(
-      schedule.name,
-      getObservabilityContext()?.secretValues,
-    ),
+    "cron.name": redactSensitiveText(schedule.name, session.secretValues()),
     "cron.schedule": schedule.expression,
     ...(schedule.timezone ? { "cron.timezone": schedule.timezone } : {}),
   };

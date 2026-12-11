@@ -78,12 +78,13 @@ it("records a failed task on the trace id the turn's logs carry", async () => {
   });
 });
 
-it("names a failed scheduled run by its schedule", async () => {
+it("names a failed scheduled run by its schedule, minus the agent's secrets", async () => {
   const session = new Session({
     eventId: "event-2",
     conversationKey: "acct:acct_1:agent:agent_1:cron:cron_1",
     accountId: "acct_1",
     agentId: "agent_1",
+    agentConfig: { envVars: { NOTIFY_TOKEN: "s3cret" } },
     trigger: "cron",
     schedule: {
       name: "standup with s3cret",
@@ -93,17 +94,6 @@ it("names a failed scheduled run by its schedule", async () => {
   });
 
   await runWithObservabilityScope(async () => {
-    setObservabilityContext({
-      accountId: "acct_1",
-      project: "support",
-      stage: "development",
-      endpointId: "ep_1",
-      agentId: "agent_1",
-      conversationKey: session.conversationKey,
-      traceId: TRACE_ID,
-      otelContext: otelContextApi.active(),
-      secretValues: ["s3cret"],
-    });
     recordFailedTurn(session, Date.now() - 250, new Error("no model key"));
   });
 
