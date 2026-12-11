@@ -179,7 +179,6 @@ export async function promptSecret(
   label: string,
   options: { optional?: boolean } = {},
 ): Promise<string> {
-  output.write(`${label}: `);
   const muted = new Writable({
     write: (_chunk, _encoding, callback): void => callback(),
   });
@@ -191,6 +190,7 @@ export async function promptSecret(
     // A CRLF split across two pipe chunks is one line break, however late the LF.
     crlfDelay: Infinity,
   });
+  output.write(`${label}: `);
   try {
     const lines: string[] = [];
     for await (const line of rl) {
