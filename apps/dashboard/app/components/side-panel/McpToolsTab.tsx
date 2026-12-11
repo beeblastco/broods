@@ -6,7 +6,7 @@ import { Textarea } from "@/app/components/ui/textarea";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
 import { toErrorMessage } from "@/app/lib/errors";
 import { api } from "@broods/convex/_generated/api";
-import type { Id } from "@broods/convex/_generated/dataModel";
+import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useAction } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ChevronRight, Play, RefreshCw } from "lucide-react";
@@ -19,11 +19,14 @@ export function McpToolsTab({
   projectId,
   stageId,
   nodeId,
+  server,
 }: {
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null;
   nodeId: string;
+  server: Doc<"mcp"> | null | undefined;
 }): React.JSX.Element {
+  const saved = !!server;
   const listTools = useAction(api.mcp.listTools);
 
   const [tools, setTools] = useState<RemoteTool[] | null>(null);
@@ -33,7 +36,7 @@ export function McpToolsTab({
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- lists tools via a Convex action
   useEffect(() => {
-    if (!projectId || !stageId) return;
+    if (!projectId || !stageId || !saved) return;
 
     let cancelled = false;
     listTools({ projectId: projectId, stageId: stageId, nodeId: nodeId })
@@ -47,13 +50,22 @@ export function McpToolsTab({
     return (): void => {
       cancelled = true;
     };
-  }, [projectId, stageId, nodeId, refreshToken, listTools]);
+  }, [projectId, stageId, nodeId, saved, refreshToken, listTools]);
 
   if (!projectId || !stageId) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
         <p className="text-center text-xs text-muted-foreground">
           Select a stage before exploring this server.
+        </p>
+      </div>
+    );
+  }
+  if (server === null) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-4">
+        <p className="text-center text-xs text-muted-foreground">
+          No tools yet. Save the server on the Server tab first.
         </p>
       </div>
     );
