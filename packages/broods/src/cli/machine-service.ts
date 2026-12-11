@@ -317,8 +317,9 @@ export async function machineSetup(
   setupNotices(config, allowedAgents.length);
 }
 
-/** Starts an installed service again after `stop`. */
+/** Starts an installed service again after `stop`, or resumes one paused from the menu bar. */
 export function machineStart(): void {
+  rmSync(PAUSED_FILE, { force: true });
   installService(readConfig().menu);
   printSuccess("Service started");
 }
@@ -333,12 +334,7 @@ export function machineStatus(): void {
   const config = readConfig();
   const loaded = serviceLoaded();
   const status = readStatus();
-  // A saved state is stale while systemd waits to restart a crashed service.
-  const state = !loaded
-    ? "stopped"
-    : serviceRunning()
-      ? (status?.state ?? "starting")
-      : "starting";
+  const state = serviceState(loaded, status);
   console.log(
     [
       `${config.sandbox} (${config.sandboxId}) on ${config.baseUrl}`,
@@ -362,6 +358,23 @@ export function machineStatus(): void {
 export function machineStop(): void {
   unload();
   printSuccess("Service stopped. `broods machine start` runs it again.");
+}
+
+/** One line on this computer's service and the command that moves it on, for `broods machine`. */
+export function machineSummary(): string | undefined {
+  if (!existsSync(CONFIG_FILE)) return undefined;
+  const sandbox = readConfig().sandbox;
+  const status = readStatus();
+  const state = serviceState(serviceLoaded(), status);
+  const next = status?.detail
+    ? `${status.detail}, see \`broods machine status\``
+    : state === "stopped" || state === "paused"
+      ? "run `broods machine start`"
+      : state === "connected"
+        ? "agents on its list can reach it"
+        : "see `broods machine status`";
+
+  return `  this computer  ${sandbox}, ${state}: ${next}`;
 }
 
 /** Removes the service. With --revoke it also revokes the registration and deletes the key. */
@@ -657,11 +670,15 @@ function readConfig(): MachineServiceConfig {
   return config;
 }
 
+// Undefined while the service is mid-write or has removed the file: the next read sees it whole.
 function readStatus(): ServiceStatus | undefined {
-  if (!existsSync(STATUS_FILE)) return undefined;
-  const status: ServiceStatus = JSON.parse(readFileSync(STATUS_FILE, "utf8"));
+  try {
+    const status: ServiceStatus = JSON.parse(readFileSync(STATUS_FILE, "utf8"));
 
-  return status;
+    return status;
+  } catch {
+    return undefined;
+  }
 }
 
 // Finds or creates the account-level record, puts this computer's key on it and sets its list.
@@ -788,6 +805,18 @@ function serviceRunning(): boolean {
   return LINUX
     ? systemctl(["is-active", "--quiet", SYSTEMD_UNIT]).status === 0
     : serviceLoaded();
+}
+
+// A saved state is stale while systemd waits to restart a crashed service.
+function serviceState(
+  loaded: boolean,
+  status: ServiceStatus | undefined,
+): ServiceStatus["state"] | "starting" {
+  if (!loaded) return "stopped";
+
+  const running = LINUX ? serviceRunning() : loaded;
+
+  return running ? (status?.state ?? "starting") : "starting";
 }
 
 function serviceTarget(): string {

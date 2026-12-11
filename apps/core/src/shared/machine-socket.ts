@@ -34,6 +34,10 @@ export const MACHINE_CLOSE = {
   badFrame: { code: 4400, reason: "Malformed frame" },
   expired: { code: 4419, reason: "Credential expired" },
   occupied: { code: 4423, reason: "Already connected from another daemon" },
+  registered: {
+    code: 4401,
+    reason: "sandbox is registered to a computer, only its key connects",
+  },
   replaced: { code: 4409, reason: "Replaced by a newer connection" },
   unauthorized: { code: 4401, reason: "Unauthorized; run broods login" },
   unknownSandbox: {

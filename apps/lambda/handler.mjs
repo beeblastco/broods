@@ -2,12 +2,17 @@
 // The child is containment, not a trust boundary: it shares our UID, so keep the role empty.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,7 +48,7 @@ export const handler = streamifyResponse(async (event, responseStream) => {
 
     return;
   }
-  const home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
+  let home = null;
   let state = null;
   try {
     const key = reuseKey(event);
@@ -51,6 +56,10 @@ export const handler = streamifyResponse(async (event, responseStream) => {
     if (warm && !state) retire(warm);
     if (!state) {
       reapStrays();
+      emptyTmp();
+    }
+    home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
+    if (!state) {
       const bundle = readBundleSource(event);
       bundle.catch(() => {});
       state = spawnChild(key, home, bundle);
@@ -70,7 +79,7 @@ export const handler = streamifyResponse(async (event, responseStream) => {
       error instanceof Error ? error.message : String(error),
     );
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    if (home) rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -300,6 +309,47 @@ function childTimeoutSeconds() {
       : graceBound;
 
   return String(Math.max(1, seconds));
+}
+
+// Empties the working directory against a hostile bundle: names are read as bytes and a folder
+// is renamed before it is entered (a name need not be UTF-8, chdir takes a string), the walk is
+// by chdir with its own stack (deeper than the path limit or call stack), and modes are reset.
+function emptyDir() {
+  const list = () =>
+    readdirSync(".", { withFileTypes: true, encoding: "buffer" });
+  const open = [{ entries: list() }];
+  for (;;) {
+    const entry = open.at(-1).entries.pop();
+    if (entry?.isDirectory()) {
+      const name = randomUUID();
+      renameSync(entry.name, name);
+      chmodSync(name, 0o700);
+      process.chdir(name);
+      open.push({ name: name, entries: list() });
+    } else if (entry) {
+      unlinkSync(entry.name);
+    } else {
+      const { name } = open.pop();
+      if (name === undefined) return;
+      process.chdir("..");
+      rmdirSync(name);
+    }
+  }
+}
+
+// /tmp outlives the child: what one account's bundle left is gone before the next child starts.
+// A failure refuses the call under a fixed message: the cause names another account's file.
+function emptyTmp() {
+  if (!process.env.LAMBDA_TASK_ROOT) return;
+  const cwd = process.cwd();
+  try {
+    process.chdir(tmpdir());
+    emptyDir();
+  } catch {
+    throw new Error("mcp runner could not empty its temp folder");
+  } finally {
+    process.chdir(cwd);
+  }
 }
 
 function endWithError(responseStream, error) {

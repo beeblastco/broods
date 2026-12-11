@@ -130,7 +130,7 @@ test("the stage reads a registered computer's connection and saves its card unto
   });
 
   expect(connections).toMatchObject([
-    { name: "my-mac", hostname: "office-mbp" },
+    { name: "my-mac", hostname: "office-mbp", allowedAgents: [] },
   ]);
   // A card the layout still holds must not block a save once the key is gone.
   await t.run(async (ctx) => {
