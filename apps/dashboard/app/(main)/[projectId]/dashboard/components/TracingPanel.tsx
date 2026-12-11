@@ -2718,7 +2718,7 @@ function TaskListPane({
       )}
     >
       <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background pr-1.5 pl-0.5">
-        <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 items-center overflow-x-auto py-1 pl-1">
+        <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 scroll-pe-6 items-center overflow-x-auto py-1 pl-1">
           {STATUS_TABS.filter(
             (tab) => !rail || tab.status === statusFilter,
           ).map((tab) => {
