@@ -5,6 +5,7 @@ import { StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { connectMcpClient } from "@/app/mcp-auth/start/actions";
 import {
+  continueUrl,
   failureOf,
   MCP_SIGN_IN_PATH,
   type McpSignInOrg,
@@ -26,6 +27,8 @@ export default async function McpAuthStartPage({
   const params = await searchParams;
   const externalAuthId = firstParam(params.external_auth_id);
   const failed = failureOf(firstParam(params.failed));
+  const next = firstParam(params.continue) ? await continueUrl() : undefined;
+  if (next) return <Continue url={next} />;
   if (selfHosted) {
     return (
       <Failure
@@ -81,6 +84,23 @@ export default async function McpAuthStartPage({
       description="Pick the organization it works in. It stays there until you connect again."
     >
       <OrgPicker externalAuthId={externalAuthId} orgs={orgs} />
+    </StatusPage>
+  );
+}
+
+function Continue({ url }: { url: string }): React.JSX.Element {
+  return (
+    <StatusPage
+      label="mcp"
+      title="Connecting your MCP client"
+      description="Taking you back to sign-in."
+    >
+      <meta httpEquiv="refresh" content={`0;url=${url}`} />
+      <Button
+        nativeButton={false}
+        render={<a href={url}>Continue</a>}
+        className="cursor-pointer"
+      />
     </StatusPage>
   );
 }

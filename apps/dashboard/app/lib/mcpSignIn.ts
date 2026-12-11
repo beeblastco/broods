@@ -1,16 +1,19 @@
 import { MCP_ORG_CLAIM } from "@broods/convex/model/mcpSignIn";
 import { getWorkOS } from "@workos-inc/authkit-nextjs";
 import { NotFoundException, type User } from "@workos-inc/node";
+import { cookies } from "next/headers";
 
 export const MCP_SIGN_IN_PATH = "/mcp-auth/start";
 
+// `__Host-` keeps a sibling subdomain from planting a URL for this page to forward to.
+const CONTINUE_COOKIE = "__Host-mcp-sign-in-continue";
 const REF_PATTERN = /^[0-9a-f]{8}$/;
 
 export type McpSignInOrg = { slug: string; name: string };
 
 /**
  * Hands an MCP sign-in back to AuthKit for `user`, with `org` as the token's org claim.
- * Returns where to send the browser: on to AuthKit, or back to this page with the failure.
+ * Returns where to send the browser: this page, to continue to AuthKit or show the failure.
  */
 export async function completeMcpSignIn(
   user: User,
@@ -42,13 +45,18 @@ export async function completeMcpSignIn(
       ],
     });
 
-    return redirectUri;
+    return await continuePath(redirectUri);
   } catch (error) {
     // WorkOS answers 404 for an external_auth_id it no longer knows: used, expired or made up.
     return error instanceof NotFoundException
       ? failurePath("expired")
       : loggedFailure(error);
   }
+}
+
+/** The AuthKit URL a sign-in that just completed continues to, if one is waiting. */
+export async function continueUrl(): Promise<string | undefined> {
+  return (await cookies()).get(CONTINUE_COOKIE)?.value;
 }
 
 export function failurePath(failure: string): string {
@@ -67,6 +75,20 @@ export function loggedFailure(error: unknown): string {
   console.error(`[mcp-auth] sign-in failed, ref ${ref}`, error);
 
   return failurePath(ref);
+}
+
+// A native form POST (before hydration) may not redirect off-origin under `form-action 'self'`,
+// so the browser leaves from a page of ours instead.
+async function continuePath(url: string): Promise<string> {
+  (await cookies()).set(CONTINUE_COOKIE, url, {
+    httpOnly: true,
+    maxAge: 120,
+    path: "/",
+    sameSite: "lax",
+    secure: true,
+  });
+
+  return `${MCP_SIGN_IN_PATH}?continue=1`;
 }
 
 // WorkOS completes the sign-in for the user whose external id it is given: reuse the one the
