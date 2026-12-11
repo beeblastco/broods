@@ -518,9 +518,9 @@ interface TaskListPaneProps {
   selectedGroup: SpanGroup | null;
   stackChoices: ReadonlyMap<string, boolean>;
   statusFilter: SpanStatus | null | undefined;
+  statusCounts: ReadonlyMap<SpanStatus | null, number>;
   /** Older history is not loaded yet, so each count is a floor. */
   countsPartial: boolean;
-  statusCounts: ReadonlyMap<SpanStatus | null, number>;
   onFold: () => void;
   onStatus: (token: string | null) => void;
   onSelect: (root: ObservabilitySpanRow) => void;
@@ -2717,8 +2717,8 @@ function TaskListPane({
         rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
       )}
     >
-      <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background px-1.5">
-        <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 items-center overflow-x-auto">
+      <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background pr-1.5 pl-0.5">
+        <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 items-center overflow-x-auto py-1 pl-1">
           {STATUS_TABS.filter(
             (tab) => !rail || tab.status === statusFilter,
           ).map((tab) => {
@@ -2872,7 +2872,7 @@ const TaskListRow = memo(function TaskListRow({
           type="button"
           onClick={() => onToggleStack(root, !stackOpen)}
           aria-expanded={stackOpen}
-          aria-label={`${stackOpen ? "Hide" : "Show"} ${subagents.length} subagents`}
+          aria-label={`${stackOpen ? "Hide" : "Show"} subagents (${subagents.length})`}
           title={subagents.join(", ")}
           className={cn(
             "h-full w-6 shrink-0 cursor-pointer font-mono text-3xs tabular-nums transition-colors hover:text-foreground",
