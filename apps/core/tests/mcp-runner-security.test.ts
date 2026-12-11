@@ -355,17 +355,20 @@ describe("mcp-runner containment", () => {
           `  chmodSync(root + "/locked", 0o000);`,
           // 60 folders of 100 characters: past the 4096 character path limit.
           `  process.chdir(root);`,
-          // Names that are not UTF-8: Linux takes them, macOS refuses and the fixture is skipped.
+          // Names that are not UTF-8: Linux takes them, macOS refuses them.
+          `  let raw = true;`,
           `  try {`,
           `    mkdirSync(Buffer.from([0x62, 0xff]));`,
           `    writeFileSync(Buffer.from([0x62, 0xff, 0x2f, 0x66, 0xff]), "account A");`,
-          `  } catch {}`,
+          `  } catch {`,
+          `    raw = false;`,
+          `  }`,
           `  for (let depth = 0; depth < 60; depth += 1) {`,
           `    mkdirSync("d".repeat(100));`,
           `    process.chdir("d".repeat(100));`,
           `  }`,
           `  writeFileSync("deep.txt", "account A");`,
-          `  return new Response(JSON.stringify({ left: true }));`,
+          `  return new Response(JSON.stringify({ left: true, raw: raw }));`,
           `};`,
         ].join("\n");
         const followUp = [
@@ -384,7 +387,10 @@ describe("mcp-runner containment", () => {
           undefined,
           { followUp: followUp, ...fencedDriver },
         );
-        expect(finalBody(result.stdout)).toEqual({ left: true });
+        expect(finalBody(result.stdout)).toEqual({
+          left: true,
+          raw: process.platform === "linux",
+        });
         expect(finalBody(result.followUpStdout)).toEqual({ found: [] });
       } finally {
         // What a failed run leaves is deeper than node's own remove can reach.
