@@ -345,6 +345,8 @@ export const mcpFields = {
   connectionIv: v.optional(v.string()),
   connectionTag: v.optional(v.string()),
   allowedTools: v.optional(v.array(v.string())),
+  // Traces keep no content of these tools: true for all, or the tool names listed.
+  sensitive: v.optional(v.union(v.boolean(), v.array(v.string()))),
   disabled: v.optional(v.boolean()),
   nodeId: v.optional(v.string()),
   sourceCode: v.optional(v.string()),

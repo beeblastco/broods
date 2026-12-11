@@ -6649,6 +6649,13 @@ components:
           items:
             type: string
           description: Tool names agents may use from this server; omit to allow all.
+        sensitive:
+          oneOf:
+            - type: boolean
+            - type: array
+              items:
+                type: string
+          description: "`true`, or tool names whose calls make the run's trace metadata only, with each input and output replaced by a keyed hash."
         runtime:
           type: string
           enum: [auto, lambda]
@@ -6723,6 +6730,13 @@ components:
           type: array
           items:
             type: string
+        sensitive:
+          oneOf:
+            - type: boolean
+            - type: array
+              items:
+                type: string
+          description: As on create. `false` turns it off.
         runtime:
           type: string
           enum: [auto, lambda]
@@ -6778,6 +6792,12 @@ components:
           type: array
           items:
             type: string
+        sensitive:
+          oneOf:
+            - type: boolean
+            - type: array
+              items:
+                type: string
         disabled:
           type: boolean
         status:

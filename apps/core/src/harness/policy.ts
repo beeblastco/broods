@@ -164,6 +164,8 @@ export async function createPolicyToolApproval(
   options: {
     mcpIdsByName?: ReadonlyMap<string, string>;
     sandboxes?: ResolvedAgentSandbox[];
+    // True keeps the call's input out of the decision log.
+    hidesInput?: (toolName: string) => boolean;
   } = {},
 ): Promise<RuntimeToolApproval | undefined> {
   if (!isPolicyEnabled(agentConfig) || !baseInput.accountId) return undefined;
@@ -202,11 +204,14 @@ export async function createPolicyToolApproval(
           workspaces,
           options,
         );
+        const inputPreview = options.hidesInput?.(event.toolCall.toolName)
+          ? undefined
+          : policyInput.tool?.inputPreview;
         const message = policyDecisionLogMessage({
           action: policyInput.action,
           decision: event.decision.type,
           enforced: event.enforced,
-          inputPreview: policyInput.tool?.inputPreview,
+          inputPreview: inputPreview,
           mode: mode,
           reason: reason,
           toolName: event.toolCall.toolName,
@@ -222,7 +227,7 @@ export async function createPolicyToolApproval(
           enforced: event.enforced,
           reason: reason,
           toolInputKeys: policyInput.tool?.inputKeys,
-          toolInputPreview: policyInput.tool?.inputPreview,
+          toolInputPreview: inputPreview,
           mcpId: policyInput.mcpId,
           workspaceId: policyInput.workspaceId,
           workspaceName: policyInput.workspaceName,

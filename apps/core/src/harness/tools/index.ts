@@ -122,6 +122,8 @@ export interface ToolContext {
   approvalRequirements?: Map<string, true>;
   sandboxStandIns?: Map<string, SandboxStandIn>;
   policyMcpIdsByName?: Map<string, string>;
+  // Filled with the model-facing names of every sensitive MCP tool.
+  sensitiveTools?: Set<string>;
   channel?: ChannelToolContext;
 }
 
@@ -532,6 +534,9 @@ async function registerMcpTools(
         context.approvalRequirements?.set(name, true);
       context.policyMcpIdsByName?.set(name, server.serverId);
     }
+    for (const name of sensitiveMcpToolNames(server)) {
+      context.sensitiveTools?.add(name);
+    }
     Object.assign(tools, serverTools);
   }
 }
@@ -598,6 +603,30 @@ function registerProviderTools(
     });
     sandbox.standIns.set(toolName, standIn);
   }
+}
+
+// A listed name the server does not offer may be a typo, so the whole server is hidden then.
+function sensitiveMcpToolNames(server: ResolvedMcpServer): string[] {
+  const { record, remoteTools } = server;
+  const listed = Array.isArray(record.sensitive) ? record.sensitive : [];
+  const unknown = listed.filter(
+    (name) => !remoteTools.some((remote) => remote.name === name),
+  );
+  if (unknown.length > 0) {
+    logWarn(
+      "Sensitive MCP tools not offered; hiding every tool of the server",
+      {
+        serverId: server.serverId,
+        serverName: record.name,
+        unknownTools: unknown,
+      },
+    );
+  }
+  const hidesAll = record.sensitive === true || unknown.length > 0;
+
+  return remoteTools
+    .filter((remote) => hidesAll || listed.includes(remote.name))
+    .map((remote) => mcpToolName(record.name, remote.name));
 }
 
 // A withheld stand-in gives back the Broods tools it replaced that denyTools still allows.

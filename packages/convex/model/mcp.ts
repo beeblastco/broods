@@ -29,6 +29,7 @@ export const MCP_CLEARABLE_FIELDS = [
   "description",
   "headers",
   "oauth",
+  "sensitive",
 ] as const;
 
 // Prefixes provider tool names as `server__tool`: no underscore keeps `__` unambiguous.
@@ -63,6 +64,7 @@ export interface McpInput {
   headers?: Record<string, string>;
   oauth?: McpOauth;
   allowedTools?: string[];
+  sensitive?: boolean | string[];
   disabled?: boolean;
 }
 
@@ -169,8 +171,12 @@ export async function normalizeMcpInput(
   }
   normalizeOauth(record, input);
   if (record.allowedTools !== undefined && record.allowedTools !== null) {
-    input.allowedTools = normalizeAllowedTools(record.allowedTools);
+    input.allowedTools = normalizeToolNames(
+      record.allowedTools,
+      "allowedTools",
+    );
   }
+  normalizeSensitive(record, input);
   if (record.disabled !== undefined) {
     if (typeof record.disabled !== "boolean") {
       throw new ClientError("disabled must be a boolean");
@@ -191,30 +197,6 @@ export async function normalizeMcpInput(
   }
 
   return input;
-}
-
-function normalizeAllowedTools(value: unknown): string[] {
-  if (
-    !Array.isArray(value) ||
-    value.some((entry) => typeof entry !== "string")
-  ) {
-    throw new ClientError("allowedTools must be an array of tool names");
-  }
-  if (value.length > MAX_ALLOWED_TOOLS) {
-    throw new ClientError(
-      `allowedTools must list at most ${MAX_ALLOWED_TOOLS} tools`,
-    );
-  }
-  const names = value as string[];
-  for (const name of names) {
-    if (!MCP_TOOL_NAME_PATTERN.test(name)) {
-      throw new ClientError(
-        `allowedTools entries must match ${MCP_TOOL_NAME_PATTERN}: ${name}`,
-      );
-    }
-  }
-
-  return names;
 }
 
 function normalizeBundle(value: unknown): string {
@@ -431,6 +413,48 @@ function normalizeRuntime(value: unknown): McpRuntime {
   }
 
   return value;
+}
+
+function normalizeSensitive(
+  record: Record<string, unknown>,
+  input: McpInput,
+): void {
+  if (record.sensitive === undefined || record.sensitive === null) return;
+  input.sensitive =
+    typeof record.sensitive === "boolean"
+      ? record.sensitive
+      : normalizeToolNames(record.sensitive, "sensitive");
+}
+
+function normalizeToolNames(
+  value: unknown,
+  field: "allowedTools" | "sensitive",
+): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.some((entry) => typeof entry !== "string")
+  ) {
+    throw new ClientError(
+      field === "sensitive"
+        ? "sensitive must be a boolean or an array of tool names"
+        : "allowedTools must be an array of tool names",
+    );
+  }
+  if (value.length > MAX_ALLOWED_TOOLS) {
+    throw new ClientError(
+      `${field} must list at most ${MAX_ALLOWED_TOOLS} tools`,
+    );
+  }
+  const names = value as string[];
+  for (const name of names) {
+    if (!MCP_TOOL_NAME_PATTERN.test(name)) {
+      throw new ClientError(
+        `${field} entries must match ${MCP_TOOL_NAME_PATTERN}: ${name}`,
+      );
+    }
+  }
+
+  return names;
 }
 
 function normalizeUrl(value: unknown): string {

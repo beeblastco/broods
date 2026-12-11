@@ -145,6 +145,7 @@ async function handleMcpCollectionRoute(
       ...(input.allowedTools !== undefined
         ? { allowedTools: input.allowedTools }
         : {}),
+      ...(input.sensitive !== undefined ? { sensitive: input.sensitive } : {}),
       ...(input.runtime !== undefined ? { runtime: input.runtime } : {}),
     });
     const created = await ctx.runQuery(internal.account.mcp.getById, {
@@ -223,6 +224,7 @@ async function patchMcpRoute(
     ...(input.allowedTools !== undefined
       ? { allowedTools: input.allowedTools }
       : {}),
+    ...(input.sensitive !== undefined ? { sensitive: input.sensitive } : {}),
     ...(input.runtime !== undefined ? { runtime: input.runtime } : {}),
     ...(input.disabled !== undefined ? { disabled: input.disabled } : {}),
   });
@@ -313,6 +315,7 @@ function toPublicMcp(record: Doc<"mcp">): Record<string, unknown> {
     ...(record.allowedTools !== undefined
       ? { allowedTools: record.allowedTools }
       : {}),
+    ...(record.sensitive !== undefined ? { sensitive: record.sensitive } : {}),
     disabled: record.disabled ?? false,
     status: record.status,
     createdAt: new Date(record.createdAt).toISOString(),

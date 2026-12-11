@@ -1643,11 +1643,25 @@ function parentTraceOf(span: ObservabilitySpanRow): string | undefined {
     : undefined;
 }
 
+// A sensitive MCP tool's run keeps only a keyed hash of each input and output.
+function isContentHash(value: string): boolean {
+  return value.startsWith("hmac-sha256:");
+}
+
+function readableInput(value: unknown): string | undefined {
+  return typeof value === "string" && !isContentHash(value) ? value : undefined;
+}
+
 function payloadSections(span: ObservabilitySpanRow): PayloadSection[] {
   return PAYLOAD_SECTIONS.flatMap(
     ({ charsKey, countKey, countLabel, ...section }): PayloadSection[] => {
       const value = displayAttribute(span.attributes?.[section.key]);
       if (!value) return [];
+      if (isContentHash(value)) {
+        return [
+          { ...section, summary: "sensitive, content hidden", value: value },
+        ];
+      }
       const count = countKey ? numericAttribute(span, countKey) : undefined;
       const reportedChars = charsKey
         ? numericAttribute(span, charsKey)
@@ -1720,8 +1734,8 @@ function spanLabel(span: ObservabilitySpanRow): string {
 
     return typeof name === "string" && name ? name : "Scheduled run";
   }
-  const input = span.attributes?.["task.input"];
-  if (typeof input === "string" && input) return input;
+  const input = readableInput(span.attributes?.["task.input"]);
+  if (input) return input;
   const taskId = span.attributes?.["task.id"];
 
   return typeof taskId === "string" ? taskId : span.traceId;

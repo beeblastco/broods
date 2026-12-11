@@ -1453,6 +1453,42 @@ describe("connected MCP servers", () => {
     expect(disabled).toEqual({});
   });
 
+  it("names the tools a sensitive row hides: all of them, or the ones it lists", async () => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+    setMcpForTests({
+      listTools: async function () {
+        return [
+          { name: "query", inputSchema: { type: "object" } },
+          { name: "status", inputSchema: { type: "object" } },
+        ] as never;
+      },
+    });
+    const hidden = async (record: McpRecord): Promise<string[]> => {
+      setStorageForTests(storageWithMcp(record));
+      const sensitiveTools = new Set<string>();
+      await createTools(
+        { ...createToolContext(), sensitiveTools: sensitiveTools },
+        { mcp: { [serverId]: {} } },
+      );
+
+      return [...sensitiveTools];
+    };
+
+    expect(await hidden(mcpRecord({ sensitive: ["query"] }))).toEqual([
+      "search__query",
+    ]);
+    expect(await hidden(mcpRecord({ sensitive: true }))).toEqual([
+      "search__query",
+      "search__status",
+    ]);
+    expect(await hidden(mcpRecord())).toEqual([]);
+    // A name the server does not offer may be a typo: nothing is left visible.
+    expect(await hidden(mcpRecord({ sensitive: ["qeury"] }))).toEqual([
+      "search__query",
+      "search__status",
+    ]);
+  });
+
   it("offers a sign-in tool for a remote server that answers 401, never for a hosted one", async () => {
     const { createTools } = await import("../src/harness/tools/index.ts");
     setMcpForTests({
