@@ -338,7 +338,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
   async resume(request: SandboxReservationRef): Promise<void> {
     const sandbox = await this.#reserved(request);
-    if (sandbox) await sandbox.resume();
+    if (sandbox) await resumeWithClock(sandbox);
   }
 
   async snapshot(
@@ -681,7 +681,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     }
     if (sandbox.state === "stopped" || sandbox.state === "standby") {
-      await sandbox.resume();
+      await resumeWithClock(sandbox);
     }
 
     return sandbox;
@@ -905,6 +905,21 @@ function mapWorkdirState(state: unknown): SandboxInstanceInfo["state"] {
       return "error";
     default:
       return "unknown";
+  }
+}
+
+// A resumed guest's clock stays where it stopped and the image runs no time sync,
+// so S3 refuses every request mount-s3 signs with it (RequestTimeTooSkewed).
+async function resumeWithClock(sandbox: Sandbox): Promise<void> {
+  await sandbox.resume();
+  const result = await sandbox.exec(
+    `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`,
+  );
+  if (result.exit_code !== 0) {
+    logWarn("workdir sandbox clock sync failed", {
+      sandboxId: sandbox.id,
+      error: result.stderr || result.stdout,
+    });
   }
 }
 

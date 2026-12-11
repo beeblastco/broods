@@ -1158,6 +1158,51 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
+  it("sets the guest clock after resuming a stopped reservation, before the command", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "stopped";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await executor.run({
+      code: "echo resumed",
+      reservationKey: "tool:acct_1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    const commands = execCommands();
+    const clock = commands.findIndex((cmd): boolean =>
+      cmd.startsWith("date -u -s @"),
+    );
+    expect(clock).toBeGreaterThanOrEqual(0);
+    expect(clock).toBeLessThan(
+      commands.findIndex((cmd): boolean => cmd.includes("echo resumed")),
+    );
+  });
+
+  it("leaves the guest clock alone when the reservation is already running", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "running";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await executor.run({
+      code: "echo warm",
+      reservationKey: "tool:acct_1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(
+      execCommands().some((cmd): boolean => cmd.startsWith("date -u -s")),
+    ).toBe(false);
+  });
+
   it("retires a reserved sandbox workdir reports as failed and creates a fresh one", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     reconnectState = "failed";
