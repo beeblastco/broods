@@ -780,6 +780,20 @@ async function rehydrateToolMessage(
   });
 }
 
+// Reads the budget as the bytes arrive: the parts of one message resolve at the same time.
+function chargeReplay(
+  replay: SealedReplay,
+  bytes: number,
+  newest: boolean,
+): boolean {
+  if (!newest && bytes > replay.remainingBytes) {
+    return false;
+  }
+  replay.remainingBytes = Math.max(0, replay.remainingBytes - bytes);
+
+  return true;
+}
+
 function replayedImageLink(part: UserContentPart): string | null {
   return part.type === "image" ||
     (part.type === "file" && part.mediaType.startsWith("image"))
@@ -798,17 +812,8 @@ async function resolveMediaReference(
   const omitted = {
     note: `[${reference.name} is over this turn's attachment limit and is not shown]`,
   };
-  const charged = (bytes: Buffer): { bytes: Buffer } | { note: string } => {
-    if (!newest && bytes.byteLength > replay.remainingBytes) {
-      return omitted;
-    }
-    replay.remainingBytes = Math.max(
-      0,
-      replay.remainingBytes - bytes.byteLength,
-    );
-
-    return { bytes: bytes };
-  };
+  const charged = (bytes: Buffer): { bytes: Buffer } | { note: string } =>
+    chargeReplay(replay, bytes.byteLength, newest) ? { bytes: bytes } : omitted;
   const key = replay.accountId
     ? mediaReferenceKey(replay.accountId, reference.url)
     : undefined;

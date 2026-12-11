@@ -1443,6 +1443,16 @@ private def readSealed (c : Json) : Prog Json := do
     return Json.mkObj [("bytes", bytes)])
     (fun _ => pure .null)
 
+private def chargeReplay (c : Json) : Prog Json := do
+  let remaining := nat (get (a c 0) "remainingBytes")
+  let bytes := nat (a c 1)
+  if !live (a c 2) && bytes > remaining then return .bool false
+  Prog.setChanged "args.0.remainingBytes" (get (a c 0) "remainingBytes")
+    (toJson (remaining - bytes))
+  return .bool true
+
+/-- `resolveMediaReference`: the parts of one message resolve together, so after a download the
+budget may hold a sibling's charge; the twin sees it at entry and opts out there (L17). -/
 private def resolveReference (c : Json) : Prog Json := do
   let reference := a c 0
   let replay := a c 2
@@ -1451,10 +1461,8 @@ private def resolveReference (c : Json) : Prog Json := do
   let omitted := obj [("note",
     .str s!"[{text (get reference "name")} is over this turn's attachment limit and is not shown]")]
   let charged (bytes : Json) : Prog Json := do
-    if !newest && byteLength bytes > remaining then return omitted
-    Prog.setChanged "args.2.remainingBytes" (get replay "remainingBytes")
-      (toJson (remaining - byteLength bytes))
-    return obj [("bytes", bytes)]
+    let kept ← Prog.effect "chargeReplay" [replay, toJson (byteLength bytes), a c 3]
+    return if live kept then obj [("bytes", bytes)] else omitted
   let account := get replay "accountId"
   let key ← if live account
     then Prog.effect "mediaReferenceKey" [account, get reference "url"] else pure Twin.undefinedJson
@@ -1473,9 +1481,10 @@ private def resolveReference (c : Json) : Prog Json := do
     let _ ← Prog.effect "assertWithinLimit" [toJson (byteLength bytes), get reference "mediaType"]
     if live key then
       let _ ← Prog.effect "cacheMedia" [key, bytes]
-    charged bytes)
-    (fun _ => pure (obj [("note", .str
-      s!"[{text (get reference "name")} is no longer available from {text (get reference "channelName")}]")]))
+    Prog.unsupported "remainingBytes read after the download may hold a sibling's charge (L17)")
+    (fun e => if get e "$unsupported" != Twin.undefinedJson then .fail e else
+      pure (obj [("note", .str
+        s!"[{text (get reference "name")} is no longer available from {text (get reference "channelName")}]")]))
 
 private def withBytes (part bytes : Json) : Json :=
   setField part (if get part "type" == .str "image" then "image" else "data") bytes
@@ -1706,6 +1715,7 @@ private def fifthTwins : List Twin := [
   Twin.traced (core "discord-channel" "discordUploads") discordUploadsValue,
   Twin.traced (media "ingestInboundAttachments") ingest,
   Twin.traced (media "readSealedMedia") readSealed,
+  Twin.traced (media "chargeReplay") chargeReplay,
   Twin.traced (media "resolveMediaReference") resolveReference,
   Twin.traced (media "rehydrateMessage") rehydrateMessageValue,
   Twin.traced (media "rehydrateToolMessage") rehydrateTool,
