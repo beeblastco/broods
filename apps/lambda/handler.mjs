@@ -309,29 +309,42 @@ function childTimeoutSeconds() {
   return String(Math.max(1, seconds));
 }
 
-// Modes are reset first: a directory left at 000 would stop a plain recursive remove.
-function emptyDir(dir) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      chmodSync(path, 0o700);
-      emptyDir(path);
-      rmdirSync(path);
+// Empties the working directory. It walks by chdir with its own stack, since a bundle can nest
+// folders past the path limit and the call stack, and resets modes, since 000 stops a read.
+function emptyDir() {
+  const open = [{ entries: readdirSync(".", { withFileTypes: true }) }];
+  for (;;) {
+    const entry = open.at(-1).entries.pop();
+    if (entry?.isDirectory()) {
+      chmodSync(entry.name, 0o700);
+      process.chdir(entry.name);
+      open.push({
+        name: entry.name,
+        entries: readdirSync(".", { withFileTypes: true }),
+      });
+    } else if (entry) {
+      unlinkSync(entry.name);
     } else {
-      unlinkSync(path);
+      const { name } = open.pop();
+      if (name === undefined) return;
+      process.chdir("..");
+      rmdirSync(name);
     }
   }
 }
 
 // /tmp outlives the child: what one account's bundle left is gone before the next child starts.
 // A failure refuses the call under a fixed message: the cause names another account's file.
-// Only inside Lambda, where /tmp is ours alone.
 function emptyTmp() {
   if (!process.env.LAMBDA_TASK_ROOT) return;
+  const cwd = process.cwd();
   try {
-    emptyDir(tmpdir());
+    process.chdir(tmpdir());
+    emptyDir();
   } catch {
     throw new Error("mcp runner could not empty its temp folder");
+  } finally {
+    process.chdir(cwd);
   }
 }
 

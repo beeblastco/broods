@@ -353,6 +353,13 @@ describe("mcp-runner containment", () => {
           `  mkdirSync(root + "/locked/deep", { recursive: true });`,
           `  writeFileSync(root + "/locked/deep/secret.txt", "account A");`,
           `  chmodSync(root + "/locked", 0o000);`,
+          // 60 folders of 100 characters: past the 4096 character path limit.
+          `  process.chdir(root);`,
+          `  for (let depth = 0; depth < 60; depth += 1) {`,
+          `    mkdirSync("d".repeat(100));`,
+          `    process.chdir("d".repeat(100));`,
+          `  }`,
+          `  writeFileSync("deep.txt", "account A");`,
           `  return new Response(JSON.stringify({ left: true }));`,
           `};`,
         ].join("\n");
@@ -375,8 +382,9 @@ describe("mcp-runner containment", () => {
         expect(finalBody(result.stdout)).toEqual({ left: true });
         expect(finalBody(result.followUpStdout)).toEqual({ found: [] });
       } finally {
+        // What a failed run leaves is deeper than node's own remove can reach.
         await chmod(join(dir, "locked"), 0o700).catch(() => {});
-        await rm(dir, { recursive: true, force: true });
+        Bun.spawnSync(["rm", "-rf", dir]);
       }
     },
     30_000,
