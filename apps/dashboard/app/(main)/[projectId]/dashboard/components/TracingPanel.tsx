@@ -863,6 +863,11 @@ export function TracingPanel({
     },
     [refocusNonce, setFocusTraceId],
   );
+  // The breadcrumb selects like a list click and flashes like a link.
+  const pickAncestor = (root: ObservabilitySpanRow): void => {
+    pickTask(root);
+    setPickedTraceId(null);
+  };
   const toggleStack = useCallback(
     (root: ObservabilitySpanRow, open: boolean): void => {
       setStackChoices((current) => new Map(current).set(spanKey(root), open));
@@ -1095,6 +1100,7 @@ export function TracingPanel({
               projectSlug={projectSlug}
               stageSlug={stageSlug}
               onContinue={() => void continueTask(selectedGroup.root)}
+              onPickRun={pickAncestor}
               view={{
                 costs: costs,
                 flashTraceId:
@@ -2931,6 +2937,7 @@ function TaskWaterfall({
   detail,
   onCloseDetail,
   onContinue,
+  onPickRun,
   projectSlug,
   stageSlug,
   view: panelView,
@@ -2941,6 +2948,7 @@ function TaskWaterfall({
   detail: ReactNode;
   onCloseDetail: () => void;
   onContinue: () => void;
+  onPickRun: (root: ObservabilitySpanRow) => void;
   projectSlug: string | undefined;
   stageSlug: string | undefined;
   view: Omit<WaterfallView, "issues" | "live">;
@@ -2998,7 +3006,7 @@ function TaskWaterfall({
             >
               <button
                 type="button"
-                onClick={() => panelView.onFocusTrace(ancestor.root.traceId)}
+                onClick={() => onPickRun(ancestor.root)}
                 title={spanLabel(ancestor.root)}
                 className="max-w-56 cursor-pointer truncate hover:text-foreground hover:underline"
               >
