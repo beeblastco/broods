@@ -207,6 +207,7 @@ Lambda (`apps/lambda/handler.mjs`):
 - One shared function, `tool-runner`, outside a VPC, so egress is open internet. Warm environments can serve several accounts. The separation is the child process plus two steps before each spawn: `reapStrays` kills every other process of the function's user, and `/tmp` is emptied, so files one bundle left there never reach the next one. A `/tmp` that cannot be emptied refuses the call.
 - The child gets a scrubbed env (`PATH`, `HOME`, `TMPDIR`, `NODE_ENV`, its timeout) and a fresh scratch dir per batch. It is containment, not a trust boundary: same OS user, so it can read the function's environment. The execution role grants only CloudWatch Logs.
 - The bundle arrives by presigned URL valid 120 s, reaches the child on fd 3, is sha256-checked and imported from memory. The function holds no S3 or data-plane access.
+- Core signs presigned URLs with a session of the `sandbox-s3mount` role, not its own keys, which production locks to the cluster IP. That role can read every account's bundles, so every sandbox assume of it must pass a session policy.
 - A child serves one `accountId:agentId:sha256` only, so two agents of one account never share one. Module-level state persists across that key's calls.
 - `MCP_TENANT_ISOLATION=true` on both SST and core creates `mcp-runner` with `PER_TENANT` tenancy and sends `accountId:agentId` as the Lambda tenant id. It is off because AWS rejects tenancy config for this AWS account.
 

@@ -503,8 +503,8 @@ const LogRow = memo(function LogRow({
     <tr
       onClick={() => onSelect(entryKey(entry))}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition-colors hover:bg-accent/20",
-        isSelected && "bg-accent/30",
+        "cursor-pointer border-b border-border/40 transition-colors",
+        isSelected ? "bg-accent/30" : "hover:bg-accent/20",
       )}
     >
       <td className="px-3 py-1.5 font-mono whitespace-nowrap tabular-nums text-muted-foreground">

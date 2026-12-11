@@ -222,8 +222,8 @@ export function DataTableRow({
       onClick={onClick}
       className={cn(
         "border-b border-border/40 transition-colors",
-        onClick && "relative cursor-pointer hover:bg-accent/20",
-        selected && "bg-accent/30",
+        onClick && "relative cursor-pointer",
+        selected ? "bg-accent/30" : onClick && "hover:bg-accent/20",
         className,
       )}
       {...props}
