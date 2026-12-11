@@ -32,6 +32,39 @@ updates:
         patterns:
           - "*"
 
+  # Only the FROM lines that name an image: Dependabot skips `FROM ${BUN_IMAGE}`, so the
+  # ARG pins in the Dockerfiles are still bumped by hand.
+  - package-ecosystem: docker
+    directories:
+      - /apps/discord-forwarder
+      - /apps/gateway
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      base-images:
+        patterns:
+          - "*"
+
+  # Monthly: a new digest changes the Dockerfile, and that rebuilds and redeploys the
+  # sandbox Worker.
+  - package-ecosystem: docker
+    directory: /apps/cloudflare-sandbox
+    schedule:
+      interval: monthly
+      time: "06:00"
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: chore(deps)
+    ignore:
+      # The sandbox image's Node major is what tenant commands run on.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+
   - package-ecosystem: bun
     directory: "/"
     schedule:
