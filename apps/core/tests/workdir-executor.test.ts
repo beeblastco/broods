@@ -14,6 +14,7 @@ import { requestBodyText } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
 import type { SandboxSnapshotRecord } from "../src/shared/convex/sandbox-snapshots.ts";
+import type { SandboxRunResult } from "../src/harness/sandbox/types.ts";
 
 const realFetch = globalThis.fetch;
 
@@ -32,6 +33,28 @@ let execRefusal: number | null = null;
 let mountCheckExitCode = 0;
 let pendingDelete: Promise<void> | null = null;
 let execElapsedMs = 0;
+let resumeInFlight = false;
+
+// workdir refuses a second resume while the first is still running.
+async function resumeResponse(): Promise<Response> {
+  if (resumeInFlight)
+    return jsonResponse(
+      {
+        error: {
+          code: "conflict",
+          message: "conflict: cannot resume from resuming",
+        },
+      },
+      409,
+    );
+  resumeInFlight = true;
+  await new Promise((resolve): void => {
+    setTimeout(resolve, 5);
+  });
+  resumeInFlight = false;
+
+  return jsonResponse(sandboxObject("sbx_stored", "running"));
+}
 
 function sandboxObject(id: string, state: string): Record<string, unknown> {
   return {
@@ -113,8 +136,7 @@ const fetchMock = mock(
       return jsonResponse({ id: "snap_1", image_id: "img_1" });
     if (method === "POST" && path.endsWith("/pause"))
       return jsonResponse(sandboxObject("sbx_stored", "stopped"));
-    if (method === "POST" && path.endsWith("/resume"))
-      return jsonResponse(sandboxObject("sbx_stored", "running"));
+    if (method === "POST" && path.endsWith("/resume")) return resumeResponse();
     if (method === "DELETE") {
       await pendingDelete;
 
@@ -279,6 +301,7 @@ beforeEach(() => {
   mountCheckExitCode = 0;
   pendingDelete = null;
   execElapsedMs = 0;
+  resumeInFlight = false;
   storedSandboxExternalId = null;
   storedReservedAt = Date.now();
   process.env.AWS_REGION = "us-east-1";
@@ -1156,6 +1179,124 @@ describe("WorkdirSandboxExecutor.run", () => {
     ).toBe(false);
     expect(fetchCalls.some((c) => c.path.endsWith("/resume"))).toBe(true);
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("sets the guest clock to now after a resume, before the S3 remount", async (): Promise<void> => {
+    process.env.SANDBOX_MOUNT_ROLE_ARN =
+      "arn:aws:iam::123456789012:role/sandbox-mount";
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "stopped";
+    mountCheckExitCode = 1;
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
+    });
+
+    await executor.run({
+      code: "ls",
+      namespace: NS,
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    const commands = execCommands();
+    expect(commands).toHaveLength(4);
+    const epoch = Number(/^date -u -s @(\d+) /.exec(commands[0] ?? "")?.[1]);
+    expect(Math.abs(epoch - Date.now() / 1000)).toBeLessThan(5);
+    expect(commands[2]).toContain("mount-s3");
+    expect(commands[3]).toBe("timeout -k 5 30 bash -c 'ls'");
+  });
+
+  it("shares one resume between parallel calls on a stopped reservation", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "stopped";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const call = (code: string): Promise<SandboxRunResult> =>
+      executor.run({
+        code: code,
+        reservationKey: "tool:acct_1",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+
+    const results = await Promise.all([call("echo one"), call("echo two")]);
+    expect(results.map((r): boolean => r.ok)).toEqual([true, true]);
+    expect(fetchCalls.filter((c) => c.path.endsWith("/resume"))).toHaveLength(
+      1,
+    );
+  });
+
+  it("keeps a resumed reservation when setting its clock is refused", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "stopped";
+    execRefusal = 404;
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await executor
+      .run({
+        code: "echo resumed",
+        reservationKey: "tool:acct_1",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      })
+      .catch((): void => {});
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("sets the guest clock in the remount, for a caller that found the reservation resuming", async (): Promise<void> => {
+    process.env.SANDBOX_MOUNT_ROLE_ARN =
+      "arn:aws:iam::123456789012:role/sandbox-mount";
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "resuming";
+    mountCheckExitCode = 1;
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
+    });
+
+    await executor.run({
+      code: "ls",
+      namespace: NS,
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    const mount = execCommands().find((cmd): boolean =>
+      cmd.includes("mount-s3"),
+    );
+    expect(mount).toMatch(/date -u -s @\d+[^\n]*\n?[^\n]*mount-s3/);
+  });
+
+  it("leaves the guest clock alone when the reservation is already running", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "running";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await executor.run({
+      code: "echo warm",
+      reservationKey: "tool:acct_1",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(
+      execCommands().some((cmd): boolean => cmd.startsWith("date -u -s")),
+    ).toBe(false);
   });
 
   it("retires a reserved sandbox workdir reports as failed and creates a fresh one", async (): Promise<void> => {
