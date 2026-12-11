@@ -11,11 +11,19 @@ import {
 interface LoadPage {
   name: string;
   path: string;
+  /** The page opens the observability socket, so a load that never opens it fails. */
+  live?: true;
+}
+
+interface Socket {
+  url: string;
+  open?: number;
+  frames: number[];
 }
 
 interface Visit {
   ready: number;
-  convexResult: number | undefined;
+  convexResult: number;
   liveOpen: number | undefined;
 }
 
@@ -29,17 +37,19 @@ declare global {
 // its live socket open. A deployment adds the runner's round trips, so it is only reported.
 const LOAD_BAR_MS = 500;
 const COLD_VISITS = 2;
-// Past every page's last connection on the stack, with room for a slow runner.
-const SETTLE_MS = 1_500;
+// A deployment takes seconds where the stack takes a few hundred ms.
+const READY_TIMEOUT_MS = 30_000;
+// Held after the page looks done: one that falls back to loading restarts its clock.
+const SETTLE_MS = 1_000;
 const ON_STACK = ["localhost", "127.0.0.1"].includes(
   new URL(BASE_URL).hostname,
 );
 
 const PROJECT_PAGES: LoadPage[] = [
   { name: "Architecture", path: "" },
-  { name: "Monitoring", path: "/dashboard?tab=monitoring" },
-  { name: "Tracing", path: "/dashboard?tab=tracing" },
-  { name: "Usage", path: "/dashboard?tab=usage" },
+  { name: "Monitoring", path: "/dashboard?tab=monitoring", live: true },
+  { name: "Tracing", path: "/dashboard?tab=tracing", live: true },
+  { name: "Usage", path: "/dashboard?tab=usage", live: true },
   { name: "Billing", path: "/dashboard?tab=billing" },
   { name: "RuntimeKey", path: "/dashboard?tab=api-key" },
   { name: "Scheduler", path: "/scheduler" },
@@ -71,7 +81,7 @@ test("every page has its content and its connections inside the load bar, cold",
   const projectId = readProjectId();
   const pages = [
     ...PROJECT_PAGES.map((page) => ({
-      name: page.name,
+      ...page,
       path: `/${projectId}${page.path}`,
     })),
     ...ACCOUNT_PAGES,
@@ -90,7 +100,7 @@ test("every page has its content and its connections inside the load bar, cold",
     // The faster of two cold visits counts: a shared runner swings by hundreds of ms.
     let best: Visit | undefined;
     for (let visit = 0; visit < COLD_VISITS; visit++) {
-      const seen = await coldVisit(browser, page.path);
+      const seen = await coldVisit(browser, page);
       if (!best || seen.ready < best.ready) best = seen;
     }
     expect(best?.ready, `${page.name}: content never settled`).toBeGreaterThan(
@@ -98,7 +108,7 @@ test("every page has its content and its connections inside the load bar, cold",
     );
     if (!best) continue;
     readings[`load.ready.${page.name}`] = timing(best.ready);
-    slowestConvex = Math.max(slowestConvex, best.convexResult ?? 0);
+    slowestConvex = Math.max(slowestConvex, best.convexResult);
     if (best.liveOpen !== undefined)
       readings[`load.live.${page.name}`] = timing(best.liveOpen);
   }
@@ -112,16 +122,13 @@ test("every page has its content and its connections inside the load bar, cold",
   checkPerfBaseline("load bar", readings);
 });
 
-async function coldVisit(browser: Browser, path: string): Promise<Visit> {
+async function coldVisit(browser: Browser, target: LoadPage): Promise<Visit> {
   const context = await browser.newContext(SIGNED_IN_CONTEXT);
   const page = await context.newPage();
   const client = await context.newCDPSession(page);
   await client.send("Network.enable");
   let origin: number | undefined;
-  const sockets = new Map<
-    string,
-    { url: string; open?: number; frames: number[] }
-  >();
+  const sockets = new Map<string, Socket>();
   client.on("Network.requestWillBeSent", (event) => {
     if (event.type === "Document") origin ??= event.timestamp;
   });
@@ -136,28 +143,45 @@ async function coldVisit(browser: Browser, path: string): Promise<Visit> {
     sockets.get(event.requestId)?.frames.push(event.timestamp);
   });
   await page.addInitScript(watchContentReady);
-  await page.goto(path, { waitUntil: "commit" });
+  await page.goto(target.path, { waitUntil: "commit" });
+  const readyAt = (): Promise<number> =>
+    page.evaluate(() => window.loadBarReady ?? 0);
+  const convex = (): Socket | undefined =>
+    [...sockets.values()].find((socket) => socket.url.includes("/sync"));
+  const live = (): Socket | undefined =>
+    [...sockets.values()].find((socket) => !socket.url.includes("/sync"));
+  // The first Convex frame only acknowledges the connect; the second carries query results.
+  const missing = async (): Promise<string> =>
+    [
+      (await readyAt()) > 0 ? null : "content",
+      convex()?.frames[1] === undefined ? "a Convex result" : null,
+      target.live && live()?.open === undefined ? "the live socket" : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+  await expect
+    .poll(missing, {
+      message: `${target.name} never had all it loads`,
+      timeout: READY_TIMEOUT_MS,
+    })
+    .toBe("");
   await page.waitForTimeout(SETTLE_MS);
-  const ready = await page.evaluate(() => window.loadBarReady ?? 0);
+  const ready = await readyAt();
   await context.close();
 
-  const since = (timestamp: number | undefined): number | undefined =>
-    timestamp === undefined || origin === undefined
-      ? undefined
-      : (timestamp - origin) * 1000;
-  const all = [...sockets.values()];
-  const convex = all.find((socket) => socket.url.includes("/sync"));
+  const since = (timestamp: number | undefined): number =>
+    ((timestamp ?? 0) - (origin ?? 0)) * 1000;
+  const liveOpen = live()?.open;
 
   return {
     ready: ready,
-    // The first frame only acknowledges the connect; the second carries query results.
-    convexResult: since(convex?.frames[1]),
-    liveOpen: since(all.find((socket) => socket !== convex)?.open),
+    convexResult: since(convex()?.frames[1]),
+    liveOpen: liveOpen === undefined ? undefined : since(liveOpen),
   };
 }
 
 // Runs in the page. Ready is the last time the page went from waiting to shown: a heading
-// or the canvas is up, with no skeleton and no "Loading" line left.
+// or the canvas is up, with no skeleton and no "Loading …" line left.
 function watchContentReady(): void {
   let queued = false;
   const check = (): void => {
@@ -165,7 +189,7 @@ function watchContentReady(): void {
     const shown =
       document.querySelector("h1, .react-flow__viewport") !== null &&
       document.querySelector('[data-slot="skeleton"]') === null &&
-      !/Loading(…|\.\.\.)/.test(document.body?.innerText ?? "");
+      !/Loading[^\n…]{0,60}(…|\.\.\.)/.test(document.body?.innerText ?? "");
     if (!shown) window.loadBarReady = undefined;
     else window.loadBarReady ??= performance.now();
   };
