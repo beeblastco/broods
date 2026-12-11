@@ -872,19 +872,17 @@ export async function* fetchTempoBackfill(
   while (true) {
     url.searchParams.set("start", String(pageStart));
     url.searchParams.set("limit", String(searchLimit));
-    let response: Response;
+    let body: { traces?: typeof summaries };
     try {
-      response = await fetch(url.toString(), { signal: searchBudget });
+      const response = await fetch(url.toString(), { signal: searchBudget });
+      if (!response.ok)
+        throw new Error(`Tempo search failed with HTTP ${response.status}`);
+      body = (await response.json()) as typeof body;
     } catch (error) {
       if (!searchBudget.aborted || !newestComplete?.length) throw error;
       summaries = newestComplete;
       break;
     }
-    if (!response.ok)
-      throw new Error(`Tempo search failed with HTTP ${response.status}`);
-    const body = (await response.json()) as {
-      traces?: typeof summaries;
-    };
     summaries = body.traces ?? [];
     const truncated = summaries.length >= searchLimit;
     // Tempo includes traces that started earlier but overlap the requested window.
