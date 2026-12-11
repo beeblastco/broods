@@ -57,7 +57,10 @@ export function tabPanelLoader(
     TAB_PANELS[url.pathname] ??
     TAB_PANELS[url.pathname.replace(/^\/[^/]+/, "")];
 
-  return panels?.[url.searchParams.get("tab") ?? ""];
+  const tab = url.searchParams.get("tab") ?? "";
+
+  // The tab comes from the URL: `?tab=constructor` must not reach an inherited method.
+  return panels && Object.hasOwn(panels, tab) ? panels[tab] : undefined;
 }
 
 /** Starts the open page's and tab's chunks. Call at script start, ahead of hydration. */
