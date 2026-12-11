@@ -563,8 +563,8 @@ export function TracingPanel({
     "trace",
     parseAsTraceId,
   );
-  // The run a link or the URL opened: its first row flashes. A click in the list clears it.
-  const [flashTraceId, setFlashTraceId] = useState(focusTraceId);
+  // The run last clicked in the list: ?trace= flashes its first row for any other way in.
+  const [pickedTraceId, setPickedTraceId] = useState<string | null>(null);
   const [toggled, setToggled] = useState<Set<string>>(new Set());
   const [railChosen, setRail] = useRemembered(LIST_RAIL_KEY, false);
   const [listKept, setListKept] = useState(false);
@@ -855,7 +855,7 @@ export function TracingPanel({
     (root: ObservabilitySpanRow): void => {
       setSelectedTaskKey(spanKey(root));
       setSelectedKey(null);
-      setFlashTraceId(null);
+      setPickedTraceId(root.traceId);
       focusedRef.current = `${root.traceId}:${refocusNonce}`;
       void setFocusTraceId(root.traceId, {
         limitUrlUpdates: debounce(200),
@@ -919,9 +919,9 @@ export function TracingPanel({
 
   // Bumps the nonce, not the ref, so re-clicking the same link focuses it again.
   const focusTrace = useCallback(
-    (traceId: string) => {
+    (traceId: string): void => {
       setRefocusNonce((nonce) => nonce + 1);
-      setFlashTraceId(traceId);
+      setPickedTraceId(null);
       void setFocusTraceId(traceId);
     },
     [setFocusTraceId],
@@ -1095,10 +1095,10 @@ export function TracingPanel({
               projectSlug={projectSlug}
               stageSlug={stageSlug}
               onContinue={() => void continueTask(selectedGroup.root)}
-              onPickRun={pickTask}
               view={{
                 costs: costs,
-                flashTraceId: flashTraceId,
+                flashTraceId:
+                  focusTraceId === pickedTraceId ? null : focusTraceId,
                 group: selectedGroup,
                 onFocusTrace: focusTrace,
                 onSelect: (key) =>
@@ -2931,7 +2931,6 @@ function TaskWaterfall({
   detail,
   onCloseDetail,
   onContinue,
-  onPickRun,
   projectSlug,
   stageSlug,
   view: panelView,
@@ -2942,7 +2941,6 @@ function TaskWaterfall({
   detail: ReactNode;
   onCloseDetail: () => void;
   onContinue: () => void;
-  onPickRun: (root: ObservabilitySpanRow) => void;
   projectSlug: string | undefined;
   stageSlug: string | undefined;
   view: Omit<WaterfallView, "issues" | "live">;
@@ -3000,7 +2998,7 @@ function TaskWaterfall({
             >
               <button
                 type="button"
-                onClick={() => onPickRun(ancestor.root)}
+                onClick={() => panelView.onFocusTrace(ancestor.root.traceId)}
                 title={spanLabel(ancestor.root)}
                 className="max-w-56 cursor-pointer truncate hover:text-foreground hover:underline"
               >
