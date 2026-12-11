@@ -497,7 +497,7 @@ interface TimelineScale {
 
 interface WaterfallView {
   costs: ReadonlyMap<string, TaskCost | null>;
-  focusTraceId: string | null;
+  flashTraceId: string | null;
   group: SpanGroup;
   issues: RunIssues;
   live: boolean;
@@ -563,6 +563,8 @@ export function TracingPanel({
     "trace",
     parseAsTraceId,
   );
+  // The run last picked in the list: ?trace= flashes its first row for any other way in.
+  const [pickedTraceId, setPickedTraceId] = useState<string | null>(null);
   const [toggled, setToggled] = useState<Set<string>>(new Set());
   const [railChosen, setRail] = useRemembered(LIST_RAIL_KEY, false);
   const [listKept, setListKept] = useState(false);
@@ -590,6 +592,7 @@ export function TracingPanel({
   // Drop ?trace= on a filter change: a link to a run it hides would reopen with it cleared.
   const dropTrace = (): void => {
     if (focusTraceId !== null) void setFocusTraceId(null);
+    setPickedTraceId(null);
   };
   const narrowSearch = (next: string): void => {
     setFilter(next);
@@ -853,6 +856,7 @@ export function TracingPanel({
     (root: ObservabilitySpanRow): void => {
       setSelectedTaskKey(spanKey(root));
       setSelectedKey(null);
+      setPickedTraceId(root.traceId);
       focusedRef.current = `${root.traceId}:${refocusNonce}`;
       void setFocusTraceId(root.traceId, {
         limitUrlUpdates: debounce(200),
@@ -860,6 +864,11 @@ export function TracingPanel({
     },
     [refocusNonce, setFocusTraceId],
   );
+  // The breadcrumb selects like a list click and flashes like a link.
+  const pickAncestor = (root: ObservabilitySpanRow): void => {
+    pickTask(root);
+    setPickedTraceId(null);
+  };
   const toggleStack = useCallback(
     (root: ObservabilitySpanRow, open: boolean): void => {
       setStackChoices((current) => new Map(current).set(spanKey(root), open));
@@ -916,8 +925,9 @@ export function TracingPanel({
 
   // Bumps the nonce, not the ref, so re-clicking the same link focuses it again.
   const focusTrace = useCallback(
-    (traceId: string) => {
+    (traceId: string): void => {
       setRefocusNonce((nonce) => nonce + 1);
+      setPickedTraceId(null);
       void setFocusTraceId(traceId);
     },
     [setFocusTraceId],
@@ -1091,10 +1101,11 @@ export function TracingPanel({
               projectSlug={projectSlug}
               stageSlug={stageSlug}
               onContinue={() => void continueTask(selectedGroup.root)}
-              onPickRun={pickTask}
+              onPickRun={pickAncestor}
               view={{
                 costs: costs,
-                focusTraceId: focusTraceId,
+                flashTraceId:
+                  focusTraceId === pickedTraceId ? null : focusTraceId,
                 group: selectedGroup,
                 onFocusTrace: focusTrace,
                 onSelect: (key) =>
@@ -2007,8 +2018,8 @@ function ErrorRow({
     <tr
       onClick={onClick}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition-colors hover:bg-accent/20",
-        isSelected && "bg-accent",
+        "cursor-pointer border-b border-border/40 transition-colors",
+        isSelected ? "bg-accent" : "hover:bg-accent/20",
       )}
     >
       <td
@@ -2088,8 +2099,8 @@ function WideRow({
       onClick={onClick}
       className={cn(
         "border-b border-border/40 transition-colors",
-        onClick && "cursor-pointer hover:bg-accent/20",
-        isSelected && "bg-accent",
+        onClick && "cursor-pointer",
+        isSelected ? "bg-accent" : onClick && "hover:bg-accent/20",
       )}
     >
       <td
@@ -2548,8 +2559,8 @@ function SpanRow({
       onClick={onClick}
       data-span-key={spanKey(span)}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition hover:bg-accent/20",
-        isSelected && "bg-accent",
+        "cursor-pointer border-b border-border/40 transition",
+        isSelected ? "bg-accent" : "hover:bg-accent/20",
         !isRootSpanKind(span.kind) && "text-foreground/80",
         highlighted && "animate-trace-flash",
         live && "starting:opacity-0",
@@ -2852,8 +2863,8 @@ const TaskListRow = memo(function TaskListRow({
   return (
     <div
       className={cn(
-        "flex h-7.5 items-center border-b border-border/40 text-xs transition-colors hover:bg-accent/20",
-        isSelected && "bg-accent",
+        "flex h-7.5 items-center border-b border-border/40 text-xs transition-colors",
+        isSelected ? "bg-accent" : "hover:bg-accent/20",
       )}
     >
       <button
@@ -3383,7 +3394,7 @@ function renderSpanRows(
       onClick={select}
       group={view.group}
       taskRunning={rootLive}
-      highlighted={isRoot && span.traceId === view.focusTraceId}
+      highlighted={isRoot && span.traceId === view.flashTraceId}
       cost={costLabel(view.costs.get(key))}
       onFocusTrace={view.onFocusTrace}
       issue={issue}
