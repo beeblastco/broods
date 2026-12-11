@@ -180,17 +180,9 @@ export function toCoreRequest(
   };
 }
 
-// A small declared body takes the native read: the chunked one costs microseconds a request.
-// Larger ones are counted as they arrive, so a declared length that never shows up holds nothing.
+// Counts bytes as they arrive, so a declared length that never shows up holds nothing.
 async function readBody(request: Request): Promise<BufferedBody> {
   if (!request.body) return { text: "", bytes: 0 };
-  const declared = request.headers.get("content-length");
-  if (declared !== null && Number(declared) <= SMALL_BODY_BYTES) {
-    const text = await request.text();
-    bufferedBodyBytes += Number(declared);
-
-    return { text: text, bytes: Number(declared) };
-  }
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;

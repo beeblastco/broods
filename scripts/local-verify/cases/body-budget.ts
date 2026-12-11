@@ -28,7 +28,7 @@ export async function bodyBudget(context: VerifyContext): Promise<void> {
     const deadline = Date.now() + SETTLE_MS;
     for (;;) {
       const response = await post(PROBE_BYTES);
-      if ((response.status === 503) === refused || Date.now() > deadline) {
+      if (overBudget(response) === refused || Date.now() > deadline) {
         return response;
       }
       await response.body?.cancel();
@@ -49,14 +49,14 @@ export async function bodyBudget(context: VerifyContext): Promise<void> {
     );
     assertStep(
       "a large body is refused while stalled uploads hold the budget",
-      refused.status === 503 && refused.headers.get("retry-after") === "5",
-      `${refused.status} retry-after=${refused.headers.get("retry-after")} ${(await refused.text()).slice(0, 200)}`,
+      overBudget(refused),
+      await answerOf(refused),
     );
     const small = await post(1024);
     assertStep(
       "a small body still gets through",
-      small.status !== 503,
-      `${small.status} ${(await small.text()).slice(0, 200)}`,
+      !overBudget(small),
+      await answerOf(small),
     );
   } finally {
     for (const socket of stalled) socket.destroy();
@@ -67,9 +67,18 @@ export async function bodyBudget(context: VerifyContext): Promise<void> {
   );
   assertStep(
     "a large body is admitted again once the uploads are gone",
-    admitted.status !== 503,
-    `${admitted.status} ${(await admitted.text()).slice(0, 200)}`,
+    !overBudget(admitted),
+    await answerOf(admitted),
   );
+}
+
+async function answerOf(response: Response): Promise<string> {
+  return `${response.status} retry-after=${response.headers.get("retry-after")} ${(await response.text()).slice(0, 200)}`;
+}
+
+// A webhook with no channel configured answers its own 503; only the budget's has Retry-After.
+function overBudget(response: Response): boolean {
+  return response.status === 503 && response.headers.get("retry-after") === "5";
 }
 
 // Sends all but the last byte of a declared body, then holds the connection open.

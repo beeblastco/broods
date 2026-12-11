@@ -283,12 +283,10 @@ describe("createRoute", () => {
         return new Response("harness");
       },
     });
-    // A real request declares its length; one built here does not, like a chunked upload.
-    const post = (bytes: number, declared = false): Promise<Response> =>
+    const post = (bytes: number): Promise<Response> =>
       route(
         new Request("http://127.0.0.1/v1/webhooks/acct/slack", {
           method: "POST",
-          headers: declared ? { "content-length": String(bytes) } : {},
           body: "x".repeat(bytes),
         }),
         undefined,
@@ -303,24 +301,17 @@ describe("createRoute", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     const refused = await post(10 * mib);
-    const small = await post(32 * 1024, true);
-    const chunked = await post(32 * 1024);
+    const small = await post(32 * 1024);
     const early = {
       refused: refused.status,
       small: small.status,
-      chunked: chunked.status,
       calls: calls.length,
     };
     // Released first so a failed assert cannot leave the held posts pending.
     release();
     await Promise.all(held);
 
-    expect(early).toEqual({
-      refused: 503,
-      small: 200,
-      chunked: 200,
-      calls: 15,
-    });
+    expect(early).toEqual({ refused: 503, small: 200, calls: 14 });
     expect(refused.headers.get("retry-after")).toBe("5");
     expect((await post(10 * mib)).status).toBe(200);
   });
