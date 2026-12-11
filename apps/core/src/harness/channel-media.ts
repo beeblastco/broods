@@ -428,7 +428,7 @@ function formatBytes(bytes: number): string {
 function imageLinks(message: ModelMessage): string[] {
   const links =
     message.role === "user" && typeof message.content !== "string"
-      ? message.content.map(sealedImageLink)
+      ? message.content.map(replayedImageLink)
       : message.role === "tool"
         ? toolContentItems(message).map(sealedToolLink)
         : [];
@@ -534,6 +534,10 @@ function mediaPath(name: string, eventId: string, index: number): string {
     .slice(0, 80);
 
   return `${MEDIA_DIRECTORY}/${folder}/${index}-${safeName || "attachment"}`;
+}
+
+function mediaReferenceKey(accountId: string, reference: string): string {
+  return `${accountId}\n${reference}`;
 }
 
 function mediaReferenceOf(part: UserContentPart): MediaReference | null {
@@ -724,17 +728,14 @@ async function rehydrateMessage(
           ? { ...part, image: sealed.bytes }
           : { ...part, data: sealed.bytes };
       }
-      const bytes = await resolveMediaReference(reference, agentConfig);
-      if (!bytes) {
-        return {
-          type: "text",
-          text: `[${reference.name} is no longer available from ${reference.channelName}]`,
-        };
+      const media = await resolveMediaReference(reference, agentConfig, replay);
+      if ("note" in media) {
+        return { type: "text", text: media.note };
       }
 
       return part.type === "image"
-        ? { ...part, image: bytes }
-        : { ...part, data: bytes };
+        ? { ...part, image: media.bytes }
+        : { ...part, data: media.bytes };
     }),
   );
 
@@ -770,13 +771,37 @@ async function rehydrateToolMessage(
   });
 }
 
+function replayedImageLink(part: UserContentPart): string | null {
+  return part.type === "image" ||
+    (part.type === "file" && part.mediaType.startsWith("image"))
+    ? (sealedMediaLink(part) ?? mediaReferenceOf(part)?.url ?? null)
+    : null;
+}
+
+// Charged like a sealed link, and cached per account: the reference alone names no owner.
 async function resolveMediaReference(
   reference: MediaReference,
   agentConfig: AgentConfig,
-): Promise<Buffer | null> {
-  const cached = cachedMedia(reference.url);
+  replay: SealedReplay,
+): Promise<{ bytes: Buffer } | { note: string }> {
+  const omitted = { note: `[${reference.name} is not shown here]` };
+  const charged = (bytes: Buffer): { bytes: Buffer } | { note: string } => {
+    if (bytes.byteLength > replay.remainingBytes) {
+      return omitted;
+    }
+    replay.remainingBytes -= bytes.byteLength;
+
+    return { bytes: bytes };
+  };
+  const key = replay.accountId
+    ? mediaReferenceKey(replay.accountId, reference.url)
+    : undefined;
+  const cached = key ? cachedMedia(key) : undefined;
   if (cached) {
-    return cached;
+    return charged(cached);
+  }
+  if (replay.remainingBytes <= 0) {
+    return omitted;
   }
   try {
     const attachment: Attachment = {
@@ -794,9 +819,11 @@ async function resolveMediaReference(
       adapter?.rehydrateAttachment?.(attachment) ?? attachment,
     );
     assertWithinLimit(bytes.byteLength, reference.mediaType);
-    cacheMedia(reference.url, bytes);
+    if (key) {
+      cacheMedia(key, bytes);
+    }
 
-    return bytes;
+    return charged(bytes);
   } catch (err) {
     logWarn("Stored attachment could not be read again", {
       channel: reference.channelName,
@@ -804,7 +831,9 @@ async function resolveMediaReference(
       error: err instanceof Error ? err.message : String(err),
     });
 
-    return null;
+    return {
+      note: `[${reference.name} is no longer available from ${reference.channelName}]`,
+    };
   }
 }
 
@@ -848,13 +877,6 @@ async function sealBytes(
 
     return undefined;
   }
-}
-
-function sealedImageLink(part: UserContentPart): string | null {
-  return part.type === "image" ||
-    (part.type === "file" && part.mediaType.startsWith("image"))
-    ? sealedMediaLink(part)
-    : null;
 }
 
 function sealedLinkFor(ticket: AttachmentMediaTicket): string | undefined {
@@ -962,8 +984,8 @@ async function storeAttachment(
         name,
         context.channelName,
       );
-      if (reference) {
-        cacheMedia(reference, bytes);
+      if (reference && context.accountId) {
+        cacheMedia(mediaReferenceKey(context.accountId, reference), bytes);
       }
 
       const transcript = await transcribing;
@@ -1066,7 +1088,7 @@ async function withOldMediaOmitted(
         return {
           ...message,
           content: message.content.map((part): UserContentPart =>
-            omits(sealedImageLink(part)) ? note : part,
+            omits(replayedImageLink(part)) ? note : part,
           ),
         };
       }
