@@ -40,6 +40,8 @@ export const API_POLICY_ACTIONS = [
   "mcp:write",
   "policies:read",
   "policies:write",
+  "runs:read",
+  "runs:write",
   "sandboxes:read",
   "sandboxes:write",
   "skills:read",

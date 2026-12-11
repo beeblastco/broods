@@ -571,8 +571,8 @@ private def apiPolicyActions : Json :=
     ["account:read", "account:write", "agents:read", "agents:write", "audit:read", "audit:write",
      "channels:read", "channels:write", "crons:read", "crons:write", "env:read", "env:write",
      "hooks:read", "hooks:write", "mcp:read", "mcp:write", "policies:read", "policies:write",
-     "sandboxes:read", "sandboxes:write", "skills:read", "skills:write", "workspaces:read",
-     "workspaces:write"]
+     "runs:read", "runs:write", "sandboxes:read", "sandboxes:write", "skills:read",
+     "skills:write", "workspaces:read", "workspaces:write"]
 
 private def normalizeAssumeRoleInput (call : Json) : Prog Json := do
   let input ← parseRoleInput call

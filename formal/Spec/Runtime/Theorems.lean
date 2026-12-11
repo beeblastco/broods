@@ -357,12 +357,13 @@ theorem served_request_starts (cfg : Config) (s : AccountState) (c : Access.Cred
   simp [accountStep, requestRun, hres, hlookup, hauth, hmay, hscope, hagent, arrive, hactive, hfresh,
     admit, promote, rootRun, hfree, hempty]
 
-/-- **Who may start a run.** A run token, a role session, a scoped account key and the admin key
-never start a run, over the direct API or through `/mcp`, whatever they ask for. -/
+/-- **Who may start a run.** A run token and the admin key never start a run, over the direct API or
+through `/mcp`, whatever they ask for, and neither does a role session or scoped account key that is
+not pinned to a stage with `runs:write`. -/
 theorem restricted_never_start (cfg : Config) (s : AccountState) (c : Access.Credential)
     (r : Access.Request) (route : DirectRoute) (ag : AgentId) (conv : Conversation) (id : RunId)
     (arrival : Arrival)
-    (hkind : c.kind = .run ∨ c.kind = .role ∨ c.kind = .scoped ∨ c.kind = .admin) :
+    (hkind : c.kind = .run ∨ c.kind = .admin ∨ ((c.kind = .role ∨ c.kind = .scoped) ∧ c.runStage = none)) :
     accountStep cfg s (.request c r route ag conv id arrival) = (s, []) := by
   have refused : requestRun cfg c r route ag conv id = none := by
     unfold requestRun
@@ -408,6 +409,30 @@ theorem stage_credential_scope (cfg : Config) (s : AccountState) (c : Access.Cre
         simp [h, hmcp, hv, ha, hu, hw] at hs <;> exact hs.symm
     subst deployment
     rcases hkind with h | h <;> simp [mayStart, h] at hm <;> exact ⟨entry, hl, by simp_all⟩
+
+/-- **Scoped keys stay in their pin.** A run started by a scoped key or role session, over the direct
+API or `/mcp`, is of an agent of the stage it is pinned to with `runs:write`, and never through a
+stage-scoped URL. -/
+theorem role_credential_scope (cfg : Config) (s : AccountState) (c : Access.Credential)
+    (r : Access.Request) (route : DirectRoute) (ag : AgentId) (conv : Conversation) (id : RunId)
+    (arrival : Arrival) (e : Effect) (hkind : c.kind = .role ∨ c.kind = .scoped)
+    (he : e ∈ (accountStep cfg s (.request c r route ag conv id arrival)).2) :
+    ∃ entry, cfg.lookup c.account ag = some entry ∧ c.runStage = some entry.stage ∧
+      route.urlStage = none := by
+  simp only [accountStep] at he
+  split at he
+  · simp at he
+  · rename_i n hn
+    obtain ⟨entry, hl, _, _, ⟨_, _, auth, entry', hs, _, hl', hm⟩, _⟩ := requestRun_some arrival hn
+    rw [hl] at hl'
+    cases hl'
+    have role : auth = .role c.account := by
+      unfold startAuth Access.mcpResolve Access.resolve at hs
+      rcases hkind with h | h <;> cases hmcp : route.mcp <;> cases hv : c.valid <;>
+        cases ha : c.active <;> simp [h, hmcp, hv, ha] at hs <;> exact hs.symm
+    subst role
+    simp [mayStart] at hm
+    exact ⟨entry, hl, by simp_all⟩
 
 /-- **Non-vacuity.** A real trace reaches a tool execution, so the theorems above do not hold merely
 because nothing ever happens. -/

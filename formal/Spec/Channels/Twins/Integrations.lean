@@ -594,7 +594,7 @@ private def authTwins : List Spec.Twin :=
             (overrides != .null || systemEvent) then
           let agentId := (str? (field agent "agentId")).getD "undefined"
           Spec.Twin.threw (s!"Agent {agentId} does not accept system messages or model overrides " ++
-            "from a runtime key. Set allowRunOverrides: true and redeploy to allow them.")
+            "from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.")
         else .null },
     { source := source ++ "#userTokenRequiredMessage"
       run := fun args =>
