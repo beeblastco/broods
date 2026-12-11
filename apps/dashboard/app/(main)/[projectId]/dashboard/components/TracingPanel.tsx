@@ -34,6 +34,7 @@ import {
 import { agentEndpointPath, resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
 import { formatNumber } from "@/app/lib/formatNumber";
 import {
+  formatAge,
   formatDateTime,
   formatDuration,
   formatTime,
@@ -42,6 +43,7 @@ import {
   effectiveWindow,
   parseQuery,
   rangeMs,
+  splitTokens,
   type Query,
   type RangePreset,
   type TimeWindow,
@@ -114,7 +116,7 @@ interface Props {
 }
 
 const PAGE_SIZE = 50;
-// `@3xl/tracing` (48rem): from here the list sits beside the waterfall and can fold to a rail.
+// `@3xl/tracing` (48rem): from here the list sits beside the waterfall and can fold to its titles.
 const WIDE_PANE_PX = 768;
 // Core answers a continue with a 202 at once; past this the request is treated as lost.
 const CONTINUE_TIMEOUT_MS = 30_000;
@@ -315,8 +317,6 @@ const NOTE_ICONS: Record<NoteKind, LucideIcon> = {
   question: MessageCircleQuestionMark,
 };
 
-const STACK_AVATARS = 4;
-
 const TOOL_SUMMARY_CHARS = 80;
 
 // A root still "running" past this most likely lost its end span (crash, lost publish).
@@ -363,6 +363,18 @@ const STARTED_COLUMN_WIDTH = "5.5rem";
 
 const LIST_RAIL_KEY = "tracing:list-rail";
 
+// Each tab is the search's `status:` token, so the tabs and the search box are one filter.
+const STATUS_TABS: ReadonlyArray<{
+  label: string;
+  status: SpanStatus | null;
+  token: string | null;
+}> = [
+  { label: "All", status: null, token: null },
+  { label: "Running", status: "running", token: "running" },
+  { label: "Failed", status: "error", token: "failed" },
+  { label: "Input", status: "needs_input", token: "needs_input" },
+];
+
 const LIVE_TICK_MS = 1000;
 
 const LIVE_HEADROOM = 1.1;
@@ -387,7 +399,7 @@ const TIMELINE_WIDTH = "clamp(22cqw, 100cqw - 33.25rem, 40cqw)";
 // Values arrive lowercased.
 const QUERY_MATCHERS: Record<
   TaskQueryField,
-  (group: SpanGroup, value: string) => boolean
+  (group: SpanGroup, value: string, now: number) => boolean
 > = {
   agent: (group, value) =>
     allSpans(group).some(
@@ -411,7 +423,9 @@ const QUERY_MATCHERS: Record<
           ? RATE_LIMIT.test(span.error)
           : span.error.toLowerCase().includes(value)),
     ),
-  status: (group, value) => STATUS_ALIASES[value] === group.status,
+  // A run that lost its end span is drawn as ended, so it is under no status.
+  status: (group, value, now) =>
+    STATUS_ALIASES[value] === group.status && groupTone(group, now) !== "ended",
   tool: (group, value) =>
     allSpans(group).some(
       (span) =>
@@ -502,8 +516,15 @@ interface ListRow {
 interface TaskListPaneProps {
   rail: boolean;
   rows: ListRow[];
+  now: number;
   selectedGroup: SpanGroup | null;
   stackChoices: ReadonlyMap<string, boolean>;
+  statusFilter: SpanStatus | null | undefined;
+  statusCounts: ReadonlyMap<SpanStatus | null, number>;
+  /** Older history is not loaded yet, so each count is a floor. */
+  countsPartial: boolean;
+  onFold: () => void;
+  onStatus: (token: string | null) => void;
   onSelect: (root: ObservabilitySpanRow) => void;
   onToggleStack: (root: ObservabilitySpanRow, open: boolean) => void;
   emptyMessage: string;
@@ -523,11 +544,12 @@ interface TaskListRowProps {
   tone: StatusTone;
   taskDurationMs: number;
   cause: string | null;
+  age: string;
   isSubagent: boolean;
-  subagentKeys: string;
   subagentNames: string;
   isSelected: boolean;
   stackOpen: boolean;
+  rail: boolean;
   onSelect: (root: ObservabilitySpanRow) => void;
   onToggleStack: (root: ObservabilitySpanRow, open: boolean) => void;
 }
@@ -626,18 +648,46 @@ export function TracingPanel({
   }, [allGroups]);
 
   const deferredFilter = useDeferredValue(filter);
-  const groups = useMemo(() => {
+  const { groups, anyStatusGroups, statusCounts } = useMemo(() => {
     const query = parseQuery(deferredFilter, TASK_QUERY_FIELDS);
-
-    return allGroups.filter((group) => {
+    const statuses = query.fields.filter(({ field }) => field === "status");
+    const anyStatus = {
+      ...query,
+      fields: query.fields.filter(({ field }) => field !== "status"),
+    };
+    const counts = new Map<SpanStatus | null, number>();
+    const matched: SpanGroup[] = [];
+    const anyStatusMatched: SpanGroup[] = [];
+    for (const group of allGroups) {
       const { root } = group;
       if (root.startTimeMs < bounds.from || root.startTimeMs > bounds.to) {
-        return false;
+        continue;
       }
+      if (!matchesTaskQuery(group, anyStatus, now)) continue;
+      anyStatusMatched.push(group);
+      // Through the tab's own matcher, so a count is what its tab lists.
+      for (const tab of STATUS_TABS) {
+        if (
+          tab.token === null ||
+          QUERY_MATCHERS.status(group, tab.token, now)
+        ) {
+          counts.set(tab.status, (counts.get(tab.status) ?? 0) + 1);
+        }
+      }
+      if (
+        statuses.every(({ value }) => QUERY_MATCHERS.status(group, value, now))
+      ) {
+        matched.push(group);
+      }
+    }
 
-      return matchesTaskQuery(group, query);
-    });
-  }, [allGroups, deferredFilter, bounds]);
+    return {
+      groups: matched,
+      anyStatusGroups: anyStatusMatched,
+      statusCounts: counts,
+    };
+  }, [allGroups, deferredFilter, bounds, now]);
+  const statusFilter = statusOf(filter);
   const points = useMemo<VolumePoint[]>(
     () =>
       allGroups.map((group) => ({
@@ -664,7 +714,8 @@ export function TracingPanel({
   });
 
   const selectedGroup = useMemo(() => {
-    for (const group of visibleGroups) {
+    // The listed run first. One whose status moved it out of the tab keeps its waterfall.
+    for (const group of [...visibleGroups, ...anyStatusGroups]) {
       if (spanKey(group.root) === selectedTaskKey) return group;
       const subagent = group.subagents.find(
         (candidate) => spanKey(candidate.root) === selectedTaskKey,
@@ -673,7 +724,7 @@ export function TracingPanel({
     }
 
     return visibleGroups[0] ?? null;
-  }, [visibleGroups, selectedTaskKey]);
+  }, [visibleGroups, anyStatusGroups, selectedTaskKey]);
   const listRows = useMemo<ListRow[]>(
     () =>
       visibleGroups.flatMap((group): ListRow[] => [
@@ -986,11 +1037,23 @@ export function TracingPanel({
 
       <div className="flex min-h-0 flex-1 flex-col @3xl/tracing:flex-row">
         <TaskListPane
-          // Never a rail while empty: with no trace selected, no header holds the fold.
+          // Never narrow while empty: the empty message needs the width.
           rail={rail && listRows.length > 0}
           rows={listRows}
+          now={now}
           selectedGroup={selectedGroup}
           stackChoices={stackChoices}
+          statusFilter={statusFilter}
+          statusCounts={statusCounts}
+          countsPartial={hasOlder}
+          onFold={() => {
+            setRail(!rail);
+            setListKept(rail);
+          }}
+          onStatus={(token) => {
+            setSelectedTaskKey(null);
+            narrowSearch(withStatusFilter(filter, token));
+          }}
           onSelect={pickTask}
           onToggleStack={toggleStack}
           emptyMessage={
@@ -1029,15 +1092,6 @@ export function TracingPanel({
               stageSlug={stageSlug}
               onContinue={() => void continueTask(selectedGroup.root)}
               onPickRun={pickTask}
-              fold={
-                <TaskListFold
-                  rail={rail}
-                  onToggle={() => {
-                    setRail(!rail);
-                    setListKept(rail);
-                  }}
-                />
-              }
               view={{
                 costs: costs,
                 focusTraceId: focusTraceId,
@@ -1192,10 +1246,14 @@ export function failureCause(group: SpanGroup): string | null {
     : error;
 }
 
-export function matchesTaskQuery(group: SpanGroup, query: TaskQuery): boolean {
+export function matchesTaskQuery(
+  group: SpanGroup,
+  query: TaskQuery,
+  now = Date.now(),
+): boolean {
   if (
     !query.fields.every(({ field, value }) =>
-      QUERY_MATCHERS[field](group, value),
+      QUERY_MATCHERS[field](group, value, now),
     )
   ) {
     return false;
@@ -1205,6 +1263,25 @@ export function matchesTaskQuery(group: SpanGroup, query: TaskQuery): boolean {
     !query.text ||
     allSpans(group).some((span) => spanSearchText(span).includes(query.text))
   );
+}
+
+/** The search with its `status:` token swapped for `token`; null clears it. */
+export function withStatusFilter(filter: string, token: string | null): string {
+  const tokens = splitTokens(filter);
+  const kept = tokens.filter(
+    (word) => !word.toLowerCase().startsWith("status:"),
+  );
+  // First, since the search box stops making chips at the first free word.
+  const text = (token === null ? kept : [`status:${token}`, ...kept]).join(" ");
+  // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
+  // ending, which an unfinished quote already carries inside its last token; a status token
+  // taken from the end leaves the one before it finished.
+  const finished =
+    kept.length === 0
+      ? token !== null
+      : /\s$/.test(filter) || tokens.at(-1) !== kept.at(-1);
+
+  return finished && !/\s$/.test(text) ? `${text} ` : text;
 }
 
 export function taskChannel(root: ObservabilitySpanRow): string {
@@ -1456,8 +1533,8 @@ function flipped(current: Set<string>, key: string): Set<string> {
   return next;
 }
 
-function groupTone(group: SpanGroup): StatusTone {
-  return group.status === "running" && !isTaskRunning(group.latest)
+function groupTone(group: SpanGroup, now = Date.now()): StatusTone {
+  return group.status === "running" && !isTaskRunning(group.latest, now)
     ? "ended"
     : STATUS_TONE[group.status];
 }
@@ -1488,10 +1565,9 @@ function isStale(span: ObservabilitySpanRow, taskRunning: boolean): boolean {
   return span.status === "running" && !taskRunning;
 }
 
-function isTaskRunning(root: ObservabilitySpanRow): boolean {
+function isTaskRunning(root: ObservabilitySpanRow, now = Date.now()): boolean {
   return (
-    root.status === "running" &&
-    Date.now() - root.startTimeMs < TASK_MAX_RUNTIME_MS
+    root.status === "running" && now - root.startTimeMs < TASK_MAX_RUNTIME_MS
   );
 }
 
@@ -1675,6 +1751,19 @@ function runTraceIds(group: SpanGroup): string[] {
     .map((span) => span.traceId);
 }
 
+// Null with no `status:` token (the All tab); undefined when tokens disagree or name an
+// unknown status.
+function statusOf(filter: string): SpanStatus | null | undefined {
+  const statuses = parseQuery(filter, TASK_QUERY_FIELDS)
+    .fields.filter(({ field }) => field === "status")
+    .map(({ value }) => STATUS_ALIASES[value]);
+  if (statuses.length === 0) return null;
+
+  return statuses.every((status) => status === statuses[0])
+    ? statuses[0]
+    : undefined;
+}
+
 function stopRowClick(event: MouseEvent): void {
   event.stopPropagation();
 }
@@ -1853,48 +1942,6 @@ function waitSpan(
       ...(next ? {} : { "wait.open": true }),
     },
   };
-}
-
-function AvatarStack({
-  keys,
-  names,
-  open,
-  onToggle,
-}: {
-  keys: string[];
-  names: string[];
-  open: boolean;
-  onToggle: () => void;
-}): React.JSX.Element {
-  const shown = keys.slice(0, STACK_AVATARS);
-
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-expanded={open}
-      aria-label={open ? "Hide subagents" : "Show subagents"}
-      title={names.join(", ")}
-      className="flex shrink-0 cursor-pointer items-center self-end rounded pr-3 pb-1.5 pl-1"
-    >
-      {shown.map((key, index) => (
-        <DitherAvatarSVG
-          key={key}
-          seed={names[index]}
-          size={14}
-          className={cn(
-            "shrink-0 ring-2 ring-background",
-            index > 0 && "-ml-1.5",
-          )}
-        />
-      ))}
-      {names.length > shown.length && (
-        <span className="ml-1 font-mono text-3xs text-muted-foreground">
-          +{names.length - shown.length}
-        </span>
-      )}
-    </button>
-  );
 }
 
 function ContinueAction({
@@ -2663,7 +2710,7 @@ function TaskListFold({
       <button
         type="button"
         onClick={onToggle}
-        className="-m-1 hidden shrink-0 cursor-pointer rounded-sm p-1 text-muted-foreground transition-colors outline-hidden hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring @3xl/tracing:block"
+        className="hidden shrink-0 cursor-pointer rounded-sm p-1 text-muted-foreground transition-colors outline-hidden hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring @3xl/tracing:block"
       >
         <ChevronsLeft
           className={cn(
@@ -2679,8 +2726,14 @@ function TaskListFold({
 function TaskListPane({
   rail,
   rows,
+  now,
   selectedGroup,
   stackChoices,
+  statusFilter,
+  statusCounts,
+  countsPartial,
+  onFold,
+  onStatus,
   onSelect,
   onToggleStack,
   emptyMessage,
@@ -2691,52 +2744,81 @@ function TaskListPane({
     <div
       data-scroll-pane
       className={cn(
-        "max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
-        rail ? "@3xl/tracing:w-9" : "@3xl/tracing:w-80",
+        "max-h-72 shrink-0 scroll-pt-9.5 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
+        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
       )}
     >
-      {rows.map(({ group, parent }) =>
-        rail ? (
-          <TaskRailDot
-            key={spanKey(group.root)}
-            root={group.root}
-            status={group.status}
-            tone={groupTone(group)}
-            isSubagent={parent !== null}
-            isSelected={group === selectedGroup}
-            onSelect={onSelect}
-          />
-        ) : (
-          <TaskListRow
-            key={spanKey(group.root)}
-            root={group.root}
-            status={group.status}
-            tone={groupTone(group)}
-            taskDurationMs={group.taskDurationMs}
-            cause={failureCause(group)}
-            isSubagent={parent !== null}
-            subagentKeys={group.subagents
-              .map((subagent) => spanKey(subagent.root))
-              .join("\n")}
-            subagentNames={group.subagents
-              .map((subagent) => subagentName(subagent.root))
-              .join("\n")}
-            isSelected={group === selectedGroup}
-            stackOpen={isStackOpen(group, selectedGroup, stackChoices)}
-            onSelect={onSelect}
-            onToggleStack={onToggleStack}
-          />
-        ),
-      )}
-      {!rail && rows.length === 0 && (
+      <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background pr-1.5 pl-0.5">
+        <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 scroll-pe-(--fade-size) items-center overflow-x-auto py-1 pl-1">
+          {STATUS_TABS.filter(
+            (tab) => !rail || tab.status === statusFilter,
+          ).map((tab) => {
+            const count = (
+              <span className="text-muted-foreground tabular-nums">
+                {statusCounts.get(tab.status) ?? 0}
+                {countsPartial && "+"}
+              </span>
+            );
+
+            // Folded, the one tab left could only pick itself, so it is a label.
+            return rail ? (
+              <span
+                key={tab.label}
+                className="flex gap-1 px-2 text-xs font-medium"
+              >
+                {tab.label} {count}
+              </span>
+            ) : (
+              <Button
+                key={tab.label}
+                variant="nav"
+                size="xs"
+                data-active={tab.status === statusFilter}
+                aria-pressed={tab.status === statusFilter}
+                onClick={(event) => {
+                  event.currentTarget.scrollIntoView(SCROLL_NEAREST);
+                  if (tab.status !== statusFilter) onStatus(tab.token);
+                }}
+              >
+                {tab.label} {count}
+              </Button>
+            );
+          })}
+          {rail && !STATUS_TABS.some((tab) => tab.status === statusFilter) && (
+            <span className="px-2 text-xs font-medium">Filtered</span>
+          )}
+        </div>
+        {rows.length > 0 && <TaskListFold rail={rail} onToggle={onFold} />}
+      </div>
+      {rows.map(({ group, parent }) => (
+        <TaskListRow
+          key={spanKey(group.root)}
+          root={group.root}
+          status={group.status}
+          tone={groupTone(group, now)}
+          taskDurationMs={group.taskDurationMs}
+          cause={failureCause(group)}
+          age={rail ? "" : formatAge(group.root.startTimeMs, now)}
+          isSubagent={parent !== null}
+          subagentNames={group.subagents
+            .map((subagent) => subagentName(subagent.root))
+            .join("\n")}
+          isSelected={group === selectedGroup}
+          stackOpen={isStackOpen(group, selectedGroup, stackChoices)}
+          rail={rail}
+          onSelect={onSelect}
+          onToggleStack={onToggleStack}
+        />
+      ))}
+      {rows.length === 0 && (
         <p className="px-3 py-8 text-center text-xs text-muted-foreground">
           {emptyMessage}
         </p>
       )}
       <LoadMore
-        more={!rail && end.more}
-        canLoad={!rail && end.canLoad}
-        failed={!rail && end.failed}
+        more={end.more}
+        canLoad={end.canLoad}
+        failed={end.failed}
         loading={end.loading}
         label={rows.length === 0 ? "" : "Loading older tasks…"}
         onLoad={onLoadMore}
@@ -2751,11 +2833,12 @@ const TaskListRow = memo(function TaskListRow({
   tone,
   taskDurationMs,
   cause,
+  age,
   isSubagent,
-  subagentKeys,
   subagentNames,
   isSelected,
   stackOpen,
+  rail,
   onSelect,
   onToggleStack,
 }: TaskListRowProps): React.JSX.Element {
@@ -2764,11 +2847,12 @@ const TaskListRow = memo(function TaskListRow({
     status === "needs_input" || status === "waiting"
       ? TASK_STATUS_WORD[status].toLowerCase()
       : null;
+  const subagents = subagentNames === "" ? [] : subagentNames.split("\n");
 
   return (
     <div
       className={cn(
-        "flex border-b border-border/40 transition-colors hover:bg-accent/20",
+        "flex h-7.5 items-center border-b border-border/40 text-xs transition-colors hover:bg-accent/20",
         isSelected && "bg-accent",
       )}
     >
@@ -2777,97 +2861,70 @@ const TaskListRow = memo(function TaskListRow({
         id={`task-${root.traceId}`}
         onClick={() => onSelect(root)}
         aria-current={isSelected || undefined}
+        title={[
+          request,
+          isSubagent ? taskInput(root) : null,
+          formatDateTime(root.startTimeMs),
+          cause,
+        ]
+          .filter(Boolean)
+          .join("\n")}
         className={cn(
-          "block min-w-0 flex-1 cursor-pointer py-1.5 pr-3 text-left text-xs",
+          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left",
           isSubagent ? "pl-7" : "pl-3",
+          subagents.length === 0 && (rail ? "pr-3" : "pr-6"),
         )}
       >
-        <span className="flex min-w-0 items-center gap-2">
-          <StatusDot tone={tone} label={status} />
-          {isSubagent && (
-            <DitherAvatarSVG seed={request} size={14} className="shrink-0" />
-          )}
-          <span className="min-w-0 flex-1 truncate" title={request}>
-            {request}
-          </span>
-          <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
-            {formatDuration(taskDurationMs)}
-          </span>
-        </span>
-        <span
+        <StatusDot tone={tone} label={tone === "ended" ? tone : status} />
+        {isSubagent && (
+          <DitherAvatarSVG seed={request} size={14} className="shrink-0" />
+        )}
+        <span className="min-w-0 flex-1 truncate">{request}</span>
+        {!rail && (
+          <>
+            <span
+              className={cn(
+                "truncate",
+                cause && !waiting
+                  ? "max-w-1/3 min-w-0 text-destructive"
+                  : "shrink-0",
+                waiting
+                  ? "text-needs-input"
+                  : !cause && "text-muted-foreground",
+              )}
+            >
+              {waiting ?? cause ?? age}
+            </span>
+            <span className="w-13 shrink-0 text-right font-mono text-muted-foreground tabular-nums">
+              {formatDuration(taskDurationMs)}
+            </span>
+          </>
+        )}
+      </button>
+      {subagents.length > 0 && (
+        <button
+          type="button"
+          onClick={() => onToggleStack(root, !stackOpen)}
+          aria-expanded={stackOpen}
+          aria-label={`${stackOpen ? "Hide" : "Show"} subagents (${subagents.length})`}
+          title={subagents.join(", ")}
           className={cn(
-            "mt-0.5 flex min-w-0 gap-2 text-muted-foreground",
-            isSubagent ? "pl-9.5" : "pl-4",
+            "h-full w-6 shrink-0 cursor-pointer font-mono text-3xs tabular-nums transition-colors hover:text-foreground",
+            stackOpen ? "text-foreground" : "text-muted-foreground",
           )}
         >
-          <span className="min-w-0 flex-1 truncate">
-            {formatDateTime(root.startTimeMs)}
-            {isSubagent && ` · ${taskInput(root)}`}
-            {cause && <span className="text-destructive"> · {cause}</span>}
-            {waiting && <span className="text-needs-input"> · {waiting}</span>}
-          </span>
-        </span>
-      </button>
-      {subagentNames !== "" && (
-        <AvatarStack
-          keys={subagentKeys.split("\n")}
-          names={subagentNames.split("\n")}
-          open={stackOpen}
-          onToggle={() => onToggleStack(root, !stackOpen)}
-        />
+          +{subagents.length}
+        </button>
       )}
     </div>
   );
 });
-
-function TaskRailDot({
-  root,
-  status,
-  tone,
-  isSubagent,
-  isSelected,
-  onSelect,
-}: {
-  root: ObservabilitySpanRow;
-  status: SpanStatus;
-  tone: StatusTone;
-  isSubagent: boolean;
-  isSelected: boolean;
-  onSelect: (root: ObservabilitySpanRow) => void;
-}): React.JSX.Element {
-  const request = spanLabel(root);
-
-  return (
-    <button
-      type="button"
-      id={`task-${root.traceId}`}
-      onClick={() => onSelect(root)}
-      aria-current={isSelected || undefined}
-      aria-label={request}
-      title={`${request}\n${formatDateTime(root.startTimeMs)} · ${status}`}
-      className={cn(
-        "flex w-full cursor-pointer justify-center border-b border-border/40 py-2 transition-colors hover:bg-accent/20",
-        isSelected && "bg-accent",
-        isSubagent && "pl-2",
-      )}
-    >
-      <StatusDot
-        tone={tone}
-        label={status}
-        className={cn(
-          isSelected && "ring-2 ring-foreground ring-offset-1 ring-offset-card",
-        )}
-      />
-    </button>
-  );
-}
 
 function TaskWaterfall({
   attempt,
   chain,
   cost,
   detail,
-  fold,
   onCloseDetail,
   onContinue,
   onPickRun,
@@ -2879,7 +2936,6 @@ function TaskWaterfall({
   chain: SpanGroup[];
   cost: string | undefined;
   detail: ReactNode;
-  fold: React.ReactNode;
   onCloseDetail: () => void;
   onContinue: () => void;
   onPickRun: (root: ObservabilitySpanRow) => void;
@@ -2932,7 +2988,6 @@ function TaskWaterfall({
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2 text-xs">
-        {fold}
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           {ancestors.map((ancestor) => (
             <span
