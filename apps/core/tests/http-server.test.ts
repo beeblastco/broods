@@ -270,42 +270,59 @@ describe("createRoute", () => {
     expect(response.headers.get("x-request-id")).not.toBe("not a valid id");
   });
 
-  it("refuses a body past the in-flight budget and admits again once handlers finish", async () => {
+  it("refuses a large body past the in-flight budget, admits a small one, and recovers", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     const { route, calls } = routeWith({
-      harnessHandler: async () => {
+      harnessHandler: async (request) => {
         calls.push("harness");
-        await gate;
+        if (request.body.length > 64 * 1024) await gate;
 
         return new Response("harness");
       },
     });
-    const post = (body: string): Promise<Response> =>
+    // A real request declares its length; one built here does not, like a chunked upload.
+    const post = (bytes: number, declared = false): Promise<Response> =>
       route(
         new Request("http://127.0.0.1/v1/webhooks/acct/slack", {
           method: "POST",
-          body: body,
+          headers: declared ? { "content-length": String(bytes) } : {},
+          body: "x".repeat(bytes),
         }),
         undefined,
       );
-    const large = "x".repeat(48 * 1024 * 1024);
-
-    const held = [post(large), post(large)];
-    while (calls.length < 2) {
+    // The server takes 10 MiB a request: twelve of those and one more leave 16 KiB of budget.
+    const mib = 1024 * 1024;
+    const held = [
+      ...Array.from({ length: 12 }, () => post(10 * mib)),
+      post(8 * mib - 16 * 1024),
+    ];
+    while (calls.length < held.length) {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    const refused = await post(large);
-    const early = { status: refused.status, calls: calls.length };
+    const refused = await post(10 * mib);
+    const small = await post(32 * 1024, true);
+    const chunked = await post(32 * 1024);
+    const early = {
+      refused: refused.status,
+      small: small.status,
+      chunked: chunked.status,
+      calls: calls.length,
+    };
     // Released first so a failed assert cannot leave the held posts pending.
     release();
     await Promise.all(held);
 
-    expect(early).toEqual({ status: 503, calls: 2 });
+    expect(early).toEqual({
+      refused: 503,
+      small: 200,
+      chunked: 200,
+      calls: 15,
+    });
     expect(refused.headers.get("retry-after")).toBe("5");
-    expect((await post(large)).status).toBe(200);
+    expect((await post(10 * mib)).status).toBe(200);
   });
 
   it("refuses a body that is still arriving at the read deadline", async () => {

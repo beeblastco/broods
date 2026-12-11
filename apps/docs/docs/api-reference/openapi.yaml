@@ -13,7 +13,7 @@ info:
     > - Advanced integrations that need direct account-management access
     > - Admin operations using `ADMIN_ACCOUNT_SECRET`
 
-    Every core and config-plane response carries `X-Request-Id`. Every non-2xx body from core and the config plane is `{ error: { message, type, code, param? } }`; branch on `code`, never on `message`. Every 405 carries `Allow`. Every 429 carries `Retry-After`, and core and config-plane 429s also carry the IETF `RateLimit-*` fields. The edge may also limit requests per client address, and answers its own 429 as plain text with only `Retry-After`. Core holds a bounded amount of request-body bytes in memory at once: past that it refuses a new body with `503 service_unavailable` and `Retry-After` before anything is recorded, and a body still arriving after 60 seconds gets `408 request_timeout`.
+    Every core and config-plane response carries `X-Request-Id`. Every non-2xx body from core and the config plane is `{ error: { message, type, code, param? } }`; branch on `code`, never on `message`. Every 405 carries `Allow`. Every 429 carries `Retry-After`, and core and config-plane 429s also carry the IETF `RateLimit-*` fields. The edge may also limit requests per client address, and answers its own 429 as plain text with only `Retry-After`. Core holds a bounded amount of request-body bytes in memory at once: past that it refuses a new body over 64 KiB with `503 service_unavailable` and `Retry-After` before anything is recorded, and such a body still arriving after 60 seconds gets `408 request_timeout`.
 
     Observability history subscribes accept an optional `range` with inclusive `from` and exclusive `to` in epoch milliseconds (at most 30 days). Bounded pages search at most one hour and their closing backfill frame includes `nextTo` when older coverage remains. Continue with the original `from` and `nextTo` as `to`; retry the same range after an error.
 
@@ -5166,6 +5166,7 @@ components:
                 | `question_not_found` | 404 | No open question with this `statusId` on the conversation. |
                 | `rate_limited` | 429 | Default for a 429. Retry after `Retry-After`. |
                 | `ratelimited` | 429 | Slack rate-limited the channel directory listing. Retry after `Retry-After`. |
+                | `request_timeout` | 408 | A request body over 64 KiB was still arriving after 60 seconds. Nothing was recorded. Send it again. |
                 | `run_not_found` | 404 | No run with this id in the account. |
                 | `run_overrides_disabled` | 403 | A runtime key sent `system` or `model` overrides and the agent does not set `allowRunOverrides`. |
                 | `run_token_scope` | 403 | A run token called something other than reading its own agent's runs. |

@@ -33,6 +33,8 @@ import {
 const DEFAULT_REQUEST_BUDGET_MS = 10 * 60 * 1000;
 // Bodies held across every in-flight request: past it a burst of large posts would OOM the pod.
 const BUFFERED_BODY_BUDGET_BYTES = 128 * 1024 * 1024;
+// Never refused for the budget: a few stalled uploads must not turn away every small request.
+const SMALL_BODY_BYTES = 64 * 1024;
 const BODY_READ_DEADLINE_MS = 60_000;
 const BUSY_RETRY_HEADERS = { "Retry-After": "5" };
 const INTERRUPT_BUDGET_MS = 3_000;
@@ -178,9 +180,17 @@ export function toCoreRequest(
   };
 }
 
-// Counts bytes as they arrive, so a declared length that never shows up holds nothing.
+// A small declared body takes the native read: the chunked one costs microseconds a request.
+// Larger ones are counted as they arrive, so a declared length that never shows up holds nothing.
 async function readBody(request: Request): Promise<BufferedBody> {
   if (!request.body) return { text: "", bytes: 0 };
+  const declared = request.headers.get("content-length");
+  if (declared !== null && Number(declared) <= SMALL_BODY_BYTES) {
+    const text = await request.text();
+    bufferedBodyBytes += Number(declared);
+
+    return { text: text, bytes: Number(declared) };
+  }
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -195,8 +205,14 @@ async function readBody(request: Request): Promise<BufferedBody> {
       if (done) break;
       bytes += value.byteLength;
       bufferedBodyBytes += value.byteLength;
-      if (bufferedBodyBytes > BUFFERED_BODY_BUDGET_BYTES) refused = 503;
-      else chunks.push(value);
+      if (
+        bytes > SMALL_BODY_BYTES &&
+        bufferedBodyBytes > BUFFERED_BODY_BUDGET_BYTES
+      ) {
+        refused = 503;
+      } else {
+        chunks.push(value);
+      }
     }
   } catch (err) {
     bufferedBodyBytes -= bytes;
