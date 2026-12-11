@@ -87,7 +87,7 @@ test("every card is one size, every group row another, whatever the card says", 
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
-  await fixture.getByRole("button", { name: "Expand MCP · url" }).click();
+  await fixture.getByRole("button", { name: "Expand MCP external" }).click();
   const zoom = await flowScale(fixture);
 
   const cards = await fixture.locator('[data-slot="card"]').all();
@@ -347,7 +347,7 @@ test("mount, inherited and runs-on edges cross no box but the ones holding their
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
-  await fixture.getByRole("button", { name: "Expand MCP · url" }).click();
+  await fixture.getByRole("button", { name: "Expand MCP external" }).click();
 
   const problems = await fixture.evaluate((root, step): string[] => {
     const rects = [
@@ -432,7 +432,7 @@ test("edges of different agents or kinds never draw over each other", async ({
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
-  await fixture.getByRole("button", { name: "Expand MCP · url" }).click();
+  await fixture.getByRole("button", { name: "Expand MCP external" }).click();
 
   const { checked, overlaps } = await fixture.evaluate(
     (root, options): { checked: number; overlaps: string[] } => {
@@ -553,7 +553,7 @@ test("every edge's line shows one control: a mount word, a trash, or a lock that
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
-  await fixture.getByRole("button", { name: "Expand MCP · url" }).click();
+  await fixture.getByRole("button", { name: "Expand MCP external" }).click();
 
   expect(await hoverEveryEdge(fixture)).toEqual(
     expect.objectContaining({

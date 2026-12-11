@@ -54,7 +54,7 @@ describe("frameGroupOf", () => {
     expect(frameGroupOf(node("m1", "mcp"), transports)).toEqual({
       key: "machine",
       kind: "mcp",
-      label: "MCP · your computer",
+      label: "MCP your computer",
     });
     expect(frameGroupOf(node("m2", "mcp"), transports)).toEqual({
       key: "unsaved",
