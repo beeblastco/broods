@@ -26,8 +26,9 @@ export async function completeMcpSignIn(
   } catch (error) {
     return loggedFailure(error);
   }
+  let redirectUri: string;
   try {
-    const { redirectUri } = await getWorkOS().connect.completeOAuth2({
+    ({ redirectUri } = await getWorkOS().connect.completeOAuth2({
       externalAuthId: externalAuthId,
       user: {
         id: id,
@@ -43,15 +44,15 @@ export async function completeMcpSignIn(
           choices: [{ value: org.slug, label: org.name }],
         },
       ],
-    });
-
-    return await continuePath(redirectUri);
+    }));
   } catch (error) {
     // WorkOS answers 404 for an external_auth_id it no longer knows: used, expired or made up.
     return error instanceof NotFoundException
       ? failurePath("expired")
       : loggedFailure(error);
   }
+
+  return await continuePath(redirectUri);
 }
 
 export async function continueUrl(): Promise<string | undefined> {
