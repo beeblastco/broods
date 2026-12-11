@@ -36,6 +36,9 @@ const PAGES: ProbePage[] = [
 interface FirstLoad {
   jsRequests: number;
   jsBytes: number;
+  /** Every script the visit asked for by the time it was ready and quiet, warmed ones too. */
+  readyJsRequests: number;
+  readyJsBytes: number;
 }
 
 interface ProbePage {
@@ -70,6 +73,11 @@ test("a cold load stays within its JS budget, every chunk cacheable", async ({
     test.skip(devServer, "next dev ships dev chunks; run against a build");
     await waitForReady(probe.ready(page));
     await waitForReady(page.locator('[data-hydrated="true"]'));
+    // Quiet, so the chunks the app warms and loads for itself are all in the list.
+    await page.waitForLoadState("networkidle");
+    const readyScripts = await Promise.all(
+      scripts.map(async (request) => (await request.response())?.body()),
+    );
     // The scripts the document mentions are the shell's. A chunk the app asks for itself (the
     // page's own, warmed at script start, or posthog-js) lands before or after the load event.
     const html = (await navigation?.text()) ?? "";
@@ -108,6 +116,11 @@ test("a cold load stays within its JS budget, every chunk cacheable", async ({
       jsRequests: firstLoad.length,
       // Decoded: Chrome's encoded size counts a CDN's HTTP/2 headers, about 1 kB a chunk.
       jsBytes: bodies.reduce((sum, body) => sum + body.byteLength, 0),
+      readyJsRequests: readyScripts.length,
+      readyJsBytes: readyScripts.reduce(
+        (sum, body) => sum + (body?.byteLength ?? 0),
+        0,
+      ),
     };
   }
 
@@ -128,6 +141,24 @@ test("a cold load stays within its JS budget, every chunk cacheable", async ({
         [
           `first-load.${name}.jsBytes`,
           { value: load.jsBytes, gate: "blocking", maxRegressionPct: 5 },
+        ],
+        // What the document's count leaves out: the page's own chunk and anything else the
+        // app loads before it is ready. Reported until a few CI runs show it holds still.
+        [
+          `first-load.${name}.readyJsRequests`,
+          {
+            value: load.readyJsRequests,
+            gate: "informational",
+            maxRegressionPct: 5,
+          },
+        ],
+        [
+          `first-load.${name}.readyJsBytes`,
+          {
+            value: load.readyJsBytes,
+            gate: "informational",
+            maxRegressionPct: 5,
+          },
         ],
       ]),
     ),
