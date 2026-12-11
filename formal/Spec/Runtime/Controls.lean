@@ -161,11 +161,12 @@ theorem no_deny_inherit_breaks_delegation :
     fresh, admit, promote, busy, nextQueued, rootRun, liveRun, childRun, detach, emptyWorld,
     Channels.allowedTools, Input.account] at state
 
-/-- `mayStart` without the stage and public checks: a resolved stage credential reaches any agent. -/
+/-- `mayStart` without the stage, pin and public checks: a resolved stage credential, scoped key or
+role session reaches any agent. -/
 def anyStage (auth : Access.Auth) (route : DirectRoute) : Bool :=
   route.directApi && match auth with
     | .account _ _ => route.urlStage.isNone
-    | .deployment _ => true
+    | .deployment _ | .role _ => true
     | _ => false
 
 /-- `requestRun` with `anyStage` in place of `mayStart`. -/
@@ -190,6 +191,27 @@ theorem no_stage_scope_breaks_stage_scope :
   · simp [noStageScope, startAuth, Access.resolve, anyStage, small, Config.lookup, arrive, fresh, admit,
       promote, busy, nextQueued, rootRun]
   · simp [small, Config.lookup]
+
+/-- `role_credential_scope` fails without the pin check: a scoped key pinned to stage 5 starts agent 2
+of stage 0. -/
+theorem no_stage_scope_breaks_role_scope :
+    let key : Access.Credential := { kind := .scoped, account := 1, runStage := some 5 }
+    let request : Input := .request key {} {} 2 { account := 1, agent := 2, name := 0 } 7 {}
+    Effect.started 1 7 7 ∈ (noStageScope small { runs := [], log := [] } request).2 ∧
+      ¬ ∃ entry, small.lookup 1 2 = some entry ∧ key.runStage = some entry.stage := by
+  refine ⟨?_, ?_⟩
+  · simp [noStageScope, startAuth, Access.resolve, anyStage, small, Config.lookup, arrive, fresh, admit,
+      promote, busy, nextQueued, rootRun]
+  · simp [small, Config.lookup]
+
+/-- A scoped key pinned to agent 2's stage with `runs:write` starts its run, so
+`role_credential_scope` is not vacuous. -/
+theorem pinned_scoped_key_starts :
+    Effect.started 1 7 7 ∈ (accountStep small { runs := [], log := [] }
+      (.request { kind := .scoped, account := 1, runStage := some 0 } {} {} 2
+        { account := 1, agent := 2, name := 0 } 7 {})).2 := by
+  simp [accountStep, requestRun, startAuth, Access.resolve, Access.authAccount, mayStart, small,
+    Config.lookup, arrive, fresh, admit, promote, busy, nextQueued, rootRun]
 
 /-- The `/mcp` path is live: an AuthKit sign-in, which the direct API refuses
 (`authkit_only_through_mcp`), starts a run through `/mcp`. -/

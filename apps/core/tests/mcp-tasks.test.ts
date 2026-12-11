@@ -31,6 +31,28 @@ const CREDENTIALS: Record<string, AuthContext> = {
   runner: scopedKey(["runs:write"], true),
   reader: scopedKey(["runs:read", "agents:read"], true),
   unpinned: scopedKey(["runs:write"], false),
+  denied: {
+    kind: "role",
+    account: ACCOUNT,
+    role: {
+      accountId: "acct_1",
+      roleId: "key_denied",
+      projectId: "proj_1",
+      stageId: "stage_1",
+      policy: {
+        version: 1,
+        rules: [
+          { id: "all", effect: "allow", actions: ["runs:write"] },
+          {
+            id: "not-private",
+            effect: "deny",
+            actions: ["runs:write"],
+            resources: { resourceIds: ["private"] },
+          },
+        ],
+      },
+    },
+  },
   frontend: {
     kind: "deployment",
     account: ACCOUNT,
@@ -238,35 +260,31 @@ describe("handleMcpRequest", () => {
       },
     };
     setStorageForTests(stubs as Storage);
-    const ids = async (token: string): Promise<string[]> =>
-      (await listedAgents({}, token)).map(({ id }) => id);
-
-    expect(await ids("runner")).toEqual(["private"]);
-    expect(stages).toEqual(["proj_1/stage_1"]);
-    const none = await rpc(
-      mcpRequest(
-        "tools/call",
-        { name: "list_agents", arguments: {} },
-        { token: "reader" },
-      ),
-      replayOf({}),
-    );
-    expect(JSON.stringify(none.result)).toContain("No agents match");
-    expect(JSON.stringify(none.result)).toBe(
+    const listing = async (token: string): Promise<string> =>
       JSON.stringify(
         (
           await rpc(
             mcpRequest(
               "tools/call",
               { name: "list_agents", arguments: {} },
-              { token: "unpinned" },
+              { token: token },
             ),
             replayOf({}),
           )
         ).result,
-      ),
-    );
-    expect(stages).toEqual(["proj_1/stage_1"]);
+      );
+
+    expect((await listedAgents({}, "runner")).map(({ id }) => id)).toEqual([
+      "private",
+    ]);
+    for (const token of ["reader", "unpinned", "denied"]) {
+      expect(await listing(token)).toContain("No agents match");
+    }
+    expect(stages).toEqual([
+      "proj_1/stage_1",
+      "proj_1/stage_1",
+      "proj_1/stage_1",
+    ]);
   });
 
   it("lists each agent with its project and stage, and filters by them", async () => {

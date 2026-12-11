@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Doc } from "../../../packages/convex/_generated/dataModel.ts";
@@ -515,7 +515,15 @@ async function scopedKeyTasks(
         updatedAt: Date.now(),
       }) + "\n",
     );
-    context.convex(["import", "--append", "--table", "accountApiKeys", path]);
+    const cli = context.convex([
+      "import",
+      "--append",
+      "--table",
+      "accountApiKeys",
+      path,
+    ]);
+    rmSync(path);
+    if (!cli.ok) throw new Error(`Seeding a scoped key failed: ${cli.output}`);
 
     return token;
   };

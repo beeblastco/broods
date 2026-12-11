@@ -871,12 +871,13 @@ theorem runFrom_snoc (sys : Spec.System) (s : sys.State) (pre : List sys.Input) 
 /-- What `startAuth` gives a run token, a role session, a scoped key or the admin key, on either path:
 never an account or a stage credential. -/
 theorem restricted_auth (c : Access.Credential) (r : Access.Request) (route : DirectRoute)
-    (auth : Access.Auth) (hkind : c.kind = .run ∨ c.kind = .role ∨ c.kind = .scoped ∨ c.kind = .admin)
+    (auth : Access.Auth)
+    (hkind : c.kind = .run ∨ c.kind = .admin ∨ ((c.kind = .role ∨ c.kind = .scoped) ∧ c.runStage = none))
     (hs : startAuth c r route = some auth) : ∀ entry, mayStart c auth route entry = false := by
   intro entry
   unfold startAuth Access.mcpResolve Access.resolve at hs
-  rcases hkind with h | h | h | h <;> cases hm : route.mcp <;> cases hv : c.valid <;>
-    cases ha : c.active <;> simp [h, hm, hv, ha] at hs <;> subst hs <;> simp [mayStart]
+  rcases hkind with h | h | ⟨h | h, hr⟩ <;> cases hm : route.mcp <;> cases hv : c.valid <;>
+    cases ha : c.active <;> simp [h, hm, hv, ha] at hs <;> subst hs <;> simp [mayStart] <;> simp [hr]
 
 /-- Makes the model's equation lemmas here, so `Theorems` does not list them as claims. -/
 theorem model_equations : True := by
@@ -889,6 +890,7 @@ theorem model_equations : True := by
   have := @mayStart.eq_1
   have := @mayStart.eq_2
   have := @mayStart.eq_3
+  have := @mayStart.eq_4
   have := @nextQueued.eq_1
   have := @ownInputs.eq_1
   have := @ownerRun.eq_1

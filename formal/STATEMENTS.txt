@@ -512,8 +512,17 @@ Spec.Runtime.restricted_never_start
   (route : Spec.Runtime.DirectRoute) (ag : Spec.Runtime.AgentId) (conv : Spec.Runtime.Conversation)
   (id : Spec.Runtime.RunId) (arrival : Spec.Runtime.Arrival),
   c.kind = Spec.Access.Kind.run ∨
-      c.kind = Spec.Access.Kind.role ∨ c.kind = Spec.Access.Kind.scoped ∨ c.kind = Spec.Access.Kind.admin →
+      c.kind = Spec.Access.Kind.admin ∨
+        (c.kind = Spec.Access.Kind.role ∨ c.kind = Spec.Access.Kind.scoped) ∧ c.runStage = none →
     Spec.Runtime.accountStep cfg s (Spec.Runtime.Input.request c r route ag conv id arrival) = (s, [])
+
+Spec.Runtime.role_credential_scope
+  ∀ (cfg : Spec.Runtime.Config) (s : Spec.Runtime.AccountState) (c : Spec.Access.Credential) (r : Spec.Access.Request)
+  (route : Spec.Runtime.DirectRoute) (ag : Spec.Runtime.AgentId) (conv : Spec.Runtime.Conversation)
+  (id : Spec.Runtime.RunId) (arrival : Spec.Runtime.Arrival) (e : Spec.Runtime.Effect),
+  c.kind = Spec.Access.Kind.role ∨ c.kind = Spec.Access.Kind.scoped →
+    e ∈ (Spec.Runtime.accountStep cfg s (Spec.Runtime.Input.request c r route ag conv id arrival)).snd →
+      ∃ entry, cfg.lookup c.account ag = some entry ∧ c.runStage = some entry.stage ∧ route.urlStage = none
 
 Spec.Runtime.run_is_local
   ∀ (cfg : Spec.Runtime.Config) (a : Spec.Runtime.AccountId) (trace : List Spec.Runtime.Input) (w : Spec.Runtime.World),
@@ -733,7 +742,8 @@ Spec.Top.restrictedNeverStart
   (route : Spec.Runtime.DirectRoute) (ag : Spec.Runtime.AgentId) (conv : Spec.Runtime.Conversation)
   (id : Spec.Runtime.RunId) (arrival : Spec.Runtime.Arrival),
   c.kind = Spec.Access.Kind.run ∨
-      c.kind = Spec.Access.Kind.role ∨ c.kind = Spec.Access.Kind.scoped ∨ c.kind = Spec.Access.Kind.admin →
+      c.kind = Spec.Access.Kind.admin ∨
+        (c.kind = Spec.Access.Kind.role ∨ c.kind = Spec.Access.Kind.scoped) ∧ c.runStage = none →
     Spec.Runtime.accountStep cfg s (Spec.Runtime.Input.request c r route ag conv id arrival) = (s, [])
 
 Spec.Top.servedStarts

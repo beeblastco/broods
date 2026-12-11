@@ -2247,23 +2247,18 @@ async function parseDirectPayload(
     throw new Error("Request body must include agentId");
   }
   const agentId = normalizeDirectIdentifier("agentId", record.agentId);
-  const [agent, deployment] = await Promise.all([
+  const [agent, deployment, roleRuns] = await Promise.all([
     context.agentLoader(account.accountId, agentId),
     deploymentAuth
       ? context.deploymentLoader(account.accountId, agentId)
       : Promise.resolve(null),
+    role ? roleMayRun(role, agentId, ["runs:write"]) : Promise.resolve(true),
   ]);
-  if (
-    !agent ||
-    (role &&
-      !(await roleStageAgents(role, "runs:write")).some(
-        ({ agentId }) => agentId === agent.agentId,
-      ))
-  ) {
+  if (!agent || !roleRuns) {
     throw new DirectNotFoundError("Agent not found");
   }
   const embeddableKey = admitStageCredential(deploymentAuth, agent, deployment);
-  // Only the embeddable key acts for a user; a ticket or an account key speaks for the stage.
+  // The embeddable key acts for a user, a role for itself; a ticket or account key for the stage.
   const user = embeddableKey
     ? deploymentAuth?.user
     : role
@@ -2298,7 +2293,12 @@ async function parseDirectPayload(
   }
 
   const overrides = parseRunOverrides(record);
-  assertRunOverridesAllowed(embeddableKey, agent, overrides, events);
+  assertRunOverridesAllowed(
+    embeddableKey || role !== undefined,
+    agent,
+    overrides,
+    events,
+  );
   assertOneDirectPayloadShape(continuation, {
     eventCount: events.length,
     answerCount: answers.length,
@@ -2413,8 +2413,7 @@ async function roleReachesRun(
   role: RolePrincipal,
   run: StatusInboundEvent,
 ): Promise<boolean> {
-  const agents = await roleStageAgents(role, "runs:read");
-  if (!agents.some(({ agentId }) => agentId === run.agentId)) {
+  if (!(await roleMayRun(role, run.agentId, ["runs:read", "runs:write"]))) {
     return false;
   }
   const publicKey = publicConversationKeyFromScoped(
@@ -2424,20 +2423,6 @@ async function roleReachesRun(
   );
 
   return embeddableKeyReaches(roleNamespace(role), publicKey);
-}
-
-async function roleStageAgents(
-  role: RolePrincipal,
-  action: "runs:read" | "runs:write",
-): Promise<AgentRecord[]> {
-  const stage = roleRunStage(role, action);
-  if (!stage) return [];
-
-  return getStorage().agents.listForStage(
-    role.accountId,
-    stage.projectId,
-    stage.stageId,
-  );
 }
 
 function userTokenRequiredMessage(agentId: string): string {
@@ -2480,7 +2465,26 @@ export async function listRunnableAgents(
   if (auth.kind === "account") {
     return agents.listForAccount(auth.account.accountId);
   }
-  if (auth.kind === "role") return roleStageAgents(auth.role, "runs:write");
+  if (auth.kind === "role") {
+    const { projectId, stageId } = auth.role;
+    if (projectId === undefined || stageId === undefined) return [];
+    const stage = await agents.listForStage(
+      auth.account.accountId,
+      projectId,
+      stageId,
+    );
+    const principal = rolePrincipal(auth.role);
+
+    return stage.filter(
+      ({ agentId }) =>
+        authorize(principal, "runs:write", {
+          type: "runs",
+          id: agentId,
+          projectId: projectId,
+          stageId: stageId,
+        }).allow,
+    );
+  }
   if (auth.kind !== "deployment") return [];
   if (!auth.stageTicket && auth.user?.conversations !== undefined) return [];
   const stage = await agents.listForEndpoint(
@@ -2497,20 +2501,27 @@ export async function listRunnableAgents(
       );
 }
 
-/** A role's pinned stage when it may take `action` on runs there; an unpinned role gets none. */
-export function roleRunStage(
+/** Whether a pinned role may take one of `actions` on runs of `agentId`, an agent of its stage. */
+export async function roleMayRun(
   role: RolePrincipal,
-  action: "runs:read" | "runs:write",
-): { projectId: string; stageId: string } | null {
-  const { projectId, stageId } = role;
-  if (projectId === undefined || stageId === undefined) return null;
-  const decision = authorize(rolePrincipal(role), action, {
-    type: "runs",
-    projectId: projectId,
-    stageId: stageId,
-  });
+  agentId: string,
+  actions: ("runs:read" | "runs:write")[],
+): Promise<boolean> {
+  if (role.projectId === undefined || role.stageId === undefined) return false;
+  const scope = await getStorage().agentDeployments.getByAgentId?.(
+    role.accountId,
+    agentId,
+  );
+  if (!scope) return false;
+  const principal = rolePrincipal(role);
+  const resource = {
+    type: "runs" as const,
+    id: agentId,
+    projectId: scope.projectId,
+    stageId: scope.stageId,
+  };
 
-  return decision.allow ? { projectId: projectId, stageId: stageId } : null;
+  return actions.some((action) => authorize(principal, action, resource).allow);
 }
 
 /** Throws unless the credential reaches the agent; true only for the embeddable key. */

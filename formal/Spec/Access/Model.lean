@@ -95,7 +95,8 @@ def classify (s : String) : Kind :=
 
 /-- `account` and `stage` are the row's or the signed subject's, never a request field (A3). `stage` is
 the deployment scope (endpoint, project and stage) a stage credential belongs to.
-`userConversations`: the user token lists its conversations. -/
+`userConversations`: the user token lists its conversations. `runStage`: the stage a scoped key or role
+session is pinned to, when its policy allows `runs:write` (`roleMayRun`). -/
 structure Credential where
   kind : Kind
   account : Nat
@@ -105,6 +106,7 @@ structure Credential where
   userValid : Bool := true
   stage : Nat := 0
   userConversations : Bool := false
+  runStage : Option Nat := none
   deriving Repr
 
 structure Request where
