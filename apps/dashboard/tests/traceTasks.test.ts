@@ -241,7 +241,7 @@ describe("task list line", () => {
     expect(withStatusFilter("", "failed")).toBe("status:failed ");
     expect(
       withStatusFilter("agent:support status:running refund", "failed"),
-    ).toBe("agent:support refund status:failed ");
+    ).toBe("status:failed agent:support refund ");
     expect(
       withStatusFilter('tool:bash STATUS:failed error:"rate limit"', null),
     ).toBe('tool:bash error:"rate limit" ');

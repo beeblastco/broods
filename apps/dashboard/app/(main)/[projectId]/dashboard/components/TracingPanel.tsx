@@ -517,7 +517,7 @@ interface TaskListPaneProps {
   now: number;
   selectedGroup: SpanGroup | null;
   stackChoices: ReadonlyMap<string, boolean>;
-  statusFilter: SpanStatus | null;
+  statusFilter: SpanStatus | null | undefined;
   statusCounts: ReadonlyMap<SpanStatus | null, number>;
   onFold: () => void;
   onStatus: (token: string | null) => void;
@@ -1242,10 +1242,11 @@ export function withStatusFilter(filter: string, token: string | null): string {
   const kept = splitTokens(filter).filter(
     (word) => !word.toLowerCase().startsWith("status:"),
   );
-  if (token !== null) kept.push(`status:${token}`);
+  // First, since the search box stops making chips at the first free word. The trailing
+  // space makes a chip of a token that stands alone.
+  const next = token === null ? kept : [`status:${token}`, ...kept];
 
-  // The trailing space turns the last token into a chip in the search box.
-  return kept.length > 0 ? `${kept.join(" ")} ` : "";
+  return next.length > 0 ? `${next.join(" ")} ` : "";
 }
 
 export function taskChannel(root: ObservabilitySpanRow): string {
@@ -1716,12 +1717,13 @@ function runTraceIds(group: SpanGroup): string[] {
     .map((span) => span.traceId);
 }
 
-function statusOf(filter: string): SpanStatus | null {
+// Null with no `status:` token (the All tab); undefined for a status no tab covers.
+function statusOf(filter: string): SpanStatus | null | undefined {
   const token = parseQuery(filter, TASK_QUERY_FIELDS).fields.find(
     ({ field }) => field === "status",
   );
 
-  return token ? (STATUS_ALIASES[token.value] ?? null) : null;
+  return token ? STATUS_ALIASES[token.value] : null;
 }
 
 function stopRowClick(event: MouseEvent): void {
@@ -2670,7 +2672,7 @@ function TaskListFold({
       <button
         type="button"
         onClick={onToggle}
-        className="ml-auto hidden shrink-0 cursor-pointer rounded-sm p-1 text-muted-foreground transition-colors outline-hidden hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring @3xl/tracing:block"
+        className="hidden shrink-0 cursor-pointer rounded-sm p-1 text-muted-foreground transition-colors outline-hidden hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring @3xl/tracing:block"
       >
         <ChevronsLeft
           className={cn(
@@ -2703,30 +2705,34 @@ function TaskListPane({
     <div
       data-scroll-pane
       className={cn(
-        "max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
+        "max-h-72 shrink-0 scroll-pt-9.5 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
         rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
       )}
     >
       <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background px-1.5">
-        {STATUS_TABS.filter((tab) => !rail || tab.status === statusFilter).map(
-          (tab) => (
+        <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+          {STATUS_TABS.filter(
+            (tab) => !rail || tab.status === statusFilter,
+          ).map((tab) => (
             <Button
               key={tab.label}
               variant="nav"
               size="xs"
               data-active={tab.status === statusFilter}
               aria-pressed={tab.status === statusFilter}
-              onClick={() => onStatus(tab.token)}
-              className="cursor-pointer"
+              onClick={(event) => {
+                event.currentTarget.scrollIntoView(SCROLL_NEAREST);
+                onStatus(tab.token);
+              }}
             >
-              {tab.label}
+              {tab.label}{" "}
               <span className="text-muted-foreground tabular-nums">
                 {statusCounts.get(tab.status) ?? 0}
               </span>
             </Button>
-          ),
-        )}
-        <TaskListFold rail={rail} onToggle={onFold} />
+          ))}
+        </div>
+        {rows.length > 0 && <TaskListFold rail={rail} onToggle={onFold} />}
       </div>
       {rows.map(({ group, parent }) => (
         <TaskListRow
@@ -2736,7 +2742,7 @@ function TaskListPane({
           tone={groupTone(group)}
           taskDurationMs={group.taskDurationMs}
           cause={failureCause(group)}
-          age={formatAge(group.root.startTimeMs, now)}
+          age={rail ? "" : formatAge(group.root.startTimeMs, now)}
           isSubagent={parent !== null}
           subagentNames={group.subagents
             .map((subagent) => subagentName(subagent.root))
@@ -2765,7 +2771,6 @@ function TaskListPane({
   );
 }
 
-// One line per task; folded, the row keeps its dot and title and drops the columns.
 const TaskListRow = memo(function TaskListRow({
   root,
   status,
@@ -2823,9 +2828,7 @@ const TaskListRow = memo(function TaskListRow({
             <span
               className={cn(
                 "truncate",
-                cause
-                  ? "min-w-0 flex-1 text-right text-destructive"
-                  : "shrink-0",
+                cause ? "max-w-1/2 min-w-0 text-destructive" : "shrink-0",
                 !cause &&
                   (waiting ? "text-needs-input" : "text-muted-foreground"),
               )}
@@ -2846,14 +2849,14 @@ const TaskListRow = memo(function TaskListRow({
           aria-label={stackOpen ? "Hide subagents" : "Show subagents"}
           title={subagents.join(", ")}
           className={cn(
-            "h-full w-8 shrink-0 cursor-pointer font-mono text-3xs tabular-nums transition-colors hover:text-foreground",
+            "h-full w-6 shrink-0 cursor-pointer font-mono text-3xs tabular-nums transition-colors hover:text-foreground",
             stackOpen ? "text-foreground" : "text-muted-foreground",
           )}
         >
           +{subagents.length}
         </button>
       ) : (
-        <span className="w-3 shrink-0" />
+        <span className="w-6 shrink-0" />
       )}
     </div>
   );
