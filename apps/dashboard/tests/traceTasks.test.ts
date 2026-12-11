@@ -12,6 +12,7 @@ import {
   taskChannel,
   taskCosts,
   type TaskQuery,
+  withStatusFilter,
 } from "../app/(main)/[projectId]/dashboard/components/TracingPanel";
 import { parseQuery } from "../app/lib/queryTokens";
 
@@ -202,6 +203,14 @@ describe("task search", () => {
     expect(matches("status:error nothing-here")).toBe(false);
   });
 
+  test("a run with no end span is running for 16 minutes, then under no status", () => {
+    const [group] = groupSpans([root("open", 1_000, 1_000, "running", {})]);
+    const running = parseTaskQuery("status:running");
+
+    expect(matchesTaskQuery(group, running, 1_000 + 15 * 60_000)).toBe(true);
+    expect(matchesTaskQuery(group, running, 1_000 + 17 * 60_000)).toBe(false);
+  });
+
   test("matches a task on what its subagents ran", () => {
     const parent = root("parent", 1_000, 9_000, "ok", { "task.id": TASK_ID });
     const subagent = root("sub", 2_000, 5_000, "ok", {
@@ -234,6 +243,26 @@ describe("task list line", () => {
     expect(channelOf("my-session")).toBe("API");
     expect(channelOf(undefined)).toBe("API");
     expect(taskChannel({ ...task, kind: "cron" })).toBe("Cron");
+  });
+
+  test("a status tab swaps the search's status token and keeps the rest", () => {
+    expect(withStatusFilter("", "failed")).toBe("status:failed ");
+    expect(
+      withStatusFilter("agent:support status:running refund", "failed"),
+    ).toBe("status:failed agent:support refund");
+    expect(
+      withStatusFilter('tool:bash STATUS:failed error:"rate limit" ', null),
+    ).toBe('tool:bash error:"rate limit" ');
+    expect(withStatusFilter('error:"quota exhausted', "failed")).toBe(
+      'status:failed error:"quota exhausted',
+    );
+    expect(withStatusFilter("agent:support status:running", "failed")).toBe(
+      "status:failed agent:support ",
+    );
+    expect(withStatusFilter('error:"quota ', "failed")).toBe(
+      'status:failed error:"quota ',
+    );
+    expect(withStatusFilter("status:failed", null)).toBe("");
   });
 
   test("shortens the failure cause", () => {

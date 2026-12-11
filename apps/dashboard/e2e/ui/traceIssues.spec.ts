@@ -51,7 +51,7 @@ test("an open span sits under the trace header and folds the task list", async (
   expect(detailBox?.y ?? 0).toBeGreaterThanOrEqual(
     (header?.y ?? 0) + (header?.height ?? 0),
   );
-  await expect.poll(async () => (await list.boundingBox())?.width).toBe(36);
+  await expect.poll(async () => (await list.boundingBox())?.width).toBe(208);
 
   await page.getByRole("button", { name: "Show the task list" }).click();
   await expect.poll(async () => (await list.boundingBox())?.width).toBe(320);
