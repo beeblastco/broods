@@ -210,6 +210,19 @@ private def listRunnable (call : Json) : Prog Json := do
   let accountId := get (get auth "account") "accountId"
   if get auth "kind" == .str "account" then
     return ← Prog.effect "agents.listForAccount" [accountId]
+  if get auth "kind" == .str "role" then
+    let role := get auth "role"
+    let projectId := get role "projectId"
+    let stageId := get role "stageId"
+    if missing projectId || missing stageId then return Json.arr #[]
+    let stage ← Prog.effect "agents.listForStage" [accountId, projectId, stageId]
+    let principal ← Prog.effect "rolePrincipal" [role]
+    let kept ← (items stage).filterM fun agent => do
+      let decision ← Prog.effect "authorize" [principal, .str "runs:write", Json.mkObj
+        [("type", .str "runs"), ("id", get agent "agentId"), ("projectId", projectId),
+         ("stageId", stageId)]]
+      return get decision "allow" == .bool true
+    return jarr kept
   if get auth "kind" != .str "deployment" then return Json.arr #[]
   let ticket := jsTruthy (get auth "stageTicket")
   let user := get auth "user"
@@ -276,22 +289,25 @@ private def directResult (account agent conversation events answers overrides co
        (if jsTruthy system then [("ephemeralSystem", system)] else []) ++
        (if (items answers).isEmpty then [] else [("answers", answers)]))))
 
-private def loadAgent (context accountId agentId deploymentAuth : Json) : Prog (Json × Json) := do
+/-- The agent, its deployment (stage credentials only) and whether a role may run it. -/
+private def loadAgent (context accountId agentId deploymentAuth role : Json) :
+    Prog (Json × Json × Json) := do
   let loaders : List (String × List Json) :=
     [("context.agentLoader", [accountId, agentId])] ++
-    (if jsTruthy deploymentAuth then [("context.deploymentLoader", [accountId, agentId])] else [])
+    (if jsTruthy deploymentAuth then [("context.deploymentLoader", [accountId, agentId])] else []) ++
+    (if jsTruthy role then [("roleMayRun", [role, agentId, Json.arr #[.str "runs:write"]])] else [])
   let outcomes ← Prog.all loaders
   let unwrap := fun (outcome : Outcome) =>
     match outcome with
     | .ok value => (pure value : Prog Json)
     | .threw error _ => Prog.fail error
     | .pending => Prog.unsupported "an unfinished loader"
-  match outcomes with
-  | [agent] => return (← unwrap agent, .null)
-  | [agent, deployment] =>
-    let loaded ← unwrap agent
-    return (loaded, ← unwrap deployment)
-  | _ => Prog.unsupported "unexpected loader outcomes"
+  match ← outcomes.mapM unwrap with
+  | agent :: rest =>
+    let (deployment, rest) :=
+      if jsTruthy deploymentAuth then (rest.headD .null, rest.drop 1) else (Json.null, rest)
+    return (agent, deployment, if jsTruthy role then rest.headD (.bool false) else .bool true)
+  | [] => Prog.unsupported "unexpected loader outcomes"
 
 private def finishDirect (record headers account agent : Json) (embeddable : Bool)
     (rawEventId conversation background continuation : Json) : Prog Json := do
@@ -328,6 +344,7 @@ private def parseDirectPayload (call : Json) : Prog Json := do
   let account := Twin.callArg call 2
   let context := Twin.callArg call 3
   let deploymentAuth := Twin.callArg call 4
+  let role := Twin.callArg call 5
   match Json.parse (text (Twin.callArg call 0)) with
   | .error _ => Prog.unsupported "the error text of an invalid JSON body comes from the engine"
   | .ok parsed =>
@@ -341,13 +358,18 @@ private def parseDirectPayload (call : Json) : Prog Json := do
     if !nonBlank (get record "agentId") then
       return ← Prog.throwError "Error" "Request body must include agentId"
     let agentId ← Prog.effect "normalizeDirectIdentifier" [.str "agentId", get record "agentId"]
-    let (agent, deployment) ← loadAgent context (get account "accountId") agentId deploymentAuth
-    if !jsTruthy agent then
+    let (agent, deployment, roleRuns) ←
+      loadAgent context (get account "accountId") agentId deploymentAuth role
+    if !jsTruthy agent || !jsTruthy roleRuns then
       let error ← Prog.effect "new DirectNotFoundError" [.str "Agent not found"]
       return ← Prog.fail error
     let embeddable ← Prog.effect "admitStageCredential" [deploymentAuth, agent, deployment]
     let isEmbeddable := jsTruthy embeddable
-    let user := if isEmbeddable then get deploymentAuth "user" else undef
+    let hasRole := jsTruthy role
+    let user ←
+      if isEmbeddable then pure (get deploymentAuth "user")
+      else if hasRole then Prog.effect "roleNamespace" [role]
+      else pure undef
     if isEmbeddable && !jsTruthy user && get agent "requireUserToken" == .bool true then
       let message ← Prog.effect "userTokenRequiredMessage" [get agent "agentId"]
       let error ← Prog.effect "new DirectForbiddenError"
@@ -356,13 +378,13 @@ private def parseDirectPayload (call : Json) : Prog Json := do
     let rawEventId ←
       if jsTruthy user then Prog.effect "userScopedEventId" [user, get record "eventId"]
       else Prog.effect "assertValidPublicEventId" [get record "eventId"]
-    let scope := if isEmbeddable then
+    let scope := if isEmbeddable || hasRole then
         Json.mkObj (if missing user then [] else [("user", user)])
       else .null
     let conversation ← Prog.effect "directConversationKeys"
       [get record "conversationKey", continuation, get account "accountId", get agent "agentId", scope]
-    finishDirect record headers account agent isEmbeddable rawEventId conversation background
-      continuation
+    finishDirect record headers account agent (isEmbeddable || hasRole) rawEventId conversation
+      background continuation
 
 /-- This file's twins. -/
 def twins : List Twin :=

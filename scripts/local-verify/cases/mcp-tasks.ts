@@ -1,3 +1,13 @@
+import { createHash } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Doc } from "../../../packages/convex/_generated/dataModel.ts";
+import {
+  ACCOUNT_KEY_PREFIX,
+  createAccountSecret,
+  keyHint,
+} from "../../../packages/convex/model/accountSecrets.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { sealStageSessionTicket } from "../../../packages/convex/model/stageSessionTicket.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
@@ -143,6 +153,8 @@ export async function mcpTasks(context: VerifyContext): Promise<void> {
     cancelled.result?.resultType === "complete" && settled !== null,
     JSON.stringify({ cancelled: cancelled, settled: settled }),
   );
+
+  await scopedKeyTasks(context, key, task.taskId);
 
   if (!context.hasModelKey) {
     console.log(`  skip MCP question and live cancel (${MODEL_KEY_HINT})`);
@@ -415,6 +427,179 @@ async function questionRoundTrip(
     answered?.status === "completed" &&
       (answered.result?.content[0]?.text ?? "").includes(ANSWER),
     JSON.stringify(answered),
+  );
+}
+
+/**
+ * A scoped key pinned to one stage with `runs:write` lists and runs that stage's agents
+ * and reads back only its own tasks. Without the pin or the action it lists none.
+ */
+async function scopedKeyTasks(
+  context: VerifyContext,
+  key: string,
+  accountTaskId: string,
+): Promise<void> {
+  const sync = new BroodsSyncClient({
+    baseUrl: context.edgeUrl,
+    token: context.accountSecret,
+  });
+  const deploy = async (
+    project: string,
+  ): Promise<{ agentId: string; accountId: string }> => {
+    const deployed = await sync.putManifest(
+      {
+        version: 1,
+        project: project,
+        stage: "development",
+        resources: [
+          {
+            kind: "agent",
+            name: "ok",
+            config: { ...context.model, agent: OK_AGENT },
+          },
+        ],
+      },
+      true,
+    );
+
+    return {
+      agentId: deployed.ids.agents.ok ?? "",
+      accountId: deployed.deployment?.accountId ?? "",
+    };
+  };
+  const home = await deploy(`${key}-pinned`);
+  const pinnedAgent = home.agentId;
+  const otherAgent = (await deploy(`${key}-other`)).agentId;
+  const rows = <T>(table: string): T[] => {
+    const cli = context.convex([
+      "data",
+      table,
+      "--format",
+      "json",
+      "--limit",
+      "1000",
+    ]);
+
+    return JSON.parse(cli.output.slice(cli.output.indexOf("["))) as T[];
+  };
+  const project = rows<Doc<"projects">>("projects").find(
+    (row): boolean => row.slug === `${key}-pinned`,
+  );
+  const stage = rows<Doc<"stages">>("stages").find(
+    (row): boolean =>
+      row.projectId === project?._id &&
+      row.name.toLowerCase() === "development",
+  );
+  // Seeded like the harness seeds its org: the verify account's org has no dashboard member.
+  const mint = (
+    actions: string[],
+    pinned: boolean,
+    expiresAt: number,
+  ): string => {
+    const token = createAccountSecret();
+    const path = join(tmpdir(), `scoped-key-${crypto.randomUUID()}.jsonl`);
+    writeFileSync(
+      path,
+      JSON.stringify({
+        accountId: home.accountId,
+        ...(pinned ? { projectId: project?._id, stageId: stage?._id } : {}),
+        name: `${key}-${actions.join("-")}`,
+        keyHash: createHash("sha256").update(token).digest("hex"),
+        keyHint: keyHint(ACCOUNT_KEY_PREFIX, token),
+        policy: {
+          version: 1,
+          rules: [{ id: "key", effect: "allow", actions: actions }],
+        },
+        expiresAt: expiresAt,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }) + "\n",
+    );
+    const cli = context.convex([
+      "import",
+      "--append",
+      "--table",
+      "accountApiKeys",
+      path,
+    ]);
+    rmSync(path);
+    if (!cli.ok) throw new Error(`Seeding a scoped key failed: ${cli.output}`);
+
+    return token;
+  };
+  const listed = async (token: string): Promise<string[]> => {
+    const response = await mcp(
+      context,
+      "tools/call",
+      { name: "list_agents", arguments: {} },
+      { token: token },
+    );
+    const parsed = JSON.parse(
+      toolOutcome(response).text.startsWith("{")
+        ? toolOutcome(response).text
+        : "{}",
+    ) as { agents?: { id: string }[] };
+
+    return (parsed.agents ?? []).map(({ id }) => id);
+  };
+  const unknownTask = async (taskId: string, token: string): Promise<boolean> =>
+    (await mcp(context, "tasks/get", { taskId: taskId }, { token: token }))
+      .error?.code === -32602;
+
+  const hour = Date.now() + 60 * 60 * 1000;
+  const runner = mint(["runs:read", "runs:write"], true, hour);
+  const neighbour = mint(["runs:read", "runs:write"], true, hour);
+  const seen = await listed(runner);
+  assertStep(
+    "a pinned key with runs:write lists its stage's agents and no other",
+    seen.includes(pinnedAgent) && !seen.includes(otherAgent),
+    JSON.stringify(seen),
+  );
+  const task = await callTool(context, pinnedAgent, "Say OK.", runner);
+  const done = await pollTask(context, task.taskId, TERMINAL, runner);
+  assertStep(
+    "the key's task runs to the end and reads back with the key",
+    done?.status === "completed",
+    JSON.stringify(done),
+  );
+  const outside = await mcp(
+    context,
+    "tools/call",
+    { name: "ask_agent", arguments: { agent: otherAgent, prompt: "hi" } },
+    { token: runner },
+  );
+  assertStep(
+    "the key cannot ask an agent outside its stage",
+    toolOutcome(outside).isError,
+    JSON.stringify(outside),
+  );
+  assertStep(
+    "the key reads neither the account key's task nor is its own read by a neighbour",
+    (await unknownTask(accountTaskId, runner)) &&
+      (await unknownTask(task.taskId, neighbour)),
+    `${accountTaskId} ${task.taskId}`,
+  );
+  const [readerSees, unpinnedSees] = await Promise.all([
+    listed(mint(["agents:read", "runs:read"], true, hour)),
+    listed(mint(["runs:read", "runs:write"], false, hour)),
+  ]);
+  assertStep(
+    "a key without runs:write, or without a stage pin, lists no agent",
+    readerSees.length === 0 && unpinnedSees.length === 0,
+    JSON.stringify({ reader: readerSees, unpinned: unpinnedSees }),
+  );
+  const expired = await fetch(`${context.edgeUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${mint(["runs:read", "runs:write"], true, Date.now() - 1000)}`,
+    },
+    signal: AbortSignal.timeout(10_000),
+  });
+  await expired.body?.cancel();
+  assertStep(
+    "an expired key gets 401 on /mcp",
+    expired.status === 401,
+    String(expired.status),
   );
 }
 

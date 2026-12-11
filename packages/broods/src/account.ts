@@ -174,7 +174,7 @@ export interface AccountRole {
 
 export type AuditPrincipalLink =
   | { kind: "user"; id: string; name?: string; channel?: string }
-  | { kind: "api"; keyKind: "account" | "deployment" | "cron" }
+  | { kind: "api"; keyKind: "account" | "deployment" | "cron" | "role" }
   | { kind: "agent"; agentId: string };
 
 /**

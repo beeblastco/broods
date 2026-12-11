@@ -233,7 +233,8 @@ private def returned (label : String) (args : List Json) : Prog Json := do
 private def statusRoute (request handlers context : Json) : Prog Json := do
   let auth ← Prog.effect "context.authResolver" [get request "headers"]
   let kind := text (get auth "kind")
-  if kind != "account" && kind != "deployment" && kind != "agent" || !live (get auth "account") then
+  if kind != "account" && kind != "deployment" && kind != "agent" && kind != "role" ||
+      !live (get auth "account") then
     return ← Prog.effect "unauthorizedResponse"
   orBadRequest do
     if isUndef (get handlers "handleStatusRequest") then
@@ -255,6 +256,11 @@ private def statusRoute (request handlers context : Json) : Prog Json := do
           [num 403, get denial "message", obj [("code", get denial "code")]]
     if kind == "agent" && get ingress "agentId" != get auth "agentId" then
       return ← Prog.effect "runTokenScopeResponse" [get auth "agentId"]
+    if kind == "role" then
+      let reaches ← Prog.effect "roleReachesRun" [get auth "role", parsed]
+      if reaches != .bool true then
+        return ← Prog.effect "errorResponse"
+          [num 404, .str s!"No run {text (get target "runId")}", obj [("code", .str "run_not_found")]]
     returned "handlers.handleStatusRequest" [parsed]
 
 private def sandboxJobPath : Re :=
@@ -312,7 +318,8 @@ private def directRoute (request handlers context auth : Json) : Prog Json := do
   let user := get deployment "user"
   orBadRequest do
     let payload ← Prog.effect "parseDirectPayload"
-      [get request "body", get request "headers", get auth "account", context, deployment]
+      [get request "body", get request "headers", get auth "account", context, deployment,
+       if kind == "role" then get auth "role" else undef]
     let chain : List Json :=
       (if live user then [obj [("kind", .str "user"), ("id", get user "userId")]] else []) ++
       [obj [("kind", .str "api"), ("keyKind", .str kind)]]
@@ -416,7 +423,7 @@ private def handleHttpRequest (c : Json) : Prog Json := do
         if kind == "deployment" then Prog.effect "deploymentMatchesPath" [auth, publicEndpoint]
         else pure (.bool false)
       if !live matched then return ← Prog.effect "unauthorizedResponse"
-    if kind != "deployment" && kind != "account" then
+    if kind != "deployment" && kind != "account" && kind != "role" then
       return ← Prog.effect "unauthorizedResponse"
     directRoute request handlers context auth
 

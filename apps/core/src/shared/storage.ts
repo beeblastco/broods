@@ -29,6 +29,12 @@ export interface AgentDeploymentScope {
   stageSlug: string;
 }
 
+/** A deployment scope with the Convex ids a role's pin compares against. */
+export interface AgentStageScope extends AgentDeploymentScope {
+  projectId: string;
+  stageId: string;
+}
+
 export interface TaskUsageInput {
   accountId: string;
   endpointId?: string;
@@ -142,7 +148,7 @@ interface AgentDeploymentStore {
   getByAgentId?(
     accountId: string,
     agentId: string,
-  ): Promise<AgentDeploymentScope | null>;
+  ): Promise<AgentStageScope | null>;
 }
 
 interface CronStore {

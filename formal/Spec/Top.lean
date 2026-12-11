@@ -24,13 +24,14 @@ theorem sound (cfg : Config) (trace : List Input) (i : Input) (e : Effect)
     ∃ w ∈ trace ++ [i], Authorizes cfg w e.account e.root :=
   sound_effects cfg trace i e he
 
-/-- **Who never starts runs.** A run token, a role session, a scoped key and the admin key never start
-a run, over the direct API or through `/mcp`. An AuthKit sign-in starts runs only through `/mcp`
-(`authkit_only_through_mcp`). -/
+/-- **Who never starts runs.** A run token and the admin key never start a run, over the direct API or
+through `/mcp`, and neither does a role session or scoped key not pinned to a stage with `runs:write`
+(`role_credential_scope` says where a pinned one may). An AuthKit sign-in starts runs only through
+`/mcp` (`authkit_only_through_mcp`). -/
 theorem restrictedNeverStart (cfg : Config) (s : AccountState) (c : Access.Credential)
     (r : Access.Request) (route : DirectRoute) (ag : AgentId) (conv : Conversation) (id : RunId)
     (arrival : Arrival)
-    (hkind : c.kind = .run ∨ c.kind = .role ∨ c.kind = .scoped ∨ c.kind = .admin) :
+    (hkind : c.kind = .run ∨ c.kind = .admin ∨ ((c.kind = .role ∨ c.kind = .scoped) ∧ c.runStage = none)) :
     accountStep cfg s (.request c r route ag conv id arrival) = (s, []) :=
   restricted_never_start cfg s c r route ag conv id arrival hkind
 

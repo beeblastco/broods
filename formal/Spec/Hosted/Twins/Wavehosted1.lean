@@ -1313,10 +1313,17 @@ private def cancelTask (call : Json) : Prog Json := do
   let caller := Twin.callArg call 0
   let taskId := Twin.callArg call 1
   let auth := field caller "auth"
-  if field auth "kind" != toJson "account" && field auth "kind" != toJson "deployment" then
+  let kind := field auth "kind"
+  if kind != toJson "account" && kind != toJson "deployment" && kind != toJson "role" then
     let error ← Prog.effect "unknownTask" [taskId]
     return ← .fail error
   let runs ← Prog.effect "resolveTask" [caller, taskId]
+  if kind == toJson "role" then
+    let may ← Prog.effect "roleMayRun"
+      [field auth "role", field (field runs "root") "agentId", Json.arr #[toJson "runs:write"]]
+    if may != toJson true then
+      let error ← Prog.effect "unknownTask" [taskId]
+      return ← .fail error
   if ["completed", "failed", "expired"].contains (text (field (field runs "current") "status")) then return Twin.undefinedJson
   let accountId := field (field auth "account") "accountId"
   let root := field runs "root"

@@ -256,8 +256,10 @@ def startAuth (credential : Access.Credential) (gatewayRequest : Access.Request)
 
 /-- Whether a resolved credential may start a run of `entry` over the direct API
 (`integrations.ts` `routeRequest` and `admitStageCredential`). Only an account key (or the service
-token) or a stage credential starts a run; a run token, a role session, a scoped key and the admin key
-never do. A scoped URL takes only a stage credential of that stage. A stage credential reaches only
+token), a stage credential, or a scoped key or role session pinned to the agent's stage with
+`runs:write` (`roleMayRun`) starts a run; a run token and the admin key never do. A policy rule naming
+single agents is not modelled, so the model admits a superset of the code. A scoped URL takes only a
+stage credential of that stage. A stage credential reaches only
 agents of its own stage, and the embeddable key (`bsk_`) only public ones, with a user token where the
 agent requires one; a member's stage ticket (`bdts_`) also reaches private ones. On `/mcp` an
 embeddable key whose user token lists its conversations runs no agent (`listRunnableAgents`: a task
@@ -272,6 +274,7 @@ def mayStart (credential : Access.Credential) (auth : Access.Auth) (route : Dire
         (!route.mcp || credential.kind == .stage || !credential.userConversations) &&
         (credential.kind == .stage ||
           (entry.publicAccess && (!entry.requireUserToken || credential.userPresent)))
+    | .role _ => route.urlStage.isNone && credential.runStage == some entry.stage
     | _ => false
 
 /-- A run with no parent, acting as this agent on its config row, its tools narrowed by `deny`. -/
