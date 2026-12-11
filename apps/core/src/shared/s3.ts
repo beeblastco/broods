@@ -12,6 +12,8 @@ import {
   type GetObjectCommandOutput,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
+import { optionalEnv } from "./env.ts";
 import { S3ObjectTooLargeError, toErrorMessage } from "./errors.ts";
 import { logDebug, logError } from "./log.ts";
 
@@ -24,9 +26,13 @@ const RETRYABLE_DELETE_CODES = new Set([
   "SlowDown",
 ]);
 const DELETE_ATTEMPTS = 3;
+const SIGNER_SESSION_SECONDS = 3600;
+// Outlives the longest presign (the 600s snapshot capture), plus clock skew.
+const SIGNER_REFRESH_MARGIN_MS = 15 * 60 * 1000;
 
 let defaultClient: AwsS3Client | undefined;
 const accessClients = new WeakMap<S3Access, AwsS3Client>();
+let signer: { client: Promise<AwsS3Client>; staleAt: number } | undefined;
 
 // Clients are cached by this object's identity: pass it as is, since a copy builds a new client.
 export interface S3Access {
@@ -191,7 +197,7 @@ export async function getS3ObjectUrl(
   options: { expiresInSeconds?: number; access?: S3Access } = {},
 ): Promise<string> {
   return getSignedUrl(
-    awsClient(options.access),
+    options.access ? awsClient(options.access) : await signingClient(),
     new GetObjectCommand({ Bucket: bucket, Key: key }),
     { expiresIn: options.expiresInSeconds ?? 300 },
   );
@@ -317,7 +323,7 @@ export async function putS3ObjectUrl(
   options: { expiresInSeconds?: number } = {},
 ): Promise<string> {
   return getSignedUrl(
-    awsClient(),
+    await signingClient(),
     new PutObjectCommand({ Bucket: bucket, Key: key }),
     { expiresIn: options.expiresInSeconds ?? 300 },
   );
@@ -448,6 +454,33 @@ export async function writeS3Object(
   }
 }
 
+async function assumeSigner(roleArn: string): Promise<AwsS3Client> {
+  const result = await new STSClient({}).send(
+    new AssumeRoleCommand({
+      RoleArn: roleArn,
+      RoleSessionName: "broods-core-presign",
+      DurationSeconds: SIGNER_SESSION_SECONDS,
+    }),
+  );
+  const credentials = result.Credentials;
+  if (
+    !credentials?.AccessKeyId ||
+    !credentials.SecretAccessKey ||
+    !credentials.SessionToken
+  ) {
+    throw new Error("Failed to assume the presign role");
+  }
+
+  return new AwsS3Client({
+    region: process.env.AWS_REGION,
+    credentials: {
+      accessKeyId: credentials.AccessKeyId,
+      secretAccessKey: credentials.SecretAccessKey,
+      sessionToken: credentials.SessionToken,
+    },
+  });
+}
+
 function awsClient(access?: S3Access): AwsS3Client {
   if (access) {
     const existing = accessClients.get(access);
@@ -533,4 +566,24 @@ async function readS3Body(
   }
 
   return result.Body;
+}
+
+// Presigned URLs are fetched off the cluster, where prod IP-locks core's static keys but not
+// the sessions of roles they assume.
+async function signingClient(): Promise<AwsS3Client> {
+  const roleArn = optionalEnv("SANDBOX_MOUNT_ROLE_ARN");
+  if (!roleArn) return awsClient();
+  if (!signer || Date.now() >= signer.staleAt) {
+    const client = assumeSigner(roleArn);
+    signer = {
+      client: client,
+      staleAt:
+        Date.now() + SIGNER_SESSION_SECONDS * 1000 - SIGNER_REFRESH_MARGIN_MS,
+    };
+    void client.catch((): void => {
+      if (signer?.client === client) signer = undefined;
+    });
+  }
+
+  return await signer.client;
 }

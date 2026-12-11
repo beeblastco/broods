@@ -750,6 +750,12 @@ export default $config({
             Action: ["s3:ListBucket"],
             Resource: [skillsBucketArn],
           },
+          // Core signs hosted MCP bundle URLs with this role (src/shared/s3.ts signingClient).
+          {
+            Effect: "Allow",
+            Action: ["s3:GetObject"],
+            Resource: [`${toolBundlesBucketArn}/*`],
+          },
         ],
       }),
     });
