@@ -563,7 +563,7 @@ export function TracingPanel({
     "trace",
     parseAsTraceId,
   );
-  // The run last clicked in the list: ?trace= flashes its first row for any other way in.
+  // The run last picked in the list: ?trace= flashes its first row for any other way in.
   const [pickedTraceId, setPickedTraceId] = useState<string | null>(null);
   const [toggled, setToggled] = useState<Set<string>>(new Set());
   const [railChosen, setRail] = useRemembered(LIST_RAIL_KEY, false);
@@ -592,6 +592,7 @@ export function TracingPanel({
   // Drop ?trace= on a filter change: a link to a run it hides would reopen with it cleared.
   const dropTrace = (): void => {
     if (focusTraceId !== null) void setFocusTraceId(null);
+    setPickedTraceId(null);
   };
   const narrowSearch = (next: string): void => {
     setFilter(next);
