@@ -2906,7 +2906,7 @@ const TaskListRow = memo(function TaskListRow({
         )}
       >
         {tone === "ok" ? (
-          <span className="relative size-2 shrink-0">
+          <span title={status} className="relative size-2 shrink-0">
             <span className="sr-only">{status}</span>
           </span>
         ) : (
