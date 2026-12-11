@@ -35,6 +35,27 @@ let pendingDelete: Promise<void> | null = null;
 let execElapsedMs = 0;
 let resumeInFlight = false;
 
+// workdir refuses a second resume while the first is still running.
+async function resumeResponse(): Promise<Response> {
+  if (resumeInFlight)
+    return jsonResponse(
+      {
+        error: {
+          code: "conflict",
+          message: "conflict: cannot resume from resuming",
+        },
+      },
+      409,
+    );
+  resumeInFlight = true;
+  await new Promise((resolve): void => {
+    setTimeout(resolve, 5);
+  });
+  resumeInFlight = false;
+
+  return jsonResponse(sandboxObject("sbx_stored", "running"));
+}
+
 function sandboxObject(id: string, state: string): Record<string, unknown> {
   return {
     id: id,
@@ -115,26 +136,7 @@ const fetchMock = mock(
       return jsonResponse({ id: "snap_1", image_id: "img_1" });
     if (method === "POST" && path.endsWith("/pause"))
       return jsonResponse(sandboxObject("sbx_stored", "stopped"));
-    if (method === "POST" && path.endsWith("/resume")) {
-      // workdir refuses a second resume while the first is still running.
-      if (resumeInFlight)
-        return jsonResponse(
-          {
-            error: {
-              code: "conflict",
-              message: "conflict: cannot resume from resuming",
-            },
-          },
-          409,
-        );
-      resumeInFlight = true;
-      await new Promise((resolve): void => {
-        setTimeout(resolve, 5);
-      });
-      resumeInFlight = false;
-
-      return jsonResponse(sandboxObject("sbx_stored", "running"));
-    }
+    if (method === "POST" && path.endsWith("/resume")) return resumeResponse();
     if (method === "DELETE") {
       await pendingDelete;
 
