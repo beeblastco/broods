@@ -12,6 +12,7 @@ import {
   taskChannel,
   taskCosts,
   type TaskQuery,
+  withStatusFilter,
 } from "../app/(main)/[projectId]/dashboard/components/TracingPanel";
 import { parseQuery } from "../app/lib/queryTokens";
 
@@ -234,6 +235,17 @@ describe("task list line", () => {
     expect(channelOf("my-session")).toBe("API");
     expect(channelOf(undefined)).toBe("API");
     expect(taskChannel({ ...task, kind: "cron" })).toBe("Cron");
+  });
+
+  test("a status tab swaps the search's status token and keeps the rest", () => {
+    expect(withStatusFilter("", "failed")).toBe("status:failed ");
+    expect(
+      withStatusFilter("agent:support status:running refund", "failed"),
+    ).toBe("agent:support refund status:failed ");
+    expect(
+      withStatusFilter('tool:bash STATUS:failed error:"rate limit"', null),
+    ).toBe('tool:bash error:"rate limit" ');
+    expect(withStatusFilter("status:failed", null)).toBe("");
   });
 
   test("shortens the failure cause", () => {
