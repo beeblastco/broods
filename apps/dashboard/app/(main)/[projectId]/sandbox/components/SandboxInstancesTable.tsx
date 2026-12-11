@@ -379,6 +379,7 @@ export function SandboxInstancesTable({
                   <MachinePanel
                     key={selected.id}
                     machine={selected.machine}
+                    agents={agents}
                     now={now}
                     onClose={() => setSelectedId(null)}
                   />

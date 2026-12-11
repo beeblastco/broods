@@ -44,6 +44,7 @@ export interface RunSummary {
   durationMs: number;
   agentId?: string | undefined;
   conversation?: string | undefined;
+  schedule?: string | undefined;
   input?: string | undefined;
   error?: string | undefined;
   steps?: number | undefined;
@@ -135,6 +136,7 @@ export function runSummaries(
         durationMs: span.durationMs,
         agentId: span.agentId,
         conversation: span.conversationKey,
+        schedule: text(attributes["cron.name"]),
         input: preview(attributes["task.input"], PREVIEW_CHARS),
         error: span.error,
         steps: numeric(attributes["agent.step_count"]),

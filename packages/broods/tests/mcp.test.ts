@@ -102,7 +102,7 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).not.toContain("list-orgs");
 });
 
-test("allowDestructive registers rotate-secret and delete-project", async (): Promise<void> => {
+test("allowDestructive registers rotate-secret, delete-project and delete-stage", async (): Promise<void> => {
   const client = await connectWithSecret({
     allowDestructive: true,
     cli: syncClient(),
@@ -111,6 +111,7 @@ test("allowDestructive registers rotate-secret and delete-project", async (): Pr
   const names = await toolNames(client);
   expect(names).toContain("rotate-secret");
   expect(names).toContain("delete-project");
+  expect(names).toContain("delete-stage");
 });
 
 test("a stored login alone serves only the org, project and stage tools", async (): Promise<void> => {

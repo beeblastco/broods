@@ -2014,6 +2014,7 @@ export declare const api: {
           _creationTime: number;
           _id: Id<"machineConnections">;
           accountId: Id<"accounts">;
+          allowedAgents?: Array<string>;
           computer: boolean;
           connectedAt: number;
           connectionId: string;
@@ -5841,6 +5842,23 @@ export declare const internal: {
           stageSlug: string;
           token: string;
         }
+      >;
+      removeByAccount: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; authId: string; stageId: string },
+        | null
+        | "forbidden"
+        | {
+            agentCount: number;
+            deploymentRegion?: "ap-southeast-1" | "eu-west-1" | "us-east-1";
+            id: Id<"stages">;
+            isDefault: boolean;
+            kind: "development" | "production" | "custom";
+            name: string;
+            updatedAt: number;
+            variableCount: number;
+          }
       >;
     };
     sync: {

@@ -25,16 +25,31 @@ export type MachineConnection = FunctionReturnType<
 
 export type MachineState = "connected" | "never" | "offline";
 
+/** Registered with `broods machine setup`: its key, not a login, connects it. */
+export function isRegisteredMachine(
+  connection: MachineConnection | null | undefined,
+): boolean {
+  return connection?.allowedAgents !== undefined;
+}
+
+/** The flags the computer last connected with, to repeat on `broods machine [setup] <name>`. */
+export function machineFlags(
+  connection: MachineConnection | null | undefined,
+): string[] {
+  return [
+    ...(connection?.computer ? ["--computer"] : []),
+    ...(connection?.mcp.length ? ["--mcp <file>"] : []),
+  ];
+}
+
+/** A registered computer's service comes back with `start`; any other runs in a terminal. */
 export function machineStartCommand(
   name: string,
   connection: MachineConnection | null | undefined,
 ): string {
-  const flags = [
-    ...(connection?.computer ? ["--computer"] : []),
-    ...(connection?.mcp.length ? ["--mcp <file>"] : []),
-  ];
-
-  return ["broods machine", name, ...flags].join(" ");
+  return isRegisteredMachine(connection)
+    ? "broods machine start"
+    : ["broods machine", name, ...machineFlags(connection)].join(" ");
 }
 
 export function machineState(

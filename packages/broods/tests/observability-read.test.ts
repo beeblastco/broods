@@ -99,6 +99,12 @@ describe("what an agent reads", (): void => {
     expect(runs[0]).toMatchObject({ error: "boom", inputTokens: 7 });
     expect(runs[0]?.input?.endsWith("[400 chars]")).toBe(true);
     expect(
+      runSummaries(
+        [span({ kind: "cron", attributes: { "cron.name": "daily-standup" } })],
+        { limit: 5 },
+      )[0]?.schedule,
+    ).toBe("daily-standup");
+    expect(
       runSummaries([span({ agentId: "a1" })], { agentId: "a2", limit: 5 }),
     ).toEqual([]);
   });

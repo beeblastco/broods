@@ -322,8 +322,14 @@ under its own key, and installs a background service that reconnects by
 itself. On a Mac the key stays in the Secure Enclave, and the service starts
 at login with a menu-bar icon and keeps the Mac awake on power. On Linux the
 key stays in the TPM chip (unless --software-key), and a systemd user service
-starts at boot. Agents
-reach it once they are on its list (agents add) and name it in their sandboxes.
+starts at boot. Agents reach it once they are on its list (agents add) and
+name it in their sandboxes. A registered computer connects only through its
+service: run setup again to change what it serves.
+
+  status                Show whether the service is connected and how it is set up
+  start                 Run the service after stop, or resume it after a menu-bar pause
+  stop                  Stop the service until start or the next setup
+  uninstall [--revoke]  Remove the service; --revoke also revokes the registration and key
 
   setup options:
   --cwd <dir>           Working directory for commands (default: your home folder)
@@ -342,7 +348,8 @@ reach it once they are on its list (agents add) and name it in their sandboxes.
 
 Without a subcommand:
 
-Connects this computer to a sandbox record whose provider is "machine". Agents
+Connects this computer, while the command runs, to a sandbox record whose
+provider is "machine" and that has not been registered with setup. Agents
 on that sandbox run their bash tool here, as you, with your PATH and
 environment. Reconnects after a network drop; Ctrl+C stops it.
 
@@ -426,16 +433,22 @@ Options:
   --yes                 Skip the confirmation prompt
 
 ${GLOBAL_OPTIONS}`,
-  stage: `Usage: broods stage <list|use|create> [name]
+  stage: `Usage: broods stage <list|use|create|delete> [name]
 
 Subcommands:
   list                 List the project's stages
   use <name>           Point .env.local at another stage and refresh BROODS_API_KEY
   create <name>        Create a stage in the current project
+  delete <name>        Delete a stage and everything under it
+
+Deleting takes the stage's agents, canvas, environment variables, keys, MCP
+servers, sandboxes and workspace files with it. The default stage cannot be
+deleted. It requires an org admin role. There is no undo.
 
 Options:
   --from <stage>        Clone the source stage's architecture and env vars
   --use                 Switch to the stage \`stage create\` just made
+  --yes                 Skip the delete confirmation prompt
 
 ${GLOBAL_OPTIONS}`,
   stream: `Usage: broods stream [options]
@@ -508,9 +521,9 @@ session with the assume-role tool, or with the account key from another
 client. With only a stored \`broods login\`, the org, project and stage tools
 still register.
 
-rotate-secret and delete-project stay unregistered unless
+rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
-bounds either call, and the agent asserts confirm:true itself. A value from
+bounds these calls, and the agent asserts confirm:true itself. A value from
 .env or .env.local is ignored, since the agent can write those files.`,
   update: `Usage: broods update
 
@@ -1349,7 +1362,8 @@ async function stageCommand(args: string[]): Promise<void> {
   const isList = subcommand === "list" || subcommand === "ls";
   const isUse = subcommand === "use" || subcommand === "select";
   const isCreate = subcommand === "create" || subcommand === "new";
-  if (!isList && !isUse && !isCreate) {
+  const isDelete = subcommand === "delete" || subcommand === "rm";
+  if (!isList && !isUse && !isCreate && !isDelete) {
     throw new Error(
       `Unknown stage subcommand: ${subcommand}\n\n${commandHelp("stage")}`,
     );
@@ -1410,6 +1424,12 @@ async function stageCommand(args: string[]): Promise<void> {
       project: scope.project,
       stage: selected.name,
     });
+
+    return;
+  }
+
+  if (isDelete) {
+    await deleteStage(client, scope, needle, hasFlag(args, "--yes"));
 
     return;
   }
@@ -2103,6 +2123,49 @@ function printGitHubLink(
   if (link.setupPullRequestUrl) {
     printWarning(
       `A protected branch got the workflow as a pull request; merge it to deploy on push: ${link.setupPullRequestUrl}`,
+    );
+  }
+}
+
+// Resolves the name to an id first, so the server deletes exactly the stage the prompt showed.
+async function deleteStage(
+  client: BroodsSyncClient,
+  scope: { project: string; stage: string },
+  needle: string | undefined,
+  confirmed: boolean,
+): Promise<void> {
+  const name = needle ?? (await promptText("Stage to delete", ""));
+  if (!name.trim()) throw new Error("Stage name is required.");
+  const stages = await client.listStages(scope.project);
+  const target = stages.find((stage): boolean =>
+    stageNameEquals(stage.name, name),
+  );
+  if (!target) {
+    throw new Error(
+      `${scope.project} has no stage "${name}". Existing: ${stages.map((stage): string => stage.name).join(", ")}.`,
+    );
+  }
+  if (!confirmed) {
+    console.log(
+      `Deleting ${formatStageDetail(target)} removes everything under it.`,
+    );
+    const agreed = await promptConfirm(
+      `Permanently delete stage ${target.name} of ${scope.project}?`,
+    );
+    if (!agreed) {
+      console.log("Left it alone. Pass --yes to skip this prompt.");
+
+      return;
+    }
+  }
+  const deleted = await client.deleteStage(target.id);
+  if (!deleted) throw new Error(`Stage ${target.name} was not found.`);
+  printSuccess(
+    `Deleted stage ${formatStageDetail(deleted)} of ${scope.project}`,
+  );
+  if (stageNameEquals(deleted.name, scope.stage)) {
+    console.log(
+      "That was the stage this directory points at. Switch with `broods stage use <name>`.",
     );
   }
 }
@@ -2820,7 +2883,10 @@ async function machine(args: string[]): Promise<void> {
   if (await machineService(args)) return;
   const sandbox = positionalArgs(args)[0];
   if (!sandbox) {
-    console.log(renderCommandHelp("machine", args));
+    const { machineSummary } = await import("./machine-service.ts");
+    const summary = machineSummary();
+    const help = renderCommandHelp("machine", args);
+    console.log(summary ? `${summary}\n${help}` : help);
 
     return;
   }

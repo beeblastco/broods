@@ -250,17 +250,25 @@ export const remove = mutation({
       forbidden: "Stages can only be deleted by an org admin.",
       notFound: STAGE_NOT_FOUND,
     });
-    if (stage.isDefault)
-      throw new Error("The default stage cannot be deleted.");
-
-    await deleteStageContents(ctx, stage);
-
-    await ctx.db.delete(stageId);
-    await ctx.db.patch(stage.projectId, { updatedAt: Date.now() });
+    await removeStage(ctx, stage);
 
     return stageId;
   },
 });
+
+// The one delete both the dashboard and the CLI route run, after their own role check.
+export async function removeStage(
+  ctx: MutationCtx,
+  stage: Doc<"stages">,
+): Promise<void> {
+  if (stage.isDefault)
+    throw new ClientError("The default stage cannot be deleted.", "conflict");
+
+  await deleteStageContents(ctx, stage);
+
+  await ctx.db.delete(stage._id);
+  await ctx.db.patch(stage.projectId, { updatedAt: Date.now() });
+}
 
 export async function deleteStageContents(
   ctx: MutationCtx,
