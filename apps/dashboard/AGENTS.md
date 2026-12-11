@@ -53,7 +53,7 @@ Composition
 Performance
 
 - A cold page waits only on its own tab: other tabs load through their `panels.ts` loaders, a project's other pages and tabs download after the load event, one chunk at a time behind the page's own work (`warmProject`), interaction-only components mount on first want (`useEverTrue`), the palette subscribes once it is wanted.
-- A tab first rendered once its data lands loads through `lazyComponent` (`components/LazyComponent.tsx`) on a `chunk` loader, not `next/dynamic`: React.lazy shows its fallback, then holds the content back up to 300 ms. `warmOpenTab` starts the open tab's chunk with the shell script; the page's own chunk still loads after hydration, so it stays out of the first-load JS budget. Top-level pages keep `next/dynamic`, which lets the server render their frame.
+- A tab first rendered once its data lands loads through `lazyComponent` (`components/LazyComponent.tsx`) on a `chunk` loader, not `next/dynamic`: React.lazy shows its fallback, then holds the content back up to 300 ms. `warmOpenRoute` starts the open page's and tab's chunks with the shell script, ahead of hydration; the first-load JS budget counts the scripts the document mentions, so a warmed chunk stays out of it. Top-level pages keep `next/dynamic`, which lets the server render their frame.
 - Stream updates batch: at most one React commit per 50 ms (`STREAM_COMMIT_INTERVAL_MS` in `useAgentChat.ts`, held by `chatStream.spec.ts`).
 - A list past about 200 rows pages (`LoadMore` loads the next page as the list end scrolls into view), virtualizes, or sets `content-visibility: auto` on its rows.
 

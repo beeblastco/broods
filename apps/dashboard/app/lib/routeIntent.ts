@@ -63,10 +63,11 @@ export function tabPanelLoader(
   return panels && Object.hasOwn(panels, tab) ? panels[tab] : undefined;
 }
 
-/** Starts the open tab's chunk. Call at script start, ahead of hydration. */
-export function warmOpenTab(): void {
+/** Starts the open page's and tab's chunks. Call at script start, ahead of hydration. */
+export function warmOpenRoute(): void {
   if (typeof window === "undefined") return;
   const href = `${window.location.pathname}${window.location.search}`;
-  // A failed warm-up stays quiet; the tab's own load surfaces it.
+  // A failed warm-up stays quiet; the page's own load surfaces it.
+  void sectionLoader(href)?.().catch((): void => {});
   void tabPanelLoader(href)?.().catch((): void => {});
 }
