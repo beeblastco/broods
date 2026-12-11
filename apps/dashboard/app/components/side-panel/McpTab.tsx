@@ -5,7 +5,6 @@ import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Input } from "@/app/components/ui/input";
 import { Textarea } from "@/app/components/ui/textarea";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
-import type { McpSource } from "@/app/components/SourcePickerDialog";
 import { toErrorMessage } from "@/app/lib/errors";
 import { formatSource } from "@/app/lib/formatSource";
 import { api } from "@broods/convex/_generated/api";
@@ -487,7 +486,7 @@ function useServerForm(
   const [url, setUrl] = useState("");
   const [headersJson, setHeadersJson] = useState("");
   const [fileLoaded, setFileLoaded] = useState(false);
-  const source = nodeConfig?.mcpSource as McpSource | undefined;
+  const source = nodeConfig?.mcpSource;
   const [syncedServer, setSyncedServer] = useState<unknown>(undefined);
   if (server !== undefined && server !== syncedServer) {
     setSyncedServer(server);
