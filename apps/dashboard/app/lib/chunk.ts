@@ -7,14 +7,14 @@ export interface Chunk<T> {
 /** Wraps a dynamic import so repeat calls share one load; a failed load is tried again. */
 export function chunk<T>(load: () => Promise<T>): Chunk<T> {
   let pending: Promise<T> | undefined;
-  const cached: Chunk<T> = () => {
+  const cached: Chunk<T> = (): Promise<T> => {
     pending ??= load().then(
-      (value) => {
+      (value): T => {
         cached.loaded = value;
 
         return value;
       },
-      (error: unknown) => {
+      (error: unknown): never => {
         pending = undefined;
         throw error;
       },

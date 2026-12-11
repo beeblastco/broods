@@ -18,23 +18,24 @@ class ChunkFailure {
 export function lazyComponent<P extends object>(
   load: Chunk<ComponentType<P>>,
   Loading: ComponentType,
-  Failed?: ComponentType<P>,
 ): ComponentType<P> {
   let failure: ChunkFailure | undefined;
   const subscribe = (notify: () => void): (() => void) => {
     let live = true;
     load().then(
-      () => {
+      (): void => {
         if (live) notify();
       },
-      (error: unknown) => {
+      (error: unknown): void => {
         failure = new ChunkFailure(error);
         if (live) notify();
       },
     );
 
-    return () => {
+    // Unmounting forgets the failure, so an error boundary's retry loads the chunk again.
+    return (): void => {
       live = false;
+      failure = undefined;
     };
   };
   const read = (): ComponentType<P> | ChunkFailure | undefined =>
@@ -43,10 +44,9 @@ export function lazyComponent<P extends object>(
   return function LazyComponent(props: P): React.JSX.Element {
     const Loaded = useSyncExternalStore(subscribe, read, () => undefined);
     if (Loaded === undefined) return <Loading />;
-    if (!(Loaded instanceof ChunkFailure)) return <Loaded {...props} />;
-    // No `Failed`: the nearest error boundary takes it, as it does for React.lazy.
-    if (Failed === undefined) throw Loaded.error;
+    // The nearest error boundary takes a failed chunk, as it does for React.lazy.
+    if (Loaded instanceof ChunkFailure) throw Loaded.error;
 
-    return <Failed {...props} />;
+    return <Loaded {...props} />;
   };
 }
