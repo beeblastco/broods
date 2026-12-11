@@ -2278,6 +2278,7 @@ function directSession(event: DirectInboundEvent): Session {
         ) ?? undefined)
       : undefined,
     trigger: event.cronRun ? "cron" : undefined,
+    schedule: event.schedule,
     principal: runPrincipal(event, directPrincipalChain(event)),
     userCredential: event.userCredential,
   });
@@ -2893,6 +2894,11 @@ async function createCronDirectEvent(
     ) as DirectInboundEvent["events"],
     requestedMode: "reject",
     idempotencyKey: publicEventId,
+    schedule: {
+      name: job.name,
+      expression: job.scheduleExpression,
+      ...(job.timezone ? { timezone: job.timezone } : {}),
+    },
     ...target,
   };
 }

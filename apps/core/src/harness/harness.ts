@@ -400,6 +400,7 @@ export async function runAgentLoop(
       ? { "principal.agentId": session.principal.agentId }
       : {}),
     ...(principalChain ? { "principal.chain": principalChain } : {}),
+    ...scheduleAttributes(session),
     "task.id": session.eventId,
     "task.state": "running",
     "task.delivery": session.delivery?.kind ?? "direct",
@@ -1671,6 +1672,7 @@ export function recordFailedTurn(
   const scope = sessionObservabilityScope(session);
   const kind: ObservabilitySpanRow["kind"] = session.trigger ?? "task";
   const name = `agent.${kind}`;
+  const scheduled = scheduleAttributes(session);
   const message = redactSensitiveText(
     errorMessage(error),
     context?.secretValues,
@@ -1680,7 +1682,11 @@ export function recordFailedTurn(
     name,
     {
       startTime: startedAt,
-      attributes: { ...observabilityAttributes(scope), "task.state": "failed" },
+      attributes: {
+        ...observabilityAttributes(scope),
+        ...scheduled,
+        "task.state": "failed",
+      },
     },
     otelTraceApi.setSpanContext(otelContextApi.active(), {
       traceId: traceId,
@@ -1703,7 +1709,7 @@ export function recordFailedTurn(
     endpointId: session.endpointId,
     agentId: session.agentId,
     conversationKey: session.conversationKey,
-    attributes: { "task.state": "failed" },
+    attributes: { ...scheduled, "task.state": "failed" },
     error: message,
   });
 }
@@ -2500,6 +2506,17 @@ function startRunRoot(
       },
       publish: publishSpan,
     }),
+  };
+}
+
+function scheduleAttributes(session: Session): Record<string, string> {
+  const schedule = session.schedule;
+  if (!schedule) return {};
+
+  return {
+    "cron.name": redactSensitiveText(schedule.name, session.secretValues()),
+    "cron.schedule": schedule.expression,
+    ...(schedule.timezone ? { "cron.timezone": schedule.timezone } : {}),
   };
 }
 
