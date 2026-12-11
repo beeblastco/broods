@@ -568,7 +568,7 @@ async function readS3Body(
 }
 
 // Presigned URLs are fetched off the cluster, where prod IP-locks core's static keys but not
-// the sessions of roles they assume.
+// the sessions of roles they assume. Without a session, core's keys still sign unlocked stages.
 async function signingClient(): Promise<AwsS3Client> {
   const roleArn = optionalEnv("SANDBOX_MOUNT_ROLE_ARN");
   if (!roleArn) return awsClient();
@@ -584,5 +584,11 @@ async function signingClient(): Promise<AwsS3Client> {
     });
   }
 
-  return awsClient(await signer.access);
+  try {
+    return awsClient(await signer.access);
+  } catch (err) {
+    logError("s3.presign role assume failed", { error: toErrorMessage(err) });
+
+    return awsClient();
+  }
 }
