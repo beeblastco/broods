@@ -648,7 +648,7 @@ export function TracingPanel({
   }, [allGroups]);
 
   const deferredFilter = useDeferredValue(filter);
-  const { groups, statusCounts } = useMemo(() => {
+  const { groups, anyStatusGroups, statusCounts } = useMemo(() => {
     const query = parseQuery(deferredFilter, TASK_QUERY_FIELDS);
     const statuses = query.fields.filter(({ field }) => field === "status");
     const anyStatus = {
@@ -657,12 +657,14 @@ export function TracingPanel({
     };
     const counts = new Map<SpanStatus | null, number>();
     const matched: SpanGroup[] = [];
+    const anyStatusMatched: SpanGroup[] = [];
     for (const group of allGroups) {
       const { root } = group;
       if (root.startTimeMs < bounds.from || root.startTimeMs > bounds.to) {
         continue;
       }
       if (!matchesTaskQuery(group, anyStatus, now)) continue;
+      anyStatusMatched.push(group);
       // Through the tab's own matcher, so a count is what its tab lists.
       for (const tab of STATUS_TABS) {
         if (
@@ -679,7 +681,11 @@ export function TracingPanel({
       }
     }
 
-    return { groups: matched, statusCounts: counts };
+    return {
+      groups: matched,
+      anyStatusGroups: anyStatusMatched,
+      statusCounts: counts,
+    };
   }, [allGroups, deferredFilter, bounds, now]);
   const statusFilter = statusOf(filter);
   const points = useMemo<VolumePoint[]>(
@@ -708,7 +714,8 @@ export function TracingPanel({
   });
 
   const selectedGroup = useMemo(() => {
-    for (const group of visibleGroups) {
+    // The listed run first. One whose status moved it out of the tab keeps its waterfall.
+    for (const group of [...visibleGroups, ...anyStatusGroups]) {
       if (spanKey(group.root) === selectedTaskKey) return group;
       const subagent = group.subagents.find(
         (candidate) => spanKey(candidate.root) === selectedTaskKey,
@@ -717,7 +724,7 @@ export function TracingPanel({
     }
 
     return visibleGroups[0] ?? null;
-  }, [visibleGroups, selectedTaskKey]);
+  }, [visibleGroups, anyStatusGroups, selectedTaskKey]);
   const listRows = useMemo<ListRow[]>(
     () =>
       visibleGroups.flatMap((group): ListRow[] => [
@@ -1043,7 +1050,10 @@ export function TracingPanel({
             setRail(!rail);
             setListKept(rail);
           }}
-          onStatus={(token) => narrowSearch(withStatusFilter(filter, token))}
+          onStatus={(token) => {
+            setSelectedTaskKey(null);
+            narrowSearch(withStatusFilter(filter, token));
+          }}
           onSelect={pickTask}
           onToggleStack={toggleStack}
           emptyMessage={
@@ -1257,14 +1267,19 @@ export function matchesTaskQuery(
 
 /** The search with its `status:` token swapped for `token`; null clears it. */
 export function withStatusFilter(filter: string, token: string | null): string {
-  const kept = splitTokens(filter).filter(
+  const tokens = splitTokens(filter);
+  const kept = tokens.filter(
     (word) => !word.toLowerCase().startsWith("status:"),
   );
   // First, since the search box stops making chips at the first free word.
   const text = (token === null ? kept : [`status:${token}`, ...kept]).join(" ");
   // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
-  // ending, which an unfinished quote already carries inside its last token.
-  const finished = kept.length === 0 ? token !== null : /\s$/.test(filter);
+  // ending, which an unfinished quote already carries inside its last token; a status token
+  // taken from the end leaves the one before it finished.
+  const finished =
+    kept.length === 0
+      ? token !== null
+      : /\s$/.test(filter) || tokens.at(-1) !== kept.at(-1);
 
   return finished && !/\s$/.test(text) ? `${text} ` : text;
 }
@@ -2870,12 +2885,15 @@ const TaskListRow = memo(function TaskListRow({
             <span
               className={cn(
                 "truncate",
-                cause ? "max-w-1/3 min-w-0 text-destructive" : "shrink-0",
-                !cause &&
-                  (waiting ? "text-needs-input" : "text-muted-foreground"),
+                cause && !waiting
+                  ? "max-w-1/3 min-w-0 text-destructive"
+                  : "shrink-0",
+                waiting
+                  ? "text-needs-input"
+                  : !cause && "text-muted-foreground",
               )}
             >
-              {cause ?? waiting ?? age}
+              {waiting ?? cause ?? age}
             </span>
             <span className="w-13 shrink-0 text-right font-mono text-muted-foreground tabular-nums">
               {formatDuration(taskDurationMs)}
