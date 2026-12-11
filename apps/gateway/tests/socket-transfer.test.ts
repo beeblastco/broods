@@ -634,7 +634,7 @@ function fixtureTraces(): ObservabilitySpanRow[][] {
 
   return Array.from({ length: TRACE_COUNT }, (_, index) => {
     const traceId = hex(random, 32);
-    const startTimeMs = 1_760_000_000_000 - index * 60_000;
+    const startTimeMs = Date.now() - (index + 1) * 60_000;
     const shared = {
       traceId: traceId,
       status: "ok" as const,
