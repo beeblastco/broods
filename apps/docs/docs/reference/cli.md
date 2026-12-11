@@ -375,7 +375,7 @@ Mints a scoped key that starts and reads its own runs on the current stage, over
 broods keys create [--expires <n>d|<n>h] [--name <name>] [--json]
 ```
 
-`--expires` defaults to `30d` and goes up to `365d`. The key prints once, on stdout, so `$(broods keys create)` captures only the key. Revoke it on the dashboard's API keys page.
+`--expires` defaults to `30d` and goes up to `365d`. The key prints once. Revoke it on the dashboard's API keys page.
 
 ## stream
 

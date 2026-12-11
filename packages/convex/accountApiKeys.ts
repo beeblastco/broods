@@ -42,8 +42,9 @@ const stageKeyValidator = v.object({
   keyId: v.id("accountApiKeys"),
   token: v.string(),
   keyHint: v.string(),
-  projectId: v.id("projects"),
-  stageId: v.id("stages"),
+  name: v.string(),
+  project: v.string(),
+  stage: v.string(),
 });
 
 type StageKey = Infer<typeof stageKeyValidator>;
@@ -183,7 +184,7 @@ export const createStageKey = internalMutation({
     accountId: v.id("accounts"),
     project: v.string(),
     stage: v.string(),
-    name: v.string(),
+    name: v.optional(v.string()),
     expiresAt: v.number(),
     createdByAuthId: v.optional(v.string()),
     actor: auditEventsFields.actor,
@@ -199,6 +200,8 @@ export const createStageKey = internalMutation({
       args.stage,
     );
     if (!scope) return null;
+    const { projectDoc, stageDoc } = scope;
+    const name = args.name ?? `${projectDoc.name}/${stageDoc.name} runs`;
     const creator = args.createdByAuthId
       ? await userByAuthId(ctx, args.createdByAuthId)
       : null;
@@ -207,9 +210,9 @@ export const createStageKey = internalMutation({
     const now = Date.now();
     const keyId = await ctx.db.insert("accountApiKeys", {
       accountId: account._id,
-      projectId: scope.projectDoc._id,
-      stageId: scope.stageDoc._id,
-      name: args.name,
+      projectId: projectDoc._id,
+      stageId: stageDoc._id,
+      name: name,
       keyHash: await sha256Hex(token),
       keyHint: hint,
       policy: keyPolicy(["runs:read", "runs:write"]),
@@ -220,12 +223,12 @@ export const createStageKey = internalMutation({
     });
     await appendAuditEvent(ctx.db, {
       accountId: account._id,
-      projectId: scope.projectDoc._id,
-      stageId: scope.stageDoc._id,
+      projectId: projectDoc._id,
+      stageId: stageDoc._id,
       actor: args.actor,
       action: "account-key-created",
-      resource: { kind: "accountApiKey", id: keyId, name: args.name },
-      summary: `account key created: ${args.name}`,
+      resource: { kind: "accountApiKey", id: keyId, name: name },
+      summary: `account key created: ${name}`,
       detailsJson: auditDetailsJson({
         actions: ["runs:read", "runs:write"],
         expiresAt: args.expiresAt,
@@ -236,8 +239,9 @@ export const createStageKey = internalMutation({
       keyId: keyId,
       token: token,
       keyHint: hint,
-      projectId: scope.projectDoc._id,
-      stageId: scope.stageDoc._id,
+      name: name,
+      project: projectDoc.name,
+      stage: stageDoc.name,
     };
   },
 });

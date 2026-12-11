@@ -4072,15 +4072,16 @@ export declare const internal: {
         };
         createdByAuthId?: string;
         expiresAt: number;
-        name: string;
+        name?: string;
         project: string;
         stage: string;
       },
       {
         keyHint: string;
         keyId: Id<"accountApiKeys">;
-        projectId: Id<"projects">;
-        stageId: Id<"stages">;
+        name: string;
+        project: string;
+        stage: string;
         token: string;
       } | null
     >;

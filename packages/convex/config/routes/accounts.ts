@@ -240,30 +240,18 @@ async function createStageKeyResponse(
 ): Promise<Response> {
   const input = parseInput(STAGE_KEY_INPUT, await parseJsonRequest(req), "");
   const expiresAt = Date.now() + input.expiresInSeconds * 1000;
-  const name = input.name?.trim() || `${input.project}/${input.stage} runs`;
   const key = await ctx.runMutation(internal.accountApiKeys.createStageKey, {
     accountId: auth.account._id,
     project: input.project,
     stage: input.stage,
-    name: name,
+    name: input.name?.trim(),
     expiresAt: expiresAt,
     createdByAuthId: auth.cliLogin?.authId,
     actor: actor,
   });
   if (!key) return jsonError(404, `No stage ${input.project}/${input.stage}`);
 
-  return json(
-    {
-      keyId: key.keyId,
-      token: key.token,
-      keyHint: key.keyHint,
-      name: name,
-      project: input.project,
-      stage: input.stage,
-      expiresAt: new Date(expiresAt).toISOString(),
-    },
-    201,
-  );
+  return json({ ...key, expiresAt: new Date(expiresAt).toISOString() }, 201);
 }
 
 function normalizeAccountUpdateInput(value: unknown): AccountUpdateInput {

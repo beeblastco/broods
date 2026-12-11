@@ -272,7 +272,7 @@ ${GLOBAL_OPTIONS}`,
 
 Mints a key that starts and reads its own runs on this stage, over /mcp and
 /v1/runs, and nothing else. Give it to an MCP client or script that runs
-without you. The key prints once, on stdout; revoke it in the dashboard.
+without you. The key prints once; revoke it in the dashboard.
 
 Options:
   --expires <time>      How long it lives, up to 365d. Default 30d
@@ -3099,7 +3099,6 @@ async function keysCommand(args: string[]): Promise<void> {
 
     return;
   }
-  // Only the token on stdout, so `$(broods keys create)` captures just the key.
   console.error(
     `Key ${key.name} for ${key.project}/${key.stage}, expires ${key.expiresAt}. Shown once:`,
   );

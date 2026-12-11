@@ -279,10 +279,12 @@ describe("minting a stage key over the config plane", () => {
       keyId: Id<"accountApiKeys">;
       token: string;
       name: string;
+      stage: string;
       expiresAt: string;
     };
     expect(body.token).toMatch(/^bask_/);
-    expect(body.name).toBe("demo-app/development runs");
+    expect(body.stage).toBe("Development");
+    expect(body.name).toBe("demo-app/Development runs");
     expect(Date.parse(body.expiresAt)).toBeGreaterThan(Date.now());
 
     const stored = await t.run(async (ctx) => await ctx.db.get(body.keyId));
