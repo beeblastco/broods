@@ -403,11 +403,14 @@ export function StageSelector(): React.JSX.Element | null {
                   className={cn(
                     "flex items-center justify-between rounded-md border px-3 py-2 text-left transition-colors",
                     region.enabled
-                      ? "cursor-pointer hover:bg-accent/50"
+                      ? "cursor-pointer"
                       : "cursor-not-allowed opacity-50",
                     productionRegion === region.value
                       ? "border-stage-production bg-stage-production/10"
                       : "border-border",
+                    region.enabled &&
+                      productionRegion !== region.value &&
+                      "hover:bg-accent/50",
                   )}
                 >
                   <span className="flex items-center gap-2">
