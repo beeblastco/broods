@@ -1720,8 +1720,8 @@ function runTraceIds(group: SpanGroup): string[] {
     .map((span) => span.traceId);
 }
 
-// Null with no `status:` token (the All tab). Tokens that disagree, like a status no tab
-// covers, match no tab.
+// Null with no `status:` token (the All tab); undefined when tokens disagree or name an
+// unknown status.
 function statusOf(filter: string): SpanStatus | null | undefined {
   const statuses = parseQuery(filter, TASK_QUERY_FIELDS)
     .fields.filter(({ field }) => field === "status")
@@ -2753,6 +2753,9 @@ function TaskListPane({
               </Button>
             );
           })}
+          {rail && !STATUS_TABS.some((tab) => tab.status === statusFilter) && (
+            <span className="px-2 text-xs font-medium">Filtered</span>
+          )}
         </div>
         {rows.length > 0 && <TaskListFold rail={rail} onToggle={onFold} />}
       </div>
@@ -2869,7 +2872,7 @@ const TaskListRow = memo(function TaskListRow({
           type="button"
           onClick={() => onToggleStack(root, !stackOpen)}
           aria-expanded={stackOpen}
-          aria-label={stackOpen ? "Hide subagents" : "Show subagents"}
+          aria-label={`${stackOpen ? "Hide" : "Show"} ${subagents.length} subagents`}
           title={subagents.join(", ")}
           className={cn(
             "h-full w-6 shrink-0 cursor-pointer font-mono text-3xs tabular-nums transition-colors hover:text-foreground",
