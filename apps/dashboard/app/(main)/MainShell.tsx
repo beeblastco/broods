@@ -16,6 +16,7 @@ import {
   readOnboardingSecret,
   subscribeOnboardingSecret,
 } from "@/app/lib/onboardingSecret";
+import { warmOpenRoute } from "@/app/lib/routeIntent";
 import { CONVEX_ID_SHAPE } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import { useSession } from "@/app/lib/session";
@@ -38,6 +39,9 @@ import {
 } from "react";
 
 const SYNC_RETRY_MS = 5_000;
+
+// The open page's chunks start with the shell's script, not after hydration finds them.
+warmOpenRoute();
 
 // `loading` gives it a Suspense boundary; without one its download suspends the whole shell.
 const OnboardingDialog = dynamic(

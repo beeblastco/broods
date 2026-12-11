@@ -23,6 +23,17 @@ const TIME = new Intl.DateTimeFormat([], CLOCK);
 
 const DATE = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
 
+/** Time since `ms` in one short word ("7m", "3h", "2d"), and the date past a week. */
+export function formatAge(ms: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - ms) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`;
+  if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
+
+  return formatDate(ms);
+}
+
 export function formatDate(ms: number): string {
   return DATE.format(ms);
 }
