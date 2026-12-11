@@ -139,7 +139,7 @@ private def encode64 : List Nat → List Char
   | [x] => [bchar (x / 4), bchar ((x % 4) * 16), '=', '=']
   | [] => []
 
-private def readChunks (file : String) : Nat → List Nat → Prog Json
+private def readChunks (max : Nat) : Nat → List Nat → Prog Json
   | 0, _ => Prog.unsupported "stream exceeds model fuel"
   | fuel + 1, bytes => do
     let read ← Prog.effect "reader?.read"
@@ -148,22 +148,29 @@ private def readChunks (file : String) : Nat → List Nat → Prog Json
     let value := get read "value"
     if !string (get value "$bytes") then return ← Prog.unsupported "unrecorded stream bytes"
     let bytes := bytes ++ (Spec.Sandbox.Tools.fromBase64 (text (get value "$bytes"))).toList
-    if bytes.length > 25 * 1024 * 1024 then
+    if bytes.length > max then
       let _ ← Prog.effect "reader?.cancel"
-      return ← Prog.throwError "Error" s!"Telegram file {file} exceeds the download limit"
-    readChunks file fuel bytes
+      return .null
+    readChunks max fuel bytes
 
-private def readCapped (c : Json) : Prog Json := do
+/-- `readCappedBody` in `shared/http.ts`: the body, or null once it passes `maxBytes`. -/
+private def readCappedBody (c : Json) : Prog Json := do
   let headers := items (get (get (a c 0) "$response") "headers")
   let length := headers.find? (fun h => text (Twin.arg h 0) == "content-length")
   let size := length.bind (fun h => (text (Twin.arg h 1)).toNat?) |>.getD 0
-  let file := text (a c 1)
-  if size > 25 * 1024 * 1024 then
+  let max := nat (a c 1)
+  if size > max then
     let _ ← Prog.effect "response.body?.cancel"
-    return ← Prog.throwError "Error" s!"Telegram file {file} exceeds the download limit"
+    return .null
   let reader ← Prog.effect "response.body?.getReader"
   if missing reader then return Json.mkObj [("$bytes", .str "")]
-  readChunks file 4096 []
+  readChunks max 4096 []
+
+private def readCapped (c : Json) : Prog Json := do
+  let bytes ← Prog.effect "readCappedBody" [a c 0, toJson (25 * 1024 * 1024 : Nat)]
+  if missing bytes then
+    return ← Prog.throwError "Error" s!"Telegram file {text (a c 1)} exceeds the download limit"
+  return bytes
 
 private def botApi (c : Json) : Prog Json := do
   let raw := text (nullish (a c 0) (.str "https://api.telegram.org"))
@@ -1685,6 +1692,7 @@ private def fifthTwins : List Twin := [
 /-- This author's twins. -/
 def twins : List Spec.Twin := fifthTwins ++ fourthTwins ++ moreTwins ++ thirdTwins ++ [
   Twin.traced (core "telegram-channel" "readCappedFile") readCapped,
+  Twin.traced (core "http" "readCappedBody") readCappedBody,
   pureTwin (core "telegram-channel" "splitTelegramRawText") (fun c =>
     let s := jsTrim (text (a c 0))
     jstrs (if s.isEmpty then ["..."] else splitLoop (s.length + 1) s)),

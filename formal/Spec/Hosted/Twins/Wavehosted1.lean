@@ -1188,14 +1188,21 @@ private def tokenGrant (call : Json) : Prog Json := do
   let grant := ((given.find? (·.1 == "grant_type")).map (·.2)).getD (toJson "refresh_token")
   let pairs := ("grant_type", grant) :: given.filter (·.1 != "grant_type")
   let form := pairs.map fun (key, value) => formEncode key ++ "=" ++ formEncode (text value)
+  let signal ← Prog.effect "AbortSignal.timeout" [toJson (15000 : Nat)]
   let response ← Prog.effect "fetchToken" [Twin.callArg call 0, obj [("method", toJson "POST"),
     ("headers", obj [("Content-Type", toJson "application/x-www-form-urlencoded")]),
-    ("body", toJson ("&".intercalate form))]]
-  let body ← Prog.effect "response.text"
+    ("body", toJson ("&".intercalate form)), ("signal", signal)]]
+  let raw ← Prog.effect "readCappedBody" [response, toJson (1048576 : Nat)]
+  if nil raw then
+    return ← Prog.throwError "Error" s!"status {responseStatus response} token response is too large"
+  let some bytes := decodeBytes raw
+    | return ← Prog.unsupported "unrepresented token response bytes"
+  let some body := String.fromUTF8? (ByteArray.mk (bytes.map (·.toUInt8)).toArray)
+    | return ← Prog.unsupported "token response is not UTF-8"
   if !responseOk response then
-    let head := String.ofList ((text body).toList.take 512)
+    let head := String.ofList (body.toList.take 512)
     return ← Prog.throwError "Error" s!"status {responseStatus response} {head}"
-  match Json.parse (text body) with
+  match Json.parse body with
   | .error _ => Prog.throwError "Error" "token endpoint returned non-JSON"
   | .ok parsed =>
     if parsed == .null then return ← Prog.unsupported "property read on a null token response"
