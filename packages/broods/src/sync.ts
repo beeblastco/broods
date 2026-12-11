@@ -589,6 +589,24 @@ export class BroodsSyncClient {
     };
   }
 
+  async deleteStage(stageId: string): Promise<CliStage | null> {
+    const response = await this.send(
+      `${this.baseUrl}/v1/account/stages?stageId=${encodeURIComponent(stageId)}`,
+      {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+        },
+      },
+    );
+    assertRouteMounted(response, "/v1/account/stages", "broods stage");
+    if (response.status === 404) return null;
+    await assertOk(response, "Delete stage failed");
+    const payload = (await response.json()) as { deleted?: CliStage };
+
+    return payload.deleted ?? null;
+  }
+
   async mintStageSession(
     project: string,
     stage: string,
