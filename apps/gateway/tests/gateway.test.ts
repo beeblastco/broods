@@ -2305,42 +2305,48 @@ test("fetchTempoBackfill hands traces over newest first, a chunk at a time", asy
 
 test("fetchTempoBackfill returns the newest traces when Tempo hits its search limit", async () => {
   const originalFetch = globalThis.fetch;
-  // 600 traces ten minutes apart; at its limit Tempo answers with the oldest matches.
   const nowS = Math.floor(Date.now() / 1_000);
-  const hits = Array.from({ length: 600 }, (_, index) => ({
-    traceID: `t${index}`,
-    startTimeUnixNano: `${BigInt(nowS - (600 - index) * 600) * 1_000_000_000n}`,
-  }));
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = new URL(requestUrl(input));
-    if (url.pathname === "/api/search") {
-      const fromNs = BigInt(url.searchParams.get("start")!) * 1_000_000_000n;
-      const matching = hits.filter(
-        (hit) => BigInt(hit.startTimeUnixNano) >= fromNs,
-      );
+  const newestIds = async (
+    count: number,
+    spacingS: number,
+    limit: number,
+  ): Promise<string[]> => {
+    const hits = Array.from({ length: count }, (_, index) => ({
+      traceID: `t${index}`,
+      startTimeUnixNano: `${BigInt(nowS - (count - index) * spacingS) * 1_000_000_000n}`,
+    }));
+    // At its limit Tempo answers with the oldest matches, as 2.7 may.
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(requestUrl(input));
+      if (url.pathname === "/api/search") {
+        const fromNs = BigInt(url.searchParams.get("start")!) * 1_000_000_000n;
+
+        return json({
+          traces: hits
+            .filter((hit) => BigInt(hit.startTimeUnixNano) >= fromNs)
+            .slice(0, Number(url.searchParams.get("limit"))),
+        });
+      }
 
       return json({
-        traces: matching.slice(0, Number(url.searchParams.get("limit"))),
+        batches: [
+          tempoBatch({
+            traceId: url.pathname.slice(url.pathname.lastIndexOf("/") + 1),
+            spanId: "root",
+          }),
+        ],
       });
-    }
+    }) as unknown as typeof fetch;
+    const chunks = await Array.fromAsync(
+      fetchTempoBackfill("http://tempo.example", TEST_SCOPE, limit),
+    );
 
-    return json({
-      batches: [
-        tempoBatch({
-          traceId: url.pathname.slice(url.pathname.lastIndexOf("/") + 1),
-          spanId: "root",
-        }),
-      ],
-    });
-  }) as unknown as typeof fetch;
+    return chunks.flatMap((chunk) => chunk.rows.map((row) => row.traceId));
+  };
 
   try {
-    const chunks = await Array.fromAsync(
-      fetchTempoBackfill("http://tempo.example", TEST_SCOPE, 3),
-    );
-    expect(
-      chunks.flatMap((chunk) => chunk.rows.map((row) => row.traceId)),
-    ).toEqual(["t599", "t598", "t597"]);
+    expect(await newestIds(2_000, 1, 3)).toEqual(["t1999", "t1998", "t1997"]);
+    expect(await newestIds(2, 3 * 86_400, 5)).toEqual(["t1", "t0"]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -2455,8 +2461,8 @@ test("a traces subscribe with agentId searches Tempo for that agent and echoes i
     );
 
     expect(sent[0]).toEqual({ type: "ready", agentId: "ag_A" });
-    expect(searches).toHaveLength(1);
-    expect(searches[0]).toEndWith(' agent_id="ag_A"');
+    expect(searches.length).toBeGreaterThan(0);
+    for (const search of searches) expect(search).toEndWith(' agent_id="ag_A"');
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;

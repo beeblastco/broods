@@ -858,75 +858,75 @@ export async function* fetchTempoBackfill(
   url.searchParams.set("end", String(end));
 
   const budget = range ? AbortSignal.timeout(12_000) : undefined;
+  const searchBudget = budget ?? AbortSignal.timeout(TEMPO_SEARCH_TIMEOUT_MS);
   // Anchored on range.to, not the rounded-up end: an hour range is exactly one page.
-  let pageStart = range
-    ? Math.max(start, Math.floor(range.to / 1_000) - 3600)
-    : start;
+  let pageStart = Math.max(
+    start,
+    (range ? Math.floor(range.to / 1_000) : end) - 3600,
+  );
   let searchLimit = range ? limit + 1 : MAX_OBSERVABILITY_BACKFILL + 1;
-  let tooMany = start;
+  let tooMany: number | undefined;
   let tooFew = end;
   let summaries: Array<{ traceID: string; startTimeUnixNano?: string }> = [];
   while (true) {
     url.searchParams.set("start", String(pageStart));
     url.searchParams.set("limit", String(searchLimit));
-    const response = await fetch(url.toString(), {
-      signal: budget ?? AbortSignal.timeout(TEMPO_SEARCH_TIMEOUT_MS),
-    });
+    const response = await fetch(url.toString(), { signal: searchBudget });
     if (!response.ok)
       throw new Error(`Tempo search failed with HTTP ${response.status}`);
     const body = (await response.json()) as {
       traces?: typeof summaries;
     };
     summaries = body.traces ?? [];
-    if (!range) {
-      // Tempo 2.7 returns arbitrary matches when its limit is hit, so narrow until the newest fit.
-      const truncated = summaries.length >= searchLimit;
-      if (!truncated && (summaries.length >= limit || pageStart === start))
-        break;
-      if (truncated) tooMany = pageStart;
-      else tooFew = pageStart;
-      if (tooFew - tooMany <= 1)
-        throw new Error(
-          "Too many traces in one second. Narrow the query or increase the page size.",
-        );
-      pageStart = Math.floor((tooMany + tooFew) / 2);
-      continue;
-    }
-    const matching = summaries.filter((row): boolean => {
-      const startedAt = Number(
-        BigInt(row.startTimeUnixNano ?? "0") / NS_PER_MS,
-      );
-
-      return (
-        startedAt >= Math.max(range.from, pageStart * 1000) &&
-        startedAt < range.to
-      );
-    });
     const truncated = summaries.length >= searchLimit;
-    if (!truncated && matching.length <= limit) {
-      summaries = matching;
-      break;
-    }
-    // Tempo includes traces that started earlier but overlap the requested window.
-    if (
-      truncated &&
-      matching.length < summaries.length &&
-      matching.length <= limit
-    ) {
-      if (searchLimit >= MAX_OBSERVABILITY_BACKFILL + 1)
-        throw new Error(
-          "Too many overlapping traces. Narrow the query by agent.",
+    if (!range) {
+      if (truncated) tooMany = pageStart;
+      else if (summaries.length >= limit || pageStart === start) break;
+      else {
+        tooFew = pageStart;
+        // Widen from the last hour to a day, then the whole window, until the page fills.
+        if (tooMany === undefined) {
+          pageStart = Math.max(start, end - (end - pageStart) * 24);
+          continue;
+        }
+      }
+    } else {
+      const matching = summaries.filter((row): boolean => {
+        const startedAt = Number(
+          BigInt(row.startTimeUnixNano ?? "0") / NS_PER_MS,
         );
-      searchLimit = Math.min(searchLimit * 2, MAX_OBSERVABILITY_BACKFILL + 1);
-      continue;
+
+        return (
+          startedAt >= Math.max(range.from, pageStart * 1000) &&
+          startedAt < range.to
+        );
+      });
+      if (!truncated && matching.length <= limit) {
+        summaries = matching;
+        break;
+      }
+      // Tempo includes traces that started earlier but overlap the requested window.
+      if (
+        truncated &&
+        matching.length < summaries.length &&
+        matching.length <= limit
+      ) {
+        if (searchLimit >= MAX_OBSERVABILITY_BACKFILL + 1)
+          throw new Error(
+            "Too many overlapping traces. Narrow the query by agent.",
+          );
+        searchLimit = Math.min(searchLimit * 2, MAX_OBSERVABILITY_BACKFILL + 1);
+        continue;
+      }
+      tooMany = pageStart;
+      searchLimit = limit + 1;
     }
-    // Tempo 2.7 returns arbitrary matches when its limit is hit, not the newest matches.
-    if (end - pageStart <= 1)
+    // Tempo 2.7 returns arbitrary matches at its limit, not the newest: bisect until they fit.
+    if (tooFew - tooMany <= 1)
       throw new Error(
         "Too many traces in one second. Narrow the query or increase the page size.",
       );
-    pageStart = Math.floor((pageStart + end) / 2);
-    searchLimit = limit + 1;
+    pageStart = Math.floor((tooMany + tooFew) / 2);
   }
   const page = {
     rows: summaries
