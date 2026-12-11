@@ -211,6 +211,9 @@ export function PoliciesPanel({
               )}
             </div>
           ))}
+          {stageId && policies === undefined && (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          )}
           {policies && policies.length === 0 && (
             <p className="text-sm text-muted-foreground">No policies yet.</p>
           )}
