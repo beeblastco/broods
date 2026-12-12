@@ -75,7 +75,7 @@
     "@daytona/sdk": "^2.12.0",
     "@linear/sdk": "^104.2.0",
     "@llmgateway/ai-sdk-provider": "^4.1.0",
-    "@microsoft/teams.apps": "^2.3.0",
+    "@microsoft/teams.apps": "~2.2.2",
     "@modelcontextprotocol/client": "^2.5.0",
     "@modelcontextprotocol/ext-tasks": "0.2.3",
     "@modelcontextprotocol/server": "2.5.0",

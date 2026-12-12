@@ -113,6 +113,10 @@ updates:
       # store, so the canvas state path needs a rewrite. Lift with that migration PR.
       - dependency-name: "@xyflow/react"
         update-types: ["version-update:semver-major"]
+      # 2.3 starts a thread under a top-level chat message for ctx.stream, which the Teams
+      # chat adapter streams DM answers through. Lift with the chat hold above.
+      - dependency-name: "@microsoft/teams.apps"
+        versions: [">=2.3.0"]
     groups:
       ai-sdk:
         patterns:

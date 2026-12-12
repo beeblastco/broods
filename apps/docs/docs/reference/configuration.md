@@ -183,15 +183,15 @@ The code hooks are `onStart`, `onStepFinish`, `onToolCall`, `onToolResult`, `onF
 
 Replaces the built-in agent loop with Claude Code, Codex, Deep Agents, OpenCode or Pi, running on the agent's first sandbox. Omit `harness` to use the built-in loop.
 
-| Field              | Description                                                                                                     |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `type`             | `claude-code`, `codex`, `deepagents`, `opencode`, `pi`. Required                                                |
-| `permissionMode`   | `allow-reads`, `allow-edits`, `allow-all`. Codex needs `allow-all`                                              |
-| `activeTools`      | Only these adapter built-ins and MCP tools                                                                      |
-| `inactiveTools`    | Hide these adapter built-ins and MCP tools                                                                      |
-| `startupTimeoutMs` | How long to wait for the harness to start                                                                       |
-| `webSearch`        | Codex only                                                                                                      |
-| `debug`            | `{ enabled, level, subsystems }` for adapter debug logs. `level` is `error`, `warn`, `info`, `debug` or `trace` |
+| Field              | Description                                                                                                                  |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `type`             | `claude-code`, `codex`, `deepagents`, `opencode`, `pi`. Required                                                             |
+| `permissionMode`   | `allow-reads`, `allow-edits`, `allow-all`. Codex needs `allow-all`. Below `allow-all`, OpenCode asks before every skill call |
+| `activeTools`      | Only these adapter built-ins and MCP tools                                                                                   |
+| `inactiveTools`    | Hide these adapter built-ins and MCP tools                                                                                   |
+| `startupTimeoutMs` | How long to wait for the harness to start                                                                                    |
+| `webSearch`        | Codex only                                                                                                                   |
+| `debug`            | `{ enabled, level, subsystems }` for adapter debug logs. `level` is `error`, `warn`, `info`, `debug` or `trace`              |
 
 | Harness     | Model providers                                    | Tool approval | Tool filtering |
 | ----------- | -------------------------------------------------- | ------------- | -------------- |

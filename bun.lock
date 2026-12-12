@@ -126,7 +126,7 @@
         "@daytona/sdk": "^2.12.0",
         "@linear/sdk": "^104.2.0",
         "@llmgateway/ai-sdk-provider": "^4.1.0",
-        "@microsoft/teams.apps": "^2.3.0",
+        "@microsoft/teams.apps": "~2.2.2",
         "@modelcontextprotocol/client": "^2.5.0",
         "@modelcontextprotocol/ext-tasks": "0.2.3",
         "@modelcontextprotocol/server": "2.5.0",
@@ -371,6 +371,11 @@
     "@microsoft/signalr": {
       "ws": "7.5.14",
     },
+    "@microsoft/teams.api": "2.2.2",
+    "@microsoft/teams.cards": "2.2.2",
+    "@microsoft/teams.common": "2.2.2",
+    "@microsoft/teams.graph": "2.2.2",
+    "@microsoft/teams.graph-endpoints": "2.2.2",
     "@vercel/cli-config": {
       "zod": "4.6.7",
     },
@@ -1323,19 +1328,19 @@
 
     "@mdx-js/react": ["@mdx-js/react@3.1.1", "", { "dependencies": { "@types/mdx": "^2.0.0" }, "peerDependencies": { "@types/react": ">=16", "react": ">=16" } }, "sha512-f++rKLQgUVYDAtECQ6fn/is15GkEH9+nZPM3MS0RcxVqoTfawHvDlSCH7JbMhAM6uJ32v3eXLvLmLvjGu7PTQw=="],
 
-    "@microsoft/signalr": ["@microsoft/signalr@11.0.0", "", { "dependencies": { "abort-controller": "^3.0.0", "eventsource": "^2.0.2", "fetch-cookie": "^2.0.3", "node-fetch": "^2.6.7", "ws": "^7.5.10" } }, "sha512-NNYwAOYFaVH8HRt3YWUFJYETZ66G8P3K/g3Ch/6Od+Rrdpe/Uafe8iZp81UI7TIM7qRzjDe5DKUAuwsnt391zg=="],
+    "@microsoft/signalr": ["@microsoft/signalr@10.0.11", "", { "dependencies": { "abort-controller": "^3.0.0", "eventsource": "^2.0.2", "fetch-cookie": "^2.0.3", "node-fetch": "^2.6.7", "ws": "^7.5.10" } }, "sha512-FulOJ2EEtKvLQcswe/U7v8pzyXyk7Jua5xgWJPPwyQU/2Z9ORvKcVjyO75VvLsem+CJ1ORRexJ+7Bz1FCei2aw=="],
 
-    "@microsoft/teams.api": ["@microsoft/teams.api@2.2.1", "", { "dependencies": { "@microsoft/teams.cards": "2.2.1", "@microsoft/teams.common": "2.2.1", "@opentelemetry/api": "^1.9.1", "jwt-decode": "^4.0.0", "qs": "^6.16.1" } }, "sha512-FfSlXADNzpmsajkIW7TgLiGneFnIzGMvBSXOSxkezX3bnejSnjB2ZUE2BUwvQmbTtbhIaT3hwkW4+ufFHyaxlA=="],
+    "@microsoft/teams.api": ["@microsoft/teams.api@2.2.2", "", { "dependencies": { "@microsoft/teams.cards": "2.2.2", "@microsoft/teams.common": "2.2.2", "@opentelemetry/api": "^1.9.1", "jwt-decode": "^4.0.0", "qs": "^6.16.1" } }, "sha512-jQHRr+sedprpc8KIifqxFSJMsxPq0LQ7XvFOGEaOLAam139R6s6BZ92S3r6p5czHmAYSYOn+V5pknY0k/S8cgA=="],
 
-    "@microsoft/teams.apps": ["@microsoft/teams.apps@2.3.0", "", { "dependencies": { "@azure/msal-node": "^7.2.3", "@microsoft/signalr": "^11.0.0", "@microsoft/teams.api": "2.3.0", "@microsoft/teams.common": "2.3.0", "@microsoft/teams.graph": "2.3.0", "@opentelemetry/api": "^1.9.1", "axios": "^1.21.1", "cors": "^2.8.5", "express": "^5.3.0", "jsonwebtoken": "^9.0.2", "jwks-rsa": "^4.1.0", "reflect-metadata": "^0.2.2" }, "peerDependencies": { "node-forge": "^1.4.4" }, "optionalPeers": ["node-forge"] }, "sha512-ZygsBgN5ylR8WZaF8JX4Rx8l/iM7lNOBBOa596S+cRn/j8J+myNeOd6va3u+jjNeoCbb5cg6uhVRo5AI7P+jLg=="],
+    "@microsoft/teams.apps": ["@microsoft/teams.apps@2.2.2", "", { "dependencies": { "@azure/msal-node": "^7.1.1", "@microsoft/signalr": "^10.0.11", "@microsoft/teams.api": "2.2.2", "@microsoft/teams.common": "2.2.2", "@microsoft/teams.graph": "2.2.2", "@opentelemetry/api": "^1.9.1", "axios": "^1.20.0", "cors": "^2.8.5", "express": "^5.3.0", "jsonwebtoken": "^9.0.2", "jwks-rsa": "^4.1.0", "reflect-metadata": "^0.2.2" } }, "sha512-VS5DYCR28IpMqOCoe2L1C7z9Yncs4jn1lEThwsaiPgBaZuVgJIbQt4AQFqm5ZR9GLhHLoS2xfocFgVVSle5eLQ=="],
 
-    "@microsoft/teams.cards": ["@microsoft/teams.cards@2.2.1", "", {}, "sha512-wuIQ1JPZuAsXsnJ6Xs95bnfOONiFymZxJwJ+oU8M5J3qrFBL0u5rnIugyUfK0Eon9cOv2BmrRbRBJ77FWpJJPA=="],
+    "@microsoft/teams.cards": ["@microsoft/teams.cards@2.2.2", "", {}, "sha512-xbCfi2CAoYcozO11RG3E00s9VQAroAYH0Sy4HX5U0m22cHLtfymPJLYL/9XjrhtpblVP6seDdLex3owDIjsGhw=="],
 
-    "@microsoft/teams.common": ["@microsoft/teams.common@2.3.0", "", { "dependencies": { "axios": "^1.21.1" } }, "sha512-mSVPyKtsyaY0g5Otzptvq350pqzGwyUpxhvYByu8iqrRf1x8j/4vGCHXymtCffLeZ4ubrw6k4pKfj35go01EZQ=="],
+    "@microsoft/teams.common": ["@microsoft/teams.common@2.2.2", "", { "dependencies": { "axios": "^1.20.0" } }, "sha512-aZWPhS8FByIrw65FjNJYV4OU2GNgSI3YxpsmEOsi5w8itaTUSLrl7h0WeVxh9Rf/5A1aF/9wL37b6v8Cio9wcA=="],
 
-    "@microsoft/teams.graph": ["@microsoft/teams.graph@2.2.1", "", { "dependencies": { "@microsoft/teams.common": "2.2.1", "qs": "^6.16.1" } }, "sha512-8m9VOpi2blj5UfxbkvzCYaJhfUfVdh7lX8fsA85gizk64zr6Jdn9HNR/i7eUlbGAaQCIM6i8Cyu7cvbLI/2VUA=="],
+    "@microsoft/teams.graph": ["@microsoft/teams.graph@2.2.2", "", { "dependencies": { "@microsoft/teams.common": "2.2.2", "qs": "^6.16.1" } }, "sha512-eXTSP40ycTlmT3OEGkTrtFXR6g5L2jBszVXGYFpiV6F2eVVwTuL0iCiA81j7XdEM1FhpN7lmmgVs0cpYkkK2og=="],
 
-    "@microsoft/teams.graph-endpoints": ["@microsoft/teams.graph-endpoints@2.1.0", "", {}, "sha512-kB+/sBbkNzLCxt8elpZxAmnSB54BE8GtnLhU4FoIqwGjipEN1lAsXpqCzpkJkz5CK9XPGYo+h4k07mRWlooOuQ=="],
+    "@microsoft/teams.graph-endpoints": ["@microsoft/teams.graph-endpoints@2.2.2", "", {}, "sha512-M3TPxIRs3TCQfPSdoP7bsNpKKJw+bEcMCiNvmKPI+BHgQGLma3UKv1Zmm/jDIc2LsaiHhTgcuetJwY+ndQ3X1g=="],
 
     "@mixmark-io/domino": ["@mixmark-io/domino@2.2.0", "", {}, "sha512-Y28PR25bHXUg88kCV7nivXrP2Nj2RueZ3/l/jdx6J9f8J4nsEGcgX0Qe6lt7Pa+J79+kPiJU3LguR6O/6zrLOw=="],
 
@@ -3833,7 +3838,7 @@
 
     "pvutils": ["pvutils@1.1.5", "", {}, "sha512-KTqnxsgGiQ6ZAzZCVlJH5eOjSnvlyEgx1m8bkRJfOhmGRqfo5KLvmAlACQkrjEtOQ4B7wF9TdSLIs9O90MX9xA=="],
 
-    "qs": ["qs@6.16.1", "", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-5Px6J7rfHBAGUhNQ3es4YzcOdBBw0SDcVtThJml4RdnKw4tKs2epA0kPZ+K8X+WiHktT93RHVcQ/3ym5aTCgtg=="],
+    "qs": ["qs@6.17.2", "", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-bvpC1/FAyCs9N4zOou5SfKHfyzEnDadNuspMmBKFU7enxU6Mx2DMtDhXavBs2G3SC1SpyDhJkOk5InIIMMEksw=="],
 
     "query-selector-shadow-dom": ["query-selector-shadow-dom@1.0.1", "", {}, "sha512-lT5yCqEBgfoMYpf3F2xQRK7zEr1rhIIZuceDK6+xRkJQ4NMbHTwXqk4NkwDwQMNqXgG9r9fyHnzwNVs6zV5KRw=="],
 
@@ -4777,15 +4782,9 @@
 
     "@microsoft/signalr/ws": ["ws@7.5.14", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": "^5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug=="],
 
-    "@microsoft/teams.api/@microsoft/teams.common": ["@microsoft/teams.common@2.2.1", "", { "dependencies": { "axios": "^1.20.0" } }, "sha512-PpIcLJGxIY9AzVMU7nk3xLzASZXa1WvZ/s4IrN7MyRbYOnf+Sz54MS9PSh2cDJwY4BQcoSEtFUJsSh0y6pHMzg=="],
-
-    "@microsoft/teams.apps/@microsoft/teams.api": ["@microsoft/teams.api@2.3.0", "", { "dependencies": { "@microsoft/teams.cards": "2.3.0", "@microsoft/teams.common": "2.3.0", "@opentelemetry/api": "^1.9.1", "jwt-decode": "^4.0.0", "qs": "^6.17.1" } }, "sha512-uUR76N+oqvK7j0BbxLQh2DlKvhiQZhEeTzYgehU8krwVMjidv8ksMy1coOZpSQNzFpWhkLKPdSzE4imoMWZvtw=="],
-
-    "@microsoft/teams.apps/@microsoft/teams.graph": ["@microsoft/teams.graph@2.3.0", "", { "dependencies": { "@microsoft/teams.common": "2.3.0", "qs": "^6.17.1" } }, "sha512-BFB5Sr7ZqpkjJZtPvldoRDIKNw18yqcP1T2PP/qkHGcgO/C8EgrKHfYPhr7bZdc2umVm3sw5UnE0gQ4Xoh0DWg=="],
+    "@microsoft/teams.api/@opentelemetry/api": ["@opentelemetry/api@1.10.0", "", {}, "sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ=="],
 
     "@microsoft/teams.apps/@opentelemetry/api": ["@opentelemetry/api@1.10.0", "", {}, "sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ=="],
-
-    "@microsoft/teams.graph/@microsoft/teams.common": ["@microsoft/teams.common@2.2.1", "", { "dependencies": { "axios": "^1.20.0" } }, "sha512-PpIcLJGxIY9AzVMU7nk3xLzASZXa1WvZ/s4IrN7MyRbYOnf+Sz54MS9PSh2cDJwY4BQcoSEtFUJsSh0y6pHMzg=="],
 
     "@noble/curves/@noble/hashes": ["@noble/hashes@1.8.0", "", {}, "sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A=="],
 
@@ -5071,6 +5070,8 @@
 
     "body-parser/bytes": ["bytes@3.1.2", "", {}, "sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg=="],
 
+    "body-parser/qs": ["qs@6.16.1", "", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-5Px6J7rfHBAGUhNQ3es4YzcOdBBw0SDcVtThJml4RdnKw4tKs2epA0kPZ+K8X+WiHktT93RHVcQ/3ym5aTCgtg=="],
+
     "boxen/chalk": ["chalk@4.1.2", "", { "dependencies": { "ansi-styles": "^4.1.0", "supports-color": "^7.1.0" } }, "sha512-oKnbhFyRIXpUuez8iBMmyEa4nbj4IOQyuhc/wy9kY7/WVPcwIO9VA668Pu8RkO7+0G76SLROeyw9CpQ061i4mA=="],
 
     "boxen/string-width": ["string-width@5.1.2", "", { "dependencies": { "eastasianwidth": "^0.2.0", "emoji-regex": "^9.2.2", "strip-ansi": "^7.0.1" } }, "sha512-HnLOCR3vjcY8beoNLtcjZ5/nxn2afmME6lhrDrebokqMap+XbeW8n9TXpPDOqdGK5qcI3oT0GKTW6wC7EMiVqA=="],
@@ -5171,6 +5172,8 @@
 
     "express/mime-types": ["mime-types@3.0.2", "", { "dependencies": { "mime-db": "^1.54.0" } }, "sha512-Lbgzdk0h4juoQ9fCKXW4by0UJqj+nOOrI9MJ1sSj4nI8aI2eo1qmvQEie4VD1glsS250n15LsWsYtCugiStS5A=="],
 
+    "express/qs": ["qs@6.16.1", "", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-5Px6J7rfHBAGUhNQ3es4YzcOdBBw0SDcVtThJml4RdnKw4tKs2epA0kPZ+K8X+WiHktT93RHVcQ/3ym5aTCgtg=="],
+
     "fetch-blob/web-streams-polyfill": ["web-streams-polyfill@3.3.3", "", {}, "sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw=="],
 
     "file-loader/schema-utils": ["schema-utils@3.3.0", "", { "dependencies": { "@types/json-schema": "^7.0.8", "ajv": "^6.12.5", "ajv-keywords": "^3.5.2" } }, "sha512-pN/yOAvcC+5rQ5nERGuwrjLlYvLTbCibnZ1I7B1LaiAz9BRBlE9GMgE/eqV30P7aJQUf7Ddimy/RsbYO/GrVGg=="],
@@ -5190,6 +5193,8 @@
     "googleapis-common/google-auth-library": ["google-auth-library@10.5.0", "", { "dependencies": { "base64-js": "^1.3.0", "ecdsa-sig-formatter": "^1.0.11", "gaxios": "^7.0.0", "gcp-metadata": "^8.0.0", "google-logging-utils": "^1.0.0", "gtoken": "^8.0.0", "jws": "^4.0.0" } }, "sha512-7ABviyMOlX5hIVD60YOfHw4/CxOfBhyduaYB+wbFWCWoni4N7SLcV46hrVRktuBbZjFC9ONyqamZITN7q3n32w=="],
 
     "googleapis-common/google-logging-utils": ["google-logging-utils@1.1.3", "", {}, "sha512-eAmLkjDjAFCVXg7A1unxHsLf961m6y17QFqXqAXGj/gVkKFrEICfStRfwUlGNfeCEjNRa32JEWOUTlYXPyyKvA=="],
+
+    "googleapis-common/qs": ["qs@6.16.1", "", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-5Px6J7rfHBAGUhNQ3es4YzcOdBBw0SDcVtThJml4RdnKw4tKs2epA0kPZ+K8X+WiHktT93RHVcQ/3ym5aTCgtg=="],
 
     "got/@sindresorhus/is": ["@sindresorhus/is@5.6.0", "", {}, "sha512-TV7t8GKYaJWsn00tFDqBw8+Uqmr8A0fRU1tvTQhyZzGv0sJCGRQL3JGMI3ucuKo3XIZdUP+Lx7/gh2t3lewy7g=="],
 
@@ -5739,16 +5744,6 @@
 
     "@mdx-js/mdx/unist-util-visit/unist-util-visit-parents": ["unist-util-visit-parents@6.0.2", "", { "dependencies": { "@types/unist": "^3.0.0", "unist-util-is": "^6.0.0" } }, "sha512-goh1s1TBrqSqukSc8wrjwWhL0hiJxgA8m4kFxGlQ+8FYQ3C/m11FcTs4YYem7V664AhHVvgoQLk890Ssdsr2IQ=="],
 
-    "@microsoft/teams.api/@microsoft/teams.common/axios": ["axios@1.20.0", "", { "dependencies": { "follow-redirects": "^1.16.0", "form-data": "^4.0.6", "https-proxy-agent": "^5.0.1", "proxy-from-env": "^2.1.0" } }, "sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg=="],
-
-    "@microsoft/teams.apps/@microsoft/teams.api/@microsoft/teams.cards": ["@microsoft/teams.cards@2.3.0", "", {}, "sha512-t+At4w8dDOtYDYRWHIXzvHWq5IQuFj6Koik9Y/fze0hdqapwdAaN4RKllpsCnFrpdITb0hpMk+pMFDM1f0/nTg=="],
-
-    "@microsoft/teams.apps/@microsoft/teams.api/qs": ["qs@6.17.2", "", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-bvpC1/FAyCs9N4zOou5SfKHfyzEnDadNuspMmBKFU7enxU6Mx2DMtDhXavBs2G3SC1SpyDhJkOk5InIIMMEksw=="],
-
-    "@microsoft/teams.apps/@microsoft/teams.graph/qs": ["qs@6.17.2", "", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-bvpC1/FAyCs9N4zOou5SfKHfyzEnDadNuspMmBKFU7enxU6Mx2DMtDhXavBs2G3SC1SpyDhJkOk5InIIMMEksw=="],
-
-    "@microsoft/teams.graph/@microsoft/teams.common/axios": ["axios@1.20.0", "", { "dependencies": { "follow-redirects": "^1.16.0", "form-data": "^4.0.6", "https-proxy-agent": "^5.0.1", "proxy-from-env": "^2.1.0" } }, "sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg=="],
-
     "@opentelemetry/exporter-logs-otlp-grpc/@opentelemetry/otlp-transformer/@opentelemetry/core": ["@opentelemetry/core@3.1.1", "", { "dependencies": { "@opentelemetry/semantic-conventions": "^1.29.0" }, "peerDependencies": { "@opentelemetry/api": ">=1.10.0 <1.11.0" } }, "sha512-6wc9r0zrTsAVOd/5UrZBsrHhXWNfwisolgWxd8o3Eu1HKIz8cAxQjOdGrrJB406ceFiGV+ckTcLdXzB+y/QVTA=="],
 
     "@opentelemetry/exporter-logs-otlp-grpc/@opentelemetry/otlp-transformer/@opentelemetry/resources": ["@opentelemetry/resources@3.1.1", "", { "dependencies": { "@opentelemetry/core": "3.1.1", "@opentelemetry/semantic-conventions": "^1.29.0" }, "peerDependencies": { "@opentelemetry/api": ">=1.10.0 <1.11.0" } }, "sha512-dSd0FI1rfl+WHeaZxCTCEvwv6vcmUqkOHHTGWMkmyHg+PyL/wLbCqgsGKgI0wOwT0KGy9IMPAvY85hT8IPwApA=="],
@@ -6296,6 +6291,8 @@
     "webpack-dev-server/express/merge-descriptors": ["merge-descriptors@1.0.3", "", {}, "sha512-gaNvAS7TZ897/rVaZ0nMtAyxNyi/pdbjbAwUpFQpN70GqnVfOiXpeUUMKRBmzXaSQ8DdTX4/0ms62r2K+hE6mQ=="],
 
     "webpack-dev-server/express/path-to-regexp": ["path-to-regexp@0.1.13", "", {}, "sha512-A/AGNMFN3c8bOlvV9RreMdrv7jsmF9XIfDeCd87+I8RNg6s78BhJxMu69NEMHBSJFxKidViTEdruRwEk/WIKqA=="],
+
+    "webpack-dev-server/express/qs": ["qs@6.16.1", "", { "dependencies": { "es-define-property": "^1.0.1", "side-channel": "^1.1.1" } }, "sha512-5Px6J7rfHBAGUhNQ3es4YzcOdBBw0SDcVtThJml4RdnKw4tKs2epA0kPZ+K8X+WiHktT93RHVcQ/3ym5aTCgtg=="],
 
     "webpack-dev-server/express/send": ["send@0.19.2", "", { "dependencies": { "debug": "2.6.9", "depd": "2.0.0", "destroy": "1.2.0", "encodeurl": "~2.0.0", "escape-html": "~1.0.3", "etag": "~1.8.1", "fresh": "~0.5.2", "http-errors": "~2.0.1", "mime": "1.6.0", "ms": "2.1.3", "on-finished": "~2.4.1", "range-parser": "~1.2.1", "statuses": "~2.0.2" } }, "sha512-VMbMxbDeehAxpOtWJXlcUS5E8iXh6QmN+BkRX1GARS3wRaXEEgzCcB10gTQazO42tpNIya8xIyNx8fll1OFPrg=="],
 

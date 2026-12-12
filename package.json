@@ -66,6 +66,11 @@
     "@microsoft/signalr": {
       "ws": "7.5.14"
     },
+    "@microsoft/teams.api": "2.2.2",
+    "@microsoft/teams.cards": "2.2.2",
+    "@microsoft/teams.common": "2.2.2",
+    "@microsoft/teams.graph": "2.2.2",
+    "@microsoft/teams.graph-endpoints": "2.2.2",
     "@vercel/cli-config": {
       "zod": "4.6.7"
     },
