@@ -1,0 +1,3 @@
+kind	name	reason
+external	^identity\.seal$	Caller-supplied port of the run span identity (harness.ts passes sealContent over sealHashedAttributes); the twin checks the span id, attributes and error it hands over, and the answer only becomes the span's attributes.
+external	^otelSpan\.setAttributes$	OpenTelemetry span call in start; the twin checks the sealed attributes it sets.

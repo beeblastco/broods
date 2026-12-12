@@ -136,7 +136,10 @@ export function createRunSpanTracker(
 
     const ids = rowIds(otelSpan);
     const sealed = seal(ids.spanId, attributes);
-    if (sealed !== attributes) otelSpan.setAttributes(sealed);
+    // Sealing only adds `.sealed` siblings, so more keys means there is something to set.
+    if (Object.keys(sealed).length > Object.keys(attributes).length) {
+      otelSpan.setAttributes(sealed);
+    }
 
     return {
       otelSpan: otelSpan,
