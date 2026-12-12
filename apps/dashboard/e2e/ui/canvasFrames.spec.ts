@@ -637,6 +637,64 @@ test("every edge's line shows one control: a mount word, a trash, or a lock that
   }
 });
 
+test("a row of cards and frames keeps one gap and one top, agents sit over their column, mounts run level", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-row"]');
+  await expect(fixture.locator('[data-slot="canvas-frame"]')).toHaveCount(5);
+  const zoom = await flowScale(fixture);
+  const row = (
+    await Promise.all(
+      [
+        ...(await fixture.locator(".react-flow__node-frame").all()),
+        ...["mail", "alerts"].map((id) =>
+          fixture.locator(`.react-flow__node[data-id="${id}"]`),
+        ),
+      ].map(async (node): Promise<Box> => boxOf(node)),
+    )
+  ).sort((a, b): number => a.x - b.x);
+  expect(row).toHaveLength(7);
+
+  const gaps = row
+    .slice(1)
+    .map(
+      (box, index): number => (box.x - row[index].x - row[index].width) / zoom,
+    );
+  expect
+    .soft(
+      Math.max(...gaps) - Math.min(...gaps),
+      `gaps ${gaps.map(round).join(", ")}`,
+    )
+    .toBeLessThan(SLACK);
+  for (const box of row) {
+    expect.soft(Math.abs(box.y - row[0].y), "tops").toBeLessThan(SLACK);
+  }
+
+  for (const agent of ["support", "triage"]) {
+    const box = await boxOf(
+      fixture.locator(`.react-flow__node[data-id="${agent}"]`),
+    );
+    const centre = box.x + box.width / 2;
+    const under = row.find(
+      (item): boolean => item.x <= centre && centre <= item.x + item.width,
+    );
+    expect(under, `${agent} has a column`).toBeDefined();
+    const offset = under ? centre - (under.x + under.width / 2) : NaN;
+    expect
+      .soft(Math.abs(offset / zoom), `${agent} off its column`)
+      .toBeLessThan(SLACK);
+  }
+
+  for (const name of ["main", "browser"]) {
+    const id = `mount:${name}-sandbox-right-${name}-workspace-left`;
+    const height = await fixture
+      .locator(`.react-flow__edge[data-id="${id}"] path.react-flow__edge-path`)
+      .evaluate((path: SVGPathElement): number => path.getBBox().height);
+    expect.soft(height, `${id} bends`).toBeLessThan(SLACK);
+  }
+});
+
 async function boxOf(locator: Locator): Promise<Box> {
   const box = await locator.boundingBox();
   expect(box).not.toBeNull();
