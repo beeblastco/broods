@@ -227,7 +227,22 @@ export function deriveCanvasGroups(
     });
   }
 
-  for (const frame of frames.values()) {
+  // Sandbox frames sort first, so a workspace takes the row of the sandbox it mounts.
+  const states = workspaceSandboxIds(nodes, edges);
+  const sandboxRows = new Map<string, number>();
+  for (const frame of [...frames.values()].sort(
+    (a, b) => FRAME_KIND_ORDER[a.kind] - FRAME_KIND_ORDER[b.kind],
+  )) {
+    for (const member of members.get(frame.id) ?? []) {
+      const state = states.get(member.id);
+      if (frame.kind !== "workspace" || !state || state.kind === "readonly") {
+        continue;
+      }
+      const row = Math.min(
+        ...state.sandboxIds.map((id) => orderNumberOf(sandboxRows, id)),
+      );
+      if (row !== Number.MAX_SAFE_INTEGER) numbers.set(member.id, row);
+    }
     frame.memberIds = (members.get(frame.id) ?? [])
       .sort(
         (a, b) =>
@@ -237,6 +252,8 @@ export function deriveCanvasGroups(
           a.id.localeCompare(b.id),
       )
       .map((member) => member.id);
+    if (frame.kind !== "sandbox") continue;
+    frame.memberIds.forEach((id, index) => sandboxRows.set(id, index + 1));
   }
 
   return [...frames.values()].sort(

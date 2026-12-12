@@ -75,7 +75,10 @@ import {
   connectionRefusal,
   type ConnectionGraph,
 } from "@/app/lib/canvasConnections";
-import { analyzeCanvasInfra } from "@/app/lib/canvasRuntimeRefs";
+import {
+  analyzeCanvasInfra,
+  type CanvasInfraAnalysis,
+} from "@/app/lib/canvasRuntimeRefs";
 import type { MachineConnection } from "@/app/lib/machineConnection";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import {
@@ -93,6 +96,7 @@ import {
 } from "@xyflow/react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useTheme } from "next-themes";
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ObservabilityToolbar,
@@ -224,6 +228,73 @@ const FRAME_NODES: Node[] = applyTidyLayout(
 );
 
 const FRAME_ANALYSIS = analyzeCanvasInfra(FRAME_NODES, FRAME_EDGES);
+
+const ROW_MCP_SERVERS: StageMcpServer[] = [
+  ...["mail", "alerts", "crawl", "search-web"].map((id) =>
+    fixtureServer(id, "hosted", null, false),
+  ),
+  ...["analytics", "docs-kb", "issues"].map((id) =>
+    fixtureServer(id, "http", null, false),
+  ),
+];
+
+// Two agents, a card they share, a card of one, and five frames joined by mounts.
+const ROW_EDGES: Edge[] = [
+  ...[
+    "mail",
+    "crawl",
+    "search-web",
+    "analytics",
+    "docs-kb",
+    "issues",
+    "laptop-mac",
+    "office-mac",
+    "build-box",
+    "main-sandbox",
+    "main-workspace",
+    "browser-workspace",
+  ].map((target) => fixtureEdge("support", target)),
+  fixtureEdge("triage", "mail"),
+  fixtureEdge("triage", "alerts"),
+  ...["main", "browser"].map((name): Edge => ({
+    id: `mount:${name}-sandbox-right-${name}-workspace-left`,
+    source: `${name}-sandbox`,
+    sourceHandle: "right",
+    target: `${name}-workspace`,
+    targetHandle: "left",
+    type: "mount",
+  })),
+];
+
+const ROW_NODES: Node[] = applyTidyLayout(
+  [
+    fixtureNode("support", "agent", {
+      sandboxOrder: ["main-sandbox", "laptop-mac", "office-mac", "build-box"],
+    }),
+    fixtureNode("triage", "agent"),
+    ...[
+      "mail",
+      "alerts",
+      "crawl",
+      "search-web",
+      "analytics",
+      "docs-kb",
+      "issues",
+    ].map((id) => fixtureNode(id, "mcp")),
+    ...["laptop-mac", "office-mac", "build-box"].map((id) =>
+      fixtureNode(id, "sandbox", { config: { provider: "machine" } }),
+    ),
+    ...["main-sandbox", "browser-sandbox"].map((id) =>
+      fixtureNode(id, "sandbox", { config: { provider: "sandbox" } }),
+    ),
+    fixtureNode("main-workspace", "workspace"),
+    fixtureNode("browser-workspace", "workspace"),
+  ],
+  ROW_EDGES,
+  serversByNode(ROW_MCP_SERVERS),
+);
+
+const ROW_ANALYSIS = analyzeCanvasInfra(ROW_NODES, ROW_EDGES);
 
 const CONNECT_EDGES: Edge[] = [
   fixtureEdge("alpha", "box-one"),
@@ -489,7 +560,24 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="canvas-frames" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Canvas frames</h2>
-        <CanvasFramesFixture />
+        <CanvasFramesFixture
+          nodes={FRAME_NODES}
+          edges={FRAME_EDGES}
+          mcpServers={FRAME_MCP_SERVERS}
+          analysis={FRAME_ANALYSIS}
+          collapsedIds={[COLLAPSED_FIXTURE_FRAME]}
+        />
+      </section>
+
+      <section data-fixture="canvas-row" className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Canvas row of cards and frames</h2>
+        <CanvasFramesFixture
+          nodes={ROW_NODES}
+          edges={ROW_EDGES}
+          mcpServers={ROW_MCP_SERVERS}
+          analysis={ROW_ANALYSIS}
+          collapsedIds={[]}
+        />
       </section>
 
       <section data-fixture="canvas-connect" className="flex flex-col gap-2">
@@ -933,22 +1021,37 @@ function CanvasDropFixture(): React.JSX.Element {
   );
 }
 
-function CanvasFramesFixture(): React.JSX.Element {
+function CanvasFramesFixture({
+  analysis,
+  collapsedIds,
+  edges,
+  mcpServers,
+  nodes,
+}: {
+  analysis: CanvasInfraAnalysis;
+  collapsedIds: readonly string[];
+  edges: Edge[];
+  mcpServers: StageMcpServer[];
+  nodes: Node[];
+}): React.JSX.Element {
+  const { resolvedTheme } = useTheme();
+  // The server has no theme: the hydrating render stays dark, as the server drew it.
+  const light = useHydrated() && resolvedTheme === "light";
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
-    () => new Set([COLLAPSED_FIXTURE_FRAME]),
+    () => new Set(collapsedIds),
   );
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
   const graph = useMemo(
     () =>
       buildFramedGraph(
-        FRAME_NODES,
-        FRAME_EDGES,
-        FRAME_MCP_SERVERS,
+        nodes,
+        edges,
+        mcpServers,
         collapsed,
         expandedMemberId,
         null,
       ),
-    [collapsed, expandedMemberId],
+    [collapsed, edges, expandedMemberId, mcpServers, nodes],
   );
   const frames = useMemo(
     (): CanvasFramesValue => ({
@@ -959,9 +1062,9 @@ function CanvasFramesFixture(): React.JSX.Element {
         fixtureConnection("laptop-mac", Date.now(), undefined),
         fixtureConnection("office-mac", Date.now() - 3_600_000, Date.now()),
       ],
-      mcpServers: serversByNode(FRAME_MCP_SERVERS),
+      mcpServers: serversByNode(mcpServers),
       mountTargetsOf: (workspaceId) =>
-        workspaceMountTargets(FRAME_NODES, FRAME_EDGES, workspaceId),
+        workspaceMountTargets(nodes, edges, workspaceId),
       onSetWorkspaceMount: () => undefined,
       onToggleFrame: (frameId) =>
         setCollapsed((current) => {
@@ -970,17 +1073,14 @@ function CanvasFramesFixture(): React.JSX.Element {
 
           return next;
         }),
-      sandboxOrderNumbers: agreedSandboxOrderNumbers(FRAME_NODES, FRAME_EDGES),
-      workspaceOnlySandboxIds: workspaceOnlySandboxIds(
-        FRAME_NODES,
-        FRAME_EDGES,
-      ),
+      sandboxOrderNumbers: agreedSandboxOrderNumbers(nodes, edges),
+      workspaceOnlySandboxIds: workspaceOnlySandboxIds(nodes, edges),
     }),
-    [expandedMemberId],
+    [edges, expandedMemberId, mcpServers, nodes],
   );
 
   return (
-    <InfraAnalysisProvider value={FRAME_ANALYSIS}>
+    <InfraAnalysisProvider value={analysis}>
       <CanvasFramesProvider value={frames}>
         <div className="h-[30rem] w-[80rem] rounded-lg border border-border">
           <ReactFlow
@@ -988,7 +1088,7 @@ function CanvasFramesFixture(): React.JSX.Element {
             edges={graph.edges}
             nodeTypes={CANVAS_NODE_TYPES}
             edgeTypes={CANVAS_EDGE_TYPES}
-            colorMode="dark"
+            colorMode={light ? "light" : "dark"}
             connectionMode={ConnectionMode.Loose}
             fitView
             fitViewOptions={FIT_VIEW_OPTIONS}
@@ -1001,8 +1101,8 @@ function CanvasFramesFixture(): React.JSX.Element {
             proOptions={{ hideAttribution: true }}
           >
             <Background
-              bgColor="#000"
-              color="rgba(255,255,255,0.3)"
+              bgColor="var(--canvas-bg)"
+              color="var(--canvas-grid)"
               gap={GRID}
               size={2}
             />
