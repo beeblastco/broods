@@ -228,7 +228,10 @@ async function runTurn(
   let answer: DockAnswer | null = null;
   let answeredAt: number | undefined;
   let changed = false;
-  let taskId: string | undefined;
+  // An answer resumes the asking turn's task under an id the trace never shows, so it links there.
+  let taskId: string | undefined = answers
+    ? entry.snapshot.messages.findLast((m) => m.role === "assistant")?.taskId
+    : undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const commit = (urgent: boolean): void => {
     timer = undefined;
@@ -262,7 +265,7 @@ async function runTurn(
       answers,
       controller.signal,
       (id) => {
-        taskId = id;
+        if (!answers) taskId = id;
       },
     );
     try {

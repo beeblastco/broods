@@ -35,6 +35,7 @@ test("a task: link asks history again once when its run is not there yet", async
   await page.goto(`/ui-gallery?tab=tracing&q=task:${TASK_ID}`);
   await expect.poll(subscribes).toBe(1);
   await expect(page.locator(`#task-${LATE_TRACE}`)).toHaveCount(0);
+  await expect(page.getByText("Looking for this run…")).toBeVisible();
 
   await expect(page.locator(`#task-${LATE_TRACE}`)).toBeVisible({
     timeout: 15_000,

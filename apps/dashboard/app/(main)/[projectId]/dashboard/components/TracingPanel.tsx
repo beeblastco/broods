@@ -732,17 +732,18 @@ export function TracingPanel({
   );
   const remaining = groups.length - visibleGroups.length;
   const taskMissing = taskSearch && history === "loaded" && groups.length === 0;
-  const retriedRef = useRef<string | null>(null);
+  const [retriedFilter, setRetriedFilter] = useState<string | null>(null);
+  const taskWaiting = taskMissing && retriedFilter !== deferredFilter;
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- timer that asks Tempo again
   useEffect(() => {
-    if (!taskMissing || retriedRef.current === deferredFilter) return;
+    if (!taskWaiting) return;
     const timer = setTimeout(() => {
-      retriedRef.current = deferredFilter;
+      setRetriedFilter(deferredFilter);
       refresh();
     }, TASK_RETRY_MS);
 
     return () => clearTimeout(timer);
-  }, [taskMissing, deferredFilter, refresh]);
+  }, [taskWaiting, deferredFilter, refresh]);
   const loadMore = useCallback((): void => {
     if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
     else loadOlder();
@@ -1105,14 +1106,16 @@ export function TracingPanel({
           onSelect={pickTask}
           onToggleStack={toggleStack}
           emptyMessage={
-            entries.length === 0 || end.shownHistory === "loading"
-              ? emptyStreamMessage(
-                  end.shownHistory,
-                  error,
-                  "traces",
-                  "selected range",
-                )
-              : "No loaded tasks match the current filters."
+            taskWaiting
+              ? "Looking for this run…"
+              : entries.length === 0 || end.shownHistory === "loading"
+                ? emptyStreamMessage(
+                    end.shownHistory,
+                    error,
+                    "traces",
+                    "selected range",
+                  )
+                : "No loaded tasks match the current filters."
           }
           end={end}
           onLoadMore={loadMore}
