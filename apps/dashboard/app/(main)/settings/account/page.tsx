@@ -89,7 +89,7 @@ function AccountDangerPanel(): React.JSX.Element {
                 className="shrink-0 cursor-pointer"
                 onClick={() => setDialogOpen(true)}
               >
-                Delete Account
+                Delete account
               </Button>
             </div>
           )}

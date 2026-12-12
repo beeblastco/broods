@@ -1662,6 +1662,7 @@ export declare const api: {
         projectId: Id<"projects">;
         runtime?: "auto" | "lambda";
         sandbox?: string;
+        sensitive?: boolean | Array<string>;
         sha256?: string;
         sourceCode?: string;
         stageId: Id<"stages">;
@@ -3286,6 +3287,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
+          sensitive?: boolean | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3338,6 +3340,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
+          sensitive?: boolean | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3385,6 +3388,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
+          sensitive?: boolean | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3432,6 +3436,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
+          sensitive?: boolean | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3492,6 +3497,7 @@ export declare const internal: {
             projectId: Id<"projects">;
             runtime?: "auto" | "lambda";
             sandbox?: string;
+            sensitive?: boolean | Array<string>;
             sha256?: string;
             sourceCode?: string;
             stageId: Id<"stages">;
@@ -3571,7 +3577,12 @@ export declare const internal: {
           allowedTools?: Array<string>;
           bundleStorageKey?: string;
           clear?: Array<
-            "allowedTools" | "command" | "description" | "headers" | "oauth"
+            | "allowedTools"
+            | "command"
+            | "description"
+            | "headers"
+            | "oauth"
+            | "sensitive"
           >;
           command?: Array<string>;
           description?: string;
@@ -3586,6 +3597,7 @@ export declare const internal: {
           };
           runtime?: "auto" | "lambda";
           sandbox?: string;
+          sensitive?: boolean | Array<string>;
           serverId: string;
           sha256?: string;
           sourceCode?: string;
@@ -6556,6 +6568,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
+          sensitive?: boolean | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;

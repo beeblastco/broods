@@ -397,10 +397,10 @@ function RotateButton({
     setError(null);
     try {
       await onRotate();
-      setConfirming(false);
     } catch (e) {
       setError(toErrorMessage(e));
     } finally {
+      setConfirming(false);
       setRotating(false);
     }
   }

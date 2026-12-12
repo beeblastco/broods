@@ -9,7 +9,7 @@ import {
   DataTableHeader,
   DataTableRow,
 } from "@/app/components/DataTable";
-import { EmptyState } from "@/app/components/EmptyState";
+import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { StatusWord } from "@/app/components/StatusDot";
 import { Toolbar } from "@/app/components/Toolbar";
@@ -77,7 +77,15 @@ export function SandboxSnapshotsTable({
     return (
       <EmptyState
         title="No snapshots yet."
-        detail="Capture one from a running instance's detail panel, or publish a curated image."
+        detail={
+          <>
+            Capture one from a running{" "}
+            <PageLink href={`/${projectId}/sandbox`}>
+              instance&apos;s detail panel
+            </PageLink>
+            , or publish a curated image.
+          </>
+        }
       />
     );
   }

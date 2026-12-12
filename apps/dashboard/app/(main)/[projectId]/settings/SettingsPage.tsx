@@ -22,6 +22,9 @@ function PanelLoading(): React.JSX.Element {
 
 // `loading` gives each its own Suspense boundary instead of the route's loading.tsx.
 // Turbopack reads the options statically, so each call spells them out.
+// Tabs framed as tables, like Keys, take the wide column.
+const TABLE_TABS = new Set(["keys", "variables", "webhooks", "policies"]);
+
 const EnvironmentVariablesPanel = dynamic(loadEnvironmentVariablesPanel, {
   loading: PanelLoading,
 });
@@ -71,7 +74,7 @@ export function SettingsPage(): React.JSX.Element {
       <div
         className={cn(
           "mx-auto w-full px-6 pt-6 pb-12",
-          tab.id === "keys" ? "max-w-6xl" : "max-w-2xl",
+          TABLE_TABS.has(tab.id) ? "max-w-6xl" : "max-w-2xl",
         )}
       >
         {renderPanel()}

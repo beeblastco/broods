@@ -37,6 +37,7 @@ import { queuedFollowup } from "./queued-followup.ts";
 import { refusedKeys } from "./refused-keys.ts";
 import { runToken } from "./run-token.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
+import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
 import { stageDelete } from "./stage-delete.ts";
 import { statusReadHandback } from "./status-read-handback.ts";
@@ -111,6 +112,7 @@ export const verifyCases: readonly VerifyCase[] = [
   modelTimeout,
   refusedKeys,
   mcpHeaderEnv,
+  sensitiveMcp,
   workToolWebhooks,
   webhookHandshake,
   connections,

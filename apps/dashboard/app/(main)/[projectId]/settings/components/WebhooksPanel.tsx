@@ -1,31 +1,55 @@
 "use client";
 
 // Edits write straight to `config.hooks.webhooks`, the agent config the harness delivers from.
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCell,
+  DataTableFooter,
+  DataTableHead,
+  DataTableHeader,
+  DataTableRow,
+} from "@/app/components/DataTable";
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
+import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { IconTooltip } from "@/app/components/IconTooltip";
+import { SearchInput } from "@/app/components/SearchInput";
 import { SecretInput } from "@/app/components/SecretInput";
-import { Section } from "@/app/components/Section";
+import { useShortcut } from "@/app/components/ShortcutProvider";
+import { Toolbar } from "@/app/components/Toolbar";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
-import { useOrgRole } from "@/app/hooks/useOrgRole";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/app/components/ui/dialog";
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/app/components/ui/select";
+import { useListState } from "@/app/hooks/useListState";
+import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { analytics } from "@/app/lib/analytics";
 import { toErrorMessage } from "@/app/lib/errors";
 import { NOT_BLANK } from "@/app/lib/notBlank";
+import type { SortKey } from "@/app/lib/tableState";
 import { cn } from "@/app/lib/utils";
 import { applyWebhookEnabledToggle } from "@/app/lib/webhooksOptimistic";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import { Plus, Trash2 } from "lucide-react";
-import { analytics } from "@/app/lib/analytics";
-import { useId, useState } from "react";
-
-interface Props {
-  projectId: Id<"projects">;
-  stageId: Id<"stages"> | null;
-}
+import { useId, useMemo, useState } from "react";
 
 type AgentWebhooks = {
   agentConfigId: Id<"agentConfigs">;
@@ -39,11 +63,31 @@ type AgentWebhooks = {
   }>;
 };
 
+type WebhookRow = AgentWebhooks["webhooks"][number] & {
+  agentConfigId: Id<"agentConfigs">;
+  agentName: string;
+};
+
+type Column = "agent" | "url" | "status";
+
 type PendingWebhookDelete = {
   agentConfigId: Id<"agentConfigs">;
   index: number;
   url: string;
 };
+
+const NO_FIELDS: readonly never[] = [];
+
+const SORT_KEY: Record<Column, (webhook: WebhookRow) => SortKey> = {
+  agent: (webhook) => webhook.agentName,
+  url: (webhook) => webhook.url ?? null,
+  status: (webhook) => (webhook.enabled ? 1 : 0),
+};
+
+interface Props {
+  projectId: Id<"projects">;
+  stageId: Id<"stages"> | null;
+}
 
 export function WebhooksPanel({
   projectId,
@@ -54,6 +98,24 @@ export function WebhooksPanel({
     api.webhooks.listAgentWebhooks,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
   ) as AgentWebhooks[] | undefined;
+  const rows = useMemo(
+    () =>
+      (agents ?? []).flatMap((agent) =>
+        agent.webhooks.map((webhook) => ({
+          ...webhook,
+          agentConfigId: agent.agentConfigId,
+          agentName: agent.agentName,
+        })),
+      ),
+    [agents],
+  );
+  const list = useListState({
+    rows: rows,
+    fields: NO_FIELDS,
+    initialSort: { column: "agent", dir: "asc" },
+    sortKey: SORT_KEY,
+    text: webhookText,
+  });
 
   const setEnabled = useMutation(
     api.webhooks.setAgentWebhookEnabled,
@@ -61,11 +123,14 @@ export function WebhooksPanel({
   const removeWebhook = useMutation(api.webhooks.removeAgentWebhook);
   const [toggleError, setToggleError] = useState<string | null>(null);
 
-  const [addingFor, setAddingFor] = useState<Id<"agentConfigs"> | null>(null);
+  const [adding, setAdding] = useState(false);
+  const canAdd = canWrite && (agents?.length ?? 0) > 0;
 
   const [deletingWebhook, setDeletingWebhook] =
     useState<PendingWebhookDelete | null>(null);
   const [isDeletingWebhook, setIsDeletingWebhook] = useState(false);
+
+  useShortcut("table.create", () => canAdd && setAdding(true));
 
   async function handleToggleWebhook(
     agentConfigId: Id<"agentConfigs">,
@@ -123,175 +188,195 @@ export function WebhooksPanel({
     }
   }
 
-  if (!stageId) {
-    return (
-      <Section description="Outbound event webhooks delivered to your services.">
-        <p className="text-sm text-muted-foreground">
-          Select a stage to view its webhooks.
-        </p>
-      </Section>
-    );
+  if (agents === undefined && stageId) {
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
-    <>
-      <Section description="Outbound event webhooks delivered to your services. Each agent can register several. Add one, toggle it active or inactive, or remove it. (Webhooks defined in code via the SDK resolve their URL/secret from environment variables.)">
-        {agents === undefined && (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        )}
-        {agents && agents.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            No agents in this stage yet.
-          </p>
-        )}
-
-        {/* The pill flips optimistically and snaps back on rejection; this says why. */}
-        {toggleError && (
-          <p role="alert" className="text-sm text-destructive">
-            {toggleError}
-          </p>
-        )}
-
-        <div className="grid gap-6">
-          {agents?.map((agent) => (
-            <div key={agent.agentConfigId} className="grid gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex min-w-0 items-center gap-2">
-                  <DitherAvatarSVG
-                    seed={agent.agentName}
-                    size={20}
-                    className="shrink-0"
-                  />
-                  <span className="truncate text-sm font-medium text-foreground">
-                    {agent.agentName}
+    <section className="grid gap-2">
+      <div>
+        <h2 className="text-sm font-semibold">Webhooks</h2>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Outbound events delivered to your services. Webhooks defined in the
+          SDK read their URL and secret from environment variables.
+        </p>
+      </div>
+      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+        <Toolbar>
+          <SearchInput
+            value={list.query}
+            onChange={list.setQuery}
+            fields={NO_FIELDS}
+            placeholder="Search webhooks"
+          />
+          {canWrite && (
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              disabled={!canAdd}
+              title={canAdd ? undefined : "Add an agent to this stage first"}
+              onClick={() => setAdding(true)}
+            >
+              <Plus className="size-4" />
+              New webhook
+            </Button>
+          )}
+        </Toolbar>
+        <DataTable>
+          <DataTableHeader>
+            <tr>
+              <DataTableHead sort={list.sortFor("agent")}>Agent</DataTableHead>
+              <DataTableHead sort={list.sortFor("url")}>URL</DataTableHead>
+              <DataTableHead>Events</DataTableHead>
+              <DataTableHead>Signing secret</DataTableHead>
+              <DataTableHead sort={list.sortFor("status")}>
+                Status
+              </DataTableHead>
+              <DataTableHead align="right" />
+            </tr>
+          </DataTableHeader>
+          <DataTableBody>
+            {list.shown.map((webhook) => (
+              <DataTableRow key={`${webhook.agentConfigId}:${webhook.index}`}>
+                <DataTableCell className="font-medium">
+                  <span className="inline-flex items-center gap-2">
+                    <DitherAvatarSVG
+                      seed={webhook.agentName}
+                      size={16}
+                      className="shrink-0"
+                    />
+                    {webhook.agentName}
                   </span>
-                </span>
-                {canWrite && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    tone="muted"
-                    className="h-7 shrink-0 cursor-pointer text-xs"
+                </DataTableCell>
+                <DataTableCell title={webhook.url}>
+                  <span className="block max-w-80 truncate">
+                    {webhook.url || (
+                      <span className="text-muted-foreground">
+                        (no URL set)
+                      </span>
+                    )}
+                  </span>
+                </DataTableCell>
+                <DataTableCell>
+                  <span className="flex flex-wrap gap-1">
+                    {(webhook.events.length > 0
+                      ? webhook.events
+                      : ["all events"]
+                    ).map((event) => (
+                      <Badge
+                        key={event}
+                        variant="secondary"
+                        className="text-xs"
+                      >
+                        {event}
+                      </Badge>
+                    ))}
+                  </span>
+                </DataTableCell>
+                <DataTableCell muted>
+                  {webhook.hasSecret ? "set" : "—"}
+                </DataTableCell>
+                <DataTableCell>
+                  <button
+                    type="button"
+                    disabled={!canWrite}
                     onClick={() =>
-                      setAddingFor(
-                        addingFor === agent.agentConfigId
-                          ? null
-                          : agent.agentConfigId,
+                      void handleToggleWebhook(
+                        webhook.agentConfigId,
+                        webhook.index,
+                        !webhook.enabled,
                       )
                     }
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
+                      canWrite ? "cursor-pointer" : "cursor-not-allowed",
+                      webhook.enabled
+                        ? "bg-success/15 text-success hover:bg-success/25"
+                        : "bg-destructive/15 text-destructive hover:bg-destructive/25",
+                    )}
+                    title={
+                      !canWrite
+                        ? webhook.enabled
+                          ? "Active"
+                          : "Inactive"
+                        : webhook.enabled
+                          ? "Active, click to disable"
+                          : "Inactive, click to enable"
+                    }
                   >
-                    <Plus className="size-3.5" />
-                    Add webhook
-                  </Button>
-                )}
-              </div>
-
-              {agent.webhooks.length === 0 &&
-                addingFor !== agent.agentConfigId && (
-                  <p className="text-xs text-muted-foreground">
-                    No webhooks configured.
-                  </p>
-                )}
-
-              {agent.webhooks.map((webhook) => {
-                const key = `${agent.agentConfigId}:${webhook.index}`;
-
-                return (
-                  <div
-                    key={key}
-                    className="grid gap-1.5 border-t border-border/60 pt-2 first:border-t-0 first:pt-0"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                        {webhook.url || "(no URL set)"}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!canWrite}
+                    <span
+                      className={cn(
+                        "size-1.5 rounded-full",
+                        webhook.enabled ? "bg-success" : "bg-destructive",
+                      )}
+                    />
+                    {webhook.enabled ? "Active" : "Inactive"}
+                  </button>
+                </DataTableCell>
+                <DataTableCell align="right">
+                  {canWrite && (
+                    <IconTooltip label="Remove webhook">
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        tone="muted-destructive"
+                        className="cursor-pointer"
                         onClick={() =>
-                          void handleToggleWebhook(
-                            agent.agentConfigId,
-                            webhook.index,
-                            !webhook.enabled,
-                          )
-                        }
-                        className={cn(
-                          "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
-                          canWrite ? "cursor-pointer" : "cursor-not-allowed",
-                          webhook.enabled
-                            ? "bg-success/15 text-success hover:bg-success/25"
-                            : "bg-destructive/15 text-destructive hover:bg-destructive/25",
-                        )}
-                        title={
-                          webhook.enabled
-                            ? "Active, click to disable"
-                            : "Inactive, click to enable"
+                          setDeletingWebhook({
+                            agentConfigId: webhook.agentConfigId,
+                            index: webhook.index,
+                            url: webhook.url ?? "webhook",
+                          })
                         }
                       >
-                        <span
-                          className={cn(
-                            "size-1.5 rounded-full",
-                            webhook.enabled ? "bg-success" : "bg-destructive",
-                          )}
-                        />
-                        {webhook.enabled ? "Active" : "Inactive"}
-                      </button>
-                      {canWrite && (
-                        <IconTooltip label="Remove webhook">
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            tone="muted-destructive"
-                            className="shrink-0 cursor-pointer"
-                            onClick={() =>
-                              setDeletingWebhook({
-                                agentConfigId: agent.agentConfigId,
-                                index: webhook.index,
-                                url: webhook.url ?? "webhook",
-                              })
-                            }
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </IconTooltip>
-                      )}
-                    </div>
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </IconTooltip>
+                  )}
+                </DataTableCell>
+              </DataTableRow>
+            ))}
+          </DataTableBody>
+        </DataTable>
+        {!stageId ? (
+          <EmptyState title="Select a stage to view its webhooks." />
+        ) : agents && agents.length === 0 ? (
+          <EmptyState
+            title="No agents in this stage yet."
+            detail={
+              <>
+                Add one on the{" "}
+                <PageLink href={`/${projectId}`}>Architecture canvas</PageLink>.
+              </>
+            }
+          />
+        ) : (
+          list.shown.length === 0 && (
+            <EmptyState
+              title={
+                rows.length === 0
+                  ? "No webhooks configured."
+                  : "No webhooks match the search."
+              }
+            />
+          )
+        )}
+        <DataTableFooter
+          shown={list.shown.length}
+          total={rows.length}
+          noun={["webhook", "webhooks"]}
+        />
+      </div>
+      {/* The pill flips optimistically and snaps back on rejection; this says why. */}
+      {toggleError && (
+        <p role="alert" className="text-xs text-destructive">
+          {toggleError}
+        </p>
+      )}
 
-                    {webhook.hasSecret && (
-                      <code className="font-mono text-xs text-muted-foreground">
-                        signing secret set
-                      </code>
-                    )}
-
-                    <div className="flex flex-wrap gap-1">
-                      {(webhook.events.length > 0
-                        ? webhook.events
-                        : ["all events"]
-                      ).map((event) => (
-                        <Badge
-                          key={event}
-                          variant="secondary"
-                          className="text-xs"
-                        >
-                          {event}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {addingFor === agent.agentConfigId && (
-                <AddWebhookForm
-                  agentConfigId={agent.agentConfigId}
-                  onDone={() => setAddingFor(null)}
-                />
-              )}
-            </div>
-          ))}
-        </div>
-      </Section>
-
+      {adding && agents && agents.length > 0 && (
+        <AddWebhookDialog agents={agents} onClose={() => setAdding(false)} />
+      )}
       {deletingWebhook && (
         <DeleteConfirmDialog
           open={deletingWebhook !== null}
@@ -305,18 +390,19 @@ export function WebhooksPanel({
           isDeleting={isDeletingWebhook}
         />
       )}
-    </>
+    </section>
   );
 }
 
-function AddWebhookForm({
-  agentConfigId,
-  onDone,
+function AddWebhookDialog({
+  agents,
+  onClose,
 }: {
-  agentConfigId: Id<"agentConfigs">;
-  onDone: () => void;
+  agents: AgentWebhooks[];
+  onClose: () => void;
 }): React.JSX.Element {
   const addWebhook = useMutation(api.webhooks.addAgentWebhook);
+  const [agentConfigId, setAgentConfigId] = useState(agents[0].agentConfigId);
   const [url, setUrl] = useState("");
   const [secret, setSecret] = useState("");
   const [events, setEvents] = useState("");
@@ -344,7 +430,7 @@ function AddWebhookForm({
           has_event_filter: eventFilter.length > 0,
         });
       });
-      onDone();
+      onClose();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -353,80 +439,148 @@ function AddWebhookForm({
   }
 
   return (
-    <form
-      className="grid gap-2 border-t border-border/60 pt-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void handleSave();
-      }}
-    >
-      <Label htmlFor={`${fieldId}-url`} variant="muted" className="text-xs">
-        Webhook URL{" "}
-        <span aria-hidden="true" className="text-destructive">
-          *
-        </span>
-      </Label>
-      <Input
-        id={`${fieldId}-url`}
-        type="url"
-        required={true}
-        value={url}
-        onChange={(e) => setUrl(e.target.value)}
-        placeholder="https://your-service.example/hooks"
-        className="text-sm"
-        // oxlint-disable-next-line jsx-a11y/no-autofocus -- opened by the user's Add click
-        autoFocus
-      />
-      <Label htmlFor={`${fieldId}-secret`} variant="muted" className="text-xs">
-        Signing secret{" "}
-        <span aria-hidden="true" className="text-destructive">
-          *
-        </span>
-      </Label>
-      <SecretInput
-        id={`${fieldId}-secret`}
-        noun="secret"
-        required={true}
-        pattern={NOT_BLANK}
-        value={secret}
-        onChange={(e) => setSecret(e.target.value)}
-        placeholder="HMAC signing secret"
-        className="text-sm"
-      />
-      <Label htmlFor={`${fieldId}-events`} variant="muted" className="text-xs">
-        Events
-      </Label>
-      <Input
-        id={`${fieldId}-events`}
-        value={events}
-        onChange={(e) => setEvents(e.target.value)}
-        placeholder="Comma-separated, blank = all (e.g. agent.started, agent.finished)"
-        className="text-sm"
-      />
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
-      <div className="flex items-center gap-2">
-        <Button
-          type="submit"
-          size="sm"
-          className={busy ? "cursor-not-allowed" : "cursor-pointer"}
-          disabled={busy}
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>New webhook</DialogTitle>
+          <DialogDescription>
+            Signed with the secret, sent on each matching event.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-3 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSave();
+          }}
         >
-          {busy ? "Adding…" : "Add webhook"}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="cursor-pointer"
-          onClick={onDone}
-        >
-          Cancel
-        </Button>
-      </div>
-    </form>
+          <div className="grid gap-1">
+            <Label
+              htmlFor={`${fieldId}-agent`}
+              variant="muted"
+              className="text-xs"
+            >
+              Agent
+            </Label>
+            <Select
+              items={agents.map((agent) => ({
+                label: agent.agentName,
+                value: agent.agentConfigId,
+              }))}
+              value={agentConfigId}
+              onValueChange={(value) => {
+                const picked = agents.find(
+                  (agent) => agent.agentConfigId === value,
+                );
+                if (picked) setAgentConfigId(picked.agentConfigId);
+              }}
+            >
+              <SelectTrigger
+                id={`${fieldId}-agent`}
+                className="w-full cursor-pointer"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {agents.map((agent) => (
+                  <SelectItem
+                    key={agent.agentConfigId}
+                    value={agent.agentConfigId}
+                    className="cursor-pointer"
+                  >
+                    {agent.agentName}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-1">
+            <Label
+              htmlFor={`${fieldId}-url`}
+              variant="muted"
+              className="text-xs"
+            >
+              Webhook URL{" "}
+              <span aria-hidden="true" className="text-destructive">
+                *
+              </span>
+            </Label>
+            <Input
+              id={`${fieldId}-url`}
+              type="url"
+              required={true}
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://your-service.example/hooks"
+            />
+          </div>
+          <div className="grid gap-1">
+            <Label
+              htmlFor={`${fieldId}-secret`}
+              variant="muted"
+              className="text-xs"
+            >
+              Signing secret{" "}
+              <span aria-hidden="true" className="text-destructive">
+                *
+              </span>
+            </Label>
+            <SecretInput
+              id={`${fieldId}-secret`}
+              noun="secret"
+              required={true}
+              pattern={NOT_BLANK}
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+              placeholder="HMAC signing secret"
+            />
+          </div>
+          <div className="grid gap-1">
+            <Label
+              htmlFor={`${fieldId}-events`}
+              variant="muted"
+              className="text-xs"
+            >
+              Events
+            </Label>
+            <Input
+              id={`${fieldId}-events`}
+              value={events}
+              onChange={(e) => setEvents(e.target.value)}
+              placeholder="Comma-separated, blank = all (e.g. agent.started, agent.finished)"
+            />
+          </div>
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={busy}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              className={busy ? "cursor-not-allowed" : "cursor-pointer"}
+              disabled={busy}
+            >
+              {busy ? "Adding…" : "Add webhook"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
+}
+
+function webhookText(webhook: WebhookRow): string {
+  return `${webhook.agentName} ${webhook.url ?? ""} ${webhook.events.join(" ")}`;
 }

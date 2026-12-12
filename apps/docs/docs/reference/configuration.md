@@ -299,17 +299,18 @@ export const myAgent = defineAgent({
 
 An MCP server whose tools the agent sees as `<name>__<tool>`. Give exactly one of `url`, `handler` or `sandbox`. See [Tools](../guides/tools.md).
 
-| Field          | Description                                                                                                                                                                                 |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`         | 1 to 32 lowercase letters, digits or hyphens, starting with a letter                                                                                                                        |
-| `url`          | External server over stateless HTTP. Public host, no redirects                                                                                                                              |
-| `handler`      | Hosted server built with `createMcpHandler` from `@modelcontextprotocol/server`, bundled by the CLI                                                                                         |
-| `sandbox`      | A `machine` sandbox whose daemon runs the stdio server of the same name, or a persistent `lambda` sandbox                                                                                   |
-| `command`      | Argv of the stdio server, such as `["obscura", "mcp"]`. Required on a `lambda` sandbox                                                                                                      |
-| `headers`      | Request headers. A credential header must be a `${NAME}` ref, optionally after a scheme: `"Bearer ${NAME}"`, `"${NAME}"`                                                                    |
-| `oauth`        | `{ clientId, clientSecret, refreshToken, tokenUrl? }` for expiring tokens. No Authorization header alongside                                                                                |
-| `allowedTools` | Tools to register. Omit for all                                                                                                                                                             |
-| `runtime`      | `handler` only. `"auto"` (default) runs it on Cloudflare Workers when it builds for them; `"lambda"` never. See [Where a hosted server runs](../guides/tools.md#where-a-hosted-server-runs) |
+| Field          | Description                                                                                                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`         | 1 to 32 lowercase letters, digits or hyphens, starting with a letter                                                                                                                                      |
+| `url`          | External server over stateless HTTP. Public host, no redirects                                                                                                                                            |
+| `handler`      | Hosted server built with `createMcpHandler` from `@modelcontextprotocol/server`, bundled by the CLI                                                                                                       |
+| `sandbox`      | A `machine` sandbox whose daemon runs the stdio server of the same name, or a persistent `lambda` sandbox                                                                                                 |
+| `command`      | Argv of the stdio server, such as `["obscura", "mcp"]`. Required on a `lambda` sandbox                                                                                                                    |
+| `headers`      | Request headers. A credential header must be a `${NAME}` ref, optionally after a scheme: `"Bearer ${NAME}"`, `"${NAME}"`                                                                                  |
+| `oauth`        | `{ clientId, clientSecret, refreshToken, tokenUrl? }` for expiring tokens. No Authorization header alongside                                                                                              |
+| `allowedTools` | Tools to register. Omit for all                                                                                                                                                                           |
+| `sensitive`    | `true`, or a list of tool names. A run that calls one traces metadata only from then on, with each input and output replaced by a hash. See [Sensitive tools](../guides/observability.md#sensitive-tools) |
+| `runtime`      | `handler` only. `"auto"` (default) runs it on Cloudflare Workers when it builds for them; `"lambda"` never. See [Where a hosted server runs](../guides/tools.md#where-a-hosted-server-runs)               |
 
 ```ts
 export const search = defineMcp({

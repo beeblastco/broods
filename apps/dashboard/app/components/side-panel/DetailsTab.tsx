@@ -1,5 +1,6 @@
 "use client";
 
+import { PageLink } from "@/app/components/EmptyState";
 import { CopyButton } from "@/app/components/CopyButton";
 import { ChannelsSection } from "@/app/components/side-panel/ChannelsSection";
 import {
@@ -8,14 +9,6 @@ import {
 } from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/app/components/ui/dialog";
 import { Input } from "@/app/components/ui/input";
 import {
   Select,
@@ -45,7 +38,7 @@ import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
-import { Eye, EyeOff, KeyRound, RefreshCw, Wifi } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Wifi } from "lucide-react";
 import Link from "next/link";
 import { useId, useRef, useState } from "react";
 
@@ -99,7 +92,6 @@ export function DetailsTab({
   onSaveName,
   onUpdateOutputFormat,
   onGenerateKey,
-  onRotateKey,
   isSavingKey,
   selectedProvider,
   onSaveModelSettings,
@@ -119,7 +111,6 @@ export function DetailsTab({
   onSaveName: () => Promise<void>;
   onUpdateOutputFormat?: (outputFormat: Record<string, unknown> | null) => void;
   onGenerateKey?: () => Promise<boolean>;
-  onRotateKey?: () => Promise<boolean>;
   isSavingKey?: boolean;
   selectedProvider: AgentProvider;
   onSaveModelSettings?: (next: {
@@ -144,8 +135,6 @@ export function DetailsTab({
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
   const [showApiKey, setShowApiKey] = useState(false);
-  const [rotateOpen, setRotateOpen] = useState(false);
-  const [rotateError, setRotateError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<{
     section: SaveSection;
     message: string;
@@ -153,7 +142,7 @@ export function DetailsTab({
   const [syncedApiKey, setSyncedApiKey] = useState(deploymentApiKey);
   if (deploymentApiKey !== syncedApiKey) {
     setSyncedApiKey(deploymentApiKey);
-    setShowApiKey(Boolean(deploymentApiKey));
+    setShowApiKey(false);
   }
   const [outputSchemaText, setOutputSchemaText] = useState("");
   const [hasEditedOutputSchema, setHasEditedOutputSchema] = useState(false);
@@ -705,23 +694,8 @@ export function DetailsTab({
             )}
 
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <SectionHeader>Runtime Key</SectionHeader>
-                {canWrite && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    tone="muted"
-                    className="h-6 cursor-pointer text-2xs"
-                    disabled={isSavingKey}
-                    onClick={() => setRotateOpen(true)}
-                  >
-                    <RefreshCw className="size-3" />
-                    {isSavingKey ? "Rotating…" : "Rotate"}
-                  </Button>
-                )}
-              </div>
-              {deploymentApiKey ? (
+              <SectionHeader>Runtime key</SectionHeader>
+              {deploymentApiKey && (
                 <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
                   <code className="flex-1 text-xs text-foreground break-all">
                     {showApiKey ? deploymentApiKey : "\u2022".repeat(20)}
@@ -744,11 +718,17 @@ export function DetailsTab({
                   </Button>
                   <CopyButton value={deploymentApiKey} label="runtime key" />
                 </div>
-              ) : (
-                <p className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
-                  Loading the encrypted runtime key…
-                </p>
               )}
+              <p className="text-xs text-muted-foreground">
+                {deploymentApiKey
+                  ? "Copy it now. "
+                  : "One per stage, shared by its agents. "}
+                See or rotate it on{" "}
+                <PageLink href={`/${projectId}/dashboard?tab=api-key`}>
+                  Runtime key
+                </PageLink>
+                .
+              </p>
             </div>
           </div>
         )}
@@ -916,60 +896,6 @@ export function DetailsTab({
           />
         </>
       )}
-
-      <Dialog
-        open={rotateOpen}
-        onOpenChange={(open) => {
-          setRotateOpen(open);
-          if (!open) setRotateError(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Rotate the runtime key?</DialogTitle>
-            <DialogDescription>
-              This key is stage-wide. Every agent, channel webhook, and SDK
-              client authenticating with the current key stops working the
-              moment it is rotated, until you redeploy them with the new one.
-              The old key cannot be recovered.
-            </DialogDescription>
-          </DialogHeader>
-          {rotateError && (
-            <p
-              role="alert"
-              className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
-            >
-              {rotateError}
-            </p>
-          )}
-          <DialogFooter showCloseButton>
-            <Button
-              variant="destructive"
-              className="cursor-pointer disabled:cursor-not-allowed"
-              disabled={isSavingKey}
-              onClick={async () => {
-                setRotateError(null);
-                try {
-                  // Close only once rotated, or the user redeploys with a key that never changed.
-                  const rotated = await onRotateKey?.();
-                  if (rotated === false) {
-                    setRotateError(
-                      "This stage is not ready to issue a key yet. Save the agent first, then rotate.",
-                    );
-
-                    return;
-                  }
-                  setRotateOpen(false);
-                } catch (err) {
-                  setRotateError(toErrorMessage(err));
-                }
-              }}
-            >
-              {isSavingKey ? "Rotating…" : "Rotate key"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

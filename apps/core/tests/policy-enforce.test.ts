@@ -287,6 +287,28 @@ describe("agent policy enforce mode", () => {
     }
   });
 
+  it("keeps a hidden tool's input out of the decision log", async () => {
+    const approval = await createPolicyToolApproval(
+      agentConfig(),
+      { accountId: "acct_1", agentId: "agent_1" },
+      [],
+      { hidesInput: (toolName): boolean => toolName === "bash" },
+    );
+    const write = spyOn(process.stdout, "write").mockImplementation(
+      (): boolean => true,
+    );
+    let logged = "";
+    try {
+      await approval!(toolCallEvent);
+      logged = write.mock.calls.map(([line]) => String(line)).join("");
+    } finally {
+      write.mockRestore();
+    }
+
+    expect(logged).toContain("Agent policy denied bash");
+    expect(logged).not.toContain("rm -rf");
+  });
+
   it("sends the OPA_API_TOKEN bearer header on evaluations", () => {
     expect(seenAuthHeaders.length).toBeGreaterThan(0);
     expect(seenAuthHeaders).toEqual(

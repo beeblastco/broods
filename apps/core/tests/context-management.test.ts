@@ -1971,6 +1971,103 @@ describe("auto-compaction after a turn", () => {
     }
   });
 
+  it("keeps a sensitive conversation sensitive through its summary", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const rows = userRows(3);
+    rows[1] = { ...rows[1]!, event: { ...rows[1]!.event, sensitive: true } };
+    const history = await stubHistory(rows);
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: { sensitive?: true }[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event));
+
+      return ["cursor"];
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession(compactingAgentConfig);
+      await session.compactConversation("");
+
+      expect(session.holdsSensitiveContent).toBe(true);
+      expect(stored.map((event) => event.sensitive)).toEqual([true]);
+    } finally {
+      runtime.mutate = originalMutate;
+      history.restore();
+    }
+  });
+
+  it("holds sensitive content on a turn whose history has a marked row", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const rows = userRows(2);
+    const plain = await stubHistory(rows);
+    const unmarked = await newSession({});
+    await unmarked.createTurnContext().finally(plain.restore);
+    rows[0] = { ...rows[0]!, event: { ...rows[0]!.event, sensitive: true } };
+    const marked = await stubHistory(rows);
+    const session = await newSession({});
+    await session.createTurnContext().finally(marked.restore);
+
+    expect(unmarked.holdsSensitiveContent).toBe(false);
+    expect(session.holdsSensitiveContent).toBe(true);
+  });
+
+  it("marks what a session stores only once it holds sensitive content", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: { sensitive?: true }[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event));
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession({});
+      await session.persistModelMessages([{ role: "user", content: "hi" }]);
+      session.holdsSensitiveContent = true;
+      await session.persistModelMessages([{ role: "user", content: "and" }]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    expect(stored.map((event) => event.sensitive)).toEqual([undefined, true]);
+  });
+
+  it("holds sensitive content once it stores a message marked sensitive", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: { sensitive?: true; message: unknown }[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event));
+
+      return null;
+    }) as typeof runtime.mutate;
+    const session = await newSession({});
+    try {
+      await session.persistModelMessages([
+        { role: "user", content: "a late answer", sensitive: true },
+      ]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    expect(session.holdsSensitiveContent).toBe(true);
+    expect(stored).toEqual([
+      expect.objectContaining({
+        sensitive: true,
+        message: { role: "user", content: "a late answer" },
+      }),
+    ]);
+  });
+
   it("leaves a conversation that is never stored alone", async () => {
     const { Session } = await import("../src/harness/session.ts");
     const ephemeral = new Session({

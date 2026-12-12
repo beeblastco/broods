@@ -323,19 +323,32 @@ private def mcpBundleStorageKey (call : Json) : Prog Json :=
   pure (toJson
     s!"account-mcp/{encodeUriComponent (text (Twin.callArg call 0))}/bundles/{text (Twin.callArg call 1)}.mjs")
 
-private def normalizeAllowedTools (call : Json) : Prog Json := do
+private def normalizeToolNames (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
+  let fieldName := text (Twin.callArg call 1)
+  let shapeError := if fieldName == "sensitive"
+    then "sensitive must be a boolean or an array of tool names"
+    else "allowedTools must be an array of tool names"
   match value with
   | .arr items =>
-    refuseIf (items.any (!Js.isStr ·)) "allowedTools must be an array of tool names"
-    refuseIf (items.size > 256) "allowedTools must list at most 256 tools"
+    refuseIf (items.any (!Js.isStr ·)) shapeError
+    refuseIf (items.size > 256) s!"{fieldName} must list at most 256 tools"
     for item in items.toList do
       let name := text item
       let good := !name.isEmpty && jsLength name <= 128 &&
         name.all (fun c => isAlnum c || c == '_' || c == '.' || c == '-')
-      refuseIf (!good) s!"allowedTools entries must match {toolNamePattern}: {name}"
+      refuseIf (!good) s!"{fieldName} entries must match {toolNamePattern}: {name}"
     return value
-  | _ => failClient "allowedTools must be an array of tool names"
+  | _ => failClient shapeError
+
+private def normalizeSensitive (call : Json) : Prog Json := do
+  let value := field (Twin.callArg call 0) "sensitive"
+  if nil value then return Twin.undefinedJson
+  let normalized ← match value with
+    | .bool _ => pure value
+    | _ => Prog.effect "normalizeToolNames" [value, toJson "sensitive"]
+  Prog.setState "args.1.sensitive" normalized
+  return Twin.undefinedJson
 
 private def normalizeBundle (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
@@ -881,7 +894,7 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/objects.ts#remapKeys" remapKeys,
    Twin.traced (mcp ++ "assertMcpRow") assertMcpRow,
    Twin.traced (mcp ++ "mcpBundleStorageKey") mcpBundleStorageKey,
-   Twin.traced (mcp ++ "normalizeAllowedTools") normalizeAllowedTools,
+   Twin.traced (mcp ++ "normalizeToolNames") normalizeToolNames,
    Twin.traced (mcp ++ "normalizeBundle") normalizeBundle,
    Twin.traced (mcp ++ "normalizeCommand") normalizeCommand,
    Twin.traced (mcp ++ "normalizeDescription") normalizeDescription,
@@ -890,6 +903,7 @@ def twins : List Spec.Twin :=
    Twin.traced (mcp ++ "normalizeUrl") normalizeUrl,
    Twin.traced (mcp ++ "normalizeConnection") normalizeConnection,
    Twin.traced (mcp ++ "normalizeOauth") normalizeOauth,
+   Twin.traced (mcp ++ "normalizeSensitive") normalizeSensitive,
    Twin.traced (forwarder ++ "otlpAttributes") otlpAttributes,
    Twin.traced (forwarder ++ "redact") redact,
    Twin.traced "apps/core/src/harness/mcp/client.ts#principalHeaders" principalHeaders,

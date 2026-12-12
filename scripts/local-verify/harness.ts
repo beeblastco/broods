@@ -130,6 +130,8 @@ export async function connectMachine(
     /** Returns what the daemon connects with; the account key when left out. */
     credential?: (sandboxId: string) => Promise<string>;
     envVars?: Record<string, string>;
+    /** A `.mcp.json` whose stdio servers the daemon serves. */
+    mcpFile?: string;
     timeout?: number;
   },
 ): Promise<MachineConnection> {
@@ -154,6 +156,7 @@ export async function connectMachine(
     log: (line: string): void => {
       output += `${line}\n`;
     },
+    ...(options.mcpFile ? { mcpFile: options.mcpFile } : {}),
     sandbox: options.name,
     signal: controller.signal,
   }).catch((error: unknown): void => {

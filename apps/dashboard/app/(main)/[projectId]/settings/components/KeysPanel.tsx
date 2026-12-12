@@ -170,7 +170,7 @@ function RuntimeKeysTable({
           One per stage. Agents and the SDK run with these.
         </p>
       </div>
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <DataTable>
           <DataTableHeader>
             <tr>
@@ -314,7 +314,7 @@ function ApiKeysTable({
           Made by people, for deploys and integrations. Each reaches one stage.
         </p>
       </div>
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <Toolbar>
           <SearchInput
             value={list.query}

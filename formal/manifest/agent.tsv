@@ -26,6 +26,7 @@ apps/core/src/harness/session.ts	decision	open	Spec.Agent.Model		Projection and 
 apps/core/src/harness/skills.ts	decision	open			Remaining: complete function-level model and exported replay; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/subagents.ts	decision	open	Spec.Agent.Model		Principal/trigger/flag inheritance and caps modelled; remaining: complete coordinator dispatch/resume/message/outbox/detach/recovery state machine and exported replay.
 apps/core/src/harness/tool-execute.ts	decision	open			Remaining: complete function-level model and exported replay; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/trace-content.ts	decision	open			Account-keyed HMAC of trace content and the error type a sensitive run records; no model or twin yet.
 apps/core/src/harness/transcribe.ts	adapter	contract	Spec.Agent.Contracts		External harness/provider/sandbox effects supplied through HarnessAdapter or ProviderAdapter; implementations and service internals not proved.
 apps/core/src/harness/usage-metering.ts	decision	open	Spec.Agent.Model	formal/replay/agent.test.ts	TaskTotals replayed; remaining: cache-write extraction, CPU ledger, timing tracker and attribute projection model/replay.
 apps/core/src/shared/cache-digest.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.

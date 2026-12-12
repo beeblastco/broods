@@ -15,8 +15,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/app/components/ui/dropdown-menu";
+import { toErrorMessage } from "@/app/lib/errors";
 import { api } from "@broods/convex/_generated/api";
 import { useQuery } from "convex/react";
+import { useState } from "react";
 
 interface Props {
   assignedPolicyIds: string[];
@@ -37,8 +39,12 @@ export function PoliciesTab({
     (policy) => !assigned.has(policy._id),
   );
 
+  const [error, setError] = useState<string | null>(null);
   const write = (next: string[]): void => {
-    void onUpdatePolicyConfig?.(next.length === 0 ? null : next);
+    setError(null);
+    onUpdatePolicyConfig?.(next.length === 0 ? null : next).catch(
+      (e: unknown): void => setError(toErrorMessage(e)),
+    );
   };
 
   return (
@@ -72,6 +78,11 @@ export function PoliciesTab({
           </DropdownMenu>
         )}
       </div>
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
       {policies === undefined ? (
         <p className="text-xs text-muted-foreground">Loading…</p>
       ) : attached.length === 0 ? (
