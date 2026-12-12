@@ -174,7 +174,10 @@ type RoleRow = Infer<typeof roleRowValidator>;
 type Ctx = QueryCtx | MutationCtx;
 
 export const viewerPermissions = query({
-  args: { projectId: v.optional(v.id("projects")) },
+  args: {
+    projectId: v.optional(v.id("projects")),
+    stageId: v.optional(v.id("stages")),
+  },
   returns: v.array(dashboardActionValidator),
   handler: async (ctx, args): Promise<DashboardPolicyAction[]> => {
     const caller = await getActiveCaller(ctx);
@@ -184,7 +187,10 @@ export const viewerPermissions = query({
     const access = await memberAccess(ctx, orgId, caller.user);
     if (!access) return [];
 
-    return dashboardPermissions(access, { projectId: args.projectId });
+    return dashboardPermissions(access, {
+      projectId: args.projectId,
+      stageId: args.stageId,
+    });
   },
 });
 

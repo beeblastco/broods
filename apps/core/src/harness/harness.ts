@@ -129,7 +129,11 @@ import {
 import { createDeadlinePolicy } from "./deadline-policy.ts";
 import { stripReasoningFromMessages } from "./pruning.ts";
 import { createRunFinalizer } from "./run-finalizer.ts";
-import { createRunSpanTracker, type RunSpanTracker } from "./run-spans.ts";
+import {
+  createRunSpanTracker,
+  type RunSpanIdentity,
+  type RunSpanTracker,
+} from "./run-spans.ts";
 import {
   stripEnvelopeFieldsFromMessages,
   type ConversationIngressEvent,
@@ -144,7 +148,13 @@ import {
   type RunOpenWork,
 } from "./questions.ts";
 import { serializeToolCalls, wrapToolsWithOwnerFence } from "./tool-execute.ts";
-import { hashedErrorText, hashTraceContent } from "./trace-content.ts";
+import {
+  hashedErrorText,
+  hashTraceContent,
+  sealHashedAttributes,
+  type SensitiveContent,
+  type TraceAttributes,
+} from "./trace-content.ts";
 import { COMPUTER_TOOL_NAME } from "./tools/computer.tool.ts";
 import { createTools } from "./tools/index.ts";
 import type { SandboxStandIn } from "./tools/sandbox-stand-in.ts";
@@ -348,7 +358,13 @@ export async function runAgentLoop(
     spanId: rootSpanId,
     otelContext: rootOtelContext,
     spans,
-  } = startRunRoot(session, rootSpanName, runStartedAt);
+  } = startRunRoot(
+    session,
+    rootSpanName,
+    runStartedAt,
+    otelContextApi.active(),
+    (spanId, attributes, error) => sealContent(spanId, attributes, error),
+  );
   const sandboxMetadata: SandboxRunMetadata = {
     traceId: traceId,
     taskId: session.eventId,
@@ -374,24 +390,61 @@ export async function runAgentLoop(
       getObservabilityContext()?.secretValues ?? [],
       MAX_TRACE_ATTRIBUTE_CHARS,
     );
-  // Once the run holds a sensitive tool's content, conversation content is traced as a hash.
-  const contentAttribute = (value: unknown): string =>
-    session.holdsSensitiveContent
-      ? hashTraceContent(session.accountId, value)
-      : traceAttribute(value);
-  // The model still gets the full error; only what is recorded keeps its type and a hash.
-  const recordedError = (error: unknown, message: string): string =>
-    session.holdsSensitiveContent
-      ? hashedErrorText(session.accountId, error, message)
-      : message;
+  // Once the run holds a sensitive tool's content, conversation content is traced as a hash,
+  // and a revealable run keeps the text until its span seals it beside the hash.
+  const pendingContent = new Map<string, string>();
+  const contentAttribute = (value: unknown): string => {
+    if (!session.holdsSensitiveContent) return traceAttribute(value);
+    const hash = hashTraceContent(session.accountId, value);
+    if (session.holdsSensitiveContent === true) {
+      pendingContent.set(hash, traceAttribute(value));
+    }
+
+    return hash;
+  };
+  const sealContent = <T extends TraceAttributes>(
+    spanId: string,
+    attributes: T,
+    error?: string,
+  ): T => {
+    if (session.holdsSensitiveContent !== true) {
+      pendingContent.clear();
+
+      return attributes;
+    }
+
+    return sealHashedAttributes(
+      {
+        accountId: session.accountId ?? "",
+        endpointId: session.endpointId ?? "",
+        traceId: traceId,
+        spanId: spanId,
+      },
+      attributes,
+      pendingContent,
+      error,
+    );
+  };
+  // The model still gets the full error; what is recorded keeps its type and a hash, and a
+  // revealable run seals the message beside it on the span that records it.
+  const recordedError = (error: unknown, message: string): string => {
+    if (!session.holdsSensitiveContent) return message;
+    const recorded = hashedErrorText(session.accountId, error, message);
+    if (session.holdsSensitiveContent === true) {
+      pendingContent.set(recorded, message);
+    }
+
+    return recorded;
+  };
   const recordedErrorDetails = (
     error: unknown,
   ): Record<string, unknown> | undefined =>
     session.holdsSensitiveContent ? undefined : serializeError(error);
-  const sensitiveTools = new Set<string>();
+  const sensitiveTools = new Map<string, SensitiveContent>();
   const holdSensitiveContent = (toolNames: string[]): void => {
-    if (toolNames.some((name) => sensitiveTools.has(name))) {
-      session.holdsSensitiveContent = true;
+    for (const name of toolNames) {
+      const mark = sensitiveTools.get(name);
+      if (mark) session.markSensitive(mark);
     }
   };
 
@@ -417,34 +470,35 @@ export async function runAgentLoop(
   ).slice(0, MAX_TASK_INPUT_CHARS);
   const principalChain =
     session.principal && principalChainLabel(session.principal);
-  let rootRunningAttributes: Record<string, string | number | boolean> = {
-    "agent.environment": traceAttribute(environment),
-    ...(session.principal
-      ? { "principal.agentId": session.principal.agentId }
-      : {}),
-    ...(principalChain ? { "principal.chain": principalChain } : {}),
-    ...scheduleAttributes(session),
-    "task.id": session.eventId,
-    "task.state": "running",
-    "task.delivery": session.delivery?.kind ?? "direct",
-    "task.input": taskInput,
-    "agent.message_count": turnContext.messages.length,
-    "model.provider": configuredModel.providerName,
-    "model.id": agentConfig.model?.modelId ?? "unknown",
-    "model.input": contentAttribute(
-      messagesWithoutMediaBytes(turnContext.messages),
-    ),
-    ...systemTraceAttributes(turnContext.system, contentAttribute),
-    ...(rootEventId(session.eventId) !== session.eventId
-      ? { "task.root_id": rootEventId(session.eventId) }
-      : {}),
-    ...(subagentParent
-      ? {
-          "parent.task_id": subagentParent.parentTaskId,
-          "parent.trace_id": subagentParent.parentTraceId,
-        }
-      : {}),
-  };
+  let rootRunningAttributes: Record<string, string | number | boolean> =
+    sealContent(rootSpanId, {
+      "agent.environment": traceAttribute(environment),
+      ...(session.principal
+        ? { "principal.agentId": session.principal.agentId }
+        : {}),
+      ...(principalChain ? { "principal.chain": principalChain } : {}),
+      ...scheduleAttributes(session),
+      "task.id": session.eventId,
+      "task.state": "running",
+      "task.delivery": session.delivery?.kind ?? "direct",
+      "task.input": taskInput,
+      "agent.message_count": turnContext.messages.length,
+      "model.provider": configuredModel.providerName,
+      "model.id": agentConfig.model?.modelId ?? "unknown",
+      "model.input": contentAttribute(
+        messagesWithoutMediaBytes(turnContext.messages),
+      ),
+      ...systemTraceAttributes(turnContext.system, contentAttribute),
+      ...(rootEventId(session.eventId) !== session.eventId
+        ? { "task.root_id": rootEventId(session.eventId) }
+        : {}),
+      ...(subagentParent
+        ? {
+            "parent.task_id": subagentParent.parentTaskId,
+            "parent.trace_id": subagentParent.parentTraceId,
+          }
+        : {}),
+    });
   otelRootSpan.setAttributes(rootRunningAttributes);
   void publishSpan({
     traceId: traceId,
@@ -488,7 +542,7 @@ export async function runAgentLoop(
     });
   }
 
-  const stepTiming = createStepTimingTracker(traceAttribute);
+  const stepTiming = createStepTimingTracker(contentAttribute);
   const runAbort = new AbortController();
   let terminalError: Error | undefined;
   const abortRun = (): void => {
@@ -524,6 +578,7 @@ export async function runAgentLoop(
     modelId: agentConfig.model?.modelId,
     taskInput: taskInput,
     serialize: contentAttribute,
+    seal: (attributes, error) => sealContent(rootSpanId, attributes, error),
     recordError: recordedError,
     spans: spans,
     stepTiming: stepTiming,
@@ -661,7 +716,7 @@ export async function runAgentLoop(
       mcpIdsByName: policyMcpIdsByName,
       sandboxes: sandboxes,
       hidesInput: (toolName: string): boolean =>
-        session.holdsSensitiveContent || sensitiveTools.has(toolName),
+        session.holdsSensitiveContent !== false || sensitiveTools.has(toolName),
     },
   ).catch(failSetup);
   const { approval: toolApproval, startStep: startApprovalStep } =
@@ -792,12 +847,12 @@ export async function runAgentLoop(
     },
   );
 
-  rootRunningAttributes = {
+  rootRunningAttributes = sealContent(rootSpanId, {
     ...rootRunningAttributes,
     ...systemTraceAttributes(turnContext.system, contentAttribute),
     "agent.tools": traceAttribute(Object.keys(tools)),
     "agent.tool_count": Object.keys(tools).length,
-  };
+  });
   otelRootSpan.setAttributes(rootRunningAttributes);
   void publishSpan({
     traceId: traceId,
@@ -2511,6 +2566,7 @@ function startRunRoot(
   name: string,
   startedAt: number,
   parent: OtelContext = otelContextApi.active(),
+  seal?: RunSpanIdentity["seal"],
 ): RunRoot {
   const tracer = getTracer();
   const scope = sessionObservabilityScope(session);
@@ -2541,6 +2597,7 @@ function startRunRoot(
         conversationKey: session.conversationKey,
       },
       publish: publishSpan,
+      ...(seal ? { seal: seal } : {}),
     }),
   };
 }

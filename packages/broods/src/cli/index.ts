@@ -75,8 +75,10 @@ import {
 } from "../runtime-config.ts";
 import {
   fetchObservabilityTrace,
+  revealObservabilityTrace,
   StageSessionRefusedError,
   subscribeObservabilityLogs,
+  withoutSealedFields,
   type ObservabilityClientOptions,
 } from "../observability-client.ts";
 import {
@@ -492,17 +494,22 @@ Options:
   --json                Print it as JSON
 
 ${GLOBAL_OPTIONS}`,
-  trace: `Usage: broods trace <trace-id> [--json]
+  trace: `Usage: broods trace <trace-id> [--json] [--reveal]
 
 Prints one run's trace: every model step and tool call with its status,
 duration and error. --json prints every span with its full attributes (system
 prompt, model input, reasoning, response, tool input and output), which is what
 a coding agent should read. The dashboard's Tracing tab copies the id.
 
+A run that called a sensitive MCP tool records each input and output as a
+hash. --reveal prints the text instead, for people allowed "See sensitive trace
+content" (owners and admins), and writes one audit log row per step.
+
 Authenticates with your \`broods login\`, like \`broods logs\`.
 
 Options:
   --json                Print the spans as a JSON array
+  --reveal              With --json, print sensitive content in place of its hash
 
 ${GLOBAL_OPTIONS}`,
   mcp: `Usage: broods mcp
@@ -3217,12 +3224,26 @@ async function trace(args: string[]): Promise<void> {
     throw new Error(
       `Missing or malformed trace id: 32 lowercase hex characters, as the dashboard copies it.\n\n${commandHelp("trace")}`,
     );
+  const reveal = hasFlag(args, "--reveal");
+  if (reveal && !hasFlag(args, "--json"))
+    throw new Error("--reveal prints content, so it needs --json.");
   const session = await openStageSession(args);
   const spans = (await fetchObservabilityTrace(session, traceId)).toSorted(
     (a, b): number => a.startTimeMs - b.startTimeMs,
   );
+  if (reveal) {
+    const opened = await revealObservabilityTrace(session, traceId, spans);
+    console.log(JSON.stringify(opened.spans, null, 2));
+    console.error(
+      opened.revealed === 0
+        ? "nothing to reveal: no step of this run kept a sealed copy (hash-only, or recorded before reveal)"
+        : `revealed ${opened.revealed} step${opened.revealed === 1 ? "" : "s"} · logged in the audit log as you${opened.unreadable > 0 ? `; ${opened.unreadable} field${opened.unreadable === 1 ? "" : "s"} could not be opened (cut short by trace storage, or sealed under an older key) and keep their hash` : ""}`,
+    );
+
+    return;
+  }
   if (hasFlag(args, "--json")) {
-    console.log(JSON.stringify(spans, null, 2));
+    console.log(JSON.stringify(spans.map(withoutSealedFields), null, 2));
 
     return;
   }

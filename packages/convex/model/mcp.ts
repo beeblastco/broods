@@ -64,7 +64,7 @@ export interface McpInput {
   headers?: Record<string, string>;
   oauth?: McpOauth;
   allowedTools?: string[];
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
   disabled?: boolean;
 }
 
@@ -421,7 +421,7 @@ function normalizeSensitive(
 ): void {
   if (record.sensitive === undefined || record.sensitive === null) return;
   input.sensitive =
-    typeof record.sensitive === "boolean"
+    typeof record.sensitive === "boolean" || record.sensitive === "hash-only"
       ? record.sensitive
       : normalizeToolNames(record.sensitive, "sensitive");
 }
@@ -436,7 +436,7 @@ function normalizeToolNames(
   ) {
     throw new ClientError(
       field === "sensitive"
-        ? "sensitive must be a boolean or an array of tool names"
+        ? 'sensitive must be a boolean, "hash-only" or an array of tool names'
         : "allowedTools must be an array of tool names",
     );
   }

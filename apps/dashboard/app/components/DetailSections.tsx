@@ -18,6 +18,8 @@ export interface DetailRow {
   value: string;
   words?: true;
   tone?: "error";
+  // A person's detail: streamer mode blurs it. The row still copies on click.
+  private?: true;
 }
 
 export interface ControlRow {
@@ -73,6 +75,7 @@ export function DetailRows({
                   : "text-foreground/80",
                 !row.words && "font-mono",
               )}
+              data-private={row.private ? "" : undefined}
             >
               {row.value}
             </span>
@@ -83,12 +86,15 @@ export function DetailRows({
   );
 }
 
+// `children` replaces the payload body, for a section whose value is not its text.
 export function DetailPayload({
+  children,
   label,
   open,
   summary,
   value,
 }: {
+  children?: ReactNode;
   label: string;
   open?: boolean;
   summary: string;
@@ -105,10 +111,14 @@ export function DetailPayload({
       <SectionSummary label={label} summary={summary} />
       {expanded && (
         <div className="relative mx-2 mb-2">
-          <PayloadBody value={value} className="max-h-[50vh] pl-1 pr-11" />
-          <div className="absolute right-4 top-1">
-            <CopyButton value={value} label={label.toLowerCase()} />
-          </div>
+          {children ?? (
+            <>
+              <PayloadBody value={value} className="max-h-[50vh] pl-1 pr-11" />
+              <div className="absolute right-4 top-1">
+                <CopyButton value={value} label={label.toLowerCase()} />
+              </div>
+            </>
+          )}
         </div>
       )}
     </details>

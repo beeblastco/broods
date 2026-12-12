@@ -148,6 +148,14 @@ export function runSummaries(
 }
 
 /** Every model step and tool call in order, with payloads cut to what a reader can use. */
+/** The sealed fields `traceSteps` shows, so a reveal for it opens and audits only those. */
+export const TRACE_STEP_FIELDS = [
+  "tool.input",
+  "tool.output",
+  "model.response",
+  "error",
+] as const;
+
 export function traceSteps(
   spans: readonly ObservabilitySpanRow[],
 ): TraceStep[] {
