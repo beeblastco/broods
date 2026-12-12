@@ -1,5 +1,6 @@
 import { toWebSocketBaseUrl, webSocketSubprotocols } from "./websocket.ts";
 import {
+  SEALED_ERROR,
   SEALED_SUFFIX,
   type LogLevel,
   type ObservabilityHistoryRange,
@@ -292,6 +293,8 @@ export async function revealObservabilityTrace(
   options: Pick<ObservabilityClientOptions, "baseUrl" | "credential">,
   traceId: string,
   spans: readonly ObservabilitySpanRow[],
+  // Only these fields are opened (and audited); `error` is the span's error. Default: every one.
+  fields?: readonly string[],
 ): Promise<{
   spans: ObservabilitySpanRow[];
   revealed: number;
@@ -302,9 +305,13 @@ export async function revealObservabilityTrace(
   let unreadable = 0;
   const opened: ObservabilitySpanRow[] = [];
   for (const span of spans) {
-    const sealed = sealedFields(span);
+    const sealed = Object.fromEntries(
+      Object.entries(sealedFields(span)).filter(
+        ([key]): boolean => fields === undefined || fields.includes(key),
+      ),
+    );
     if (Object.keys(sealed).length === 0) {
-      opened.push(span);
+      opened.push(withoutSealedFields(span));
       continue;
     }
     const response = await fetch(
@@ -334,14 +341,15 @@ export async function revealObservabilityTrace(
       (text): boolean => text === null,
     ).length;
     const plain = withoutSealedFields(span);
+    const { [SEALED_ERROR]: error, ...texts } = answer.revealed;
     opened.push({
       ...plain,
+      ...(typeof error === "string" ? { error: error } : {}),
       attributes: {
         ...plain.attributes,
         ...Object.fromEntries(
-          Object.entries(answer.revealed).flatMap(
-            ([key, text]): [string, string][] =>
-              text === null ? [] : [[key, text]],
+          Object.entries(texts).flatMap(([key, text]): [string, string][] =>
+            text === null ? [] : [[key, text]],
           ),
         ),
       },

@@ -760,7 +760,7 @@ export function registerObservability(
   server.registerTool(
     "read-trace",
     {
-      description: `One run's model steps and tool calls in order, with status, duration, tokens and errors. A run that called a sensitive tool shows hashes; reveal shows the text to owners, admins and roles allowed "See sensitive trace content", and writes an audit row per step. ${UNTRUSTED}`,
+      description: `One run's model steps and tool calls in order, with status, duration, tokens and errors. A run that called a sensitive tool shows hashes; reveal shows the tool input, output, response and error to owners and admins (the only logins that read traces here), and writes an audit row per step. ${UNTRUSTED}`,
       annotations: READ_ONLY,
       inputSchema: {
         traceId: z.string().min(1),

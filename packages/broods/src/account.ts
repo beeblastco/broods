@@ -26,6 +26,7 @@ import {
   type LogLine,
   runSummaries,
   type RunSummary,
+  TRACE_STEP_FIELDS,
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
@@ -588,6 +589,7 @@ export class BroodsAccountClient {
       },
       traceId,
       spans,
+      TRACE_STEP_FIELDS,
     );
 
     return traceSteps(opened.spans);
