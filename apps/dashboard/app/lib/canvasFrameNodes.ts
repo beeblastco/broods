@@ -22,14 +22,17 @@ import {
   frameOriginOf,
   framesOf,
   frameSize,
+  FRAME_WIDTH,
   runsOnSandboxIds,
   workspaceSandboxIds,
   type CanvasFrame,
+  type FrameShape,
   type McpServersByNode,
 } from "@broods/convex/model/canvasFrames";
 import {
   NODE_HEIGHT,
   NODE_WIDTH,
+  type LayoutPosition,
   type LayoutRect,
 } from "@broods/convex/model/canvasLayout";
 import {
@@ -46,7 +49,10 @@ import type { FunctionReturnType } from "convex/server";
 
 export const BUNDLE_EDGE_PREFIX = "bundle:";
 
-export const COLLAPSED_FRAME_HEIGHT = NODE_HEIGHT;
+const COLLAPSED_FRAME_HEIGHT = NODE_HEIGHT;
+
+// A collapsed frame is one card wide; this centres it on the open frame.
+const COLLAPSED_FRAME_INSET = (FRAME_WIDTH - NODE_WIDTH) / 2;
 
 // No node carries it: it sits in a member list only so the frame leaves a gap for a drop.
 export const DROP_SLOT_ID = "canvas-drop-slot";
@@ -232,6 +238,26 @@ export function flattenFramedNodes(displayNodes: readonly Node[]): Node[] {
 
     return [{ ...flat, position: position }];
   });
+}
+
+// A collapsed frame keeps its open frame's centre, so its column stays put.
+export function frameBox(
+  frame: FrameShape,
+  memberPositions: readonly LayoutPosition[],
+  collapsed: boolean,
+  expandedId?: string,
+): LayoutRect {
+  const origin = frameOriginOf(memberPositions);
+  if (collapsed) {
+    return {
+      height: COLLAPSED_FRAME_HEIGHT,
+      width: NODE_WIDTH,
+      x: origin.x + COLLAPSED_FRAME_INSET,
+      y: origin.y,
+    };
+  }
+
+  return { ...origin, ...frameSize(frame, expandedId) };
 }
 
 export function serversByNode(
@@ -438,10 +464,20 @@ function framedNodes(
             kind: frame.kind,
             memberIds: withDropSlot(frame.memberIds, pending),
           };
-    const size = isCollapsed
-      ? { height: COLLAPSED_FRAME_HEIGHT, width: NODE_WIDTH }
-      : frameSize(shape, expanded);
-    const slotPositions = frameMemberPositions({ x: 0, y: 0 }, shape, expanded);
+    const box = frameBox(
+      shape,
+      members.map((member) => member.position),
+      isCollapsed,
+      expanded,
+    );
+    const size = { height: box.height, width: box.width };
+    // Relative to the frame, so members keep their flat spot when a collapsed frame is inset.
+    const inset = isCollapsed ? COLLAPSED_FRAME_INSET : 0;
+    const slotPositions = frameMemberPositions(
+      { x: -inset, y: 0 },
+      shape,
+      expanded,
+    );
     const dropSlot = slotPositions.get(DROP_SLOT_ID);
     frameNodes.set(frame.id, {
       data: {
@@ -454,7 +490,7 @@ function framedNodes(
       id: frame.id,
       // Without `measured`, React Flow drops the frame's handle bounds and re-measures it.
       measured: size,
-      position: frameOriginOf(members.map((member) => member.position)),
+      position: { x: box.x, y: box.y },
       type: "frame",
       width: size.width,
     });

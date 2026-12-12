@@ -103,7 +103,7 @@ const TRACE: readonly DockTracePart[] = [
   {
     id: "r1",
     kind: "reasoning",
-    text: "The user wants DeepWiki on broods. Check what broods has, then find DeepWiki's server.",
+    text: "The user wants DeepWiki on broods. Check what `broods` has, then find DeepWiki's server.",
   },
   {
     endedAt: 1_420,
