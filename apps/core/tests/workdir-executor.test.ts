@@ -323,6 +323,7 @@ beforeEach(() => {
   execElapsedMs = 0;
   resumeInFlight = false;
   resumeHangs = null;
+  releaseHungResume = (): void => {};
   storedSandboxExternalId = null;
   storedReservedAt = Date.now();
   process.env.AWS_REGION = "us-east-1";
@@ -1238,39 +1239,46 @@ describe("WorkdirSandboxExecutor.run", () => {
       persistent: true,
       options: { workdirUrl: BASE },
     });
-    const reached = new Promise<void>((resolve): void => {
-      resumeHangs = resolve;
-    });
-    jest.useFakeTimers();
-    try {
-      const pending = executor.run({
-        code: "echo hi",
+    const call = (code: string): Promise<SandboxRunResult> =>
+      executor.run({
+        code: code,
         reservationKey: "tool:acct_1",
         timeoutSeconds: 30,
         outputLimitBytes: 4096,
       });
-      const settled = pending.then(
-        (): string => "settled",
-        (): string => "settled",
-      );
-      await reached;
-      jest.advanceTimersByTime(59_999);
-      expect(await Promise.race([settled, Promise.resolve("pending")])).toBe(
-        "pending",
-      );
-      jest.advanceTimersByTime(1);
-      await expect(pending).rejects.toThrow(
-        "workdir host did not resume sandbox sbx_stored within 60s",
-      );
-      expect(execCommands()).toHaveLength(0);
-      expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
-    } finally {
-      jest.useRealTimers();
-      resumeHangs = null;
-      releaseHungResume();
-      // The abandoned resume still sets the clock; let it land before the next test.
-      await Bun.sleep(20);
-    }
+    const reached = new Promise<void>((resolve): void => {
+      resumeHangs = resolve;
+    });
+    jest.useFakeTimers();
+    const first = call("echo one");
+    const settled = first.then(
+      (): string => "settled",
+      (): string => "settled",
+    );
+    await reached;
+    jest.advanceTimersByTime(59_999);
+    expect(await Promise.race([settled, Promise.resolve("pending")])).toBe(
+      "pending",
+    );
+    jest.advanceTimersByTime(1);
+    jest.useRealTimers();
+    await expect(first).rejects.toThrow(
+      "workdir host did not answer a reconnect to sandbox sbx_stored within 60s",
+    );
+    expect(execCommands()).toHaveLength(0);
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+
+    // The host now reports the abandoned resume as `resuming`; a retry waits for it.
+    reconnectState = "resuming";
+    const second = call("echo two");
+    await Bun.sleep(50);
+    expect(execCommands()).toHaveLength(0);
+    resumeHangs = null;
+    releaseHungResume();
+    expect((await second).ok).toBe(true);
+    const commands = execCommands();
+    expect(commands[0]).toStartWith("date -u -s @");
+    expect(commands.at(-1)).toBe("timeout -k 5 30 bash -c 'echo two'");
   });
 
   it("shares one resume between parallel calls on a stopped reservation", async (): Promise<void> => {

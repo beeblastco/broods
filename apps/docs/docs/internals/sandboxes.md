@@ -467,7 +467,7 @@ A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNa
 - Core reaches the workdir control plane at `WORKDIR_URL` with `WORKDIR_API_KEY`, unless `options.workdirUrl` and `options.apiKey` override them. Images are referenced by name in `config.snapshot`. One node serves every account, so an image id another account or stage registered is refused before the create (see [Snapshot stage lock](#snapshot-stage-lock)).
 - Sizes are create-time resources with vCPU clamped to 0.5, 1, 2 or 4; explicit `options.cpu`, `memoryMb` and `diskGb` win. `options.docker: true` enables docker-in-sandbox, on this provider only.
 - Every command runs as `timeout -k 5 :seconds bash -c ...`, since the workdir API has no exec timeout.
-- Reconnecting to a reserved sandbox (get, then resume when stopped) gives up after 60 s (`RECONNECT_BUDGET_MS`), since the SDK sets no request timeout. The call fails before its command runs; the resume may still finish, and the next call uses it.
+- Reconnecting to a reserved sandbox (get, then resume when stopped) gives up after 60 s (`RECONNECT_BUDGET_MS`), since the SDK sets no request timeout. The call fails before its command runs. The resume may still finish, and the next call on that sandbox waits for it first, since the host reports it as `resuming`.
 - A self-hosted node needs the `mountpoint-s3` binary in the rootfs, a guest kernel with `CONFIG_FUSE_FS=y` (the prebuilt Firecracker CI kernels up to v1.13 ship without it), and `bash` plus GNU `timeout`. Without them every file tool fails with `mount-s3: not found`.
 
 ## Daytona, E2B and Vercel

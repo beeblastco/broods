@@ -683,7 +683,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       timer = setTimeout((): void => {
         reject(
           new Error(
-            `workdir host did not resume sandbox ${externalId} within ${RECONNECT_BUDGET_MS / 1000}s; it may still be resuming, try again`,
+            `workdir host did not answer a reconnect to sandbox ${externalId} within ${RECONNECT_BUDGET_MS / 1000}s; it may still be resuming, try again`,
           ),
         );
       }, RECONNECT_BUDGET_MS);
@@ -698,6 +698,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   // `stopped` does not auto-resume on exec. `failed` answers 409 to all but delete, and a
   // `deleted` record to everything, so both count as gone.
   async #reconnectStored(externalId: string): Promise<Sandbox> {
+    // The host reports a resume in flight as `resuming`, which the state check would pass.
+    await resumesInFlight.get(externalId);
     const sandbox = await this.#client.sandboxes.get(externalId);
     const state = mapWorkdirState(sandbox.state);
     if (state === "error" || state === "terminating") {
