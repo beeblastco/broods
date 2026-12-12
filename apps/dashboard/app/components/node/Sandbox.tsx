@@ -7,13 +7,10 @@ import {
   isNetworkOn,
   type BaseNodeData,
 } from "@/app/components/node/BaseNode";
-import {
-  ResourceChip,
-  type ChipStatus,
-} from "@/app/components/node/ResourceChip";
+import { ResourceChip } from "@/app/components/node/ResourceChip";
 import { useNow } from "@/app/hooks/useNow";
 import { MACHINE_LABEL, machineStateByName } from "@/app/lib/machineConnection";
-import { sandboxMemberStatus } from "@/app/lib/memberStatus";
+import { sandboxMemberStatus, type MemberStatus } from "@/app/lib/memberStatus";
 import type { NodeProps } from "@xyflow/react";
 import { Box, Monitor } from "lucide-react";
 import { useMemo } from "react";
@@ -44,14 +41,12 @@ export function SandboxNode({
       />
     );
   }
-  const status = sandboxMemberStatus(nodeData, undefined);
   if (parentId !== undefined) {
     return (
       <SandboxChip
         id={id}
         data={nodeData}
         icon={<Box className="size-3.5" />}
-        status={{ color: status.color, text: status.label }}
       />
     );
   }
@@ -87,7 +82,7 @@ function MachineSandboxNode({
     useCanvasFrames();
   const now = useNow();
   const state = machineStateByName(machineConnections, data.label, now);
-  const status = sandboxMemberStatus(data, state);
+  const status = sandboxMemberStatus(state);
 
   if (framed) {
     return (
@@ -95,7 +90,7 @@ function MachineSandboxNode({
         id={id}
         data={data}
         icon={<Monitor className="size-3.5" />}
-        status={{ color: status.color, text: status.label }}
+        status={status ?? undefined}
       />
     );
   }
@@ -111,7 +106,7 @@ function MachineSandboxNode({
         sandboxOrderNumbers.get(id),
         workspaceOnlySandboxIds.has(id),
       )}
-      liveStatus={state && status}
+      liveStatus={status ?? undefined}
       showSideHandles={true}
     />
   );
@@ -132,12 +127,12 @@ function chipNote(
   orderNumber: number | undefined,
   sharedCount: number,
   workspaceOnly: boolean,
-): string {
-  if (orderNumber === 1) return " · default";
-  if (orderNumber !== undefined) return "";
-  if (sharedCount > 1) return ` · shared ×${sharedCount}`;
+): string | undefined {
+  if (orderNumber === 1) return "default";
+  if (orderNumber !== undefined) return undefined;
+  if (sharedCount > 1) return `shared ×${sharedCount}`;
 
-  return workspaceOnly ? ` · ${WORKSPACE_ONLY_NOTE}` : "";
+  return workspaceOnly ? WORKSPACE_ONLY_NOTE : undefined;
 }
 
 function orderSubtitle(
@@ -167,7 +162,7 @@ function SandboxChip({
   id: string;
   data: BaseNodeData;
   icon: React.ReactNode;
-  status: ChipStatus;
+  status?: MemberStatus;
 }): React.JSX.Element {
   const { expandedMemberId, sandboxOrderNumbers, workspaceOnlySandboxIds } =
     useCanvasFrames();
@@ -176,8 +171,9 @@ function SandboxChip({
   const workspaceOnly = workspaceOnlySandboxIds.has(id);
   const expanded = expandedMemberId === id;
   const note = expanded
-    ? ""
+    ? undefined
     : chipNote(orderNumber, sharedCount, workspaceOnly);
+  const text = [status?.label, note].filter(Boolean).join(" · ");
 
   return (
     <ResourceChip
@@ -196,7 +192,8 @@ function SandboxChip({
       }
       nodeId={id}
       nodeType="sandbox"
-      status={{ color: status.color, text: `${status.text}${note}` }}
+      managedBy={data.managedBy}
+      status={text ? { color: status?.color, text: text } : undefined}
     />
   );
 }

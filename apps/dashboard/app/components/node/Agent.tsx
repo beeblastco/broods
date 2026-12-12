@@ -2,7 +2,8 @@
 
 import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
 import { BaseNode, type BaseNodeData } from "@/app/components/node/BaseNode";
-import { useAgentHealth } from "@/app/hooks/useAgentHealth";
+import { useGatewayHealth } from "@/app/hooks/useGatewayHealth";
+import { agentReadiness } from "@/app/lib/memberStatus";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import {
   agentProviderLabel,
@@ -17,9 +18,14 @@ export function AgentNode({ id, data }: NodeProps): React.JSX.Element {
   const agentConfigId = nodeData.agentConfigId as
     | Id<"agentConfigs">
     | undefined;
-  const healthStatus = useAgentHealth(agentConfigId);
+  const gatewayUp = useGatewayHealth(agentConfigId !== undefined);
   // Badges come from the canvas's one query; only the side panel reads the full config.
   const { agentBadges } = useCanvasFrames();
+  const readiness = agentReadiness({
+    agentBadges: agentBadges,
+    agentConfigId: agentConfigId,
+    gatewayUp: gatewayUp,
+  });
   const badge = agentConfigId ? agentBadges?.[agentConfigId] : undefined;
   const structuredOutput = badge?.structuredOutput === true;
   const voice = (badge?.voice ?? null) as AgentVoice | null;
@@ -56,7 +62,7 @@ export function AgentNode({ id, data }: NodeProps): React.JSX.Element {
       nodeType="agent"
       data={withAccess}
       icon={null}
-      agentStatus={healthStatus}
+      agentReadiness={readiness}
       featureRows={featureRows}
       showSideHandles={true}
     />

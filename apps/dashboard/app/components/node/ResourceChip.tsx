@@ -5,11 +5,14 @@ import {
   NetworkBadge,
   useSideHandlesConnectable,
 } from "@/app/components/node/BaseNode";
+import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
+import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { cn } from "@/app/lib/utils";
 import { Handle, Position } from "@xyflow/react";
 
-export type ChipStatus = { color: string; text: string; title?: string };
+/** No color, no dot: the text is a role, not a state. */
+export type ChipStatus = { color?: string; text: string; title?: string };
 
 /**
  * Opens in place into a card's slot, so the chips under it move down rather than being
@@ -21,6 +24,7 @@ export function ResourceChip({
   expanded,
   icon,
   label,
+  managedBy,
   mountable,
   networkOn,
   nodeId,
@@ -31,11 +35,12 @@ export function ResourceChip({
   expanded: boolean;
   icon: React.ReactNode;
   label: string;
+  managedBy?: string;
   mountable: boolean;
   networkOn?: boolean;
   nodeId: string;
   nodeType: string;
-  status: ChipStatus;
+  status?: ChipStatus;
 }): React.JSX.Element {
   const sideHandlesConnectable = useSideHandlesConnectable(nodeType);
   const { onRenameNode, onRenaming, renamingNodeId } = useCanvasFrames();
@@ -89,29 +94,38 @@ export function ResourceChip({
             {label}
           </span>
         )}
+        {isCodeManagedOwner(managedBy) && (
+          <CodeManagedLock className="ml-auto" owner={managedBy} />
+        )}
       </div>
       {expanded && details !== undefined && (
         <div className="mt-1 truncate text-2xs text-muted-foreground">
           {details}
         </div>
       )}
-      <div
-        className={cn(
-          "flex min-w-0 items-center gap-1 text-muted-foreground",
-          expanded ? "mt-auto gap-1.5 text-2xs" : "text-3xs",
-        )}
-      >
-        <span
-          data-slot="chip-status"
-          className={cn("size-1.5 shrink-0 rounded-full", status.color)}
-        />
-        <span className="truncate" title={status.title ?? status.text}>
-          {status.text}
-        </span>
-        {expanded && networkOn !== undefined && (
-          <NetworkBadge nodeType={nodeType} on={networkOn} />
-        )}
-      </div>
+      {(status || (expanded && networkOn !== undefined)) && (
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-1 text-muted-foreground",
+            expanded ? "mt-auto gap-1.5 text-2xs" : "text-3xs",
+          )}
+        >
+          {status?.color && (
+            <span
+              data-slot="chip-status"
+              className={cn("size-1.5 shrink-0 rounded-full", status.color)}
+            />
+          )}
+          {status && (
+            <span className="truncate" title={status.title ?? status.text}>
+              {status.text}
+            </span>
+          )}
+          {expanded && networkOn !== undefined && (
+            <NetworkBadge nodeType={nodeType} on={networkOn} />
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -2,6 +2,10 @@
 
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { SecretInput } from "@/app/components/SecretInput";
+import {
+  CodeSetLock,
+  CodeSetRow,
+} from "@/app/components/side-panel/ConfigControls";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -466,11 +470,14 @@ const CHANNELS: ChannelKind[] = [
   },
 ];
 
+/** `locked`: a code-managed agent, whose deploy writes its channels. */
 export function ChannelsSection({
   agentConfig,
+  locked,
   onUpdateChannel,
 }: {
   agentConfig: Doc<"agentConfigs"> | null | undefined;
+  locked: boolean;
   onUpdateChannel: (
     kind: string,
     config: ChannelConfig | null,
@@ -533,14 +540,16 @@ export function ChannelsSection({
               <span className="text-xs font-medium text-foreground">
                 {channel.label}
               </span>
-              <button
-                className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-destructive"
-                onClick={() => setDeletingChannel(channel)}
-                title={`Remove ${channel.label}`}
-              >
-                <Trash2 className="size-3" />
-                Remove
-              </button>
+              {!locked && (
+                <button
+                  className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-destructive"
+                  onClick={() => setDeletingChannel(channel)}
+                  title={`Remove ${channel.label}`}
+                >
+                  <Trash2 className="size-3" />
+                  Remove
+                </button>
+              )}
             </div>
             {channel.fields.map((field) => {
               const stored = formatFieldValue(
@@ -552,12 +561,19 @@ export function ChannelsSection({
               );
 
               return (
-                <div key={field.key} className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {field.label}
-                    {field.required && (
-                      <span className="text-destructive"> *</span>
-                    )}
+                <CodeSetRow
+                  key={field.key}
+                  locked={locked}
+                  className="flex flex-col gap-1"
+                >
+                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <span>
+                      {field.label}
+                      {field.required && (
+                        <span className="text-destructive"> *</span>
+                      )}
+                    </span>
+                    {locked && <CodeSetLock />}
                   </span>
                   {field.type === "secret" ? (
                     <SecretInput
@@ -565,6 +581,7 @@ export function ChannelsSection({
                       aria-label={field.label}
                       defaultValue={stored}
                       key={stored}
+                      disabled={locked}
                       placeholder={
                         field.placeholder ?? "${ENV_NAME} or literal"
                       }
@@ -586,6 +603,7 @@ export function ChannelsSection({
                       aria-label={field.label}
                       defaultValue={stored}
                       key={stored}
+                      disabled={locked}
                       placeholder={field.placeholder}
                       className="h-7"
                       onBlur={(e) =>
@@ -601,13 +619,13 @@ export function ChannelsSection({
                       }}
                     />
                   )}
-                </div>
+                </CodeSetRow>
               );
             })}
           </div>
         ))}
 
-        {available.length > 0 && (
+        {available.length > 0 && !locked && (
           <div className="flex flex-wrap gap-1.5">
             {available.map((channel) => (
               <Button

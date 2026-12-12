@@ -1,6 +1,7 @@
 "use client";
 
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
+import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import type { NodeType } from "@/app/components/canvas/nodeTemplates";
@@ -37,7 +38,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/app/components/ui/tabs";
-import { useAgentHealth } from "@/app/hooks/useAgentHealth";
+import { useGatewayHealth } from "@/app/hooks/useGatewayHealth";
 import { useConnectedAgentConfig } from "@/app/hooks/useConnectedAgentConfig";
 import { useMachineConnection } from "@/app/hooks/useMachineConnection";
 import { useNodeOwnership } from "@/app/hooks/useNodeOwnership";
@@ -55,7 +56,9 @@ import {
 import { applyAgentConfigUpdate } from "@/app/lib/agentConfigOptimistic";
 import { machineState } from "@/app/lib/machineConnection";
 import {
+  agentReadiness,
   enabledMemberStatus,
+  mcpMemberStatus,
   nodeStatus,
   sandboxMemberStatus,
   type StatusLabel,
@@ -147,7 +150,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const isWorkspace = nodeType === "workspace";
   const isSandbox = nodeType === "sandbox";
   const isSkill = nodeType === "skill";
-  const { stageId } = useStage();
+  const { stageArgs, stageId } = useStage();
   const params = useParams<{ projectId: string }>();
   const projectId = params.projectId as Id<"projects"> | undefined;
   const agentConfigId = nodeData?.agentConfigId as
@@ -169,7 +172,19 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     });
   }, [nodeId, nodeType, selectedAt]);
 
-  const healthStatus = useAgentHealth(isAgent ? agentConfigId : undefined);
+  const gatewayUp = useGatewayHealth(isAgent && agentConfigId !== undefined);
+  // The canvas holds the same subscription, so this costs no second query.
+  const agentBadges = useQuery(
+    api.agent.config.canvasBadges,
+    isAgent ? stageArgs : "skip",
+  );
+  const readiness = isAgent
+    ? agentReadiness({
+        agentBadges: agentBadges,
+        agentConfigId: agentConfigId,
+        gatewayUp: gatewayUp,
+      })
+    : undefined;
 
   const { agentConfig: connectedAgentConfig } = useConnectedAgentConfig(
     isSkill ? nodeId : undefined,
@@ -262,11 +277,8 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   }, [agentConfig]);
   const isMachine = isSandbox && nodeData?.config?.provider === "machine";
   const headerStatus = useMemo<StatusLabel | null>(() => {
-    if (isMcp && mcpServer === undefined) return null;
     let live: StatusLabel | undefined;
-    if (isMcp) {
-      live = enabledMemberStatus(!!mcpServer && mcpServer.disabled !== true);
-    } else if (isSkill && connectedAgentConfig) {
+    if (isSkill && connectedAgentConfig) {
       const skills = readAgentBranch<{ enabled?: boolean; allowed?: string[] }>(
         connectedAgentConfig as FlatAgentConfig,
         "skills",
@@ -278,21 +290,17 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     }
 
     return nodeStatus({
-      agentHealth: healthStatus,
+      agentReadiness: readiness,
       connectedToAgent: isConnectedToAgent,
       live: live,
       nodeType: nodeType,
-      status: nodeData?.status,
     });
   }, [
-    healthStatus,
-    isMcp,
-    mcpServer,
+    readiness,
     isConnectedToAgent,
     isSkill,
     connectedAgentConfig,
     nodeType,
-    nodeData?.status,
     nodeData?.label,
   ]);
 
@@ -602,11 +610,19 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           <h2 className="text-sm font-semibold text-foreground">
             {PANEL_TITLES[nodeType] ?? "Node"}
           </h2>
+          {codeOwner && <CodeManagedLock owner={codeOwner} />}
           {isMachine && nodeData ? (
             <MachineStatus
               connectedToAgent={isConnectedToAgent}
               data={nodeData}
             />
+          ) : isMcp ? (
+            mcpServer !== undefined && (
+              <McpStatus
+                connectedToAgent={isConnectedToAgent}
+                server={mcpServer}
+              />
+            )
           ) : (
             headerStatus && <NodeStatusLabel status={headerStatus} />
           )}
@@ -624,16 +640,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
       </div>
 
       <Separator />
-
-      {isCodeManaged && (
-        <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-xs text-warning">
-            {codeOwner === "api"
-              ? "Managed through the account API, edits re-sync on every API write, delete is locked."
-              : "Managed by broods packages, edits sync on deploy, delete is locked."}
-          </p>
-        </div>
-      )}
 
       {isAgent && agentConfigId && agentConfig === null && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
@@ -688,6 +694,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               <DetailsTab
                 key={agentConfigId ?? "agent-details"}
                 agentConfig={agentConfig}
+                locked={isCodeManaged}
                 projectId={projectId}
                 stageId={stageId}
                 activeDeployment={activeDeployment}
@@ -699,6 +706,11 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 onGenerateKey={handleGenerateKey}
                 isSavingKey={isSavingKey}
                 selectedProvider={selectedProvider}
+                modelKeyMissing={
+                  agentConfigId
+                    ? agentBadges?.[agentConfigId]?.modelKeyMissing
+                    : undefined
+                }
                 onSaveModelSettings={handleSaveModelSettings}
                 onUpdateToolConfig={handleUpdateToolConfig}
                 onUpdateChannelConfig={handleUpdateChannelConfig}
@@ -715,6 +727,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               />
             ) : isMcp && node ? (
               <McpDetailsTab
+                locked={isCodeManaged}
                 projectId={projectId}
                 stageId={stageId}
                 nodeId={node.id}
@@ -805,7 +818,11 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               value="config"
               className="flex flex-col overflow-hidden"
             >
-              <ConfigTab agentConfig={agentConfig} onSave={handleSaveConfig} />
+              <ConfigTab
+                agentConfig={agentConfig}
+                locked={isCodeManaged}
+                onSave={handleSaveConfig}
+              />
             </TabsContent>
           )}
           {isMcp && node && (
@@ -815,6 +832,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             >
               <McpTab
                 key={node.id}
+                locked={isCodeManaged}
                 projectId={projectId}
                 stageId={stageId}
                 nodeId={node.id}
@@ -869,6 +887,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             >
               <PoliciesTab
                 assignedPolicyIds={agentConfig?.extraConfig?.policies ?? []}
+                locked={isCodeManaged}
                 onUpdatePolicyConfig={
                   canWrite ? handleUpdatePolicyConfig : undefined
                 }
@@ -947,9 +966,31 @@ function MachineStatus({
     connection === undefined ? undefined : machineState(connection, now);
   const status = nodeStatus({
     connectedToAgent: connectedToAgent,
-    live: state && sandboxMemberStatus(data, state),
+    live: sandboxMemberStatus(state) ?? undefined,
     nodeType: "sandbox",
-    status: data.status,
+  });
+
+  return status && <NodeStatusLabel status={status} />;
+}
+
+// Its own component, as MachineStatus: only an MCP panel runs the clock.
+function McpStatus({
+  connectedToAgent,
+  server,
+}: {
+  connectedToAgent: boolean;
+  server: { disabled?: boolean; sandbox?: string | null } | null;
+}): React.JSX.Element | null {
+  const connection = useMachineConnection(server?.sandbox ?? "");
+  const now = useNow();
+  const machine =
+    server?.sandbox && connection !== undefined
+      ? machineState(connection, now)
+      : undefined;
+  const status = nodeStatus({
+    connectedToAgent: connectedToAgent,
+    live: mcpMemberStatus(server, machine),
+    nodeType: "mcp",
   });
 
   return status && <NodeStatusLabel status={status} />;

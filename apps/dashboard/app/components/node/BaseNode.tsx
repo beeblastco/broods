@@ -2,11 +2,16 @@
 
 import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
+import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
+import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
-import type { AgentHealthStatus } from "@/app/hooks/useAgentHealth";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
-import { nodeStatus, type StatusLabel } from "@/app/lib/memberStatus";
+import {
+  nodeStatus,
+  type AgentReadiness,
+  type StatusLabel,
+} from "@/app/lib/memberStatus";
 import { observeResize } from "@/app/lib/observeResize";
 import { cn } from "@/app/lib/utils";
 import type { FrameSlot } from "@broods/convex/model/canvasFrames";
@@ -62,7 +67,7 @@ export function BaseNode({
   nodeType,
   data,
   icon,
-  agentStatus,
+  agentReadiness,
   liveStatus,
   subtitle,
   featureRows,
@@ -72,7 +77,7 @@ export function BaseNode({
   nodeType: string;
   data: BaseNodeData;
   icon: React.ReactNode;
-  agentStatus?: AgentHealthStatus;
+  agentReadiness?: AgentReadiness;
   liveStatus?: StatusLabel;
   subtitle?: React.ReactNode;
   featureRows?: { key: string; icon?: React.ReactNode; label: string }[];
@@ -108,11 +113,10 @@ export function BaseNode({
     nodeType === "agent" || (infraAnalysis.connectedToAgent[id] ?? false);
 
   const status = nodeStatus({
-    agentHealth: agentStatus,
+    agentReadiness: agentReadiness,
     connectedToAgent: isConnectedToAgent,
     live: liveStatus,
     nodeType: nodeType,
-    status: data.status,
   });
   const showNetwork =
     nodeType === "agent" ||
@@ -263,6 +267,9 @@ export function BaseNode({
               >
                 {data.label}
               </span>
+            )}
+            {isCodeManagedOwner(data.managedBy) && (
+              <CodeManagedLock className="ml-auto" owner={data.managedBy} />
             )}
           </div>
           {details.length > 0 && (

@@ -1,5 +1,6 @@
 "use client";
 
+import { CodeSetRow } from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Input } from "@/app/components/ui/input";
@@ -60,8 +61,12 @@ type SaveState =
   | { kind: "failed"; message: string }
   | { kind: "saved"; toolCount: number; verified: boolean };
 
-/** Keyed by node id, so the add picker's `mcpSource` in `nodeConfig` seeds a fresh form. */
+/**
+ * Keyed by node id, so the add picker's `mcpSource` in `nodeConfig` seeds a fresh form.
+ * `locked`: a code-managed server, whose deploy rewrites its URL and headers.
+ */
 export function McpTab({
+  locked,
   projectId,
   stageId,
   nodeId,
@@ -69,6 +74,7 @@ export function McpTab({
   nodeConfig,
   server,
 }: {
+  locked: boolean;
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null;
   nodeId: string;
@@ -190,6 +196,9 @@ export function McpTab({
   ) {
     // A CLI-uploaded row carries no source; saving this template would overwrite its bundle.
     return <BundleManagedNotice server={server} />;
+  }
+  if (locked) {
+    return <CodeSetServer url={url} headersJson={headersJson} />;
   }
 
   const fileInput = (
@@ -332,6 +341,40 @@ export function McpTab({
         )}
         <SavedBadge state={saveState} />
       </div>
+    </div>
+  );
+}
+
+function CodeSetServer({
+  url,
+  headersJson,
+}: {
+  url: string;
+  headersJson: string;
+}): React.JSX.Element {
+  return (
+    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <CodeSetRow locked className="flex flex-col gap-1.5">
+        <SectionHeader locked>Server URL</SectionHeader>
+        <Input
+          value={url}
+          readOnly
+          disabled
+          aria-label="Server URL"
+          className="h-8 font-mono"
+        />
+      </CodeSetRow>
+      <CodeSetRow locked className="flex flex-col gap-1.5">
+        <SectionHeader locked>Headers (JSON, optional)</SectionHeader>
+        <Textarea
+          value={headersJson}
+          readOnly
+          aria-label="Headers"
+          placeholder="None"
+          variant="code"
+          className="resize-y"
+        />
+      </CodeSetRow>
     </div>
   );
 }

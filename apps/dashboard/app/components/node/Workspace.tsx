@@ -8,7 +8,7 @@ import {
   type ChipStatus,
 } from "@/app/components/node/ResourceChip";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
-import { statusConfig, workspaceMemberStatus } from "@/app/lib/memberStatus";
+import { workspaceMemberStatus } from "@/app/lib/memberStatus";
 import { workspaceStateText } from "@broods/convex/model/canvasLayout";
 import type { NodeProps } from "@xyflow/react";
 import { FolderOpen } from "lucide-react";
@@ -30,14 +30,15 @@ export function WorkspaceNode({
 
     return (
       <ResourceChip
-        details={status.text}
+        details={status?.text}
         expanded={expanded}
         icon={<FolderOpen className="size-3.5" />}
         label={nodeData.label}
+        managedBy={nodeData.managedBy}
         mountable={true}
         nodeId={id}
         nodeType="workspace"
-        status={expanded ? runStatus(nodeData) : status}
+        status={expanded ? undefined : status}
       />
     );
   }
@@ -53,26 +54,25 @@ export function WorkspaceNode({
   );
 }
 
-// The details line already says mounted, inherited or read-only: show only the run state.
-function runStatus(data: BaseNodeData): ChipStatus {
-  const config = statusConfig[data.status ?? "idle"];
-
-  return { color: config.color, text: config.text };
-}
-
 function workspaceChipStatus(
   state: WorkspaceSandboxState | undefined,
   sharedCount: number,
-): ChipStatus {
+): ChipStatus | undefined {
+  const shared = sharedCount > 1 ? `shared ×${sharedCount}` : undefined;
+  if (!state) return shared ? { text: shared } : undefined;
   const status = workspaceMemberStatus(state);
-  const shared = sharedCount > 1 ? ` · shared ×${sharedCount}` : "";
-  if (!state || state.kind === "readonly") {
-    return { color: status.color, text: `${status.label}${shared}` };
+  if (!status || state.kind === "readonly") {
+    return {
+      color: status?.color,
+      text: [status?.label, shared].filter(Boolean).join(" · "),
+    };
   }
 
   return {
     color: status.color,
-    text: `↳ ${workspaceStateText(state.kind, state.sandboxLabels)}${shared}`,
+    text: [`↳ ${workspaceStateText(state.kind, state.sandboxLabels)}`, shared]
+      .filter(Boolean)
+      .join(" · "),
     title: state.sandboxLabels.join(", "),
   };
 }

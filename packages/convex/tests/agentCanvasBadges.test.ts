@@ -41,6 +41,7 @@ describe("agent.config.canvasBadges", () => {
 
     expect(badges).toEqual({
       [configs.writer]: {
+        modelKeyMissing: null,
         publicAccess: true,
         skills: ["skills/release-notes", "triage"],
         structuredOutput: true,
@@ -48,12 +49,14 @@ describe("agent.config.canvasBadges", () => {
       },
       // Skills switched off load none, whatever the list still names.
       [configs.chat]: {
+        modelKeyMissing: null,
         publicAccess: false,
         skills: [],
         structuredOutput: false,
         voice: null,
       },
       [configs.plain]: {
+        modelKeyMissing: null,
         publicAccess: false,
         skills: [],
         structuredOutput: false,
@@ -85,10 +88,111 @@ describe("agent.config.canvasBadges", () => {
     });
 
     expect(badges[mixed]).toEqual({
+      modelKeyMissing: null,
       publicAccess: false,
       skills: ["triage"],
       structuredOutput: false,
       voice: null,
+    });
+  });
+
+  test("a model key is missing until every variable it reads exists where the agent reads it", async () => {
+    const t = badgesTest();
+    const { projectId, stageId } = await seed(t);
+    caller.authId = OWNER_AUTH_ID;
+    const agent = async (
+      name: string,
+      fields: Partial<
+        Pick<Doc<"agentConfigs">, "extraConfig" | "managedBy" | "provider">
+      >,
+    ): Promise<Id<"agentConfigs">> =>
+      await t.run(
+        async (ctx) =>
+          await ctx.db.insert("agentConfigs", {
+            authId: OWNER_AUTH_ID,
+            name: name,
+            projectId: projectId,
+            stageId: stageId,
+            provider: "anthropic",
+            ...fields,
+            updatedAt: Date.now(),
+          }),
+      );
+    const keyRef = (apiKey: string): Doc<"agentConfigs">["extraConfig"] => ({
+      provider: { anthropic: { apiKey: apiKey } },
+    });
+    const agents = {
+      api: await agent("api", {
+        extraConfig: keyRef("${ACCOUNT_KEY}"),
+        managedBy: "api",
+      }),
+      chatgpt: await agent("chatgpt", { provider: "chatgpt" }),
+      cli: await agent("cli", {
+        extraConfig: keyRef("${ACCOUNT_KEY}"),
+        managedBy: "cli",
+      }),
+      lower: await agent("lower", {
+        extraConfig: keyRef("${support_key}"),
+        managedBy: "cli",
+      }),
+      noKey: await agent("no-key", {}),
+      parts: await agent("parts", {
+        extraConfig: keyRef("${PART_A}${PART_B}"),
+      }),
+    };
+    await t.run(async (ctx) => {
+      const project = await ctx.db.get(projectId);
+      if (!project) throw new Error("seed lost its project");
+      const accountId = await ctx.db.insert("accounts", {
+        orgId: project.orgId,
+        username: "example",
+        secretHash: "x",
+        status: "active",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      await ctx.db.insert("accountEnvVars", {
+        accountId: accountId,
+        name: "ACCOUNT_KEY",
+        ciphertext: "x",
+        iv: "x",
+        tag: "x",
+        updatedAt: Date.now(),
+      });
+      await ctx.db.insert("environmentVariables", {
+        projectId: projectId,
+        stageId: stageId,
+        name: "PART_A",
+        ciphertext: "x",
+        iv: "x",
+        tag: "x",
+        valueDigest: "x",
+        updatedAt: Date.now(),
+      });
+    });
+
+    const badges = await t.query(api.agent.config.canvasBadges, {
+      projectId: projectId,
+      stageId: stageId,
+    });
+
+    expect({
+      api: badges[agents.api]?.modelKeyMissing,
+      chatgpt: badges[agents.chatgpt]?.modelKeyMissing,
+      cli: badges[agents.cli]?.modelKeyMissing,
+      lower: badges[agents.lower]?.modelKeyMissing,
+      noKey: badges[agents.noKey]?.modelKeyMissing,
+      parts: badges[agents.parts]?.modelKeyMissing,
+    }).toEqual({
+      api: null,
+      chatgpt: null,
+      // A CLI agent reads the stage, never the account's variables.
+      cli: { names: ["ACCOUNT_KEY"], scope: "stage" },
+      // Stage variable names are uppercase: a lowercase ref never resolves, so it is flagged.
+      lower: { names: ["support_key"], scope: "stage" },
+      // Core refuses a provider with no apiKey, whatever the stage holds.
+      noKey: { names: [], scope: "stage" },
+      parts: { names: ["PART_B"], scope: "stage" },
     });
   });
 

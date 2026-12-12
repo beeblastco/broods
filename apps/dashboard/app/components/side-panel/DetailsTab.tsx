@@ -4,6 +4,8 @@ import { PageLink } from "@/app/components/EmptyState";
 import { CopyButton } from "@/app/components/CopyButton";
 import { ChannelsSection } from "@/app/components/side-panel/ChannelsSection";
 import {
+  CodeSetLock,
+  CodeSetRow,
   ExpandBlock,
   ToggleRow,
 } from "@/app/components/side-panel/ConfigControls";
@@ -21,11 +23,10 @@ import { Separator } from "@/app/components/ui/separator";
 import { Switch } from "@/app/components/ui/switch";
 import { Textarea } from "@/app/components/ui/textarea";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
-import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "@broods/convex/model/envRefs";
+import type { ModelKeyGap } from "@broods/convex/model/agentConfigCodec";
 import {
   ACCOUNT_MODEL_PROVIDER_NAMES,
   MODEL_PROVIDERS,
-  providerApiKeyEnvName,
   type AccountModelProviderName,
 } from "@broods/convex/model/modelProviders";
 import {
@@ -81,8 +82,10 @@ const DEFAULT_OUTPUT_SCHEMA: Record<string, unknown> = {
   required: ["answer"],
 };
 
+/** `locked`: a code-managed agent; each field its deploy writes reads as code-set. */
 export function DetailsTab({
   agentConfig,
+  locked,
   projectId,
   stageId,
   activeDeployment,
@@ -94,6 +97,7 @@ export function DetailsTab({
   onGenerateKey,
   isSavingKey,
   selectedProvider,
+  modelKeyMissing,
   onSaveModelSettings,
   onUpdateToolConfig,
   onUpdateChannelConfig,
@@ -102,6 +106,7 @@ export function DetailsTab({
   onUpdateBrowser,
 }: {
   agentConfig: Doc<"agentConfigs"> | null | undefined;
+  locked: boolean;
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null | undefined;
   activeDeployment: StageDeployment | undefined;
@@ -113,6 +118,7 @@ export function DetailsTab({
   onGenerateKey?: () => Promise<boolean>;
   isSavingKey?: boolean;
   selectedProvider: AgentProvider;
+  modelKeyMissing: ModelKeyGap | null | undefined;
   onSaveModelSettings?: (next: {
     provider: AgentProvider;
     modelId: string;
@@ -223,28 +229,6 @@ export function DetailsTab({
   const displayOutputSchemaText = hasEditedOutputSchema
     ? outputSchemaText
     : schemaFromConfigText;
-  // The key is a `${NAME}` stage-variable ref (the default name until set): warn until it exists.
-  const stageVariables = useQuery(
-    api.environmentVariables.list,
-    projectId && stageId ? { projectId: projectId, stageId: stageId } : "skip",
-  );
-  const apiKey = agentConfig
-    ? readAgentBranch<Record<string, { apiKey?: unknown } | undefined>>(
-        agentConfig,
-        "provider",
-      )[editProvider]?.apiKey
-    : undefined;
-  const keyVariable =
-    apiKey === undefined
-      ? (providerApiKeyEnvName(editProvider) ?? undefined)
-      : typeof apiKey === "string"
-        ? ACCOUNT_ENV_PLACEHOLDER_PATTERN.exec(apiKey)?.[1]
-        : undefined;
-  const keyVariableMissing =
-    keyVariable !== undefined &&
-    stageVariables !== undefined &&
-    !stageVariables.some((variable) => variable.name === keyVariable);
-
   function buildOutputFormatPayload(
     schema: Record<string, unknown>,
   ): Record<string, unknown> {
@@ -385,11 +369,12 @@ export function DetailsTab({
 
   return (
     <div className="flex flex-1 flex-col gap-5 p-4">
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Name</SectionHeader>
+      <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+        <SectionHeader locked={locked}>Name</SectionHeader>
         <Input
           value={editName}
           onChange={(e) => setEditName(e.target.value)}
+          disabled={locked}
           className="h-8"
           onBlur={() => save("name", onSaveName())}
           onKeyDown={(e) => {
@@ -398,23 +383,24 @@ export function DetailsTab({
           }}
         />
         {saveErrorFor("name")}
-      </div>
+      </CodeSetRow>
 
       {agentConfig && (
         <>
           {agentConfig.description && (
-            <div className="flex flex-col gap-1.5">
-              <SectionHeader>Description</SectionHeader>
+            <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+              <SectionHeader locked={locked}>Description</SectionHeader>
               <p className="text-xs text-foreground">
                 {agentConfig.description}
               </p>
-            </div>
+            </CodeSetRow>
           )}
-          <div className="flex flex-col gap-2">
-            <SectionHeader>Provider & model</SectionHeader>
+          <CodeSetRow locked={locked} className="flex flex-col gap-2">
+            <SectionHeader locked={locked}>Provider & model</SectionHeader>
             <Select
               items={providerOptions}
               value={editProvider}
+              disabled={locked}
               onValueChange={(value) => {
                 if (value === null) return;
                 const nextProvider = value as AgentProvider;
@@ -439,6 +425,7 @@ export function DetailsTab({
             <Input
               value={editModelId}
               onChange={(event) => setEditModelId(event.target.value)}
+              disabled={locked}
               className="h-8"
               placeholder="Model ID"
               aria-label="Model ID"
@@ -455,6 +442,7 @@ export function DetailsTab({
               <Input
                 value={editCustomBaseUrl}
                 onChange={(event) => setEditCustomBaseUrl(event.target.value)}
+                disabled={locked}
                 className="h-8"
                 placeholder="https://api.example.com/v1"
                 onBlur={() =>
@@ -466,20 +454,14 @@ export function DetailsTab({
                 }}
               />
             )}
-            {keyVariableMissing && (
-              <p className="text-xs text-destructive">
-                Set <code>{keyVariable}</code> in{" "}
-                <Link
-                  href={`/${projectId}/settings?tab=variables&stage=${stageId}`}
-                  className="cursor-pointer underline underline-offset-4"
-                >
-                  Environment variables
-                </Link>{" "}
-                before running the agent.
-              </p>
+            {modelKeyMissing && (
+              <ModelKeyHint
+                gap={modelKeyMissing}
+                variablesHref={`/${projectId}/settings?tab=variables&stage=${stageId}`}
+              />
             )}
             {saveErrorFor("model")}
-          </div>
+          </CodeSetRow>
 
           {onUpdateModelReasoning && (
             <div className="flex flex-col gap-2">
@@ -487,6 +469,7 @@ export function DetailsTab({
                 label="Reasoning"
                 description="Thinking / extended reasoning"
                 checked={reasoningEnabled}
+                locked={locked}
                 onCheckedChange={(next) => {
                   if (next) {
                     // OpenAI reasons by effort, the others by a thinking-token budget.
@@ -510,16 +493,18 @@ export function DetailsTab({
               />
               {reasoningEnabled && (
                 <ExpandBlock>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      Budget tokens{" "}
-                      <span className="text-muted-foreground">
-                        (Anthropic / MiniMax / Google)
-                      </span>
+                  <CodeSetRow
+                    locked={locked}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                      Budget tokens (Anthropic / MiniMax / Google)
+                      {locked && <CodeSetLock />}
                     </span>
                     <Input
                       type="number"
                       min={0}
+                      disabled={locked}
                       className="h-7 w-24"
                       placeholder="4096"
                       value={reasoningBudgetText}
@@ -537,17 +522,19 @@ export function DetailsTab({
                         );
                       }}
                     />
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      Effort{" "}
-                      <span className="text-muted-foreground">
-                        (OpenAI / Anthropic)
-                      </span>
+                  </CodeSetRow>
+                  <CodeSetRow
+                    locked={locked}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                      Effort (OpenAI / Anthropic)
+                      {locked && <CodeSetLock />}
                     </span>
                     <Select
                       items={REASONING_EFFORT_LABELS}
                       value={reasoningEffort || "none"}
+                      disabled={locked}
                       onValueChange={(v) => {
                         const effort = !v || v === "none" ? undefined : v;
                         const n = parseInt(reasoningBudgetText, 10);
@@ -575,7 +562,7 @@ export function DetailsTab({
                         )}
                       </SelectContent>
                     </Select>
-                  </div>
+                  </CodeSetRow>
                   <p className="text-xs text-muted-foreground">
                     Set budget for Anthropic/MiniMax/Google, effort for OpenAI.
                     Anthropic honors either.
@@ -597,6 +584,7 @@ export function DetailsTab({
             label="Public access"
             description="Reachable over HTTP/SSE and WebSocket with the runtime key"
             checked={publicAccess}
+            locked={locked}
             onCheckedChange={(next) =>
               save("access", onUpdatePublicAccess(next))
             }
@@ -745,6 +733,7 @@ export function DetailsTab({
                 label="Web browsing"
                 description="Read pages and take screenshots. Needs a first sandbox on Lambda with the Obscura image and internet."
                 checked={browserEnabled}
+                locked={locked}
                 onCheckedChange={(next) => save("tools", onUpdateBrowser(next))}
               />
             )}
@@ -758,6 +747,7 @@ export function DetailsTab({
               }
               checked={googleSearchEnabled}
               disabled={selectedProvider !== "google"}
+              locked={locked}
               onCheckedChange={(next) =>
                 save(
                   "tools",
@@ -773,6 +763,7 @@ export function DetailsTab({
                 <ToggleRow
                   label="Needs approval"
                   checked={googleSearchCfg.needsApproval === true}
+                  locked={locked}
                   onCheckedChange={(next) =>
                     save(
                       "tools",
@@ -795,94 +786,102 @@ export function DetailsTab({
           <Separator />
           <div className="flex flex-col gap-3">
             <SectionHeader>Output format</SectionHeader>
-            <div className="flex items-center justify-between">
-              <div className="flex flex-col gap-0.5">
-                <span
-                  id={`${fieldId}-output-label`}
-                  className="text-xs font-medium text-foreground"
-                >
-                  Structured Output
-                </span>
-                <span
-                  id={`${fieldId}-output-description`}
-                  className="text-xs text-muted-foreground"
-                >
-                  Import a JSON schema or write one manually
-                </span>
-              </div>
-              <Switch
-                aria-labelledby={`${fieldId}-output-label`}
-                aria-describedby={`${fieldId}-output-description`}
-                checked={outputFormatEnabled}
-                onCheckedChange={(checked) => handleToggleOutputFormat(checked)}
-              />
-            </div>
-
-            {outputFormatEnabled && (
-              <div className="ml-1 flex flex-col gap-2.5 border-l-2 border-border pl-3">
-                <input
-                  ref={schemaFileInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={(e) => {
-                    handleImportSchemaFile(e.target.files?.[0]);
-                    e.currentTarget.value = "";
-                  }}
-                />
-                {canWrite && (
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 cursor-pointer"
-                      onClick={() => schemaFileInputRef.current?.click()}
-                    >
-                      Import schema
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 cursor-pointer"
-                      onClick={handleApplySchema}
-                    >
-                      Save schema
-                    </Button>
-                  </div>
-                )}
-                <Textarea
-                  value={displayOutputSchemaText}
-                  onChange={(e) => {
-                    setHasEditedOutputSchema(true);
-                    setOutputSchemaText(e.target.value);
-                    setOutputSchemaError(null);
-                  }}
-                  placeholder={
-                    '{\n  "type": "object",\n  "additionalProperties": true,\n  "properties": {\n    "answer": { "type": "string" }\n  },\n  "required": ["answer"]\n}'
-                  }
-                  spellCheck={false}
-                  aria-label="Output schema"
-                  aria-invalid={outputSchemaError !== null}
-                  aria-describedby={
-                    outputSchemaError !== null
-                      ? `${fieldId}-output-error`
-                      : undefined
-                  }
-                  className="min-h-36 resize-y font-mono"
-                />
-                {outputSchemaError && (
-                  <p
-                    id={`${fieldId}-output-error`}
-                    role="alert"
-                    className="text-xs text-destructive"
+            <CodeSetRow locked={locked} className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <div className="flex flex-col gap-0.5">
+                  <span
+                    id={`${fieldId}-output-label`}
+                    className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
-                    {outputSchemaError}
-                  </p>
-                )}
+                    Structured Output
+                    {locked && <CodeSetLock />}
+                  </span>
+                  <span
+                    id={`${fieldId}-output-description`}
+                    className="text-xs text-muted-foreground"
+                  >
+                    Import a JSON schema or write one manually
+                  </span>
+                </div>
+                <Switch
+                  aria-labelledby={`${fieldId}-output-label`}
+                  aria-describedby={`${fieldId}-output-description`}
+                  checked={outputFormatEnabled}
+                  onCheckedChange={(checked) =>
+                    handleToggleOutputFormat(checked)
+                  }
+                  disabled={locked}
+                  className={locked ? "cursor-not-allowed" : "cursor-pointer"}
+                />
               </div>
-            )}
+
+              {outputFormatEnabled && (
+                <div className="ml-1 flex flex-col gap-2.5 border-l-2 border-border pl-3">
+                  <input
+                    ref={schemaFileInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleImportSchemaFile(e.target.files?.[0]);
+                      e.currentTarget.value = "";
+                    }}
+                  />
+                  {canWrite && !locked && (
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 cursor-pointer"
+                        onClick={() => schemaFileInputRef.current?.click()}
+                      >
+                        Import schema
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 cursor-pointer"
+                        onClick={handleApplySchema}
+                      >
+                        Save schema
+                      </Button>
+                    </div>
+                  )}
+                  <Textarea
+                    value={displayOutputSchemaText}
+                    onChange={(e) => {
+                      setHasEditedOutputSchema(true);
+                      setOutputSchemaText(e.target.value);
+                      setOutputSchemaError(null);
+                    }}
+                    placeholder={
+                      '{\n  "type": "object",\n  "additionalProperties": true,\n  "properties": {\n    "answer": { "type": "string" }\n  },\n  "required": ["answer"]\n}'
+                    }
+                    spellCheck={false}
+                    readOnly={locked}
+                    aria-label="Output schema"
+                    aria-invalid={outputSchemaError !== null}
+                    aria-describedby={
+                      outputSchemaError !== null
+                        ? `${fieldId}-output-error`
+                        : undefined
+                    }
+                    className="min-h-36 resize-y font-mono"
+                  />
+                  {outputSchemaError && (
+                    <p
+                      id={`${fieldId}-output-error`}
+                      role="alert"
+                      className="text-xs text-destructive"
+                    >
+                      {outputSchemaError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </CodeSetRow>
           </div>
         </>
       )}
@@ -892,11 +891,54 @@ export function DetailsTab({
           <Separator />
           <ChannelsSection
             agentConfig={agentConfig}
+            locked={locked}
             onUpdateChannel={onUpdateChannelConfig}
           />
         </>
       )}
     </div>
+  );
+}
+
+// Same answer as the card's "No model key", from the badges query.
+function ModelKeyHint({
+  gap,
+  variablesHref,
+}: {
+  gap: ModelKeyGap;
+  variablesHref: string;
+}): React.JSX.Element {
+  if (gap.names.length === 0) {
+    return (
+      <p className="text-xs text-warning">
+        The config sets no <code>apiKey</code> for this provider, so the agent
+        cannot run.
+      </p>
+    );
+  }
+  const names = gap.names.map((name, index) => (
+    <span key={name}>
+      {index > 0 && ", "}
+      <code>{name}</code>
+    </span>
+  ));
+
+  return gap.scope === "account" ? (
+    <p className="text-xs text-warning">
+      Set {names} as an account env var (<code>PUT /v1/env</code>) before
+      running the agent.
+    </p>
+  ) : (
+    <p className="text-xs text-warning">
+      Set {names} in{" "}
+      <Link
+        href={variablesHref}
+        className="cursor-pointer underline underline-offset-4"
+      >
+        Environment variables
+      </Link>{" "}
+      before running the agent.
+    </p>
   );
 }
 
