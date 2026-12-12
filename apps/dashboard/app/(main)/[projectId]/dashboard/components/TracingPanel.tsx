@@ -427,6 +427,15 @@ const QUERY_MATCHERS: Record<
   // A run that lost its end span is drawn as ended, so it is under no status.
   status: (group, value, now) =>
     STATUS_ALIASES[value] === group.status && groupTone(group, now) !== "ended",
+  // Whole ids only, scoped or bare: a chat's later turns carry its first id as their conversation.
+  task: (group, value) =>
+    allSpans(group).some((span) => {
+      const id = String(span.attributes?.["task.id"] ?? "").toLowerCase();
+
+      return (
+        isRootSpanKind(span.kind) && (id === value || id.endsWith(`:${value}`))
+      );
+    }),
   tool: (group, value) =>
     allSpans(group).some(
       (span) =>
@@ -463,6 +472,7 @@ export const TASK_QUERY_FIELDS = [
   "error",
   "trace",
   "conv",
+  "task",
 ] as const;
 
 type TaskQueryField = (typeof TASK_QUERY_FIELDS)[number];
@@ -998,7 +1008,7 @@ export function TracingPanel({
       <ObservabilityToolbar
         search={filter}
         onSearchChange={narrowSearch}
-        searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv:"
+        searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv: task:"
         searchFields={TASK_QUERY_FIELDS}
         range={range}
         onRangeChange={narrowRange}

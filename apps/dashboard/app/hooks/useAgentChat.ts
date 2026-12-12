@@ -33,8 +33,13 @@ const CHATS = new Map<string, ChatEntry>();
 type ChatStatus = "ready" | "streaming" | "error";
 
 export interface ChatMessage {
+  /** When the answer text began after its last step, or the turn ended: the trace folds. */
+  answeredAt?: number;
   id: string;
   role: "assistant" | "user";
+  startedAt?: number;
+  /** The gateway's task id for this turn: Tracing's `task:` search finds its run by it. */
+  taskId?: string;
   text: string;
   /** Reasoning and tool steps, in stream order. */
   trace: readonly DockTracePart[];
@@ -204,6 +209,7 @@ async function runTurn(
   const controller = new AbortController();
   entry.controller = controller;
   const replyId = crypto.randomUUID();
+  const startedAt = Date.now();
   patchChat(entry, (chat) => ({
     error: null,
     messages: [
@@ -216,17 +222,28 @@ async function runTurn(
 
   // A model streams far more parts than a reader can see: hold the latest answer and commit it
   // once per window. The stream's end commits at once.
-  let latest: DockAnswer | null = null;
+  let answer: DockAnswer | null = null;
+  let answeredAt: number | undefined;
+  let changed = false;
+  let taskId: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const commit = (urgent: boolean): void => {
     timer = undefined;
-    const answer = latest;
-    latest = null;
     // An aborted turn's transcript now belongs to a reset or a newer turn.
-    if (!answer || controller.signal.aborted) return;
+    if (!answer || !changed || controller.signal.aborted) return;
+    changed = false;
+    const reply: ChatMessage = {
+      answeredAt: answeredAt,
+      id: replyId,
+      role: "assistant",
+      startedAt: startedAt,
+      taskId: taskId,
+      text: answer.text,
+      trace: answer.trace,
+    };
     patchChat(
       entry,
-      (chat) => ({ messages: withReply(chat.messages, replyId, answer) }),
+      (chat) => ({ messages: withReply(chat.messages, reply) }),
       urgent,
     );
   };
@@ -241,14 +258,27 @@ async function runTurn(
       userText,
       answers,
       controller.signal,
+      (id) => {
+        taskId = id;
+      },
     );
     try {
-      await readAgentAnswer(body, (answer) => {
-        latest = answer;
+      await readAgentAnswer(body, (next) => {
+        // Text after a new step means the agent went back to work: the answer starts again.
+        answeredAt =
+          next.text.trim() && next.trace.length === answer?.trace.length
+            ? (answeredAt ?? Date.now())
+            : undefined;
+        answer = next;
+        changed = true;
         timer ??= setTimeout(() => commit(false), STREAM_COMMIT_MS);
       });
     } finally {
       clearTimeout(timer);
+      if (answeredAt === undefined) {
+        answeredAt = Date.now();
+        changed = true;
+      }
       commit(true);
     }
     // An aborted turn's status now belongs to a reset or a newer turn.
@@ -274,6 +304,7 @@ async function openAgentStream(
   userText: string,
   answers: QuestionAnswer[] | undefined,
   signal: AbortSignal,
+  onTask: (taskId: string) => void,
 ): Promise<ReadableStream<Uint8Array>> {
   if (typeof window !== "undefined" && "WebSocket" in window) {
     try {
@@ -284,8 +315,9 @@ async function openAgentStream(
         answers: answers,
         sessionId: entry.sessionId,
         signal: signal,
-        onMeta: ({ sessionId }) => {
+        onMeta: ({ sessionId, taskId }) => {
           entry.sessionId = sessionId;
+          onTask(taskId);
         },
         onQuestions: (questions) => {
           patchChat(entry, () => ({ pendingQuestions: questions }));
@@ -633,17 +665,9 @@ function patchChat(
 
 function withReply(
   messages: readonly ChatMessage[],
-  replyId: string,
-  answer: DockAnswer,
+  reply: ChatMessage,
 ): readonly ChatMessage[] {
-  const reply: ChatMessage = {
-    id: replyId,
-    role: "assistant",
-    text: answer.text,
-    trace: answer.trace,
-  };
-
-  return messages.at(-1)?.id === replyId
+  return messages.at(-1)?.id === reply.id
     ? [...messages.slice(0, -1), reply]
     : [...messages, reply];
 }

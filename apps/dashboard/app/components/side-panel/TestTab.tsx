@@ -1,13 +1,9 @@
 "use client";
 
+import { CopilotTrace } from "@/app/components/copilot/CopilotTrace";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { MARKDOWN_IMAGE_COMPONENTS } from "@/app/components/MarkdownImage";
 import type { StageDeployment } from "@/app/components/side-panel/DetailsTab";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/app/components/ui/collapsible";
 import {
   InputGroup,
   InputGroupAddon,
@@ -22,29 +18,12 @@ import {
   type ChatMessage,
 } from "@/app/hooks/useAgentChat";
 import { useStickToBottom } from "@/app/hooks/useStickToBottom";
-import type { DockToolStep } from "@/app/lib/dockTrace";
-import { formatDuration } from "@/app/lib/formatTime";
-import {
-  ArrowUp,
-  ChevronRight,
-  RotateCcw,
-  Terminal,
-  Wrench,
-} from "lucide-react";
-import { memo, useMemo, useRef, useState } from "react";
+import { tabHref } from "@/app/lib/navigation";
+import { ArrowUp, RotateCcw } from "lucide-react";
+import Link from "next/link";
+import { useParams, useSearchParams } from "next/navigation";
+import { memo, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
-import * as z from "zod/mini";
-
-// AI SDK ToolResultOutput: a "content" result and its image part.
-const contentToolOutput = z.looseObject({
-  type: z.literal("content"),
-  value: z.array(z.unknown()),
-});
-const toolImagePart = z.object({
-  type: z.literal("image-data"),
-  data: z.string(),
-  mediaType: z.string(),
-});
 
 export function TestTab({
   activeDeployment,
@@ -171,6 +150,8 @@ function ChatWindow({
   });
   const [input, setInput] = useState("");
   const followRef = useRef(true);
+  const { projectId } = useParams<{ projectId: string }>();
+  const search = useSearchParams().toString();
   const answerStarted = messages.at(-1)?.role === "assistant";
   const awaitingAnswer = status === "ready" && pendingQuestions.length > 0;
   // A message typed while a question waits would steer the run and leave it open.
@@ -218,6 +199,13 @@ function ChatWindow({
             message={msg}
             nodeColor={nodeColor}
             streaming={status === "streaming" && i === messages.length - 1}
+            traceHref={
+              msg.taskId
+                ? tabHref(`/${projectId}/dashboard`, "tracing", search, {
+                    q: `task:${msg.taskId}`,
+                  })
+                : undefined
+            }
           />
         ))}
         {status === "streaming" && !answerStarted && (
@@ -317,52 +305,18 @@ function AgentAvatar({
   );
 }
 
-function splitToolImages(output: unknown): { images: string[]; rest: unknown } {
-  const content = contentToolOutput.safeParse(output);
-  if (!content.success) {
-    return { images: [], rest: output };
-  }
-  const images: string[] = [];
-  const rest: unknown[] = [];
-  for (const part of content.data.value) {
-    const image = toolImagePart.safeParse(part);
-    if (image.success) {
-      images.push(`data:${image.data.mediaType};base64,${image.data.data}`);
-    } else {
-      rest.push(part);
-    }
-  }
-
-  return { images: images, rest: { ...content.data, value: rest } };
-}
-
-function formatToolValue(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function toolState(step: DockToolStep): string {
-  if (step.error !== undefined) return "output-error";
-
-  return step.endedAt === undefined ? "input-available" : "output-available";
-}
-
 const MessageBubble = memo(function MessageBubble({
   message,
   nodeColor,
   streaming,
+  traceHref,
 }: {
   message: ChatMessage;
   nodeColor?: string;
-  /** The reply still arriving: its last reasoning step is open. */
+  /** The reply still arriving: its trace stays open and its steps can still run. */
   streaming: boolean;
+  /** This turn's run in Tracing, once the gateway named it. */
+  traceHref?: string;
 }): React.JSX.Element | null {
   if (message.role === "user") {
     return (
@@ -395,32 +349,13 @@ const MessageBubble = memo(function MessageBubble({
             Subagent {subagentSpeaker.agentName}
           </p>
         )}
-        {message.trace.map((step, index) =>
-          step.kind === "reasoning" ? (
-            <ReasoningBlock
-              key={step.id}
-              text={step.text}
-              isStreaming={
-                streaming && index === message.trace.length - 1 && !text
-              }
-              ms={step.ms}
-            />
-          ) : (
-            <ToolInvocationBlock
-              key={step.id}
-              toolName={step.name}
-              input={step.input ?? {}}
-              output={
-                step.endedAt === undefined
-                  ? undefined
-                  : (step.error ?? step.output ?? null)
-              }
-              state={toolState(step)}
-              isError={step.error !== undefined}
-              ms={step.ms}
-            />
-          ),
-        )}
+        <CopilotTrace
+          answeredAt={message.answeredAt}
+          openFailed
+          pending={streaming}
+          startedAt={message.startedAt}
+          trace={message.trace}
+        />
         {text.trim() && (
           <Streamdown
             components={MARKDOWN_IMAGE_COMPONENTS}
@@ -429,147 +364,19 @@ const MessageBubble = memo(function MessageBubble({
             {text}
           </Streamdown>
         )}
+        {traceHref && !streaming && (
+          <Link
+            href={traceHref}
+            prefetch={false}
+            className="w-fit cursor-pointer text-xs text-muted-foreground hover:text-foreground hover:underline"
+          >
+            Open trace
+          </Link>
+        )}
       </div>
     </div>
   );
 });
-
-function ReasoningBlock({
-  text,
-  isStreaming,
-  ms,
-}: {
-  text: string;
-  isStreaming: boolean;
-  ms?: number;
-}): React.JSX.Element {
-  const preRef = useStickToBottom<HTMLPreElement>(
-    [text, isStreaming],
-    () => isStreaming,
-  );
-
-  const [userOverride, setUserOverride] = useState<boolean | null>(null);
-  const open = userOverride ?? isStreaming;
-
-  return (
-    <Collapsible open={open} onOpenChange={setUserOverride}>
-      <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted/50 transition-colors">
-        <ChevronRight className="size-3 shrink-0 transition-transform group-data-panel-open:rotate-90" />
-        <span className="font-medium">
-          {isStreaming ? "Thinking..." : "Thinking"}
-        </span>
-        {ms !== undefined && (
-          <span className="ml-auto tabular-nums">{formatDuration(ms)}</span>
-        )}
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="ml-5 mt-1 rounded-md border border-run-reasoning/20 bg-run-reasoning/5 px-2.5 py-2">
-          <pre
-            ref={preRef}
-            className="max-h-40 max-w-full overflow-y-auto overflow-x-auto whitespace-pre-wrap wrap-break-word font-mono text-xs text-muted-foreground"
-          >
-            {text || "..."}
-          </pre>
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-function ToolInvocationBlock({
-  toolName,
-  input,
-  output,
-  state,
-  isError,
-  ms,
-}: {
-  toolName: string;
-  input: unknown;
-  output: unknown;
-  state: string;
-  isError: boolean;
-  ms?: number;
-}): React.JSX.Element {
-  const hasOutput = output !== undefined;
-  // Re-rendered per streamed chunk, and a screenshot's data URL is hundreds of KB.
-  const result = useMemo(() => splitToolImages(output), [output]);
-  const isRunning = state === "input-available";
-
-  const [userOverride, setUserOverride] = useState<boolean | null>(null);
-  const open = userOverride ?? !hasOutput;
-
-  return (
-    <Collapsible open={open} onOpenChange={setUserOverride}>
-      <CollapsibleTrigger
-        className={`group flex w-full cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs transition-colors ${
-          isError
-            ? "border-destructive/30 bg-destructive/5 hover:bg-destructive/10"
-            : hasOutput
-              ? "border-success/30 bg-success/5 hover:bg-success/10"
-              : "border-info/30 bg-info/5 hover:bg-info/10"
-        }`}
-      >
-        <ChevronRight className="size-3 shrink-0 transition-transform group-data-panel-open:rotate-90" />
-        <Wrench className="size-3 shrink-0" />
-        <span className="font-medium text-foreground">{toolName}</span>
-        <span className="ml-auto flex items-center gap-1.5 text-muted-foreground">
-          {isRunning && "running..."}
-          {state === "output-available" && "done"}
-          {state === "output-error" && "error"}
-          {ms !== undefined && (
-            <span className="tabular-nums">{formatDuration(ms)}</span>
-          )}
-        </span>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="ml-5 mt-1 flex flex-col gap-1.5">
-          <div className="rounded-md border border-info/20 bg-info/5 px-2.5 py-2">
-            <p className="mb-1 flex items-center gap-1 text-3xs font-medium uppercase tracking-wider text-info">
-              <Terminal className="size-2.5" />
-              Request
-            </p>
-            <pre className="max-h-40 max-w-full overflow-y-auto overflow-x-auto whitespace-pre-wrap wrap-break-word font-mono text-xs text-foreground">
-              {formatToolValue(input)}
-            </pre>
-          </div>
-
-          {hasOutput && (
-            <div
-              className={`rounded-md border px-2.5 py-2 ${
-                isError
-                  ? "border-destructive/20 bg-destructive/5"
-                  : "border-success/20 bg-success/5"
-              }`}
-            >
-              <p
-                className={`mb-1 flex items-center gap-1 text-3xs font-medium uppercase tracking-wider ${
-                  isError ? "text-destructive" : "text-success"
-                }`}
-              >
-                <Terminal className="size-2.5" />
-                {isError ? "Error" : "Result"}
-              </p>
-              {result.images.map((src, index) => (
-                // oxlint-disable-next-line nextjs/no-img-element -- a data URL: nothing to optimize
-                <img
-                  // oxlint-disable-next-line react/no-array-index-key -- fixed result images
-                  key={index}
-                  src={src}
-                  alt={`${toolName} result ${index + 1}`}
-                  className="mb-1.5 max-h-64 w-auto rounded-md border"
-                />
-              ))}
-              <pre className="max-h-40 max-w-full overflow-y-auto overflow-x-auto whitespace-pre-wrap wrap-break-word font-mono text-xs text-foreground">
-                {formatToolValue(result.rest)}
-              </pre>
-            </div>
-          )}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
 
 function ThinkingIndicator({
   nodeColor,
