@@ -113,8 +113,11 @@ def settleRun (call : Json) : Prog Json := do
   let rootStatus ← Prog.effect "rootSpanStatus" [status, waitingOn]
   let context := Twin.observabilityContext call
   let sanitized ←
-    if truthy error then
-      Prog.effect "redactSensitiveText" [errorMessage error, field context "secretValues"]
+    if truthy error then do
+      let redacted ←
+        Prog.effect "redactSensitiveText" [errorMessage error, field context "secretValues"]
+      let answer ← Prog.effect "recordError" [error, redacted]
+      pure (if nullish (field inputs "recordError") then redacted else answer)
     else pure Twin.undefinedJson
   let hasError := truthy error
   let endTimeMs := toJson (nat (field root "startTimeMs") + nat durationMs)
@@ -160,7 +163,8 @@ def settleRun (call : Json) : Prog Json := do
       let _ ← Prog.effect "root.span.setStatus" [obj [("code", toJson (1 : Nat))]]
     let _ ← Prog.effect "root.span.end" [endTimeMs]
     pure ()) (fun _ => pure ())
-  Prog.drain (fun label _ => do
+  -- A publish that never settles is recorded before the usage callback, not around it.
+  let recordUsage : String → Json → Prog Unit := fun label _ => do
     if label != "arg0" then Prog.unsupported s!"callback {label}"
     let cacheWrite ← Prog.effect "inputs.taskTotals.cacheWriteTokens"
     let memory ← Prog.effect "process.memoryUsage"
@@ -185,8 +189,10 @@ def settleRun (call : Json) : Prog Json := do
       ("runtimeKind", .str "container"), ("runtimeWallMs", durationMs),
       ("runtimeMemoryMb", toJson (roundedMb (nat (field memory "rss")))),
       ("sandboxUsage", sandboxUsage), ("stepCount", steps), ("toolCallCount", toolCalls),
-      ("inputPreview", .str (String.ofList ((text (field inputs "taskInput")).toList.take usageInputPreviewChars)))]]) 1
+      ("inputPreview", .str (String.ofList ((text (field inputs "taskInput")).toList.take usageInputPreviewChars)))]]
+  Prog.drain recordUsage 1
   Prog.spawn "inputs.publish" [row]
+  Prog.drain recordUsage 1
   let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", .str "Promise")]]
   return Twin.undefinedJson
 

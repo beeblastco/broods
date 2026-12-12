@@ -230,6 +230,7 @@ describe("nodeStatus", () => {
         connectedToAgent: true,
         live: sandboxMemberStatus("never") ?? undefined,
         nodeType: "sandbox",
+        status: "error",
       }),
     ).toMatchObject({ label: "Not connected yet" });
   });

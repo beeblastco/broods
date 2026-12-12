@@ -6,6 +6,7 @@ import { auditLedger } from "./audit-ledger.ts";
 import { authFailures } from "./auth-failures.ts";
 import { autoCompaction } from "./auto-compaction.ts";
 import { bashTimeout } from "./bash-timeout.ts";
+import { bodyBudget } from "./body-budget.ts";
 import { browserSandbox } from "./browser-sandbox.ts";
 import { cloudflareSandbox } from "./cloudflare-sandbox.ts";
 import { connections } from "./connections.ts";
@@ -115,6 +116,7 @@ export const verifyCases: readonly VerifyCase[] = [
   sensitiveMcp,
   workToolWebhooks,
   webhookHandshake,
+  bodyBudget,
   connections,
   auditLedger,
   runToken,
