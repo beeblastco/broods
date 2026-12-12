@@ -47,7 +47,9 @@ export const CARD_STATUS_ROW = 38;
 // Cell space x is `column * COLUMN_UNIT` (plus a chip's inset) until columns get real widths.
 const COLUMN_UNIT = 1000;
 
-const MIN_GUTTER = 40;
+// Not rounded to the dot grid: a card (176) is no grid multiple, so rounding left it a
+// narrower gap than a frame (192). Rows stay on the grid.
+const COLUMN_GAP = 48;
 
 const NODE_MARGIN = 16;
 
@@ -184,6 +186,7 @@ export function tidyCanvasLayout(
 ): Map<string, LayoutPosition> {
   const groups = deriveCanvasGroups(nodes, edges, mcpServers);
   const frames = framesOf(groups);
+  const framed = new Set(frames.flatMap((frame) => frame.memberIds));
   const states = workspaceSandboxIds(nodes, edges);
   const context: LayoutContext = {
     groupOf: new Map(
@@ -201,14 +204,14 @@ export function tidyCanvasLayout(
     gutters: new Map(),
     stack: 0,
     under: 0,
-    widths: columnWidths(cells.positions, frames),
+    widths: columnWidths(cells.positions, framed),
   };
-  let positions = spreadCells(cells, room);
+  let positions = spreadCells(cells, room, framed);
   for (let pass = 0; pass < MAX_LANE_PASSES; pass++) {
     const needed = laneRoom(context, edges, frames, cells, positions, room);
     if (sameRoom(needed, room)) break;
     room = needed;
-    positions = spreadCells(cells, room);
+    positions = spreadCells(cells, room, framed);
   }
 
   return positions;
@@ -357,12 +360,10 @@ function columnLeft(column: number, room: LaneRoom): number {
   }
   for (let index = lefts.length; index <= column; index++) {
     lefts.push(
-      roundUpToGrid(
-        lefts[index - 1] +
-          widthOf(index - 1, room) +
-          MIN_GUTTER +
-          (room.gutters.get(index) ?? 0),
-      ),
+      lefts[index - 1] +
+        widthOf(index - 1, room) +
+        COLUMN_GAP +
+        (room.gutters.get(index) ?? 0),
     );
   }
 
@@ -375,9 +376,8 @@ function columnRank(type: string): number {
 
 function columnWidths(
   cells: ReadonlyMap<string, LayoutPosition>,
-  frames: readonly CanvasFrame[],
+  framed: ReadonlySet<string>,
 ): Map<number, number> {
-  const framed = new Set(frames.flatMap((frame) => frame.memberIds));
   const widths = new Map<number, number>();
   for (const [id, position] of cells) {
     const column = Math.floor(position.x / COLUMN_UNIT);
@@ -843,19 +843,28 @@ function snapToGrid(position: LayoutPosition): LayoutPosition {
   };
 }
 
+// A card in a frame-wide column sits centred, in line with the chips, so its edge drops straight.
 function spreadCells(
   cells: Cells,
   room: LaneRoom,
+  framed: ReadonlySet<string>,
 ): Map<string, LayoutPosition> {
   return new Map(
     [...cells.positions].map(([id, position]): [string, LayoutPosition] => {
       const column = Math.floor(position.x / COLUMN_UNIT);
       const below = position.y >= cells.serviceTop;
+      const inset = framed.has(id)
+        ? 0
+        : (widthOf(column, room) - NODE_WIDTH) / 2;
 
       return [
         id,
         {
-          x: position.x + columnLeft(column, room) - column * COLUMN_UNIT,
+          x:
+            position.x +
+            columnLeft(column, room) -
+            column * COLUMN_UNIT +
+            inset,
           y:
             position.y +
             (below ? room.bus : 0) +
