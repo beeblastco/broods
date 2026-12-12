@@ -431,16 +431,19 @@ const QUERY_MATCHERS: Record<
   status: (group, value, now) =>
     STATUS_ALIASES[value] === group.status && groupTone(group, now) !== "ended",
   // Whole ids only, scoped or bare: a chat's later turns carry its first id as their conversation.
+  // An answered question runs as its own task whose root id is the asking turn's.
   task: (group, value) =>
-    allSpans(group).some((span) => {
-      const id = (
-        attributeText(span.attributes?.["task.id"]) ?? ""
-      ).toLowerCase();
+    allSpans(group).some(
+      (span) =>
+        isRootSpanKind(span.kind) &&
+        ["task.id", "task.root_id"].some((key) => {
+          const id = (
+            attributeText(span.attributes?.[key]) ?? ""
+          ).toLowerCase();
 
-      return (
-        isRootSpanKind(span.kind) && (id === value || id.endsWith(`:${value}`))
-      );
-    }),
+          return id === value || id.endsWith(`:${value}`);
+        }),
+    ),
   tool: (group, value) =>
     allSpans(group).some(
       (span) =>

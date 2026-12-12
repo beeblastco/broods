@@ -225,6 +225,22 @@ describe("task search", () => {
     expect(listed("task:ws-1")).toEqual([]);
   });
 
+  test("task: finds an answered question's run by the asking turn's id", () => {
+    const scope = "acct:a:agent:b:api:";
+    const resumed = root("resumed", 5_000, 6_000, "ok", {
+      "task.id": `${scope}ws-1-a:async-tools:r1`,
+      "task.root_id": `${scope}ws-1-a`,
+    });
+    const groups = groupSpans([resumed]);
+    const listed = (input: string): string[] =>
+      groups
+        .filter((group) => matchesTaskQuery(group, parseTaskQuery(input)))
+        .map((group) => group.root.spanId);
+
+    expect(listed("task:ws-1-a")).toEqual(["resumed"]);
+    expect(listed("task:ws-1")).toEqual([]);
+  });
+
   test("a run with no end span is running for 16 minutes, then under no status", () => {
     const [group] = groupSpans([root("open", 1_000, 1_000, "running", {})]);
     const running = parseTaskQuery("status:running");
