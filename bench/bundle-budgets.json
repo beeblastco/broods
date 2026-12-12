@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-12-07T18:54:59.469Z",
+  "recordedAt": "2026-12-12T00:49:12.552Z",
   "metrics": {
     "dashboard/client-js-total": {
       "bytes": 6051768,
@@ -12,12 +12,12 @@
       "maxGrowthPct": 10
     },
     "cli/dist-js-total": {
-      "bytes": 667424,
+      "bytes": 735868,
       "ceilingBytes": 1001136,
       "maxGrowthPct": 10
     },
     "cli/entry": {
-      "bytes": 313569,
+      "bytes": 136721,
       "ceilingBytes": 470354,
       "maxGrowthPct": 10
     }
