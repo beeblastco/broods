@@ -105,6 +105,8 @@ structure Ctx where
   options : Json
   secrets : Json
   parentContext : Json
+  /-- `session.holdsSensitiveContent` at entry. -/
+  holds : Bool
 
 private def handleCallback (c : Ctx) (occupied : Bool) (label : String) (args : Json) :
     Prog Bool := do
@@ -123,8 +125,18 @@ private def handleCallback (c : Ctx) (occupied : Bool) (label : String) (args : 
     if occupied then
       let _ ← Prog.effect "releaseSandboxOccupancy"
     pure occupied
+  | "contentAttribute" =>
+    if c.holds then
+      let _ ← Prog.effect "hashTraceContent" [sessionField c.session "accountId", Twin.arg args 0]
+    pure occupied
+  | "recordedError" =>
+    if c.holds then
+      let _ ← Prog.effect "hashedErrorText"
+        [sessionField c.session "accountId", Twin.arg args 0, Twin.arg args 1]
+    pure occupied
   | "rootAttributes" =>
-    let _ ← Prog.effect "systemTraceAttributes" [get c.turnContext "system", fn "traceAttribute"]
+    let _ ← Prog.effect "systemTraceAttributes"
+      [get c.turnContext "system", fn "contentAttribute"]
     pure occupied
   | "restoreObservabilityContext" =>
     let _ ← Prog.effect "setObservabilityContext" [c.parentContext]
@@ -146,16 +158,37 @@ private def trace (c : Ctx) (value : Json) : Prog Json :=
       Prog.effect "redactSerialized" [value, c.secrets, toJson maxTraceAttributeChars]
     | _ => Prog.throwError "Twin" "traceAttribute was not entered"
 
+/-- `contentAttribute`: a hash once the run holds sensitive content, else `traceAttribute`. -/
+private def content (c : Ctx) (value : Json) : Prog Json :=
+  .input fun
+    | some ("contentAttribute", _) =>
+      if c.holds then Prog.effect "hashTraceContent" [sessionField c.session "accountId", value]
+      else trace c value
+    | _ => Prog.throwError "Twin" "contentAttribute was not entered"
+
+/-- `recordedError` and `recordedErrorDetails` called from a callback, for what the run logs. -/
+private def recordError (c : Ctx) (error message : Json) : Prog Unit := do
+  .input fun
+    | some ("recordedError", _) =>
+      if c.holds then do
+        let _ ← Prog.effect "hashedErrorText" [sessionField c.session "accountId", error, message]
+      else pure ()
+    | _ => Prog.throwError "Twin" "recordedError was not entered"
+
+private def errorDetails (c : Ctx) (error : Json) : Prog Unit := do
+  if !c.holds then
+    let _ ← Prog.effect "serializeError" [error]
+
 private def systemAttributes (c : Ctx) (nested : Bool := false) : Prog Json := do
   let system := get c.turnContext "system"
   let text := "\n\n".intercalate ((system.getArr?.toOption.getD #[]).toList.map
     fun part => (get part "content").getStr?.toOption.getD "")
   if nested then
-    let attributes ← Prog.effect "systemTraceAttributes" [system, fn "traceAttribute"]
-    let _ ← trace c (toJson text)
+    let attributes ← Prog.effect "systemTraceAttributes" [system, fn "contentAttribute"]
+    let _ ← content c (toJson text)
     return attributes
-  let _ ← trace c (toJson text)
-  Prog.effect "systemTraceAttributes" [system, fn "traceAttribute"]
+  let _ ← content c (toJson text)
+  Prog.effect "systemTraceAttributes" [system, fn "contentAttribute"]
 
 /-- `.slice(0, n)` counts UTF-16 units, which equal characters unless a long text is astral. -/
 private def sliceText (value : Json) (limit : Nat) : Prog Json :=
@@ -233,7 +266,8 @@ private def onEndCaught (r : Run) (st : St) (error : Json) : Prog (St × Option 
   let message ← Prog.effect "errorMessage" [error]
   let _ ← toolSummaries st
   let _ ← Prog.effect "Date.now"
-  let _ ← Prog.effect "serializeError" [error]
+  recordError r.c error message
+  errorDetails r.c error
   failedReply r { st with didFail := true } message
 
 /-- `onEnd` after its messages are stored, up to its next `await`. -/
@@ -323,10 +357,11 @@ private def onError (r : Run) (st : St) (args : Json) : Prog (St × Option Resum
   let error := Twin.arg args 0
   let message ← Prog.effect "errorMessage" [error]
   let _ ← toolSummaries st
+  recordError r.c error message
   let now ← Prog.effect "Date.now"
   let _ ← Prog.effect "formatDuration" [elapsed now r.startedAt]
   let _ ← Prog.effect "Date.now"
-  let _ ← Prog.effect "serializeError" [error]
+  errorDetails r.c error
   failedReply r { st with didFail := true } message
 
 /-- `onStepStart`, which has no `await` of its own. -/
@@ -336,7 +371,7 @@ private def onStepStart (r : Run) (st : St) (args : Json) : Prog (St × Option R
   let now ← Prog.effect "Date.now"
   let _ ← Prog.effect "stepTiming.startStep" [stepNumber, now]
   let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [Twin.arg args 1]
-  let input ← trace r.c mediaFree
+  let input ← content r.c mediaFree
   let system ← systemAttributes r.c true
   let _ ← Prog.effect "spans.open"
     [toJson "model.step", stepNumber, now, undef,
@@ -386,6 +421,8 @@ private def onToolStart (r : Run) (st : St) (args : Json) : Prog (St × Option R
   let toolCall := Twin.arg args 0
   let toolCallId := get toolCall "toolCallId"
   let _ ← Prog.effect "reserveComputerTurn" [toolCall]
+  if !r.c.holds then
+    Prog.unsupported "createTools fills the set of sensitive tools, which its answer does not show"
   let stepNumber ← Prog.effect "stepTiming.activeStep"
   let now ← Prog.effect "Date.now"
   let hasStep := !isUndefined stepNumber
@@ -393,7 +430,7 @@ private def onToolStart (r : Run) (st : St) (args : Json) : Prog (St × Option R
     if isUndefined (← Prog.effect "stepTiming.stepStartMs" [stepNumber]) then
       let _ ← Prog.effect "stepTiming.startStep" [stepNumber, now]
   let parent ← if hasStep then Prog.effect "spans.get" [stepNumber] else pure undef
-  let input ← trace r.c (get toolCall "input")
+  let input ← content r.c (get toolCall "input")
   let _ ← Prog.effect "spans.open"
     [toJson "tool.call", toolCallId, now, parent,
      obj ([("tool.name", get toolCall "toolName"), ("tool.call_id", toolCallId),
@@ -523,7 +560,8 @@ def runAgentLoop (call : Json) : Prog Json := do
       [("traceId", traceId), ("otelContext", get root "otelContext"), ("secretValues", secrets)])]
   let c : Ctx :=
     { session := session, turnContext := turnContext, agentConfig := agentConfig, reply := reply,
-      options := options, secrets := secrets, parentContext := Twin.observabilityContext call }
+      options := options, secrets := secrets, parentContext := Twin.observabilityContext call,
+      holds := truthy (sessionField session "holdsSensitiveContent") }
   let usesHarness := !isUndefined (get agentConfig "harness")
   let firstSandbox := firstOf sandboxes
   let agentMachine ←
@@ -536,7 +574,7 @@ def runAgentLoop (call : Json) : Prog Json := do
     Prog.unsupported "a live agent machine status"
   let environment ← Prog.effect "session.environmentText" [Json.arr #[]]
   let latest ← Prog.effect "latestUserText" [messages]
-  let tracedLatest ← trace c latest
+  let tracedLatest ← content c latest
   let taskInput ← sliceText tracedLatest maxTaskInputChars
   let principal := sessionField session "principal"
   let principalChain ←
@@ -544,7 +582,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let tracedEnvironment ← trace c environment
   let scheduled ← Prog.effect "scheduleAttributes" [session]
   let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [messages]
-  let tracedMessages ← trace c mediaFree
+  let tracedMessages ← content c mediaFree
   let system1 ← systemAttributes c
   let rootId ← Prog.effect "rootEventId" [eventId]
   let rootIdEntries ←
@@ -593,7 +631,8 @@ def runAgentLoop (call : Json) : Prog Json := do
          [("span", get root "span"), ("traceId", traceId), ("spanId", rootSpanId),
           ("name", rootName), ("kind", rootKind), ("startTimeMs", startedAt)]),
        ("rootAttributes", fn "rootAttributes"), ("modelProvider", providerName),
-       ("modelId", modelId), ("taskInput", taskInput), ("serialize", fn "traceAttribute"),
+       ("modelId", modelId), ("taskInput", taskInput), ("serialize", fn "contentAttribute"),
+       ("recordError", fn "recordedError"),
        ("spans", spans), ("stepTiming", stepTiming), ("taskTotals", taskTotals),
        ("sandboxCpu", sandboxCpu), ("openWork", fn "openWork"), ("publish", fn "publishSpan"),
        ("recordUsage", fn "recordTaskUsage"), ("release", fn "release"),
@@ -611,6 +650,7 @@ def runAgentLoop (call : Json) : Prog Json := do
       ("onBlockingQuestion", fn "onBlockingQuestion"),
       ("onDetachedResult", fn "onDetachedResult"), ("approvalRequirements", emptyMap),
       ("sandboxStandIns", emptyMap), ("policyMcpIdsByName", emptyMap),
+      ("sensitiveTools", Json.mkObj [("$set", Json.arr #[])]),
       ("sandboxMetadata", sandboxMetadata)] ++
      (if channelDelivery && truthy channelActions then
         [("channel", obj
@@ -646,7 +686,7 @@ def runAgentLoop (call : Json) : Prog Json := do
      entries identity)
   let policyApproval ← setupStep c startedAt "createPolicyToolApproval"
     [agentConfig, policyTarget, workspaces,
-     obj [("mcpIdsByName", emptyMap), ("sandboxes", sandboxes)]]
+     obj [("mcpIdsByName", emptyMap), ("sandboxes", sandboxes), ("hidesInput", fn "hidesInput")]]
   let runtimeApproval ← Prog.effect "createRuntimeToolApproval"
     [obj
       ([("configuredApprovals", emptyMap), ("workspaces", workspaces), ("sandboxes", sandboxes),
@@ -820,7 +860,11 @@ def recordFailedTurn (call : Json) : Prog Json := do
   let name := toJson ("agent." ++ (kind.getStr?.toOption.getD ""))
   let scheduled ← Prog.effect "scheduleAttributes" [session]
   let described ← Prog.effect "errorMessage" [error]
-  let message ← Prog.effect "redactSensitiveText" [described, get context "secretValues"]
+  let redacted ← Prog.effect "redactSensitiveText" [described, get context "secretValues"]
+  let message ←
+    if truthy (sessionField session "holdsSensitiveContent") then
+      Prog.effect "hashedErrorText" [sessionField session "accountId", error, redacted]
+    else pure redacted
   let endTime ← Prog.effect "Date.now"
   let _ ← Prog.effect "getTracer"
   let active ← Prog.effect "otelContextApi.active"
