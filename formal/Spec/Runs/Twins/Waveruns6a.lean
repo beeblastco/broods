@@ -116,7 +116,8 @@ def settleRun (call : Json) : Prog Json := do
     if truthy error then do
       let redacted ←
         Prog.effect "redactSensitiveText" [errorMessage error, field context "secretValues"]
-      Prog.effect "recordError" [error, redacted]
+      let answer ← Prog.effect "recordError" [error, redacted]
+      pure (if nullish (field inputs "recordError") then redacted else answer)
     else pure Twin.undefinedJson
   let hasError := truthy error
   let endTimeMs := toJson (nat (field root "startTimeMs") + nat durationMs)

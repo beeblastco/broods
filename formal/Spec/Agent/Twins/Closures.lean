@@ -634,7 +634,7 @@ private def rootAttributes (call : Json) : Prog Json := do
     if label == "traceAttribute" then
       let _ ← redactAttribute call (Twin.arg given 0)
     else
-      Prog.unsupported "contentAttribute reads the session, which this closure does not capture") 64
+      Prog.unsupported s!"callback {label}") 64
   let entriesOf (value : Json) : List (String × Json) :=
     match value with
     | .obj entries => entries.toList.filter fun entry => entry.1 != "$keys"
