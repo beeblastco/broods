@@ -21,6 +21,7 @@ import {
   NODE_HEIGHT,
   NODE_WIDTH,
   SERVICE_TOP,
+  SNAP_GRID,
   tidyCanvasLayout,
   type LayoutEdge,
   type LayoutNode,
@@ -161,7 +162,7 @@ describe("tidyCanvasLayout", () => {
     expect(reversed.get("a1")!.x).toBeLessThan(reversed.get("a2")!.x);
   });
 
-  it("is deterministic and puts every frame and lone card on the dot grid", () => {
+  it("is deterministic, keeps rows on the dot grid and one gap between neighbours", () => {
     const second = tidyCanvasLayout(
       [...nodes].reverse(),
       [...edges].reverse(),
@@ -171,10 +172,56 @@ describe("tidyCanvasLayout", () => {
     for (const [id, position] of positions) {
       expect(second.get(id)).toEqual(position);
     }
-    for (const box of boardBoxes(nodes, edges, positions).values()) {
-      expect(box.x % GRID).toBe(0);
-      expect(box.y % GRID).toBe(0);
+    const boxes = [...boardBoxes(nodes, edges, positions).values()];
+    for (const box of boxes) expect(box.y % GRID).toBe(0);
+    const row = boxes
+      .filter((box) => box.y === SERVICE_TOP)
+      .sort((a, b) => a.x - b.x);
+    const gaps = row
+      .slice(1)
+      .map((box, index) => box.x - row[index].x - row[index].width);
+    expect(row.length).toBeGreaterThan(2);
+    expect(new Set(gaps)).toEqual(new Set([gaps[0]]));
+    // A later drop or frame edit snaps, so a tidy spot must already be a snap point.
+    for (const position of positions.values()) {
+      expect(findFreePosition(position, [])).toEqual(position);
     }
+  });
+
+  it("centres a card over a frame-wide column, in line with its chips", () => {
+    const laid = tidyCanvasLayout(
+      [
+        node("a1", "agent", "support"),
+        node("s1", "sandbox", "alpha"),
+        node("s2", "sandbox", "bravo"),
+      ],
+      [edge("a1", "s1"), edge("a1", "s2")],
+      NO_SERVERS,
+    );
+
+    expect(laid.get("a1")!.x).toBe(laid.get("s1")!.x);
+  });
+
+  it("puts a mounted workspace on the row of the sandbox it mounts", () => {
+    const mounted = [
+      node("a1", "agent", "support", { sandboxOrder: ["s2", "s1"] }),
+      node("s1", "sandbox", "alpha"),
+      node("s2", "sandbox", "bravo"),
+      node("w1", "workspace", "alpha-files"),
+      node("w2", "workspace", "bravo-files"),
+    ];
+    const laid = tidyCanvasLayout(
+      mounted,
+      [
+        ...["s1", "s2", "w1", "w2"].map((id) => edge("a1", id)),
+        edge("s1", "w1", "mount"),
+        edge("s2", "w2", "mount"),
+      ],
+      NO_SERVERS,
+    );
+
+    expect(laid.get("w1")!.y).toBe(laid.get("s1")!.y);
+    expect(laid.get("w2")!.y).toBe(laid.get("s2")!.y);
   });
 
   it("fills each frame's slots in member order", () => {
@@ -501,15 +548,15 @@ describe("tidyCanvasLayout", () => {
 });
 
 describe("findFreePosition", () => {
-  it("snaps the requested spot to the nearest background dot", () => {
-    expect(findFreePosition({ x: 251, y: 91 }, [])).toEqual({ x: 240, y: 96 });
+  it("snaps the requested spot to the nearest 8 across and dot row down", () => {
+    expect(findFreePosition({ x: 251, y: 91 }, [])).toEqual({ x: 248, y: 96 });
   });
 
   it("steps down the dot grid to the first row that clears a taken spot", () => {
     const occupied = [card({ x: 240, y: 96 })];
 
     // Five 24px steps: the first offset past the card height plus margin.
-    expect(findFreePosition({ x: 244, y: 98 }, occupied)).toEqual({
+    expect(findFreePosition({ x: 242, y: 98 }, occupied)).toEqual({
       x: 240,
       y: 216,
     });
@@ -521,8 +568,8 @@ describe("findFreePosition", () => {
       card(taken),
     ]);
 
-    expect(placed.x % GRID).toBe(0);
-    expect(placed.y % GRID).toBe(0);
+    expect(placed.x % SNAP_GRID[0]).toBe(0);
+    expect(placed.y % SNAP_GRID[1]).toBe(0);
     expect(
       Math.abs(placed.x - taken.x) > NODE_WIDTH ||
         Math.abs(placed.y - taken.y) > NODE_HEIGHT,

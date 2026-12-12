@@ -118,6 +118,7 @@ import {
   applyTidyLayout,
   findFreePosition,
   GRID,
+  SNAP_GRID,
 } from "@broods/convex/model/canvasLayout";
 import { defaultStage } from "@broods/convex/model/defaultStage";
 import { api } from "@broods/convex/_generated/api";
@@ -233,7 +234,6 @@ const DEFAULT_EDGE_OPTIONS = {
   // An animated edge repaints the canvas layer on every frame.
   animated: false,
 };
-const SNAP_GRID: [number, number] = [GRID, GRID];
 
 // One dimmed clone per source object, so a drag frame does not re-render every dimmed card.
 const dimmedNodeCache = new WeakMap<Node, Node>();
