@@ -52,6 +52,9 @@ const DEFAULT_WORKSPACE_ROOT = "/mnt/workspaces";
 
 const EPHEMERAL_WRITE_ROOTS = ["/tmp/", "/var/tmp/", "/dev/"];
 
+// Create, resume and mount run before the guest's own clock starts; a hung host waits this long.
+const SANDBOX_SETUP_GRACE_MS = 60_000;
+
 // `..` as a whole segment: `a/../b` matches, `{1..10}` and `main..dev` do not.
 const PARENT_TRAVERSAL = /(?:^|[\s"'=:{([<>,/])\.\.(?=[/\s;&|)"'\]}>,]|$)/;
 
@@ -781,28 +784,37 @@ async function runSandboxOn(
       ? statelessReservationKeyFor(config)
       : undefined;
   const startedAt = Date.now();
+  const timeoutSeconds = sandboxTimeoutSeconds(config);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject): void => {
+    timer = setTimeout(
+      (): void =>
+        reject(new DOMException("The operation timed out.", "TimeoutError")),
+      timeoutSeconds * 1000 + SANDBOX_SETUP_GRACE_MS,
+    );
+  });
+  const run = executor.run({
+    code: code,
+    ...(namespace
+      ? { namespace: namespace, workspaceRoot: workspaceRootFor(config) }
+      : {}),
+    ...(reservationKey
+      ? {
+          reservationKey: reservationKey,
+          workspaceRoot: workspaceRootFor(config),
+        }
+      : {}),
+    ...(options?.metadata ? { metadata: options.metadata } : {}),
+    ...(options?.principal ? { principal: options.principal } : {}),
+    timeoutSeconds: timeoutSeconds,
+    outputLimitBytes: boundedInteger(
+      config.outputLimitBytes,
+      limits.defaultOutputLimitBytes,
+      limits.maxOutputLimitBytes,
+    ),
+  });
 
-  return executor
-    .run({
-      code: code,
-      ...(namespace
-        ? { namespace: namespace, workspaceRoot: workspaceRootFor(config) }
-        : {}),
-      ...(reservationKey
-        ? {
-            reservationKey: reservationKey,
-            workspaceRoot: workspaceRootFor(config),
-          }
-        : {}),
-      ...(options?.metadata ? { metadata: options.metadata } : {}),
-      ...(options?.principal ? { principal: options.principal } : {}),
-      timeoutSeconds: sandboxTimeoutSeconds(config),
-      outputLimitBytes: boundedInteger(
-        config.outputLimitBytes,
-        limits.defaultOutputLimitBytes,
-        limits.maxOutputLimitBytes,
-      ),
-    })
+  return Promise.race([run, expired])
     .catch((error: unknown): SandboxRunResult => {
       if (!isTimeoutError(error)) throw error;
 
@@ -817,7 +829,8 @@ async function runSandboxOn(
         timedOut: true,
         provider: config.provider,
       };
-    });
+    })
+    .finally((): void => clearTimeout(timer));
 }
 
 function runtimeList(config: SandboxExecutorConfig): SandboxRuntime[] {
