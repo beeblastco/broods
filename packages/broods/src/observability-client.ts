@@ -285,15 +285,21 @@ export async function fetchObservabilityTrace(
 
 /**
  * Opens each step's sealed fields in place through core, which checks "See sensitive trace
- * content" and writes one audit row per step. A field that no longer opens keeps its hash.
+ * content" and writes one audit row per step. A field that no longer opens keeps its hash and
+ * counts in `unreadable`.
  */
 export async function revealObservabilityTrace(
   options: Pick<ObservabilityClientOptions, "baseUrl" | "credential">,
   traceId: string,
   spans: readonly ObservabilitySpanRow[],
-): Promise<{ spans: ObservabilitySpanRow[]; revealed: number }> {
+): Promise<{
+  spans: ObservabilitySpanRow[];
+  revealed: number;
+  unreadable: number;
+}> {
   const token = await options.credential();
   let revealed = 0;
+  let unreadable = 0;
   const opened: ObservabilitySpanRow[] = [];
   for (const span of spans) {
     const sealed = sealedFields(span);
@@ -324,6 +330,9 @@ export async function revealObservabilityTrace(
       throw new Error(`Trace reveal failed with HTTP ${response.status}`);
     const answer = (await response.json()) as TraceRevealResponse;
     revealed += 1;
+    unreadable += Object.values(answer.revealed).filter(
+      (text): boolean => text === null,
+    ).length;
     const plain = withoutSealedFields(span);
     opened.push({
       ...plain,
@@ -339,7 +348,7 @@ export async function revealObservabilityTrace(
     });
   }
 
-  return { spans: opened, revealed: revealed };
+  return { spans: opened, revealed: revealed, unreadable: unreadable };
 }
 
 /** The span without its `.sealed` fields, which only core can read. */
