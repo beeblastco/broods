@@ -3,11 +3,7 @@ import { getHarnessPublicUrl } from "../shared/env.ts";
 import { errorResponse, jsonResponse } from "../shared/http.ts";
 import { publicEventIdForScope } from "../shared/runtime-keys.ts";
 import type { AsyncToolResultRecord } from "./async-tool-result.ts";
-import {
-  errorMessage,
-  readAgentFullStream,
-  type AgentLoopStream,
-} from "./harness.ts";
+import { readAgentFullStream, type AgentLoopStream } from "./harness.ts";
 import { INGRESS_RETRY_HEADERS, type IngressAdmission } from "./ingress.ts";
 import type { DirectInboundEvent } from "./integrations.ts";
 
@@ -92,12 +88,7 @@ export async function pipeAgentStream(
 ): Promise<void> {
   let emittedErrorChunk = false;
   for await (const value of readAgentFullStream(stream)) {
-    if (isErrorStreamChunk(value)) {
-      emittedErrorChunk = true;
-      // The SDK's error carries the request body (messages, tools) and response headers.
-      await send({ type: "error", error: errorMessage(value.error) });
-      continue;
-    }
+    if (isErrorStreamChunk(value)) emittedErrorChunk = true;
     await send(value as Record<string, unknown>);
   }
 

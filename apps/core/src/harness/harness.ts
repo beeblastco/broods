@@ -292,7 +292,10 @@ export async function* readAgentFullStream(
         break;
       }
       if (value.type === "raw") continue;
-      yield value;
+      // The SDK's error carries the request body (messages, tools) and response headers.
+      yield value.type === "error" || value.type === "tool-error"
+        ? { ...value, error: errorMessage(value.error) }
+        : value;
     }
   } finally {
     if (drained || abortOnEarlyExit) {

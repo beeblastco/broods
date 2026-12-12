@@ -29,6 +29,8 @@ const EMPTY_CHAT: ChatSnapshot = {
 
 // One chat per agent for the browser session: closing the panel keeps it, and its turn runs on.
 const CHATS = new Map<string, ChatEntry>();
+// Tool outputs can hold screenshots, so only the most recent idle chats stay in memory.
+const MAX_CHATS = 20;
 
 type ChatStatus = "ready" | "streaming" | "error";
 
@@ -612,6 +614,12 @@ function chatEntry(key: string): ChatEntry {
     listeners: new Set(),
     snapshot: EMPTY_CHAT,
   };
+  for (const [oldKey, old] of CHATS) {
+    if (CHATS.size < MAX_CHATS) break;
+    if (old.listeners.size === 0 && old.snapshot.status !== "streaming") {
+      CHATS.delete(oldKey);
+    }
+  }
   CHATS.set(key, entry);
 
   return entry;
