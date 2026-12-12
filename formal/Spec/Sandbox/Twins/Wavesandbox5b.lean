@@ -451,17 +451,20 @@ private def registerMcpTools (call : Json) : Prog Json := do
           [Json.mkObj [("serverId", toJson server.serverId), ("serverConfig", server.serverConfig),
             ("record", server.record), ("connection", server.connection),
             ("remoteTools", .arr server.remoteTools.toArray)]]
+        -- Each hidden tool maps to how its content is kept: `"hash-only"`, else revealable `true`.
+        let mark := if field server.record "sensitive" == toJson "hash-only" then toJson "hash-only"
+          else toJson true
         let held := field context "sensitiveTools"
         if !isUndef held then
-          let before := elems (field held "$set")
-          let added := (elems sensitive).foldl
-            (fun names name => if names.contains name then names else names ++ [name]) before
-          Prog.setChanged "args.2.sensitiveTools.$set" (field held "$set") (.arr added.toArray)
+          let updated := (elems sensitive).foldl (fun pairs name => mapSet pairs (str name) mark)
+            (mapPairs held)
+          Prog.setChanged "args.2.sensitiveTools.$map" (field held "$map") (.arr updated)
         for name in names do
           Prog.setChanged s!"args.0.{name}" (field tools name) (field serverTools name)
         pure undef
 
-/-- `sensitiveMcpToolNames`: a listed name the server does not offer hides all its tools. -/
+/-- `sensitiveMcpToolNames`: a listed name the server does not offer hides all its tools, and so
+does `true` or `"hash-only"`. -/
 private def sensitiveMcpToolNames (call : Json) : Prog Json := do
   let server := Twin.callArg call 0
   let record := field server "record"
@@ -469,7 +472,7 @@ private def sensitiveMcpToolNames (call : Json) : Prog Json := do
   let sensitive := field record "sensitive"
   let listed := elems sensitive
   let offered (name : Json) : Bool := remoteTools.any fun remote => field remote "name" == name
-  let hidesAll := jsTrue sensitive || listed.any (!offered ·)
+  let hidesAll := jsTrue sensitive || sensitive == toJson "hash-only" || listed.any (!offered ·)
   let mut names : List Json := []
   for remote in remoteTools do
     if hidesAll || listed.contains (field remote "name") then

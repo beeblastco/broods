@@ -277,12 +277,19 @@ def loadHarnessTurnEntries (call : Json) : Prog Json := do
   | [.threw error _, _] | [_, .threw error _] => throw error
   | _ => Prog.unsupported "a read never finished"
 
+/-- `strictestSensitive` in `trace-content.ts`: the mark a run holds after `next`. A held
+`"hash-only"` is never lowered, and no mark (`undefined`, `false`) keeps what is held. -/
+def strictest (held next : Json) : Json :=
+  if held == toJson "hash-only" || !truthy next then held else next
+
 private def appendedEvent (self : Json) (dedupeKeys : Json) (producer : Json) (source : Json)
-    (index : Nat) (holds : Bool) (message : Json) : Prog (List Json × Bool) := do
+    (index : Nat) (holds : Json) (message : Json) : Prog (List Json × Json) := do
   let created ← Prog.effect "createStoredEventFromModelMessage"
     [message, field self "eventId", producer]
-  let holds := holds || truthy (field created "sensitive")
-  let event := if truthy created && holds then created.setObjVal! "sensitive" (toJson true)
+  let mark := if truthy created then field created "sensitive" else undef
+  let _ ← Prog.effect "this.markSensitive" [mark]
+  let holds := strictest holds mark
+  let event := if truthy created && truthy holds then created.setObjVal! "sensitive" holds
     else created
   let fromKeys := if isUndef dedupeKeys then undef else (items dedupeKeys).getD index undef
   let dedupeKey := if !isNullish fromKeys then fromKeys
@@ -322,8 +329,8 @@ def storedEvents (call : Json) : Prog Json := do
     if isUndef accountId then pure messages
     else Prog.effect "sealConversationMedia" [messages, accountId]
   let sources := items messages
-  let held := field self "holdsSensitiveContent"
-  let mut holds := truthy held
+  -- Each row's `this.markSensitive` changes the mark; `holds` follows it through `strictest`.
+  let mut holds := field self "holdsSensitiveContent"
   let mut rows : List Json := []
   let mut index := 0
   for message in items sealedMessages do
@@ -332,8 +339,6 @@ def storedEvents (call : Json) : Prog Json := do
     rows := rows ++ row
     holds := next
     index := index + 1
-  if holds && !truthy held then
-    Prog.setState "self.holdsSensitiveContent" (toJson true)
   return arr rows
 
 /-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
@@ -422,14 +427,22 @@ def loadRefreshedSystemPromptParts (call : Json) : Prog Json := do
     [field refreshed "messages", if isNullish ephemeral then arr [] else ephemeral]
   return spread (Json.mkObj [("systemContextSnapshot", refreshed)]) parts
 
-/-- `Session.noteSensitiveEntries` -/
+/-- `Session.noteSensitiveEntries`: each loaded row's mark goes through `markSensitive`. -/
 def noteSensitiveEntries (call : Json) : Prog Json := do
-  let marked := (items (Twin.callArg call 0)).any fun entry =>
-    field (field entry "event") "sensitive" == toJson true
-  if marked then
-    Prog.setChanged "self.holdsSensitiveContent" (thisField call "holdsSensitiveContent")
-      (toJson true)
+  for entry in items (Twin.callArg call 0) do
+    let _ ← Prog.effect "this.markSensitive" [field (field entry "event") "sensitive"]
   return undef
+
+/-- `Session.markSensitive`: the held mark becomes `strictestSensitive(held, mark)`. -/
+def markSensitive (call : Json) : Prog Json := do
+  let held := thisField call "holdsSensitiveContent"
+  let next ← Prog.effect "strictestSensitive" [held, Twin.callArg call 0]
+  Prog.setChanged "self.holdsSensitiveContent" held next
+  return undef
+
+/-- `strictestSensitive` in `trace-content.ts`. -/
+def strictestSensitive (call : Json) : Prog Json :=
+  pure (strictest (Twin.callArg call 0) (Twin.callArg call 1))
 
 /-- `Session.compactConversation` -/
 def compactConversation (call : Json) : Prog Json := do
@@ -820,6 +833,8 @@ def twins : List Spec.Twin :=
   , Twin.traced (stored "Session.buildSystemPromptParts") buildSystemPromptParts
   , Twin.traced (stored "Session.loadRefreshedSystemPromptParts") loadRefreshedSystemPromptParts
   , Twin.traced (stored "Session.noteSensitiveEntries") noteSensitiveEntries
+  , Twin.traced (stored "Session.markSensitive") markSensitive
+  , Twin.traced "apps/core/src/harness/trace-content.ts#strictestSensitive" strictestSensitive
   , Twin.traced (stored "Session.compactConversation") compactConversation
   , Twin.traced (stored "Session.stepBoundary") stepBoundary
   , Twin.traced (stored "ingestChannelAttachments") ingestChannelAttachments
