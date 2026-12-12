@@ -1,5 +1,6 @@
 "use client";
 
+import { Private } from "@/app/components/Private";
 import { Section } from "@/app/components/Section";
 import {
   Avatar,
@@ -12,6 +13,7 @@ import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
 import { Separator } from "@/app/components/ui/separator";
 import { useOpenBilling } from "@/app/hooks/useOrgSeats";
+import { useStreamerMode } from "@/app/hooks/useStreamerMode";
 import { toErrorMessage } from "@/app/lib/errors";
 import { PLAN_CONFIGS, PRO_OFFER } from "@/app/lib/pricing";
 import { cn } from "@/app/lib/utils";
@@ -37,6 +39,7 @@ interface Profile {
 
 export function AccountPanel(): React.JSX.Element {
   const { theme, setTheme } = useTheme();
+  const [streamer, setStreamer] = useStreamerMode();
   const { user: authUser } = useSession();
 
   const currentUser = useQuery(api.user.getCurrent);
@@ -154,6 +157,7 @@ export function AccountPanel(): React.JSX.Element {
             <Input
               ref={nameInput}
               id="account-display-name"
+              data-private=""
               required={true}
               value={name}
               onChange={(event) => {
@@ -172,6 +176,7 @@ export function AccountPanel(): React.JSX.Element {
             <Input
               ref={handleInput}
               id="account-handle"
+              data-private=""
               spellCheck={false}
               autoCapitalize="none"
               autoCorrect="off"
@@ -232,7 +237,7 @@ export function AccountPanel(): React.JSX.Element {
         description="Preview from your identity provider."
       >
         <div className="flex items-center gap-5 rounded-lg border border-border bg-card px-5 py-4">
-          <Avatar className="size-24">
+          <Avatar className="size-24" data-private="">
             {avatarUrl && <AvatarImage src={avatarUrl} alt={name || "User"} />}
             <AvatarFallback className="text-xl font-semibold">
               {(name || "U")
@@ -261,7 +266,9 @@ export function AccountPanel(): React.JSX.Element {
         <div className="rounded-lg border border-border bg-card">
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <span className="text-xs text-muted-foreground">Email</span>
-            <span className="text-xs text-foreground">{email}</span>
+            <span className="text-xs text-foreground">
+              <Private>{email}</Private>
+            </span>
           </div>
           <div className="flex items-center justify-between px-4 py-3">
             <span className="text-xs text-muted-foreground">Account ID</span>
@@ -294,6 +301,27 @@ export function AccountPanel(): React.JSX.Element {
               >
                 <Icon className="size-4 mr-1" />
                 {label}
+              </Button>
+            ))}
+          </div>
+          <p className="mt-4 mb-1 text-xs font-medium text-foreground">
+            Streamer mode
+          </p>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Blur names, emails and revealed content in this browser. Click one
+            to see it.
+          </p>
+          <div className="flex items-center gap-2">
+            {[false, true].map((on) => (
+              <Button
+                key={String(on)}
+                size="sm"
+                className="cursor-pointer"
+                variant={streamer === on ? "default" : "outline"}
+                aria-pressed={streamer === on}
+                onClick={() => setStreamer(on)}
+              >
+                {on ? "On" : "Off"}
               </Button>
             ))}
           </div>

@@ -1,11 +1,12 @@
 import { ConvexClientProvider } from "@/app/components/ConvexClientProvider";
 import { NONCE_HEADER } from "@/app/lib/contentSecurityPolicy";
+import { STREAMER_COOKIE } from "@/app/lib/streamerMode";
 import { currentSession, selfHosted } from "@/app/lib/selfHostSession";
 import type { InitialSession } from "@/app/lib/session";
 import { withAuth } from "@workos-inc/authkit-nextjs";
 import type { Metadata, Viewport } from "next";
 import { NuqsAdapter } from "nuqs/adapters/next/app";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { prefetchDNS } from "react-dom";
 import "./globals.css";
 
@@ -30,9 +31,14 @@ export default async function RootLayout({
   // DNS only, not preconnect: a WebSocket never reuses a pooled connection.
   const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
   if (convexUrl) prefetchDNS(convexUrl);
+  const streamer = (await cookies()).has(STREAMER_COOKIE);
 
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html
+      lang="en"
+      suppressHydrationWarning
+      data-streamer={streamer ? "" : undefined}
+    >
       <body className="antialiased">
         <NuqsAdapter>
           <ConvexClientProvider initialSession={initialSession} nonce={nonce}>
