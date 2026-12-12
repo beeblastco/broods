@@ -188,22 +188,24 @@ curl "$AGENT_URL/files?agentId=$AGENT_ID&conversationKey=chat-1" \
 
 Branch on `code`, never on `message`. Each response also carries an `X-Request-Id` header. Quote it when reporting a problem.
 
-| Status | `code`                    | Cause                                                                                                                                   |
-| ------ | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 401    | `unauthorized`            | Missing or wrong credential, or a key for another scope                                                                                 |
-| 403    | `public_access_disabled`  | The agent does not set `publicAccess: true`                                                                                             |
-| 403    | `run_overrides_disabled`  | `system` or `model` sent without `allowRunOverrides: true`                                                                              |
-| 403    | `run_token_scope`         | A run token did anything but read its own agent's runs                                                                                  |
-| 403    | `status_access_denied`    | The run's status is not readable from this deployment, such as a subagent run started under another deployment, or another user's run   |
-| 403    | `user_token_required`     | The agent requires a user token with the runtime key and none was sent                                                                  |
-| 403    | `user_token_conversation` | The user token lists its conversations and this `conversationKey` is not one                                                            |
-| 404    | `run_not_found`           | Unknown run id                                                                                                                          |
-| 409    | `conversation_busy`       | Busy conversation in `reject` mode                                                                                                      |
-| 409    | `idempotency_conflict`    | Same idempotency key, different payload                                                                                                 |
-| 429    | `ingress_capacity`        | Conversation queue is full                                                                                                              |
-| 503    | `service_unavailable`     | `POST /v1/runs` when the deployment's run queue is full. Nothing is recorded or counted; retry after `Retry-After`. A plan refusal wins |
+| Status | `code`                    | Cause                                                                                                                                       |
+| ------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 401    | `unauthorized`            | Missing or wrong credential, or a key for another scope                                                                                     |
+| 403    | `public_access_disabled`  | The agent does not set `publicAccess: true`                                                                                                 |
+| 403    | `run_overrides_disabled`  | `system` or `model` sent without `allowRunOverrides: true`                                                                                  |
+| 403    | `run_token_scope`         | A run token did anything but read its own agent's runs                                                                                      |
+| 403    | `status_access_denied`    | The run's status is not readable from this deployment, such as a subagent run started under another deployment, or another user's run       |
+| 403    | `user_token_required`     | The agent requires a user token with the runtime key and none was sent                                                                      |
+| 403    | `user_token_conversation` | The user token lists its conversations and this `conversationKey` is not one                                                                |
+| 404    | `run_not_found`           | Unknown run id                                                                                                                              |
+| 408    | `request_timeout`         | The request body was still arriving after 60 seconds. Nothing is recorded; send it again                                                    |
+| 409    | `conversation_busy`       | Busy conversation in `reject` mode                                                                                                          |
+| 409    | `idempotency_conflict`    | Same idempotency key, different payload                                                                                                     |
+| 429    | `ingress_capacity`        | Conversation queue is full                                                                                                                  |
+| 503    | `service_unavailable`     | `POST /v1/runs` when the deployment's run queue is full. Nothing is recorded or counted; retry after `Retry-After`. A plan refusal wins     |
+| 503    | `service_unavailable`     | Any request with a body over 64 KiB while core is holding too many request bodies in memory. Nothing is recorded; retry after `Retry-After` |
 
-On a streamed run, `conversation_busy`, `idempotency_conflict`, `ingress_capacity` and `service_unavailable` arrive as the only SSE `error` frame instead of a JSON body, with the same HTTP status, `code` and `Retry-After`. The frame names the error class `errorType`, since its `type` is `error`:
+On a streamed run, `conversation_busy`, `idempotency_conflict`, `ingress_capacity` and the full queue's `service_unavailable` arrive as the only SSE `error` frame instead of a JSON body, with the same HTTP status, `code` and `Retry-After`. The two body refusals are a JSON body even then: core answers them before the request reaches a handler. The frame names the error class `errorType`, since its `type` is `error`:
 
 ```text
 data: {"type":"error","error":"Conversation is already processing another turn. Try again when the current turn finishes.","code":"conversation_busy","errorType":"conflict_error"}
