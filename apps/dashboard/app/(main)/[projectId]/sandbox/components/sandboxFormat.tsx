@@ -18,7 +18,7 @@ export const INSTANCE_TONE: Record<
   Doc<"sandboxInstances">["status"],
   StatusTone
 > = {
-  running: "ok",
+  running: "running",
   suspending: "running",
   suspended: "ended",
   terminating: "running",

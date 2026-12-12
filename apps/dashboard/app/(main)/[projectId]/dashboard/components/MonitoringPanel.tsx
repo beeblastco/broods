@@ -81,7 +81,7 @@ const SEVERITY: Record<
 const LEVEL_TONE: Record<ObservabilityLogEntry["level"], StatusTone> = {
   ERROR: "error",
   WARN: "warn",
-  INFO: "ok",
+  INFO: "ended",
   DEBUG: "ended",
 };
 

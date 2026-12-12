@@ -95,7 +95,7 @@ const RUN_TONE: Record<RunStatus, StatusTone> = {
 
 const RUN_BAR: Record<RunStatus, string> = {
   started: "bg-info/70",
-  completed: "bg-muted",
+  completed: "bg-success/70",
   failed: "bg-destructive/70",
 };
 

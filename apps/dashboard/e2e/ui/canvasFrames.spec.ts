@@ -171,6 +171,26 @@ test("clicking a chip opens it into a card and pushes the chips under it down", 
     .toBe(CHIP_HEIGHT);
 });
 
+test("the globe names what it shows, and a computer has none", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  const nodeOf = (id: string): Locator =>
+    fixture.locator(`.react-flow__node[data-id="${id}"]`);
+
+  await expect(
+    nodeOf("support").locator('[title^="Public access"]'),
+  ).toHaveAttribute("title", "Public access off");
+  const internet = nodeOf("internal-sandbox").locator('[title="Internet off"]');
+  await expect(internet).toHaveClass(/cursor-help/);
+
+  const laptop = nodeOf("laptop-mac").locator('[data-slot="resource-chip"]');
+  await laptop.click();
+  await expect(laptop).toHaveAttribute("data-expanded", "true");
+  await expect(laptop.locator("svg.lucide-globe")).toHaveCount(0);
+});
+
 test("chip names and status lines fit without truncating", async ({ page }) => {
   await openGallery(page);
   const clipped = await page

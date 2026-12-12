@@ -1,8 +1,6 @@
-import {
-  statusConfig,
-  type BaseNodeData,
-} from "@/app/components/node/BaseNode";
+import type { BaseNodeData } from "@/app/components/node/BaseNode";
 import { STATUS_TONE_BG } from "@/app/components/StatusDot";
+import type { AgentHealthStatus } from "@/app/hooks/useAgentHealth";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
 import {
   MACHINE_STATE_LABEL,
@@ -29,6 +27,23 @@ const RUN_LEVEL: Record<NonNullable<BaseNodeData["status"]>, MemberLevel> = {
   running: "ok",
 };
 
+const NOT_CONNECTED: StatusLabel = {
+  color: "bg-muted-foreground",
+  label: "Not connected",
+};
+
+export const statusConfig = {
+  running: { color: "bg-info", text: "Running" },
+  idle: { color: "bg-muted-foreground", text: "Idle" },
+  error: { color: "bg-destructive", text: "Error" },
+};
+
+export const agentStatusConfig: Record<AgentHealthStatus, StatusLabel> = {
+  healthy: { color: "bg-success", label: "Healthy" },
+  idle: { color: "bg-muted-foreground", label: "Idle" },
+  unhealthy: { color: "bg-destructive", label: "Unhealthy" },
+};
+
 export const WORKSPACE_STATE_LABEL: Record<
   WorkspaceSandboxState["kind"],
   string
@@ -42,10 +57,36 @@ export type MemberLevel = "error" | "idle" | "ok" | "warn";
 
 export type MemberStatus = { color: string; label: string; level: MemberLevel };
 
+export type StatusLabel = Pick<MemberStatus, "color" | "label">;
+
 export function enabledMemberStatus(enabled: boolean): MemberStatus {
   return enabled
     ? { color: "bg-success", label: "Enabled", level: "ok" }
     : { color: statusConfig.idle.color, label: "Disabled", level: "idle" };
+}
+
+/** The dot and word on a canvas card and its side panel header; null until an agent's is known. */
+export function nodeStatus({
+  agentHealth,
+  connectedToAgent,
+  live,
+  nodeType,
+  status,
+}: {
+  agentHealth?: AgentHealthStatus;
+  connectedToAgent: boolean;
+  live?: StatusLabel;
+  nodeType: string;
+  status?: BaseNodeData["status"];
+}): StatusLabel | null {
+  if (nodeType === "agent") {
+    return agentHealth ? agentStatusConfig[agentHealth] : null;
+  }
+  if (!connectedToAgent) return NOT_CONNECTED;
+  if (live) return live;
+  const config = statusConfig[status ?? "idle"];
+
+  return { color: config.color, label: config.text };
 }
 
 export function sandboxMemberStatus(
@@ -103,9 +144,9 @@ export function workspaceMemberStatus(
   }
   if (state.kind === "readonly") {
     return {
-      color: "bg-warning",
+      color: statusConfig.idle.color,
       label: WORKSPACE_STATE_LABEL.readonly,
-      level: "warn",
+      level: "idle",
     };
   }
 

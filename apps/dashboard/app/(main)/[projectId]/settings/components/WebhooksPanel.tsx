@@ -292,7 +292,7 @@ export function WebhooksPanel({
                       canWrite ? "cursor-pointer" : "cursor-not-allowed",
                       webhook.enabled
                         ? "bg-success/15 text-success hover:bg-success/25"
-                        : "bg-destructive/15 text-destructive hover:bg-destructive/25",
+                        : "bg-muted-foreground/15 text-muted-foreground hover:bg-muted-foreground/25",
                     )}
                     title={
                       !canWrite
@@ -307,7 +307,7 @@ export function WebhooksPanel({
                     <span
                       className={cn(
                         "size-1.5 rounded-full",
-                        webhook.enabled ? "bg-success" : "bg-destructive",
+                        webhook.enabled ? "bg-success" : "bg-muted-foreground",
                       )}
                     />
                     {webhook.enabled ? "Active" : "Inactive"}
