@@ -38,6 +38,8 @@ const buttonVariants = cva(
         destructive: "text-destructive hover:text-destructive",
       },
     },
+    // Header switchers keep the nav size while sm content buttons drop to text-xs.
+    compoundVariants: [{ variant: "nav", size: "sm", className: "text-sm" }],
     defaultVariants: {
       variant: "default",
       size: "default",
