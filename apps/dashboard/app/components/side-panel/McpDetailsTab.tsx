@@ -1,5 +1,6 @@
 "use client";
 
+import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
 import {
   CodeSetLock,
   CodeSetRow,
@@ -103,18 +104,19 @@ export function McpDetailsTab({
 
   return (
     <div className="flex flex-1 flex-col gap-5 p-4">
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Name</SectionHeader>
+      <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+        <SectionHeader locked={locked}>Name</SectionHeader>
         <div className="flex items-center gap-2">
           <Input
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
+            disabled={locked}
             className="h-8 text-sm"
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) onSaveName();
             }}
           />
-          {nameChanged && canWrite && (
+          {nameChanged && canWrite && !locked && (
             <Button
               size="sm"
               variant="outline"
@@ -126,7 +128,7 @@ export function McpDetailsTab({
             </Button>
           )}
         </div>
-      </div>
+      </CodeSetRow>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>
@@ -211,8 +213,7 @@ function AgentWireRow({
   );
   const enabledOnAgent = !!server && branch[server._id]?.enabled === true;
   // The agent's deploy writes its `mcp` list, so a code-managed agent's switch never saves.
-  const locked =
-    agentConfig?.managedBy === "cli" || agentConfig?.managedBy === "api";
+  const locked = isCodeManagedOwner(agentConfig?.managedBy);
 
   async function handleChange(nextEnabled: boolean): Promise<void> {
     if (!server) return;

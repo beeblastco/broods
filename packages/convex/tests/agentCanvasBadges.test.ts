@@ -188,7 +188,7 @@ describe("agent.config.canvasBadges", () => {
       chatgpt: null,
       // A CLI agent reads the stage, never the account's variables.
       cli: { names: ["ACCOUNT_KEY"], scope: "stage" },
-      // The stage substitution accepts lowercase names, so the badge reads them too.
+      // Stage variable names are uppercase: a lowercase ref never resolves, so it is flagged.
       lower: { names: ["support_key"], scope: "stage" },
       // Core refuses a provider with no apiKey, whatever the stage holds.
       noKey: { names: [], scope: "stage" },

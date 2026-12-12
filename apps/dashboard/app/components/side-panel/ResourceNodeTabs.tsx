@@ -171,6 +171,7 @@ export function SandboxResourceDetailsTab({
       <ResourceNameFields
         editName={editName}
         setEditName={setEditName}
+        locked={managedByCode}
         onSaveName={onSaveName}
         resourceId={data.resourceId ?? ""}
         resourceIdLabel="Sandbox id"
@@ -349,6 +350,7 @@ export function WorkspaceResourceDetailsTab({
       <ResourceNameFields
         editName={editName}
         setEditName={setEditName}
+        locked={managedByCode}
         onSaveName={onSaveName}
         resourceId={data.resourceId ?? ""}
         resourceIdLabel="Workspace id"
@@ -691,6 +693,7 @@ function mergeDropping(
 function ResourceNameFields({
   editName,
   setEditName,
+  locked,
   onSaveName,
   resourceId,
   resourceIdLabel,
@@ -699,6 +702,7 @@ function ResourceNameFields({
 }: {
   editName: string;
   setEditName: (name: string) => void;
+  locked: boolean;
   onSaveName: () => void;
   resourceId: string;
   resourceIdLabel: string;
@@ -707,11 +711,12 @@ function ResourceNameFields({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Name</SectionHeader>
+      <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+        <SectionHeader locked={locked}>Name</SectionHeader>
         <Input
           value={editName}
           onChange={(event) => setEditName(event.target.value)}
+          disabled={locked}
           className="h-8 text-sm"
           onBlur={onSaveName}
           onKeyDown={(event) => {
@@ -719,7 +724,7 @@ function ResourceNameFields({
               onSaveName();
           }}
         />
-      </div>
+      </CodeSetRow>
       <TextField
         label={resourceIdLabel}
         value={resourceId}
