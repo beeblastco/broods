@@ -31,6 +31,12 @@ import {
 } from "./shared/readiness.ts";
 
 const DEFAULT_REQUEST_BUDGET_MS = 10 * 60 * 1000;
+// Bodies held across every in-flight request: past it a burst of large posts would OOM the pod.
+const BUFFERED_BODY_BUDGET_BYTES = 128 * 1024 * 1024;
+// Never refused for the budget: a few stalled uploads must not turn away every small request.
+const SMALL_BODY_BYTES = 64 * 1024;
+const BODY_READ_DEADLINE_MS = 60_000;
+const BUSY_RETRY_HEADERS = { "Retry-After": "5" };
 const INTERRUPT_BUDGET_MS = 3_000;
 const INTERRUPTED_RUN_ERROR =
   "The run was interrupted by a core restart. Send the message again.";
@@ -39,6 +45,10 @@ const ACCOUNT_RESOURCE_PATTERNS: RegExp[] = [
   /^\/v1\/sandboxes\/[^/]+\/machine\/recheck$/,
   /^\/v1\/mcp-service\/rpc$/,
 ];
+
+let bufferedBodyBytes = 0;
+
+type BufferedBody = { text: string; bytes: number } | { refused: 408 | 503 };
 
 // Injected, not imported: a static harness import drags the whole runtime into this file.
 export interface CoreRouteHandlers {
@@ -71,8 +81,19 @@ export function createRoute(
       );
     }
 
-    const coreRequest = await toCoreRequest(request, url, socketAddress);
-    const requestId = resolveRequestId(coreRequest.headers["x-request-id"]);
+    const requestId = resolveRequestId(request.headers.get("x-request-id"));
+    const body = await readBody(request);
+    if ("refused" in body) {
+      return withRequestId(
+        body.refused === 503
+          ? errorResponse(503, "Core is busy", {}, BUSY_RETRY_HEADERS)
+          : errorResponse(408, "Request body took too long", {
+              code: "request_timeout",
+            }),
+        requestId,
+      );
+    }
+    const coreRequest = toCoreRequest(request, url, socketAddress, body.text);
     const ctx: RequestContext = {
       requestId: requestId,
       deadlineMs: Date.now() + requestBudgetMs,
@@ -101,6 +122,8 @@ export function createRoute(
         errorResponse(500, "Internal server error"),
         requestId,
       );
+    } finally {
+      bufferedBodyBytes -= body.bytes;
     }
   };
 }
@@ -126,11 +149,12 @@ export function routesToAccountManage(
   return false;
 }
 
-export async function toCoreRequest(
+export function toCoreRequest(
   request: Request,
   url: URL,
   socketAddress: string | undefined,
-): Promise<CoreRequest> {
+  body: string,
+): CoreRequest {
   const headers: Record<string, string> = {};
   request.headers.forEach((value, key) => {
     headers[key.toLowerCase()] = value;
@@ -151,9 +175,53 @@ export async function toCoreRequest(
     search: url.search.startsWith("?") ? url.search.slice(1) : url.search,
     query: url.searchParams,
     headers: headers,
-    body: await request.text(),
+    body: body,
     clientIp: clientIp,
   };
+}
+
+// Counts bytes as they arrive, so a declared length that never shows up holds nothing.
+async function readBody(request: Request): Promise<BufferedBody> {
+  if (!request.body) return { text: "", bytes: 0 };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  let refused: 408 | 503 | undefined;
+  const deadline = setTimeout((): void => {
+    refused = 408;
+    void reader.cancel();
+  }, BODY_READ_DEADLINE_MS);
+  try {
+    while (refused === undefined) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      bufferedBodyBytes += value.byteLength;
+      if (
+        bytes > SMALL_BODY_BYTES &&
+        bufferedBodyBytes > BUFFERED_BODY_BUDGET_BYTES
+      ) {
+        refused = 503;
+      } else {
+        chunks.push(value);
+      }
+    }
+  } catch (err) {
+    bufferedBodyBytes -= bytes;
+    throw err;
+  } finally {
+    clearTimeout(deadline);
+  }
+  if (refused === undefined) {
+    return {
+      text: new TextDecoder().decode(Buffer.concat(chunks)),
+      bytes: bytes,
+    };
+  }
+  bufferedBodyBytes -= bytes;
+  void reader.cancel();
+
+  return { refused: refused };
 }
 
 if (import.meta.main) {

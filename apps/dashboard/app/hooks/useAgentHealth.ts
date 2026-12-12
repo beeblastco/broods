@@ -4,7 +4,7 @@ import type { Id } from "@broods/convex/_generated/dataModel";
 import { subscribeNever } from "@/app/hooks/useHydrated";
 import { useSyncExternalStore } from "react";
 
-export type AgentHealthStatus = "healthy" | "deploying" | "idle" | "unhealthy";
+export type AgentHealthStatus = "healthy" | "idle" | "unhealthy";
 
 const HEALTH_CHECK_INTERVAL = 30_000;
 
@@ -17,9 +17,10 @@ let listenerCount = 0;
 let pollingInterval: ReturnType<typeof setInterval> | null = null;
 const listeners = new Set<() => void>();
 
+/** Undefined until the first gateway check answers. */
 export function useAgentHealth(
   agentConfigId: Id<"agentConfigs"> | undefined,
-): AgentHealthStatus {
+): AgentHealthStatus | undefined {
   const healthy = useSyncExternalStore(
     agentConfigId ? subscribe : subscribeNever,
     () => healthCache.healthy,
@@ -31,7 +32,7 @@ export function useAgentHealth(
   }
 
   if (healthy === null) {
-    return "deploying";
+    return undefined;
   }
 
   return healthy ? "healthy" : "unhealthy";

@@ -1,13 +1,9 @@
 "use client";
 
+import { CopilotTrace } from "@/app/components/copilot/CopilotTrace";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { MARKDOWN_IMAGE_COMPONENTS } from "@/app/components/MarkdownImage";
 import type { StageDeployment } from "@/app/components/side-panel/DetailsTab";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/app/components/ui/collapsible";
 import {
   InputGroup,
   InputGroupAddon,
@@ -16,42 +12,31 @@ import {
 } from "@/app/components/ui/input-group";
 import { QuestionCard } from "@/app/components/side-panel/QuestionCard";
 import { useShortcut } from "@/app/components/ShortcutProvider";
-import { useAgentChat } from "@/app/hooks/useAgentChat";
-import { useNow } from "@/app/hooks/useNow";
-import { useStickToBottom } from "@/app/hooks/useStickToBottom";
-import type { UIMessage } from "ai";
 import {
-  ArrowUp,
-  ChevronRight,
-  RotateCcw,
-  Terminal,
-  Wrench,
-} from "lucide-react";
-import { memo, useMemo, useRef, useState } from "react";
+  useAgentChat,
+  warmAgentChat,
+  type ChatMessage,
+} from "@/app/hooks/useAgentChat";
+import { useStickToBottom } from "@/app/hooks/useStickToBottom";
+import { tabHref } from "@/app/lib/navigation";
+import { ArrowUp, RotateCcw } from "lucide-react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { memo, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
-import * as z from "zod/mini";
-
-// AI SDK ToolResultOutput: a "content" result and its image part.
-const contentToolOutput = z.looseObject({
-  type: z.literal("content"),
-  value: z.array(z.unknown()),
-});
-const toolImagePart = z.object({
-  type: z.literal("image-data"),
-  data: z.string(),
-  mediaType: z.string(),
-});
 
 export function TestTab({
   activeDeployment,
   deploymentApiKey,
   agentId,
   nodeColor,
+  stageId,
 }: {
   activeDeployment: StageDeployment | undefined;
   deploymentApiKey?: string;
   agentId: string;
   nodeColor?: string;
+  stageId: string | null;
 }): React.JSX.Element {
   if (!activeDeployment) {
     return (
@@ -89,33 +74,10 @@ export function TestTab({
       apiKey={deploymentApiKey}
       projectSlug={activeDeployment.projectSlug}
       nodeColor={nodeColor}
+      stageId={stageId}
       stageSlug={activeDeployment.stageSlug}
     />
   );
-}
-
-// Time since `isActive` last turned on, held once it turns off.
-function useElapsedTime(isActive: boolean): number {
-  const now = useNow(isActive ? 100 : null);
-  const [start, setStart] = useState(() => (isActive ? Date.now() : null));
-  const [wasActive, setWasActive] = useState(isActive);
-  if (isActive !== wasActive) {
-    setWasActive(isActive);
-    if (isActive) setStart(Date.now());
-  }
-
-  return start === null ? 0 : Math.max(0, now - start);
-}
-
-function formatElapsed(ms: number): string {
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function extractAssistantText(message: UIMessage): string {
-  return message.parts
-    .filter((part) => part.type === "text")
-    .map((part) => ("text" in part ? part.text : ""))
-    .join("");
 }
 
 function parseSubagentSpeaker(text: string): { agentName: string } | null {
@@ -159,12 +121,14 @@ function colorFromName(name: string): string {
   return palette[hash % palette.length];
 }
 
-function ChatWindow({
+// Memo, so a canvas URL change that re-renders the side panel skips the transcript.
+const ChatWindow = memo(function ChatWindow({
   endpointId,
   agentId,
   apiKey,
   projectSlug,
   nodeColor,
+  stageId,
   stageSlug,
 }: {
   endpointId: string;
@@ -172,6 +136,7 @@ function ChatWindow({
   apiKey: string;
   projectSlug?: string;
   nodeColor?: string;
+  stageId: string | null;
   stageSlug?: string;
 }): React.JSX.Element {
   const {
@@ -191,6 +156,7 @@ function ChatWindow({
   });
   const [input, setInput] = useState("");
   const followRef = useRef(true);
+  const { projectId } = useParams<{ projectId: string }>();
   const answerStarted = messages.at(-1)?.role === "assistant";
   const awaitingAnswer = status === "ready" && pendingQuestions.length > 0;
   // A message typed while a question waits would steer the run and leave it open.
@@ -234,9 +200,20 @@ function ChatWindow({
         )}
         {messages.map((msg, i) => (
           <MessageBubble
-            key={msg.id || i}
+            key={msg.id}
             message={msg}
             nodeColor={nodeColor}
+            streaming={status === "streaming" && i === messages.length - 1}
+            traceHref={
+              msg.taskId
+                ? tabHref(
+                    `/${projectId}/dashboard`,
+                    "tracing",
+                    stageId ? `stage=${stageId}` : "",
+                    { q: `task:${msg.taskId}` },
+                  )
+                : undefined
+            }
           />
         ))}
         {status === "streaming" && !answerStarted && (
@@ -276,6 +253,7 @@ function ChatWindow({
                 : "Message..."
             }
             disabled={composerLocked}
+            onFocus={warmAgentChat}
             rows={1}
             className="max-h-40 min-h-0 py-2.5 text-sm"
           />
@@ -312,7 +290,7 @@ function ChatWindow({
       </form>
     </div>
   );
-}
+});
 
 function AgentAvatar({
   color,
@@ -335,92 +313,40 @@ function AgentAvatar({
   );
 }
 
-function splitToolImages(output: unknown): { images: string[]; rest: unknown } {
-  const content = contentToolOutput.safeParse(output);
-  if (!content.success) {
-    return { images: [], rest: output };
-  }
-  const images: string[] = [];
-  const rest: unknown[] = [];
-  for (const part of content.data.value) {
-    const image = toolImagePart.safeParse(part);
-    if (image.success) {
-      images.push(`data:${image.data.mediaType};base64,${image.data.data}`);
-    } else {
-      rest.push(part);
-    }
-  }
-
-  return { images: images, rest: { ...content.data, value: rest } };
-}
-
-function formatToolValue(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function getToolName(part: Record<string, unknown>): string {
-  if (typeof part.toolName === "string" && part.toolName.trim().length > 0) {
-    return part.toolName;
-  }
-
-  const rawType = typeof part.type === "string" ? part.type : "";
-  const derived = rawType.replace(/^tool-/, "");
-
-  return derived || "unknown";
-}
-
-function isToolOutputState(state: string): boolean {
-  return (
-    state === "output-available" ||
-    state === "output-error" ||
-    state === "output-denied"
-  );
-}
-
 const MessageBubble = memo(function MessageBubble({
   message,
   nodeColor,
+  streaming,
+  traceHref,
 }: {
-  message: UIMessage;
+  message: ChatMessage;
   nodeColor?: string;
-}): React.JSX.Element {
-  const isUser = message.role === "user";
-  const userText = isUser
-    ? message.parts
-        .filter((p) => p.type === "text")
-        .map((p) => ("text" in p ? p.text : ""))
-        .join("")
-    : "";
-
-  if (isUser) {
+  /** The reply still arriving: its trace stays open and its steps can still run. */
+  streaming: boolean;
+  /** This turn's run in Tracing, once the gateway named it. */
+  traceHref?: string;
+}): React.JSX.Element | null {
+  if (message.role === "user") {
     return (
       <div className="flex justify-end">
         <div className="max-w-[85%] rounded-lg bg-primary px-3 py-1.5 text-sm text-primary-foreground whitespace-pre-wrap">
-          {userText}
+          {message.text}
         </div>
       </div>
     );
   }
 
-  const assistantText = extractAssistantText(message);
-  const subagentSpeaker = parseSubagentSpeaker(assistantText);
+  const subagentSpeaker = parseSubagentSpeaker(message.text);
   const avatarColor = subagentSpeaker
     ? colorFromName(subagentSpeaker.agentName)
     : nodeColor;
   const avatarLabel = subagentSpeaker
     ? initialsFromName(subagentSpeaker.agentName)
     : "";
-  const firstTextPartIndex = message.parts.findIndex(
-    (part) => part.type === "text",
-  );
+  const text = subagentSpeaker
+    ? message.text.replace(/^Subagent\s+[^:\n]+:\s*/i, "")
+    : message.text;
+  if (!text.trim() && message.trace.length === 0) return null;
 
   return (
     <div className="flex items-start gap-2">
@@ -431,202 +357,34 @@ const MessageBubble = memo(function MessageBubble({
             Subagent {subagentSpeaker.agentName}
           </p>
         )}
-        {message.parts.map((part, index) => {
-          const p = part as unknown as Record<string, unknown>;
-          const type = typeof p.type === "string" ? p.type : "";
-
-          if (type === "reasoning") {
-            const text = typeof p.text === "string" ? p.text : "";
-            const state = typeof p.state === "string" ? p.state : "done";
-
-            return (
-              <ReasoningBlock
-                // oxlint-disable-next-line react/no-array-index-key -- append-only parts, no id
-                key={`reasoning-${index}`}
-                text={text}
-                isStreaming={state === "streaming"}
-              />
-            );
-          }
-
-          if (type === "dynamic-tool" || type.startsWith("tool-")) {
-            const state = typeof p.state === "string" ? p.state : "";
-            const toolName = getToolName(p);
-            const hasOutput = isToolOutputState(state);
-            const errorText =
-              typeof p.errorText === "string" ? p.errorText : null;
-
-            return (
-              <ToolInvocationBlock
-                key={`tool-${typeof p.toolCallId === "string" ? p.toolCallId : index}`}
-                toolName={toolName}
-                input={p.input ?? {}}
-                output={hasOutput ? (errorText ?? p.output ?? null) : undefined}
-                state={state}
-                isError={state === "output-error"}
-              />
-            );
-          }
-
-          if (type === "text") {
-            let text = typeof p.text === "string" ? p.text : "";
-            if (subagentSpeaker && index === firstTextPartIndex) {
-              const stripped = text.replace(/^Subagent\s+[^:\n]+:\s*/i, "");
-              text = stripped;
-            }
-
-            if (text.trim().length === 0) return null;
-
-            return (
-              <Streamdown
-                // oxlint-disable-next-line react/no-array-index-key -- append-only parts, no id
-                key={`text-${index}`}
-                components={MARKDOWN_IMAGE_COMPONENTS}
-                className="min-w-0 text-sm [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto"
-              >
-                {text}
-              </Streamdown>
-            );
-          }
-
-          return null;
-        })}
+        <CopilotTrace
+          answeredAt={message.answeredAt}
+          openFailed
+          pending={streaming}
+          startedAt={message.startedAt}
+          trace={message.trace}
+        />
+        {text.trim() && (
+          <Streamdown
+            components={MARKDOWN_IMAGE_COMPONENTS}
+            className="min-w-0 text-sm [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+          >
+            {text}
+          </Streamdown>
+        )}
+        {traceHref && !streaming && (
+          <Link
+            href={traceHref}
+            prefetch={false}
+            className="w-fit cursor-pointer text-xs text-muted-foreground hover:text-foreground hover:underline"
+          >
+            Open trace
+          </Link>
+        )}
       </div>
     </div>
   );
 });
-
-function ReasoningBlock({
-  text,
-  isStreaming,
-}: {
-  text: string;
-  isStreaming: boolean;
-}): React.JSX.Element {
-  const elapsed = useElapsedTime(isStreaming);
-  const preRef = useStickToBottom<HTMLPreElement>(
-    [text, isStreaming],
-    () => isStreaming,
-  );
-
-  const [userOverride, setUserOverride] = useState<boolean | null>(null);
-  const open = userOverride ?? isStreaming;
-
-  return (
-    <Collapsible open={open} onOpenChange={setUserOverride}>
-      <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted/50 transition-colors">
-        <ChevronRight className="size-3 shrink-0 transition-transform group-data-panel-open:rotate-90" />
-        <span className="font-medium">
-          {isStreaming ? "Thinking..." : "Thinking"}
-        </span>
-        <span className="ml-auto tabular-nums">{formatElapsed(elapsed)}</span>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="ml-5 mt-1 rounded-md border border-run-reasoning/20 bg-run-reasoning/5 px-2.5 py-2">
-          <pre
-            ref={preRef}
-            className="max-h-40 max-w-full overflow-y-auto overflow-x-auto whitespace-pre-wrap wrap-break-word font-mono text-xs text-muted-foreground"
-          >
-            {text || "..."}
-          </pre>
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-function ToolInvocationBlock({
-  toolName,
-  input,
-  output,
-  state,
-  isError,
-}: {
-  toolName: string;
-  input: unknown;
-  output: unknown;
-  state: string;
-  isError: boolean;
-}): React.JSX.Element {
-  const hasOutput = output !== undefined;
-  // Re-rendered per streamed chunk, and a screenshot's data URL is hundreds of KB.
-  const result = useMemo(() => splitToolImages(output), [output]);
-  const isRunning = state === "input-available" || state === "input-streaming";
-  const elapsed = useElapsedTime(isRunning);
-
-  const [userOverride, setUserOverride] = useState<boolean | null>(null);
-  const open = userOverride ?? !hasOutput;
-
-  return (
-    <Collapsible open={open} onOpenChange={setUserOverride}>
-      <CollapsibleTrigger
-        className={`group flex w-full cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs transition-colors ${
-          isError
-            ? "border-destructive/30 bg-destructive/5 hover:bg-destructive/10"
-            : hasOutput
-              ? "border-success/30 bg-success/5 hover:bg-success/10"
-              : "border-info/30 bg-info/5 hover:bg-info/10"
-        }`}
-      >
-        <ChevronRight className="size-3 shrink-0 transition-transform group-data-panel-open:rotate-90" />
-        <Wrench className="size-3 shrink-0" />
-        <span className="font-medium text-foreground">{toolName}</span>
-        <span className="ml-auto flex items-center gap-1.5 text-muted-foreground">
-          {isRunning && "running..."}
-          {state === "output-available" && "done"}
-          {state === "output-error" && "error"}
-          {state === "output-denied" && "denied"}
-          <span className="tabular-nums">{formatElapsed(elapsed)}</span>
-        </span>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="ml-5 mt-1 flex flex-col gap-1.5">
-          <div className="rounded-md border border-info/20 bg-info/5 px-2.5 py-2">
-            <p className="mb-1 flex items-center gap-1 text-3xs font-medium uppercase tracking-wider text-info">
-              <Terminal className="size-2.5" />
-              Request
-            </p>
-            <pre className="max-h-40 max-w-full overflow-y-auto overflow-x-auto whitespace-pre-wrap wrap-break-word font-mono text-xs text-foreground">
-              {formatToolValue(input)}
-            </pre>
-          </div>
-
-          {hasOutput && (
-            <div
-              className={`rounded-md border px-2.5 py-2 ${
-                isError
-                  ? "border-destructive/20 bg-destructive/5"
-                  : "border-success/20 bg-success/5"
-              }`}
-            >
-              <p
-                className={`mb-1 flex items-center gap-1 text-3xs font-medium uppercase tracking-wider ${
-                  isError ? "text-destructive" : "text-success"
-                }`}
-              >
-                <Terminal className="size-2.5" />
-                {isError ? "Error" : "Result"}
-              </p>
-              {result.images.map((src, index) => (
-                // oxlint-disable-next-line nextjs/no-img-element -- a data URL: nothing to optimize
-                <img
-                  // oxlint-disable-next-line react/no-array-index-key -- fixed result images
-                  key={index}
-                  src={src}
-                  alt={`${toolName} result ${index + 1}`}
-                  className="mb-1.5 max-h-64 w-auto rounded-md border"
-                />
-              ))}
-              <pre className="max-h-40 max-w-full overflow-y-auto overflow-x-auto whitespace-pre-wrap wrap-break-word font-mono text-xs text-foreground">
-                {formatToolValue(result.rest)}
-              </pre>
-            </div>
-          )}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
 
 function ThinkingIndicator({
   nodeColor,

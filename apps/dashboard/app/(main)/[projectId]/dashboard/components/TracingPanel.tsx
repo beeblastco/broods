@@ -27,6 +27,7 @@ import {
 import {
   historyEnd,
   isRootSpanKind,
+  mergeBackfill,
   useObservabilityStream,
   type ObservabilitySpanRow,
   type TaskWaitingOn,
@@ -121,6 +122,8 @@ const PAGE_SIZE = 50;
 const WIDE_PANE_PX = 768;
 // Core answers a continue with a 202 at once; past this the request is treated as lost.
 const CONTINUE_TIMEOUT_MS = 30_000;
+// Core exports spans in 5 s batches, so Tempo may not hold a run that just ended.
+const TASK_RETRY_MS = 10_000;
 
 type SpanStatus = ObservabilitySpanRow["status"];
 
@@ -427,6 +430,20 @@ const QUERY_MATCHERS: Record<
   // A run that lost its end span is drawn as ended, so it is under no status.
   status: (group, value, now) =>
     STATUS_ALIASES[value] === group.status && groupTone(group, now) !== "ended",
+  // Whole ids only, scoped or bare: a chat's later turns carry its first id as their conversation.
+  // An answered question runs as its own task whose root id is the asking turn's.
+  task: (group, value) =>
+    allSpans(group).some(
+      (span) =>
+        isRootSpanKind(span.kind) &&
+        ["task.id", "task.root_id"].some((key) => {
+          const id = (
+            attributeText(span.attributes?.[key]) ?? ""
+          ).toLowerCase();
+
+          return id === value || id.endsWith(`:${value}`);
+        }),
+    ),
   tool: (group, value) =>
     allSpans(group).some(
       (span) =>
@@ -463,6 +480,7 @@ export const TASK_QUERY_FIELDS = [
   "error",
   "trace",
   "conv",
+  "task",
 ] as const;
 
 type TaskQueryField = (typeof TASK_QUERY_FIELDS)[number];
@@ -623,6 +641,7 @@ export function TracingPanel({
     hasOlder,
     loadOlder,
     newCount,
+    pending,
     showNew,
   } = useObservabilityStream({
     stream: "traces",
@@ -639,7 +658,18 @@ export function TracingPanel({
     [timeWindow, range, now],
   );
 
-  const allGroups = useMemo(() => groupSpans(entries), [entries]);
+  const deferredFilter = useDeferredValue(filter);
+  const query = useMemo(
+    () => parseQuery(deferredFilter, TASK_QUERY_FIELDS),
+    [deferredFilter],
+  );
+  // A task: link names one run, often one that ended after the list loaded.
+  const taskSearch = query.fields.some(({ field }) => field === "task");
+  const listed = useMemo(
+    () => (taskSearch ? mergeBackfill(entries, pending) : entries),
+    [taskSearch, entries, pending],
+  );
+  const allGroups = useMemo(() => groupSpans(listed), [listed]);
   const groupByTrace = useMemo(() => {
     const byTrace = new Map<string, SpanGroup>();
     for (const group of allGroups) {
@@ -651,9 +681,7 @@ export function TracingPanel({
     return byTrace;
   }, [allGroups]);
 
-  const deferredFilter = useDeferredValue(filter);
   const { groups, anyStatusGroups, statusCounts } = useMemo(() => {
-    const query = parseQuery(deferredFilter, TASK_QUERY_FIELDS);
     const statuses = query.fields.filter(({ field }) => field === "status");
     const anyStatus = {
       ...query,
@@ -690,7 +718,7 @@ export function TracingPanel({
       anyStatusGroups: anyStatusMatched,
       statusCounts: counts,
     };
-  }, [allGroups, deferredFilter, bounds, now]);
+  }, [allGroups, query, bounds, now]);
   const statusFilter = statusOf(filter);
   const points = useMemo<VolumePoint[]>(
     () =>
@@ -706,6 +734,19 @@ export function TracingPanel({
     [groups, visibleCount],
   );
   const remaining = groups.length - visibleGroups.length;
+  const taskMissing = taskSearch && history === "loaded" && groups.length === 0;
+  const [retriedFilter, setRetriedFilter] = useState<string | null>(null);
+  const taskWaiting = taskMissing && retriedFilter !== deferredFilter;
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- timer that asks Tempo again
+  useEffect(() => {
+    if (!taskWaiting) return;
+    const timer = setTimeout(() => {
+      setRetriedFilter(deferredFilter);
+      refresh();
+    }, TASK_RETRY_MS);
+
+    return () => clearTimeout(timer);
+  }, [taskWaiting, deferredFilter, refresh]);
   const loadMore = useCallback((): void => {
     if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
     else loadOlder();
@@ -998,7 +1039,7 @@ export function TracingPanel({
       <ObservabilityToolbar
         search={filter}
         onSearchChange={narrowSearch}
-        searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv:"
+        searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv: task:"
         searchFields={TASK_QUERY_FIELDS}
         range={range}
         onRangeChange={narrowRange}
@@ -1012,7 +1053,7 @@ export function TracingPanel({
         refreshTitle={error ?? "Refresh traces"}
         isError={status === "error"}
       />
-      {newCount > 0 && (
+      {newCount > 0 && !taskSearch && (
         <Button
           variant="ghost"
           size="sm"
@@ -1068,14 +1109,16 @@ export function TracingPanel({
           onSelect={pickTask}
           onToggleStack={toggleStack}
           emptyMessage={
-            entries.length === 0 || end.shownHistory === "loading"
-              ? emptyStreamMessage(
-                  end.shownHistory,
-                  error,
-                  "traces",
-                  "selected range",
-                )
-              : "No loaded tasks match the current filters."
+            taskWaiting
+              ? "Looking for this run…"
+              : entries.length === 0 || end.shownHistory === "loading"
+                ? emptyStreamMessage(
+                    end.shownHistory,
+                    error,
+                    "traces",
+                    "selected range",
+                  )
+                : "No loaded tasks match the current filters."
           }
           end={end}
           onLoadMore={loadMore}

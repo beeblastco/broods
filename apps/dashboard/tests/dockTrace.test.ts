@@ -70,6 +70,23 @@ describe("the dock's answer", () => {
 });
 
 describe("dock trace", () => {
+  test("a denied tool ends with the reason, not running", () => {
+    const trace = fold([
+      { id: "t1", toolName: "dock__broods_api", type: "tool-input-start" },
+      {
+        toolCallId: "t1",
+        toolName: "dock__broods_api",
+        type: "tool-output-denied",
+      },
+    ]);
+
+    expect(trace[0]).toMatchObject({
+      endedAt: 100,
+      error: "Denied: the tool did not run.",
+      kind: "tool",
+    });
+  });
+
   test("reasoning and tool steps keep stream order, each tool settling where it started", () => {
     const trace = fold([
       { id: "r1", type: "reasoning-start" },

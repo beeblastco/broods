@@ -203,6 +203,44 @@ describe("task search", () => {
     expect(matches("status:error nothing-here")).toBe(false);
   });
 
+  test("task: matches one run by its task id, not a later turn keyed by it", () => {
+    const scope = "acct:a:agent:b:api:";
+    const first = root("first", 1_000, 2_000, "ok", {
+      "task.id": `${scope}ws-1-a`,
+    });
+    first.conversationKey = `${scope}ws-1-a`;
+    const later = root("later", 3_000, 4_000, "ok", {
+      "task.id": `${scope}ws-2-b`,
+    });
+    later.conversationKey = `${scope}ws-1-a`;
+    const groups = groupSpans([first, later]);
+    const listed = (input: string): string[] =>
+      groups
+        .filter((group) => matchesTaskQuery(group, parseTaskQuery(input)))
+        .map((group) => group.root.spanId);
+
+    expect(listed("ws-1-a")).toEqual(["later", "first"]);
+    expect(listed("task:ws-1-a")).toEqual(["first"]);
+    expect(listed(`task:${scope}ws-2-b`)).toEqual(["later"]);
+    expect(listed("task:ws-1")).toEqual([]);
+  });
+
+  test("task: finds an answered question's run by the asking turn's id", () => {
+    const scope = "acct:a:agent:b:api:";
+    const resumed = root("resumed", 5_000, 6_000, "ok", {
+      "task.id": `${scope}ws-1-a:async-tools:r1`,
+      "task.root_id": `${scope}ws-1-a`,
+    });
+    const groups = groupSpans([resumed]);
+    const listed = (input: string): string[] =>
+      groups
+        .filter((group) => matchesTaskQuery(group, parseTaskQuery(input)))
+        .map((group) => group.root.spanId);
+
+    expect(listed("task:ws-1-a")).toEqual(["resumed"]);
+    expect(listed("task:ws-1")).toEqual([]);
+  });
+
   test("a run with no end span is running for 16 minutes, then under no status", () => {
     const [group] = groupSpans([root("open", 1_000, 1_000, "running", {})]);
     const running = parseTaskQuery("status:running");

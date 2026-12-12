@@ -105,7 +105,7 @@ function MachineSandboxNode({
       id={id}
       nodeType="sandbox"
       data={data}
-      icon={<Box className="size-3.5" />}
+      icon={<Monitor className="size-3.5" />}
       subtitle={orderSubtitle(
         MACHINE_LABEL,
         sandboxOrderNumbers.get(id),
@@ -189,7 +189,11 @@ function SandboxChip({
       icon={icon}
       label={data.label}
       mountable={true}
-      networkOn={isNetworkOn("sandbox", data)}
+      networkOn={
+        data.config?.provider === "machine"
+          ? undefined
+          : isNetworkOn("sandbox", data)
+      }
       nodeId={id}
       nodeType="sandbox"
       status={{ color: status.color, text: `${status.text}${note}` }}

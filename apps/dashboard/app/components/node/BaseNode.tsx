@@ -6,7 +6,7 @@ import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import type { AgentHealthStatus } from "@/app/hooks/useAgentHealth";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
-import type { MemberStatus } from "@/app/lib/memberStatus";
+import { nodeStatus, type StatusLabel } from "@/app/lib/memberStatus";
 import { observeResize } from "@/app/lib/observeResize";
 import { cn } from "@/app/lib/utils";
 import type { FrameSlot } from "@broods/convex/model/canvasFrames";
@@ -37,22 +37,6 @@ export type BaseNodeData = {
   proposal?: "failed" | "remove";
 };
 
-export const statusConfig = {
-  running: { color: "bg-success", text: "Running" },
-  idle: { color: "bg-muted-foreground", text: "Idle" },
-  error: { color: "bg-destructive", text: "Error" },
-};
-
-export const agentStatusConfig: Record<
-  AgentHealthStatus,
-  { color: string; text: string }
-> = {
-  healthy: { color: "bg-success", text: "Healthy" },
-  deploying: { color: "bg-warning", text: "Deploying" },
-  idle: { color: "bg-muted-foreground", text: "Idle" },
-  unhealthy: { color: "bg-destructive", text: "Unhealthy" },
-};
-
 // A node a dock proposal removes: dimmed and dashed, red once the deploy failed.
 const REMOVED_BORDER: Record<NonNullable<BaseNodeData["proposal"]>, string> = {
   failed: "border-dashed border-destructive opacity-50",
@@ -62,7 +46,7 @@ const REMOVED_BORDER: Record<NonNullable<BaseNodeData["proposal"]>, string> = {
 const STATE_TEXT_TONE: Record<WorkspaceSandboxState["kind"], string> = {
   inherited: "text-muted-foreground",
   override: "text-canvas-mount/90",
-  readonly: "text-warning/90",
+  readonly: "text-muted-foreground",
 };
 
 // Rounded here, so a node renders on a visible size change, not on every zoom frame.
@@ -89,7 +73,7 @@ export function BaseNode({
   data: BaseNodeData;
   icon: React.ReactNode;
   agentStatus?: AgentHealthStatus;
-  liveStatus?: Pick<MemberStatus, "color" | "label">;
+  liveStatus?: StatusLabel;
   subtitle?: React.ReactNode;
   featureRows?: { key: string; icon?: React.ReactNode; label: string }[];
   showSideHandles?: boolean;
@@ -123,25 +107,16 @@ export function BaseNode({
   const isConnectedToAgent =
     nodeType === "agent" || (infraAnalysis.connectedToAgent[id] ?? false);
 
-  let statusColor = "";
-  let statusText = "";
-  let showStatus = true;
-
-  if (nodeType === "agent" && agentStatus) {
-    const config = agentStatusConfig[agentStatus];
-    statusColor = config.color;
-    statusText = config.text;
-  } else if (!isConnectedToAgent) {
-    statusColor = "bg-muted-foreground";
-    statusText = "Not connected";
-  } else if (liveStatus) {
-    statusColor = liveStatus.color;
-    statusText = liveStatus.label;
-  } else {
-    const config = statusConfig[data.status ?? "idle"];
-    statusColor = config.color;
-    statusText = config.text;
-  }
+  const status = nodeStatus({
+    agentHealth: agentStatus,
+    connectedToAgent: isConnectedToAgent,
+    live: liveStatus,
+    nodeType: nodeType,
+    status: data.status,
+  });
+  const showNetwork =
+    nodeType === "agent" ||
+    (nodeType === "sandbox" && data.config?.provider !== "machine");
 
   const borderClass = data.proposal
     ? REMOVED_BORDER[data.proposal]
@@ -303,18 +278,15 @@ export function BaseNode({
         </div>
       </div>
 
-      {showStatus && (
-        <div
-          data-slot="card-status"
-          className="mt-auto px-3 pt-2 pb-2.5 flex items-center gap-1.5"
-        >
-          <div className={`size-1.5 rounded-full ${statusColor}`} />
-          <span className="text-2xs text-muted-foreground">{statusText}</span>
-          {(nodeType === "agent" || nodeType === "sandbox") && (
-            <NetworkBadge on={isNetworkOn(nodeType, data)} />
-          )}
-        </div>
-      )}
+      <div
+        data-slot="card-status"
+        className="mt-auto px-3 pt-2 pb-2.5 flex items-center gap-1.5"
+      >
+        {status && <NodeStatusLabel status={status} />}
+        {showNetwork && (
+          <NetworkBadge nodeType={nodeType} on={isNetworkOn(nodeType, data)} />
+        )}
+      </div>
     </div>
   );
 }
@@ -326,9 +298,21 @@ export function isNetworkOn(nodeType: string, data: BaseNodeData): boolean {
   return mode === "allow-all" || mode === "restricted";
 }
 
-export function NetworkBadge({ on }: { on: boolean }): React.JSX.Element {
+/** An agent's public access or a sandbox's internet, named on hover. */
+export function NetworkBadge({
+  nodeType,
+  on,
+}: {
+  nodeType: string;
+  on: boolean;
+}): React.JSX.Element {
+  const label = `${nodeType === "agent" ? "Public access" : "Internet"} ${on ? "on" : "off"}`;
+
   return (
-    <span className="relative ml-auto inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/90">
+    <span
+      title={label}
+      className="relative ml-auto inline-flex size-5 shrink-0 cursor-help items-center justify-center rounded-full border border-border/70 bg-background/90"
+    >
       <Globe
         className={cn(
           "size-3.5",
@@ -338,6 +322,23 @@ export function NetworkBadge({ on }: { on: boolean }): React.JSX.Element {
       {!on && (
         <Slash className="pointer-events-none absolute size-3.5 text-muted-foreground" />
       )}
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
+/** The dot and word under a canvas card, also in its side panel header. */
+export function NodeStatusLabel({
+  status,
+}: {
+  status: StatusLabel;
+}): React.JSX.Element {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span className={cn("size-1.5 shrink-0 rounded-full", status.color)} />
+      <span className="truncate text-2xs text-muted-foreground">
+        {status.label}
+      </span>
     </span>
   );
 }
