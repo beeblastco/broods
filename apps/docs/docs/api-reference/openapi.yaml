@@ -69,6 +69,10 @@ tags:
       Scoped API roles (`brole_...`). A role carries a policy over the
       `<resource>:read`/`<resource>:write` API action namespace and is exchanged
       via assume-role for a short-lived `bsts_...` session token.
+  - name: Traces
+    description: >-
+      Reveal the sealed content of a sensitive run's trace, for people allowed
+      "See sensitive trace content". Every reveal and refusal is audited.
   - name: Audit
     description: >-
       The account's hash-chained, append-only audit ledger: config mutations,
@@ -3864,6 +3868,75 @@ paths:
         "400":
           { description: A missing `project` or `stage`, or an unknown `range` }
         "404": { description: No deployed stage by that name }
+  /v1/traces/{traceId}/reveal:
+    post:
+      tags: [Traces]
+      summary: Reveal one trace step's sensitive content
+      description: >-
+        A run that called a sensitive MCP tool records each content attribute
+        (`tool.input`, `model.response`, ...) as `hmac-sha256:<hex>` and, unless
+        the server is `hash-only`, an encrypted copy beside it as
+        `<key>.sealed`. Send one step's sealed values as the trace holds them;
+        core checks that the caller holds "See sensitive trace content"
+        (`traces:reveal`; owners and admins always do) for the stage, writes one
+        audit row (`trace.revealed` or `trace.reveal_refused`) and answers the
+        text. Only a stage ticket (`bdts_`) minted for a signed-in person, by
+        the dashboard or `broods login`, can be allowed; any other credential is
+        refused, and logged. A value that no longer opens (cut short by trace
+        storage, from another span, or sealed under a rotated key) comes back
+        `null`.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: traceId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{32}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [spanId, sealed]
+              properties:
+                spanId:
+                  type: string
+                  pattern: "^[0-9a-f]{16}$"
+                sealed:
+                  type: object
+                  maxProperties: 16
+                  description: Attribute key (without `.sealed`) to its `aes-256-gcm:` value.
+                  additionalProperties:
+                    type: string
+      responses:
+        "200":
+          description: The step's text, one entry per sealed field
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [traceId, spanId, revealed]
+                properties:
+                  traceId: { type: string }
+                  spanId: { type: string }
+                  revealed:
+                    type: object
+                    additionalProperties:
+                      type: [string, "null"]
+        "400": { description: A malformed body }
+        "401": { description: Missing or invalid credential }
+        "403":
+          description: >-
+            `trace_reveal_forbidden`: the caller may not see sensitive trace
+            content in this stage. The refusal is in the audit log.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The audit row could not be written, so nothing was revealed.
   /v1/audit:
     get:
       tags: [Audit]
@@ -5178,6 +5251,7 @@ components:
                 | `slack_error` | 502 | Slack returned another error or did not answer in time (channel directory). |
                 | `status_access_denied` | 403 | The run status belongs to another deployment than this credential's. |
                 | `too_many_auth_failures` | 429 | Too many unauthorized attempts from this client address, whatever credentials they carried. A valid credential still authenticates. Retry after `Retry-After`. |
+                | `trace_reveal_forbidden` | 403 | The caller may not see sensitive trace content in this stage. Ask an owner or admin for "See sensitive trace content". |
                 | `unauthorized` | 401 | Missing, invalid or revoked credential. |
                 | `unknown_webhook_stage` | 404 | No stage of this account is deployed at the webhook URL's endpoint id. |
                 | `unknown_webhook_url` | 404 | The webhook path matches neither webhook URL shape. |
@@ -6653,10 +6727,12 @@ components:
         sensitive:
           oneOf:
             - type: boolean
+            - type: string
+              enum: [hash-only]
             - type: array
               items:
                 type: string
-          description: "`true`, or tool names whose calls make the run's trace metadata only, with each input and output replaced by a keyed hash."
+          description: "`true`, or tool names, whose calls make the run's trace keep each input and output as a keyed hash plus an encrypted copy that `POST /v1/traces/{traceId}/reveal` opens for permitted people. `hash-only` keeps the hash alone."
         runtime:
           type: string
           enum: [auto, lambda]
@@ -6734,6 +6810,8 @@ components:
         sensitive:
           oneOf:
             - type: boolean
+            - type: string
+              enum: [hash-only]
             - type: array
               items:
                 type: string
@@ -6796,6 +6874,8 @@ components:
         sensitive:
           oneOf:
             - type: boolean
+            - type: string
+              enum: [hash-only]
             - type: array
               items:
                 type: string

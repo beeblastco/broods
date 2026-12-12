@@ -50,7 +50,7 @@ broods trace <trace-id> --json   # one run's every span, then exit
 
 ## Sensitive tools
 
-Mark an MCP server `sensitive` when its tools return data your team should not read in traces, such as bank balances, payments or user records:
+Mark an MCP server `sensitive` when its tools return data most of your team should not read in traces, such as bank balances, payments or user records:
 
 ```ts
 export const bank = defineMcp({
@@ -60,7 +60,17 @@ export const bank = defineMcp({
 });
 ```
 
-Once a run calls one of those tools, everything the run records from then on is metadata only: step and tool names, timings, token counts and status. Every input and output, the model's reasoning and response, the system prompt and the final reply are replaced by `hmac-sha256:` and a hash of the content. The hash is keyed per account, so a short value such as a balance cannot be guessed from it, but the same content in the same account always gives the same hash, so you can still tell whether two calls saw the same thing. The dashboard shows such a section as "sensitive, content hidden".
+Once a run calls one of those tools, everything the run records from then on is hidden: step and tool names, timings, token counts and status stay readable. Every input and output, the model's reasoning and response, the system prompt and the final reply are replaced by `hmac-sha256:` and a hash of the content. The hash is keyed per account, so a short value such as a balance cannot be guessed from it, but the same content in the same account always gives the same hash, so you can still tell whether two calls saw the same thing. The dashboard shows the first 8 characters of it as the section's fingerprint.
+
+Beside each hash the trace keeps an encrypted copy, which only Broods core can open. People allowed **See sensitive trace content** can reveal it, like CloudWatch's `logs:Unmask`:
+
+- Owners and admins always can. A custom role can grant it, for the whole organization, one project or one stage (Settings → Organization → Roles).
+- In the dashboard's Tracing tab, click a hidden section to reveal that whole step. Closing the step hides it again. Without the permission the section stays hidden and says whom to ask. Your browser never receives the text until you reveal it.
+- `broods trace <trace-id> --json --reveal` prints the text in place of each hash. The `read-trace` tool of `broods mcp` takes `reveal: true`. Both go through the same check.
+- Every reveal, and every refused one, writes a row to the audit log (`trace.revealed`, `trace.reveal_refused`): who, which trace and step, which project and stage. One row per step.
+- Traces are kept 30 days, so content stays revealable that long. A step whose copy no longer opens, because it was too large for trace storage or because the stage ticket secret was rotated since, shows why instead.
+
+Use `sensitive: "hash-only"` for a server whose content nobody should ever read back, not even owners. Its runs keep only the hash, as every sensitive run did before reveal existed. Once a run calls a hash-only tool, the rest of its conversation is hash-only too, even when it later calls a revealable one.
 
 - What the run recorded before its first sensitive call keeps its content. It never held the sensitive data.
 - The conversation is marked too, because later runs replay its history to the model. Every later run in that conversation, and every subagent it starts, records metadata only from its first step. Start a new conversation to see content again.
