@@ -78,7 +78,7 @@ Use `sensitive: "hash-only"` for a server whose content nobody should ever read 
 - A subagent that calls one marks the run it answers to, even when its answer arrives after that run ended.
 - A listed tool name the server does not offer, such as a typo, hides every tool of that server and logs a warning.
 - The decision log of a [policy](policies.md) leaves out the input of that tool, and of every tool after it in the run.
-- An error is recorded as its type and a hash of its message, such as `resource_missing: hmac-sha256:...`. The type comes from the error's own `code`, `type` or `name` (letters, digits, `_`, `.` and `-`, at most 64 characters), else `error`. The model still gets the full error text, so it can recover.
+- An error is recorded as its type and a hash of its message, such as `resource_missing: hmac-sha256:...`, with an encrypted copy of the message that is revealed with its step. A failed model attempt that was retried is hidden the same way. The type comes from the error's own `code`, `type` or `name` (letters, digits, `_`, `.` and `-`, at most 64 characters), else `error`. The model still gets the full error text, so it can recover.
 - Marking a server applies from the next call. A conversation that called it before it was marked keeps tracing its history until it records a sensitive call.
 - The conversation itself still holds the data, since the model needs it: the run's answer, its stream and the stored history are unchanged, and so are [webhooks](webhooks.md) and [hooks](hooks.md) you send events to.
 

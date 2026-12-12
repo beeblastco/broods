@@ -3876,14 +3876,18 @@ paths:
         A run that called a sensitive MCP tool records each content attribute
         (`tool.input`, `model.response`, ...) as `hmac-sha256:<hex>` and, unless
         the server is `hash-only`, an encrypted copy beside it as
-        `<key>.sealed`. Send one step's sealed values as the trace holds them;
+        `<key>.sealed`; a recorded error keeps `<type>: hmac-sha256:<hex>` and
+        seals its message as `error.sealed`, sent here as `error`. Send one
+        step's sealed values as the trace holds them;
         core checks that the caller holds "See sensitive trace content"
         (`traces:reveal`; owners and admins always do) for the stage, writes one
-        audit row (`trace.revealed` or `trace.reveal_refused`) and answers the
-        text. Only a stage ticket (`bdts_`) minted for a signed-in person, by
-        the dashboard or `broods login`, can be allowed; any other credential is
-        refused, and logged. A value that no longer opens (cut short by trace
-        storage, from another span, or sealed under a rotated key) comes back
+        audit row (`trace.revealed` or `trace.reveal_refused`, naming the fields
+        that opened) and answers the text. Only a stage ticket (`bdts_`) minted
+        for a signed-in person, by the dashboard or `broods login`, can be
+        allowed; any other account credential is refused, and logged. The
+        operator admin key belongs to no account, so it is refused with no
+        audit row. A value that no longer opens (cut short by trace storage,
+        from another span or stage, or sealed under a rotated key) comes back
         `null`.
       security: [{ BearerAuth: [] }]
       parameters:
