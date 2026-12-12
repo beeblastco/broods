@@ -11,7 +11,6 @@ import {
 } from "./mcp/oauth.ts";
 
 const CACHE_TTL_MS = 5 * 60_000;
-const REFRESH_TIMEOUT_MS = 15_000;
 
 // Core runs one replica, so an in-flight promise per key stops a refresh token being spent twice.
 const cache = new Map<string, CachedConnection>();
@@ -130,11 +129,7 @@ function connectionSource(
           refresh_token: stored.refreshToken,
           ...(meta.resource ? { resource: meta.resource } : {}),
         },
-        (url, init) =>
-          fetch(url, {
-            ...init,
-            signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
-          }),
+        fetch,
       ),
     refreshFailed: (message) =>
       `${meta.label} connection could not refresh: ${message}. Run \`broods connect ${type}\` to sign in again.`,
