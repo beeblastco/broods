@@ -521,6 +521,10 @@ def streamDirectContinuation (call : Json) : Prog Json := do
       | some body => text (field body "message")
       | none => text thrown
     let frame := "data: {\"type\":\"error\",\"error\":" ++ Access.Js.quoteJson error ++ "}\n\n"
+    let sessionProp (name : String) : Json :=
+      if undef (field session name) then Twin.field session name else field session name
+    if truthy (sessionProp "holdsSensitiveContent") then
+      let _ ← Prog.effect "hashedErrorText" [sessionProp "accountId", thrown, .str error]
     let owned ← Prog.attempt "session .assertCurrentOwner"
     match owned with
     | .ok _ =>
