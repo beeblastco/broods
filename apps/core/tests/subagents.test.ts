@@ -201,6 +201,49 @@ describe("SubagentCoordinator", () => {
     ]);
   });
 
+  it("publishes model and tool errors as their message only", async (): Promise<void> => {
+    const { pipeSubagentNatsStream } =
+      await import("../src/harness/subagents.ts");
+    const publisher = recordingPublisher();
+    const callError = new ai.APICallError({
+      message: "Overloaded",
+      url: "https://api.anthropic.com/v1/messages",
+      requestBodyValues: { messages: [{ role: "user", content: "secret" }] },
+      responseHeaders: { "x-request-id": "req_1" },
+      statusCode: 529,
+      isRetryable: true,
+    });
+    const stream = {
+      stream: new ReadableStream({
+        start: function (controller): void {
+          controller.enqueue({
+            type: "tool-error",
+            toolCallId: "call_1",
+            toolName: "search",
+            error: callError,
+          });
+          controller.enqueue({ type: "error", error: callError });
+          controller.close();
+        },
+      }),
+      ensureFinalized: async (): Promise<void> => {},
+      finalResponse: (): undefined => undefined,
+      hasStructuredOutput: (): boolean => false,
+    };
+
+    await pipeSubagentNatsStream(stream as never, publisher);
+
+    expect(publisher.events).toEqual([
+      {
+        type: "tool-error",
+        toolCallId: "call_1",
+        toolName: "search",
+        error: "Overloaded",
+      },
+      { type: "error", error: "Overloaded" },
+    ]);
+  });
+
   it("does not create a stream publisher by default", async () => {
     const { SubagentCoordinator } = await import("../src/harness/subagents.ts");
     const publisher = recordingPublisher();
