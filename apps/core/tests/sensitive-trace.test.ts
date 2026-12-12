@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, mock } from "bun:test";
+import { APICallError } from "@ai-sdk/provider";
 import { jsonSchema, simulateReadableStream, tool, type ToolSet } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
@@ -264,6 +265,35 @@ it("records a sensitive tool's error as its type and a hash, while the model see
   );
 });
 
+it("hashes and seals a retried model attempt's error in a sensitive conversation", async () => {
+  await runTurn(
+    true,
+    [step(textReply("OK"))],
+    new APICallError({
+      message: `Overloaded while reading ${CUSTOMER_EMAIL}`,
+      url: "https://provider.test/v1",
+      requestBodyValues: {},
+      statusCode: 529,
+      isRetryable: true,
+    }),
+  );
+
+  const stepSpan = finalSpans().find((span) => span.kind === "model.step");
+  expect(stepSpan?.attributes?.["model.attempt_errors"]).toMatch(
+    /^hmac-sha256:/,
+  );
+  expect(
+    openTraceContent(
+      sealScope(stepSpan),
+      "model.attempt_errors",
+      String(stepSpan?.attributes?.["model.attempt_errors.sealed"]),
+    ),
+  ).toContain(CUSTOMER_EMAIL);
+  expect(published.map((row) => row.data).join("\n")).not.toContain(
+    CUSTOMER_EMAIL,
+  );
+});
+
 it("types an error by its own fields, never its message", async () => {
   process.env.STAGE_TICKET_SECRET = "stage-secret";
   const { hashedErrorText } = await import("../src/harness/trace-content.ts");
@@ -296,9 +326,19 @@ async function runTurn(
     step(toolCall("notes__echo", { text: "4242.17" })),
     step(textReply("Your balance is 4242.17.")),
   ],
+  firstAttemptError?: Error,
 ): Promise<FakeSession> {
+  const results = steps.map((stream) => ({ stream: stream }));
+  let failed = firstAttemptError === undefined;
   model = new MockLanguageModelV4({
-    doStream: steps.map((stream) => ({ stream: stream })),
+    doStream: async () => {
+      if (!failed) {
+        failed = true;
+        throw firstAttemptError;
+      }
+
+      return results.shift()!;
+    },
   });
   const session: FakeSession = {
     holdsSensitiveContent: holdsSensitiveContent,

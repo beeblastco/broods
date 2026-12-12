@@ -535,7 +535,7 @@ export async function runAgentLoop(
     });
   }
 
-  const stepTiming = createStepTimingTracker(traceAttribute);
+  const stepTiming = createStepTimingTracker(contentAttribute);
   const runAbort = new AbortController();
   let terminalError: Error | undefined;
   const abortRun = (): void => {
