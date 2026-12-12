@@ -1,12 +1,4 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  jest,
-  mock,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -470,31 +462,6 @@ describe("sandbox tool set", () => {
     await expect(bash.execute({ command: "sleep 99" })).rejects.toThrow(
       `no answer from the sandbox in time; the command may still be running there\n${limit}`,
     );
-  });
-
-  it("bash gives up on a sandbox that hangs in setup a minute past the per-call limit", async () => {
-    let reached!: () => void;
-    const hung = new Promise<void>((resolve): void => {
-      reached = resolve;
-    });
-    microvmFetchMock.mockImplementationOnce(async (): Promise<Response> => {
-      reached();
-
-      return await new Promise<Response>((): void => {});
-    });
-    const bash = await tool("bash", workspaceCtx());
-    jest.useFakeTimers();
-    try {
-      const pending = bash.execute({ command: "echo hi" });
-      await hung;
-      jest.advanceTimersByTime(89_999);
-      jest.advanceTimersByTime(1);
-      await expect(pending).rejects.toThrow(
-        "no answer from the sandbox in time; the command may still be running there\n[timed out after 30s, the per-call limit; any output past it is lost]",
-      );
-    } finally {
-      jest.useRealTimers();
-    }
   });
 
   it("bash states the per-call limit and the workspace's missing rename", async () => {
