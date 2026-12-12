@@ -21,7 +21,7 @@ import { useStickToBottom } from "@/app/hooks/useStickToBottom";
 import { tabHref } from "@/app/lib/navigation";
 import { ArrowUp, RotateCcw } from "lucide-react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import { memo, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 
@@ -30,11 +30,13 @@ export function TestTab({
   deploymentApiKey,
   agentId,
   nodeColor,
+  stageId,
 }: {
   activeDeployment: StageDeployment | undefined;
   deploymentApiKey?: string;
   agentId: string;
   nodeColor?: string;
+  stageId: string | null;
 }): React.JSX.Element {
   if (!activeDeployment) {
     return (
@@ -72,6 +74,7 @@ export function TestTab({
       apiKey={deploymentApiKey}
       projectSlug={activeDeployment.projectSlug}
       nodeColor={nodeColor}
+      stageId={stageId}
       stageSlug={activeDeployment.stageSlug}
     />
   );
@@ -118,12 +121,14 @@ function colorFromName(name: string): string {
   return palette[hash % palette.length];
 }
 
-function ChatWindow({
+// Memo, so a canvas URL change that re-renders the side panel skips the transcript.
+const ChatWindow = memo(function ChatWindow({
   endpointId,
   agentId,
   apiKey,
   projectSlug,
   nodeColor,
+  stageId,
   stageSlug,
 }: {
   endpointId: string;
@@ -131,6 +136,7 @@ function ChatWindow({
   apiKey: string;
   projectSlug?: string;
   nodeColor?: string;
+  stageId: string | null;
   stageSlug?: string;
 }): React.JSX.Element {
   const {
@@ -151,7 +157,6 @@ function ChatWindow({
   const [input, setInput] = useState("");
   const followRef = useRef(true);
   const { projectId } = useParams<{ projectId: string }>();
-  const search = useSearchParams().toString();
   const answerStarted = messages.at(-1)?.role === "assistant";
   const awaitingAnswer = status === "ready" && pendingQuestions.length > 0;
   // A message typed while a question waits would steer the run and leave it open.
@@ -201,9 +206,12 @@ function ChatWindow({
             streaming={status === "streaming" && i === messages.length - 1}
             traceHref={
               msg.taskId
-                ? tabHref(`/${projectId}/dashboard`, "tracing", search, {
-                    q: `task:${msg.taskId}`,
-                  })
+                ? tabHref(
+                    `/${projectId}/dashboard`,
+                    "tracing",
+                    stageId ? `stage=${stageId}` : "",
+                    { q: `task:${msg.taskId}` },
+                  )
                 : undefined
             }
           />
@@ -282,7 +290,7 @@ function ChatWindow({
       </form>
     </div>
   );
-}
+});
 
 function AgentAvatar({
   color,

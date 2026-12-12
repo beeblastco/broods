@@ -27,6 +27,7 @@ import {
 import {
   historyEnd,
   isRootSpanKind,
+  mergeBackfill,
   useObservabilityStream,
   type ObservabilitySpanRow,
   type TaskWaitingOn,
@@ -121,6 +122,8 @@ const PAGE_SIZE = 50;
 const WIDE_PANE_PX = 768;
 // Core answers a continue with a 202 at once; past this the request is treated as lost.
 const CONTINUE_TIMEOUT_MS = 30_000;
+// Core exports spans in 5 s batches, so Tempo may not hold a run that just ended.
+const TASK_RETRY_MS = 10_000;
 
 type SpanStatus = ObservabilitySpanRow["status"];
 
@@ -635,6 +638,7 @@ export function TracingPanel({
     hasOlder,
     loadOlder,
     newCount,
+    pending,
     showNew,
   } = useObservabilityStream({
     stream: "traces",
@@ -651,7 +655,18 @@ export function TracingPanel({
     [timeWindow, range, now],
   );
 
-  const allGroups = useMemo(() => groupSpans(entries), [entries]);
+  const deferredFilter = useDeferredValue(filter);
+  const query = useMemo(
+    () => parseQuery(deferredFilter, TASK_QUERY_FIELDS),
+    [deferredFilter],
+  );
+  // A task: link names one run, often one that ended after the list loaded.
+  const taskSearch = query.fields.some(({ field }) => field === "task");
+  const listed = useMemo(
+    () => (taskSearch ? mergeBackfill(entries, pending) : entries),
+    [taskSearch, entries, pending],
+  );
+  const allGroups = useMemo(() => groupSpans(listed), [listed]);
   const groupByTrace = useMemo(() => {
     const byTrace = new Map<string, SpanGroup>();
     for (const group of allGroups) {
@@ -663,9 +678,7 @@ export function TracingPanel({
     return byTrace;
   }, [allGroups]);
 
-  const deferredFilter = useDeferredValue(filter);
   const { groups, anyStatusGroups, statusCounts } = useMemo(() => {
-    const query = parseQuery(deferredFilter, TASK_QUERY_FIELDS);
     const statuses = query.fields.filter(({ field }) => field === "status");
     const anyStatus = {
       ...query,
@@ -702,7 +715,7 @@ export function TracingPanel({
       anyStatusGroups: anyStatusMatched,
       statusCounts: counts,
     };
-  }, [allGroups, deferredFilter, bounds, now]);
+  }, [allGroups, query, bounds, now]);
   const statusFilter = statusOf(filter);
   const points = useMemo<VolumePoint[]>(
     () =>
@@ -718,6 +731,18 @@ export function TracingPanel({
     [groups, visibleCount],
   );
   const remaining = groups.length - visibleGroups.length;
+  const taskMissing = taskSearch && history === "loaded" && groups.length === 0;
+  const retriedRef = useRef<string | null>(null);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- timer that asks Tempo again
+  useEffect(() => {
+    if (!taskMissing || retriedRef.current === deferredFilter) return;
+    const timer = setTimeout(() => {
+      retriedRef.current = deferredFilter;
+      refresh();
+    }, TASK_RETRY_MS);
+
+    return () => clearTimeout(timer);
+  }, [taskMissing, deferredFilter, refresh]);
   const loadMore = useCallback((): void => {
     if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
     else loadOlder();
@@ -1024,7 +1049,7 @@ export function TracingPanel({
         refreshTitle={error ?? "Refresh traces"}
         isError={status === "error"}
       />
-      {newCount > 0 && (
+      {newCount > 0 && !taskSearch && (
         <Button
           variant="ghost"
           size="sm"

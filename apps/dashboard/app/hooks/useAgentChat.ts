@@ -40,7 +40,7 @@ export interface ChatMessage {
   id: string;
   role: "assistant" | "user";
   startedAt?: number;
-  /** The gateway's task id for this turn: Tracing's `task:` search finds its run by it. */
+  /** This turn's task id: Tracing's `task:` search finds its run by it. */
   taskId?: string;
   text: string;
   /** Reasoning and tool steps, in stream order. */
@@ -89,6 +89,7 @@ type WebSocketStreamResult = {
 type HttpStreamResult = {
   stream: ReadableStream<Uint8Array>;
   sessionId?: string;
+  taskId: string;
 };
 
 export function useAgentChat(target: ChatTarget): AgentChat {
@@ -342,6 +343,7 @@ async function openAgentStream(
     signal: signal,
   });
   if (result.sessionId) entry.sessionId = result.sessionId;
+  onTask(result.taskId);
 
   return result.stream;
 }
@@ -395,6 +397,7 @@ async function startHttpSseStream(options: {
     stageSlug: stageSlug,
   })}`;
   const conversationKey = sessionId || `chat-${crypto.randomUUID()}`;
+  const eventId = `evt-${crypto.randomUUID()}`;
 
   const response = await fetch(endpointUrl, {
     method: "POST",
@@ -404,7 +407,7 @@ async function startHttpSseStream(options: {
     },
     body: JSON.stringify({
       agentId: agentId,
-      eventId: `evt-${crypto.randomUUID()}`,
+      eventId: eventId,
       conversationKey: conversationKey,
       events: [
         {
@@ -434,6 +437,7 @@ async function startHttpSseStream(options: {
   return {
     stream: response.body,
     sessionId: conversationKey,
+    taskId: eventId,
   };
 }
 
