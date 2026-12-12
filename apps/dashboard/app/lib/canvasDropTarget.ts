@@ -13,8 +13,8 @@ import {
 } from "@/app/lib/canvasFrameEdits";
 import { runtimeRefsProblemText } from "@/app/lib/canvasRuntimeRefs";
 import {
-  COLLAPSED_FRAME_HEIGHT,
   deriveGroups,
+  frameBox,
   serversByNode,
   type PendingDrop,
 } from "@/app/lib/canvasFrameNodes";
@@ -23,16 +23,13 @@ import {
   agentSandboxOrder,
   frameGroupOf,
   frameMemberPositions,
-  frameOriginOf,
-  frameSize,
   memberSlotHeight,
   type CanvasFrame,
   type FrameKind,
 } from "@broods/convex/model/canvasFrames";
-import {
-  NODE_WIDTH,
-  type LayoutPosition,
-  type LayoutRect,
+import type {
+  LayoutPosition,
+  LayoutRect,
 } from "@broods/convex/model/canvasLayout";
 import type { Edge, Node } from "@xyflow/react";
 
@@ -240,12 +237,12 @@ function candidatesFor(
           label: frame.label,
           memberIds: [...frame.memberIds],
           ownerIds: [...frame.ownerIds],
-          rect: {
-            ...frameOriginOf(positions),
-            ...(collapsed
-              ? { height: COLLAPSED_FRAME_HEIGHT, width: NODE_WIDTH }
-              : frameSize(frame, expandedMemberId ?? undefined)),
-          },
+          rect: frameBox(
+            frame,
+            positions,
+            collapsed,
+            expandedMemberId ?? undefined,
+          ),
         };
       }),
     ...graph.nodes.flatMap((node): DropCandidate[] => {
