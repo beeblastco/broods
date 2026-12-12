@@ -21,17 +21,17 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Type scale
 
-Every text picks a role. The `ui` primitives already carry theirs (Input, Textarea, Label, Button `sm`, Badge, table, dialog, `SectionHeader`): don't set a size on them. No `uppercase`, no `tracking-*`.
+Every text picks a role. The `ui` primitives already carry theirs (Input, Textarea, Label, Button, Badge, table, dialog, `SectionHeader`): don't set a size on them. No `uppercase`, no `tracking-*`.
 
 | Role           | Classes                               | Where                                                                                            |
 | -------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Heading        | `text-sm font-semibold`               | page, panel, dialog and auth titles                                                              |
 | Nav            | `text-sm`                             | sidebar, header switchers (Button `variant="nav"`), menus                                        |
-| Content        | `text-xs`                             | body, inputs, table cells                                                                        |
+| Content        | `text-xs`                             | body, inputs, table cells, key hints                                                             |
 | Content strong | `text-xs font-medium`                 | labels, buttons, segmented tabs, row titles; table headers and group labels muted, sentence case |
 | Helper         | `text-xs text-muted-foreground`       | descriptions, field errors, success notes                                                        |
 | Meta           | `text-2xs`                            | canvas node status, timestamps, counts, sizes, file paths                                        |
-| Micro          | `text-3xs`                            | badges, key hints                                                                                |
+| Micro          | `text-3xs`                            | badges                                                                                           |
 | Display        | `text-2xl font-semibold tabular-nums` | stat numbers                                                                                     |
 | Code           | `font-mono text-xs`                   | ids, commands, schemas                                                                           |
 

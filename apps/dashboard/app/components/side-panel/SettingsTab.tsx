@@ -61,7 +61,7 @@ export function SettingsTab({
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-xs font-medium text-destructive">
-                Danger Zone
+                Danger zone
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {managedByCode && codeOwner === "api" ? (
@@ -97,7 +97,7 @@ export function SettingsTab({
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-xs font-medium text-destructive">
-                Danger Zone
+                Danger zone
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {descriptions.summary}

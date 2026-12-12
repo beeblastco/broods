@@ -292,7 +292,7 @@ function PolicyPanel({
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-xs font-medium">Rules</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">Rules</h4>
         {editable && (
           <Button
             variant="outline"

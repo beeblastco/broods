@@ -282,7 +282,7 @@ function RolePanel({
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-xs font-medium">Policies</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">Policies</h4>
         {editable && (
           <AttachPolicy
             policies={policies}
