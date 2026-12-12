@@ -104,6 +104,7 @@ describe("nodeStatus", () => {
         connectedToAgent: true,
         live: computer,
         nodeType: "sandbox",
+        status: "error",
       }),
     ).toMatchObject({ label: "Not connected yet" });
     expect(
