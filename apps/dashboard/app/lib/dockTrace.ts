@@ -128,6 +128,12 @@ export function traceStep(
         endedAt: now,
         error: errorText(part.error),
       }));
+    case "tool-output-denied":
+      return withTool(trace, part.toolCallId, part.toolName, now, (step) => ({
+        ...step,
+        endedAt: now,
+        error: "Denied: the tool did not run.",
+      }));
     case "finish-step":
       return stepTimes(trace, part.performance);
     default:
