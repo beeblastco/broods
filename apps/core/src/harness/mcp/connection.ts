@@ -194,7 +194,7 @@ async function finishSignIn(event: CoreRequest): Promise<Response> {
     return signInStatusPage(
       200,
       "Connection cancelled",
-      `${record.name} is not connected. You can close this tab.`,
+      "Nothing changed. You can close this tab.",
     );
   }
   const secrets = requireSecretsEnv("MEDIA_TICKET_SECRET");
