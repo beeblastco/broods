@@ -57,7 +57,6 @@ export function ToggleRow({
   );
 }
 
-/** The lock after the label of a field set in code. */
 export function CodeSetLock(): React.JSX.Element {
   return (
     <span title="Set in code" className="inline-flex cursor-help">
@@ -67,7 +66,6 @@ export function CodeSetLock(): React.JSX.Element {
   );
 }
 
-/** A field's row: tinted when the field is set in code, plain when it is still editable. */
 export function CodeSetRow({
   children,
   className,

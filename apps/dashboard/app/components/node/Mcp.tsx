@@ -63,7 +63,7 @@ function McpView({
 
   if (framed) {
     const expanded = expandedMemberId === id;
-    // An offline label already names the computer.
+    // The amber label already names the computer.
     const where =
       server?.sandbox && !expanded && status.level !== "warn"
         ? ` · ${server.sandbox}`

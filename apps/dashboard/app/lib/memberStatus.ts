@@ -91,7 +91,7 @@ export function enabledMemberStatus(enabled: boolean): MemberStatus {
     : { color: IDLE_COLOR, label: "Disabled", level: "idle" };
 }
 
-/** Disabled wins; an enabled server whose computer is not connected says so in amber. */
+/** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
 export function mcpMemberStatus(
   server: { disabled?: boolean; sandbox?: string | null } | null | undefined,
   machine: MachineState | undefined,
@@ -100,9 +100,10 @@ export function mcpMemberStatus(
   if (enabled && server?.sandbox && machine && machine !== "connected") {
     return {
       color: "bg-warning",
-      label: `Enabled · ${server.sandbox} offline`,
+      label: `Enabled · ${server.sandbox} ${MACHINE_STATE_LABEL[machine].toLowerCase()}`,
       level: "warn",
-      summary: "computer offline",
+      summary:
+        machine === "never" ? "computer not connected" : "computer offline",
     };
   }
 

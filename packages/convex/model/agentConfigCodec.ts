@@ -4,11 +4,7 @@ import { v, type Infer, type Value } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "./envRefs";
 import { ClientError } from "./clientError";
-import {
-  agentVoice,
-  isAccountModelProviderName,
-  providerApiKeyEnvName,
-} from "./modelProviders";
+import { agentVoice, isAccountModelProviderName } from "./modelProviders";
 import { configObject, parseOr } from "./storedJson";
 
 const ACCOUNT_ENV_PLACEHOLDER_PATTERN_G = new RegExp(
@@ -105,8 +101,15 @@ export type NestedAgentConfig = Record<string, unknown>;
 export const agentCanvasBadgeValidator = v.object({
   // Callers need no runtime key, so the card's globe shows green.
   publicAccess: v.boolean(),
-  // The stage lacks the variable its model key reads, so the agent cannot run yet.
-  modelKeyMissing: v.boolean(),
+  // Null once the model key resolves. Else the unset `${NAME}` variables (none: the config sets
+  // no key) and where to set them: the stage, or the account for an API-managed agent.
+  modelKeyMissing: v.union(
+    v.null(),
+    v.object({
+      names: v.array(v.string()),
+      scope: v.union(v.literal("account"), v.literal("stage")),
+    }),
+  ),
   // Skill refs the agent loads: `skills.allowed` while skills are on, else none.
   skills: v.array(v.string()),
   // The model answers with data instead of text.
@@ -120,8 +123,10 @@ export const agentCanvasBadgeValidator = v.object({
 
 export type AgentCanvasBadge = Infer<typeof agentCanvasBadgeValidator>;
 
+export type ModelKeyGap = NonNullable<AgentCanvasBadge["modelKeyMissing"]>;
+
 // Shared by the badges query and the optimistic update, so the server's answer matches it.
-// Only the query knows the stage's variable names, so it adds `modelKeyMissing`.
+// Only the query knows which variables exist, so it adds `modelKeyMissing`.
 export function agentCanvasBadge(
   config: Pick<AgentConfigDoc, "extraConfig" | "outputFormat" | "provider">,
 ): Omit<AgentCanvasBadge, "modelKeyMissing"> {
@@ -146,23 +151,26 @@ export function agentCanvasBadge(
   };
 }
 
-/** The stage variable a provider's key reads: its `${NAME}` ref, else the default name. */
-export function modelKeyVariable(
+/** The `${NAME}` variables the model key reads; null when there is no key, which core refuses. */
+export function modelKeyVariables(
   extraConfig: AgentConfigDoc["extraConfig"],
   provider: string | undefined,
-): string | undefined {
-  if (provider === undefined || !isAccountModelProviderName(provider)) {
-    return undefined;
+): string[] | null {
+  if (
+    provider === undefined ||
+    provider === "chatgpt" ||
+    !isAccountModelProviderName(provider)
+  ) {
+    return [];
   }
   const apiKey = parseOr(
     configObject,
     extraConfig?.provider?.[provider],
   )?.apiKey;
-  if (apiKey === undefined) return providerApiKeyEnvName(provider) ?? undefined;
 
-  return typeof apiKey === "string"
-    ? ACCOUNT_ENV_PLACEHOLDER_PATTERN.exec(apiKey)?.[1]
-    : undefined;
+  return typeof apiKey === "string" && apiKey !== ""
+    ? [...collectEnvPlaceholderNames(apiKey)]
+    : null;
 }
 
 export function assertEnvVarName(name: string): void {

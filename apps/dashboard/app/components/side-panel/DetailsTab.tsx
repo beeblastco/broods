@@ -21,7 +21,7 @@ import { Separator } from "@/app/components/ui/separator";
 import { Switch } from "@/app/components/ui/switch";
 import { Textarea } from "@/app/components/ui/textarea";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
-import { modelKeyVariable } from "@broods/convex/model/agentConfigCodec";
+import type { ModelKeyGap } from "@broods/convex/model/agentConfigCodec";
 import {
   ACCOUNT_MODEL_PROVIDER_NAMES,
   MODEL_PROVIDERS,
@@ -93,6 +93,7 @@ export function DetailsTab({
   onGenerateKey,
   isSavingKey,
   selectedProvider,
+  modelKeyMissing,
   onSaveModelSettings,
   onUpdateToolConfig,
   onUpdateChannelConfig,
@@ -112,6 +113,7 @@ export function DetailsTab({
   onGenerateKey?: () => Promise<boolean>;
   isSavingKey?: boolean;
   selectedProvider: AgentProvider;
+  modelKeyMissing: ModelKeyGap | null | undefined;
   onSaveModelSettings?: (next: {
     provider: AgentProvider;
     modelId: string;
@@ -222,19 +224,6 @@ export function DetailsTab({
   const displayOutputSchemaText = hasEditedOutputSchema
     ? outputSchemaText
     : schemaFromConfigText;
-  // The key is a `${NAME}` stage-variable ref (the default name until set): warn until it exists.
-  const stageVariables = useQuery(
-    api.environmentVariables.list,
-    projectId && stageId ? { projectId: projectId, stageId: stageId } : "skip",
-  );
-  const keyVariable = agentConfig
-    ? modelKeyVariable(agentConfig.extraConfig, editProvider)
-    : undefined;
-  const keyVariableMissing =
-    keyVariable !== undefined &&
-    stageVariables !== undefined &&
-    !stageVariables.some((variable) => variable.name === keyVariable);
-
   function buildOutputFormatPayload(
     schema: Record<string, unknown>,
   ): Record<string, unknown> {
@@ -456,17 +445,11 @@ export function DetailsTab({
                 }}
               />
             )}
-            {keyVariableMissing && (
-              <p className="text-xs text-destructive">
-                Set <code>{keyVariable}</code> in{" "}
-                <Link
-                  href={`/${projectId}/settings?tab=variables&stage=${stageId}`}
-                  className="cursor-pointer underline underline-offset-4"
-                >
-                  Environment variables
-                </Link>{" "}
-                before running the agent.
-              </p>
+            {modelKeyMissing && (
+              <ModelKeyHint
+                gap={modelKeyMissing}
+                variablesHref={`/${projectId}/settings?tab=variables&stage=${stageId}`}
+              />
             )}
             {saveErrorFor("model")}
           </div>
@@ -887,6 +870,48 @@ export function DetailsTab({
         </>
       )}
     </div>
+  );
+}
+
+// Same answer as the card's "No model key", from the badges query.
+function ModelKeyHint({
+  gap,
+  variablesHref,
+}: {
+  gap: ModelKeyGap;
+  variablesHref: string;
+}): React.JSX.Element {
+  if (gap.names.length === 0) {
+    return (
+      <p className="text-xs text-warning">
+        The config sets no <code>apiKey</code> for this provider, so the agent
+        cannot run.
+      </p>
+    );
+  }
+  const names = gap.names.map((name, index) => (
+    <span key={name}>
+      {index > 0 && ", "}
+      <code>{name}</code>
+    </span>
+  ));
+
+  return gap.scope === "account" ? (
+    <p className="text-xs text-warning">
+      Set {names} as an account env var (<code>PUT /v1/env</code>) before
+      running the agent.
+    </p>
+  ) : (
+    <p className="text-xs text-warning">
+      Set {names} in{" "}
+      <Link
+        href={variablesHref}
+        className="cursor-pointer underline underline-offset-4"
+      >
+        Environment variables
+      </Link>{" "}
+      before running the agent.
+    </p>
   );
 }
 

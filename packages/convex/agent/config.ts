@@ -9,7 +9,8 @@ import {
   toNestedAgentConfig,
   type AgentCanvasBadge,
   agentCanvasBadgeValidator,
-  modelKeyVariable,
+  modelKeyVariables,
+  type ModelKeyGap,
 } from "../model/agentConfigCodec";
 import {
   assertAgentRuntimeRefs,
@@ -75,6 +76,12 @@ const AGENT_CONFIG_NOT_FOUND = "Agent config not found.";
 
 const AGENT_ADMIN_REQUIRED =
   "Agent configuration can only be changed by an org admin.";
+
+type ModelKeyRead = {
+  config: Doc<"agentConfigs">;
+  names: string[] | null;
+  scope: ModelKeyGap["scope"];
+};
 
 export const create = mutation({
   args: {
@@ -250,23 +257,48 @@ export const canvasBadges = query({
         q.eq("projectId", projectId).eq("stageId", stage._id),
       )
       .collect();
-    const variables = await ctx.db
-      .query("environmentVariables")
-      .withIndex("by_projectId_and_stageId", (q) =>
-        q.eq("projectId", projectId).eq("stageId", stage._id),
-      )
-      .collect();
-    const names = new Set(variables.map((variable) => variable.name));
+    const keys = configs.map((config): ModelKeyRead => ({
+      config: config,
+      names: modelKeyVariables(config.extraConfig, config.provider),
+      // An API agent resolves `${NAME}` from account env vars, every other from the stage.
+      scope: config.managedBy === "api" ? "account" : "stage",
+    }));
+    const accountId = keys.some((key) => key.scope === "account")
+      ? await accountIdForProject(ctx, projectId)
+      : null;
+    const present = {
+      account:
+        accountId === null
+          ? new Set<string>()
+          : await existingNames(keys, "account", (name) =>
+              ctx.db
+                .query("accountEnvVars")
+                .withIndex("by_accountId_and_name", (q) =>
+                  q.eq("accountId", accountId).eq("name", name),
+                )
+                .first(),
+            ),
+      stage: await existingNames(keys, "stage", (name) =>
+        ctx.db
+          .query("environmentVariables")
+          .withIndex("by_stageId_and_name", (q) =>
+            q.eq("stageId", stage._id).eq("name", name),
+          )
+          .first(),
+      ),
+    };
 
     return Object.fromEntries(
-      configs.map((config) => {
-        const keyVariable = modelKeyVariable(
-          config.extraConfig,
-          config.provider,
+      keys.map(({ config, names, scope }) => {
+        const missing = (names ?? []).filter(
+          (name) => !present[scope].has(name),
         );
         const badge = {
           ...agentCanvasBadge(config),
-          modelKeyMissing: keyVariable !== undefined && !names.has(keyVariable),
+          modelKeyMissing:
+            names !== null && missing.length === 0
+              ? null
+              : { names: missing, scope: scope },
         };
 
         return [config._id, badge];
@@ -678,6 +710,22 @@ async function canAccessAgentConfig(
   config: { projectId: Id<"projects"> },
 ): Promise<boolean> {
   return Boolean(await getProjectForRole(ctx, authId, config.projectId));
+}
+
+// Names only: reads one row per distinct name to learn it exists, never its value.
+async function existingNames(
+  keys: readonly ModelKeyRead[],
+  scope: ModelKeyGap["scope"],
+  find: (name: string) => Promise<unknown>,
+): Promise<Set<string>> {
+  const names = [
+    ...new Set(
+      keys.flatMap((key) => (key.scope === scope ? (key.names ?? []) : [])),
+    ),
+  ];
+  const rows = await Promise.all(names.map(find));
+
+  return new Set(names.filter((_, index) => rows[index] !== null));
 }
 
 async function getAgentConfigForAdmin(

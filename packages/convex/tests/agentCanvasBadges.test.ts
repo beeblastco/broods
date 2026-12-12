@@ -41,7 +41,7 @@ describe("agent.config.canvasBadges", () => {
 
     expect(badges).toEqual({
       [configs.writer]: {
-        modelKeyMissing: false,
+        modelKeyMissing: null,
         publicAccess: true,
         skills: ["skills/release-notes", "triage"],
         structuredOutput: true,
@@ -49,14 +49,14 @@ describe("agent.config.canvasBadges", () => {
       },
       // Skills switched off load none, whatever the list still names.
       [configs.chat]: {
-        modelKeyMissing: false,
+        modelKeyMissing: null,
         publicAccess: false,
         skills: [],
         structuredOutput: false,
         voice: null,
       },
       [configs.plain]: {
-        modelKeyMissing: false,
+        modelKeyMissing: null,
         publicAccess: false,
         skills: [],
         structuredOutput: false,
@@ -88,7 +88,7 @@ describe("agent.config.canvasBadges", () => {
     });
 
     expect(badges[mixed]).toEqual({
-      modelKeyMissing: false,
+      modelKeyMissing: null,
       publicAccess: false,
       skills: ["triage"],
       structuredOutput: false,
@@ -96,13 +96,15 @@ describe("agent.config.canvasBadges", () => {
     });
   });
 
-  test("a model key is missing until the stage has the variable it reads", async () => {
+  test("a model key is missing until every variable it reads exists where the agent reads it", async () => {
     const t = badgesTest();
     const { projectId, stageId } = await seed(t);
     caller.authId = OWNER_AUTH_ID;
     const agent = async (
       name: string,
-      extraConfig?: Doc<"agentConfigs">["extraConfig"],
+      fields: Partial<
+        Pick<Doc<"agentConfigs">, "extraConfig" | "managedBy" | "provider">
+      >,
     ): Promise<Id<"agentConfigs">> =>
       await t.run(
         async (ctx) =>
@@ -112,31 +114,51 @@ describe("agent.config.canvasBadges", () => {
             projectId: projectId,
             stageId: stageId,
             provider: "anthropic",
-            extraConfig: extraConfig,
+            ...fields,
             updatedAt: Date.now(),
           }),
       );
-    const byDefault = await agent("default-name");
-    const byRef = await agent("ref", {
-      provider: { anthropic: { apiKey: "${SUPPORT_KEY}" } },
+    const keyRef = (apiKey: string): Doc<"agentConfigs">["extraConfig"] => ({
+      provider: { anthropic: { apiKey: apiKey } },
     });
-    const read = async (): Promise<boolean[]> => {
-      const badges = await t.query(api.agent.config.canvasBadges, {
-        projectId: projectId,
-        stageId: stageId,
-      });
-
-      return [byDefault, byRef].map(
-        (id) => badges[id]?.modelKeyMissing === true,
-      );
+    const agents = {
+      api: await agent("api", {
+        extraConfig: keyRef("${ACCOUNT_KEY}"),
+        managedBy: "api",
+      }),
+      chatgpt: await agent("chatgpt", { provider: "chatgpt" }),
+      cli: await agent("cli", {
+        extraConfig: keyRef("${ACCOUNT_KEY}"),
+        managedBy: "cli",
+      }),
+      noKey: await agent("no-key", {}),
+      parts: await agent("parts", {
+        extraConfig: keyRef("${PART_A}${PART_B}"),
+      }),
     };
-
-    expect(await read()).toEqual([true, true]);
     await t.run(async (ctx) => {
+      const project = await ctx.db.get(projectId);
+      if (!project) throw new Error("seed lost its project");
+      const accountId = await ctx.db.insert("accounts", {
+        orgId: project.orgId,
+        username: "example",
+        secretHash: "x",
+        status: "active",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      await ctx.db.insert("accountEnvVars", {
+        accountId: accountId,
+        name: "ACCOUNT_KEY",
+        ciphertext: "x",
+        iv: "x",
+        tag: "x",
+        updatedAt: Date.now(),
+      });
       await ctx.db.insert("environmentVariables", {
         projectId: projectId,
         stageId: stageId,
-        name: "ANTHROPIC_API_KEY",
+        name: "PART_A",
         ciphertext: "x",
         iv: "x",
         tag: "x",
@@ -144,7 +166,27 @@ describe("agent.config.canvasBadges", () => {
         updatedAt: Date.now(),
       });
     });
-    expect(await read()).toEqual([false, true]);
+
+    const badges = await t.query(api.agent.config.canvasBadges, {
+      projectId: projectId,
+      stageId: stageId,
+    });
+
+    expect({
+      api: badges[agents.api]?.modelKeyMissing,
+      chatgpt: badges[agents.chatgpt]?.modelKeyMissing,
+      cli: badges[agents.cli]?.modelKeyMissing,
+      noKey: badges[agents.noKey]?.modelKeyMissing,
+      parts: badges[agents.parts]?.modelKeyMissing,
+    }).toEqual({
+      api: null,
+      chatgpt: null,
+      // A CLI agent reads the stage, never the account's variables.
+      cli: { names: ["ACCOUNT_KEY"], scope: "stage" },
+      // Core refuses a provider with no apiKey, whatever the stage holds.
+      noKey: { names: [], scope: "stage" },
+      parts: { names: ["PART_B"], scope: "stage" },
+    });
   });
 
   test("with no stage reads the project's default stage", async () => {

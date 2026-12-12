@@ -705,6 +705,11 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 onGenerateKey={handleGenerateKey}
                 isSavingKey={isSavingKey}
                 selectedProvider={selectedProvider}
+                modelKeyMissing={
+                  agentConfigId
+                    ? agentBadges?.[agentConfigId]?.modelKeyMissing
+                    : undefined
+                }
                 onSaveModelSettings={handleSaveModelSettings}
                 onUpdateToolConfig={handleUpdateToolConfig}
                 onUpdateChannelConfig={handleUpdateChannelConfig}

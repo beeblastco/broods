@@ -14,11 +14,15 @@ import {
 
 const CONFIG_ID = "config1" as Id<"agentConfigs">;
 const BADGE: AgentCanvasBadge = {
-  modelKeyMissing: false,
+  modelKeyMissing: null,
   publicAccess: false,
   skills: [],
   structuredOutput: false,
   voice: null,
+};
+const MISSING_KEY: AgentCanvasBadge["modelKeyMissing"] = {
+  names: ["ANTHROPIC_API_KEY"],
+  scope: "stage",
 };
 
 describe("agentReadiness", () => {
@@ -37,7 +41,9 @@ describe("agentReadiness", () => {
   });
 
   test("each missing piece is amber and named", () => {
-    const missingKey = { [CONFIG_ID]: { ...BADGE, modelKeyMissing: true } };
+    const missingKey = {
+      [CONFIG_ID]: { ...BADGE, modelKeyMissing: MISSING_KEY },
+    };
 
     expect(
       agentReadiness({
@@ -74,7 +80,9 @@ describe("agentReadiness", () => {
   });
 
   test("a missing key shows before the gateway answers; ready waits for it", () => {
-    const missingKey = { [CONFIG_ID]: { ...BADGE, modelKeyMissing: true } };
+    const missingKey = {
+      [CONFIG_ID]: { ...BADGE, modelKeyMissing: MISSING_KEY },
+    };
 
     expect(
       agentReadiness({
@@ -111,7 +119,8 @@ describe("mcpMemberStatus", () => {
       summary: "computer offline",
     });
     expect(mcpMemberStatus(server, "never")).toMatchObject({
-      label: "Enabled · laptop offline",
+      label: "Enabled · laptop not connected yet",
+      summary: "computer not connected",
     });
     expect(mcpMemberStatus(server, "connected")).toMatchObject({
       color: "bg-success",
