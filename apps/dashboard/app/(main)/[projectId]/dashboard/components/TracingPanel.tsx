@@ -430,7 +430,9 @@ const QUERY_MATCHERS: Record<
   // Whole ids only, scoped or bare: a chat's later turns carry its first id as their conversation.
   task: (group, value) =>
     allSpans(group).some((span) => {
-      const id = String(span.attributes?.["task.id"] ?? "").toLowerCase();
+      const id = (
+        attributeText(span.attributes?.["task.id"]) ?? ""
+      ).toLowerCase();
 
       return (
         isRootSpanKind(span.kind) && (id === value || id.endsWith(`:${value}`))
