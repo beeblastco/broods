@@ -4,7 +4,11 @@ import { v, type Infer, type Value } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "./envRefs";
 import { ClientError } from "./clientError";
-import { agentVoice } from "./modelProviders";
+import {
+  agentVoice,
+  isAccountModelProviderName,
+  providerApiKeyEnvName,
+} from "./modelProviders";
 import { configObject, parseOr } from "./storedJson";
 
 const ACCOUNT_ENV_PLACEHOLDER_PATTERN_G = new RegExp(
@@ -101,6 +105,8 @@ export type NestedAgentConfig = Record<string, unknown>;
 export const agentCanvasBadgeValidator = v.object({
   // Callers need no runtime key, so the card's globe shows green.
   publicAccess: v.boolean(),
+  // The stage lacks the variable its model key reads, so the agent cannot run yet.
+  modelKeyMissing: v.boolean(),
   // Skill refs the agent loads: `skills.allowed` while skills are on, else none.
   skills: v.array(v.string()),
   // The model answers with data instead of text.
@@ -115,9 +121,10 @@ export const agentCanvasBadgeValidator = v.object({
 export type AgentCanvasBadge = Infer<typeof agentCanvasBadgeValidator>;
 
 // Shared by the badges query and the optimistic update, so the server's answer matches it.
+// Only the query knows the stage's variable names, so it adds `modelKeyMissing`.
 export function agentCanvasBadge(
   config: Pick<AgentConfigDoc, "extraConfig" | "outputFormat" | "provider">,
-): AgentCanvasBadge {
+): Omit<AgentCanvasBadge, "modelKeyMissing"> {
   const { extraConfig, outputFormat } = config;
   const transcriber = extraConfig?.transcription?.provider;
   const skills = extraConfig?.skills;
@@ -137,6 +144,25 @@ export function agentCanvasBadge(
       typeof transcriber === "string" ? transcriber : undefined,
     ),
   };
+}
+
+/** The stage variable a provider's key reads: its `${NAME}` ref, else the default name. */
+export function modelKeyVariable(
+  extraConfig: AgentConfigDoc["extraConfig"],
+  provider: string | undefined,
+): string | undefined {
+  if (provider === undefined || !isAccountModelProviderName(provider)) {
+    return undefined;
+  }
+  const apiKey = parseOr(
+    configObject,
+    extraConfig?.provider?.[provider],
+  )?.apiKey;
+  if (apiKey === undefined) return providerApiKeyEnvName(provider) ?? undefined;
+
+  return typeof apiKey === "string"
+    ? ACCOUNT_ENV_PLACEHOLDER_PATTERN.exec(apiKey)?.[1]
+    : undefined;
 }
 
 export function assertEnvVarName(name: string): void {

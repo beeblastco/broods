@@ -1,10 +1,7 @@
 "use client";
 
-import type { Id } from "@broods/convex/_generated/dataModel";
 import { subscribeNever } from "@/app/hooks/useHydrated";
 import { useSyncExternalStore } from "react";
-
-export type AgentHealthStatus = "healthy" | "idle" | "unhealthy";
 
 const HEALTH_CHECK_INTERVAL = 30_000;
 
@@ -17,25 +14,15 @@ let listenerCount = 0;
 let pollingInterval: ReturnType<typeof setInterval> | null = null;
 const listeners = new Set<() => void>();
 
-/** Undefined until the first gateway check answers. */
-export function useAgentHealth(
-  agentConfigId: Id<"agentConfigs"> | undefined,
-): AgentHealthStatus | undefined {
+/** Whether the gateway answers, shared by every agent; undefined until the first check does. */
+export function useGatewayHealth(enabled: boolean): boolean | undefined {
   const healthy = useSyncExternalStore(
-    agentConfigId ? subscribe : subscribeNever,
+    enabled ? subscribe : subscribeNever,
     () => healthCache.healthy,
     () => null,
   );
 
-  if (!agentConfigId) {
-    return "idle";
-  }
-
-  if (healthy === null) {
-    return undefined;
-  }
-
-  return healthy ? "healthy" : "unhealthy";
+  return healthy ?? undefined;
 }
 
 async function checkServiceHealth(): Promise<boolean> {

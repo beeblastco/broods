@@ -21,11 +21,10 @@ import { Separator } from "@/app/components/ui/separator";
 import { Switch } from "@/app/components/ui/switch";
 import { Textarea } from "@/app/components/ui/textarea";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
-import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "@broods/convex/model/envRefs";
+import { modelKeyVariable } from "@broods/convex/model/agentConfigCodec";
 import {
   ACCOUNT_MODEL_PROVIDER_NAMES,
   MODEL_PROVIDERS,
-  providerApiKeyEnvName,
   type AccountModelProviderName,
 } from "@broods/convex/model/modelProviders";
 import {
@@ -228,18 +227,9 @@ export function DetailsTab({
     api.environmentVariables.list,
     projectId && stageId ? { projectId: projectId, stageId: stageId } : "skip",
   );
-  const apiKey = agentConfig
-    ? readAgentBranch<Record<string, { apiKey?: unknown } | undefined>>(
-        agentConfig,
-        "provider",
-      )[editProvider]?.apiKey
+  const keyVariable = agentConfig
+    ? modelKeyVariable(agentConfig.extraConfig, editProvider)
     : undefined;
-  const keyVariable =
-    apiKey === undefined
-      ? (providerApiKeyEnvName(editProvider) ?? undefined)
-      : typeof apiKey === "string"
-        ? ACCOUNT_ENV_PLACEHOLDER_PATTERN.exec(apiKey)?.[1]
-        : undefined;
   const keyVariableMissing =
     keyVariable !== undefined &&
     stageVariables !== undefined &&

@@ -41,6 +41,7 @@ describe("agent.config.canvasBadges", () => {
 
     expect(badges).toEqual({
       [configs.writer]: {
+        modelKeyMissing: false,
         publicAccess: true,
         skills: ["skills/release-notes", "triage"],
         structuredOutput: true,
@@ -48,12 +49,14 @@ describe("agent.config.canvasBadges", () => {
       },
       // Skills switched off load none, whatever the list still names.
       [configs.chat]: {
+        modelKeyMissing: false,
         publicAccess: false,
         skills: [],
         structuredOutput: false,
         voice: null,
       },
       [configs.plain]: {
+        modelKeyMissing: false,
         publicAccess: false,
         skills: [],
         structuredOutput: false,
@@ -85,11 +88,63 @@ describe("agent.config.canvasBadges", () => {
     });
 
     expect(badges[mixed]).toEqual({
+      modelKeyMissing: false,
       publicAccess: false,
       skills: ["triage"],
       structuredOutput: false,
       voice: null,
     });
+  });
+
+  test("a model key is missing until the stage has the variable it reads", async () => {
+    const t = badgesTest();
+    const { projectId, stageId } = await seed(t);
+    caller.authId = OWNER_AUTH_ID;
+    const agent = async (
+      name: string,
+      extraConfig?: Doc<"agentConfigs">["extraConfig"],
+    ): Promise<Id<"agentConfigs">> =>
+      await t.run(
+        async (ctx) =>
+          await ctx.db.insert("agentConfigs", {
+            authId: OWNER_AUTH_ID,
+            name: name,
+            projectId: projectId,
+            stageId: stageId,
+            provider: "anthropic",
+            extraConfig: extraConfig,
+            updatedAt: Date.now(),
+          }),
+      );
+    const byDefault = await agent("default-name");
+    const byRef = await agent("ref", {
+      provider: { anthropic: { apiKey: "${SUPPORT_KEY}" } },
+    });
+    const read = async (): Promise<boolean[]> => {
+      const badges = await t.query(api.agent.config.canvasBadges, {
+        projectId: projectId,
+        stageId: stageId,
+      });
+
+      return [byDefault, byRef].map(
+        (id) => badges[id]?.modelKeyMissing === true,
+      );
+    };
+
+    expect(await read()).toEqual([true, true]);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("environmentVariables", {
+        projectId: projectId,
+        stageId: stageId,
+        name: "ANTHROPIC_API_KEY",
+        ciphertext: "x",
+        iv: "x",
+        tag: "x",
+        valueDigest: "x",
+        updatedAt: Date.now(),
+      });
+    });
+    expect(await read()).toEqual([false, true]);
   });
 
   test("with no stage reads the project's default stage", async () => {

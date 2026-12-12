@@ -9,6 +9,7 @@ import {
   toNestedAgentConfig,
   type AgentCanvasBadge,
   agentCanvasBadgeValidator,
+  modelKeyVariable,
 } from "../model/agentConfigCodec";
 import {
   assertAgentRuntimeRefs,
@@ -249,9 +250,27 @@ export const canvasBadges = query({
         q.eq("projectId", projectId).eq("stageId", stage._id),
       )
       .collect();
+    const variables = await ctx.db
+      .query("environmentVariables")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId).eq("stageId", stage._id),
+      )
+      .collect();
+    const names = new Set(variables.map((variable) => variable.name));
 
     return Object.fromEntries(
-      configs.map((config) => [config._id, agentCanvasBadge(config)]),
+      configs.map((config) => {
+        const keyVariable = modelKeyVariable(
+          config.extraConfig,
+          config.provider,
+        );
+        const badge = {
+          ...agentCanvasBadge(config),
+          modelKeyMissing: keyVariable !== undefined && !names.has(keyVariable),
+        };
+
+        return [config._id, badge];
+      }),
     );
   },
 });

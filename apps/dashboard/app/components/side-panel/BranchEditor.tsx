@@ -3,6 +3,10 @@
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Textarea } from "@/app/components/ui/textarea";
+import {
+  CodeSetLock,
+  CodeSetRow,
+} from "@/app/components/side-panel/ConfigControls";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
 import { Check } from "lucide-react";
 import { useId, useMemo, useState } from "react";
@@ -10,6 +14,7 @@ import { toErrorMessage } from "@/app/lib/errors";
 
 const EMPTY_DEFAULT = "{}";
 
+/** `locked`: set in code, so the JSON reads as a code-set row and never saves. */
 export function BranchEditor({
   title,
   value,
@@ -71,23 +76,28 @@ export function BranchEditor({
 
   return (
     <div className="flex flex-col gap-2">
-      <SectionHeader>{title}</SectionHeader>
-      <Textarea
-        variant="code"
-        value={draft}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          setError(null);
-          setSaved(false);
-        }}
-        spellCheck={false}
-        aria-label={title}
-        aria-invalid={error !== null}
-        aria-describedby={error !== null ? errorId : undefined}
-        rows={8}
-        className="min-h-32 resize-y"
-        readOnly={!editable}
-      />
+      <CodeSetRow locked={locked} className="flex flex-col gap-2">
+        <span className="flex items-center gap-1">
+          <SectionHeader>{title}</SectionHeader>
+          {locked && <CodeSetLock />}
+        </span>
+        <Textarea
+          variant="code"
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setError(null);
+            setSaved(false);
+          }}
+          spellCheck={false}
+          aria-label={title}
+          aria-invalid={error !== null}
+          aria-describedby={error !== null ? errorId : undefined}
+          rows={8}
+          className="min-h-32 resize-y"
+          readOnly={!editable}
+        />
+      </CodeSetRow>
       {error && (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}

@@ -410,6 +410,7 @@ export declare const api: {
         Record<
           Id<"agentConfigs">,
           {
+            modelKeyMissing: boolean;
             publicAccess: boolean;
             skills: Array<string>;
             structuredOutput: boolean;

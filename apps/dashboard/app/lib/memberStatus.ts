@@ -1,12 +1,14 @@
-import type { BaseNodeData } from "@/app/components/node/BaseNode";
 import { STATUS_TONE_BG } from "@/app/components/StatusDot";
-import type { AgentHealthStatus } from "@/app/hooks/useAgentHealth";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
 import {
   MACHINE_STATE_LABEL,
   MACHINE_TONE,
   type MachineState,
 } from "@/app/lib/machineConnection";
+import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
+import type { Id } from "@broods/convex/_generated/dataModel";
+
+const IDLE_COLOR = "bg-muted-foreground";
 
 const LEVEL_RANK: Record<MemberLevel, number> = {
   idle: 0,
@@ -21,27 +23,17 @@ const MACHINE_LEVEL: Record<MachineState, MemberLevel> = {
   offline: "warn",
 };
 
-const RUN_LEVEL: Record<NonNullable<BaseNodeData["status"]>, MemberLevel> = {
-  error: "error",
-  idle: "idle",
-  running: "ok",
-};
-
 const NOT_CONNECTED: StatusLabel = {
-  color: "bg-muted-foreground",
+  color: IDLE_COLOR,
   label: "Not connected",
 };
 
-export const statusConfig = {
-  running: { color: "bg-info", text: "Running" },
-  idle: { color: "bg-muted-foreground", text: "Idle" },
-  error: { color: "bg-destructive", text: "Error" },
-};
-
-export const agentStatusConfig: Record<AgentHealthStatus, StatusLabel> = {
-  healthy: { color: "bg-success", label: "Healthy" },
-  idle: { color: "bg-muted-foreground", label: "Idle" },
-  unhealthy: { color: "bg-destructive", label: "Unhealthy" },
+/** "Healthy" means ready to run; every other answer names what stops the agent. */
+export const AGENT_READINESS_STATUS: Record<AgentReadiness, StatusLabel> = {
+  configMissing: { color: "bg-warning", label: "Config missing" },
+  gatewayUnreachable: { color: "bg-warning", label: "Gateway unreachable" },
+  modelKeyMissing: { color: "bg-warning", label: "No model key" },
+  ready: { color: "bg-success", label: "Healthy" },
 };
 
 export const WORKSPACE_STATE_LABEL: Record<
@@ -53,112 +45,142 @@ export const WORKSPACE_STATE_LABEL: Record<
   readonly: "read-only",
 };
 
+export type AgentReadiness =
+  | "configMissing"
+  | "gatewayUnreachable"
+  | "modelKeyMissing"
+  | "ready";
+
 export type MemberLevel = "error" | "idle" | "ok" | "warn";
 
-export type MemberStatus = { color: string; label: string; level: MemberLevel };
+/** `summary` is the word a collapsed frame counts, when the label is too long for it. */
+export type MemberStatus = {
+  color: string;
+  label: string;
+  level: MemberLevel;
+  summary?: string;
+};
 
 export type StatusLabel = Pick<MemberStatus, "color" | "label">;
+
+/** Undefined while the badges or the first gateway check are still on their way. */
+export function agentReadiness({
+  agentBadges,
+  agentConfigId,
+  gatewayUp,
+}: {
+  agentBadges:
+    | Readonly<Record<Id<"agentConfigs">, AgentCanvasBadge>>
+    | undefined;
+  agentConfigId: Id<"agentConfigs"> | undefined;
+  gatewayUp: boolean | undefined;
+}): AgentReadiness | undefined {
+  if (agentConfigId === undefined) return "configMissing";
+  if (agentBadges === undefined) return undefined;
+  const badge = agentBadges[agentConfigId];
+  if (badge === undefined) return "configMissing";
+  if (badge.modelKeyMissing) return "modelKeyMissing";
+  if (gatewayUp === undefined) return undefined;
+
+  return gatewayUp ? "ready" : "gatewayUnreachable";
+}
 
 export function enabledMemberStatus(enabled: boolean): MemberStatus {
   return enabled
     ? { color: "bg-success", label: "Enabled", level: "ok" }
-    : { color: statusConfig.idle.color, label: "Disabled", level: "idle" };
+    : { color: IDLE_COLOR, label: "Disabled", level: "idle" };
 }
 
-/** The dot and word on a canvas card and its side panel header; null until an agent's is known. */
+/** Disabled wins; an enabled server whose computer is not connected says so in amber. */
+export function mcpMemberStatus(
+  server: { disabled?: boolean; sandbox?: string | null } | null | undefined,
+  machine: MachineState | undefined,
+): MemberStatus {
+  const enabled = !!server && server.disabled !== true;
+  if (enabled && server?.sandbox && machine && machine !== "connected") {
+    return {
+      color: "bg-warning",
+      label: `Enabled · ${server.sandbox} offline`,
+      level: "warn",
+      summary: "computer offline",
+    };
+  }
+
+  return enabledMemberStatus(enabled);
+}
+
+/** The dot and word on a canvas card and its side panel header; null when there is none. */
 export function nodeStatus({
-  agentHealth,
+  agentReadiness,
   connectedToAgent,
   live,
   nodeType,
-  status,
 }: {
-  agentHealth?: AgentHealthStatus;
+  agentReadiness?: AgentReadiness;
   connectedToAgent: boolean;
   live?: StatusLabel;
   nodeType: string;
-  status?: BaseNodeData["status"];
 }): StatusLabel | null {
   if (nodeType === "agent") {
-    return agentHealth ? agentStatusConfig[agentHealth] : null;
+    return agentReadiness ? AGENT_READINESS_STATUS[agentReadiness] : null;
   }
   if (!connectedToAgent) return NOT_CONNECTED;
-  if (live) return live;
-  const config = statusConfig[status ?? "idle"];
 
-  return { color: config.color, label: config.text };
+  return live ?? null;
 }
 
+/** Only a computer has a live state: a cloud sandbox has none to show. */
 export function sandboxMemberStatus(
-  data: BaseNodeData,
   machine: MachineState | undefined,
-): MemberStatus {
-  if (machine) {
-    return {
-      color: STATUS_TONE_BG[MACHINE_TONE[machine]],
-      label: MACHINE_STATE_LABEL[machine],
-      level: MACHINE_LEVEL[machine],
-    };
-  }
-  const status = data.status ?? "idle";
+): MemberStatus | null {
+  if (!machine) return null;
 
   return {
-    color: statusConfig[status].color,
-    label: statusConfig[status].text,
-    level: RUN_LEVEL[status],
+    color: STATUS_TONE_BG[MACHINE_TONE[machine]],
+    label: MACHINE_STATE_LABEL[machine],
+    level: MACHINE_LEVEL[machine],
   };
 }
 
-export function summarizeMembers(statuses: readonly MemberStatus[]): {
-  color: string;
-  text: string;
-} {
-  const top = statuses.reduce<MemberStatus | undefined>(
-    (best, status) =>
-      best === undefined || LEVEL_RANK[status.level] > LEVEL_RANK[best.level]
-        ? status
-        : best,
-    undefined,
+/** Null when no member has a state worth a light. */
+export function summarizeMembers(
+  statuses: readonly (MemberStatus | null)[],
+): { color: string; text: string } | null {
+  const known = statuses.filter(
+    (status): status is MemberStatus => status !== null,
+  );
+  if (known.length === 0) return null;
+  const top = known.reduce((best, status) =>
+    LEVEL_RANK[status.level] > LEVEL_RANK[best.level] ? status : best,
   );
   const counts = new Map<string, number>();
-  for (const { label } of statuses) {
-    const word = label.toLowerCase();
+  for (const status of known) {
+    const word = (status.summary ?? status.label).toLowerCase();
     counts.set(word, (counts.get(word) ?? 0) + 1);
   }
 
   return {
-    color: top?.color ?? statusConfig.idle.color,
+    color: top.color,
     text: [...counts].map(([word, count]) => `${count} ${word}`).join(" · "),
   };
 }
 
+/** Null for a workspace no sandbox mounts: it has no state of its own. */
 export function workspaceMemberStatus(
   state: WorkspaceSandboxState | undefined,
-): MemberStatus {
-  if (!state) {
+): MemberStatus | null {
+  if (!state) return null;
+  if (state.kind === "override") {
     return {
-      color: statusConfig.idle.color,
-      label: statusConfig.idle.text,
-      level: "idle",
-    };
-  }
-  if (state.kind === "readonly") {
-    return {
-      color: statusConfig.idle.color,
-      label: WORKSPACE_STATE_LABEL.readonly,
-      level: "idle",
+      color: "bg-canvas-mount",
+      label: WORKSPACE_STATE_LABEL.override,
+      level: "ok",
     };
   }
 
-  return state.kind === "override"
-    ? {
-        color: "bg-canvas-mount",
-        label: WORKSPACE_STATE_LABEL.override,
-        level: "ok",
-      }
-    : {
-        color: statusConfig.idle.color,
-        label: WORKSPACE_STATE_LABEL.inherited,
-        level: "idle",
-      };
+  return {
+    color: IDLE_COLOR,
+    label: WORKSPACE_STATE_LABEL[state.kind],
+    level: "idle",
+  };
 }
