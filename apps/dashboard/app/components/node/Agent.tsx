@@ -12,8 +12,6 @@ import type { NodeProps } from "@xyflow/react";
 import { Mic } from "lucide-react";
 import { useMemo } from "react";
 
-const DEFAULT_AGENT_COLOR = "rgb(168, 85, 247)";
-
 export function AgentNode({ id, data }: NodeProps): React.JSX.Element {
   const nodeData = data as BaseNodeData;
   const agentConfigId = nodeData.agentConfigId as
@@ -47,17 +45,16 @@ export function AgentNode({ id, data }: NodeProps): React.JSX.Element {
     ],
     [structuredOutput, voiceLabel],
   );
-  const withColor: BaseNodeData = {
+  const withAccess: BaseNodeData = {
     ...nodeData,
     config: { ...nodeData.config, publicAccess: badge?.publicAccess === true },
-    properties: nodeData.properties ?? { color: DEFAULT_AGENT_COLOR },
   };
 
   return (
     <BaseNode
       id={id}
       nodeType="agent"
-      data={withColor}
+      data={withAccess}
       icon={null}
       agentStatus={healthStatus}
       featureRows={featureRows}
