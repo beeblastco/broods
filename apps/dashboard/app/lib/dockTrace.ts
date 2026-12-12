@@ -4,7 +4,7 @@ import {
   NAV_ITEMS,
   sameOriginPath,
 } from "@/app/lib/navigation";
-import type { TextStreamPart, ToolSet } from "ai";
+import type { StepResultPerformance, TextStreamPart, ToolSet } from "ai";
 import { z } from "zod";
 
 export const ASK_TOOL = "ask_questions";
@@ -24,13 +24,15 @@ const mcpResultSchema = z.object({
 });
 
 export type DockTracePart =
-  | { id: string; kind: "reasoning"; text: string }
+  | { id: string; kind: "reasoning"; ms?: number; text: string }
   | {
       endedAt?: number;
       error?: string;
       id: string;
       input?: unknown;
       kind: "tool";
+      /** How long it ran on the server, once its step finished. */
+      ms?: number;
       name: string;
       output?: unknown;
       startedAt: number;
@@ -126,6 +128,8 @@ export function traceStep(
         endedAt: now,
         error: errorText(part.error),
       }));
+    case "finish-step":
+      return stepTimes(trace, part.performance);
     default:
       return trace;
   }
@@ -187,6 +191,24 @@ function toolTitle(toolName: string, input: unknown): string {
   return api?.success
     ? `${api.data.method.toUpperCase()} ${api.data.path}`
     : name;
+}
+
+// Reasoning takes its step's model time, a tool its own run; a part already timed keeps its time.
+function stepTimes(
+  trace: readonly DockTracePart[],
+  performance: StepResultPerformance,
+): readonly DockTracePart[] {
+  const timed = trace.map((part) => {
+    const ms =
+      part.ms ??
+      (part.kind === "tool"
+        ? performance.toolExecutionMs[part.id]
+        : performance.responseTimeMs);
+
+    return ms === part.ms ? part : { ...part, ms: ms };
+  });
+
+  return timed.some((part, index) => part !== trace[index]) ? timed : trace;
 }
 
 // A result can arrive with no start (a provider-run tool): it opens and settles at once.

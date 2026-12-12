@@ -1,10 +1,11 @@
 import { test } from "@playwright/test";
-import type { UIMessageChunk } from "ai";
+import type { TextStreamPart, ToolSet } from "ai";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { setTimeout as sleep } from "node:timers/promises";
 import type {
   WebSocketClientMessage,
   WebSocketServerMessage,
+  WebSocketStreamMessage,
 } from "../../../../packages/broods/src/websocket-contracts";
 import type { api } from "../../../../packages/convex/_generated/api";
 import type { Id } from "../../../../packages/convex/_generated/dataModel";
@@ -70,22 +71,21 @@ const ANSWER = Array.from(
     `| turn | ${300 + index} ms | ${520 + index} ms |\n\n` +
     `> Note ${index}: keep the payload small; send deltas, never the whole message.\n\n`,
 ).join("");
-const DELTAS: UIMessageChunk[] = [
+// Core streams AI SDK fullStream parts; the gateway wraps each in an output envelope.
+const DELTAS: TextStreamPart<ToolSet>[] = [
   ...Array.from(
     { length: Math.ceil(ANSWER.length / DELTA_CHARS) },
     (_, index) => ANSWER.slice(index * DELTA_CHARS, (index + 1) * DELTA_CHARS),
   ),
   `Done. ${ANSWER_END}`,
-].map((delta) => ({ type: "text-delta", id: ANSWER_ID, delta: delta }));
-const STREAM_START: UIMessageChunk[] = [
-  { type: "start", messageId: ANSWER_ID },
-  { type: "start-step" },
+].map((delta) => ({ type: "text-delta", id: ANSWER_ID, text: delta }));
+const STREAM_START: TextStreamPart<ToolSet>[] = [
+  { type: "start" },
+  { type: "start-step", request: {}, warnings: [] },
   { type: "text-start", id: ANSWER_ID },
 ];
-const STREAM_END: UIMessageChunk[] = [
+const STREAM_END: TextStreamPart<ToolSet>[] = [
   { type: "text-end", id: ANSWER_ID },
-  { type: "finish-step" },
-  { type: "finish" },
 ];
 
 interface SentStream {
@@ -119,8 +119,19 @@ test("a long streamed answer on the agent Test tab reaches the screen without a 
   }, COMMIT_MARK);
   const sent = Promise.withResolvers<SentStream>();
   await page.routeWebSocket(/\/agents\/[^/]+\/ws$/, (socket) => {
+    let cursor = 0;
     const send = (frame: WebSocketServerMessage): void =>
       socket.send(JSON.stringify(frame));
+    const output = (data: WebSocketStreamMessage): void => {
+      cursor += 1;
+      send({
+        type: "output",
+        eventId: "chat-stream-task",
+        cursor: `chat-stream:${cursor}`,
+        replay: false,
+        data: data,
+      });
+    };
     socket.onMessage(async (raw) => {
       const message = JSON.parse(String(raw)) as WebSocketClientMessage;
       if (message.type !== "execute") return;
@@ -130,13 +141,13 @@ test("a long streamed answer on the agent Test tab reaches the screen without a 
         sessionId: "chat-stream-session",
         taskId: "chat-stream-task",
       });
-      for (const part of STREAM_START) send(part);
+      for (const part of STREAM_START) output(part);
       for (const part of DELTAS) {
-        send(part);
+        output(part);
         await sleep(DELTA_INTERVAL_MS);
       }
-      for (const part of STREAM_END) send(part);
-      send({ type: "done" });
+      for (const part of STREAM_END) output(part);
+      output({ type: "done" });
       sent.resolve({ startedAt: startedAt, endedAt: performance.now() });
     });
   });
@@ -171,8 +182,9 @@ test("a long streamed answer on the agent Test tab reaches the screen without a 
     run(STACK_ADMIN, "agent/deployments:ensureForStage", scope);
     await waitForReady(agentNode);
   }
+  const testTab = page.getByRole("tab", { name: "Test" });
   await agentNode.click();
-  await page.getByRole("tab", { name: "Test" }).click();
+  await testTab.click();
   const composer = page.getByRole("textbox", { name: "Message" });
   const noKey = page.getByText("No runtime key for this stage yet");
   await waitForReady(composer.or(noKey));
@@ -199,6 +211,12 @@ test("a long streamed answer on the agent Test tab reaches the screen without a 
         .filter((entry) => entry.startTime >= from).length,
     { mark: COMMIT_MARK, from: commitsFrom },
   );
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  // The transcript belongs to the agent, not the panel: closing and reopening keeps it.
+  await page.getByRole("button", { name: "Close panel" }).click();
+  await agentNode.click();
+  await testTab.click();
+  await waitForReady(page.getByText(ANSWER_END));
   await context.close();
 
   const streamMs = stream.endedAt - stream.startedAt;

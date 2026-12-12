@@ -1,20 +1,17 @@
 "use client";
 
-import { agentEndpointPath, resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
+import {
+  agentEndpointPath,
+  resolveCoreEndpoint,
+  type CoreEndpoint,
+} from "@/app/lib/coreEndpoint";
+import type { DockAnswer, DockTracePart } from "@/app/lib/dockTrace";
 import { STREAM_COMMIT_MS } from "@/app/lib/perfReport";
-import type { UIMessage } from "ai";
+import { startTransition, useCallback, useEffect, useState } from "react";
 import {
-  parseJsonEventStream,
-  readUIMessageStream,
-  uiMessageChunkSchema,
-} from "ai";
-import {
-  startTransition,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+  readSseStream,
+  type AgentStreamPart,
+} from "../../../../packages/broods/src/stream";
 import type {
   PendingQuestion,
   QuestionAnswer,
@@ -23,17 +20,53 @@ import type {
 } from "../../../../packages/broods/src/websocket-contracts";
 
 const WEBSOCKET_CONNECT_TIMEOUT_MS = 2000;
+const EMPTY_CHAT: ChatSnapshot = {
+  error: null,
+  messages: [],
+  pendingQuestions: [],
+  status: "ready",
+};
+
+// One chat per agent for the browser session: closing the panel keeps it, and its turn runs on.
+const CHATS = new Map<string, ChatEntry>();
 
 type ChatStatus = "ready" | "streaming" | "error";
 
-export interface AgentChat {
-  messages: UIMessage[];
-  status: ChatStatus;
+export interface ChatMessage {
+  id: string;
+  role: "assistant" | "user";
+  text: string;
+  /** Reasoning and tool steps, in stream order. */
+  trace: readonly DockTracePart[];
+}
+
+interface ChatSnapshot {
   error: Error | null;
+  messages: readonly ChatMessage[];
   pendingQuestions: PendingQuestion[];
-  sendMessage: (text: string) => Promise<void>;
+  status: ChatStatus;
+}
+
+interface ChatEntry {
+  controller: AbortController | null;
+  // `urgent` false: a stream update, rendered as a transition so React yields between blocks.
+  listeners: Set<(urgent: boolean) => void>;
+  sessionId?: string;
+  snapshot: ChatSnapshot;
+}
+
+interface ChatTarget {
+  agentId: string;
+  apiKey: string;
+  endpointId: string;
+  projectSlug?: string;
+  stageSlug?: string;
+}
+
+export interface AgentChat extends ChatSnapshot {
   answerQuestions: (answers: QuestionAnswer[]) => Promise<void>;
   resetChat: () => void;
+  sendMessage: (text: string) => Promise<void>;
 }
 
 type WsServerMessage =
@@ -51,239 +84,232 @@ type HttpStreamResult = {
   sessionId?: string;
 };
 
-export function useAgentChat({
-  endpointId,
-  agentId,
-  apiKey,
-  projectSlug,
-  stageSlug,
-}: {
-  endpointId: string;
-  agentId: string;
-  apiKey: string;
-  projectSlug?: string;
-  stageSlug?: string;
-}): AgentChat {
-  const [messages, setMessages] = useState<UIMessage[]>([]);
-  const [status, setStatus] = useState<ChatStatus>("ready");
-  const [error, setError] = useState<Error | null>(null);
-  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>(
-    [],
-  );
-  const sessionIdRef = useRef<string | undefined>(undefined);
-  const abortRef = useRef<AbortController | null>(null);
-  const mainAssistantMessageIdRef = useRef<string | null>(null);
-  const coreEndpoint = resolveCoreEndpoint();
-  const coreEndpointOk = coreEndpoint.ok;
-  const coreEndpointMessage = coreEndpoint.ok ? "" : coreEndpoint.message;
-  const baseUrl = coreEndpoint.ok ? coreEndpoint.httpBaseUrl : "";
-  const websocketBaseUrl = coreEndpoint.ok ? coreEndpoint.websocketBaseUrl : "";
+export function useAgentChat(target: ChatTarget): AgentChat {
+  const entry = chatEntry(`${target.endpointId}/${target.agentId}`);
+  const [view, setView] = useState({ entry: entry, snapshot: entry.snapshot });
+  if (view.entry !== entry) {
+    setView({ entry: entry, snapshot: entry.snapshot });
+  }
+  const snapshot = view.entry === entry ? view.snapshot : entry.snapshot;
 
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- aborts the open socket or fetch
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- subscribes to the chat store
   useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
+    const sync = (): void =>
+      setView((prev) =>
+        prev.entry === entry && prev.snapshot === entry.snapshot
+          ? prev
+          : { entry: entry, snapshot: entry.snapshot },
+      );
+    const listener = (urgent: boolean): void => {
+      if (urgent) sync();
+      else startTransition(sync);
     };
-  }, []);
+    entry.listeners.add(listener);
+    sync();
 
-  // With `answers`, `userText` is only their transcript line.
-  const runTurn = useCallback(
-    async (userText: string, answers?: QuestionAnswer[]): Promise<void> => {
-      const userMessage: UIMessage = {
-        id: crypto.randomUUID(),
-        role: "user",
-        parts: [{ type: "text", text: userText }],
-      };
-      setMessages((prev) => [...prev, userMessage]);
-      setStatus("streaming");
-      setError(null);
-      setPendingQuestions([]);
+    return () => {
+      entry.listeners.delete(listener);
+    };
+  }, [entry]);
 
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-      mainAssistantMessageIdRef.current = null;
-
-      // A model streams far more chunks than a reader can see: queue each chunk's update and
-      // commit the queue once per window, as a transition so React yields between markdown
-      // blocks. The main stream's end commits at once.
-      let queued: Array<(prev: UIMessage[]) => UIMessage[]> = [];
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const commitQueued = (): void => {
-        timer = undefined;
-        const updates = queued;
-        queued = [];
-        // An aborted turn's transcript now belongs to a reset or a newer turn.
-        if (updates.length === 0 || controller.signal.aborted) return;
-        setMessages((prev) =>
-          updates.reduce((messages, update) => update(messages), prev),
-        );
-      };
-      const queueUpdate = (
-        update: (prev: UIMessage[]) => UIMessage[],
-      ): void => {
-        queued.push(update);
-        timer ??= setTimeout(
-          () => startTransition(commitQueued),
-          STREAM_COMMIT_MS,
-        );
-      };
-
-      try {
-        if (!coreEndpointOk) {
-          throw new Error(coreEndpointMessage);
-        }
-
-        let streamBody: ReadableStream<Uint8Array> | null = null;
-        if (typeof window !== "undefined" && "WebSocket" in window) {
-          try {
-            const wsResult = await startWebSocketSseStream({
-              endpointId: endpointId,
-              agentId: agentId,
-              apiKey: apiKey,
-              websocketBaseUrl: websocketBaseUrl,
-              projectSlug: projectSlug,
-              stageSlug: stageSlug,
-              message: userText,
-              answers: answers,
-              sessionId: sessionIdRef.current,
-              signal: controller.signal,
-              onMeta: ({ sessionId }) => {
-                sessionIdRef.current = sessionId;
-              },
-              onQuestions: setPendingQuestions,
-            });
-            streamBody = wsResult.stream;
-          } catch (error) {
-            if ((error as Error).name === "AbortError") {
-              throw error;
-            }
-          }
-        }
-
-        if (!streamBody) {
-          // Core answers `answers` over HTTP with JSON, not a stream to follow.
-          if (answers) {
-            throw new Error("Answering a question needs the WebSocket stream.");
-          }
-          const httpResult = await startHttpSseStream({
-            endpointId: endpointId,
-            agentId: agentId,
-            apiKey: apiKey,
-            baseUrl: baseUrl,
-            projectSlug: projectSlug,
-            stageSlug: stageSlug,
-            message: userText,
-            sessionId: sessionIdRef.current,
-            signal: controller.signal,
-          });
-          streamBody = httpResult.stream;
-          if (httpResult.sessionId) {
-            sessionIdRef.current = httpResult.sessionId;
-          }
-        }
-
-        const chunkStream = parseJsonEventStream({
-          stream: streamBody,
-          schema: uiMessageChunkSchema,
-        }).pipeThrough(
-          new TransformStream({
-            transform: function (result, transformController) {
-              if (result.success) {
-                transformController.enqueue(result.value);
-              }
-            },
-          }),
-        );
-
-        const messageStream = readUIMessageStream({
-          stream: chunkStream,
-          terminateOnError: true,
-        });
-
-        try {
-          for await (const assistantMessage of messageStream) {
-            queueUpdate((prev) => {
-              const next = upsertMainAssistantMessage({
-                previousMessages: prev,
-                messageId: mainAssistantMessageIdRef.current,
-                assistantMessage: assistantMessage,
-              });
-              mainAssistantMessageIdRef.current = next.messageId;
-
-              return next.messages;
-            });
-          }
-        } finally {
-          clearTimeout(timer);
-          commitQueued();
-        }
-
-        // An aborted turn's status now belongs to a reset or a newer turn.
-        if (!controller.signal.aborted) setStatus("ready");
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        const message =
-          err instanceof TypeError && err.message === "Failed to fetch"
-            ? `Cannot reach the agent service at ${baseUrl}. Is it running?`
-            : err instanceof Error && err.message.includes("WebSocket")
-              ? err.message
-              : err instanceof Error
-                ? err.message
-                : String(err);
-        setError(new Error(message));
-        setStatus("error");
-      }
-    },
-    [
-      endpointId,
-      agentId,
-      apiKey,
-      projectSlug,
-      stageSlug,
-      coreEndpointOk,
-      coreEndpointMessage,
-      baseUrl,
-      websocketBaseUrl,
-    ],
+  const { agentId, apiKey, endpointId, projectSlug, stageSlug } = target;
+  const send = useCallback(
+    (userText: string, answers?: QuestionAnswer[]): Promise<void> =>
+      runTurn(
+        entry,
+        {
+          agentId: agentId,
+          apiKey: apiKey,
+          endpointId: endpointId,
+          projectSlug: projectSlug,
+          stageSlug: stageSlug,
+        },
+        userText,
+        answers,
+      ),
+    [entry, agentId, apiKey, endpointId, projectSlug, stageSlug],
   );
 
   const sendMessage = useCallback(
     async (text: string): Promise<void> => {
       const trimmed = text.trim();
       if (!trimmed) return;
-      await runTurn(trimmed);
+      await send(trimmed);
     },
-    [runTurn],
+    [send],
   );
 
   const answerQuestions = useCallback(
     async (answers: QuestionAnswer[]): Promise<void> => {
       if (answers.length === 0) return;
-      await runTurn(answerTranscript(pendingQuestions, answers), answers);
+      await send(
+        answerTranscript(entry.snapshot.pendingQuestions, answers),
+        answers,
+      );
     },
-    [runTurn, pendingQuestions],
+    [entry, send],
   );
 
   const resetChat = useCallback((): void => {
-    abortRef.current?.abort();
-    setMessages([]);
-    setStatus("ready");
-    setError(null);
-    setPendingQuestions([]);
-    sessionIdRef.current = undefined;
-    mainAssistantMessageIdRef.current = null;
-  }, []);
+    entry.controller?.abort();
+    entry.sessionId = undefined;
+    patchChat(entry, () => EMPTY_CHAT);
+  }, [entry]);
 
   return {
-    messages: messages,
-    status: status,
-    error: error,
-    pendingQuestions: pendingQuestions,
-    sendMessage: sendMessage,
+    ...snapshot,
     answerQuestions: answerQuestions,
     resetChat: resetChat,
+    sendMessage: sendMessage,
   };
+}
+
+/** Folds core's SSE body (AI SDK stream parts) into the reply, reporting each visible change. */
+export async function readAgentAnswer(
+  body: ReadableStream<Uint8Array>,
+  onAnswer: (answer: DockAnswer) => void,
+): Promise<DockAnswer> {
+  const { answerStep } = await loadTrace();
+  let answer: DockAnswer = { text: "", trace: [] };
+  for await (const data of readSseStream(body)) {
+    const part = JSON.parse(data) as AgentStreamPart;
+    if (part.type === "error") {
+      throw new Error(
+        typeof part.error === "string" ? part.error : "The agent run failed.",
+      );
+    }
+    if (part.type === "structured-output") continue;
+    const next = answerStep(answer, part, Date.now());
+    if (next.text === answer.text && next.trace === answer.trace) continue;
+    answer = next;
+    if (answer.text.trim() || answer.trace.length > 0) onAnswer(answer);
+  }
+
+  return answer;
+}
+
+/** Starts loading the stream fold on intent to send, so its chunk is not parsed mid-stream. */
+export function warmAgentChat(): void {
+  void loadTrace();
+}
+
+// With `answers`, `userText` is only their transcript line.
+async function runTurn(
+  entry: ChatEntry,
+  target: ChatTarget,
+  userText: string,
+  answers?: QuestionAnswer[],
+): Promise<void> {
+  entry.controller?.abort();
+  const controller = new AbortController();
+  entry.controller = controller;
+  const replyId = crypto.randomUUID();
+  patchChat(entry, (chat) => ({
+    error: null,
+    messages: [
+      ...chat.messages,
+      { id: crypto.randomUUID(), role: "user", text: userText, trace: [] },
+    ],
+    pendingQuestions: [],
+    status: "streaming",
+  }));
+
+  // A model streams far more parts than a reader can see: hold the latest answer and commit it
+  // once per window. The stream's end commits at once.
+  let latest: DockAnswer | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const commit = (urgent: boolean): void => {
+    timer = undefined;
+    const answer = latest;
+    latest = null;
+    // An aborted turn's transcript now belongs to a reset or a newer turn.
+    if (!answer || controller.signal.aborted) return;
+    patchChat(
+      entry,
+      (chat) => ({ messages: withReply(chat.messages, replyId, answer) }),
+      urgent,
+    );
+  };
+
+  const core = resolveCoreEndpoint();
+  try {
+    if (!core.ok) throw new Error(core.message);
+    const body = await openAgentStream(
+      entry,
+      target,
+      core,
+      userText,
+      answers,
+      controller.signal,
+    );
+    try {
+      await readAgentAnswer(body, (answer) => {
+        latest = answer;
+        timer ??= setTimeout(() => commit(false), STREAM_COMMIT_MS);
+      });
+    } finally {
+      clearTimeout(timer);
+      commit(true);
+    }
+    // An aborted turn's status now belongs to a reset or a newer turn.
+    if (!controller.signal.aborted)
+      patchChat(entry, () => ({ status: "ready" }));
+  } catch (err) {
+    if (controller.signal.aborted) return;
+    const message =
+      err instanceof TypeError && err.message === "Failed to fetch" && core.ok
+        ? `Cannot reach the agent service at ${core.httpBaseUrl}. Is it running?`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    patchChat(entry, () => ({ error: new Error(message), status: "error" }));
+  }
+}
+
+// The WebSocket first; core answers `answers` over HTTP with JSON, not a stream to follow.
+async function openAgentStream(
+  entry: ChatEntry,
+  target: ChatTarget,
+  core: Extract<CoreEndpoint, { ok: true }>,
+  userText: string,
+  answers: QuestionAnswer[] | undefined,
+  signal: AbortSignal,
+): Promise<ReadableStream<Uint8Array>> {
+  if (typeof window !== "undefined" && "WebSocket" in window) {
+    try {
+      const result = await startWebSocketSseStream({
+        ...target,
+        websocketBaseUrl: core.websocketBaseUrl,
+        message: userText,
+        answers: answers,
+        sessionId: entry.sessionId,
+        signal: signal,
+        onMeta: ({ sessionId }) => {
+          entry.sessionId = sessionId;
+        },
+        onQuestions: (questions) => {
+          patchChat(entry, () => ({ pendingQuestions: questions }));
+        },
+      });
+
+      return result.stream;
+    } catch (error) {
+      if ((error as Error).name === "AbortError") throw error;
+    }
+  }
+  if (answers) {
+    throw new Error("Answering a question needs the WebSocket stream.");
+  }
+  const result = await startHttpSseStream({
+    ...target,
+    baseUrl: core.httpBaseUrl,
+    message: userText,
+    sessionId: entry.sessionId,
+    signal: signal,
+  });
+  if (result.sessionId) entry.sessionId = result.sessionId;
+
+  return result.stream;
 }
 
 function answerTranscript(
@@ -543,8 +569,8 @@ async function startWebSocketSseStream(options: {
         return;
       }
 
-      // Anything else is an AI SDK chunk, re-framed as the HTTP body's SSE; the chunk schema
-      // downstream drops what it does not know, such as the gateway's ack and status frames.
+      // Anything else is an AI SDK stream part, re-framed as the HTTP body's SSE; the fold
+      // downstream skips what it does not draw, such as the gateway's ack and status frames.
       streamController?.enqueue(
         encoder.encode(`data: ${JSON.stringify(payload)}\n\n`),
       );
@@ -578,47 +604,46 @@ async function startWebSocketSseStream(options: {
   });
 }
 
-function upsertMainAssistantMessage(options: {
-  previousMessages: UIMessage[];
-  messageId: string | null;
-  assistantMessage: UIMessage;
-}): { messages: UIMessage[]; messageId: string } {
-  const requestedId = options.messageId;
-  const assistantId =
-    typeof options.assistantMessage.id === "string" &&
-    options.assistantMessage.id.length > 0
-      ? options.assistantMessage.id
-      : null;
-  const resolvedId = assistantId ?? requestedId ?? crypto.randomUUID();
+function chatEntry(key: string): ChatEntry {
+  const held = CHATS.get(key);
+  if (held) return held;
+  const entry: ChatEntry = {
+    controller: null,
+    listeners: new Set(),
+    snapshot: EMPTY_CHAT,
+  };
+  CHATS.set(key, entry);
 
-  const existingIndex = options.previousMessages.findIndex((message) => {
-    if (assistantId && message.id === assistantId) {
-      return true;
-    }
-    if (requestedId && message.id === requestedId) {
-      return true;
-    }
+  return entry;
+}
 
-    return false;
-  });
+// Lazy: the trace helpers bring zod, so they load on intent to send, not with the tab.
+function loadTrace(): Promise<typeof import("@/app/lib/dockTrace")> {
+  return import("@/app/lib/dockTrace");
+}
 
-  const normalizedMessage: UIMessage = {
-    ...options.assistantMessage,
-    id: resolvedId,
+function patchChat(
+  entry: ChatEntry,
+  patch: (chat: ChatSnapshot) => Partial<ChatSnapshot>,
+  urgent = true,
+): void {
+  entry.snapshot = { ...entry.snapshot, ...patch(entry.snapshot) };
+  for (const listener of entry.listeners) listener(urgent);
+}
+
+function withReply(
+  messages: readonly ChatMessage[],
+  replyId: string,
+  answer: DockAnswer,
+): readonly ChatMessage[] {
+  const reply: ChatMessage = {
+    id: replyId,
+    role: "assistant",
+    text: answer.text,
+    trace: answer.trace,
   };
 
-  if (existingIndex >= 0) {
-    const nextMessages = [...options.previousMessages];
-    nextMessages[existingIndex] = normalizedMessage;
-
-    return {
-      messages: nextMessages,
-      messageId: resolvedId,
-    };
-  }
-
-  return {
-    messages: [...options.previousMessages, normalizedMessage],
-    messageId: resolvedId,
-  };
+  return messages.at(-1)?.id === replyId
+    ? [...messages.slice(0, -1), reply]
+    : [...messages, reply];
 }
