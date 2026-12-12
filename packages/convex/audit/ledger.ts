@@ -132,6 +132,7 @@ export const recordTraceReveal = internalMutation({
     traceId: v.string(),
     spanId: v.string(),
     fields: v.array(v.string()),
+    opened: v.array(v.string()),
     actor: auditEventsFields.actor,
     viewerAuthId: v.optional(v.string()),
   },
@@ -161,12 +162,15 @@ export const recordTraceReveal = internalMutation({
       },
       action: allowed ? "trace.revealed" : "trace.reveal_refused",
       resource: { kind: "run", id: args.traceId },
-      summary: allowed
-        ? "Revealed the sensitive content of one trace step"
-        : 'Refused: no "See sensitive trace content" permission',
+      summary: !allowed
+        ? 'Refused: no "See sensitive trace content" permission'
+        : args.opened.length > 0
+          ? "Revealed the sensitive content of one trace step"
+          : "Revealed nothing: no field of this trace step opened",
       detailsJson: auditDetailsJson({
         spanId: args.spanId,
         fields: args.fields,
+        ...(allowed ? { opened: args.opened } : {}),
       }),
     });
 

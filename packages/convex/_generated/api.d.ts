@@ -5069,6 +5069,7 @@ export declare const internal: {
             name?: string;
           };
           fields: Array<string>;
+          opened: Array<string>;
           projectId?: Id<"projects">;
           spanId: string;
           stageId?: Id<"stages">;

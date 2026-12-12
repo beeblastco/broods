@@ -11,6 +11,7 @@ import {
 } from "../shared/http.ts";
 import { logError } from "../shared/log.ts";
 import { getStorage, type TraceRevealInput } from "../shared/storage.ts";
+import type { TraceRevealResponse } from "../../../../packages/broods/src/observability-contracts.ts";
 import { openTraceContent } from "./trace-content.ts";
 
 const REVEAL_PATH = /^\/v1\/traces\/([0-9a-f]{32})\/reveal$/;
@@ -26,6 +27,7 @@ const REVEAL_BODY = z.object({
 
 interface RevealScope {
   accountId: string;
+  endpointId: string;
   project: string;
   stage: string;
   projectId?: string;
@@ -38,7 +40,8 @@ export function routesToTraceReveal(path: string): boolean {
   return REVEAL_PATH.test(path);
 }
 
-// One step per call, one audit row per call; a refusal is written too. Nothing opens unlogged.
+// One step per call, one audit row per call; a refusal is written too. Nothing is answered
+// unlogged: core opens the fields first only to log which ones opened.
 export async function handleTraceRevealRequest(
   request: CoreRequest,
 ): Promise<Response> {
@@ -61,6 +64,18 @@ export async function handleTraceRevealRequest(
   const scope = revealScope(auth);
   if (!scope) return errorResponse(403, "This credential has no account");
   const { sealed, spanId } = parsed.data;
+  const sealScope = {
+    accountId: scope.accountId,
+    endpointId: scope.endpointId,
+    traceId: traceId,
+    spanId: spanId,
+  };
+  const revealed = Object.fromEntries(
+    Object.entries(sealed).map(([key, value]) => [
+      key,
+      openTraceContent(sealScope, key, value),
+    ]),
+  );
   let allowed: boolean;
   try {
     allowed = await getStorage().auditLedger.recordTraceReveal({
@@ -70,6 +85,7 @@ export async function handleTraceRevealRequest(
       traceId: traceId,
       spanId: spanId,
       fields: Object.keys(sealed),
+      opened: Object.keys(revealed).filter((key) => revealed[key] !== null),
       actor: scope.actor,
       ...(scope.viewerAuthId ? { viewerAuthId: scope.viewerAuthId } : {}),
     });
@@ -91,27 +107,17 @@ export async function handleTraceRevealRequest(
       { code: "trace_reveal_forbidden" },
     );
   }
-  const sealScope = {
-    accountId: scope.accountId,
-    project: scope.project,
-    stage: scope.stage,
+  const body: TraceRevealResponse = {
     traceId: traceId,
     spanId: spanId,
+    revealed: revealed,
   };
 
-  return jsonResponse(200, {
-    traceId: traceId,
-    spanId: spanId,
-    revealed: Object.fromEntries(
-      Object.entries(sealed).map(([key, value]) => [
-        key,
-        openTraceContent(sealScope, key, value),
-      ]),
-    ),
-  });
+  return jsonResponse(200, body);
 }
 
-// Only a signed-in person's ticket can be allowed; any other credential is refused and logged.
+// Only a signed-in person's ticket can be allowed; any other account credential is refused and
+// logged. The operator admin key belongs to no account, so it is refused with no audit row.
 function revealScope(auth: AuthContext): RevealScope | null {
   switch (auth.kind) {
     case "admin":
@@ -121,6 +127,7 @@ function revealScope(auth: AuthContext): RevealScope | null {
 
       return {
         accountId: auth.account.accountId,
+        endpointId: auth.endpointId,
         project: auth.projectSlug,
         stage: auth.stageSlug,
         ...(auth.stageTicket
@@ -138,6 +145,7 @@ function revealScope(auth: AuthContext): RevealScope | null {
     case "role":
       return {
         accountId: auth.account.accountId,
+        endpointId: "",
         project: "",
         stage: "",
         ...(auth.role.projectId ? { projectId: auth.role.projectId } : {}),
@@ -147,6 +155,7 @@ function revealScope(auth: AuthContext): RevealScope | null {
     case "account":
       return {
         accountId: auth.account.accountId,
+        endpointId: "",
         project: "",
         stage: "",
         actor: { kind: "apiAccountSecret" },
@@ -154,6 +163,7 @@ function revealScope(auth: AuthContext): RevealScope | null {
     case "agent":
       return {
         accountId: auth.account.accountId,
+        endpointId: "",
         project: "",
         stage: "",
         actor: { kind: "agent", id: auth.agentId },

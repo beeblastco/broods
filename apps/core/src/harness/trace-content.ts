@@ -5,7 +5,10 @@ import {
   hkdfSync,
   randomBytes,
 } from "node:crypto";
-import { SEALED_SUFFIX } from "../../../../packages/broods/src/observability-contracts.ts";
+import {
+  SEALED_ERROR,
+  SEALED_SUFFIX,
+} from "../../../../packages/broods/src/observability-contracts.ts";
 import { requireEnv } from "../shared/env.ts";
 
 const CONTENT_HASH_PREFIX = "hmac-sha256:";
@@ -32,8 +35,8 @@ export type TraceAttributes = Record<
 // Where one sealed attribute lives: its ciphertext opens nowhere else.
 export interface TraceSealScope {
   accountId: string;
-  project: string;
-  stage: string;
+  // `stage-<stage id>`: a renamed stage keeps it, a recreated one never gets it back.
+  endpointId: string;
   traceId: string;
   spanId: string;
 }
@@ -87,14 +90,19 @@ export function openTraceContent(
   }
 }
 
-// Adds `<key>.sealed` beside each hash whose text the run kept, then forgets that text.
+// Adds `<key>.sealed` beside each hash whose text the run kept, then forgets that text. A
+// recorded `error` seals as `error.sealed`; its text is kept, as orphaned spans share it.
 export function sealHashedAttributes<T extends TraceAttributes>(
   scope: TraceSealScope,
   attributes: T,
   pending: Map<string, string>,
+  error?: string,
 ): T {
   const sealed: Record<string, string> = {};
-  for (const [key, value] of Object.entries(attributes)) {
+  for (const [key, value] of [
+    ...Object.entries(attributes),
+    ...(error === undefined ? [] : [[SEALED_ERROR, error] as const]),
+  ]) {
     const plaintext =
       typeof value === "string" ? pending.get(value) : undefined;
     if (plaintext !== undefined) {
@@ -171,8 +179,7 @@ function sealAad(scope: TraceSealScope, attribute: string): Buffer {
   return Buffer.from(
     JSON.stringify([
       scope.accountId,
-      scope.project,
-      scope.stage,
+      scope.endpointId,
       scope.traceId,
       scope.spanId,
       attribute,

@@ -45,7 +45,7 @@ export interface RunFinalizerInputs {
   taskInput: string;
   serialize: (value: unknown) => string;
   // Seals the root's hashed content beside it; absent, attributes pass through.
-  seal?: (attributes: TraceAttributes) => TraceAttributes;
+  seal?: (attributes: TraceAttributes, error?: string) => TraceAttributes;
   // Turns a redacted error message into what the trace records; the message itself by default.
   recordError?: (error: Error, message: string) => string;
   spans: Pick<RunSpanTracker, "closeOrphans">;
@@ -90,7 +90,10 @@ export function createRunFinalizer(inputs: RunFinalizerInputs): RunFinalizer {
   };
 }
 
-function passThrough(attributes: TraceAttributes): TraceAttributes {
+function passThrough(
+  attributes: TraceAttributes,
+  _error?: string,
+): TraceAttributes {
   return attributes;
 }
 
@@ -141,29 +144,32 @@ async function settleRun(
     inputs.stepTiming.attemptAttributes,
   );
   inputs.stepTiming.clear();
-  const attributes = (inputs.seal ?? passThrough)({
-    ...inputs.rootAttributes(),
-    ...(waitingOn
-      ? { "task.state": rootStatus, "task.waiting_on": waitingOn }
-      : { "task.state": status }),
-    ...(openQuestions.length > 0
-      ? {
-          "task.questions": inputs.serialize(
-            formatQuestionsText(openQuestions),
-          ),
-        }
-      : {}),
-    "agent.step_count": stepCount,
-    "agent.tool_call_count": toolCallCount,
-    "agent.model_provider": inputs.modelProvider,
-    "agent.model_id": inputs.modelId,
-    "usage.input_tokens": taskTokens.inputTokens,
-    "usage.output_tokens": taskTokens.outputTokens,
-    "usage.reasoning_tokens": taskTokens.reasoningTokens,
-    "usage.cached_input_tokens": taskTokens.cachedInputTokens,
-    "usage.total_tokens": taskTokens.totalTokens,
-    ...inputs.sandboxCpu.typeAttributes(),
-  });
+  const attributes = (inputs.seal ?? passThrough)(
+    {
+      ...inputs.rootAttributes(),
+      ...(waitingOn
+        ? { "task.state": rootStatus, "task.waiting_on": waitingOn }
+        : { "task.state": status }),
+      ...(openQuestions.length > 0
+        ? {
+            "task.questions": inputs.serialize(
+              formatQuestionsText(openQuestions),
+            ),
+          }
+        : {}),
+      "agent.step_count": stepCount,
+      "agent.tool_call_count": toolCallCount,
+      "agent.model_provider": inputs.modelProvider,
+      "agent.model_id": inputs.modelId,
+      "usage.input_tokens": taskTokens.inputTokens,
+      "usage.output_tokens": taskTokens.outputTokens,
+      "usage.reasoning_tokens": taskTokens.reasoningTokens,
+      "usage.cached_input_tokens": taskTokens.cachedInputTokens,
+      "usage.total_tokens": taskTokens.totalTokens,
+      ...inputs.sandboxCpu.typeAttributes(),
+    },
+    sanitizedError?.message,
+  );
   const rootSpanRow: ObservabilitySpanRow = {
     traceId: root.traceId,
     spanId: root.spanId,

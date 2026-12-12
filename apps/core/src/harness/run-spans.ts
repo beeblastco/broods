@@ -37,8 +37,12 @@ export interface RunSpanIdentity {
     "endpointId" | "agentId" | "conversationKey"
   >;
   publish: (row: ObservabilitySpanRow) => Promise<void>;
-  // Adds sealed siblings once the span has its id; absent, attributes pass through.
-  seal?: <T extends TraceAttributes>(spanId: string, attributes: T) => T;
+  // Adds sealed siblings, the error's included, once the span has its id; absent, a no-op.
+  seal?: <T extends TraceAttributes>(
+    spanId: string,
+    attributes: T,
+    error?: string,
+  ) => T;
 }
 
 // The OTel span always ends before its row publishes, so Tempo never trails the dashboard.
@@ -93,8 +97,12 @@ export function createRunSpanTracker(
 ): RunSpanTracker {
   const scopeAttributes = observabilityAttributes(identity.scope);
   const kept = new Map<TrackedSpanKey, TrackedSpan>();
-  const seal = <T extends TraceAttributes>(spanId: string, attributes: T): T =>
-    identity.seal ? identity.seal(spanId, attributes) : attributes;
+  const seal = <T extends TraceAttributes>(
+    spanId: string,
+    attributes: T,
+    error?: string,
+  ): T =>
+    identity.seal ? identity.seal(spanId, attributes, error) : attributes;
 
   // A noop tracer hands out all-zero ids.
   const rowIds = (span: Span): { traceId: string; spanId: string } => {
@@ -144,10 +152,11 @@ export function createRunSpanTracker(
   return {
     close: (tracked, endMs, status, attributes, error): void => {
       const durationMs = endMs - tracked.startTimeMs;
-      const closed = seal(tracked.spanId, {
-        ...tracked.attributes,
-        ...attributes,
-      });
+      const closed = seal(
+        tracked.spanId,
+        { ...tracked.attributes, ...attributes },
+        error,
+      );
       tracked.otelSpan.setAttributes(
         tracked.name === "tool.call"
           ? {
@@ -192,15 +201,16 @@ export function createRunSpanTracker(
           Number(typeof a === "number") - Number(typeof b === "number"),
       );
       for (const [key, tracked] of orphans) {
-        const extraAttributes =
-          typeof key === "number" ? stepAttributes(key) : undefined;
+        const unsealed: Record<string, string | number> =
+          typeof key === "number" ? stepAttributes(key) : {};
+        const extraAttributes = seal(tracked.spanId, unsealed, error);
         if (status === "failed") {
           tracked.otelSpan.setStatus({
             code: SpanStatusCode.ERROR,
             message: error,
           });
         }
-        if (extraAttributes) tracked.otelSpan.setAttributes(extraAttributes);
+        tracked.otelSpan.setAttributes(extraAttributes);
         tracked.otelSpan.end(endMs);
         void identity.publish({
           traceId: tracked.traceId,

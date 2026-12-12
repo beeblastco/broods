@@ -87,6 +87,7 @@ test("owners and admins reveal, members only where a role grants it, everything 
   const reveal = (
     authId: string | undefined,
     stageId: Id<"stages"> = seeded.stageId,
+    opened: string[] = ["tool.output"],
   ): Promise<boolean> =>
     t.mutation(internal.audit.ledger.recordTraceReveal, {
       accountId: seeded.accountId,
@@ -95,6 +96,7 @@ test("owners and admins reveal, members only where a role grants it, everything 
       traceId: "a".repeat(32),
       spanId: "b".repeat(16),
       fields: ["tool.output"],
+      opened: opened,
       actor: authId
         ? { kind: "dashboardUser", id: authId }
         : { kind: "role", id: "role_1" },
@@ -134,6 +136,7 @@ test("owners and admins reveal, members only where a role grants it, everything 
   });
   expect(await reveal("auth_member")).toBe(true);
   expect(await reveal("auth_member", seeded.otherStageId)).toBe(false);
+  expect(await reveal("auth_owner", seeded.stageId, [])).toBe(true);
 
   const rows = await t.run(
     async (ctx): Promise<Doc<"auditEvents">[]> =>
@@ -149,10 +152,19 @@ test("owners and admins reveal, members only where a role grants it, everything 
     ["trace.reveal_refused", "role"],
     ["trace.revealed", "member@example.com"],
     ["trace.reveal_refused", "member@example.com"],
+    ["trace.revealed", "owner@example.com"],
   ]);
+  expect(rows.at(-1)?.summary).toBe(
+    "Revealed nothing: no field of this trace step opened",
+  );
+  expect(JSON.parse(rows[2]?.detailsJson ?? "{}")).toEqual({
+    spanId: "b".repeat(16),
+    fields: ["tool.output"],
+  });
   expect(rows[0]?.traceId).toBe("a".repeat(32));
   expect(JSON.parse(rows[0]?.detailsJson ?? "{}")).toEqual({
     spanId: "b".repeat(16),
     fields: ["tool.output"],
+    opened: ["tool.output"],
   });
 });

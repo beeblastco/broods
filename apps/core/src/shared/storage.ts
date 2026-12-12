@@ -373,6 +373,8 @@ export interface TraceRevealInput {
   traceId: string;
   spanId: string;
   fields: string[];
+  // The fields that opened; written only on an allowed reveal.
+  opened: string[];
   actor: {
     kind:
       | "dashboardUser"

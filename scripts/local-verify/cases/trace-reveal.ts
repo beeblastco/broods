@@ -111,8 +111,7 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
     const spanId = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
     const scope = {
       accountId: payload.accountId,
-      project: payload.projectSlug,
-      stage: payload.stageSlug,
+      endpointId: payload.endpointId,
       traceId: traceId,
       spanId: spanId,
     };
@@ -190,7 +189,7 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
     const { events } = await account.audit.list({ limit: 500 });
     const rows = events.filter((event) => event.traceId === traceId);
     assertStep(
-      "the reveal and both refusals each wrote one audit row",
+      "the reveal and both refusals each wrote one audit row, the reveal naming what opened",
       JSON.stringify(rows.map((row) => row.action)) ===
         JSON.stringify([
           "trace.revealed",
@@ -199,7 +198,9 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
         ]) &&
         rows[0]?.actor.kind === "cli" &&
         rows[1]?.actor.id === memberAuthId &&
-        rows.every((row) => row.detailsJson?.includes(spanId)),
+        rows.every((row) => row.detailsJson?.includes(spanId)) &&
+        JSON.parse(rows[0]?.detailsJson ?? "{}").opened?.join() ===
+          "tool.output",
       JSON.stringify(rows.map((row) => [row.action, row.actor])),
     );
   } finally {

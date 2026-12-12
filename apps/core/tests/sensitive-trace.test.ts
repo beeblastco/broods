@@ -182,12 +182,11 @@ it("never lowers a hash-only mark to revealable", () => {
   expect(strictestSensitive(true, undefined)).toBe(true);
 });
 
-it("opens sealed content only in its own account, span and attribute, and never cut short", () => {
+it("opens sealed content only in its own account, stage, span and attribute, and never cut short", () => {
   process.env.STAGE_TICKET_SECRET = "stage-secret";
   const scope = {
     accountId: "acct",
-    project: "project",
-    stage: "dev",
+    endpointId: "stage-0000abcd",
     traceId: "a".repeat(32),
     spanId: "b".repeat(16),
   };
@@ -203,8 +202,13 @@ it("opens sealed content only in its own account, span and attribute, and never 
       sealed,
     ),
   ).toBeNull();
+  // Same project and stage names, recreated: another stage id, so another endpoint.
   expect(
-    openTraceContent({ ...scope, stage: "production" }, "tool.output", sealed),
+    openTraceContent(
+      { ...scope, endpointId: "stage-0000ef01" },
+      "tool.output",
+      sealed,
+    ),
   ).toBeNull();
   expect(
     openTraceContent({ ...scope, accountId: "other" }, "tool.output", sealed),
@@ -251,6 +255,14 @@ it("records a sensitive tool's error as its type and a hash, while the model see
   );
   expect(failed?.attributes?.["tool.state"]).toBe("failed");
   expect(failed?.error).toMatch(/^resource_missing: hmac-sha256:[0-9a-f]{64}$/);
+  // The message is sealed beside it, so a permitted reader still sees what went wrong.
+  expect(
+    openTraceContent(
+      sealScope(failed),
+      "error",
+      String(failed?.attributes?.["error.sealed"]),
+    ),
+  ).toContain(CUSTOMER_EMAIL);
   const logs = published.filter((row) => !row.subject.includes(".traces."));
   expect(logs.map((row) => row.data).join("\n")).toContain(
     `Tool call failed: bank__find_customer in`,
@@ -395,8 +407,7 @@ function expectMetadataOnly(span: ObservabilitySpanRow | undefined): void {
 function sealScope(span: ObservabilitySpanRow | undefined): TraceSealScope {
   return {
     accountId: "acct",
-    project: "project",
-    stage: "dev",
+    endpointId: "endpoint",
     traceId: span?.traceId ?? "",
     spanId: span?.spanId ?? "",
   };

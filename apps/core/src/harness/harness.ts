@@ -363,7 +363,7 @@ export async function runAgentLoop(
     rootSpanName,
     runStartedAt,
     otelContextApi.active(),
-    (spanId, attributes) => sealContent(spanId, attributes),
+    (spanId, attributes, error) => sealContent(spanId, attributes, error),
   );
   const sandboxMetadata: SandboxRunMetadata = {
     traceId: traceId,
@@ -405,6 +405,7 @@ export async function runAgentLoop(
   const sealContent = <T extends TraceAttributes>(
     spanId: string,
     attributes: T,
+    error?: string,
   ): T => {
     if (session.holdsSensitiveContent !== true) {
       pendingContent.clear();
@@ -415,20 +416,26 @@ export async function runAgentLoop(
     return sealHashedAttributes(
       {
         accountId: session.accountId ?? "",
-        project: session.projectSlug ?? "",
-        stage: session.stageSlug ?? "",
+        endpointId: session.endpointId ?? "",
         traceId: traceId,
         spanId: spanId,
       },
       attributes,
       pendingContent,
+      error,
     );
   };
-  // The model still gets the full error; only what is recorded keeps its type and a hash.
-  const recordedError = (error: unknown, message: string): string =>
-    session.holdsSensitiveContent
-      ? hashedErrorText(session.accountId, error, message)
-      : message;
+  // The model still gets the full error; what is recorded keeps its type and a hash, and a
+  // revealable run seals the message beside it on the span that records it.
+  const recordedError = (error: unknown, message: string): string => {
+    if (!session.holdsSensitiveContent) return message;
+    const recorded = hashedErrorText(session.accountId, error, message);
+    if (session.holdsSensitiveContent === true) {
+      pendingContent.set(recorded, message);
+    }
+
+    return recorded;
+  };
   const recordedErrorDetails = (
     error: unknown,
   ): Record<string, unknown> | undefined =>
@@ -571,7 +578,7 @@ export async function runAgentLoop(
     modelId: agentConfig.model?.modelId,
     taskInput: taskInput,
     serialize: contentAttribute,
-    seal: (attributes) => sealContent(rootSpanId, attributes),
+    seal: (attributes, error) => sealContent(rootSpanId, attributes, error),
     recordError: recordedError,
     spans: spans,
     stepTiming: stepTiming,

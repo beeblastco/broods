@@ -11,6 +11,8 @@ const CURSOR_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 const MAX_AGENT_ID_LENGTH = 256;
 // A sensitive run stores `<key>` as a keyed hash and `<key>.sealed` as its encrypted text.
 export const SEALED_SUFFIX = ".sealed";
+// The span's recorded error, sealed as `error.sealed` beside its `<type>: hmac-sha256:` text.
+export const SEALED_ERROR = "error";
 
 // DEBUG never rides the live NATS relay: a client sees it only through Loki backfill.
 export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
