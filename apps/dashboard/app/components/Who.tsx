@@ -1,5 +1,6 @@
 "use client";
 
+import { Private } from "@/app/components/Private";
 import { BroodsMark } from "@/app/components/BroodsMark";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
 import {
@@ -56,7 +57,9 @@ export function Who({
           {actor.name}
         </Link>
       ) : (
-        <span className="text-foreground">{actorName(actor)}</span>
+        <span className="text-foreground">
+          {"kind" in actor ? actorName(actor) : <Private>{actor.name}</Private>}
+        </span>
       )}
     </span>
   );
@@ -78,7 +81,9 @@ export function WhoGroup({ actors }: { actors: Actor[] }): React.JSX.Element {
         ))}
         {rest > 0 && <AvatarGroupCount>+{rest}</AvatarGroupCount>}
       </TooltipTrigger>
-      <TooltipContent>{actors.map(actorName).join(", ")}</TooltipContent>
+      <TooltipContent data-private="">
+        {actors.map(actorName).join(", ")}
+      </TooltipContent>
     </Tooltip>
   );
 }
@@ -100,7 +105,7 @@ function ActorAvatar({ actor }: { actor: Actor }): React.JSX.Element {
   }
 
   return (
-    <Avatar size="xs">
+    <Avatar size="xs" data-private="">
       {actor.avatarUrl && <AvatarImage src={actor.avatarUrl} alt="" />}
       <AvatarFallback className="text-3xs font-medium">
         {initials(actor.name)}
