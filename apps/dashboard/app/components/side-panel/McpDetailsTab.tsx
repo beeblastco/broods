@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  CodeSetLock,
+  CodeSetRow,
+} from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Input } from "@/app/components/ui/input";
@@ -31,7 +35,9 @@ const RUNTIME_OPTIONS = [
 
 type McpRuntime = NonNullable<Doc<"mcp">["runtime"]>;
 
+/** `locked`: a code-managed server; its deploy writes the runtime, never Enabled. */
 export function McpDetailsTab({
+  locked,
   projectId,
   stageId,
   nodeId,
@@ -42,6 +48,7 @@ export function McpDetailsTab({
   nameChanged,
   isSavingName,
 }: {
+  locked: boolean;
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null;
   nodeId: string;
@@ -140,6 +147,7 @@ export function McpDetailsTab({
       {server?.transport === "hosted" && (
         <RuntimeRow
           runtime={server.runtime}
+          locked={locked}
           disabled={isSavingStatus || !canWrite}
           onChange={(runtime): Promise<void> =>
             saveServer({ runtime: runtime })
@@ -202,6 +210,9 @@ function AgentWireRow({
     "mcp",
   );
   const enabledOnAgent = !!server && branch[server._id]?.enabled === true;
+  // The agent's deploy writes its `mcp` list, so a code-managed agent's switch never saves.
+  const locked =
+    agentConfig?.managedBy === "cli" || agentConfig?.managedBy === "api";
 
   async function handleChange(nextEnabled: boolean): Promise<void> {
     if (!server) return;
@@ -228,10 +239,14 @@ function AgentWireRow({
 
   return (
     <>
-      <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2">
+      <div
+        data-code-set={locked || undefined}
+        className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2 data-code-set:bg-muted"
+      >
         <div className="flex flex-col">
-          <span className="text-xs font-medium text-foreground">
+          <span className="flex items-center gap-1 text-xs font-medium text-foreground">
             Enabled on connected agent
+            {locked && <CodeSetLock />}
           </span>
           <span className="text-2xs text-muted-foreground">
             {agentConfig
@@ -242,7 +257,7 @@ function AgentWireRow({
         <Switch
           checked={enabledOnAgent}
           onCheckedChange={handleChange}
-          disabled={isSaving || !agentConfig || !server}
+          disabled={isSaving || !agentConfig || !server || locked}
           aria-label="Toggle server on the connected agent"
         />
       </div>
@@ -258,23 +273,25 @@ function AgentWireRow({
 /** Where a hosted server runs; "auto" picks Workers when its bundle can run there. */
 function RuntimeRow({
   runtime,
+  locked,
   disabled,
   onChange,
 }: {
   runtime: McpRuntime | undefined;
+  locked: boolean;
   disabled: boolean;
   onChange: (runtime: McpRuntime) => void;
 }): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-1.5">
-      <SectionHeader>Runtime</SectionHeader>
+    <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+      <SectionHeader locked={locked}>Runtime</SectionHeader>
       <Select
         items={RUNTIME_OPTIONS}
         value={runtime ?? "auto"}
         onValueChange={(value): void => {
           if (value === "auto" || value === "lambda") onChange(value);
         }}
-        disabled={disabled}
+        disabled={disabled || locked}
       >
         <SelectTrigger className="h-8 w-full text-xs" aria-label="Runtime">
           <SelectValue />
@@ -289,7 +306,7 @@ function RuntimeRow({
           </SelectGroup>
         </SelectContent>
       </Select>
-    </div>
+    </CodeSetRow>
   );
 }
 

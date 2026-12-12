@@ -257,12 +257,16 @@ export const canvasBadges = query({
         q.eq("projectId", projectId).eq("stageId", stage._id),
       )
       .collect();
-    const keys = configs.map((config): ModelKeyRead => ({
-      config: config,
-      names: modelKeyVariables(config.extraConfig, config.provider),
+    const keys = configs.map((config): ModelKeyRead => {
       // An API agent resolves `${NAME}` from account env vars, every other from the stage.
-      scope: config.managedBy === "api" ? "account" : "stage",
-    }));
+      const scope = config.managedBy === "api" ? "account" : "stage";
+
+      return {
+        config: config,
+        names: modelKeyVariables(config.extraConfig, config.provider, scope),
+        scope: scope,
+      };
+    });
     const accountId = keys.some((key) => key.scope === "account")
       ? await accountIdForProject(ctx, projectId)
       : null;

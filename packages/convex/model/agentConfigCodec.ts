@@ -155,6 +155,7 @@ export function agentCanvasBadge(
 export function modelKeyVariables(
   extraConfig: AgentConfigDoc["extraConfig"],
   provider: string | undefined,
+  scope: ModelKeyGap["scope"],
 ): string[] | null {
   if (
     provider === undefined ||
@@ -168,9 +169,16 @@ export function modelKeyVariables(
     extraConfig?.provider?.[provider],
   )?.apiKey;
 
-  return typeof apiKey === "string" && apiKey !== ""
-    ? [...collectEnvPlaceholderNames(apiKey)]
-    : null;
+  if (typeof apiKey !== "string" || apiKey === "") return null;
+  // Same patterns as the substitution that resolves the key for that scope.
+  const pattern =
+    scope === "account"
+      ? ACCOUNT_ENV_PLACEHOLDER_PATTERN_G
+      : ENV_PLACEHOLDER_PATTERN_G;
+
+  return [
+    ...new Set(Array.from(apiKey.matchAll(pattern), (match) => match[1] ?? "")),
+  ].filter((name) => name !== "");
 }
 
 export function assertEnvVarName(name: string): void {

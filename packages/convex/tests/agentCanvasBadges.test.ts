@@ -131,6 +131,10 @@ describe("agent.config.canvasBadges", () => {
         extraConfig: keyRef("${ACCOUNT_KEY}"),
         managedBy: "cli",
       }),
+      lower: await agent("lower", {
+        extraConfig: keyRef("${support_key}"),
+        managedBy: "cli",
+      }),
       noKey: await agent("no-key", {}),
       parts: await agent("parts", {
         extraConfig: keyRef("${PART_A}${PART_B}"),
@@ -176,6 +180,7 @@ describe("agent.config.canvasBadges", () => {
       api: badges[agents.api]?.modelKeyMissing,
       chatgpt: badges[agents.chatgpt]?.modelKeyMissing,
       cli: badges[agents.cli]?.modelKeyMissing,
+      lower: badges[agents.lower]?.modelKeyMissing,
       noKey: badges[agents.noKey]?.modelKeyMissing,
       parts: badges[agents.parts]?.modelKeyMissing,
     }).toEqual({
@@ -183,6 +188,8 @@ describe("agent.config.canvasBadges", () => {
       chatgpt: null,
       // A CLI agent reads the stage, never the account's variables.
       cli: { names: ["ACCOUNT_KEY"], scope: "stage" },
+      // The stage substitution accepts lowercase names, so the badge reads them too.
+      lower: { names: ["support_key"], scope: "stage" },
       // Core refuses a provider with no apiKey, whatever the stage holds.
       noKey: { names: [], scope: "stage" },
       parts: { names: ["PART_B"], scope: "stage" },

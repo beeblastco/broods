@@ -3,10 +3,7 @@
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Textarea } from "@/app/components/ui/textarea";
-import {
-  CodeSetLock,
-  CodeSetRow,
-} from "@/app/components/side-panel/ConfigControls";
+import { CodeSetRow } from "@/app/components/side-panel/ConfigControls";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
 import { Check } from "lucide-react";
 import { useId, useMemo, useState } from "react";
@@ -77,10 +74,7 @@ export function BranchEditor({
   return (
     <div className="flex flex-col gap-2">
       <CodeSetRow locked={locked} className="flex flex-col gap-2">
-        <span className="flex items-center gap-1">
-          <SectionHeader>{title}</SectionHeader>
-          {locked && <CodeSetLock />}
-        </span>
+        <SectionHeader locked={locked}>{title}</SectionHeader>
         <Textarea
           variant="code"
           value={draft}

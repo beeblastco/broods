@@ -694,6 +694,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               <DetailsTab
                 key={agentConfigId ?? "agent-details"}
                 agentConfig={agentConfig}
+                locked={isCodeManaged}
                 projectId={projectId}
                 stageId={stageId}
                 activeDeployment={activeDeployment}
@@ -726,6 +727,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               />
             ) : isMcp && node ? (
               <McpDetailsTab
+                locked={isCodeManaged}
                 projectId={projectId}
                 stageId={stageId}
                 nodeId={node.id}
@@ -830,6 +832,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             >
               <McpTab
                 key={node.id}
+                locked={isCodeManaged}
                 projectId={projectId}
                 stageId={stageId}
                 nodeId={node.id}
@@ -884,6 +887,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             >
               <PoliciesTab
                 assignedPolicyIds={agentConfig?.extraConfig?.policies ?? []}
+                locked={isCodeManaged}
                 onUpdatePolicyConfig={
                   canWrite ? handleUpdatePolicyConfig : undefined
                 }
