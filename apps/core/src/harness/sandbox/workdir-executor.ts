@@ -88,6 +88,9 @@ const AUTO_STOP_MAX_SECONDS = 60 * 60;
 // Core runs one replica, so an in-memory map sees every caller.
 const resumesInFlight = new Map<string, Promise<void>>();
 
+// The SDK sets no request timeout, so a hung host would hold a tool call until fetch gives up.
+const RECONNECT_BUDGET_MS = 60_000;
+
 interface WorkdirPtyToken {
   token: string;
 }
@@ -674,9 +677,29 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     };
   }
 
+  async #reconnect(externalId: string): Promise<Sandbox> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_resolve, reject): void => {
+      timer = setTimeout((): void => {
+        reject(
+          new Error(
+            `workdir host did not answer a reconnect to sandbox ${externalId} within ${RECONNECT_BUDGET_MS / 1000}s; it may still be resuming, try again`,
+          ),
+        );
+      }, RECONNECT_BUDGET_MS);
+    });
+    try {
+      return await Promise.race([this.#reconnectStored(externalId), expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // `stopped` does not auto-resume on exec. `failed` answers 409 to all but delete, and a
   // `deleted` record to everything, so both count as gone.
-  async #reconnect(externalId: string): Promise<Sandbox> {
+  async #reconnectStored(externalId: string): Promise<Sandbox> {
+    // The host reports a resume in flight as `resuming`, which the state check would pass.
+    await resumesInFlight.get(externalId);
     const sandbox = await this.#client.sandboxes.get(externalId);
     const state = mapWorkdirState(sandbox.state);
     if (state === "error" || state === "terminating") {
