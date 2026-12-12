@@ -110,7 +110,7 @@ export function UsageTraceRail({
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search prompts or trace ids"
             aria-label="Search traces"
-            className="h-8 pl-8 text-xs"
+            className="h-8 pl-8"
           />
         </div>
       </div>

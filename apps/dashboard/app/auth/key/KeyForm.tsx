@@ -32,7 +32,7 @@ export function KeyForm({
       className="flex w-full max-w-80 flex-col gap-4"
     >
       <BroodsMark className="size-6 self-start" />
-      <h1 className="text-base font-semibold text-foreground">Sign in</h1>
+      <h1 className="text-sm font-semibold text-foreground">Sign in</h1>
       <input type="hidden" name="returnTo" value={returnTo} />
       <Field data-invalid={error !== null}>
         <FieldLabel htmlFor="admin-key">Admin key</FieldLabel>

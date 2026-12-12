@@ -568,7 +568,7 @@ export function ChannelsSection({
                       placeholder={
                         field.placeholder ?? "${ENV_NAME} or literal"
                       }
-                      className="h-7 flex-1 font-mono text-2xs"
+                      className="h-7 flex-1 font-mono"
                       onBlur={(e) =>
                         commitField(channel.kind, field, e.target.value)
                       }
@@ -587,7 +587,7 @@ export function ChannelsSection({
                       defaultValue={stored}
                       key={stored}
                       placeholder={field.placeholder}
-                      className="h-7 text-2xs"
+                      className="h-7"
                       onBlur={(e) =>
                         commitField(channel.kind, field, e.target.value)
                       }
@@ -614,7 +614,7 @@ export function ChannelsSection({
                 key={channel.kind}
                 size="sm"
                 variant="outline"
-                className="h-7 cursor-pointer text-2xs"
+                className="h-7 cursor-pointer"
                 onClick={() => void onUpdateChannel(channel.kind, {})}
               >
                 <Plus className="size-3" />

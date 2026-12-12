@@ -805,7 +805,7 @@ export function WorkspaceFilesView({
       />
 
       {error && (
-        <div className="mx-3 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-2xs text-destructive">
+        <div className="mx-3 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {error}
           <button
             className="ml-2 cursor-pointer underline"
@@ -1310,7 +1310,7 @@ function TreeRow({
             </span>
 
             {!node.isFolder && node.sizeBytes !== undefined && isSelected && (
-              <span className="mr-1 shrink-0 text-3xs text-muted-foreground">
+              <span className="mr-1 shrink-0 text-2xs text-muted-foreground">
                 {formatBytes(node.sizeBytes)}
               </span>
             )}

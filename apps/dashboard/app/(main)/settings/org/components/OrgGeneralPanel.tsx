@@ -101,9 +101,7 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
             Plan
           </Label>
           <div>
-            <Badge variant="secondary" className="text-xs">
-              {PLAN_CONFIGS[org.plan].label}
-            </Badge>
+            <Badge variant="secondary">{PLAN_CONFIGS[org.plan].label}</Badge>
           </div>
         </div>
       </div>

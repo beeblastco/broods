@@ -35,7 +35,7 @@ export function StatusPage({
       >
         {isError ? "error" : (label ?? "404")}
       </p>
-      <h1 className="text-base font-semibold text-foreground">{title}</h1>
+      <h1 className="text-sm font-semibold text-foreground">{title}</h1>
       {(description || ref) && (
         <p className="max-w-60 text-xs text-muted-foreground">
           {description ?? (

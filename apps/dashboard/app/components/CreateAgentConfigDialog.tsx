@@ -246,7 +246,7 @@ export function CreateAgentConfigDialog({
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="agent-prompt">System Prompt (optional)</Label>
+              <Label htmlFor="agent-prompt">System prompt (optional)</Label>
               <Input
                 id="agent-prompt"
                 value={systemPrompt}

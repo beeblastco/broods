@@ -103,24 +103,10 @@ export function DetailField({
 export function egressBadge(
   egress: Doc<"sandboxInstances">["egress"],
 ): React.JSX.Element {
-  if (egress === "deny-all")
-    return (
-      <Badge variant="success" className="text-xs">
-        deny-all
-      </Badge>
-    );
+  if (egress === "deny-all") return <Badge variant="success">deny-all</Badge>;
   if (egress === "restricted")
-    return (
-      <Badge variant="secondary" className="text-xs">
-        restricted
-      </Badge>
-    );
-  if (egress === "allow-all")
-    return (
-      <Badge variant="warning" className="text-xs">
-        allow-all
-      </Badge>
-    );
+    return <Badge variant="secondary">restricted</Badge>;
+  if (egress === "allow-all") return <Badge variant="warning">allow-all</Badge>;
 
   return <span className="text-xs text-muted-foreground">—</span>;
 }
@@ -138,24 +124,9 @@ export function machineStatusDot(state: MachineState): React.JSX.Element {
 export function permissionModeBadge(
   mode: Doc<"sandboxInstances">["permissionMode"],
 ): React.JSX.Element {
-  if (mode === "ask")
-    return (
-      <Badge variant="success" className="text-xs">
-        ask
-      </Badge>
-    );
-  if (mode === "edit")
-    return (
-      <Badge variant="warning" className="text-xs">
-        edit
-      </Badge>
-    );
-  if (mode === "bypass")
-    return (
-      <Badge variant="destructive" className="text-xs">
-        bypass
-      </Badge>
-    );
+  if (mode === "ask") return <Badge variant="success">ask</Badge>;
+  if (mode === "edit") return <Badge variant="warning">edit</Badge>;
+  if (mode === "bypass") return <Badge variant="destructive">bypass</Badge>;
 
   return <span className="text-xs text-muted-foreground">—</span>;
 }

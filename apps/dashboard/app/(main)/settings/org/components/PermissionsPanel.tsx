@@ -283,7 +283,7 @@ function NewPermissionDialog({
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="tool.stripe.refund"
-              className="font-mono text-xs"
+              className="font-mono"
             />
           </div>
           <div className="grid gap-1">

@@ -679,7 +679,7 @@ function AddRuleDialog({
                 onChange={(event) => setAttribute(event.target.value)}
                 placeholder="agent.public"
                 aria-label="Condition attribute"
-                className="font-mono text-xs"
+                className="font-mono"
               />
               <Select
                 items={POLICY_CONDITION_OPERATORS}
@@ -714,7 +714,7 @@ function AddRuleDialog({
                 onChange={(event) => setValue(event.target.value)}
                 placeholder="true"
                 aria-label="Condition value"
-                className="font-mono text-xs"
+                className="font-mono"
               />
             </div>
             <p className="text-xs text-muted-foreground">

@@ -19,6 +19,24 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - What a page may still set on a component (the `no-restyle` contracts): layout everywhere; typography on text components (Button, Input, Label, Badge, dialog and menu labels, select parts); `gap` on dialog and sheet titles; `pl` on Input for a leading icon; spacing on DialogContent, DialogHeader and TabsList; color and shape on Skeleton; anything on unstyled primitives (Collapsible parts, triggers, close buttons, ResizablePanel, TabsContent).
 - `app/components/ui/**` styles its own internals, so `no-restyle`, `no-arbitrary-values` and `require-static-classes` are off there. `tests/**` may use inline styles. `nodrag` and `nopan` are allowed class names because React Flow reads them from the DOM.
 
+## Type scale
+
+Every text picks a role. The `ui` primitives already carry theirs (Input, Textarea, Label, Button `sm`, Badge, table, dialog, `SectionHeader`): don't set a size on them. No `uppercase`, no `tracking-*`.
+
+| Role           | Classes                               | Where                                                                                            |
+| -------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Heading        | `text-sm font-semibold`               | page, panel, dialog and auth titles                                                              |
+| Nav            | `text-sm`                             | sidebar, header switchers (Button `variant="nav"`), menus                                        |
+| Content        | `text-xs`                             | body, inputs, table cells                                                                        |
+| Content strong | `text-xs font-medium`                 | labels, buttons, segmented tabs, row titles; table headers and group labels muted, sentence case |
+| Helper         | `text-xs text-muted-foreground`       | descriptions, field errors, success notes                                                        |
+| Meta           | `text-2xs`                            | canvas node status, timestamps, counts, sizes, file paths                                        |
+| Micro          | `text-3xs`                            | badges, key hints                                                                                |
+| Display        | `text-2xl font-semibold tabular-nums` | stat numbers                                                                                     |
+| Code           | `font-mono text-xs`                   | ids, commands, schemas                                                                           |
+
+Exceptions: Reading `text-sm` for the Test tab and Copilot dock chat; inputs are `text-base` below `md` so mobile browsers do not zoom (never force `text-xs` on an Input or Textarea); the CLI device code (`text-2xl tracking-widest`).
+
 # Taste
 
 People keep this open all day and feel every dropped frame and every wait. A rule here that fights the task in front of you: say so and get the user's yes before breaking it.

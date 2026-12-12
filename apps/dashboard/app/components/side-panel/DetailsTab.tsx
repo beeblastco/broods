@@ -411,7 +411,7 @@ export function DetailsTab({
             </div>
           )}
           <div className="flex flex-col gap-2">
-            <SectionHeader>Provider & Model</SectionHeader>
+            <SectionHeader>Provider & model</SectionHeader>
             <Select
               items={providerOptions}
               value={editProvider}
@@ -439,7 +439,7 @@ export function DetailsTab({
             <Input
               value={editModelId}
               onChange={(event) => setEditModelId(event.target.value)}
-              className="h-8 text-xs"
+              className="h-8"
               placeholder="Model ID"
               aria-label="Model ID"
               spellCheck={false}
@@ -455,7 +455,7 @@ export function DetailsTab({
               <Input
                 value={editCustomBaseUrl}
                 onChange={(event) => setEditCustomBaseUrl(event.target.value)}
-                className="h-8 text-xs"
+                className="h-8"
                 placeholder="https://api.example.com/v1"
                 onBlur={() =>
                   saveModel(editProvider, editModelId, editCustomBaseUrl)
@@ -520,7 +520,7 @@ export function DetailsTab({
                     <Input
                       type="number"
                       min={0}
-                      className="h-7 w-24 text-xs"
+                      className="h-7 w-24"
                       placeholder="4096"
                       value={reasoningBudgetText}
                       onChange={(e) => setReasoningBudgetText(e.target.value)}
@@ -738,7 +738,7 @@ export function DetailsTab({
         <>
           <Separator />
           <div className="flex flex-col gap-3">
-            <SectionHeader>Provider Tools</SectionHeader>
+            <SectionHeader>Provider tools</SectionHeader>
 
             {onUpdateBrowser && (
               <ToggleRow
@@ -794,7 +794,7 @@ export function DetailsTab({
         <>
           <Separator />
           <div className="flex flex-col gap-3">
-            <SectionHeader>Output Format</SectionHeader>
+            <SectionHeader>Output format</SectionHeader>
             <div className="flex items-center justify-between">
               <div className="flex flex-col gap-0.5">
                 <span
@@ -836,19 +836,19 @@ export function DetailsTab({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-7 cursor-pointer text-2xs"
+                      className="h-7 cursor-pointer"
                       onClick={() => schemaFileInputRef.current?.click()}
                     >
-                      Import Schema
+                      Import schema
                     </Button>
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-7 cursor-pointer text-2xs"
+                      className="h-7 cursor-pointer"
                       onClick={handleApplySchema}
                     >
-                      Save Schema
+                      Save schema
                     </Button>
                   </div>
                 )}
@@ -870,7 +870,7 @@ export function DetailsTab({
                       ? `${fieldId}-output-error`
                       : undefined
                   }
-                  className="min-h-36 resize-y font-mono text-xs"
+                  className="min-h-36 resize-y font-mono"
                 />
                 {outputSchemaError && (
                   <p

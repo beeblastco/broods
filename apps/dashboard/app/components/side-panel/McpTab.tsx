@@ -266,7 +266,7 @@ export function McpTab({
               placeholder="https://mcp.example.com/mcp"
               aria-label="Server URL"
               disabled={isSaving}
-              className="h-8 font-mono text-xs"
+              className="h-8 font-mono"
             />
           </div>
           <p className="text-xs text-muted-foreground">

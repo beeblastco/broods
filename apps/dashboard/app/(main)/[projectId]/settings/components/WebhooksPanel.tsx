@@ -263,11 +263,7 @@ export function WebhooksPanel({
                       ? webhook.events
                       : ["all events"]
                     ).map((event) => (
-                      <Badge
-                        key={event}
-                        variant="secondary"
-                        className="text-xs"
-                      >
+                      <Badge key={event} variant="secondary">
                         {event}
                       </Badge>
                     ))}

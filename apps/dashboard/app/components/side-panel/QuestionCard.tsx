@@ -106,7 +106,7 @@ export function QuestionCard({
               }
               placeholder="Or type an answer"
               aria-label={`Your answer to: ${question.question}`}
-              className="h-7 text-xs"
+              className="h-7"
             />
           </div>
         );

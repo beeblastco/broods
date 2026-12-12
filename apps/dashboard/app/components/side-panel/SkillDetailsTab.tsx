@@ -182,7 +182,7 @@ export function SkillDetailsTab({
               <Input
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="h-8 font-mono text-xs"
+                className="h-8 font-mono"
                 placeholder="acct_abc/support-flow"
                 onBlur={onSaveName}
                 onKeyDown={(e) => {
@@ -324,7 +324,7 @@ function GithubForm({
         <Input
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          className="h-8 font-mono text-xs"
+          className="h-8 font-mono"
           placeholder="https://github.com/owner/repo/tree/main/skill"
         />
       </div>
@@ -341,7 +341,7 @@ function GithubForm({
           aria-label="Account key"
           value={token}
           placeholder="bask_…"
-          className="h-7 flex-1 font-mono text-2xs"
+          className="h-7 flex-1 font-mono"
           onChange={(e) => setToken(e.target.value)}
         />
       </div>
@@ -349,7 +349,7 @@ function GithubForm({
       {status.type === "error" && (
         <p
           role="alert"
-          className="rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive"
+          className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
         >
           {status.message}
         </p>
@@ -435,7 +435,7 @@ function JsonForm({
           onChange={(e) =>
             setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))
           }
-          className="h-8 font-mono text-xs"
+          className="h-8 font-mono"
           placeholder="support-flow"
           disabled={isUpdate}
           aria-label="Skill name"
@@ -443,7 +443,7 @@ function JsonForm({
           aria-describedby={nameInvalid ? nameErrorId : undefined}
         />
         {nameInvalid && (
-          <p id={nameErrorId} className="text-2xs text-destructive">
+          <p id={nameErrorId} className="text-xs text-destructive">
             Max 64 characters, without the words claude or anthropic.
           </p>
         )}
@@ -461,7 +461,7 @@ function JsonForm({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder="What this skill does and when the agent should use it."
-          className="h-16 resize-none text-xs"
+          className="h-16 resize-none"
         />
       </div>
 
@@ -474,7 +474,7 @@ function JsonForm({
           value={content}
           onChange={(e) => setContent(e.target.value)}
           placeholder="# My Skill&#10;&#10;When the user asks about X, you should..."
-          className="min-h-25 resize-y font-mono text-xs"
+          className="min-h-25 resize-y font-mono"
         />
       </div>
 
@@ -488,7 +488,7 @@ function JsonForm({
           aria-label="Account key"
           value={token}
           placeholder="bask_…"
-          className="h-7 flex-1 font-mono text-2xs"
+          className="h-7 flex-1 font-mono"
           onChange={(e) => setToken(e.target.value)}
         />
       </div>
@@ -496,14 +496,14 @@ function JsonForm({
       {status.type === "error" && (
         <p
           role="alert"
-          className="rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive"
+          className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
         >
           {status.message}
         </p>
       )}
 
       {status.type === "success" && status.message && (
-        <p className="rounded-md bg-success/10 px-2 py-1.5 text-2xs text-success">
+        <p className="rounded-md bg-success/10 px-2 py-1.5 text-xs text-success">
           {status.message}
         </p>
       )}

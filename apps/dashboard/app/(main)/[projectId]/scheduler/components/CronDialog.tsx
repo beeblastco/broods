@@ -354,7 +354,7 @@ export function CronDialog({
                 }}
                 onInvalid={() => setScheduleTouched(true)}
                 placeholder="rate(1 hour) or cron(0 9 * * ? *)"
-                className="font-mono text-xs"
+                className="font-mono"
               />
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {PRESETS.map((preset) => (

@@ -36,8 +36,7 @@ type EnvironmentVariable = FunctionReturnType<
 >[number];
 type Column = "name" | "updatedAt";
 
-// The Input's own `md:text-sm` beats `text-xs`, so the add inputs repeat it at `md`.
-const FIELD_CLASS = "h-7 font-mono text-xs md:text-xs";
+const FIELD_CLASS = "h-7 font-mono";
 
 const NO_FIELDS: readonly never[] = [];
 

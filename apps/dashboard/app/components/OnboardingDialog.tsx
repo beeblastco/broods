@@ -78,7 +78,7 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
                 <Input
                   readOnly
                   value={revealed ? secret : masked}
-                  className="h-9 font-mono text-xs"
+                  className="h-9 font-mono"
                 />
                 <Button
                   variant="outline"

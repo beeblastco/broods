@@ -572,7 +572,7 @@ function StorageTrustFields({
     <div className="flex flex-col gap-2">
       {staleExternalId && (
         <div className="flex items-center justify-between gap-3">
-          <p className="text-2xs text-warning">
+          <p className="text-xs text-warning">
             This workspace sets its own external id, which is no longer
             accepted.{" "}
             {disabled
@@ -636,7 +636,7 @@ function TrustValue({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-2xs text-muted-foreground">{label}</span>
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
       <CopyRow value={value} className="flex px-2 py-1">
         <code className="truncate font-mono text-xs text-foreground">
           {value}
@@ -667,7 +667,7 @@ function MachineConnectionStatus({
           )}
         </div>
       )}
-      <code className="rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-2xs text-foreground">
+      <code className="rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-xs text-foreground">
         {machineStartCommand(name, connection)}
       </code>
       <p className="text-xs text-muted-foreground">
@@ -804,7 +804,7 @@ function TextField({
         defaultValue={value}
         placeholder={placeholder}
         disabled={disabled}
-        className="h-8 font-mono text-xs"
+        className="h-8 font-mono"
         onBlur={(event) => {
           const next = event.currentTarget.value.trim();
           if (next !== value) onCommit(next);

@@ -110,11 +110,7 @@ export function RuntimeKeyView({
         <ValueRow label="Gateway URL">
           {gatewayUrl ? (
             <>
-              <Input
-                readOnly
-                value={gatewayUrl}
-                className="font-mono text-xs"
-              />
+              <Input readOnly value={gatewayUrl} className="font-mono" />
               <CopyButton value={gatewayUrl} label="gateway URL" />
             </>
           ) : (
@@ -128,7 +124,7 @@ export function RuntimeKeyView({
             <Input
               readOnly
               value={`${projectSlug} / ${stageSlug}`}
-              className="font-mono text-xs"
+              className="font-mono"
             />
           </ValueRow>
         )}
@@ -218,7 +214,7 @@ function KeyRow({
       <Input
         readOnly
         value={showKey ? apiKey : maskedKey}
-        className="font-mono text-xs"
+        className="font-mono"
       />
       <Button
         type="button"
@@ -474,7 +470,7 @@ function SigningSecretRow({
     <>
       {minted ? (
         <ValueRow label="Copy it now. It is not shown again.">
-          <Input readOnly value={minted} className="font-mono text-xs" />
+          <Input readOnly value={minted} className="font-mono" />
           <CopyButton value={minted} label="signing secret" />
         </ValueRow>
       ) : (
@@ -482,7 +478,7 @@ function SigningSecretRow({
           <Input
             readOnly
             value={current ? current.hint : "Not generated"}
-            className="font-mono text-xs"
+            className="font-mono"
           />
           {current ? (
             <RotateButton onRotate={mint} />
