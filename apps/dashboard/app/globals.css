@@ -432,6 +432,13 @@ body {
   stroke: var(--color-destructive);
 }
 
+/* Streamer mode (`useStreamerMode`): a person's details stay blurred until
+   clicked (`Private`), or while an input holding one is not being edited. */
+[data-streamer] [data-private]:not([data-shown], input:focus) {
+  filter: blur(5px);
+  user-select: none;
+}
+
 /* Reduced motion: every transition and animation ends where it starts.
    Unlayered, so it beats any utility. The trace flash is a color fade only. */
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { Private } from "@/app/components/Private";
 import {
   DataTable,
   DataTableBody,
@@ -240,7 +241,9 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
                 <DataTableCell>
                   <Who actor={member} />
                 </DataTableCell>
-                <DataTableCell muted>{member.email}</DataTableCell>
+                <DataTableCell muted>
+                  <Private>{member.email}</Private>
+                </DataTableCell>
                 <DataTableCell>{roleName(member)}</DataTableCell>
                 <DataTableCell>
                   <StatusWord tone="ok">active</StatusWord>
@@ -301,7 +304,7 @@ function MemberPanel({
   const { pending, error, run } = useSubmit();
   const editable = canChange && !member.isOwner;
   const facts: Array<DetailRow | ControlRow> = [
-    { key: "email", label: "Email", value: member.email },
+    { key: "email", label: "Email", value: member.email, private: true },
     {
       key: "role",
       label: "Role",
@@ -450,7 +453,9 @@ function PendingInvitations({
         <DataTableBody>
           {invitations.map((invitation) => (
             <DataTableRow key={invitation.invitationId}>
-              <DataTableCell>{invitation.email}</DataTableCell>
+              <DataTableCell>
+                <Private>{invitation.email}</Private>
+              </DataTableCell>
               <DataTableCell>{roleName(invitation)}</DataTableCell>
               <DataTableCell>
                 {invitation.hasAccount ? (
