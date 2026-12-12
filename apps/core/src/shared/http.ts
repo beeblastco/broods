@@ -95,6 +95,34 @@ export function jsonResponse(
   });
 }
 
+/** For a body a tenant-chosen host sends: null past `maxBytes`, without buffering the rest. */
+export async function readCappedBody(
+  response: Response,
+  maxBytes: number,
+): Promise<Buffer | null> {
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    await response.body?.cancel();
+
+    return null;
+  }
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const read = await reader?.read();
+    if (!read || read.done) break;
+    size += read.value.byteLength;
+    if (size > maxBytes) {
+      await reader?.cancel();
+
+      return null;
+    }
+    chunks.push(read.value);
+  }
+
+  return Buffer.concat(chunks, size);
+}
+
 export function normalizePath(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }

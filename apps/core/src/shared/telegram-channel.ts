@@ -11,7 +11,7 @@ import {
   type StreamChunk,
 } from "chat";
 import { timingSafeStringEqual } from "./auth.ts";
-import { channelApiFetch, publicHostFetch } from "./http.ts";
+import { channelApiFetch, publicHostFetch, readCappedBody } from "./http.ts";
 import type {
   ChannelActions,
   ChannelAdapter,
@@ -482,27 +482,12 @@ async function readCappedFile(
   response: Response,
   fileId: string,
 ): Promise<Buffer> {
-  const tooLarge = (): Error =>
-    new Error(`Telegram file ${fileId} exceeds the download limit`);
-  if (Number(response.headers.get("content-length")) > MAX_ATTACHMENT_BYTES) {
-    await response.body?.cancel();
-    throw tooLarge();
-  }
-  const reader = response.body?.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const read = await reader?.read();
-    if (!read || read.done) break;
-    size += read.value.byteLength;
-    if (size > MAX_ATTACHMENT_BYTES) {
-      await reader?.cancel();
-      throw tooLarge();
-    }
-    chunks.push(read.value);
+  const bytes = await readCappedBody(response, MAX_ATTACHMENT_BYTES);
+  if (!bytes) {
+    throw new Error(`Telegram file ${fileId} exceeds the download limit`);
   }
 
-  return Buffer.concat(chunks, size);
+  return bytes;
 }
 
 function stickerText(sticker: TelegramSticker): string {
