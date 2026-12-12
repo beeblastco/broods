@@ -369,7 +369,7 @@ function MemberPanel({
         <DangerZone
           description={
             member.isOwner
-              ? "The owner cannot leave. Delete the organization in Danger Zone instead."
+              ? "The owner cannot leave. Delete the organization in Danger zone instead."
               : "You lose access to its projects. An admin can invite you again."
           }
         >
