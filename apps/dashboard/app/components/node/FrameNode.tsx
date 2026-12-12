@@ -12,7 +12,7 @@ import { FRAME_PADDING } from "@broods/convex/model/canvasFrames";
 import type { CanvasInfraAnalysis } from "@/app/lib/canvasRuntimeRefs";
 import { machineStateByName } from "@/app/lib/machineConnection";
 import {
-  enabledMemberStatus,
+  mcpMemberStatus,
   sandboxMemberStatus,
   summarizeMembers,
   workspaceMemberStatus,
@@ -112,13 +112,15 @@ export function FrameNode({
               .map((member) => (member.data as BaseNodeData).label)
               .join(", ")}
           </div>
-          <div className="mt-auto flex items-center gap-1.5 px-2.5 pb-2 text-2xs text-muted-foreground">
-            <span
-              data-slot="frame-status"
-              className={cn("size-1.5 shrink-0 rounded-full", summary.color)}
-            />
-            <span className="truncate">{summary.text}</span>
-          </div>
+          {summary && (
+            <div className="mt-auto flex items-center gap-1.5 px-2.5 pb-2 text-2xs text-muted-foreground">
+              <span
+                data-slot="frame-status"
+                className={cn("size-1.5 shrink-0 rounded-full", summary.color)}
+              />
+              <span className="truncate">{summary.text}</span>
+            </div>
+          )}
         </>
       )}
     </div>
@@ -130,20 +132,23 @@ function memberStatus(
   frames: CanvasFramesValue,
   infraAnalysis: CanvasInfraAnalysis,
   now: number,
-): MemberStatus {
+): MemberStatus | null {
   const data = member.data as BaseNodeData;
   if (member.type === "mcp") {
     const server = frames.mcpServers.get(member.id);
+    const machine = server?.sandbox
+      ? machineStateByName(frames.machineConnections, server.sandbox, now)
+      : undefined;
 
-    return enabledMemberStatus(server !== undefined && !server.disabled);
+    return mcpMemberStatus(server, machine);
   }
   if (member.type === "workspace") {
     return workspaceMemberStatus(infraAnalysis.workspaceStates[member.id]);
   }
-  const machine =
+
+  return sandboxMemberStatus(
     data.config?.provider === "machine"
       ? machineStateByName(frames.machineConnections, data.label, now)
-      : undefined;
-
-  return sandboxMemberStatus(data, machine);
+      : undefined,
+  );
 }

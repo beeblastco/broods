@@ -1,53 +1,181 @@
 import { describe, expect, test } from "bun:test";
+import type { Id } from "@broods/convex/_generated/dataModel";
+import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import {
+  AGENT_READINESS_STATUS,
+  agentReadiness,
   enabledMemberStatus,
+  mcpMemberStatus,
   nodeStatus,
   sandboxMemberStatus,
   summarizeMembers,
   workspaceMemberStatus,
 } from "../app/lib/memberStatus";
 
+const CONFIG_ID = "config1" as Id<"agentConfigs">;
+const BADGE: AgentCanvasBadge = {
+  modelKeyMissing: null,
+  publicAccess: false,
+  skills: [],
+  structuredOutput: false,
+  voice: null,
+};
+const MISSING_KEY: AgentCanvasBadge["modelKeyMissing"] = {
+  names: ["ANTHROPIC_API_KEY"],
+  scope: "stage",
+};
+
+describe("agentReadiness", () => {
+  test("Healthy only with config, model key and a gateway that answers", () => {
+    const readiness = agentReadiness({
+      agentBadges: { [CONFIG_ID]: BADGE },
+      agentConfigId: CONFIG_ID,
+      gatewayUp: true,
+    });
+
+    expect(readiness).toBe("ready");
+    expect(AGENT_READINESS_STATUS.ready).toEqual({
+      color: "bg-success",
+      label: "Healthy",
+    });
+  });
+
+  test("each missing piece is amber and named", () => {
+    const missingKey = {
+      [CONFIG_ID]: { ...BADGE, modelKeyMissing: MISSING_KEY },
+    };
+
+    expect(
+      agentReadiness({
+        agentBadges: missingKey,
+        agentConfigId: CONFIG_ID,
+        gatewayUp: true,
+      }),
+    ).toBe("modelKeyMissing");
+    expect(
+      agentReadiness({
+        agentBadges: {},
+        agentConfigId: CONFIG_ID,
+        gatewayUp: true,
+      }),
+    ).toBe("configMissing");
+    expect(
+      agentReadiness({
+        agentBadges: { [CONFIG_ID]: BADGE },
+        agentConfigId: CONFIG_ID,
+        gatewayUp: false,
+      }),
+    ).toBe("gatewayUnreachable");
+    expect(
+      [
+        AGENT_READINESS_STATUS.configMissing,
+        AGENT_READINESS_STATUS.gatewayUnreachable,
+        AGENT_READINESS_STATUS.modelKeyMissing,
+      ].map(({ color, label }) => `${color} ${label}`),
+    ).toEqual([
+      "bg-warning Config missing",
+      "bg-warning Gateway unreachable",
+      "bg-warning No model key",
+    ]);
+  });
+
+  test("a missing key shows before the gateway answers; ready waits for it", () => {
+    const missingKey = {
+      [CONFIG_ID]: { ...BADGE, modelKeyMissing: MISSING_KEY },
+    };
+
+    expect(
+      agentReadiness({
+        agentBadges: missingKey,
+        agentConfigId: CONFIG_ID,
+        gatewayUp: undefined,
+      }),
+    ).toBe("modelKeyMissing");
+    expect(
+      agentReadiness({
+        agentBadges: { [CONFIG_ID]: BADGE },
+        agentConfigId: CONFIG_ID,
+        gatewayUp: undefined,
+      }),
+    ).toBeUndefined();
+    expect(
+      agentReadiness({
+        agentBadges: undefined,
+        agentConfigId: CONFIG_ID,
+        gatewayUp: true,
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe("mcpMemberStatus", () => {
+  test("an enabled server on an offline computer names it in amber", () => {
+    const server = { disabled: false, sandbox: "laptop" };
+
+    expect(mcpMemberStatus(server, "offline")).toEqual({
+      color: "bg-warning",
+      label: "Enabled · laptop offline",
+      level: "warn",
+      summary: "computer offline",
+    });
+    expect(mcpMemberStatus(server, "never")).toMatchObject({
+      label: "Enabled · laptop not connected yet",
+      summary: "computer not connected",
+    });
+    expect(mcpMemberStatus(server, "connected")).toMatchObject({
+      color: "bg-success",
+      label: "Enabled",
+    });
+  });
+
+  test("Disabled wins, and a server off any computer is only Enabled", () => {
+    expect(
+      mcpMemberStatus({ disabled: true, sandbox: "laptop" }, "offline"),
+    ).toMatchObject({ label: "Disabled", level: "idle" });
+    expect(
+      mcpMemberStatus({ disabled: false, sandbox: null }, undefined),
+    ).toEqual(enabledMemberStatus(true));
+  });
+});
+
 describe("summarizeMembers", () => {
-  test("grey when every member is idle, disabled or never connected", () => {
+  test("members with no state leave the frame without a light", () => {
+    expect(summarizeMembers([sandboxMemberStatus(undefined), null])).toBeNull();
+  });
+
+  test("grey when every member is disabled, inherited or never connected", () => {
     expect(
       summarizeMembers([
         enabledMemberStatus(false),
-        sandboxMemberStatus({ label: "cloud", status: "idle" }, undefined),
-        sandboxMemberStatus({ label: "mac" }, "never"),
+        sandboxMemberStatus(undefined),
+        sandboxMemberStatus("never"),
         workspaceMemberStatus({ kind: "inherited", sandboxLabels: ["cloud"] }),
       ]),
     ).toEqual({
       color: "bg-muted-foreground",
-      text: "1 disabled · 1 idle · 1 not connected yet · 1 inherited",
+      text: "1 disabled · 1 not connected yet · 1 inherited",
     });
   });
 
   test("a computer that went offline warns, even beside a connected one", () => {
-    const connected = sandboxMemberStatus({ label: "mac" }, "connected");
-    const offline = sandboxMemberStatus({ label: "old" }, "offline");
-    const never = sandboxMemberStatus({ label: "new" }, "never");
+    const connected = sandboxMemberStatus("connected");
+    const offline = sandboxMemberStatus("offline");
+    const never = sandboxMemberStatus("never");
 
     expect(offline).toMatchObject({ color: "bg-warning", level: "warn" });
-    expect(summarizeMembers([connected, offline, never]).color).toBe(
+    expect(summarizeMembers([connected, offline, never])?.color).toBe(
       "bg-warning",
     );
-    expect(summarizeMembers([never, connected]).color).toBe("bg-success");
+    expect(summarizeMembers([never, connected])?.color).toBe("bg-success");
   });
 
-  test("takes the color of the member that matters most: error, warn, ok, idle", () => {
-    const connected = sandboxMemberStatus({ label: "mac" }, "connected");
-    const never = sandboxMemberStatus({ label: "new" }, "never");
-    const readOnly = workspaceMemberStatus({ kind: "readonly" });
-    const failed = sandboxMemberStatus(
-      { label: "cloud", status: "error" },
-      undefined,
-    );
-
-    expect(summarizeMembers([never, connected]).color).toBe("bg-success");
-    expect(summarizeMembers([connected, readOnly]).color).toBe("bg-success");
-    expect(summarizeMembers([readOnly, failed, connected]).color).toBe(
-      "bg-destructive",
-    );
+  test("an MCP on an offline computer counts by its short word", () => {
+    expect(
+      summarizeMembers([
+        mcpMemberStatus({ sandbox: "laptop" }, "offline"),
+        enabledMemberStatus(true),
+      ]),
+    ).toEqual({ color: "bg-warning", text: "1 computer offline · 1 enabled" });
   });
 
   test("a mounted workspace reads as active in its own color", () => {
@@ -66,24 +194,27 @@ describe("summarizeMembers", () => {
 });
 
 describe("workspaceMemberStatus", () => {
-  test("a read-only workspace is a chosen setting, grey like idle", () => {
+  test("a read-only workspace is a chosen setting, grey", () => {
     expect(workspaceMemberStatus({ kind: "readonly" })).toEqual({
       color: "bg-muted-foreground",
       label: "read-only",
       level: "idle",
     });
   });
+
+  test("a workspace no sandbox mounts has no state", () => {
+    expect(workspaceMemberStatus(undefined)).toBeNull();
+  });
 });
 
 describe("nodeStatus", () => {
-  test("an agent shows nothing until its first health check answers", () => {
+  test("an agent shows nothing until its readiness is known", () => {
     const agent = { connectedToAgent: true, nodeType: "agent" };
 
     expect(nodeStatus(agent)).toBeNull();
-    expect(nodeStatus({ ...agent, agentHealth: "healthy" })).toEqual({
-      color: "bg-success",
-      label: "Healthy",
-    });
+    expect(nodeStatus({ ...agent, agentReadiness: "modelKeyMissing" })).toEqual(
+      { color: "bg-warning", label: "No model key" },
+    );
   });
 
   test("a node no agent uses says so before any live state", () => {
@@ -96,36 +227,20 @@ describe("nodeStatus", () => {
     ).toEqual({ color: "bg-muted-foreground", label: "Not connected" });
   });
 
-  test("a live state wins over the stored run state, which falls back to Idle", () => {
-    const computer = sandboxMemberStatus({ label: "mac" }, "never");
-
+  test("a cloud sandbox or workspace has no constant Idle light", () => {
+    expect(
+      nodeStatus({ connectedToAgent: true, nodeType: "sandbox" }),
+    ).toBeNull();
+    expect(
+      nodeStatus({ connectedToAgent: true, nodeType: "workspace" }),
+    ).toBeNull();
     expect(
       nodeStatus({
         connectedToAgent: true,
-        live: computer,
+        live: sandboxMemberStatus("never") ?? undefined,
         nodeType: "sandbox",
         status: "error",
       }),
     ).toMatchObject({ label: "Not connected yet" });
-    expect(
-      nodeStatus({ connectedToAgent: true, nodeType: "workspace" }),
-    ).toEqual({ color: "bg-muted-foreground", label: "Idle" });
-  });
-
-  test("a disabled skill or server is grey, and running is info blue", () => {
-    expect(
-      nodeStatus({
-        connectedToAgent: true,
-        live: enabledMemberStatus(false),
-        nodeType: "skill",
-      }),
-    ).toMatchObject({ color: "bg-muted-foreground", label: "Disabled" });
-    expect(
-      nodeStatus({
-        connectedToAgent: true,
-        nodeType: "sandbox",
-        status: "running",
-      }),
-    ).toEqual({ color: "bg-info", label: "Running" });
   });
 });

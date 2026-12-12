@@ -30,10 +30,14 @@ export function applyAgentConfigUpdate(
   for (const { args: stageArgs, value } of localStore.getAllQueries(
     api.agent.config.canvasBadges,
   )) {
-    if (!value?.[configId]) continue;
+    const badge = value?.[configId];
+    if (!badge) continue;
     localStore.setQuery(api.agent.config.canvasBadges, stageArgs, {
       ...value,
-      [configId]: agentCanvasBadge(next),
+      [configId]: {
+        ...agentCanvasBadge(next),
+        modelKeyMissing: badge.modelKeyMissing,
+      },
     });
   }
 }
