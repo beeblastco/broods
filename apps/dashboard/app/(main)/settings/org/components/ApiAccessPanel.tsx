@@ -504,7 +504,7 @@ function DialogSelect({
 }): React.JSX.Element {
   return (
     <div className="grid gap-1">
-      <Label htmlFor={id} variant="muted" className="text-xs">
+      <Label htmlFor={id} variant="muted">
         {label}
       </Label>
       <Select
@@ -718,7 +718,7 @@ function KeyDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="org-key-name" variant="muted" className="text-xs">
+            <Label htmlFor="org-key-name" variant="muted">
               Name
             </Label>
             <Input
@@ -729,11 +729,7 @@ function KeyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="org-key-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="org-key-description" variant="muted">
               Description
             </Label>
             <Input

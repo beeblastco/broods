@@ -421,7 +421,7 @@ function PolicyDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="policy-name" variant="muted" className="text-xs">
+            <Label htmlFor="policy-name" variant="muted">
               Name
             </Label>
             <Input
@@ -432,11 +432,7 @@ function PolicyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="policy-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="policy-description" variant="muted">
               Description
             </Label>
             <Input
@@ -447,7 +443,7 @@ function PolicyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label htmlFor="policy-mode" variant="muted" className="text-xs">
+            <Label htmlFor="policy-mode" variant="muted">
               Mode
             </Label>
             <Select
@@ -575,11 +571,7 @@ function AddRuleDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label
-              htmlFor="rule-permission"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="rule-permission" variant="muted">
               Permission
             </Label>
             <Select
@@ -608,7 +600,7 @@ function AddRuleDialog({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1">
-              <Label htmlFor="rule-effect" variant="muted" className="text-xs">
+              <Label htmlFor="rule-effect" variant="muted">
                 Effect
               </Label>
               <Select
@@ -638,7 +630,7 @@ function AddRuleDialog({
               </Select>
             </div>
             <div className="grid gap-1">
-              <Label htmlFor="rule-scope" variant="muted" className="text-xs">
+              <Label htmlFor="rule-scope" variant="muted">
                 Scope
               </Label>
               <Select
@@ -670,9 +662,7 @@ function AddRuleDialog({
             </div>
           </div>
           <div className="grid gap-1">
-            <Label variant="muted" className="text-xs">
-              Condition (optional)
-            </Label>
+            <Label variant="muted">Condition (optional)</Label>
             <div className="grid grid-cols-[1fr_auto_1fr] gap-2">
               <Input
                 value={attribute}

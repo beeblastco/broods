@@ -35,7 +35,7 @@ Every text picks a role. The `ui` primitives already carry theirs (Input, Textar
 | Display        | `text-2xl font-semibold tabular-nums` | stat numbers                                                                                     |
 | Code           | `font-mono text-xs`                   | ids, commands, schemas                                                                           |
 
-Exceptions: Reading `text-sm` for the Test tab and Copilot dock chat; inputs are `text-base` below `md` so mobile browsers do not zoom (never force `text-xs` on an Input or Textarea); the CLI device code (`text-2xl tracking-widest`).
+Exceptions: Reading `text-sm` for the Test tab and Copilot dock chat and the file preview's rendered Markdown; inputs are `text-base` below `md` so mobile browsers do not zoom (never force `text-xs` on an Input or Textarea); the CLI device code (`text-2xl tracking-widest`).
 
 # Taste
 

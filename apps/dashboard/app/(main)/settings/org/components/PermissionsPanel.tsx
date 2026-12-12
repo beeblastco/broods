@@ -275,7 +275,7 @@ function NewPermissionDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="perm-name" variant="muted" className="text-xs">
+            <Label htmlFor="perm-name" variant="muted">
               Name
             </Label>
             <Input
@@ -287,7 +287,7 @@ function NewPermissionDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label htmlFor="perm-resource" variant="muted" className="text-xs">
+            <Label htmlFor="perm-resource" variant="muted">
               Resource
             </Label>
             <Select
@@ -315,11 +315,7 @@ function NewPermissionDialog({
             </Select>
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="perm-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="perm-description" variant="muted">
               Description
             </Label>
             <Input

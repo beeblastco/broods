@@ -61,7 +61,7 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
     >
       <div className="grid gap-4">
         <div className="grid gap-1">
-          <Label htmlFor="org-name" variant="muted" className="text-xs">
+          <Label htmlFor="org-name" variant="muted">
             Name
           </Label>
           <div className="flex items-center gap-2">
@@ -97,9 +97,7 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
         </div>
 
         <div className="grid gap-1">
-          <Label variant="muted" className="text-xs">
-            Plan
-          </Label>
+          <Label variant="muted">Plan</Label>
           <div>
             <Badge variant="secondary">{PLAN_CONFIGS[org.plan].label}</Badge>
           </div>

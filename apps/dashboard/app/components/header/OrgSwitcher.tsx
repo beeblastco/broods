@@ -186,7 +186,7 @@ export function OrgSwitcher(): React.JSX.Element {
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2 py-2">
-            <Label htmlFor="new-org-name" variant="muted" className="text-xs">
+            <Label htmlFor="new-org-name" variant="muted">
               Name
             </Label>
             <Input

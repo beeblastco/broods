@@ -333,7 +333,7 @@ function PolicyDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="policy-name" variant="muted" className="text-xs">
+            <Label htmlFor="policy-name" variant="muted">
               Name
             </Label>
             <Input
@@ -344,11 +344,7 @@ function PolicyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="policy-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="policy-description" variant="muted">
               Description
             </Label>
             <Input
@@ -359,11 +355,7 @@ function PolicyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="policy-document"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="policy-document" variant="muted">
               Document
             </Label>
             <Textarea

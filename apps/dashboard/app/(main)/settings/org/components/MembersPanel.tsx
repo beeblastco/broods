@@ -682,7 +682,7 @@ function InviteDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="invite-email" variant="muted" className="text-xs">
+            <Label htmlFor="invite-email" variant="muted">
               Email
             </Label>
             <Input
@@ -695,7 +695,7 @@ function InviteDialog({
           </div>
           {step !== "upgrade" && step !== "billing" && (
             <div className="grid gap-1">
-              <Label htmlFor="invite-role" variant="muted" className="text-xs">
+              <Label htmlFor="invite-role" variant="muted">
                 Role
               </Label>
               <Select

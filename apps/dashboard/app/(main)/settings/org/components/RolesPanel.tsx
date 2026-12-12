@@ -496,7 +496,7 @@ function RoleDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="role-name" variant="muted" className="text-xs">
+            <Label htmlFor="role-name" variant="muted">
               Name
             </Label>
             <Input
@@ -507,11 +507,7 @@ function RoleDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="role-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="role-description" variant="muted">
               Description
             </Label>
             <Input
@@ -522,9 +518,7 @@ function RoleDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label variant="muted" className="text-xs">
-              Policies
-            </Label>
+            <Label variant="muted">Policies</Label>
             {policies.length === 0 ? (
               <p className="text-xs text-muted-foreground">
                 No policies yet. Make one under{" "}

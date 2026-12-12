@@ -221,7 +221,7 @@ export function CronDialog({
         >
           <div className="grid gap-3 py-2">
             <div className="grid gap-1">
-              <Label htmlFor="cj-name" variant="muted" className="text-xs">
+              <Label htmlFor="cj-name" variant="muted">
                 Name{" "}
                 <span aria-hidden="true" className="text-destructive">
                   *
@@ -238,11 +238,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label
-                htmlFor="cj-description"
-                variant="muted"
-                className="text-xs"
-              >
+              <Label htmlFor="cj-description" variant="muted">
                 Description
               </Label>
               <Input
@@ -254,7 +250,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label htmlFor="cj-agent" variant="muted" className="text-xs">
+              <Label htmlFor="cj-agent" variant="muted">
                 Agent
               </Label>
               {agents.length === 0 ? (
@@ -296,7 +292,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label htmlFor="cj-prompt" variant="muted" className="text-xs">
+              <Label htmlFor="cj-prompt" variant="muted">
                 Prompt{" "}
                 <span aria-hidden="true" className="text-destructive">
                   *
@@ -318,7 +314,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label htmlFor="cj-conv" variant="muted" className="text-xs">
+              <Label htmlFor="cj-conv" variant="muted">
                 Conversation key (optional)
               </Label>
               <Input
@@ -330,7 +326,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label htmlFor="cj-schedule" variant="muted" className="text-xs">
+              <Label htmlFor="cj-schedule" variant="muted">
                 Schedule expression{" "}
                 <span aria-hidden="true" className="text-destructive">
                   *
@@ -382,7 +378,7 @@ export function CronDialog({
 
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1">
-                <Label htmlFor="cj-tz" variant="muted" className="text-xs">
+                <Label htmlFor="cj-tz" variant="muted">
                   Timezone{" "}
                   <span aria-hidden="true" className="text-destructive">
                     *
@@ -428,7 +424,7 @@ export function CronDialog({
               </div>
 
               <div className="grid gap-1">
-                <Label htmlFor="cj-status" variant="muted" className="text-xs">
+                <Label htmlFor="cj-status" variant="muted">
                   Status
                 </Label>
                 <Select
