@@ -76,14 +76,19 @@ export function natsStartResponse(
 }
 
 export async function pipeAgentStream(
-  stream: AgentLoopStream,
+  stream: Pick<
+    AgentLoopStream,
+    | "stream"
+    | "ensureFinalized"
+    | "failureText"
+    | "finalResponse"
+    | "hasStructuredOutput"
+  >,
   send: (chunk: Record<string, unknown>) => Promise<void>,
 ): Promise<void> {
   let emittedErrorChunk = false;
   for await (const value of readAgentFullStream(stream)) {
-    if (isErrorStreamChunk(value)) {
-      emittedErrorChunk = true;
-    }
+    if (isErrorStreamChunk(value)) emittedErrorChunk = true;
     await send(value as Record<string, unknown>);
   }
 
@@ -97,7 +102,9 @@ export async function pipeAgentStream(
   }
 }
 
-function isErrorStreamChunk(chunk: unknown): boolean {
+function isErrorStreamChunk(
+  chunk: unknown,
+): chunk is { type: "error"; error: unknown } {
   return Boolean(
     chunk &&
     typeof chunk === "object" &&

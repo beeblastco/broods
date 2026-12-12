@@ -16,10 +16,14 @@ import {
 } from "@/app/components/ui/input-group";
 import { QuestionCard } from "@/app/components/side-panel/QuestionCard";
 import { useShortcut } from "@/app/components/ShortcutProvider";
-import { useAgentChat } from "@/app/hooks/useAgentChat";
-import { useNow } from "@/app/hooks/useNow";
+import {
+  useAgentChat,
+  warmAgentChat,
+  type ChatMessage,
+} from "@/app/hooks/useAgentChat";
 import { useStickToBottom } from "@/app/hooks/useStickToBottom";
-import type { UIMessage } from "ai";
+import type { DockToolStep } from "@/app/lib/dockTrace";
+import { formatDuration } from "@/app/lib/formatTime";
 import {
   ArrowUp,
   ChevronRight,
@@ -92,30 +96,6 @@ export function TestTab({
       stageSlug={activeDeployment.stageSlug}
     />
   );
-}
-
-// Time since `isActive` last turned on, held once it turns off.
-function useElapsedTime(isActive: boolean): number {
-  const now = useNow(isActive ? 100 : null);
-  const [start, setStart] = useState(() => (isActive ? Date.now() : null));
-  const [wasActive, setWasActive] = useState(isActive);
-  if (isActive !== wasActive) {
-    setWasActive(isActive);
-    if (isActive) setStart(Date.now());
-  }
-
-  return start === null ? 0 : Math.max(0, now - start);
-}
-
-function formatElapsed(ms: number): string {
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function extractAssistantText(message: UIMessage): string {
-  return message.parts
-    .filter((part) => part.type === "text")
-    .map((part) => ("text" in part ? part.text : ""))
-    .join("");
 }
 
 function parseSubagentSpeaker(text: string): { agentName: string } | null {
@@ -234,9 +214,10 @@ function ChatWindow({
         )}
         {messages.map((msg, i) => (
           <MessageBubble
-            key={msg.id || i}
+            key={msg.id}
             message={msg}
             nodeColor={nodeColor}
+            streaming={status === "streaming" && i === messages.length - 1}
           />
         ))}
         {status === "streaming" && !answerStarted && (
@@ -276,6 +257,7 @@ function ChatWindow({
                 : "Message..."
             }
             disabled={composerLocked}
+            onFocus={warmAgentChat}
             rows={1}
             className="max-h-40 min-h-0 py-2.5 text-sm"
           />
@@ -366,61 +348,43 @@ function formatToolValue(value: unknown): string {
   }
 }
 
-function getToolName(part: Record<string, unknown>): string {
-  if (typeof part.toolName === "string" && part.toolName.trim().length > 0) {
-    return part.toolName;
-  }
+function toolState(step: DockToolStep): string {
+  if (step.error !== undefined) return "output-error";
 
-  const rawType = typeof part.type === "string" ? part.type : "";
-  const derived = rawType.replace(/^tool-/, "");
-
-  return derived || "unknown";
-}
-
-function isToolOutputState(state: string): boolean {
-  return (
-    state === "output-available" ||
-    state === "output-error" ||
-    state === "output-denied"
-  );
+  return step.endedAt === undefined ? "input-available" : "output-available";
 }
 
 const MessageBubble = memo(function MessageBubble({
   message,
   nodeColor,
+  streaming,
 }: {
-  message: UIMessage;
+  message: ChatMessage;
   nodeColor?: string;
-}): React.JSX.Element {
-  const isUser = message.role === "user";
-  const userText = isUser
-    ? message.parts
-        .filter((p) => p.type === "text")
-        .map((p) => ("text" in p ? p.text : ""))
-        .join("")
-    : "";
-
-  if (isUser) {
+  /** The reply still arriving: its last reasoning step is open. */
+  streaming: boolean;
+}): React.JSX.Element | null {
+  if (message.role === "user") {
     return (
       <div className="flex justify-end">
         <div className="max-w-[85%] rounded-lg bg-primary px-3 py-1.5 text-sm text-primary-foreground whitespace-pre-wrap">
-          {userText}
+          {message.text}
         </div>
       </div>
     );
   }
 
-  const assistantText = extractAssistantText(message);
-  const subagentSpeaker = parseSubagentSpeaker(assistantText);
+  const subagentSpeaker = parseSubagentSpeaker(message.text);
   const avatarColor = subagentSpeaker
     ? colorFromName(subagentSpeaker.agentName)
     : nodeColor;
   const avatarLabel = subagentSpeaker
     ? initialsFromName(subagentSpeaker.agentName)
     : "";
-  const firstTextPartIndex = message.parts.findIndex(
-    (part) => part.type === "text",
-  );
+  const text = subagentSpeaker
+    ? message.text.replace(/^Subagent\s+[^:\n]+:\s*/i, "")
+    : message.text;
+  if (!text.trim() && message.trace.length === 0) return null;
 
   return (
     <div className="flex items-start gap-2">
@@ -431,66 +395,40 @@ const MessageBubble = memo(function MessageBubble({
             Subagent {subagentSpeaker.agentName}
           </p>
         )}
-        {message.parts.map((part, index) => {
-          const p = part as unknown as Record<string, unknown>;
-          const type = typeof p.type === "string" ? p.type : "";
-
-          if (type === "reasoning") {
-            const text = typeof p.text === "string" ? p.text : "";
-            const state = typeof p.state === "string" ? p.state : "done";
-
-            return (
-              <ReasoningBlock
-                // oxlint-disable-next-line react/no-array-index-key -- append-only parts, no id
-                key={`reasoning-${index}`}
-                text={text}
-                isStreaming={state === "streaming"}
-              />
-            );
-          }
-
-          if (type === "dynamic-tool" || type.startsWith("tool-")) {
-            const state = typeof p.state === "string" ? p.state : "";
-            const toolName = getToolName(p);
-            const hasOutput = isToolOutputState(state);
-            const errorText =
-              typeof p.errorText === "string" ? p.errorText : null;
-
-            return (
-              <ToolInvocationBlock
-                key={`tool-${typeof p.toolCallId === "string" ? p.toolCallId : index}`}
-                toolName={toolName}
-                input={p.input ?? {}}
-                output={hasOutput ? (errorText ?? p.output ?? null) : undefined}
-                state={state}
-                isError={state === "output-error"}
-              />
-            );
-          }
-
-          if (type === "text") {
-            let text = typeof p.text === "string" ? p.text : "";
-            if (subagentSpeaker && index === firstTextPartIndex) {
-              const stripped = text.replace(/^Subagent\s+[^:\n]+:\s*/i, "");
-              text = stripped;
-            }
-
-            if (text.trim().length === 0) return null;
-
-            return (
-              <Streamdown
-                // oxlint-disable-next-line react/no-array-index-key -- append-only parts, no id
-                key={`text-${index}`}
-                components={MARKDOWN_IMAGE_COMPONENTS}
-                className="min-w-0 text-sm [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto"
-              >
-                {text}
-              </Streamdown>
-            );
-          }
-
-          return null;
-        })}
+        {message.trace.map((step, index) =>
+          step.kind === "reasoning" ? (
+            <ReasoningBlock
+              key={step.id}
+              text={step.text}
+              isStreaming={
+                streaming && index === message.trace.length - 1 && !text
+              }
+              ms={step.ms}
+            />
+          ) : (
+            <ToolInvocationBlock
+              key={step.id}
+              toolName={step.name}
+              input={step.input ?? {}}
+              output={
+                step.endedAt === undefined
+                  ? undefined
+                  : (step.error ?? step.output ?? null)
+              }
+              state={toolState(step)}
+              isError={step.error !== undefined}
+              ms={step.ms}
+            />
+          ),
+        )}
+        {text.trim() && (
+          <Streamdown
+            components={MARKDOWN_IMAGE_COMPONENTS}
+            className="min-w-0 text-sm [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+          >
+            {text}
+          </Streamdown>
+        )}
       </div>
     </div>
   );
@@ -499,11 +437,12 @@ const MessageBubble = memo(function MessageBubble({
 function ReasoningBlock({
   text,
   isStreaming,
+  ms,
 }: {
   text: string;
   isStreaming: boolean;
+  ms?: number;
 }): React.JSX.Element {
-  const elapsed = useElapsedTime(isStreaming);
   const preRef = useStickToBottom<HTMLPreElement>(
     [text, isStreaming],
     () => isStreaming,
@@ -519,7 +458,9 @@ function ReasoningBlock({
         <span className="font-medium">
           {isStreaming ? "Thinking..." : "Thinking"}
         </span>
-        <span className="ml-auto tabular-nums">{formatElapsed(elapsed)}</span>
+        {ms !== undefined && (
+          <span className="ml-auto tabular-nums">{formatDuration(ms)}</span>
+        )}
       </CollapsibleTrigger>
       <CollapsibleContent>
         <div className="ml-5 mt-1 rounded-md border border-run-reasoning/20 bg-run-reasoning/5 px-2.5 py-2">
@@ -541,18 +482,19 @@ function ToolInvocationBlock({
   output,
   state,
   isError,
+  ms,
 }: {
   toolName: string;
   input: unknown;
   output: unknown;
   state: string;
   isError: boolean;
+  ms?: number;
 }): React.JSX.Element {
   const hasOutput = output !== undefined;
   // Re-rendered per streamed chunk, and a screenshot's data URL is hundreds of KB.
   const result = useMemo(() => splitToolImages(output), [output]);
-  const isRunning = state === "input-available" || state === "input-streaming";
-  const elapsed = useElapsedTime(isRunning);
+  const isRunning = state === "input-available";
 
   const [userOverride, setUserOverride] = useState<boolean | null>(null);
   const open = userOverride ?? !hasOutput;
@@ -575,8 +517,9 @@ function ToolInvocationBlock({
           {isRunning && "running..."}
           {state === "output-available" && "done"}
           {state === "output-error" && "error"}
-          {state === "output-denied" && "denied"}
-          <span className="tabular-nums">{formatElapsed(elapsed)}</span>
+          {ms !== undefined && (
+            <span className="tabular-nums">{formatDuration(ms)}</span>
+          )}
         </span>
       </CollapsibleTrigger>
       <CollapsibleContent>
