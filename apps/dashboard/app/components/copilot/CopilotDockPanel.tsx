@@ -145,7 +145,7 @@ export function CopilotDockPanel({
             }}
             placeholder="Ask, or describe a change..."
             rows={1}
-            className="max-h-32 min-h-0 py-2 text-sm"
+            className="max-h-32 min-h-0 py-2 text-base md:text-sm"
           />
           <InputGroupAddon align="block-end" className="pt-0">
             {answering ? (

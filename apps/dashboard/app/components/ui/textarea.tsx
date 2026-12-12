@@ -9,7 +9,7 @@ const textareaVariants = cva(
     variants: {
       variant: {
         default: "",
-        code: "bg-muted/50 font-mono text-xs",
+        code: "bg-muted/50 font-mono",
       },
     },
     defaultVariants: {
