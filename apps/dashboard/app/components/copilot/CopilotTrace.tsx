@@ -12,9 +12,21 @@ import {
 } from "@/app/components/ui/trace";
 import type { DockToolStep, DockTracePart } from "@/app/lib/dockTrace";
 import { formatDuration } from "@/app/lib/formatTime";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import * as z from "zod/mini";
 
 const MAX_PAYLOAD_CHARS = 4096;
+
+// AI SDK ToolResultOutput: a "content" result and its image part.
+const contentToolOutput = z.looseObject({
+  type: z.literal("content"),
+  value: z.array(z.unknown()),
+});
+const toolImagePart = z.object({
+  type: z.literal("image-data"),
+  data: z.string(),
+  mediaType: z.string(),
+});
 
 const STEP_LABEL: Record<"ended" | "error" | "ok" | "running", string> = {
   ended: "Stopped",
@@ -26,11 +38,14 @@ const STEP_LABEL: Record<"ended" | "error" | "ok" | "running", string> = {
 /** An answer's reasoning and tool steps in one row, open while it works and folded after. */
 export function CopilotTrace({
   answeredAt,
+  openFailed = false,
   pending,
   startedAt,
   trace,
 }: {
   answeredAt?: number;
+  /** A failed step starts open, so its error shows when the trace is unfolded. */
+  openFailed?: boolean;
   pending: boolean;
   startedAt?: number;
   trace: readonly DockTracePart[];
@@ -76,7 +91,12 @@ export function CopilotTrace({
                   {part.text}
                 </p>
               ) : (
-                <ToolStep key={part.id} pending={pending} step={part} />
+                <ToolStep
+                  key={part.id}
+                  openFailed={openFailed}
+                  pending={pending}
+                  step={part}
+                />
               ),
             )}
           </Trace>
@@ -93,13 +113,24 @@ function Payload({
   label: string;
   value: unknown;
 }): React.JSX.Element {
-  const text =
-    typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  // Re-rendered per streamed chunk, and a screenshot's data URL is hundreds of KB.
+  const { images, rest } = useMemo(() => splitToolImages(value), [value]);
+  const text = typeof rest === "string" ? rest : JSON.stringify(rest, null, 2);
   const cut = text.length > MAX_PAYLOAD_CHARS;
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <span className="text-xs">{label}</span>
+      {images.map((src, index) => (
+        // oxlint-disable-next-line nextjs/no-img-element -- a data URL: nothing to optimize
+        <img
+          // oxlint-disable-next-line react/no-array-index-key -- fixed result images
+          key={index}
+          src={src}
+          alt={`${label} image ${index + 1}`}
+          className="max-h-64 w-auto rounded-md border"
+        />
+      ))}
       <pre className="max-h-60 overflow-auto rounded-md bg-muted p-2 font-mono text-xs whitespace-pre-wrap wrap-break-word text-foreground">
         {cut ? text.slice(0, MAX_PAYLOAD_CHARS) : text}
       </pre>
@@ -114,12 +145,15 @@ function Payload({
 
 // A step the stream never closed (a question, an approval, a dropped stream) stops with its answer.
 function ToolStep({
+  openFailed,
   pending,
   step,
 }: {
+  openFailed: boolean;
   pending: boolean;
   step: DockToolStep;
 }): React.JSX.Element {
+  const [toggled, setToggled] = useState<boolean | null>(null);
   const tone: Extract<StatusTone, "ended" | "error" | "ok" | "running"> =
     step.error
       ? "error"
@@ -130,14 +164,18 @@ function ToolStep({
           : "ended";
 
   return (
-    <TraceCollapsible data-dock-step={tone}>
+    <TraceCollapsible
+      data-dock-step={tone}
+      open={toggled ?? (openFailed && tone === "error")}
+      onOpenChange={(open) => setToggled(open)}
+    >
       <TraceCollapsibleTrigger>
         <TraceLine size="sm" status={tone === "error" ? "error" : undefined}>
           <StatusDot tone={tone} label={STEP_LABEL[tone]} />
           <TraceTitle>{step.title}</TraceTitle>
           {step.endedAt !== undefined && (
             <TraceDescription>
-              {formatDuration(step.endedAt - step.startedAt)}
+              {formatDuration(step.ms ?? step.endedAt - step.startedAt)}
             </TraceDescription>
           )}
         </TraceLine>
@@ -158,4 +196,21 @@ function ToolStep({
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
+}
+
+function splitToolImages(output: unknown): { images: string[]; rest: unknown } {
+  const content = contentToolOutput.safeParse(output);
+  if (!content.success) return { images: [], rest: output };
+  const images: string[] = [];
+  const rest: unknown[] = [];
+  for (const part of content.data.value) {
+    const image = toolImagePart.safeParse(part);
+    if (image.success) {
+      images.push(`data:${image.data.mediaType};base64,${image.data.data}`);
+    } else {
+      rest.push(part);
+    }
+  }
+
+  return { images: images, rest: { ...content.data, value: rest } };
 }
