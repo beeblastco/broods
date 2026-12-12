@@ -18,11 +18,11 @@ import {
   FRAME_CHIP_HEIGHT,
   FRAME_CHIP_WIDTH,
   FRAME_MEMBER_CARD_HEIGHT,
-  FRAME_PADDING,
   frameMemberPositions,
   frameOriginOf,
   framesOf,
   frameSize,
+  FRAME_WIDTH,
   runsOnSandboxIds,
   workspaceSandboxIds,
   type CanvasFrame,
@@ -50,6 +50,9 @@ import type { FunctionReturnType } from "convex/server";
 export const BUNDLE_EDGE_PREFIX = "bundle:";
 
 const COLLAPSED_FRAME_HEIGHT = NODE_HEIGHT;
+
+// A collapsed frame is one card wide; this centres it on the open frame.
+const COLLAPSED_FRAME_INSET = (FRAME_WIDTH - NODE_WIDTH) / 2;
 
 // No node carries it: it sits in a member list only so the frame leaves a gap for a drop.
 export const DROP_SLOT_ID = "canvas-drop-slot";
@@ -237,7 +240,7 @@ export function flattenFramedNodes(displayNodes: readonly Node[]): Node[] {
   });
 }
 
-// A collapsed frame is one card, inset to where its members sit, so its column stays put.
+// A collapsed frame keeps its open frame's centre, so its column stays put.
 export function frameBox(
   frame: FrameShape,
   memberPositions: readonly LayoutPosition[],
@@ -249,7 +252,7 @@ export function frameBox(
     return {
       height: COLLAPSED_FRAME_HEIGHT,
       width: NODE_WIDTH,
-      x: origin.x + FRAME_PADDING,
+      x: origin.x + COLLAPSED_FRAME_INSET,
       y: origin.y,
     };
   }
@@ -469,7 +472,7 @@ function framedNodes(
     );
     const size = { height: box.height, width: box.width };
     // Relative to the frame, so members keep their flat spot when a collapsed frame is inset.
-    const inset = isCollapsed ? FRAME_PADDING : 0;
+    const inset = isCollapsed ? COLLAPSED_FRAME_INSET : 0;
     const slotPositions = frameMemberPositions(
       { x: -inset, y: 0 },
       shape,
