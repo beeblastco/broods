@@ -54,15 +54,18 @@ export const coreServerCases: readonly BenchCase[] = [
   {
     name: "core/server-lower-request",
     iterations: 5_000,
-    run: (): Promise<unknown> => {
+    run: async (): Promise<unknown> => {
+      const request = new Request(INVOKE_URL.href, {
+        method: "POST",
+        headers: { ...INVOKE_HEADERS },
+        body: INVOKE_BODY,
+      });
+
       return toCoreRequest(
-        new Request(INVOKE_URL.href, {
-          method: "POST",
-          headers: { ...INVOKE_HEADERS },
-          body: INVOKE_BODY,
-        }),
+        request,
         INVOKE_URL,
         "10.0.4.21",
+        await request.text(),
       );
     },
   },

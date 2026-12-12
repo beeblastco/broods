@@ -917,8 +917,11 @@ def createStoredEventFromModelMessage (call : Json) : Prog Json := do
   let role := text (field message "role")
   match role with
   | "user" =>
-    let clean ← Prog.effect "sanitizeUserMessage" [withoutKeys message ["metadata", "dedupeKey"]]
-    Prog.effect "toStoredConversationEvent" [clean, source, field message "metadata"]
+    let clean ← Prog.effect "sanitizeUserMessage"
+      [withoutKeys message ["metadata", "dedupeKey", "sensitive"]]
+    let event ← Prog.effect "toStoredConversationEvent" [clean, source, field message "metadata"]
+    return if truthy event && truthy (field message "sensitive")
+      then setKey event "sensitive" (toJson true) else event
   | "assistant" =>
     let clean ← Prog.effect "sanitizeAssistantMessage"
       [message, toJson (isTrue (field producer "retainsReasoning"))]
