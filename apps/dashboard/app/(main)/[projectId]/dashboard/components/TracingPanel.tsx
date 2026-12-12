@@ -112,6 +112,7 @@ import { observeResize } from "@/app/lib/observeResize";
 import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
 import { Private } from "@/app/components/Private";
 import {
+  SEALED_ERROR,
   SEALED_SUFFIX,
   type TraceRevealResponse,
 } from "../../../../../../../packages/broods/src/observability-contracts";
@@ -131,11 +132,13 @@ interface RevealAccess {
 }
 
 // A step's opened sections by attribute key; null for one stored but no longer readable.
-type RevealState =
-  | { status: "hidden" }
-  | { status: "opening" }
-  | { status: "failed"; error: string }
-  | { status: "open"; revealed: Record<string, string | null> };
+// A step's opened fields by attribute key (`error` for the span's error); null for one that
+// no longer opens. A field sealed after a reveal is absent, so it can be revealed in turn.
+interface RevealState {
+  opening: boolean;
+  failure: string | null;
+  revealed: Record<string, string | null>;
+}
 
 const PAGE_SIZE = 50;
 // `@3xl/tracing` (48rem): from here the list sits beside the waterfall and can fold to its titles.
@@ -1720,6 +1723,22 @@ function isContentHash(value: string): boolean {
   return value.startsWith("hmac-sha256:");
 }
 
+// The sealed values the step's panel shows: its payload sections and its error.
+function shownSealedFields(span: ObservabilitySpanRow): Record<string, string> {
+  const shown = new Set<string>([
+    ...PAYLOAD_SECTIONS.map((section) => section.key),
+    SEALED_ERROR,
+  ]);
+
+  return Object.fromEntries(
+    [...shown].flatMap((key): [string, string][] => {
+      const sealed = span.attributes?.[`${key}${SEALED_SUFFIX}`];
+
+      return typeof sealed === "string" ? [[key, sealed]] : [];
+    }),
+  );
+}
+
 function readableInput(value: unknown): string | undefined {
   return typeof value === "string" && !isContentHash(value) ? value : undefined;
 }
@@ -2367,23 +2386,32 @@ function SpanDetails({
     [span],
   );
   const modelId = span.attributes?.["model.id"];
+  const { reveal, open } = useStepReveal(access, span);
 
   // minmax(0,1fr): a long unbroken payload would otherwise widen the track past the panel.
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <SpanTimings span={span} />
       {span.error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {span.error}
-        </div>
+        <SpanError
+          canReveal={access.canReveal}
+          error={span.error}
+          onReveal={open}
+          reveal={reveal}
+          sealed={
+            typeof span.attributes?.[`${SEALED_ERROR}${SEALED_SUFFIX}`] ===
+            "string"
+          }
+        />
       )}
       {(sections.length > 0 || rows.length > 0) && (
         <div className="min-w-0 divide-y divide-border/40 rounded-md bg-card/30">
           {sections.some((section) => section.fingerprint) ? (
             <SensitivePayloads
-              access={access}
+              canReveal={access.canReveal}
+              onReveal={open}
+              reveal={reveal}
               sections={sections}
-              span={span}
             />
           ) : (
             sections.map(({ key, label, open, summary, value }) => (
@@ -2411,24 +2439,23 @@ function SpanDetails({
   );
 }
 
-// A step's sensitive sections share one reveal: a click opens them all in one audited call,
-// and closing the step drops the text with this component.
-function SensitivePayloads({
-  access,
-  sections,
-  span,
-}: {
-  access: RevealAccess;
-  sections: PayloadSection[];
-  span: ObservabilitySpanRow;
-}): React.JSX.Element {
-  const [reveal, setReveal] = useState<RevealState>({ status: "hidden" });
-  const open = async (): Promise<void> => {
+// A step's sensitive fields share one reveal: a click opens them all in one audited call, and
+// closing the step drops the text with SpanDetails.
+function useStepReveal(
+  access: RevealAccess,
+  span: ObservabilitySpanRow,
+): { reveal: RevealState; open: () => void } {
+  const [reveal, setReveal] = useState<RevealState>({
+    opening: false,
+    failure: null,
+    revealed: {},
+  });
+  const fail = (failure: string): void =>
+    setReveal((held) => ({ ...held, opening: false, failure: failure }));
+  const request = async (): Promise<void> => {
     const endpoint = resolveCoreEndpoint();
-    if (!endpoint.ok) {
-      return setReveal({ status: "failed", error: endpoint.message });
-    }
-    setReveal({ status: "opening" });
+    if (!endpoint.ok) return fail(endpoint.message);
+    setReveal((held) => ({ ...held, opening: true, failure: null }));
     try {
       const response = await fetch(
         `${endpoint.httpBaseUrl}/v1/traces/${span.traceId}/reveal`,
@@ -2440,11 +2467,7 @@ function SensitivePayloads({
           },
           body: JSON.stringify({
             spanId: span.spanId,
-            sealed: Object.fromEntries(
-              sections.flatMap((section) =>
-                section.sealed ? [[section.key, section.sealed]] : [],
-              ),
-            ),
+            sealed: shownSealedFields(span),
           }),
         },
       );
@@ -2453,18 +2476,40 @@ function SensitivePayloads({
           error?: { message?: string };
         };
 
-        return setReveal({
-          status: "failed",
-          error: payload.error?.message ?? `Reveal failed (${response.status})`,
-        });
+        return fail(
+          payload.error?.message ?? `Reveal failed (${response.status})`,
+        );
       }
       const body = (await response.json()) as TraceRevealResponse;
-      setReveal({ status: "open", revealed: body.revealed });
+      setReveal((held) => ({
+        opening: false,
+        failure: null,
+        revealed: { ...held.revealed, ...body.revealed },
+      }));
     } catch (error) {
-      setReveal({ status: "failed", error: toErrorMessage(error) });
+      fail(toErrorMessage(error));
     }
   };
 
+  return {
+    reveal: reveal,
+    open: (): void => {
+      if (!reveal.opening) void request();
+    },
+  };
+}
+
+function SensitivePayloads({
+  canReveal,
+  onReveal,
+  reveal,
+  sections,
+}: {
+  canReveal: boolean;
+  onReveal: () => void;
+  reveal: RevealState;
+  sections: PayloadSection[];
+}): React.JSX.Element {
   return (
     <>
       {sections.map(
@@ -2478,15 +2523,11 @@ function SensitivePayloads({
               value={value}
             >
               <SensitiveBody
-                canReveal={access.canReveal}
-                onReveal={() => {
-                  if (reveal.status !== "opening") void open();
-                }}
+                canReveal={canReveal}
+                onReveal={onReveal}
                 reveal={reveal}
                 sealed={section.sealed !== undefined}
-                text={
-                  reveal.status === "open" ? reveal.revealed[key] : undefined
-                }
+                text={reveal.revealed[key]}
               />
             </DetailPayload>
           ) : (
@@ -2517,17 +2558,7 @@ function SensitiveBody({
   sealed: boolean;
   text: string | null | undefined;
 }): React.JSX.Element {
-  const note = (line: string, tone?: "error"): React.JSX.Element => (
-    <p
-      className={cn(
-        "px-1 pt-1 text-2xs",
-        tone === "error" ? "text-destructive" : "text-muted-foreground",
-      )}
-    >
-      {line}
-    </p>
-  );
-  if (reveal.status === "open" && typeof text === "string") {
+  if (typeof text === "string") {
     return (
       <>
         <Private>
@@ -2535,19 +2566,21 @@ function SensitiveBody({
             {displayAttribute(text)}
           </pre>
         </Private>
-        {note("Revealed by you · logged in the audit log")}
+        <RevealNote line="Revealed by you · logged in the audit log" />
       </>
     );
   }
-  if (!sealed || reveal.status === "open") {
+  if (!sealed || text === null) {
     return (
       <>
         <HiddenBars />
-        {note(
-          sealed
-            ? "Can't be revealed: the stored copy was cut short, or sealed under an older key."
-            : "Nothing to reveal: only a hash was kept, by a hash-only server or before reveal existed.",
-        )}
+        <RevealNote
+          line={
+            sealed
+              ? "Can't be revealed: the stored copy was cut short, or sealed under an older key."
+              : "Nothing to reveal: only a hash was kept, by a hash-only server or before reveal existed."
+          }
+        />
       </>
     );
   }
@@ -2561,9 +2594,7 @@ function SensitiveBody({
         >
           <HiddenBars />
         </button>
-        {note(
-          'Hidden. Ask an owner or admin for "See sensitive trace content".',
-        )}
+        <RevealNote line='Hidden. Ask an owner or admin for "See sensitive trace content".' />
       </>
     );
   }
@@ -2578,14 +2609,88 @@ function SensitiveBody({
       >
         <HiddenBars />
       </button>
-      {reveal.status === "failed"
-        ? note(reveal.error, "error")
-        : note(
-            reveal.status === "opening"
-              ? "Revealing…"
-              : "Click to reveal this step · logged in the audit log",
-          )}
+      <RevealProgress reveal={reveal} />
     </>
+  );
+}
+
+// A sealed error stays its type and hash until the step is revealed; a click there reveals it.
+function SpanError({
+  canReveal,
+  error,
+  onReveal,
+  reveal,
+  sealed,
+}: {
+  canReveal: boolean;
+  error: string;
+  onReveal: () => void;
+  reveal: RevealState;
+  sealed: boolean;
+}): React.JSX.Element {
+  const text = reveal.revealed[SEALED_ERROR];
+  const box = "rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive";
+  if (typeof text === "string") {
+    return (
+      <div className={box}>
+        <Private>{text}</Private>
+        <RevealNote line="Revealed by you · logged in the audit log" />
+      </div>
+    );
+  }
+  if (!sealed || text === null || !canReveal) {
+    return <div className={box}>{error}</div>;
+  }
+
+  return (
+    <div className={box}>
+      <button
+        type="button"
+        title="Reveal this step"
+        className="block w-full cursor-pointer text-left"
+        onClick={onReveal}
+      >
+        {error}
+      </button>
+      <RevealProgress reveal={reveal} />
+    </div>
+  );
+}
+
+function RevealNote({
+  line,
+  tone,
+}: {
+  line: string;
+  tone?: "error";
+}): React.JSX.Element {
+  return (
+    <p
+      className={cn(
+        "px-1 pt-1 text-2xs",
+        tone === "error" ? "text-destructive" : "text-muted-foreground",
+      )}
+    >
+      {line}
+    </p>
+  );
+}
+
+function RevealProgress({
+  reveal,
+}: {
+  reveal: RevealState;
+}): React.JSX.Element {
+  if (reveal.failure) return <RevealNote line={reveal.failure} tone="error" />;
+
+  return (
+    <RevealNote
+      line={
+        reveal.opening
+          ? "Revealing…"
+          : "Click to reveal this step · logged in the audit log"
+      }
+    />
   );
 }
 
