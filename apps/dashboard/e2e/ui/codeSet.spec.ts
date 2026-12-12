@@ -13,7 +13,7 @@ const CODE_SET_FIELDS = [
   "Web browsing",
   "Google Search",
   "Needs approval",
-  "Structured Output",
+  "Structured output",
   "Bot token",
   "Webhook secret",
   "Allowed chat IDs",
