@@ -4,3 +4,4 @@ external	^recovery\.unref$	Node timer call with no decision; its answer is never
 external	^inputs\.(openWork|publish|recordUsage|release|rootAttributes|sandboxCpu\.(typeAttributes|usage)|spans\.closeOrphans|stepTiming\.clear|taskTotals\.(cacheWriteTokens|steps|usage))$	Callbacks the run loop passes to settleRun; their answers are inputs, and every argument settleRun computes for them is checked.
 external	^process\.memoryUsage$	Runtime reading of resident size; only the rss rounding is computed from it.
 external	^root\.span\.(end|recordException|setAttributes|setStatus)$	OpenTelemetry span methods with no answer the twin reads; their arguments are checked.
+external	^recordError$	inputs.recordError, the hook the run loop passes to settleRun, or its default that hands the message back; the twin checks the error and redacted message it is given and records its answer.

@@ -371,9 +371,15 @@ private def policyOnDecision (call : Json) : Prog Json := do
     [field toolCall "toolName", field toolCall "input", Twin.moduleValue call "workspaces",
      Twin.moduleValue call "options"]
   let action := field policyInput "action"
+  let hidesInput := field (Twin.moduleValue call "options") "hidesInput"
+  let hidden ←
+    if nullish hidesInput then pure Twin.undefinedJson
+    else Prog.effect "options.hidesInput" [field toolCall "toolName"]
+  let inputPreview :=
+    if truthy hidden then Twin.undefinedJson else field (field policyInput "tool") "inputPreview"
   let _ ← Prog.effect "policyDecisionLogMessage"
     [obj [("action", action), ("decision", field decision "type"), ("enforced", field event "enforced"),
-          ("inputPreview", field (field policyInput "tool") "inputPreview"), ("mode", mode),
+          ("inputPreview", inputPreview), ("mode", mode),
           ("reason", reason), ("toolName", field toolCall "toolName")]]
   if field decision "type" == toJson "denied" && field event "enforced" == toJson true then
     let _ ← Prog.effect "getStorage"
@@ -621,10 +627,14 @@ private def restoreObservabilityContext (call : Json) : Prog Json := do
 /-- `rootAttributes`: the root span's running attributes plus the system prompt's. -/
 private def rootAttributes (call : Json) : Prog Json := do
   let system ← Prog.effect "systemTraceAttributes"
-    [field (Twin.moduleValue call "turnContext") "system", Json.mkObj [("$fn", toJson "traceAttribute")]]
-  -- `traceAttribute` ran inside that call. Without trace room of its own, its calls show here, in
-  -- the order they started, and each is a redaction.
-  Prog.drain (fun _ given => do let _ ← redactAttribute call (Twin.arg given 0)) 64
+    [field (Twin.moduleValue call "turnContext") "system",
+     Json.mkObj [("$fn", toJson "contentAttribute")]]
+  -- `contentAttribute` ran inside that call. Without trace room of its own, its calls show here.
+  Prog.drain (fun label given => do
+    if label == "traceAttribute" then
+      let _ ← redactAttribute call (Twin.arg given 0)
+    else
+      Prog.unsupported "contentAttribute reads the session, which this closure does not capture") 64
   let entriesOf (value : Json) : List (String × Json) :=
     match value with
     | .obj entries => entries.toList.filter fun entry => entry.1 != "$keys"

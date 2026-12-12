@@ -79,6 +79,12 @@ private def oauthWrites (record : Json) (input : List (String × Json)) : List (
       ("refreshToken", field value "refreshToken")] ++
       (if nil tokenUrl then [] else [("tokenUrl", tokenUrl)]))) input
 
+/-- What `normalizeSensitive` writes into `input`, for the same reason. -/
+private def sensitiveWrites (record : Json) (input : List (String × Json)) :
+    List (String × Json) :=
+  let value := field record "sensitive"
+  if nil value then input else put "sensitive" value input
+
 private def normalizeMcpInput (call : Json) : Prog Json := do
   let record := Twin.callArg call 0
   if !isObject record then
@@ -100,7 +106,10 @@ private def normalizeMcpInput (call : Json) : Prog Json := do
   input := oauthWrites record input
   if !nil (field record "allowedTools") then
     input := put "allowedTools"
-      (← Prog.effect "normalizeAllowedTools" [field record "allowedTools"]) input
+      (← Prog.effect "normalizeToolNames" [field record "allowedTools", toJson "allowedTools"])
+      input
+  let _ ← Prog.effect "normalizeSensitive" [record, obj input]
+  input := sensitiveWrites record input
   let disabled := field record "disabled"
   if !undef disabled then
     match disabled with
