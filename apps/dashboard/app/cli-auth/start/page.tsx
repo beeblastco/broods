@@ -99,7 +99,7 @@ export default async function CliAuthStartPage({
         <p className="font-mono text-2xl tracking-widest text-foreground">
           {code}
         </p>
-        <p className="max-w-60 text-sm text-muted-foreground">
+        <p className="max-w-60 text-xs text-muted-foreground">
           Approve only if your terminal shows this code.
         </p>
         <p className="font-mono text-xs text-muted-foreground">

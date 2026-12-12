@@ -525,7 +525,7 @@ export function ChannelsSection({
     <>
       <div className="flex flex-col gap-3">
         <SectionHeader>Channels</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Inbound triggers the agent replies on. Secrets accept{" "}
           <code className="rounded bg-muted px-1">${"{ENV}"}</code>{" "}
           placeholders.
@@ -542,7 +542,7 @@ export function ChannelsSection({
               </span>
               {!locked && (
                 <button
-                  className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-destructive"
+                  className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-destructive"
                   onClick={() => setDeletingChannel(channel)}
                   title={`Remove ${channel.label}`}
                 >
@@ -566,7 +566,7 @@ export function ChannelsSection({
                   locked={locked}
                   className="flex flex-col gap-1"
                 >
-                  <span className="flex items-center gap-1 text-2xs text-muted-foreground">
+                  <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <span>
                       {field.label}
                       {field.required && (
@@ -585,7 +585,7 @@ export function ChannelsSection({
                       placeholder={
                         field.placeholder ?? "${ENV_NAME} or literal"
                       }
-                      className="h-7 flex-1 font-mono text-2xs"
+                      className="h-7 flex-1 font-mono"
                       onBlur={(e) =>
                         commitField(channel.kind, field, e.target.value)
                       }
@@ -605,7 +605,7 @@ export function ChannelsSection({
                       key={stored}
                       disabled={locked}
                       placeholder={field.placeholder}
-                      className="h-7 text-2xs"
+                      className="h-7"
                       onBlur={(e) =>
                         commitField(channel.kind, field, e.target.value)
                       }
@@ -632,7 +632,7 @@ export function ChannelsSection({
                 key={channel.kind}
                 size="sm"
                 variant="outline"
-                className="h-7 cursor-pointer text-2xs"
+                className="h-7 cursor-pointer"
                 onClick={() => void onUpdateChannel(channel.kind, {})}
               >
                 <Plus className="size-3" />

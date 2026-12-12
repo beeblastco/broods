@@ -49,7 +49,7 @@ export const SETTINGS_TABS = [
   { id: "keys", label: "Keys" },
   { id: "webhooks", label: "Webhooks" },
   { id: "policies", label: "Policies" },
-  { danger: true, id: "danger", label: "Danger Zone" },
+  { danger: true, id: "danger", label: "Danger zone" },
 ] as const;
 
 export const ORG_TABS = [
@@ -60,12 +60,12 @@ export const ORG_TABS = [
   { id: "policies", label: "Policies" },
   { id: "permissions", label: "Permissions" },
   { id: "api-access", label: "API access" },
-  { danger: true, id: "danger", label: "Danger Zone" },
+  { danger: true, id: "danger", label: "Danger zone" },
 ] as const;
 
 export const ACCOUNT_TABS = [
   { id: "profile", label: "Profile" },
-  { danger: true, id: "danger", label: "Danger Zone" },
+  { danger: true, id: "danger", label: "Danger zone" },
 ] as const;
 
 export const NAV_ITEMS: readonly NavItem[] = [

@@ -246,7 +246,7 @@ export function CreateAgentConfigDialog({
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="agent-prompt">System Prompt (optional)</Label>
+              <Label htmlFor="agent-prompt">System prompt (optional)</Label>
               <Input
                 id="agent-prompt"
                 value={systemPrompt}
@@ -261,10 +261,16 @@ export function CreateAgentConfigDialog({
             ) : null}
           </div>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={handleClose}>
+            <Button
+              size="sm"
+              type="button"
+              variant="ghost"
+              onClick={handleClose}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
               type="submit"
               disabled={!stageId || pending}
               className={

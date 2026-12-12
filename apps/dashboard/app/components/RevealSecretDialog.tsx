@@ -37,7 +37,7 @@ export function RevealSecretDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="flex items-center gap-1">
-            <Input readOnly value={secret} className="font-mono text-xs" />
+            <Input readOnly value={secret} className="font-mono" />
             <CopyButton value={secret} label={label} />
           </div>
           {children}

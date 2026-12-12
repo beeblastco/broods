@@ -201,7 +201,7 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
   useShortcut("table.create", () => canWrite && account && setCreating(true));
 
   if (account === undefined || listed === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
   if (listed === null) {
     return (
@@ -504,7 +504,7 @@ function DialogSelect({
 }): React.JSX.Element {
   return (
     <div className="grid gap-1">
-      <Label htmlFor={id} variant="muted" className="text-xs">
+      <Label htmlFor={id} variant="muted">
         {label}
       </Label>
       <Select
@@ -718,7 +718,7 @@ function KeyDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="org-key-name" variant="muted" className="text-xs">
+            <Label htmlFor="org-key-name" variant="muted">
               Name
             </Label>
             <Input
@@ -729,11 +729,7 @@ function KeyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="org-key-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="org-key-description" variant="muted">
               Description
             </Label>
             <Input
@@ -1009,7 +1005,7 @@ function ScopedKeyPanel({
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium">API access</h4>
+        <h4 className="text-xs font-medium">API access</h4>
         <div className="flex items-center gap-2">
           {saved === "access" && <Saved />}
           {canWrite ? (

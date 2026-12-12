@@ -93,7 +93,7 @@ export function PermissionsPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (permissions === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -275,7 +275,7 @@ function NewPermissionDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="perm-name" variant="muted" className="text-xs">
+            <Label htmlFor="perm-name" variant="muted">
               Name
             </Label>
             <Input
@@ -283,11 +283,11 @@ function NewPermissionDialog({
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="tool.stripe.refund"
-              className="font-mono text-xs"
+              className="font-mono"
             />
           </div>
           <div className="grid gap-1">
-            <Label htmlFor="perm-resource" variant="muted" className="text-xs">
+            <Label htmlFor="perm-resource" variant="muted">
               Resource
             </Label>
             <Select
@@ -315,11 +315,7 @@ function NewPermissionDialog({
             </Select>
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="perm-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="perm-description" variant="muted">
               Description
             </Label>
             <Input

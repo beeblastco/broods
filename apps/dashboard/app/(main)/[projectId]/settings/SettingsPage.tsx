@@ -17,7 +17,7 @@ import {
 } from "./panels";
 
 function PanelLoading(): React.JSX.Element {
-  return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return <p className="text-xs text-muted-foreground">Loading…</p>;
 }
 
 // `loading` gives each its own Suspense boundary instead of the route's loading.tsx.

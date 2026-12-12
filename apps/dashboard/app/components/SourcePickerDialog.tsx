@@ -91,7 +91,7 @@ function SourcePickerDialog<K extends string>({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xs gap-0 p-1">
         <DialogHeader className="px-3 pb-1 pt-3">
-          <DialogTitle className="text-sm font-medium">{title}</DialogTitle>
+          <DialogTitle>{title}</DialogTitle>
           <DialogDescription className="text-xs">
             {description}
           </DialogDescription>
@@ -99,6 +99,7 @@ function SourcePickerDialog<K extends string>({
         <div className="flex flex-col">
           {options.map(({ key, label, icon: Icon }) => (
             <Button
+              size="sm"
               key={key}
               variant="ghost"
               tone="muted"

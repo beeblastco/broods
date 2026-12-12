@@ -160,7 +160,7 @@ function OrgPicker({
               className="cursor-pointer accent-primary"
             />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-sm text-foreground">
+              <span className="truncate text-xs font-medium text-foreground">
                 {org.name}
               </span>
               <span className="font-mono text-2xs text-muted-foreground">

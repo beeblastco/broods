@@ -114,7 +114,7 @@ export function ConnectionsView({
                 <Logo className="size-4" />
               </span>
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground">
+                <p className="truncate text-xs font-medium text-foreground">
                   {meta.label}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">

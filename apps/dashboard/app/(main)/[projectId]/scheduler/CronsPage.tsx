@@ -39,7 +39,7 @@ export function CronsPage(): React.JSX.Element {
   const body = (): React.JSX.Element => {
     if (loading) {
       return (
-        <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>
+        <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>
       );
     }
     if (!account) {

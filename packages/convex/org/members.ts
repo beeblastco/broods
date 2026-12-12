@@ -241,7 +241,7 @@ export const leave = mutation({
     const org = await ctx.db.get(args.orgId);
     if (org?.ownerAuthId === caller.authId) {
       throw new ClientError(
-        "The owner cannot leave. Delete the organization in Danger Zone instead.",
+        "The owner cannot leave. Delete the organization in Danger zone instead.",
         "forbidden",
       );
     }

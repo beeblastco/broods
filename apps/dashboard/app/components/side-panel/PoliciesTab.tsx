@@ -58,7 +58,7 @@ export function PoliciesTab({
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
       <div className="flex items-center justify-between">
-        <h3 className="flex items-center gap-1 text-xs font-semibold">
+        <h3 className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
           Policies
           {locked && <CodeSetLock />}
         </h3>

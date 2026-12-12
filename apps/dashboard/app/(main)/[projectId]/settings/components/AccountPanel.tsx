@@ -126,7 +126,7 @@ export function AccountPanel(): React.JSX.Element {
   if (currentUser === undefined) {
     return (
       <div className="flex h-40 items-center justify-center">
-        <p className="text-sm text-muted-foreground">Loading…</p>
+        <p className="text-xs text-muted-foreground">Loading…</p>
       </div>
     );
   }
@@ -218,7 +218,7 @@ export function AccountPanel(): React.JSX.Element {
             </Button>
           </div>
           {saveError && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {saveError}
             </p>
           )}
@@ -244,7 +244,7 @@ export function AccountPanel(): React.JSX.Element {
             </AvatarFallback>
           </Avatar>
           <div className="grid gap-1">
-            <p className="text-sm font-medium text-foreground">Profile photo</p>
+            <p className="text-xs font-medium text-foreground">Profile photo</p>
             <p className="text-xs text-muted-foreground">
               Avatar URL is hidden here. This is a larger preview only.
             </p>
@@ -261,7 +261,7 @@ export function AccountPanel(): React.JSX.Element {
         <div className="rounded-lg border border-border bg-card">
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <span className="text-xs text-muted-foreground">Email</span>
-            <span className="text-sm text-foreground">{email}</span>
+            <span className="text-xs text-foreground">{email}</span>
           </div>
           <div className="flex items-center justify-between px-4 py-3">
             <span className="text-xs text-muted-foreground">Account ID</span>
@@ -281,7 +281,7 @@ export function AccountPanel(): React.JSX.Element {
         description="Local preferences for your workspace."
       >
         <div className="rounded-lg border border-border bg-card p-4">
-          <p className="mb-3 text-sm font-medium text-foreground">Theme</p>
+          <p className="mb-3 text-xs font-medium text-foreground">Theme</p>
           <div className="flex items-center gap-2">
             {THEMES.map(({ value, label, Icon }) => (
               <Button
@@ -328,7 +328,7 @@ function OwnedOrgsBilling(): React.JSX.Element | null {
               key={org.orgId}
               className="grid grid-cols-3 items-center gap-4 border-b border-border px-4 py-3 last:border-b-0"
             >
-              <span className="truncate text-sm text-foreground">
+              <span className="truncate text-xs text-foreground">
                 {org.name}
               </span>
               <Badge

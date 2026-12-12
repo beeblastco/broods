@@ -111,7 +111,7 @@ export function McpDetailsTab({
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
             disabled={locked}
-            className="h-8 text-sm"
+            className="h-8"
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) onSaveName();
             }}
@@ -120,7 +120,7 @@ export function McpDetailsTab({
             <Button
               size="sm"
               variant="outline"
-              className="h-8 shrink-0 text-xs"
+              className="h-8 shrink-0"
               disabled={!editName.trim() || isSavingName}
               onClick={onSaveName}
             >
@@ -169,7 +169,7 @@ export function McpDetailsTab({
       <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2">
         <div className="flex flex-col">
           <span className="text-xs font-medium text-foreground">Enabled</span>
-          <span className="text-2xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             {isEnabled
               ? "Server can register tools on agent runs."
               : "Server is disabled."}
@@ -249,7 +249,7 @@ function AgentWireRow({
             Enabled on connected agent
             {locked && <CodeSetLock />}
           </span>
-          <span className="text-2xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             {agentConfig
               ? "Writes mcp into the wired agent's config."
               : "Wire this node to an agent first."}

@@ -113,7 +113,7 @@ export function SkillDetailsTab({
       <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
         <div className="flex flex-col gap-1">
           <SectionHeader>How do you want to add this skill?</SectionHeader>
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Choose a source for this skill node.
           </p>
         </div>
@@ -149,7 +149,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>File upload</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -161,7 +161,7 @@ export function SkillDetailsTab({
             <p className="text-xs font-medium text-foreground/80">
               Upload skill files in the Files tab
             </p>
-            <p className="mt-1 text-2xs text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               Switch to the{" "}
               <span className="font-medium text-foreground/60">Files</span> tab
               to upload your skill bundle. Add a{" "}
@@ -172,7 +172,7 @@ export function SkillDetailsTab({
           {path && (
             <>
               <SectionHeader>Skill path</SectionHeader>
-              <p className="text-2xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Set after publishing. Format:{" "}
                 <code className="rounded bg-muted px-1">
                   accountId/skill-name
@@ -182,7 +182,7 @@ export function SkillDetailsTab({
               <Input
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="h-8 font-mono text-xs"
+                className="h-8 font-mono"
                 placeholder="acct_abc/support-flow"
                 onBlur={onSaveName}
                 onKeyDown={(e) => {
@@ -200,7 +200,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>Import from GitHub</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -224,7 +224,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>Quick create</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -264,7 +264,7 @@ export function SkillDetailsTab({
           onCheckedChange={setActive}
         />
         {!disabled && !path && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Set the skill path above before enabling.
           </p>
         )}
@@ -315,7 +315,7 @@ function GithubForm({
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <SectionHeader>GitHub URL</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Format:{" "}
           <code className="rounded bg-muted px-1">
             https://github.com/&#123;owner&#125;/&#123;repo&#125;/tree/&#123;ref&#125;/&#123;path&#125;
@@ -324,14 +324,14 @@ function GithubForm({
         <Input
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          className="h-8 font-mono text-xs"
+          className="h-8 font-mono"
           placeholder="https://github.com/owner/repo/tree/main/skill"
         />
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Account key</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Your account key (starts with{" "}
           <code className="rounded bg-muted px-1">bask_</code>). Saved in
           session only.
@@ -341,7 +341,7 @@ function GithubForm({
           aria-label="Account key"
           value={token}
           placeholder="bask_…"
-          className="h-7 flex-1 font-mono text-2xs"
+          className="h-7 flex-1 font-mono"
           onChange={(e) => setToken(e.target.value)}
         />
       </div>
@@ -349,7 +349,7 @@ function GithubForm({
       {status.type === "error" && (
         <p
           role="alert"
-          className="rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive"
+          className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
         >
           {status.message}
         </p>
@@ -358,7 +358,7 @@ function GithubForm({
       {canWrite && (
         <Button
           size="sm"
-          className="h-8 cursor-pointer text-xs"
+          className="h-8 cursor-pointer"
           disabled={!url.trim() || !token.trim() || status.type === "busy"}
           onClick={() => void handleImport()}
         >
@@ -427,7 +427,7 @@ function JsonForm({
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Skill name</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Lowercase letters, numbers, and hyphens. Max 64 characters.
         </p>
         <Input
@@ -435,7 +435,7 @@ function JsonForm({
           onChange={(e) =>
             setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))
           }
-          className="h-8 font-mono text-xs"
+          className="h-8 font-mono"
           placeholder="support-flow"
           disabled={isUpdate}
           aria-label="Skill name"
@@ -443,12 +443,12 @@ function JsonForm({
           aria-describedby={nameInvalid ? nameErrorId : undefined}
         />
         {nameInvalid && (
-          <p id={nameErrorId} className="text-2xs text-destructive">
+          <p id={nameErrorId} className="text-xs text-destructive">
             Max 64 characters, without the words claude or anthropic.
           </p>
         )}
         {isUpdate && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Name cannot be changed after creation. Use &ldquo;Change&rdquo; to
             start over.
           </p>
@@ -461,26 +461,26 @@ function JsonForm({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder="What this skill does and when the agent should use it."
-          className="h-16 resize-none text-xs"
+          className="h-16 resize-none"
         />
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Instructions (SKILL.md)</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Markdown content that tells the agent how to apply this skill.
         </p>
         <Textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
           placeholder="# My Skill&#10;&#10;When the user asks about X, you should..."
-          className="min-h-25 resize-y font-mono text-xs"
+          className="min-h-25 resize-y font-mono"
         />
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Account key</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Your account key. Saved in session only.
         </p>
         <SecretInput
@@ -488,7 +488,7 @@ function JsonForm({
           aria-label="Account key"
           value={token}
           placeholder="bask_…"
-          className="h-7 flex-1 font-mono text-2xs"
+          className="h-7 flex-1 font-mono"
           onChange={(e) => setToken(e.target.value)}
         />
       </div>
@@ -496,14 +496,14 @@ function JsonForm({
       {status.type === "error" && (
         <p
           role="alert"
-          className="rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive"
+          className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
         >
           {status.message}
         </p>
       )}
 
       {status.type === "success" && status.message && (
-        <p className="rounded-md bg-success/10 px-2 py-1.5 text-2xs text-success">
+        <p className="rounded-md bg-success/10 px-2 py-1.5 text-xs text-success">
           {status.message}
         </p>
       )}
@@ -511,7 +511,7 @@ function JsonForm({
       {canWrite && (
         <Button
           size="sm"
-          className="h-8 cursor-pointer text-xs"
+          className="h-8 cursor-pointer"
           disabled={!canSubmit}
           onClick={() => void handleSubmit()}
         >
@@ -546,7 +546,7 @@ function SourceCard({
         <span className="text-muted-foreground">{icon}</span>
         <span className="text-xs font-medium text-foreground">{title}</span>
       </div>
-      <p className="text-2xs text-muted-foreground">{description}</p>
+      <p className="text-xs text-muted-foreground">{description}</p>
     </button>
   );
 }

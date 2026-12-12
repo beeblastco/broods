@@ -47,7 +47,7 @@ export function ShortcutKeys({
               "flex items-center justify-center",
               bordered
                 ? "rounded-sm border border-border px-1 text-xs text-foreground/80"
-                : "min-w-4 text-sm text-muted-foreground",
+                : "min-w-4 text-xs text-muted-foreground",
             )}
           >
             {glyph ? (

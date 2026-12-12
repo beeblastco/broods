@@ -80,7 +80,7 @@ export function McpToolsTab({
         <Button
           size="sm"
           variant="outline"
-          className="h-7 text-xs"
+          className="h-7"
           disabled={isListing}
           onClick={() => {
             setTools(null);
@@ -185,8 +185,8 @@ function ToolRow({
 
       {isOpen && (
         <div className="flex flex-col gap-2 border-t border-border/70 p-3">
-          <SectionHeader>Input Schema</SectionHeader>
-          <pre className="max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-2xs text-foreground">
+          <SectionHeader>Input schema</SectionHeader>
+          <pre className="max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-xs text-foreground">
             {tool.inputSchemaJson}
           </pre>
 
@@ -209,7 +209,7 @@ function ToolRow({
             {canWrite && (
               <Button
                 size="sm"
-                className="h-7 cursor-pointer text-xs"
+                className="h-7 cursor-pointer"
                 disabled={isRunning}
                 onClick={handleRun}
               >

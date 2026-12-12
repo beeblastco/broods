@@ -118,7 +118,7 @@ export function PoliciesPanel({
   }
 
   if (policies === undefined && stageId) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
+    return <p className="text-xs text-muted-foreground">Loading…</p>;
   }
   const total = policies?.length ?? 0;
 
@@ -170,7 +170,7 @@ export function PoliciesPanel({
                   <span className="inline-flex items-center gap-1.5">
                     {policy.name}
                     {policy.managedBy === "cli" && (
-                      <span className="rounded border border-border px-1 text-3xs text-muted-foreground uppercase">
+                      <span className="rounded border border-border px-1 text-3xs text-muted-foreground">
                         CLI
                       </span>
                     )}
@@ -333,7 +333,7 @@ function PolicyDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="policy-name" variant="muted" className="text-xs">
+            <Label htmlFor="policy-name" variant="muted">
               Name
             </Label>
             <Input
@@ -344,11 +344,7 @@ function PolicyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="policy-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="policy-description" variant="muted">
               Description
             </Label>
             <Input
@@ -359,11 +355,7 @@ function PolicyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="policy-document"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="policy-document" variant="muted">
               Document
             </Label>
             <Textarea

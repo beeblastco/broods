@@ -136,7 +136,7 @@ export function RepoPicker({
   return (
     <div className="grid gap-3">
       <div className="grid gap-1">
-        <Label htmlFor="repo-picker" variant="muted" className="text-xs">
+        <Label htmlFor="repo-picker" variant="muted">
           Repository
         </Label>
         <Select
@@ -302,7 +302,7 @@ function RootField({
 
   return (
     <div className="grid gap-1">
-      <Label htmlFor="repo-root" variant="muted" className="text-xs">
+      <Label htmlFor="repo-root" variant="muted">
         Folder holding broods/
       </Label>
       <Select

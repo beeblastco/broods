@@ -221,7 +221,7 @@ export function FilePreview({
                     : `${file.path} (double-click to keep open)`
                 }
                 className={cn(
-                  "cursor-pointer py-1.5 pr-1 pl-2.5 font-mono text-2xs outline-hidden focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+                  "cursor-pointer py-1.5 pr-1 pl-2.5 font-mono text-xs outline-hidden focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
                   !pinned && "italic",
                 )}
                 onClick={() => onActivate(file.path)}
@@ -313,7 +313,7 @@ function FileBody({
           {file.path}
         </span>
         {file.sizeBytes !== undefined && (
-          <span className="shrink-0 text-3xs text-muted-foreground">
+          <span className="shrink-0 text-2xs text-muted-foreground">
             {formatBytes(file.sizeBytes)}
           </span>
         )}
@@ -324,7 +324,7 @@ function FileBody({
                 key={option}
                 aria-pressed={view === option}
                 className={cn(
-                  "cursor-pointer px-2 py-0.5 text-3xs capitalize",
+                  "cursor-pointer px-2 py-0.5 text-xs font-medium capitalize",
                   view === option
                     ? "bg-accent text-accent-foreground"
                     : "text-muted-foreground",

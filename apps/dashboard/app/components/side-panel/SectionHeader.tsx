@@ -10,14 +10,14 @@ export function SectionHeader({
 }): React.JSX.Element {
   if (!locked) {
     return (
-      <span className="text-2xs uppercase tracking-wider text-muted-foreground">
+      <span className="text-xs font-medium text-muted-foreground">
         {children}
       </span>
     );
   }
 
   return (
-    <span className="flex items-center gap-1 text-2xs uppercase tracking-wider text-muted-foreground">
+    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
       {children}
       <CodeSetLock />
     </span>

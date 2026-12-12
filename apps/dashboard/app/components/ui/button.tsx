@@ -22,10 +22,10 @@ const buttonVariants = cva(
         nav: "text-muted-foreground hover:bg-accent/50 hover:text-foreground active:bg-accent/70 data-popup-open:bg-accent data-popup-open:text-foreground data-[active=true]:bg-accent data-[active=true]:text-foreground",
       },
       size: {
-        default: "h-9 px-4 py-2 has-[>svg]:px-3",
+        default: "h-9 px-4 py-2 text-xs has-[>svg]:px-3",
         xs: "h-6 gap-1 rounded-md px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-8 rounded-md gap-1.5 px-3 has-[>svg]:px-2.5",
-        lg: "h-10 rounded-md px-6 has-[>svg]:px-4",
+        sm: "h-8 rounded-md gap-1.5 px-3 text-xs has-[>svg]:px-2.5",
+        lg: "h-10 rounded-md px-6 text-xs has-[>svg]:px-4",
         icon: "size-9",
         "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-8",
@@ -38,6 +38,11 @@ const buttonVariants = cva(
         destructive: "text-destructive hover:text-destructive",
       },
     },
+    // Header switchers keep the nav size while content buttons drop to text-xs.
+    compoundVariants: [
+      { variant: "nav", size: "sm", className: "text-sm" },
+      { variant: "nav", size: "default", className: "text-sm" },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",

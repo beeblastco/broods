@@ -5,7 +5,7 @@ import { openGallery } from "../lib/gallery";
 const CODE_SET_FIELDS = [
   "Name",
   "Description",
-  "Provider & Model",
+  "Provider & model",
   "Reasoning",
   "Budget tokens",
   "Effort",
@@ -13,7 +13,7 @@ const CODE_SET_FIELDS = [
   "Web browsing",
   "Google Search",
   "Needs approval",
-  "Structured Output",
+  "Structured output",
   "Bot token",
   "Webhook secret",
   "Allowed chat IDs",
@@ -55,7 +55,7 @@ test("a code-managed agent's deployed fields read as code-set and take no input"
   await expect(code.getByRole("button", { name: "Google Chat" })).toHaveCount(
     0,
   );
-  await expect(code.getByRole("button", { name: "Save Schema" })).toHaveCount(
+  await expect(code.getByRole("button", { name: "Save schema" })).toHaveCount(
     0,
   );
 });

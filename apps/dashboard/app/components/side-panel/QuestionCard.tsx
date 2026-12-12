@@ -61,7 +61,7 @@ export function QuestionCard({
             className="border-b border-border/60 px-2.5 py-2 last:border-b-0"
           >
             <p className="mb-1.5 flex items-center gap-2">
-              <span className="rounded-sm border border-border px-1 text-3xs uppercase tracking-wider text-muted-foreground">
+              <span className="rounded-sm border border-border px-1 text-3xs text-muted-foreground">
                 {question.header}
               </span>
               <span className="text-foreground">{question.question}</span>
@@ -106,7 +106,7 @@ export function QuestionCard({
               }
               placeholder="Or type an answer"
               aria-label={`Your answer to: ${question.question}`}
-              className="h-7 text-xs"
+              className="h-7"
             />
           </div>
         );

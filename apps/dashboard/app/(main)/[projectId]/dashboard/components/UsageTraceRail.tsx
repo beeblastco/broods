@@ -110,7 +110,7 @@ export function UsageTraceRail({
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search prompts or trace ids"
             aria-label="Search traces"
-            className="h-8 pl-8 text-xs"
+            className="h-8 pl-8"
           />
         </div>
       </div>
@@ -136,7 +136,7 @@ export function UsageTraceRail({
         />
       ))}
       {result?.truncated && (
-        <p className="px-3 py-2 text-2xs text-muted-foreground">
+        <p className="px-3 py-2 text-xs text-muted-foreground">
           Some tasks in this bin are not listed.
         </p>
       )}

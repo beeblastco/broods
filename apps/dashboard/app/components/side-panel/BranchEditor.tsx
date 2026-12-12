@@ -102,7 +102,7 @@ export function BranchEditor({
           <Button
             size="sm"
             variant="outline"
-            className="h-8 cursor-pointer text-xs"
+            className="h-8 cursor-pointer"
             disabled={!dirty || isSaving}
             onClick={handleSave}
           >

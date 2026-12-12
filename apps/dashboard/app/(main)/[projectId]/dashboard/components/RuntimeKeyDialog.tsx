@@ -110,11 +110,7 @@ export function RuntimeKeyView({
         <ValueRow label="Gateway URL">
           {gatewayUrl ? (
             <>
-              <Input
-                readOnly
-                value={gatewayUrl}
-                className="font-mono text-xs"
-              />
+              <Input readOnly value={gatewayUrl} className="font-mono" />
               <CopyButton value={gatewayUrl} label="gateway URL" />
             </>
           ) : (
@@ -128,7 +124,7 @@ export function RuntimeKeyView({
             <Input
               readOnly
               value={`${projectSlug} / ${stageSlug}`}
-              className="font-mono text-xs"
+              className="font-mono"
             />
           </ValueRow>
         )}
@@ -136,7 +132,7 @@ export function RuntimeKeyView({
 
       <SettingsRow title="Runtime key" description={DESCRIPTION}>
         <KeyRow key={apiKey} apiKey={apiKey} onRotate={onRotate} />
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           <KeyMetaLine meta={meta} />
           {projectId && (
             <>
@@ -197,7 +193,7 @@ function ValueRow({
 }): React.JSX.Element {
   return (
     <div className="grid gap-1">
-      <span className="text-2xs text-muted-foreground">{label}</span>
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
       <div className="flex min-w-0 items-center gap-1">{children}</div>
     </div>
   );
@@ -218,7 +214,7 @@ function KeyRow({
       <Input
         readOnly
         value={showKey ? apiKey : maskedKey}
-        className="font-mono text-xs"
+        className="font-mono"
       />
       <Button
         type="button"
@@ -277,7 +273,7 @@ function ConnectSnippet({
           <CopyButton value={lines(apiKey)} label="snippet" />
         </div>
       </div>
-      <p className="text-2xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         <a
           href={DOCS_URL}
           target="_blank"
@@ -474,7 +470,7 @@ function SigningSecretRow({
     <>
       {minted ? (
         <ValueRow label="Copy it now. It is not shown again.">
-          <Input readOnly value={minted} className="font-mono text-xs" />
+          <Input readOnly value={minted} className="font-mono" />
           <CopyButton value={minted} label="signing secret" />
         </ValueRow>
       ) : (
@@ -482,7 +478,7 @@ function SigningSecretRow({
           <Input
             readOnly
             value={current ? current.hint : "Not generated"}
-            className="font-mono text-xs"
+            className="font-mono"
           />
           {current ? (
             <RotateButton onRotate={mint} />
@@ -507,7 +503,7 @@ function SigningSecretRow({
           {error}
         </p>
       )}
-      <p className="text-2xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         Keep it on your server. Rotating it voids every token it signed.{" "}
         <a
           href={`${DOCS_URL}#user-tokens`}

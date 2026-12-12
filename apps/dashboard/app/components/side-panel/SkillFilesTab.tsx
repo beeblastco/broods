@@ -6,6 +6,7 @@ import { WorkspaceFilesTab } from "@/app/components/side-panel/WorkspaceFilesTab
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Input } from "@/app/components/ui/input";
+import { Label } from "@/app/components/ui/label";
 import { Separator } from "@/app/components/ui/separator";
 import { Textarea } from "@/app/components/ui/textarea";
 import { toErrorMessage } from "@/app/lib/errors";
@@ -204,7 +205,7 @@ export function SkillFilesTab({
             </span>
           </div>
           {skillMeta.description && (
-            <p className="text-3xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {skillMeta.description}
             </p>
           )}
@@ -214,12 +215,12 @@ export function SkillFilesTab({
       {files !== undefined && !hasSkillMd && (
         <div className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning/5 px-3 py-1.5">
           <AlertTriangle className="size-3 shrink-0 text-warning" />
-          <span className="flex-1 text-3xs text-warning">
+          <span className="flex-1 text-xs text-warning">
             SKILL.md required at the root
           </span>
           {canWrite && (
             <button
-              className="cursor-pointer text-3xs font-medium text-warning underline"
+              className="cursor-pointer text-xs font-medium text-warning underline"
               onClick={() => setShowCreateSkillMd(true)}
             >
               Create
@@ -231,7 +232,7 @@ export function SkillFilesTab({
       {unsupportedFiles.length > 0 && (
         <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5">
           <AlertTriangle className="size-3 shrink-0 text-destructive" />
-          <span className="text-3xs text-destructive">
+          <span className="text-xs text-destructive">
             {unsupportedFiles.length} unsupported file type
             {unsupportedFiles.length > 1 ? "s" : ""}. Skill bundles are
             text-only
@@ -269,7 +270,7 @@ export function SkillFilesTab({
 
       {status.type !== "idle" && status.message && (
         <div
-          className={`shrink-0 flex items-center gap-2 px-3 py-1.5 text-2xs ${
+          className={`shrink-0 flex items-center gap-2 px-3 py-1.5 text-xs ${
             status.type === "error"
               ? "bg-destructive/10 text-destructive"
               : "bg-success/10 text-success"
@@ -290,7 +291,7 @@ export function SkillFilesTab({
           <Button
             size="sm"
             variant="outline"
-            className="h-7 flex-1 cursor-pointer text-2xs"
+            className="h-7 flex-1 cursor-pointer"
             disabled={isBusy || !hasSkillMd}
             title={!hasSkillMd ? "SKILL.md is required" : undefined}
             onClick={handlePublishClick}
@@ -350,7 +351,7 @@ function CreateSkillMdForm({
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 shadow-md">
       <div className="flex items-center justify-between">
-        <span className="text-2xs font-medium text-foreground">
+        <span className="text-xs font-medium text-foreground">
           Create SKILL.md
         </span>
         <button
@@ -361,21 +362,18 @@ function CreateSkillMdForm({
           <X className="size-3.5" />
         </button>
       </div>
-      <p className="text-3xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         Lowercase letters, numbers, hyphens. Required at the bundle root.
       </p>
       <div className="flex flex-col gap-1">
-        <label
-          htmlFor={`${formId}-name`}
-          className="text-3xs text-muted-foreground"
-        >
+        <Label htmlFor={`${formId}-name`} variant="muted">
           Skill name
-        </label>
+        </Label>
         <Input
           id={`${formId}-name`}
           value={name}
           placeholder="support-flow"
-          className="h-7 font-mono text-2xs"
+          className="h-7 font-mono"
           aria-invalid={nameInvalid}
           aria-describedby={nameInvalid ? `${formId}-name-error` : undefined}
           onChange={(e) =>
@@ -383,29 +381,26 @@ function CreateSkillMdForm({
           }
         />
         {nameInvalid && (
-          <p id={`${formId}-name-error`} className="text-3xs text-destructive">
+          <p id={`${formId}-name-error`} className="text-xs text-destructive">
             Name must start and end with a letter or number.
           </p>
         )}
       </div>
       <div className="flex flex-col gap-1">
-        <label
-          htmlFor={`${formId}-description`}
-          className="text-3xs text-muted-foreground"
-        >
+        <Label htmlFor={`${formId}-description`} variant="muted">
           Description
-        </label>
+        </Label>
         <Textarea
           id={`${formId}-description`}
           value={desc}
           placeholder="What this skill does and when to use it."
-          className="h-16 resize-none text-2xs"
+          className="h-16 resize-none"
           onChange={(e) => setDesc(e.target.value)}
         />
       </div>
       <Button
         size="sm"
-        className="h-7 cursor-pointer self-end text-2xs"
+        className="h-7 cursor-pointer self-end"
         disabled={!nameValid || !desc.trim()}
         onClick={() => onSubmit(name, desc.trim())}
       >
@@ -429,7 +424,7 @@ function TokenPrompt({
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 shadow-md">
       <div className="flex items-center justify-between">
-        <span className="text-2xs font-medium text-foreground">{label}</span>
+        <span className="text-xs font-medium text-foreground">{label}</span>
         <button
           className="cursor-pointer text-muted-foreground hover:text-foreground"
           onClick={onCancel}
@@ -437,7 +432,7 @@ function TokenPrompt({
           <X className="size-3.5" />
         </button>
       </div>
-      <p className="text-3xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         Your account key (starts with <code>bask_</code>). Saved in session
         only.
       </p>
@@ -448,7 +443,7 @@ function TokenPrompt({
         autoFocus
         value={draft}
         placeholder="bask_…"
-        className="h-7 flex-1 font-mono text-2xs"
+        className="h-7 flex-1 font-mono"
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.nativeEvent.isComposing && draft.trim())
@@ -461,7 +456,7 @@ function TokenPrompt({
       />
       <Button
         size="sm"
-        className="h-7 cursor-pointer self-end text-2xs"
+        className="h-7 cursor-pointer self-end"
         disabled={!draft.trim()}
         onClick={() => onConfirm(draft.trim())}
       >

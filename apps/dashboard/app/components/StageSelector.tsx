@@ -278,7 +278,7 @@ export function StageSelector(): React.JSX.Element | null {
                   >
                     <Plus className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <div>
-                      <p className="text-sm font-medium">Empty stage</p>
+                      <p className="text-xs font-medium">Empty stage</p>
                       <p className="text-xs text-muted-foreground">
                         Start fresh with no services or config
                       </p>
@@ -297,7 +297,7 @@ export function StageSelector(): React.JSX.Element | null {
                   >
                     <Copy className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <div>
-                      <p className="text-sm font-medium">Duplicate existing</p>
+                      <p className="text-xs font-medium">Duplicate existing</p>
                       <p className="text-xs text-muted-foreground">
                         Copy all services and config from a stage
                       </p>
@@ -394,7 +394,7 @@ export function StageSelector(): React.JSX.Element | null {
                 >
                   <span className="flex items-center gap-2">
                     <span className="text-lg">{region.flag}</span>
-                    <span className="text-sm font-medium">{region.label}</span>
+                    <span className="text-xs font-medium">{region.label}</span>
                   </span>
                   {!region.enabled && (
                     <span className="rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">

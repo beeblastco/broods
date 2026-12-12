@@ -408,10 +408,14 @@ function CronPanel({
         </p>
       )}
 
-      <h4 className="mt-5 mb-1.5 text-sm font-medium">Prompt</h4>
+      <h4 className="mt-5 mb-1.5 text-xs font-medium text-muted-foreground">
+        Prompt
+      </h4>
       <CopyTextarea value={eventsToText(cron.events)} label="prompt" />
 
-      <h4 className="mt-5 mb-1.5 text-sm font-medium">Runs</h4>
+      <h4 className="mt-5 mb-1.5 text-xs font-medium text-muted-foreground">
+        Runs
+      </h4>
       {runs === undefined ? (
         <p className="text-xs text-muted-foreground">Loading…</p>
       ) : runs.length === 0 ? (

@@ -607,7 +607,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           >
             <ArrowLeft className="size-4" />
           </Button>
-          <h2 className="text-sm font-medium text-foreground">
+          <h2 className="text-sm font-semibold text-foreground">
             {PANEL_TITLES[nodeType] ?? "Node"}
           </h2>
           {codeOwner && <CodeManagedLock owner={codeOwner} />}
@@ -643,7 +643,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
       {isAgent && agentConfigId && agentConfig === null && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-sm text-warning">
+          <p className="text-xs text-warning">
             This agent&apos;s configuration is gone. Deploy the agent again, or
             delete the node in Settings.
           </p>
@@ -652,7 +652,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
       {collidesWithCode && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-sm text-warning">
+          <p className="text-xs text-warning">
             Name matches a code-managed {nodeType}, next deploy overwrites this.
             Rename to keep it.
           </p>

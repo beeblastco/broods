@@ -124,7 +124,7 @@ export function OrgPoliciesPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (policies === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -292,7 +292,7 @@ function PolicyPanel({
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium">Rules</h4>
+        <h4 className="text-xs font-medium text-muted-foreground">Rules</h4>
         {editable && (
           <Button
             variant="outline"
@@ -421,7 +421,7 @@ function PolicyDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="policy-name" variant="muted" className="text-xs">
+            <Label htmlFor="policy-name" variant="muted">
               Name
             </Label>
             <Input
@@ -432,11 +432,7 @@ function PolicyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="policy-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="policy-description" variant="muted">
               Description
             </Label>
             <Input
@@ -447,7 +443,7 @@ function PolicyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label htmlFor="policy-mode" variant="muted" className="text-xs">
+            <Label htmlFor="policy-mode" variant="muted">
               Mode
             </Label>
             <Select
@@ -575,11 +571,7 @@ function AddRuleDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label
-              htmlFor="rule-permission"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="rule-permission" variant="muted">
               Permission
             </Label>
             <Select
@@ -608,7 +600,7 @@ function AddRuleDialog({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1">
-              <Label htmlFor="rule-effect" variant="muted" className="text-xs">
+              <Label htmlFor="rule-effect" variant="muted">
                 Effect
               </Label>
               <Select
@@ -638,7 +630,7 @@ function AddRuleDialog({
               </Select>
             </div>
             <div className="grid gap-1">
-              <Label htmlFor="rule-scope" variant="muted" className="text-xs">
+              <Label htmlFor="rule-scope" variant="muted">
                 Scope
               </Label>
               <Select
@@ -670,16 +662,14 @@ function AddRuleDialog({
             </div>
           </div>
           <div className="grid gap-1">
-            <Label variant="muted" className="text-xs">
-              Condition (optional)
-            </Label>
+            <Label variant="muted">Condition (optional)</Label>
             <div className="grid grid-cols-[1fr_auto_1fr] gap-2">
               <Input
                 value={attribute}
                 onChange={(event) => setAttribute(event.target.value)}
                 placeholder="agent.public"
                 aria-label="Condition attribute"
-                className="font-mono text-xs"
+                className="font-mono"
               />
               <Select
                 items={POLICY_CONDITION_OPERATORS}
@@ -714,10 +704,10 @@ function AddRuleDialog({
                 onChange={(event) => setValue(event.target.value)}
                 placeholder="true"
                 aria-label="Condition value"
-                className="font-mono text-xs"
+                className="font-mono"
               />
             </div>
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Attributes available: agent.public, agent.name, stage.kind,
               sandbox.provider.
             </p>

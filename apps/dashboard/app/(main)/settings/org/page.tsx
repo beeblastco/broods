@@ -20,11 +20,11 @@ import {
 } from "./panels";
 
 function ColumnLoading(): React.JSX.Element {
-  return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return <p className="text-xs text-muted-foreground">Loading…</p>;
 }
 
 function FlushLoading(): React.JSX.Element {
-  return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+  return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
 }
 
 const AllowanceUsage = lazyComponent(loadAllowanceUsage, ColumnLoading);
@@ -79,7 +79,7 @@ export default function OrgSettingsPage(): React.JSX.Element {
   const body = (): React.JSX.Element | null => {
     if (org === undefined) {
       return (
-        <p className="mx-auto w-full max-w-2xl px-6 pt-6 text-sm text-muted-foreground">
+        <p className="mx-auto w-full max-w-2xl px-6 pt-6 text-xs text-muted-foreground">
           Loading...
         </p>
       );
@@ -88,7 +88,7 @@ export default function OrgSettingsPage(): React.JSX.Element {
       return (
         <div className="mx-auto w-full max-w-2xl px-6 pt-6">
           <div className="rounded-lg border border-border bg-card px-4 py-8 text-center">
-            <p className="text-sm text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               You do not have an organization yet.
             </p>
           </div>

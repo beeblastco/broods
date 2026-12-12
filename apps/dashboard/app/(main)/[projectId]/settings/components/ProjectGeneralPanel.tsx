@@ -39,7 +39,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
   if (!project) {
     return (
       <Section description="Rename this project or update its description.">
-        <p className="text-sm text-muted-foreground">Loading...</p>
+        <p className="text-xs text-muted-foreground">Loading...</p>
       </Section>
     );
   }
@@ -76,7 +76,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
     >
       <div className="grid gap-4">
         <div className="grid gap-1">
-          <Label htmlFor="project-name" variant="muted" className="text-xs">
+          <Label htmlFor="project-name" variant="muted">
             Name
           </Label>
           <Input
@@ -93,11 +93,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
         </div>
 
         <div className="grid gap-1">
-          <Label
-            htmlFor="project-description"
-            variant="muted"
-            className="text-xs"
-          >
+          <Label htmlFor="project-description" variant="muted">
             Description
           </Label>
           <Textarea

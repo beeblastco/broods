@@ -221,7 +221,7 @@ export function CronDialog({
         >
           <div className="grid gap-3 py-2">
             <div className="grid gap-1">
-              <Label htmlFor="cj-name" variant="muted" className="text-xs">
+              <Label htmlFor="cj-name" variant="muted">
                 Name{" "}
                 <span aria-hidden="true" className="text-destructive">
                   *
@@ -238,11 +238,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label
-                htmlFor="cj-description"
-                variant="muted"
-                className="text-xs"
-              >
+              <Label htmlFor="cj-description" variant="muted">
                 Description
               </Label>
               <Input
@@ -254,7 +250,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label htmlFor="cj-agent" variant="muted" className="text-xs">
+              <Label htmlFor="cj-agent" variant="muted">
                 Agent
               </Label>
               {agents.length === 0 ? (
@@ -296,7 +292,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label htmlFor="cj-prompt" variant="muted" className="text-xs">
+              <Label htmlFor="cj-prompt" variant="muted">
                 Prompt{" "}
                 <span aria-hidden="true" className="text-destructive">
                   *
@@ -318,7 +314,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label htmlFor="cj-conv" variant="muted" className="text-xs">
+              <Label htmlFor="cj-conv" variant="muted">
                 Conversation key (optional)
               </Label>
               <Input
@@ -330,7 +326,7 @@ export function CronDialog({
             </div>
 
             <div className="grid gap-1">
-              <Label htmlFor="cj-schedule" variant="muted" className="text-xs">
+              <Label htmlFor="cj-schedule" variant="muted">
                 Schedule expression{" "}
                 <span aria-hidden="true" className="text-destructive">
                   *
@@ -354,7 +350,7 @@ export function CronDialog({
                 }}
                 onInvalid={() => setScheduleTouched(true)}
                 placeholder="rate(1 hour) or cron(0 9 * * ? *)"
-                className="font-mono text-xs"
+                className="font-mono"
               />
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {PRESETS.map((preset) => (
@@ -363,7 +359,7 @@ export function CronDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-7 text-xs cursor-pointer"
+                    className="h-7 cursor-pointer"
                     onClick={() => setScheduleExpression(preset.value)}
                   >
                     {preset.label}
@@ -382,7 +378,7 @@ export function CronDialog({
 
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1">
-                <Label htmlFor="cj-tz" variant="muted" className="text-xs">
+                <Label htmlFor="cj-tz" variant="muted">
                   Timezone{" "}
                   <span aria-hidden="true" className="text-destructive">
                     *
@@ -428,7 +424,7 @@ export function CronDialog({
               </div>
 
               <div className="grid gap-1">
-                <Label htmlFor="cj-status" variant="muted" className="text-xs">
+                <Label htmlFor="cj-status" variant="muted">
                   Status
                 </Label>
                 <Select
@@ -466,6 +462,7 @@ export function CronDialog({
 
           <DialogFooter>
             <Button
+              size="sm"
               type="button"
               variant="outline"
               className="cursor-pointer"
@@ -475,6 +472,7 @@ export function CronDialog({
               Cancel
             </Button>
             <Button
+              size="sm"
               type="submit"
               className={pending ? "cursor-not-allowed" : "cursor-pointer"}
               disabled={pending}

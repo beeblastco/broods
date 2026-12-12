@@ -101,7 +101,7 @@ export function KeysPanel({ projectId, stageId }: Props): React.JSX.Element {
   const keys = useQuery(api.apiKeys.listForProject, { projectId: projectId });
 
   if (keys === undefined) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
+    return <p className="text-xs text-muted-foreground">Loading…</p>;
   }
   if (keys === null) {
     return <NoPermission permission="keys.read" scope="this project" />;
@@ -508,7 +508,7 @@ function NewKeyDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="key-name" variant="muted" className="text-xs">
+            <Label htmlFor="key-name" variant="muted">
               Name
             </Label>
             <Input
@@ -519,11 +519,7 @@ function NewKeyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label
-              htmlFor="key-description"
-              variant="muted"
-              className="text-xs"
-            >
+            <Label htmlFor="key-description" variant="muted">
               Description
             </Label>
             <Input
@@ -534,7 +530,7 @@ function NewKeyDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label htmlFor="key-stage" variant="muted" className="text-xs">
+            <Label htmlFor="key-stage" variant="muted">
               Stage
             </Label>
             <Select
@@ -616,7 +612,7 @@ function RevealedKeyDialog({
     >
       {command && (
         <div className="grid gap-1">
-          <span className="text-2xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             Deploy from CI or a shell with it
           </span>
           <div className="flex items-start gap-1">

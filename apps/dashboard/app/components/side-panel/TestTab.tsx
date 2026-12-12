@@ -255,7 +255,7 @@ const ChatWindow = memo(function ChatWindow({
             disabled={composerLocked}
             onFocus={warmAgentChat}
             rows={1}
-            className="max-h-40 min-h-0 py-2.5 text-sm"
+            className="max-h-40 min-h-0 py-2.5 text-base md:text-sm"
           />
           <InputGroupAddon align="block-end" className="pt-0">
             <div className="flex w-full items-center justify-between">

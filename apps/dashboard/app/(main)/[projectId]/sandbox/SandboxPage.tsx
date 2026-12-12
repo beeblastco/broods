@@ -55,14 +55,14 @@ export function SandboxPage(): React.JSX.Element {
       <div
         className={cn(
           "mx-auto flex min-h-0 w-full flex-1 flex-col",
-          flush ? "max-w-none" : "max-w-7xl gap-3 px-6 pt-6 pb-12",
+          flush ? "max-w-none" : "max-w-6xl gap-4 px-6 pt-6 pb-12",
         )}
       >
         {loading ? (
-          <p className="text-sm text-muted-foreground">Loading...</p>
+          <p className="text-xs text-muted-foreground">Loading...</p>
         ) : !account ? (
           <div className="rounded-lg border border-border bg-card px-4 py-8 text-center">
-            <p className="text-sm text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Your organization is not provisioned yet. Provision the broods
               account in settings before using sandboxes.
             </p>

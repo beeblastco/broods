@@ -375,7 +375,7 @@ export function DetailsTab({
           value={editName}
           onChange={(e) => setEditName(e.target.value)}
           disabled={locked}
-          className="h-8 text-sm"
+          className="h-8"
           onBlur={() => save("name", onSaveName())}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing)
@@ -396,7 +396,7 @@ export function DetailsTab({
             </CodeSetRow>
           )}
           <CodeSetRow locked={locked} className="flex flex-col gap-2">
-            <SectionHeader locked={locked}>Provider & Model</SectionHeader>
+            <SectionHeader locked={locked}>Provider & model</SectionHeader>
             <Select
               items={providerOptions}
               value={editProvider}
@@ -426,7 +426,7 @@ export function DetailsTab({
               value={editModelId}
               onChange={(event) => setEditModelId(event.target.value)}
               disabled={locked}
-              className="h-8 text-xs"
+              className="h-8"
               placeholder="Model ID"
               aria-label="Model ID"
               spellCheck={false}
@@ -443,7 +443,7 @@ export function DetailsTab({
                 value={editCustomBaseUrl}
                 onChange={(event) => setEditCustomBaseUrl(event.target.value)}
                 disabled={locked}
-                className="h-8 text-xs"
+                className="h-8"
                 placeholder="https://api.example.com/v1"
                 onBlur={() =>
                   saveModel(editProvider, editModelId, editCustomBaseUrl)
@@ -497,7 +497,7 @@ export function DetailsTab({
                     locked={locked}
                     className="flex items-center justify-between gap-3"
                   >
-                    <span className="flex items-center gap-1 text-2xs text-muted-foreground">
+                    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                       Budget tokens (Anthropic / MiniMax / Google)
                       {locked && <CodeSetLock />}
                     </span>
@@ -505,7 +505,7 @@ export function DetailsTab({
                       type="number"
                       min={0}
                       disabled={locked}
-                      className="h-7 w-24 text-xs"
+                      className="h-7 w-24"
                       placeholder="4096"
                       value={reasoningBudgetText}
                       onChange={(e) => setReasoningBudgetText(e.target.value)}
@@ -527,7 +527,7 @@ export function DetailsTab({
                     locked={locked}
                     className="flex items-center justify-between gap-3"
                   >
-                    <span className="flex items-center gap-1 text-2xs text-muted-foreground">
+                    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                       Effort (OpenAI / Anthropic)
                       {locked && <CodeSetLock />}
                     </span>
@@ -563,7 +563,7 @@ export function DetailsTab({
                       </SelectContent>
                     </Select>
                   </CodeSetRow>
-                  <p className="text-2xs text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Set budget for Anthropic/MiniMax/Google, effort for OpenAI.
                     Anthropic honors either.
                   </p>
@@ -595,7 +595,7 @@ export function DetailsTab({
           <UserTokenToggle configId={agentConfig._id} canWrite={canWrite} />
         )}
         <div className="rounded-lg border border-border/70 bg-muted/20 p-3">
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {publicAccess
               ? "This agent is reachable over HTTP/SSE and WebSocket with the stage's runtime key. Select the agent per request with its Agent ID below."
               : "Secured by default. This agent is not publicly accessible. Reach it through an internal endpoint or a channel webhook, or enable public access above."}
@@ -608,7 +608,7 @@ export function DetailsTab({
               <KeyRound className="size-3.5" />
               No runtime key yet
             </span>
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Generate the stage&apos;s key to reveal the endpoint URLs.{" "}
               <code>broods deploy</code> also mints it automatically.
             </p>
@@ -616,7 +616,7 @@ export function DetailsTab({
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 w-fit cursor-pointer text-xs"
+                className="h-8 w-fit cursor-pointer"
                 disabled={isSavingKey}
                 onClick={() => save("access", onGenerateKey?.())}
               >
@@ -649,7 +649,7 @@ export function DetailsTab({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-2xs uppercase tracking-wider text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <Wifi className="size-3" />
                     WebSocket URL
                   </span>
@@ -675,7 +675,7 @@ export function DetailsTab({
                     label="agent ID"
                   />
                 </div>
-                <span className="text-2xs text-muted-foreground">
+                <span className="text-xs text-muted-foreground">
                   Pass this as <code>agentId</code> in the invoke payload.
                 </span>
               </div>
@@ -726,7 +726,7 @@ export function DetailsTab({
         <>
           <Separator />
           <div className="flex flex-col gap-3">
-            <SectionHeader>Provider Tools</SectionHeader>
+            <SectionHeader>Provider tools</SectionHeader>
 
             {onUpdateBrowser && (
               <ToggleRow
@@ -785,7 +785,7 @@ export function DetailsTab({
         <>
           <Separator />
           <div className="flex flex-col gap-3">
-            <SectionHeader>Output Format</SectionHeader>
+            <SectionHeader>Output format</SectionHeader>
             <CodeSetRow locked={locked} className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <div className="flex flex-col gap-0.5">
@@ -793,12 +793,12 @@ export function DetailsTab({
                     id={`${fieldId}-output-label`}
                     className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
-                    Structured Output
+                    Structured output
                     {locked && <CodeSetLock />}
                   </span>
                   <span
                     id={`${fieldId}-output-description`}
-                    className="text-2xs text-muted-foreground"
+                    className="text-xs text-muted-foreground"
                   >
                     Import a JSON schema or write one manually
                   </span>
@@ -833,19 +833,19 @@ export function DetailsTab({
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-7 cursor-pointer text-2xs"
+                        className="h-7 cursor-pointer"
                         onClick={() => schemaFileInputRef.current?.click()}
                       >
-                        Import Schema
+                        Import schema
                       </Button>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-7 cursor-pointer text-2xs"
+                        className="h-7 cursor-pointer"
                         onClick={handleApplySchema}
                       >
-                        Save Schema
+                        Save schema
                       </Button>
                     </div>
                   )}
@@ -868,7 +868,7 @@ export function DetailsTab({
                         ? `${fieldId}-output-error`
                         : undefined
                     }
-                    className="min-h-36 resize-y font-mono text-xs"
+                    className="min-h-36 resize-y font-mono"
                   />
                   {outputSchemaError && (
                     <p

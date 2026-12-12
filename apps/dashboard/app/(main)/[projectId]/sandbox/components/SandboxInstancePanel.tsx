@@ -158,12 +158,16 @@ export function SandboxInstancePanel({
     >
       <DetailRows rows={instanceFacts(instance, snapshot)} />
 
-      <h4 className="mt-5 mb-1.5 text-sm font-medium">Activity</h4>
+      <h4 className="mt-5 mb-1.5 text-xs font-medium text-muted-foreground">
+        Activity
+      </h4>
       <ActivityTable events={auditEvents} projectId={projectId} stage={stage} />
 
       {supportsSnapshot && (
         <div className="mt-5">
-          <h4 className="text-sm font-medium">Snapshot</h4>
+          <h4 className="text-xs font-medium text-muted-foreground">
+            Snapshot
+          </h4>
           <p className="mt-1 text-xs text-muted-foreground">
             {buildsSnapshot
               ? "Save the files changed since this machine started as a new image. Workspace files stay in the workspace."

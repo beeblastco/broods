@@ -161,7 +161,7 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
   useShortcut("table.create", () => canChange && setInviting(true));
 
   if (members === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -369,7 +369,7 @@ function MemberPanel({
         <DangerZone
           description={
             member.isOwner
-              ? "The owner cannot leave. Delete the organization in Danger Zone instead."
+              ? "The owner cannot leave. Delete the organization in Danger zone instead."
               : "You lose access to its projects. An admin can invite you again."
           }
         >
@@ -682,7 +682,7 @@ function InviteDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1">
-            <Label htmlFor="invite-email" variant="muted" className="text-xs">
+            <Label htmlFor="invite-email" variant="muted">
               Email
             </Label>
             <Input
@@ -695,7 +695,7 @@ function InviteDialog({
           </div>
           {step !== "upgrade" && step !== "billing" && (
             <div className="grid gap-1">
-              <Label htmlFor="invite-role" variant="muted" className="text-xs">
+              <Label htmlFor="invite-role" variant="muted">
                 Role
               </Label>
               <Select

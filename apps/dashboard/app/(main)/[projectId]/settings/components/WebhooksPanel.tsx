@@ -189,7 +189,7 @@ export function WebhooksPanel({
   }
 
   if (agents === undefined && stageId) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
+    return <p className="text-xs text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -263,11 +263,7 @@ export function WebhooksPanel({
                       ? webhook.events
                       : ["all events"]
                     ).map((event) => (
-                      <Badge
-                        key={event}
-                        variant="secondary"
-                        className="text-xs"
-                      >
+                      <Badge key={event} variant="secondary">
                         {event}
                       </Badge>
                     ))}
