@@ -1834,7 +1834,7 @@ export function toolSpanDurationMs(
   return Math.max(0, handlerNowMs - startTimeMs);
 }
 
-function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown): string {
   const rawMessage = toErrorMessage(error);
   // Reaches the end user via reply.onErrorText, so it gets the telemetry secret scrubbing.
   const message = redactSensitiveText(
