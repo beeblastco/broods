@@ -2,10 +2,10 @@ import {
   Box,
   Building2,
   CalendarClock,
-  FolderOpen,
+  Folder,
   LayoutDashboard,
+  Link2,
   Network,
-  Plug,
   Settings,
   UserRound,
   type LucideIcon,
@@ -108,14 +108,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
 
 export const ACCOUNT_NAV_ITEMS: readonly NavItem[] = [
   {
-    icon: FolderOpen,
+    icon: Folder,
     keywords: ["projects"],
     label: "Projects",
     segment: "/projects",
     tabs: [],
   },
   {
-    icon: Plug,
+    icon: Link2,
     keywords: ["connections", "chatgpt", "oauth"],
     label: "Connections",
     segment: "/settings/connections",

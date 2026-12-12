@@ -42,7 +42,7 @@ private def headerValue (request : Json) (name : String) : Json :=
     | none => Json.null
   | _ => Json.null
 
-/-- `createRoute`'s returned handler: health, readiness, then media, account and harness routes. -/
+/-- `createRoute`'s returned handler: health, readiness, the body read, then media, account and harness routes. -/
 def createRouteReturn (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let method := field (field request "$request") "method"
@@ -60,10 +60,18 @@ def createRouteReturn (call : Json) : Prog Json := do
     let ready ← Prog.effect "readinessResponse" [checks]
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [ready, id]
+  let requestId ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+  let body ← Prog.effect "readBody" [request]
+  if field body "refused" != Twin.undefinedJson then
+    let refusal ← if field body "refused" == toJson 503 then
+        Prog.effect "errorResponse" [toJson 503, toJson "Core is busy", Json.mkObj [],
+          Twin.moduleValue call "BUSY_RETRY_HEADERS"]
+      else
+        Prog.effect "errorResponse" [toJson 408, toJson "Request body took too long",
+          Json.mkObj [("code", toJson "request_timeout")]]
+    return ← Prog.effect "withRequestId" [refusal, requestId]
   let coreRequest ← Prog.effect "toCoreRequest"
-    [request, Json.mkObj [("$url", toJson url)], Twin.callArg call 1]
-  let requestId ← Prog.effect "resolveRequestId"
-    [field (field coreRequest "headers") "x-request-id"]
+    [request, Json.mkObj [("$url", toJson url)], Twin.callArg call 1, field body "text"]
   let now ← Prog.effect "Date.now" []
   let deadline := match now, Twin.moduleValue call "requestBudgetMs" with
     | .num a, .num b => Access.Js.floatJson (Access.Js.numFloat a + Access.Js.numFloat b)

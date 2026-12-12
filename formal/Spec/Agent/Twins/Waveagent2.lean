@@ -215,9 +215,13 @@ private def systemTraceAttributes (call : Json) : Prog Json := do
   return obj [("model.system", serialized), ("model.system_part_count", toJson messages.length),
     ("model.system_chars", toJson ((content.map fun s => s.toList.foldl (fun n c => n + if c.toNat > 65535 then 2 else 1) 0).foldl (· + ·) 0))]
 
-private def publishSpan (_call : Json) : Prog Json := do
-  let conn ← Prog.effect "getSharedNatsConn"
-  if truthy conn then Prog.unsupported "observability context is not recorded" else pure Twin.undefinedJson
+private def publishSpan (call : Json) : Prog Json := do
+  let context := Twin.observabilityContext call
+  if ["endpointId", "project", "stage"].all (truthy <| field context ·) then
+    return ← Prog.unsupported
+      "with a full context a connection promise overlaps tracesSubject, so it cannot be read first"
+  let _ ← Prog.effect "getSharedNatsConn"
+  return Twin.undefinedJson
 
 private def applyMessageSendingHook (call : Json) : Prog Json := do
   let mutation ← Prog.effect "hooks.runMutation" [toJson "channel.message.sending",

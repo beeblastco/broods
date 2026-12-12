@@ -4,10 +4,9 @@ import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import type { NodeType } from "@/app/components/canvas/nodeTemplates";
-import type { BaseNodeData } from "@/app/components/node/BaseNode";
 import {
-  agentStatusConfig,
-  statusConfig,
+  NodeStatusLabel,
+  type BaseNodeData,
 } from "@/app/components/node/BaseNode";
 import {
   CONFIG_TAB_BRANCHES,
@@ -30,7 +29,6 @@ import { McpDetailsTab } from "@/app/components/side-panel/McpDetailsTab";
 import { PoliciesTab } from "@/app/components/side-panel/PoliciesTab";
 import { McpTab } from "@/app/components/side-panel/McpTab";
 import { WorkspaceFilesTab } from "@/app/components/side-panel/WorkspaceFilesTab";
-import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Separator } from "@/app/components/ui/separator";
 import {
@@ -39,12 +37,11 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/app/components/ui/tabs";
-import {
-  useAgentHealth,
-  type AgentHealthStatus,
-} from "@/app/hooks/useAgentHealth";
+import { useAgentHealth } from "@/app/hooks/useAgentHealth";
 import { useConnectedAgentConfig } from "@/app/hooks/useConnectedAgentConfig";
+import { useMachineConnection } from "@/app/hooks/useMachineConnection";
 import { useNodeOwnership } from "@/app/hooks/useNodeOwnership";
+import { useNow } from "@/app/hooks/useNow";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
@@ -56,6 +53,13 @@ import {
   type FlatAgentConfig,
 } from "@/app/lib/agentConfigCodec";
 import { applyAgentConfigUpdate } from "@/app/lib/agentConfigOptimistic";
+import { machineState } from "@/app/lib/machineConnection";
+import {
+  enabledMemberStatus,
+  nodeStatus,
+  sandboxMemberStatus,
+  type StatusLabel,
+} from "@/app/lib/memberStatus";
 import { includesSkillRef } from "@/app/lib/skillRefs";
 import { reportPerf } from "@/app/lib/perfReport";
 import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
@@ -69,25 +73,6 @@ import { ArrowLeft, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-
-const nodeStatusBadgeVariant: Record<
-  "running" | "idle" | "error",
-  "success" | "secondary" | "destructive"
-> = {
-  running: "success",
-  idle: "secondary",
-  error: "destructive",
-};
-
-const healthBadgeVariant: Record<
-  AgentHealthStatus,
-  "success" | "warning" | "secondary" | "destructive"
-> = {
-  healthy: "success",
-  deploying: "warning",
-  idle: "secondary",
-  unhealthy: "destructive",
-};
 
 // The back arrow is hidden from md up, where focus() does nothing and the canvas stays reachable.
 function focusWhenShown(element: HTMLButtonElement | null): void {
@@ -127,12 +112,6 @@ interface PanelTab {
   value: string;
   warms?: boolean;
 }
-
-type HeaderStatusBadge = {
-  text: string;
-  color: string;
-  variant: "success" | "warning" | "secondary" | "destructive";
-};
 
 const PANEL_TITLES: Record<NodeType, string> = {
   agent: "Agent",
@@ -281,75 +260,38 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
     return inferProviderFromModelId(agentConfig.modelId ?? "");
   }, [agentConfig]);
-  const headerStatus = useMemo<HeaderStatusBadge | null>(() => {
-    if (isAgent) {
-      const config = agentStatusConfig[healthStatus];
-
-      return {
-        text: config.text,
-        color: config.color,
-        variant: healthBadgeVariant[healthStatus],
-      };
-    }
-
+  const isMachine = isSandbox && nodeData?.config?.provider === "machine";
+  const headerStatus = useMemo<StatusLabel | null>(() => {
+    if (isMcp && mcpServer === undefined) return null;
+    let live: StatusLabel | undefined;
     if (isMcp) {
-      if (!canQueryMcpStatus || mcpServer === undefined) {
-        return {
-          text: "Loading",
-          color: "bg-muted-foreground",
-          variant: "secondary",
-        };
-      }
-
-      const isServerEnabled = !!mcpServer && mcpServer.disabled !== true;
-
-      return {
-        text: isServerEnabled ? "Enabled" : "Disabled",
-        color: isServerEnabled ? "bg-success" : "bg-muted-foreground",
-        variant: isServerEnabled ? "success" : "secondary",
-      };
-    }
-
-    if (!isConnectedToAgent) {
-      return {
-        text: "Not connected",
-        color: "bg-muted-foreground",
-        variant: "secondary",
-      };
-    }
-
-    if (isSkill) {
+      live = enabledMemberStatus(!!mcpServer && mcpServer.disabled !== true);
+    } else if (isSkill && connectedAgentConfig) {
       const skills = readAgentBranch<{ enabled?: boolean; allowed?: string[] }>(
-        connectedAgentConfig as FlatAgentConfig | undefined,
+        connectedAgentConfig as FlatAgentConfig,
         "skills",
       );
       const path = (nodeData?.label ?? "").trim();
-      const enabled =
-        skills.enabled === true && includesSkillRef(skills.allowed, path);
-
-      return {
-        text: enabled ? "Enabled" : "Disabled",
-        color: enabled ? "bg-success" : "bg-destructive",
-        variant: enabled ? "success" : "secondary",
-      };
+      live = enabledMemberStatus(
+        skills.enabled === true && includesSkillRef(skills.allowed, path),
+      );
     }
 
-    const nodeStatus = nodeData?.status ?? "idle";
-
-    return {
-      text: statusConfig[nodeStatus].text,
-      color: statusConfig[nodeStatus].color,
-      variant: nodeStatusBadgeVariant[nodeStatus],
-    };
+    return nodeStatus({
+      agentHealth: healthStatus,
+      connectedToAgent: isConnectedToAgent,
+      live: live,
+      nodeType: nodeType,
+      status: nodeData?.status,
+    });
   }, [
-    isAgent,
     healthStatus,
     isMcp,
-    canQueryMcpStatus,
     mcpServer,
     isConnectedToAgent,
     isSkill,
     connectedAgentConfig,
+    nodeType,
     nodeData?.status,
     nodeData?.label,
   ]);
@@ -660,11 +602,13 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           <h2 className="text-sm font-semibold text-foreground">
             {PANEL_TITLES[nodeType] ?? "Node"}
           </h2>
-          {headerStatus && (
-            <Badge variant={headerStatus.variant}>
-              <span className={`size-1.5 rounded-full ${headerStatus.color}`} />
-              {headerStatus.text}
-            </Badge>
+          {isMachine && nodeData ? (
+            <MachineStatus
+              connectedToAgent={isConnectedToAgent}
+              data={nodeData}
+            />
+          ) : (
+            headerStatus && <NodeStatusLabel status={headerStatus} />
           )}
         </div>
         <IconTooltip label="Close panel">
@@ -986,4 +930,26 @@ function inferProviderFromModelId(modelId: string): AgentProvider {
   }
 
   return "openai";
+}
+
+// Its own component, so only a computer's panel runs the clock, as its canvas card does.
+function MachineStatus({
+  connectedToAgent,
+  data,
+}: {
+  connectedToAgent: boolean;
+  data: BaseNodeData;
+}): React.JSX.Element | null {
+  const connection = useMachineConnection(data.label);
+  const now = useNow();
+  const state =
+    connection === undefined ? undefined : machineState(connection, now);
+  const status = nodeStatus({
+    connectedToAgent: connectedToAgent,
+    live: state && sandboxMemberStatus(data, state),
+    nodeType: "sandbox",
+    status: data.status,
+  });
+
+  return status && <NodeStatusLabel status={status} />;
 }

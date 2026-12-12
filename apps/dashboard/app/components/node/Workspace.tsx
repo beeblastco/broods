@@ -2,17 +2,13 @@
 
 import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
-import {
-  BaseNode,
-  statusConfig,
-  type BaseNodeData,
-} from "@/app/components/node/BaseNode";
+import { BaseNode, type BaseNodeData } from "@/app/components/node/BaseNode";
 import {
   ResourceChip,
   type ChipStatus,
 } from "@/app/components/node/ResourceChip";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
-import { workspaceMemberStatus } from "@/app/lib/memberStatus";
+import { statusConfig, workspaceMemberStatus } from "@/app/lib/memberStatus";
 import { workspaceStateText } from "@broods/convex/model/canvasLayout";
 import type { NodeProps } from "@xyflow/react";
 import { FolderOpen } from "lucide-react";
@@ -41,14 +37,7 @@ export function WorkspaceNode({
         mountable={true}
         nodeId={id}
         nodeType="workspace"
-        status={
-          expanded
-            ? {
-                color: status.color,
-                text: statusConfig[nodeData.status ?? "idle"].text,
-              }
-            : status
-        }
+        status={expanded ? runStatus(nodeData) : status}
       />
     );
   }
@@ -59,14 +48,16 @@ export function WorkspaceNode({
       nodeType="workspace"
       data={nodeData}
       icon={<FolderOpen className="size-3.5" />}
-      // The state line already says mounted, inherited or read-only: show only the run state.
-      liveStatus={{
-        color: status.color,
-        label: statusConfig[nodeData.status ?? "idle"].text,
-      }}
       showSideHandles={true}
     />
   );
+}
+
+// The details line already says mounted, inherited or read-only: show only the run state.
+function runStatus(data: BaseNodeData): ChipStatus {
+  const config = statusConfig[data.status ?? "idle"];
+
+  return { color: config.color, text: config.text };
 }
 
 function workspaceChipStatus(

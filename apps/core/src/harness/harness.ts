@@ -292,7 +292,10 @@ export async function* readAgentFullStream(
         break;
       }
       if (value.type === "raw") continue;
-      yield value;
+      // The SDK's error carries the request body (messages, tools) and response headers.
+      yield value.type === "error" || value.type === "tool-error"
+        ? { ...value, error: errorMessage(value.error) }
+        : value;
     }
   } finally {
     if (drained || abortOnEarlyExit) {
@@ -1834,7 +1837,7 @@ export function toolSpanDurationMs(
   return Math.max(0, handlerNowMs - startTimeMs);
 }
 
-function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown): string {
   const rawMessage = toErrorMessage(error);
   // Reaches the end user via reply.onErrorText, so it gets the telemetry secret scrubbing.
   const message = redactSensitiveText(

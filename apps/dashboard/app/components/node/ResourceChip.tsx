@@ -108,7 +108,9 @@ export function ResourceChip({
         <span className="truncate" title={status.title ?? status.text}>
           {status.text}
         </span>
-        {expanded && networkOn !== undefined && <NetworkBadge on={networkOn} />}
+        {expanded && networkOn !== undefined && (
+          <NetworkBadge nodeType={nodeType} on={networkOn} />
+        )}
       </div>
     </div>
   );

@@ -512,7 +512,9 @@ export function CopilotProvider({
         let drafted: { input: unknown; seed: DockSeed } | undefined;
         for await (const part of stream) {
           const next = answerStep(answer, part, Date.now());
-          const traced = next.trace !== answer.trace;
+          // A step's timings do not mean the agent went back to work.
+          const traced =
+            part.type !== "finish-step" && next.trace !== answer.trace;
           answer = next;
           if (traced) answeredAt = undefined;
           if (part.type === "text-delta") {

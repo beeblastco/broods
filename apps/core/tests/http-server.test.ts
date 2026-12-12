@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, jest } from "bun:test";
 import type { CoreRequest, RequestContext } from "../src/shared/http.ts";
 import { drainInFlight, waitUntil } from "../src/shared/in-flight.ts";
 import {
@@ -24,7 +24,7 @@ async function buildCoreRequest(
     ...(input.body !== undefined ? { body: input.body } : {}),
   });
 
-  return toCoreRequest(request, url, socketAddress);
+  return toCoreRequest(request, url, socketAddress, await request.text());
 }
 
 describe("toCoreRequest", () => {
@@ -268,6 +268,77 @@ describe("createRoute", () => {
 
     expect(response.headers.get("x-request-id")).toBeTruthy();
     expect(response.headers.get("x-request-id")).not.toBe("not a valid id");
+  });
+
+  it("refuses a large body past the in-flight budget, admits a small one, and recovers", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { route, calls } = routeWith({
+      harnessHandler: async (request) => {
+        calls.push("harness");
+        if (request.body.length > 64 * 1024) await gate;
+
+        return new Response("harness");
+      },
+    });
+    const post = (bytes: number): Promise<Response> =>
+      route(
+        new Request("http://127.0.0.1/v1/webhooks/acct/slack", {
+          method: "POST",
+          body: "x".repeat(bytes),
+        }),
+        undefined,
+      );
+    // The server takes 10 MiB a request: twelve of those and one more leave 16 KiB of budget.
+    const mib = 1024 * 1024;
+    const held = [
+      ...Array.from({ length: 12 }, () => post(10 * mib)),
+      post(8 * mib - 16 * 1024),
+    ];
+    while (calls.length < held.length) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    const refused = await post(10 * mib);
+    const small = await post(32 * 1024);
+    const early = {
+      refused: refused.status,
+      small: small.status,
+      calls: calls.length,
+    };
+    // Released first so a failed assert cannot leave the held posts pending.
+    release();
+    await Promise.all(held);
+
+    expect(early).toEqual({ refused: 503, small: 200, calls: 14 });
+    expect(refused.headers.get("retry-after")).toBe("5");
+    expect((await post(10 * mib)).status).toBe(200);
+  });
+
+  it("refuses a body that is still arriving at the read deadline", async () => {
+    jest.useFakeTimers();
+    try {
+      const { route, calls } = routeWith();
+      const response = route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          body: new ReadableStream<Uint8Array>({
+            start: function (controller): void {
+              controller.enqueue(new TextEncoder().encode("{"));
+            },
+          }),
+        }),
+        undefined,
+      );
+      await Promise.resolve();
+      jest.advanceTimersByTime(60_000);
+
+      expect((await response).status).toBe(408);
+      expect(calls).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("turns a handler failure into a stamped 500 envelope", async () => {

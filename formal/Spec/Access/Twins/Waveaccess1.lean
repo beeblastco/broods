@@ -913,7 +913,7 @@ private def toCore (call : Json) : Prog Json := do
   let beforeQuery := (withoutHash.splitOn "?").head!
   let search := Js.dropChars withoutHash (min withoutHash.length (beforeQuery.length + 1))
   let path := "/" ++ String.intercalate "/" (((beforeQuery.splitOn "://").getLast!).splitOn "/" |>.drop 1)
-  let body ← Prog.effect "request.text"
+  let body := Twin.callArg call 3
   let forwarded := lookup "x-forwarded-for"
   let clientIp := if truth forwarded then
       j (((s forwarded).splitOn ",").map Js.trim |>.reverse |>.find? (· != "") |>.getD "")
