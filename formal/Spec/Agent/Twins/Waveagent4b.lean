@@ -278,20 +278,23 @@ def loadHarnessTurnEntries (call : Json) : Prog Json := do
   | _ => Prog.unsupported "a read never finished"
 
 private def appendedEvent (self : Json) (dedupeKeys : Json) (producer : Json) (source : Json)
-    (index : Nat) (message : Json) : Prog (List Json) := do
-  let event ← Prog.effect "createStoredEventFromModelMessage"
+    (index : Nat) (holds : Bool) (message : Json) : Prog (List Json × Bool) := do
+  let created ← Prog.effect "createStoredEventFromModelMessage"
     [message, field self "eventId", producer]
+  let holds := holds || truthy (field created "sensitive")
+  let event := if truthy created && holds then created.setObjVal! "sensitive" (toJson true)
+    else created
   let fromKeys := if isUndef dedupeKeys then undef else (items dedupeKeys).getD index undef
   let dedupeKey := if !isNullish fromKeys then fromKeys
     else if field source "role" == toJson "user" then field source "dedupeKey" else undef
   let toolResultIds ← Prog.effect "this.toolResultIdsOf" [message]
-  if !truthy event then return []
+  if !truthy event then return ([], holds)
   let cursor ← Prog.effect "this.nextCreatedAt"
   let row := Json.mkObj [("cursor", cursor), ("event", event)]
   let row := if isUndef dedupeKey then row else row.setObjVal! "dedupeKey" dedupeKey
   let row := if (items toolResultIds).isEmpty then row
     else row.setObjVal! "toolResultIds" toolResultIds
-  return [row]
+  return ([row], holds)
 
 /-- `Session.storedEvents` -/
 def storedEvents (call : Json) : Prog Json := do
@@ -319,12 +322,18 @@ def storedEvents (call : Json) : Prog Json := do
     if isUndef accountId then pure messages
     else Prog.effect "sealConversationMedia" [messages, accountId]
   let sources := items messages
+  let held := field self "holdsSensitiveContent"
+  let mut holds := truthy held
   let mut rows : List Json := []
   let mut index := 0
   for message in items sealedMessages do
-    let row ← appendedEvent self dedupeKeys producer (sources.getD index undef) index message
+    let (row, next) ←
+      appendedEvent self dedupeKeys producer (sources.getD index undef) index holds message
     rows := rows ++ row
+    holds := next
     index := index + 1
+  if holds && !truthy held then
+    Prog.setState "self.holdsSensitiveContent" (toJson true)
   return arr rows
 
 /-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
@@ -413,11 +422,21 @@ def loadRefreshedSystemPromptParts (call : Json) : Prog Json := do
     [field refreshed "messages", if isNullish ephemeral then arr [] else ephemeral]
   return spread (Json.mkObj [("systemContextSnapshot", refreshed)]) parts
 
+/-- `Session.noteSensitiveEntries` -/
+def noteSensitiveEntries (call : Json) : Prog Json := do
+  let marked := (items (Twin.callArg call 0)).any fun entry =>
+    field (field entry "event") "sensitive" == toJson true
+  if marked then
+    Prog.setChanged "self.holdsSensitiveContent" (thisField call "holdsSensitiveContent")
+      (toJson true)
+  return undef
+
 /-- `Session.compactConversation` -/
 def compactConversation (call : Json) : Prog Json := do
   let config := thisField call "agentConfig"
   if truncated config then return ← Prog.unsupported "agentConfig is cut off in the recording"
   let entries ← Prog.effect "this.loadConversationEntries"
+  let _ ← Prog.effect "this.noteSensitiveEntries" [entries]
   let active ← Prog.effect "projectActiveConversationEntries" [entries]
   let snapshot ← Prog.effect "createSystemContextSnapshot" [entries]
   let identity ← Prog.effect "modelIdentityFromModelConfig" [config]
@@ -800,6 +819,7 @@ def twins : List Spec.Twin :=
   , Twin.traced (stored "Session.storedEvents") storedEvents
   , Twin.traced (stored "Session.buildSystemPromptParts") buildSystemPromptParts
   , Twin.traced (stored "Session.loadRefreshedSystemPromptParts") loadRefreshedSystemPromptParts
+  , Twin.traced (stored "Session.noteSensitiveEntries") noteSensitiveEntries
   , Twin.traced (stored "Session.compactConversation") compactConversation
   , Twin.traced (stored "Session.stepBoundary") stepBoundary
   , Twin.traced (stored "ingestChannelAttachments") ingestChannelAttachments

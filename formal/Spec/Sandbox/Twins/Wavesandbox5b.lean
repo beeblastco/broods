@@ -328,6 +328,7 @@ private def registerProviderTools (call : Json) : Prog Json := do
 private structure McpServer where
   serverId : String
   serverConfig : Json
+  record : Json
   connection : Json
   remoteTools : List Json
 
@@ -386,7 +387,7 @@ private def resolveMcpServer (tools accountId context : Json) (serverId : String
     let remote := (elems tools).filter fun item =>
       !truthy allowed ||
         (elems allowed).any fun name => name.compress == (field item "name").compress
-    return some ⟨serverId, serverConfig, connection, remote⟩
+    return some ⟨serverId, serverConfig, record, connection, remote⟩
   | .threw cause _ =>
     let wrapped := field cause "$error"
     let message := if isUndef wrapped then str cause else str (field wrapped "message")
@@ -446,9 +447,34 @@ private def registerMcpTools (call : Json) : Prog Json := do
         Prog.throwError "Error"
           s!"config.mcp.{server.serverId} model-facing name '{name}' conflicts with another tool"
       | none =>
+        let sensitive ← Prog.effect "sensitiveMcpToolNames"
+          [Json.mkObj [("serverId", toJson server.serverId), ("serverConfig", server.serverConfig),
+            ("record", server.record), ("connection", server.connection),
+            ("remoteTools", .arr server.remoteTools.toArray)]]
+        let held := field context "sensitiveTools"
+        if !isUndef held then
+          let before := elems (field held "$set")
+          let added := (elems sensitive).foldl
+            (fun names name => if names.contains name then names else names ++ [name]) before
+          Prog.setChanged "args.2.sensitiveTools.$set" (field held "$set") (.arr added.toArray)
         for name in names do
           Prog.setChanged s!"args.0.{name}" (field tools name) (field serverTools name)
         pure undef
+
+/-- `sensitiveMcpToolNames`: a listed name the server does not offer hides all its tools. -/
+private def sensitiveMcpToolNames (call : Json) : Prog Json := do
+  let server := Twin.callArg call 0
+  let record := field server "record"
+  let remoteTools := elems (field server "remoteTools")
+  let sensitive := field record "sensitive"
+  let listed := elems sensitive
+  let offered (name : Json) : Bool := remoteTools.any fun remote => field remote "name" == name
+  let hidesAll := jsTrue sensitive || listed.any (!offered ·)
+  let mut names : List Json := []
+  for remote in remoteTools do
+    if hidesAll || listed.contains (field remote "name") then
+      names := names ++ [← Prog.effect "mcpToolName" [field record "name", field remote "name"]]
+  pure (.arr names.toArray)
 
 /-- `availableToolNames`. -/
 private def availableToolNames (call : Json) : Prog Json := do
@@ -644,6 +670,7 @@ def twins : List Spec.Twin :=
      upgradeMachineSocket,
    Twin.traced (toolsSource "index.ts#registerProviderTools") registerProviderTools,
    Twin.traced (toolsSource "index.ts#registerMcpTools") registerMcpTools,
+   Twin.traced (toolsSource "index.ts#sensitiveMcpToolNames") sensitiveMcpToolNames,
    Twin.traced (toolsSource "provider-tool.ts#availableToolNames") availableToolNames,
    Twin.traced (toolsSource "provider-tool.ts#factoryById") factoryById,
    Twin.traced "apps/cloudflare-worker/src/runtime.ts#capped" capped,
