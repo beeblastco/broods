@@ -884,6 +884,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 deploymentApiKey={stageSession ?? deploymentApiKey}
                 agentId={agentConfig?.agentId ?? ""}
                 nodeColor={nodeData?.properties?.color}
+                stageId={stageId}
               />
             </TabsContent>
           )}
