@@ -1,5 +1,8 @@
 {
   "functions": ".",
+  "aiFiles": {
+    "enabled": false
+  },
   "codegen": {
     "staticApi": true
   },

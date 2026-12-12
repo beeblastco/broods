@@ -33,8 +33,8 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@ai-sdk/harness": "1.0.203",
-    "@ai-sdk/provider-utils": "5.0.88"
+    "@ai-sdk/harness": "1.0.208",
+    "@ai-sdk/provider-utils": "5.0.91"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
