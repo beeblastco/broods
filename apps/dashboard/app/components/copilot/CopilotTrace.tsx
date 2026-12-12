@@ -12,10 +12,17 @@ import {
 } from "@/app/components/ui/trace";
 import type { DockToolStep, DockTracePart } from "@/app/lib/dockTrace";
 import { formatDuration } from "@/app/lib/formatTime";
+import dynamic from "next/dynamic";
 import { useMemo, useState } from "react";
 import * as z from "zod/mini";
 
 const MAX_PAYLOAD_CHARS = 4096;
+
+// Heavy (Shiki), so it loads with the first reasoning, not with the page.
+const Streamdown = dynamic(
+  () => import("streamdown").then((m) => m.Streamdown),
+  { ssr: false },
+);
 
 // AI SDK ToolResultOutput: a "content" result and its image part.
 const contentToolOutput = z.looseObject({
@@ -83,13 +90,11 @@ export function CopilotTrace({
           <Trace>
             {trace.map((part) =>
               part.kind === "reasoning" ? (
-                <p
-                  key={part.id}
-                  data-dock-reasoning
-                  className="border-l-2 border-border pl-2 whitespace-pre-wrap text-muted-foreground"
-                >
-                  {part.text}
-                </p>
+                <div key={part.id} data-dock-reasoning className="min-w-0">
+                  <Streamdown className="text-sm text-muted-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_code]:whitespace-pre-wrap [&_code]:wrap-break-word [&_pre]:max-w-full [&_pre]:overflow-x-auto">
+                    {part.text}
+                  </Streamdown>
+                </div>
               ) : (
                 <ToolStep
                   key={part.id}
