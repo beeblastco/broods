@@ -6,6 +6,13 @@ import type { ObservabilitySpanRow } from "../../../packages/broods/src/observab
 import * as actualNats from "../src/shared/nats.ts";
 import * as actualProvider from "../src/harness/provider.ts";
 import * as actualTools from "../src/harness/tools/index.ts";
+import {
+  openTraceContent,
+  sealTraceContent,
+  strictestSensitive,
+  type SensitiveContent,
+  type TraceSealScope,
+} from "../src/harness/trace-content.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 
 const BALANCE = "4242.17-BALANCE";
@@ -18,13 +25,13 @@ const ORIGINAL_ENV = { ...process.env };
 const ORIGINAL_STDOUT_WRITE = process.stdout.write.bind(process.stdout);
 
 interface FakeSession {
-  holdsSensitiveContent: boolean;
+  holdsSensitiveContent: SensitiveContent | false;
   [key: string]: unknown;
 }
 
 const published: { subject: string; data: string }[] = [];
 let stdout = "";
-let sensitiveTools: string[] = [];
+let sensitiveTools: [string, SensitiveContent][] = [];
 let model: MockLanguageModelV4;
 
 await mock.module("../src/shared/nats.ts", () => ({
@@ -51,9 +58,11 @@ await mock.module("../src/harness/provider.ts", () => ({
 await mock.module("../src/harness/tools/index.ts", () => ({
   ...actualTools,
   createTools: async (context: {
-    sensitiveTools?: Set<string>;
+    sensitiveTools?: Map<string, SensitiveContent>;
   }): Promise<ToolSet> => {
-    for (const name of sensitiveTools) context.sensitiveTools?.add(name);
+    for (const [name, mark] of sensitiveTools) {
+      context.sensitiveTools?.set(name, mark);
+    }
 
     return {
       bank__get_balance: tool({
@@ -102,7 +111,7 @@ afterEach((): void => {
 });
 
 it("traces a run as metadata only from its first sensitive call on", async () => {
-  sensitiveTools = ["bank__get_balance"];
+  sensitiveTools = [["bank__get_balance", true]];
   const session = await runTurn(false);
 
   const spans = finalSpans();
@@ -126,6 +135,84 @@ it("traces a run as metadata only from its first sensitive call on", async () =>
   // Every row ever published, running ones and logs included, and stdout.
   expect(published.map((row) => row.data).join("\n")).not.toContain("4242.17");
   expect(stdout).not.toContain("4242.17");
+  // Sealed beside the hash, the text opens only for the span and attribute it was written for.
+  const sealed = String(balance?.attributes?.["tool.output.sealed"]);
+  const scope = sealScope(balance);
+  expect(openTraceContent(scope, "tool.output", sealed)).toContain(BALANCE);
+  expect(openTraceContent(scope, "tool.input", sealed)).toBeNull();
+  expect(
+    openTraceContent(
+      sealScope(echo),
+      "tool.input",
+      String(echo?.attributes?.["tool.input.sealed"]),
+    ),
+  ).toContain("4242.17");
+  expect(steps[2]?.attributes?.["model.input.sealed"]).toMatch(/^aes-256-gcm:/);
+});
+
+it("keeps only the hash once a run calls a hash-only tool", async () => {
+  sensitiveTools = [["bank__get_balance", "hash-only"]];
+  const session = await runTurn(false);
+
+  const spans = finalSpans();
+  expectMetadataOnly(toolSpans(spans)[0]);
+  expect(session.holdsSensitiveContent).toBe("hash-only");
+  const rows = published.map((row) => row.data).join("\n");
+  expect(rows).toContain("hmac-sha256:");
+  // Step 0 opened before the call; nothing recorded after it is sealed.
+  const sealedAfter = spans.filter(
+    (span) =>
+      span.kind !== "model.step" ||
+      span.attributes?.["agent.step_number"] !== 0,
+  );
+  expect(
+    sealedAfter.flatMap((span) =>
+      Object.keys(span.attributes ?? {}).filter((key) =>
+        key.endsWith(".sealed"),
+      ),
+    ),
+  ).toEqual([]);
+});
+
+it("never lowers a hash-only mark to revealable", () => {
+  expect(strictestSensitive(false, true)).toBe(true);
+  expect(strictestSensitive(true, "hash-only")).toBe("hash-only");
+  expect(strictestSensitive("hash-only", true)).toBe("hash-only");
+  expect(strictestSensitive(true, undefined)).toBe(true);
+});
+
+it("opens sealed content only in its own account, span and attribute, and never cut short", () => {
+  process.env.STAGE_TICKET_SECRET = "stage-secret";
+  const scope = {
+    accountId: "acct",
+    project: "project",
+    stage: "dev",
+    traceId: "a".repeat(32),
+    spanId: "b".repeat(16),
+  };
+  const sealed = sealTraceContent(scope, "tool.output", BALANCE);
+
+  expect(openTraceContent(scope, "tool.output", sealed)).toBe(BALANCE);
+  expect(sealed).not.toContain(BALANCE);
+  expect(openTraceContent(scope, "tool.input", sealed)).toBeNull();
+  expect(
+    openTraceContent(
+      { ...scope, spanId: "c".repeat(16) },
+      "tool.output",
+      sealed,
+    ),
+  ).toBeNull();
+  expect(
+    openTraceContent({ ...scope, stage: "production" }, "tool.output", sealed),
+  ).toBeNull();
+  expect(
+    openTraceContent({ ...scope, accountId: "other" }, "tool.output", sealed),
+  ).toBeNull();
+  expect(
+    openTraceContent(scope, "tool.output", sealed.slice(0, -8)),
+  ).toBeNull();
+  process.env.STAGE_TICKET_SECRET = "rotated-secret";
+  expect(openTraceContent(scope, "tool.output", sealed)).toBeNull();
 });
 
 it("leaves a run that calls no sensitive tool unchanged", async () => {
@@ -152,7 +239,7 @@ it("hashes from the start a run whose conversation already holds sensitive conte
 });
 
 it("records a sensitive tool's error as its type and a hash, while the model sees the text", async () => {
-  sensitiveTools = ["bank__find_customer"];
+  sensitiveTools = [["bank__find_customer", true]];
   await runTurn(false, [
     step(toolCall("bank__find_customer", { id: "cus_1" })),
     step(textReply("That customer does not exist.")),
@@ -215,6 +302,12 @@ async function runTurn(
   });
   const session: FakeSession = {
     holdsSensitiveContent: holdsSensitiveContent,
+    markSensitive: (mark: SensitiveContent | false | undefined): void => {
+      session.holdsSensitiveContent = strictestSensitive(
+        session.holdsSensitiveContent,
+        mark,
+      );
+    },
     accountId: "acct",
     agentId: "agent",
     endpointId: "endpoint",
@@ -257,6 +350,16 @@ function expectMetadataOnly(span: ObservabilitySpanRow | undefined): void {
   expect(attributes["tool.output"]).toMatch(/^hmac-sha256:/);
   expect(attributes["tool.state"]).toBe("completed");
   expect(span?.durationMs).toBeGreaterThanOrEqual(0);
+}
+
+function sealScope(span: ObservabilitySpanRow | undefined): TraceSealScope {
+  return {
+    accountId: "acct",
+    project: "project",
+    stage: "dev",
+    traceId: span?.traceId ?? "",
+    spanId: span?.spanId ?? "",
+  };
 }
 
 // The last row published per span: what the dashboard and `broods trace` show.

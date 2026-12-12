@@ -366,8 +366,31 @@ export type AuditLedgerInput = {
     }
 );
 
+export interface TraceRevealInput {
+  accountId: string;
+  projectId?: string;
+  stageId?: string;
+  traceId: string;
+  spanId: string;
+  fields: string[];
+  actor: {
+    kind:
+      | "dashboardUser"
+      | "cli"
+      | "role"
+      | "deployKey"
+      | "apiAccountSecret"
+      | "agent";
+    id?: string;
+  };
+  // Set for a signed-in person: their current permission decides, not the ticket's age.
+  viewerAuthId?: string;
+}
+
 interface AuditLedgerStore {
   append(input: AuditLedgerInput): Promise<void>;
+  // Writes the reveal's audit row and answers whether it is allowed; throws when it could not.
+  recordTraceReveal(input: TraceRevealInput): Promise<boolean>;
 }
 
 export interface Storage {

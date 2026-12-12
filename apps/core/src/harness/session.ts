@@ -96,6 +96,7 @@ import {
 } from "./skills.ts";
 import { bashTargetLines } from "./tools/filesystem-utils.ts";
 import { MEMORY_INDEX_PATH } from "./tools/memory.tool.ts";
+import { strictestSensitive, type SensitiveContent } from "./trace-content.ts";
 
 // Half of Convex's per-mutation caps (16 MiB of arguments, 16,000 written documents).
 const APPEND_EVENT_BYTES = 8 * 1_024 * 1_024;
@@ -145,7 +146,7 @@ export type IngressUserMessage = UserModelMessage & {
   metadata?: unknown;
   dedupeKey?: string;
   // Quotes a sensitive tool's content: stored marked, and the session storing it holds it.
-  sensitive?: true;
+  sensitive?: SensitiveContent;
 };
 
 export type ConversationIngressEvent =
@@ -244,7 +245,7 @@ interface StoredEventBase {
   // Set when the message's keys are stored escaped, see escapedKeys.
   escapedKeys?: true;
   // Written while the conversation held a sensitive tool's content: later runs trace no content.
-  sensitive?: true;
+  sensitive?: SensitiveContent;
 }
 
 interface MessageProducer {
@@ -300,7 +301,7 @@ export interface SessionOptions {
   userConversationKey?: string | undefined;
   /** From the live request's user token only; never stored, so a rebuilt run has none. */
   userCredential?: string | undefined;
-  holdsSensitiveContent?: boolean;
+  holdsSensitiveContent?: SensitiveContent | false;
 }
 
 export interface IngestedChannelEvents {
@@ -325,8 +326,8 @@ export class Session {
   readonly schedule: RunSchedule | undefined;
   readonly principal: Principal | undefined;
   readonly userConversationKey: string | undefined;
-  // Once true, this run traces no content and every event it stores is marked `sensitive`.
-  holdsSensitiveContent: boolean;
+  // Once set, this run traces no plain content and every event it stores carries the mark.
+  holdsSensitiveContent: SensitiveContent | false;
   // A # field, so no JSON.stringify or log of the session carries it.
   readonly #userCredential: string | undefined;
   private readonly agentConfig: AgentConfig;
@@ -937,6 +938,14 @@ export class Session {
     return this.resolvedRuntime?.workspaces ?? [];
   }
 
+  /** Marks the run as holding sensitive content; a hash-only mark is never lowered. */
+  markSensitive(mark: SensitiveContent | false | undefined): void {
+    this.holdsSensitiveContent = strictestSensitive(
+      this.holdsSensitiveContent,
+      mark,
+    );
+  }
+
   /** Records that tool call `toolCallId` handed the model the async tool result `resultId`. */
   recordToolResultRead(toolCallId: string, resultId: string): void {
     this.toolResultReads.set(toolCallId, resultId);
@@ -1444,9 +1453,7 @@ export class Session {
   }
 
   private noteSensitiveEntries(entries: StoredConversationEntry[]): void {
-    if (entries.some(({ event }) => event.sensitive === true)) {
-      this.holdsSensitiveContent = true;
-    }
+    for (const { event } of entries) this.markSensitive(event.sensitive);
   }
 
   private nextCreatedAt(): string {
@@ -1503,10 +1510,10 @@ export class Session {
         this.eventId,
         producer,
       );
-      if (created?.sensitive) this.holdsSensitiveContent = true;
+      this.markSensitive(created?.sensitive);
       const event =
         created && this.holdsSensitiveContent
-          ? { ...created, sensitive: true as const }
+          ? { ...created, sensitive: this.holdsSensitiveContent }
           : created;
       const source = messages[index];
       const dedupeKey =
@@ -1555,7 +1562,7 @@ export function createStoredEventFromModelMessage(
         metadata,
       );
 
-      return event && sensitive ? { ...event, sensitive: true } : event;
+      return event && sensitive ? { ...event, sensitive: sensitive } : event;
     }
     case "assistant":
       return toStoredConversationEvent(

@@ -158,6 +158,10 @@ import { createSandboxExecutor } from "./sandbox/index.ts";
 import { sandboxJobRef } from "./tools/async-status.tool.ts";
 import { hashedErrorText } from "./trace-content.ts";
 import {
+  handleTraceRevealRequest,
+  routesToTraceReveal,
+} from "./trace-reveal.ts";
+import {
   admitRun,
   refundRun,
   planRefusalResponse,
@@ -367,6 +371,9 @@ async function handleRequest(
   }
   if (routesToMcpConnection(event.path)) {
     return handleMcpConnectionRequest(event);
+  }
+  if (routesToTraceReveal(event.path)) {
+    return handleTraceRevealRequest(event);
   }
   if (routesToProtectedResource(normalizePath(event.path))) {
     return handleProtectedResourceRequest();

@@ -116,7 +116,11 @@ export declare const api: {
             members: Array<{ avatarUrl?: string; name: string }>;
             name: string;
             permissions: Array<
-              "keys:read" | "keys:write" | "members:write" | "access:write"
+              | "keys:read"
+              | "keys:write"
+              | "members:write"
+              | "access:write"
+              | "traces:reveal"
             >;
             policyIds: Array<Id<"agentPolicies">>;
             tier: "owner" | "admin" | "member";
@@ -130,7 +134,11 @@ export declare const api: {
             members: Array<{ avatarUrl?: string; name: string }>;
             name: string;
             permissions: Array<
-              "keys:read" | "keys:write" | "members:write" | "access:write"
+              | "keys:read"
+              | "keys:write"
+              | "members:write"
+              | "access:write"
+              | "traces:reveal"
             >;
             policyIds: Array<Id<"agentPolicies">>;
           }
@@ -185,8 +193,14 @@ export declare const api: {
     viewerPermissions: FunctionReference<
       "query",
       "public",
-      { projectId?: Id<"projects"> },
-      Array<"keys:read" | "keys:write" | "members:write" | "access:write">
+      { projectId?: Id<"projects">; stageId?: Id<"stages"> },
+      Array<
+        | "keys:read"
+        | "keys:write"
+        | "members:write"
+        | "access:write"
+        | "traces:reveal"
+      >
     >;
   };
   account: {
@@ -1666,7 +1680,7 @@ export declare const api: {
         projectId: Id<"projects">;
         runtime?: "auto" | "lambda";
         sandbox?: string;
-        sensitive?: boolean | Array<string>;
+        sensitive?: boolean | "hash-only" | Array<string>;
         sha256?: string;
         sourceCode?: string;
         stageId: Id<"stages">;
@@ -3291,7 +3305,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3344,7 +3358,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3392,7 +3406,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3440,7 +3454,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3501,7 +3515,7 @@ export declare const internal: {
             projectId: Id<"projects">;
             runtime?: "auto" | "lambda";
             sandbox?: string;
-            sensitive?: boolean | Array<string>;
+            sensitive?: boolean | "hash-only" | Array<string>;
             sha256?: string;
             sourceCode?: string;
             stageId: Id<"stages">;
@@ -3601,7 +3615,7 @@ export declare const internal: {
           };
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           serverId: string;
           sha256?: string;
           sourceCode?: string;
@@ -5025,6 +5039,44 @@ export declare const internal: {
         },
         Id<"auditEvents">
       >;
+      recordTraceReveal: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: {
+            agentId?: string;
+            chain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
+            email?: string;
+            id?: string;
+            kind:
+              | "dashboardUser"
+              | "apiAccountSecret"
+              | "accountApiKey"
+              | "admin"
+              | "service"
+              | "cli"
+              | "deployKey"
+              | "role"
+              | "agent";
+            name?: string;
+          };
+          fields: Array<string>;
+          projectId?: Id<"projects">;
+          spanId: string;
+          stageId?: Id<"stages">;
+          traceId: string;
+          viewerAuthId?: string;
+        },
+        boolean
+      >;
       verifyChain: FunctionReference<
         "query",
         "internal",
@@ -5851,7 +5903,12 @@ export declare const internal: {
       mintSessionByAccount: FunctionReference<
         "mutation",
         "internal",
-        { accountId: Id<"accounts">; project: string; stage: string },
+        {
+          accountId: Id<"accounts">;
+          authId: string;
+          project: string;
+          stage: string;
+        },
         null | {
           expiresAt: number;
           projectSlug: string;
@@ -6572,7 +6629,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;

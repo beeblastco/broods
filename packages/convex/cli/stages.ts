@@ -232,6 +232,7 @@ export const httpHandle = httpAction(async (ctx, req): Promise<Response> => {
 export const mintSessionByAccount = internalMutation({
   args: {
     accountId: v.id("accounts"),
+    authId: v.string(),
     project: v.string(),
     stage: v.string(),
   },
@@ -253,7 +254,10 @@ export const mintSessionByAccount = internalMutation({
     if (!stage) return null;
 
     // A login token resolves only for an org owner or admin, so it may claim machine sandboxes.
-    return await mintStageSessionTicket(ctx, projectDoc._id, stage._id, true);
+    return await mintStageSessionTicket(ctx, projectDoc._id, stage._id, {
+      sandboxWrite: true,
+      viewer: { kind: "cli", authId: args.authId },
+    });
   },
 });
 
@@ -395,6 +399,7 @@ export const sessionHttpHandle = httpAction(
         internal.cli.stages.mintSessionByAccount,
         {
           accountId: resolved.accountId,
+          authId: resolved.authId,
           project: body.project,
           stage: body.stage,
         },

@@ -34,8 +34,8 @@ export interface McpRecord {
   /** Signed in through /v1/mcp-connections; core sends that connection's token. */
   connected?: boolean;
   allowedTools?: string[];
-  /** Traces keep no content of these tools: all of the server's, or the remote names listed. */
-  sensitive?: boolean | string[];
+  /** Traces seal these tools' content (all, or the listed ones); `hash-only` keeps a hash only. */
+  sensitive?: boolean | string[] | "hash-only";
   disabled?: boolean;
   status: McpStatus;
   createdAt: string;

@@ -35,6 +35,7 @@ import { USER_TOKEN_SECRET_PREFIX } from "../model/userToken";
 import {
   sealStageSessionTicket,
   STAGE_SESSION_TICKET_TTL_MS,
+  type TicketViewer,
 } from "../model/stageSessionTicket";
 
 const PROVISION_ACCOUNT_FIRST =
@@ -194,7 +195,9 @@ export const mintStageSession = mutation({
 
     const stage = await getStageForWrite(ctx, authUser.id, stageId);
     if (!stage || stage.projectId !== projectId) return null;
-    const session = await mintStageSessionTicket(ctx, projectId, stageId);
+    const session = await mintStageSessionTicket(ctx, projectId, stageId, {
+      viewer: { kind: "dashboardUser", authId: authUser.id },
+    });
 
     return session
       ? { token: session.token, expiresAt: session.expiresAt }
@@ -207,7 +210,7 @@ export async function mintStageSessionTicket(
   ctx: QueryCtx,
   projectId: Id<"projects">,
   stageId: Id<"stages">,
-  sandboxWrite = false,
+  grants: { sandboxWrite?: true; viewer?: TicketViewer } = {},
 ): Promise<StageSession | null> {
   const deployment = await activeDeployment(ctx, projectId, stageId);
   if (!deployment) return null;
@@ -221,7 +224,7 @@ export async function mintStageSessionTicket(
       projectSlug: deployment.projectSlug,
       stageId: stageId,
       stageSlug: deployment.stageSlug,
-      ...(sandboxWrite ? { sandboxWrite: true as const } : {}),
+      ...grants,
       expiresAt: expiresAt,
     },
     stageTicketSecret(),

@@ -1463,16 +1463,21 @@ describe("connected MCP servers", () => {
         ] as never;
       },
     });
-    const hidden = async (record: McpRecord): Promise<string[]> => {
+    const marks = async (
+      record: McpRecord,
+    ): Promise<Map<string, true | "hash-only">> => {
       setStorageForTests(storageWithMcp(record));
-      const sensitiveTools = new Set<string>();
+      const sensitiveTools = new Map<string, true | "hash-only">();
       await createTools(
         { ...createToolContext(), sensitiveTools: sensitiveTools },
         { mcp: { [serverId]: {} } },
       );
 
-      return [...sensitiveTools];
+      return sensitiveTools;
     };
+    const hidden = async (record: McpRecord): Promise<string[]> => [
+      ...(await marks(record)).keys(),
+    ];
 
     expect(await hidden(mcpRecord({ sensitive: ["query"] }))).toEqual([
       "search__query",
@@ -1486,6 +1491,14 @@ describe("connected MCP servers", () => {
     expect(await hidden(mcpRecord({ sensitive: ["qeury"] }))).toEqual([
       "search__query",
       "search__status",
+    ]);
+    expect([...(await marks(mcpRecord({ sensitive: "hash-only" })))]).toEqual([
+      ["search__query", "hash-only"],
+      ["search__status", "hash-only"],
+    ]);
+    expect([...(await marks(mcpRecord({ sensitive: true })))]).toEqual([
+      ["search__query", true],
+      ["search__status", true],
     ]);
   });
 
@@ -1810,7 +1823,10 @@ function storageWithCronStore(crons: Partial<Storage["crons"]>): Storage {
     roleSessions: {} as never,
     accountApiKeys: {} as never,
     taskUsage: {} as never,
-    auditLedger: { append: async (): Promise<void> => {} },
+    auditLedger: {
+      append: async (): Promise<void> => {},
+      recordTraceReveal: async (): Promise<boolean> => false,
+    },
   };
 }
 

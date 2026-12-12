@@ -13,6 +13,7 @@ import type { TaskUsageInput } from "../shared/storage.ts";
 import { formatQuestionsText, type RunOpenWork } from "./questions.ts";
 import type { RunSpanTracker } from "./run-spans.ts";
 import type { Session } from "./session.ts";
+import type { TraceAttributes } from "./trace-content.ts";
 import {
   usageTokenTotals,
   type SandboxCpuLedger,
@@ -43,6 +44,8 @@ export interface RunFinalizerInputs {
   modelId: string | undefined;
   taskInput: string;
   serialize: (value: unknown) => string;
+  // Seals the root's hashed content beside it; absent, attributes pass through.
+  seal?: (attributes: TraceAttributes) => TraceAttributes;
   // Turns a redacted error message into what the trace records; the message itself by default.
   recordError?: (error: Error, message: string) => string;
   spans: Pick<RunSpanTracker, "closeOrphans">;
@@ -85,6 +88,10 @@ export function createRunFinalizer(inputs: RunFinalizerInputs): RunFinalizer {
     },
     finalized: (): boolean => settling !== undefined,
   };
+}
+
+function passThrough(attributes: TraceAttributes): TraceAttributes {
+  return attributes;
 }
 
 function rootSpanStatus(
@@ -134,7 +141,7 @@ async function settleRun(
     inputs.stepTiming.attemptAttributes,
   );
   inputs.stepTiming.clear();
-  const attributes: Record<string, string | number | boolean | undefined> = {
+  const attributes = (inputs.seal ?? passThrough)({
     ...inputs.rootAttributes(),
     ...(waitingOn
       ? { "task.state": rootStatus, "task.waiting_on": waitingOn }
@@ -156,7 +163,7 @@ async function settleRun(
     "usage.cached_input_tokens": taskTokens.cachedInputTokens,
     "usage.total_tokens": taskTokens.totalTokens,
     ...inputs.sandboxCpu.typeAttributes(),
-  };
+  });
   const rootSpanRow: ObservabilitySpanRow = {
     traceId: root.traceId,
     spanId: root.spanId,

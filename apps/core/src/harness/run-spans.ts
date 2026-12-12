@@ -7,6 +7,7 @@ import {
 } from "@opentelemetry/api";
 import type { ObservabilitySpanRow } from "../../../../packages/broods/src/observability-contracts.ts";
 import { mintSpanId, observabilityAttributes } from "../shared/otel.ts";
+import type { TraceAttributes } from "./trace-content.ts";
 
 type SpanAttributes = Record<string, string | number | boolean>;
 type ClosingAttributes = Record<string, string | number | boolean | undefined>;
@@ -36,6 +37,8 @@ export interface RunSpanIdentity {
     "endpointId" | "agentId" | "conversationKey"
   >;
   publish: (row: ObservabilitySpanRow) => Promise<void>;
+  // Adds sealed siblings once the span has its id; absent, attributes pass through.
+  seal?: <T extends TraceAttributes>(spanId: string, attributes: T) => T;
 }
 
 // The OTel span always ends before its row publishes, so Tempo never trails the dashboard.
@@ -90,6 +93,8 @@ export function createRunSpanTracker(
 ): RunSpanTracker {
   const scopeAttributes = observabilityAttributes(identity.scope);
   const kept = new Map<TrackedSpanKey, TrackedSpan>();
+  const seal = <T extends TraceAttributes>(spanId: string, attributes: T): T =>
+    identity.seal ? identity.seal(spanId, attributes) : attributes;
 
   // A noop tracer hands out all-zero ids.
   const rowIds = (span: Span): { traceId: string; spanId: string } => {
@@ -121,21 +126,28 @@ export function createRunSpanTracker(
       parentContext,
     );
 
+    const ids = rowIds(otelSpan);
+    const sealed = seal(ids.spanId, attributes);
+    if (sealed !== attributes) otelSpan.setAttributes(sealed);
+
     return {
       otelSpan: otelSpan,
       otelContext: otelTraceApi.setSpan(parentContext, otelSpan),
       name: name,
-      ...rowIds(otelSpan),
+      ...ids,
       parentSpanId: parentSpanId,
       startTimeMs: startTimeMs,
-      attributes: attributes,
+      attributes: sealed,
     };
   };
 
   return {
     close: (tracked, endMs, status, attributes, error): void => {
       const durationMs = endMs - tracked.startTimeMs;
-      const closed = { ...tracked.attributes, ...attributes };
+      const closed = seal(tracked.spanId, {
+        ...tracked.attributes,
+        ...attributes,
+      });
       tracked.otelSpan.setAttributes(
         tracked.name === "tool.call"
           ? {
@@ -253,7 +265,7 @@ export function createRunSpanTracker(
         endpointId: identity.session.endpointId,
         agentId: identity.session.agentId,
         conversationKey: identity.session.conversationKey,
-        attributes: attributes,
+        attributes: tracked.attributes,
       });
 
       return tracked;

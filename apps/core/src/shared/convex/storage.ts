@@ -656,7 +656,7 @@ interface ConvexMcpDoc {
   oauth?: McpOauth;
   connection?: object;
   allowedTools?: string[];
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
   disabled?: boolean;
   status: "active" | "deleted";
   createdAt: number;

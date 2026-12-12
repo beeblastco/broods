@@ -9,6 +9,8 @@ const TRACE_ID_PATTERN = /^(?!0{32}$)[0-9a-f]{32}$/;
 // 16 bytes as base64url: the gateway seals the stream sequence so it shows no gaps.
 const CURSOR_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 const MAX_AGENT_ID_LENGTH = 256;
+// A sensitive run stores `<key>` as a keyed hash and `<key>.sealed` as its encrypted text.
+export const SEALED_SUFFIX = ".sealed";
 
 // DEBUG never rides the live NATS relay: a client sees it only through Loki backfill.
 export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
@@ -47,6 +49,13 @@ export type ObservabilitySpanRow = {
   conversationKey?: string;
   attributes?: Record<string, unknown>;
   error?: string;
+};
+
+/** `POST /v1/traces/{traceId}/reveal`: each sealed field's text, null when it no longer opens. */
+export type TraceRevealResponse = {
+  traceId: string;
+  spanId: string;
+  revealed: Record<string, string | null>;
 };
 
 export type TaskWaitingOn = "question" | "approval" | "subagent" | "tool";
