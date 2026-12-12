@@ -65,6 +65,8 @@ interface UseObservabilityStreamResult<T> {
   hasOlder: boolean;
   loadOlder: () => void;
   newCount: number;
+  /** Rows that arrived after a ranged list loaded, held back until `showNew`. */
+  pending: T[];
   showNew: () => void;
   /** False when the socket is not live, so the caller records no request that never went out. */
   fetchTrace: (traceId: string) => boolean;
@@ -595,6 +597,7 @@ export function useObservabilityStream(
         "spanId" in entry ? entry.traceId : entryKey(entry),
       ),
     ).size,
+    pending: pending,
     showNew: showNew,
     hasOlder: nextTo !== undefined,
     loadOlder: loadOlder,
