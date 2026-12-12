@@ -80,7 +80,7 @@ export function McpToolsTab({
         <Button
           size="sm"
           variant="outline"
-          className="h-7 text-xs"
+          className="h-7"
           disabled={isListing}
           onClick={() => {
             setTools(null);
@@ -209,7 +209,7 @@ function ToolRow({
             {canWrite && (
               <Button
                 size="sm"
-                className="h-7 cursor-pointer text-xs"
+                className="h-7 cursor-pointer"
                 disabled={isRunning}
                 onClick={handleRun}
               >

@@ -93,7 +93,7 @@ export function PermissionsPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (permissions === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
 
   return (

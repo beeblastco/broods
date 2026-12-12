@@ -201,7 +201,7 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
   useShortcut("table.create", () => canWrite && account && setCreating(true));
 
   if (account === undefined || listed === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
   if (listed === null) {
     return (
@@ -1009,7 +1009,7 @@ function ScopedKeyPanel({
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium">API access</h4>
+        <h4 className="text-xs font-medium">API access</h4>
         <div className="flex items-center gap-2">
           {saved === "access" && <Saved />}
           {canWrite ? (

@@ -117,7 +117,7 @@ export function MachinePanel({
       </div>
 
       <div className="mt-5 flex items-baseline justify-between gap-4">
-        <h4 className="text-sm font-medium text-foreground">
+        <h4 className="text-xs font-medium text-foreground">
           On that computer
         </h4>
         <DocsLink href={DOCS_URL}>Machine guide</DocsLink>

@@ -30,7 +30,7 @@ export function ToggleRow({
         {description && (
           <span
             id={`${id}-description`}
-            className="text-2xs text-muted-foreground"
+            className="text-xs text-muted-foreground"
           >
             {description}
           </span>

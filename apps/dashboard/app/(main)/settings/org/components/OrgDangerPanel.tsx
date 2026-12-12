@@ -43,7 +43,7 @@ export function OrgDangerPanel({ org }: Props): React.JSX.Element {
       >
         <div className="flex items-center justify-between gap-6">
           <div>
-            <p className="text-sm font-medium text-foreground">
+            <p className="text-xs font-medium text-foreground">
               Delete organization
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">

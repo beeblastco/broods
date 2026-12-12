@@ -60,10 +60,10 @@ export function SettingsTab({
         <div className="rounded-lg border border-destructive/40 p-4">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold text-destructive">
+              <p className="text-xs font-medium text-destructive">
                 Danger Zone
               </p>
-              <p className="mt-0.5 text-2xs text-muted-foreground">
+              <p className="mt-0.5 text-xs text-muted-foreground">
                 {managedByCode && codeOwner === "api" ? (
                   <>
                     Managed through the account API. Delete it via{" "}
@@ -85,7 +85,7 @@ export function SettingsTab({
             <Button
               variant="destructive"
               size="sm"
-              className="shrink-0 cursor-not-allowed text-xs"
+              className="shrink-0 cursor-not-allowed"
               disabled
             >
               Delete
@@ -96,17 +96,17 @@ export function SettingsTab({
         <div className="rounded-lg border border-destructive/40 p-4">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold text-destructive">
+              <p className="text-xs font-medium text-destructive">
                 Danger Zone
               </p>
-              <p className="mt-0.5 text-2xs text-muted-foreground">
+              <p className="mt-0.5 text-xs text-muted-foreground">
                 {descriptions.summary}
               </p>
             </div>
             <Button
               variant="destructive"
               size="sm"
-              className="shrink-0 text-xs cursor-pointer"
+              className="shrink-0 cursor-pointer"
               onClick={onDelete}
             >
               Delete

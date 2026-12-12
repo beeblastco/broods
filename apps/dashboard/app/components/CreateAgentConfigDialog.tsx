@@ -261,10 +261,16 @@ export function CreateAgentConfigDialog({
             ) : null}
           </div>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={handleClose}>
+            <Button
+              size="sm"
+              type="button"
+              variant="ghost"
+              onClick={handleClose}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
               type="submit"
               disabled={!stageId || pending}
               className={

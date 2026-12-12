@@ -266,6 +266,7 @@ export function CreateProjectDialog({
           </div>
           <DialogFooter>
             <Button
+              size="sm"
               type="button"
               variant="ghost"
               className="cursor-pointer"
@@ -274,6 +275,7 @@ export function CreateProjectDialog({
               Cancel
             </Button>
             <Button
+              size="sm"
               type="submit"
               className="cursor-pointer"
               disabled={!ready || isCreating}

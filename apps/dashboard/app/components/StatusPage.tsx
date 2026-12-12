@@ -37,7 +37,7 @@ export function StatusPage({
       </p>
       <h1 className="text-base font-semibold text-foreground">{title}</h1>
       {(description || ref) && (
-        <p className="max-w-60 text-sm text-muted-foreground">
+        <p className="max-w-60 text-xs text-muted-foreground">
           {description ?? (
             <>
               Ref <code className="font-mono">{ref}</code>

@@ -136,7 +136,7 @@ export function RuntimeKeyView({
 
       <SettingsRow title="Runtime key" description={DESCRIPTION}>
         <KeyRow key={apiKey} apiKey={apiKey} onRotate={onRotate} />
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           <KeyMetaLine meta={meta} />
           {projectId && (
             <>
@@ -197,7 +197,7 @@ function ValueRow({
 }): React.JSX.Element {
   return (
     <div className="grid gap-1">
-      <span className="text-2xs text-muted-foreground">{label}</span>
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
       <div className="flex min-w-0 items-center gap-1">{children}</div>
     </div>
   );
@@ -277,7 +277,7 @@ function ConnectSnippet({
           <CopyButton value={lines(apiKey)} label="snippet" />
         </div>
       </div>
-      <p className="text-2xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         <a
           href={DOCS_URL}
           target="_blank"
@@ -507,7 +507,7 @@ function SigningSecretRow({
           {error}
         </p>
       )}
-      <p className="text-2xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         Keep it on your server. Rotating it voids every token it signed.{" "}
         <a
           href={`${DOCS_URL}#user-tokens`}

@@ -212,7 +212,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
           }
         />
         {actionError && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-xs text-destructive">
             {actionError}
           </p>
         )}
@@ -299,7 +299,7 @@ function PlanTable({
           </TableBody>
         </Table>
       </div>
-      <div className="grid divide-y divide-border text-sm sm:hidden">
+      <div className="grid divide-y divide-border text-xs sm:hidden">
         {PLANS.map((plan) => (
           <div key={plan}>
             <h3 className="px-2 py-2.5 font-medium">
@@ -613,7 +613,7 @@ function NoticeBar({
         notice.tone === "info" && "border-info/40 bg-info/5",
       )}
     >
-      <p className="text-sm text-foreground">{notice.text}</p>
+      <p className="text-xs text-foreground">{notice.text}</p>
       {notice.action && actionable && (
         <Button
           size="sm"

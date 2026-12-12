@@ -390,7 +390,7 @@ export function DetailsTab({
         <Input
           value={editName}
           onChange={(e) => setEditName(e.target.value)}
-          className="h-8 text-sm"
+          className="h-8"
           onBlur={() => save("name", onSaveName())}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing)
@@ -511,7 +511,7 @@ export function DetailsTab({
               {reasoningEnabled && (
                 <ExpandBlock>
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-2xs text-muted-foreground">
+                    <span className="text-xs font-medium text-muted-foreground">
                       Budget tokens{" "}
                       <span className="text-muted-foreground">
                         (Anthropic / MiniMax / Google)
@@ -539,7 +539,7 @@ export function DetailsTab({
                     />
                   </div>
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-2xs text-muted-foreground">
+                    <span className="text-xs font-medium text-muted-foreground">
                       Effort{" "}
                       <span className="text-muted-foreground">
                         (OpenAI / Anthropic)
@@ -576,7 +576,7 @@ export function DetailsTab({
                       </SelectContent>
                     </Select>
                   </div>
-                  <p className="text-2xs text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Set budget for Anthropic/MiniMax/Google, effort for OpenAI.
                     Anthropic honors either.
                   </p>
@@ -607,7 +607,7 @@ export function DetailsTab({
           <UserTokenToggle configId={agentConfig._id} canWrite={canWrite} />
         )}
         <div className="rounded-lg border border-border/70 bg-muted/20 p-3">
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {publicAccess
               ? "This agent is reachable over HTTP/SSE and WebSocket with the stage's runtime key. Select the agent per request with its Agent ID below."
               : "Secured by default. This agent is not publicly accessible. Reach it through an internal endpoint or a channel webhook, or enable public access above."}
@@ -620,7 +620,7 @@ export function DetailsTab({
               <KeyRound className="size-3.5" />
               No runtime key yet
             </span>
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Generate the stage&apos;s key to reveal the endpoint URLs.{" "}
               <code>broods deploy</code> also mints it automatically.
             </p>
@@ -628,7 +628,7 @@ export function DetailsTab({
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 w-fit cursor-pointer text-xs"
+                className="h-8 w-fit cursor-pointer"
                 disabled={isSavingKey}
                 onClick={() => save("access", onGenerateKey?.())}
               >
@@ -661,7 +661,7 @@ export function DetailsTab({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-2xs uppercase tracking-wider text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <Wifi className="size-3" />
                     WebSocket URL
                   </span>
@@ -687,7 +687,7 @@ export function DetailsTab({
                     label="agent ID"
                   />
                 </div>
-                <span className="text-2xs text-muted-foreground">
+                <span className="text-xs text-muted-foreground">
                   Pass this as <code>agentId</code> in the invoke payload.
                 </span>
               </div>
@@ -805,7 +805,7 @@ export function DetailsTab({
                 </span>
                 <span
                   id={`${fieldId}-output-description`}
-                  className="text-2xs text-muted-foreground"
+                  className="text-xs text-muted-foreground"
                 >
                   Import a JSON schema or write one manually
                 </span>

@@ -101,7 +101,7 @@ export function KeysPanel({ projectId, stageId }: Props): React.JSX.Element {
   const keys = useQuery(api.apiKeys.listForProject, { projectId: projectId });
 
   if (keys === undefined) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
+    return <p className="text-xs text-muted-foreground">Loading…</p>;
   }
   if (keys === null) {
     return <NoPermission permission="keys.read" scope="this project" />;
@@ -616,7 +616,7 @@ function RevealedKeyDialog({
     >
       {command && (
         <div className="grid gap-1">
-          <span className="text-2xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             Deploy from CI or a shell with it
           </span>
           <div className="flex items-start gap-1">

@@ -118,7 +118,7 @@ export function PoliciesPanel({
   }
 
   if (policies === undefined && stageId) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
+    return <p className="text-xs text-muted-foreground">Loading…</p>;
   }
   const total = policies?.length ?? 0;
 
@@ -170,7 +170,7 @@ export function PoliciesPanel({
                   <span className="inline-flex items-center gap-1.5">
                     {policy.name}
                     {policy.managedBy === "cli" && (
-                      <span className="rounded border border-border px-1 text-3xs text-muted-foreground uppercase">
+                      <span className="rounded border border-border px-1 text-3xs text-muted-foreground">
                         CLI
                       </span>
                     )}

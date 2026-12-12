@@ -161,7 +161,7 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
   useShortcut("table.create", () => canChange && setInviting(true));
 
   if (members === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
 
   return (

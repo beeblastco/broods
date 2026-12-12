@@ -363,7 +363,7 @@ export function CronDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-7 text-xs cursor-pointer"
+                    className="h-7 cursor-pointer"
                     onClick={() => setScheduleExpression(preset.value)}
                   >
                     {preset.label}
@@ -466,6 +466,7 @@ export function CronDialog({
 
           <DialogFooter>
             <Button
+              size="sm"
               type="button"
               variant="outline"
               className="cursor-pointer"
@@ -475,6 +476,7 @@ export function CronDialog({
               Cancel
             </Button>
             <Button
+              size="sm"
               type="submit"
               className={pending ? "cursor-not-allowed" : "cursor-pointer"}
               disabled={pending}

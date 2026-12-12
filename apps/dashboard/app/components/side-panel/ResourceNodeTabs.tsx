@@ -183,7 +183,7 @@ export function SandboxResourceDetailsTab({
       <div className="flex flex-col gap-3">
         <SectionHeader>Sandbox config</SectionHeader>
         {managedByCode && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Defined in code. Edit the sandbox in your broods project and deploy.
           </p>
         )}
@@ -373,7 +373,7 @@ export function WorkspaceResourceDetailsTab({
             onUpdateNodeData({ mountName: mountName || undefined })
           }
         />
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           The graph writes this node into `config.workspaces[]` for each
           connected agent.
         </p>
@@ -384,7 +384,7 @@ export function WorkspaceResourceDetailsTab({
       <div className="flex flex-col gap-3">
         <SectionHeader>Workspace config</SectionHeader>
         {managedByCode && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Defined in code. Edit the workspace in your broods project and
             deploy.
           </p>
@@ -448,7 +448,7 @@ export function WorkspaceResourceDetailsTab({
             />
             {auth.type === "r2" ? (
               // No R2 editor yet: show it, and never let the select rewrite it.
-              <p className="text-2xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Auth: Cloudflare R2 keys {String(auth.accessKeyId)} and{" "}
                 {String(auth.secretAccessKey)}. Edit them in code or the API.
               </p>
@@ -519,7 +519,7 @@ export function WorkspaceResourceDetailsTab({
         />
         {isolation === "conversation" && (
           <ExpandBlock>
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Every channel attached to this workspace must set `partition`. A
               `conversation` scope mounts a private child folder per thread,
               issue, or PR; a `shared` scope mounts the workspace root.
@@ -527,7 +527,7 @@ export function WorkspaceResourceDetailsTab({
           </ExpandBlock>
         )}
         {disabledFeatures.length > 0 && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {disabledFeatures.map((feature) => feature.label).join(" and ")}{" "}
             {disabledFeatures.length > 1 ? "are" : "is"} switched off in code
             for this workspace. {disabledFeatures.length > 1 ? "Both" : "It"}{" "}
@@ -592,10 +592,10 @@ function StorageTrustFields({
         </div>
       )}
       {trust === undefined && (
-        <p className="text-2xs text-muted-foreground">Loading external id…</p>
+        <p className="text-xs text-muted-foreground">Loading external id…</p>
       )}
       {trust === null && (
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           The external id could not be loaded.
         </p>
       )}
@@ -607,7 +607,7 @@ function StorageTrustFields({
           )}
           {trust.trustPolicy && (
             <div className="flex flex-col gap-1">
-              <span className="text-2xs text-muted-foreground">
+              <span className="text-xs font-medium text-muted-foreground">
                 Role trust policy
               </span>
               <CopyTextarea
@@ -617,7 +617,7 @@ function StorageTrustFields({
               />
             </div>
           )}
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Broods sends this id every time it assumes your role and assigns it
             per account, so no other Broods account can use the role.
           </p>
@@ -670,7 +670,7 @@ function MachineConnectionStatus({
       <code className="rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-2xs text-foreground">
         {machineStartCommand(name, connection)}
       </code>
-      <p className="text-2xs text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         {isRegisteredMachine(connection)
           ? "Run it on that computer if its service stopped; broods machine status there shows more."
           : "Run it on that computer."}{" "}
@@ -721,7 +721,7 @@ function ResourceNameFields({
         <Input
           value={editName}
           onChange={(event) => setEditName(event.target.value)}
-          className="h-8 text-sm"
+          className="h-8"
           onBlur={onSaveName}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing)
@@ -797,7 +797,9 @@ function TextField({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-1">
-      <label className="text-2xs text-muted-foreground">{label}</label>
+      <label className="text-xs font-medium text-muted-foreground">
+        {label}
+      </label>
       <Input
         defaultValue={value}
         placeholder={placeholder}

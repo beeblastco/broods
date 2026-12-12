@@ -58,7 +58,7 @@ export function GitPanel({
   if (status === undefined) {
     return (
       <Section title="Git">
-        <p className="text-sm text-muted-foreground">Loading...</p>
+        <p className="text-xs text-muted-foreground">Loading...</p>
       </Section>
     );
   }
@@ -67,7 +67,7 @@ export function GitPanel({
   if (!status.configured) {
     return (
       <Section title="Git">
-        <p className="text-sm text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           GitHub is not set up on this Broods deployment.
         </p>
       </Section>
@@ -133,7 +133,7 @@ function LinkedRepo({
       title="Git"
       description="A push to a stage's branch deploys it from your GitHub Actions."
     >
-      <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+      <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">
         <dt className="text-muted-foreground">Repository</dt>
         <dd>
           <a

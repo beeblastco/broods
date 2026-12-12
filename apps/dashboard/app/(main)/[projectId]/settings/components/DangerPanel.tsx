@@ -74,7 +74,7 @@ export function DangerPanel({ projectId, stageId }: Props): React.JSX.Element {
         >
           <div className="flex items-center justify-between gap-6">
             <div>
-              <p className="text-sm font-medium text-foreground">
+              <p className="text-xs font-medium text-foreground">
                 Delete {activeStage ? `"${activeStage.name}"` : "this stage"}
               </p>
               <p className="text-xs text-muted-foreground">
@@ -104,7 +104,7 @@ export function DangerPanel({ projectId, stageId }: Props): React.JSX.Element {
         >
           <div className="flex items-center justify-between gap-6">
             <div>
-              <p className="text-sm font-medium text-foreground">
+              <p className="text-xs font-medium text-foreground">
                 Delete this project
               </p>
               <p className="text-xs text-muted-foreground">

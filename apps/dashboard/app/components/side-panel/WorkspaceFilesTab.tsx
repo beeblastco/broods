@@ -838,7 +838,7 @@ export function WorkspaceFilesView({
                   <p className="text-xs font-medium text-foreground/70">
                     No files yet
                   </p>
-                  <p className="text-2xs text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Drop files or folders here, or use the buttons above.
                   </p>
                 </div>

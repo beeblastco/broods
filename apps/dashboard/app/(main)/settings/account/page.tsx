@@ -59,7 +59,7 @@ function AccountDangerPanel(): React.JSX.Element {
         <div className="grid gap-4">
           {effectiveDeletionAt ? (
             <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3">
-              <p className="text-sm text-foreground">
+              <p className="text-xs text-foreground">
                 Account deletion scheduled for{" "}
                 <span className="font-medium">
                   {new Date(effectiveDeletionAt).toLocaleString()}
@@ -74,7 +74,7 @@ function AccountDangerPanel(): React.JSX.Element {
           ) : (
             <div className="flex items-center justify-between gap-6">
               <div>
-                <p className="text-sm font-medium text-foreground">
+                <p className="text-xs font-medium text-foreground">
                   Delete account
                 </p>
                 <p className="text-xs text-muted-foreground">

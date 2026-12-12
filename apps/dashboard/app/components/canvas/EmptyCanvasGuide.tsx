@@ -16,7 +16,7 @@ export function EmptyCanvasGuide({
         ref={ref}
         className="pointer-events-auto flex w-72 flex-col rounded-xl border border-border bg-card p-1"
       >
-        <h3 className="mb-1 mt-3 px-3 text-sm font-medium text-foreground/80">
+        <h3 className="mb-1 mt-3 px-3 text-xs font-medium text-foreground/80">
           Create your first agent service
         </h3>
         <p className="mb-4 px-3 text-xs text-muted-foreground">Pick a source</p>

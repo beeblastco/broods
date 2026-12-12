@@ -518,7 +518,7 @@ export function ChannelsSection({
     <>
       <div className="flex flex-col gap-3">
         <SectionHeader>Channels</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Inbound triggers the agent replies on. Secrets accept{" "}
           <code className="rounded bg-muted px-1">${"{ENV}"}</code>{" "}
           placeholders.
@@ -534,7 +534,7 @@ export function ChannelsSection({
                 {channel.label}
               </span>
               <button
-                className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-destructive"
+                className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-destructive"
                 onClick={() => setDeletingChannel(channel)}
                 title={`Remove ${channel.label}`}
               >
@@ -553,7 +553,7 @@ export function ChannelsSection({
 
               return (
                 <div key={field.key} className="flex flex-col gap-1">
-                  <span className="text-2xs text-muted-foreground">
+                  <span className="text-xs font-medium text-muted-foreground">
                     {field.label}
                     {field.required && (
                       <span className="text-destructive"> *</span>

@@ -28,13 +28,13 @@ import { toErrorMessage } from "@/app/lib/errors";
 function ObservabilityLoading(): React.JSX.Element {
   return (
     <div className="flex h-full min-h-64 items-center justify-center">
-      <p className="text-sm text-muted-foreground">Loading…</p>
+      <p className="text-xs text-muted-foreground">Loading…</p>
     </div>
   );
 }
 
 function ColumnLoading(): React.JSX.Element {
-  return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return <p className="text-xs text-muted-foreground">Loading…</p>;
 }
 
 const TracingPanel = lazyComponent(loadTracingPanel, ObservabilityLoading);
@@ -146,7 +146,7 @@ export function DashboardPage(): React.JSX.Element {
   if (project === null) {
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-muted-foreground">Project not found.</p>
+        <p className="text-xs text-muted-foreground">Project not found.</p>
       </div>
     );
   }
@@ -158,7 +158,7 @@ export function DashboardPage(): React.JSX.Element {
       ? "max-w-2xl"
       : isObservabilityTab
         ? "max-w-none"
-        : "max-w-7xl";
+        : "max-w-6xl";
 
   const keyResolving =
     Boolean(activeStageId) &&
@@ -222,7 +222,7 @@ export function DashboardPage(): React.JSX.Element {
         ) : activeStageId && revealedKey === undefined ? (
           <ColumnLoading />
         ) : observabilityApiKey ? (
-          <p className="text-sm text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Only an org admin can reveal the runtime key.
           </p>
         ) : (

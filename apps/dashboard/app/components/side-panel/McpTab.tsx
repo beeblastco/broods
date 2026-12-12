@@ -225,7 +225,7 @@ export function McpTab({
           <Button
             size="sm"
             variant="outline"
-            className="h-8 text-xs"
+            className="h-8"
             onClick={() => fileInputRef.current?.click()}
           >
             Choose file
@@ -288,7 +288,7 @@ export function McpTab({
           variant="code"
           className="resize-y"
         />
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Credential headers must reference an account env var like{" "}
           <code>{"${NAME}"}</code>; it resolves at agent sync, never stored
           here.
@@ -303,7 +303,7 @@ export function McpTab({
             <Button
               size="sm"
               variant="outline"
-              className="h-8 text-xs"
+              className="h-8"
               disabled={isFormatting || isSaving}
               onClick={handleFormat}
             >
@@ -312,7 +312,7 @@ export function McpTab({
             <Button
               size="sm"
               variant="outline"
-              className="h-8 text-xs"
+              className="h-8"
               disabled={isFormatting || isSaving}
               onClick={() => fileInputRef.current?.click()}
             >
@@ -323,7 +323,7 @@ export function McpTab({
         {canWrite && (
           <Button
             size="sm"
-            className="h-8 cursor-pointer text-xs"
+            className="h-8 cursor-pointer"
             disabled={isSaving || isFormatting}
             onClick={handleSave}
           >
@@ -449,7 +449,7 @@ function TransportToggle({
       <Button
         size="sm"
         variant={active === "hosted" ? "default" : "outline"}
-        className="h-8 text-xs"
+        className="h-8"
         onClick={() => onChange("hosted")}
       >
         Hosted
@@ -457,7 +457,7 @@ function TransportToggle({
       <Button
         size="sm"
         variant={active === "http" ? "default" : "outline"}
-        className="h-8 text-xs"
+        className="h-8"
         onClick={() => onChange("http")}
       >
         External URL

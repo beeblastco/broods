@@ -136,7 +136,7 @@ export function UsageTraceRail({
         />
       ))}
       {result?.truncated && (
-        <p className="px-3 py-2 text-2xs text-muted-foreground">
+        <p className="px-3 py-2 text-xs text-muted-foreground">
           Some tasks in this bin are not listed.
         </p>
       )}

@@ -50,7 +50,7 @@ export function PoliciesTab({
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-xs font-semibold">Policies</h3>
+        <h3 className="text-xs font-medium text-muted-foreground">Policies</h3>
         {onUpdatePolicyConfig && attachable.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger

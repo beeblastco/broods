@@ -100,7 +100,7 @@ export function RolesPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (roles === undefined || policies === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -282,7 +282,7 @@ function RolePanel({
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium">Policies</h4>
+        <h4 className="text-xs font-medium">Policies</h4>
         {editable && (
           <AttachPolicy
             policies={policies}
@@ -348,7 +348,9 @@ function RolePanel({
         </DataTable>
       )}
 
-      <h4 className="mt-5 mb-1.5 text-sm font-medium">Pages</h4>
+      <h4 className="mt-5 mb-1.5 text-xs font-medium text-muted-foreground">
+        Pages
+      </h4>
       <p className="mb-1.5 text-xs text-muted-foreground">
         What a member with this role may do in the dashboard.
       </p>

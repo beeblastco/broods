@@ -113,7 +113,7 @@ export function SkillDetailsTab({
       <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
         <div className="flex flex-col gap-1">
           <SectionHeader>How do you want to add this skill?</SectionHeader>
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Choose a source for this skill node.
           </p>
         </div>
@@ -149,7 +149,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>File upload</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -161,7 +161,7 @@ export function SkillDetailsTab({
             <p className="text-xs font-medium text-foreground/80">
               Upload skill files in the Files tab
             </p>
-            <p className="mt-1 text-2xs text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               Switch to the{" "}
               <span className="font-medium text-foreground/60">Files</span> tab
               to upload your skill bundle. Add a{" "}
@@ -172,7 +172,7 @@ export function SkillDetailsTab({
           {path && (
             <>
               <SectionHeader>Skill path</SectionHeader>
-              <p className="text-2xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Set after publishing. Format:{" "}
                 <code className="rounded bg-muted px-1">
                   accountId/skill-name
@@ -200,7 +200,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>Import from GitHub</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -224,7 +224,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>Quick create</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -264,7 +264,7 @@ export function SkillDetailsTab({
           onCheckedChange={setActive}
         />
         {!disabled && !path && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Set the skill path above before enabling.
           </p>
         )}
@@ -315,7 +315,7 @@ function GithubForm({
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <SectionHeader>GitHub URL</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Format:{" "}
           <code className="rounded bg-muted px-1">
             https://github.com/&#123;owner&#125;/&#123;repo&#125;/tree/&#123;ref&#125;/&#123;path&#125;
@@ -331,7 +331,7 @@ function GithubForm({
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Account key</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Your account key (starts with{" "}
           <code className="rounded bg-muted px-1">bask_</code>). Saved in
           session only.
@@ -358,7 +358,7 @@ function GithubForm({
       {canWrite && (
         <Button
           size="sm"
-          className="h-8 cursor-pointer text-xs"
+          className="h-8 cursor-pointer"
           disabled={!url.trim() || !token.trim() || status.type === "busy"}
           onClick={() => void handleImport()}
         >
@@ -427,7 +427,7 @@ function JsonForm({
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Skill name</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Lowercase letters, numbers, and hyphens. Max 64 characters.
         </p>
         <Input
@@ -448,7 +448,7 @@ function JsonForm({
           </p>
         )}
         {isUpdate && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Name cannot be changed after creation. Use &ldquo;Change&rdquo; to
             start over.
           </p>
@@ -467,7 +467,7 @@ function JsonForm({
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Instructions (SKILL.md)</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Markdown content that tells the agent how to apply this skill.
         </p>
         <Textarea
@@ -480,7 +480,7 @@ function JsonForm({
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Account key</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Your account key. Saved in session only.
         </p>
         <SecretInput
@@ -511,7 +511,7 @@ function JsonForm({
       {canWrite && (
         <Button
           size="sm"
-          className="h-8 cursor-pointer text-xs"
+          className="h-8 cursor-pointer"
           disabled={!canSubmit}
           onClick={() => void handleSubmit()}
         >
@@ -546,7 +546,7 @@ function SourceCard({
         <span className="text-muted-foreground">{icon}</span>
         <span className="text-xs font-medium text-foreground">{title}</span>
       </div>
-      <p className="text-2xs text-muted-foreground">{description}</p>
+      <p className="text-xs text-muted-foreground">{description}</p>
     </button>
   );
 }

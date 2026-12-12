@@ -124,7 +124,7 @@ export function OrgPoliciesPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (policies === undefined) {
-    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -292,7 +292,7 @@ function PolicyPanel({
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium">Rules</h4>
+        <h4 className="text-xs font-medium">Rules</h4>
         {editable && (
           <Button
             variant="outline"
@@ -717,7 +717,7 @@ function AddRuleDialog({
                 className="font-mono text-xs"
               />
             </div>
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Attributes available: agent.public, agent.name, stage.kind,
               sandbox.provider.
             </p>

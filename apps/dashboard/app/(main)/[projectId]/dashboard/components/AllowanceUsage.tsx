@@ -98,7 +98,7 @@ export function AllowanceView({
   onMonthChange: (month: string) => void;
 }): React.JSX.Element {
   return (
-    <section className="grid min-w-0 gap-3 *:min-w-0">
+    <section className="grid min-w-0 gap-4 *:min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex items-baseline gap-2">
           <h2 className="text-sm font-semibold text-foreground">Resources</h2>
@@ -149,7 +149,7 @@ export function AllowanceView({
       {budget === undefined ? (
         <Skeleton className="h-96 rounded-lg" />
       ) : budget === null ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           No account in this organization yet.
         </p>
       ) : (
@@ -490,7 +490,7 @@ function ProjectsTable({
   });
 
   return (
-    <section className="grid gap-3">
+    <section className="grid gap-4">
       <h3 className="text-sm font-semibold text-foreground">By project</h3>
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <Table>

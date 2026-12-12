@@ -170,7 +170,7 @@ export function EnvironmentVariablesPanel({
   }
 
   if (variables === undefined && stageId) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
+    return <p className="text-xs text-muted-foreground">Loading…</p>;
   }
   const total = variables?.length ?? 0;
 

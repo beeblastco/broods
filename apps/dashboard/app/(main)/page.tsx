@@ -96,7 +96,7 @@ export default function HomePage(): React.JSX.Element {
 
   return (
     <div className="flex h-full w-full items-center justify-center bg-background">
-      <p className="text-sm text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         {currentUser && !currentUser.activeOrgId
           ? "Setting up your workspace…"
           : "Opening your project…"}

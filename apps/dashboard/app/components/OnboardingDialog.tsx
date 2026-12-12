@@ -58,7 +58,7 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
 
         <div key={step} className="min-h-36 min-w-0 motion-panel">
           {step === 0 && (
-            <div className="grid gap-3 text-sm leading-relaxed text-muted-foreground">
+            <div className="grid gap-3 text-xs leading-relaxed text-muted-foreground">
               <p>
                 Broods runs agents as configuration: declare agents, workspaces,
                 and crons in a <Mono>broods/</Mono> folder, and the platform

@@ -143,7 +143,7 @@ export function MainShell({
       <>
         <PerfReporter />
         <div className="flex h-dvh w-full items-center justify-center bg-background">
-          <p className="text-sm text-muted-foreground">Loading...</p>
+          <p className="text-xs text-muted-foreground">Loading...</p>
         </div>
       </>
     ) : null;

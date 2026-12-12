@@ -657,11 +657,11 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           >
             <ArrowLeft className="size-4" />
           </Button>
-          <h2 className="text-sm font-medium text-foreground">
+          <h2 className="text-sm font-semibold text-foreground">
             {PANEL_TITLES[nodeType] ?? "Node"}
           </h2>
           {headerStatus && (
-            <Badge variant={headerStatus.variant} className="text-3xs">
+            <Badge variant={headerStatus.variant}>
               <span className={`size-1.5 rounded-full ${headerStatus.color}`} />
               {headerStatus.text}
             </Badge>
@@ -683,7 +683,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
       {isCodeManaged && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-sm text-warning">
+          <p className="text-xs text-warning">
             {codeOwner === "api"
               ? "Managed through the account API, edits re-sync on every API write, delete is locked."
               : "Managed by broods packages, edits sync on deploy, delete is locked."}
@@ -693,7 +693,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
       {isAgent && agentConfigId && agentConfig === null && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-sm text-warning">
+          <p className="text-xs text-warning">
             This agent&apos;s configuration is gone. Deploy the agent again, or
             delete the node in Settings.
           </p>
@@ -702,7 +702,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
       {collidesWithCode && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-sm text-warning">
+          <p className="text-xs text-warning">
             Name matches a code-managed {nodeType}, next deploy overwrites this.
             Rename to keep it.
           </p>
