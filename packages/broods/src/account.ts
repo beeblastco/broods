@@ -301,7 +301,7 @@ export interface AccountMcp {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
   disabled: boolean;
   status: string;
   createdAt: string;
@@ -322,7 +322,7 @@ export interface CreateMcpInput {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
   runtime?: McpRuntime;
 }
 
@@ -338,7 +338,7 @@ export interface UpdateMcpInput {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
   runtime?: McpRuntime;
   disabled?: boolean;
 }
@@ -551,15 +551,46 @@ export class BroodsAccountClient {
     return entries.map(logLine);
   }
 
-  async readTrace(scope: StageScope, traceId: string): Promise<TraceStep[]> {
-    const { fetchObservabilityTrace } = await observabilityClient();
-
-    return traceSteps(
-      await fetchObservabilityTrace(
-        await this.openObservabilitySession(scope.project, scope.stage),
-        traceId,
-      ),
+  /** With `reveal`, core opens sensitive content for a permitted login and audits each step. */
+  async readTrace(
+    scope: StageScope,
+    traceId: string,
+    options: { reveal?: boolean } = {},
+  ): Promise<TraceStep[]> {
+    const {
+      fetchObservabilityTrace,
+      revealObservabilityTrace,
+      TraceRevealRefusedError,
+    } = await observabilityClient();
+    const spans = await fetchObservabilityTrace(
+      await this.openObservabilitySession(scope.project, scope.stage),
+      traceId,
     );
+    if (!options.reveal) return traceSteps(spans);
+    // A lent or role credential cannot open a stage session, so it cannot reveal either.
+    const session = await this.request<{ token: string }>(
+      "POST",
+      "/v1/account/stage-session",
+      { project: scope.project, stage: scope.stage },
+    ).catch((error: unknown): never => {
+      if (error instanceof BroodsAccountApiError && error.status === 401)
+        throw new TraceRevealRefusedError(
+          `You can't see sensitive trace content in project ${scope.project} (stage ${scope.stage}). Ask an owner or admin for "See sensitive trace content".`,
+        );
+      throw error;
+    });
+    if (!session)
+      throw new Error("This Broods server cannot open a stage session.");
+    const opened = await revealObservabilityTrace(
+      {
+        baseUrl: this.baseUrl,
+        credential: async (): Promise<string> => session.token,
+      },
+      traceId,
+      spans,
+    );
+
+    return traceSteps(opened.spans);
   }
 
   async listRuns(

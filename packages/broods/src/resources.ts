@@ -164,11 +164,12 @@ export interface McpDefinitionConfig {
   };
   allowedTools?: string[];
   /**
-   * Keep this server's tool data out of traces: `true` for every tool, or the tool names listed.
+   * Keep this server's tool data out of plain traces: `true` for every tool, or the names listed.
    * Once a run calls one, its traces from then on, and every later run of the conversation,
-   * keep names, timings, tokens and errors, with each input and output replaced by a keyed hash.
+   * replace each input and output with a keyed hash and an encrypted copy that only people
+   * allowed "See sensitive trace content" can reveal. `"hash-only"` keeps the hash alone.
    */
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
 }
 
 export type ChannelType =

@@ -760,14 +760,22 @@ export function registerObservability(
   server.registerTool(
     "read-trace",
     {
-      description: `One run's model steps and tool calls in order, with status, duration, tokens and errors. ${UNTRUSTED}`,
+      description: `One run's model steps and tool calls in order, with status, duration, tokens and errors. A run that called a sensitive tool shows hashes; reveal shows the text to owners, admins and roles allowed "See sensitive trace content", and writes an audit row per step. ${UNTRUSTED}`,
       annotations: READ_ONLY,
-      inputSchema: { traceId: z.string().min(1), ...SCOPE_FIELDS },
+      inputSchema: {
+        traceId: z.string().min(1),
+        reveal: z.boolean().optional(),
+        ...SCOPE_FIELDS,
+      },
     },
-    async ({ project, stage, traceId }): Promise<CallToolResult> =>
+    async ({ project, reveal, stage, traceId }): Promise<CallToolResult> =>
       await attempt(
         async (): Promise<unknown> =>
-          await login.readTrace(scopeOf(project, stage), traceId),
+          await login.readTrace(
+            scopeOf(project, stage),
+            traceId,
+            reveal ? { reveal: true } : {},
+          ),
       ),
   );
 
