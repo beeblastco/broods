@@ -10,6 +10,8 @@ import {
 } from "@broods/convex/model/sandboxRules";
 import { isWorkspaceIsolation } from "@broods/convex/model/workspaceIsolation";
 import {
+  CodeSetLock,
+  CodeSetRow,
   ExpandBlock,
   ToggleRow,
 } from "@/app/components/side-panel/ConfigControls";
@@ -169,6 +171,7 @@ export function SandboxResourceDetailsTab({
       <ResourceNameFields
         editName={editName}
         setEditName={setEditName}
+        locked={managedByCode}
         onSaveName={onSaveName}
         resourceId={data.resourceId ?? ""}
         resourceIdLabel="Sandbox id"
@@ -182,14 +185,9 @@ export function SandboxResourceDetailsTab({
 
       <div className="flex flex-col gap-3">
         <SectionHeader>Sandbox config</SectionHeader>
-        {managedByCode && (
-          <p className="text-2xs text-muted-foreground">
-            Defined in code. Edit the sandbox in your broods project and deploy.
-          </p>
-        )}
         <SelectField
           label="Provider"
-          disabled={managedByCode}
+          locked={managedByCode}
           value={provider}
           onValueChange={setProvider}
           options={[
@@ -204,7 +202,7 @@ export function SandboxResourceDetailsTab({
         {provider === "lambda" && (
           <SelectField
             label="Image"
-            disabled={managedByCode}
+            locked={managedByCode}
             value={typeof config.image === "string" ? config.image : "default"}
             onValueChange={(image) =>
               setConfig({
@@ -226,7 +224,7 @@ export function SandboxResourceDetailsTab({
         {hasSnapshots && (
           <SelectField
             label="Snapshot"
-            disabled={managedByCode}
+            locked={managedByCode}
             value={snapshot ?? "none"}
             onValueChange={(next) =>
               setConfig({
@@ -242,7 +240,7 @@ export function SandboxResourceDetailsTab({
         )}
         <SelectField
           label="Permission mode"
-          disabled={managedByCode}
+          locked={managedByCode}
           value={
             typeof config.permissionMode === "string"
               ? config.permissionMode
@@ -264,7 +262,7 @@ export function SandboxResourceDetailsTab({
             <ToggleRow
               label="Internet"
               description="Allow public network access from the sandbox."
-              disabled={managedByCode}
+              locked={managedByCode}
               checked={
                 network.mode === "allow-all" || network.mode === "restricted"
               }
@@ -284,7 +282,7 @@ export function SandboxResourceDetailsTab({
             <ToggleRow
               label="Persistent"
               description="Reserve a long-lived sandbox per workspace namespace."
-              disabled={managedByCode}
+              locked={managedByCode}
               checked={config.persistent === true}
               onCheckedChange={(persistent) =>
                 setConfig({ persistent: persistent ? true : undefined })
@@ -352,6 +350,7 @@ export function WorkspaceResourceDetailsTab({
       <ResourceNameFields
         editName={editName}
         setEditName={setEditName}
+        locked={managedByCode}
         onSaveName={onSaveName}
         resourceId={data.resourceId ?? ""}
         resourceIdLabel="Workspace id"
@@ -383,12 +382,6 @@ export function WorkspaceResourceDetailsTab({
 
       <div className="flex flex-col gap-3">
         <SectionHeader>Workspace config</SectionHeader>
-        {managedByCode && (
-          <p className="text-2xs text-muted-foreground">
-            Defined in code. Edit the workspace in your broods project and
-            deploy.
-          </p>
-        )}
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-medium text-foreground">Storage</span>
           <Select items={{ s3: "S3-compatible" }} value="s3" disabled>
@@ -403,7 +396,7 @@ export function WorkspaceResourceDetailsTab({
         <ToggleRow
           label="Bring your own bucket"
           description="Mount your S3 bucket instead of the managed one."
-          disabled={managedByCode}
+          locked={managedByCode}
           checked={ownBucket}
           onCheckedChange={(own) => {
             setOwnBucket(own);
@@ -416,21 +409,21 @@ export function WorkspaceResourceDetailsTab({
           <ExpandBlock>
             <TextField
               label="Bucket"
-              disabled={managedByCode}
+              locked={managedByCode}
               value={typeof storage.bucket === "string" ? storage.bucket : ""}
               placeholder="my-workspace-bucket"
               onCommit={(bucket) => setStorage({ bucket: bucket || undefined })}
             />
             <TextField
               label="Region"
-              disabled={managedByCode}
+              locked={managedByCode}
               value={typeof storage.region === "string" ? storage.region : ""}
               placeholder="eu-west-1"
               onCommit={(region) => setStorage({ region: region || undefined })}
             />
             <TextField
               label="Endpoint"
-              disabled={managedByCode}
+              locked={managedByCode}
               value={
                 typeof storage.endpoint === "string" ? storage.endpoint : ""
               }
@@ -441,7 +434,7 @@ export function WorkspaceResourceDetailsTab({
             />
             <TextField
               label="Prefix"
-              disabled={managedByCode}
+              locked={managedByCode}
               value={typeof storage.prefix === "string" ? storage.prefix : ""}
               placeholder="teams/support"
               onCommit={(prefix) => setStorage({ prefix: prefix || undefined })}
@@ -455,7 +448,7 @@ export function WorkspaceResourceDetailsTab({
             ) : (
               <SelectField
                 label="Auth"
-                disabled={managedByCode}
+                locked={managedByCode}
                 value={auth.type === "assumeRole" ? "assumeRole" : "managed"}
                 onValueChange={(type) =>
                   setStorage({
@@ -481,7 +474,7 @@ export function WorkspaceResourceDetailsTab({
               <ExpandBlock>
                 <TextField
                   label="Role ARN"
-                  disabled={managedByCode}
+                  locked={managedByCode}
                   value={typeof auth.roleArn === "string" ? auth.roleArn : ""}
                   placeholder="arn:aws:iam::123456789012:role/BroodsWorkspace"
                   // Rebuilt, not spread: a stored customer externalId is refused now.
@@ -511,7 +504,7 @@ export function WorkspaceResourceDetailsTab({
         <ToggleRow
           label="Isolation"
           description="Split the filesystem per conversation instead of sharing one root."
-          disabled={managedByCode}
+          locked={managedByCode}
           checked={isolation !== undefined}
           onCheckedChange={(checked) =>
             setConfig({ isolation: checked ? "conversation" : undefined })
@@ -700,6 +693,7 @@ function mergeDropping(
 function ResourceNameFields({
   editName,
   setEditName,
+  locked,
   onSaveName,
   resourceId,
   resourceIdLabel,
@@ -708,6 +702,7 @@ function ResourceNameFields({
 }: {
   editName: string;
   setEditName: (name: string) => void;
+  locked: boolean;
   onSaveName: () => void;
   resourceId: string;
   resourceIdLabel: string;
@@ -716,11 +711,12 @@ function ResourceNameFields({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Name</SectionHeader>
+      <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+        <SectionHeader locked={locked}>Name</SectionHeader>
         <Input
           value={editName}
           onChange={(event) => setEditName(event.target.value)}
+          disabled={locked}
           className="h-8 text-sm"
           onBlur={onSaveName}
           onKeyDown={(event) => {
@@ -728,7 +724,7 @@ function ResourceNameFields({
               onSaveName();
           }}
         />
-      </div>
+      </CodeSetRow>
       <TextField
         label={resourceIdLabel}
         value={resourceId}
@@ -744,21 +740,27 @@ function SelectField({
   value,
   onValueChange,
   options,
-  disabled,
+  locked = false,
 }: {
   label: string;
   value: string;
   onValueChange: (value: string) => void;
   options: Array<{ value: string; label: string }>;
-  disabled?: boolean;
+  locked?: boolean;
 }): React.JSX.Element {
   return (
-    <div className="flex items-center justify-between gap-3">
-      <span className="text-xs font-medium text-foreground">{label}</span>
+    <CodeSetRow
+      locked={locked}
+      className="flex items-center justify-between gap-3"
+    >
+      <span className="flex items-center gap-1 text-xs font-medium text-foreground">
+        {label}
+        {locked && <CodeSetLock />}
+      </span>
       <Select
         items={options}
         value={value}
-        disabled={disabled}
+        disabled={locked}
         onValueChange={(next) => {
           if (next !== null) {
             onValueChange(next);
@@ -766,7 +768,7 @@ function SelectField({
         }}
       >
         <SelectTrigger
-          className={`h-8 w-40 text-xs ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
+          className={`h-8 w-40 text-xs ${locked ? "cursor-not-allowed" : "cursor-pointer"}`}
         >
           <SelectValue />
         </SelectTrigger>
@@ -778,7 +780,7 @@ function SelectField({
           ))}
         </SelectContent>
       </Select>
-    </div>
+    </CodeSetRow>
   );
 }
 
@@ -786,22 +788,25 @@ function TextField({
   label,
   value,
   placeholder,
-  disabled = false,
+  locked = false,
   onCommit,
 }: {
   label: string;
   value: string;
   placeholder?: string;
-  disabled?: boolean;
+  locked?: boolean;
   onCommit: (value: string) => void;
 }): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-1">
-      <label className="text-2xs text-muted-foreground">{label}</label>
+    <CodeSetRow locked={locked} className="flex flex-col gap-1">
+      <label className="flex items-center gap-1 text-2xs text-muted-foreground">
+        {label}
+        {locked && <CodeSetLock />}
+      </label>
       <Input
         defaultValue={value}
         placeholder={placeholder}
-        disabled={disabled}
+        disabled={locked}
         className="h-8 font-mono text-xs"
         onBlur={(event) => {
           const next = event.currentTarget.value.trim();
@@ -812,6 +817,6 @@ function TextField({
             event.currentTarget.blur();
         }}
       />
-    </div>
+    </CodeSetRow>
   );
 }

@@ -112,6 +112,7 @@ import { DockApplyStandIn } from "./DockApplyStandIn";
 import { InlineEditStandIn } from "./InlineEditStandIn";
 import { UsageChartStandIn } from "./UsageChartStandIn";
 import { AllowanceStandIn } from "./AllowanceStandIn";
+import { CodeSetStandIn } from "./CodeSetStandIn";
 import { WorkspaceFilesStandIn } from "./WorkspaceFilesStandIn";
 
 const LEVEL_OPTIONS = [
@@ -452,6 +453,10 @@ export function UiGallery(): React.JSX.Element {
 
   if (dashboardTab === "motion") {
     return <MotionStandIn />;
+  }
+
+  if (dashboardTab === "code-set") {
+    return <CodeSetStandIn />;
   }
 
   return (

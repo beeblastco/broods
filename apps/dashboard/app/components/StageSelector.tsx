@@ -40,11 +40,9 @@ import {
   type DeploymentRegion,
 } from "@broods/convex/cli/types";
 import { useMutation, useQuery } from "convex/react";
-import { ChevronDown, Circle, Copy, Plus } from "lucide-react";
+import { ChevronDown, Copy, Plus } from "lucide-react";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-
-type StageKind = Doc<"stages">["kind"];
 
 const regionEntries: Array<{
   value: DeploymentRegion;
@@ -60,21 +58,6 @@ const regionOptions = regionEntries.map((option) => ({
   ...option,
   enabled: LIVE_DEPLOYMENT_REGIONS.includes(option.value),
 }));
-
-function StageDot({ kind }: { kind: StageKind }): React.JSX.Element {
-  return (
-    <Circle
-      className={cn(
-        "size-2 fill-current",
-        kind === "development"
-          ? "text-stage-development"
-          : kind === "production"
-            ? "text-stage-production"
-            : "text-stage-custom",
-      )}
-    />
-  );
-}
 
 export function StageSelector(): React.JSX.Element | null {
   const { canWrite } = useOrgRole();
@@ -137,7 +120,6 @@ export function StageSelector(): React.JSX.Element | null {
   }
 
   const selectedStage = stages.find((e: Doc<"stages">) => e._id === stageId);
-  const selectedKind = selectedStage?.kind ?? "custom";
 
   async function handleCreate(): Promise<void> {
     if (!newName.trim() || !projectId) return;
@@ -197,7 +179,6 @@ export function StageSelector(): React.JSX.Element | null {
             />
           }
         >
-          <StageDot kind={selectedKind} />
           {selectedStage?.name ?? "Stage"}
           <ChevronDown className="size-3.5 text-muted-foreground" />
         </DropdownMenuTrigger>
@@ -219,7 +200,6 @@ export function StageSelector(): React.JSX.Element | null {
                   className="cursor-pointer"
                   onClick={() => setStageId(stage._id)}
                 >
-                  <StageDot kind={stage.kind} />
                   {stage.name}
                 </DropdownMenuItem>
               ))}
@@ -232,7 +212,6 @@ export function StageSelector(): React.JSX.Element | null {
                     setProductionOpen(true);
                   }}
                 >
-                  <StageDot kind="production" />
                   Production
                 </DropdownMenuItem>
               )}

@@ -17,14 +17,17 @@ export const CONFIG_TAB_BRANCHES = [
   "session",
 ] as const;
 
+/** `locked`: a code-managed agent, whose next deploy would overwrite these edits. */
 export function ConfigTab({
   agentConfig,
+  locked,
   onSave,
 }: {
   agentConfig:
     | (FlatAgentConfig & { _id?: Id<"agentConfigs"> })
     | null
     | undefined;
+  locked: boolean;
   onSave: (value: unknown) => Promise<void>;
 }): React.JSX.Element {
   const configValue = useMemo(() => {
@@ -52,7 +55,12 @@ export function ConfigTab({
 
   return (
     <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
-      <BranchEditor title="Config" value={configValue} onSave={onSave} />
+      <BranchEditor
+        title="Config"
+        value={configValue}
+        locked={locked}
+        onSave={onSave}
+      />
     </div>
   );
 }

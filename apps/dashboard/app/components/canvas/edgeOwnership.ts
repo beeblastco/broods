@@ -1,6 +1,7 @@
 import { edgeKind, isCliEdgeId } from "@broods/convex/model/canvasFrames";
 import type { LayoutEdge, LayoutNode } from "@broods/convex/model/canvasLayout";
 import type { Edge } from "@xyflow/react";
+import type { CodeManagedOwner } from "@/app/components/CodeManagedLock";
 
 /**
  * Side-handle connections encode their handles in the id so they survive the saved layout;
@@ -48,7 +49,9 @@ export function isCodeManagedEdge(
     : isCliEdgeId(edge.id);
 }
 
-export function isCodeManagedOwner(managedBy: unknown): boolean {
+export function isCodeManagedOwner(
+  managedBy: unknown,
+): managedBy is CodeManagedOwner {
   return managedBy === "cli" || managedBy === "api";
 }
 

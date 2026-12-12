@@ -4,7 +4,7 @@ import { v, type Infer, type Value } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "./envRefs";
 import { ClientError } from "./clientError";
-import { agentVoice } from "./modelProviders";
+import { agentVoice, isAccountModelProviderName } from "./modelProviders";
 import { configObject, parseOr } from "./storedJson";
 
 const ACCOUNT_ENV_PLACEHOLDER_PATTERN_G = new RegExp(
@@ -101,6 +101,15 @@ export type NestedAgentConfig = Record<string, unknown>;
 export const agentCanvasBadgeValidator = v.object({
   // Callers need no runtime key, so the card's globe shows green.
   publicAccess: v.boolean(),
+  // Null once the model key resolves. Else the unset `${NAME}` variables (none: the config sets
+  // no key) and where to set them: the stage, or the account for an API-managed agent.
+  modelKeyMissing: v.union(
+    v.null(),
+    v.object({
+      names: v.array(v.string()),
+      scope: v.union(v.literal("account"), v.literal("stage")),
+    }),
+  ),
   // Skill refs the agent loads: `skills.allowed` while skills are on, else none.
   skills: v.array(v.string()),
   // The model answers with data instead of text.
@@ -114,10 +123,13 @@ export const agentCanvasBadgeValidator = v.object({
 
 export type AgentCanvasBadge = Infer<typeof agentCanvasBadgeValidator>;
 
+export type ModelKeyGap = NonNullable<AgentCanvasBadge["modelKeyMissing"]>;
+
 // Shared by the badges query and the optimistic update, so the server's answer matches it.
+// Only the query knows which variables exist, so it adds `modelKeyMissing`.
 export function agentCanvasBadge(
   config: Pick<AgentConfigDoc, "extraConfig" | "outputFormat" | "provider">,
-): AgentCanvasBadge {
+): Omit<AgentCanvasBadge, "modelKeyMissing"> {
   const { extraConfig, outputFormat } = config;
   const transcriber = extraConfig?.transcription?.provider;
   const skills = extraConfig?.skills;
@@ -137,6 +149,36 @@ export function agentCanvasBadge(
       typeof transcriber === "string" ? transcriber : undefined,
     ),
   };
+}
+
+/** The `${NAME}` variables the model key reads; null when there is no key, which core refuses. */
+export function modelKeyVariables(
+  extraConfig: AgentConfigDoc["extraConfig"],
+  provider: string | undefined,
+  scope: ModelKeyGap["scope"],
+): string[] | null {
+  if (
+    provider === undefined ||
+    provider === "chatgpt" ||
+    !isAccountModelProviderName(provider)
+  ) {
+    return [];
+  }
+  const apiKey = parseOr(
+    configObject,
+    extraConfig?.provider?.[provider],
+  )?.apiKey;
+
+  if (typeof apiKey !== "string" || apiKey === "") return null;
+  // Same patterns as the substitution that resolves the key for that scope.
+  const pattern =
+    scope === "account"
+      ? ACCOUNT_ENV_PLACEHOLDER_PATTERN_G
+      : ENV_PLACEHOLDER_PATTERN_G;
+
+  return [
+    ...new Set(Array.from(apiKey.matchAll(pattern), (match) => match[1] ?? "")),
+  ].filter((name) => name !== "");
 }
 
 export function assertEnvVarName(name: string): void {
