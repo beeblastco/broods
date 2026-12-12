@@ -2,6 +2,7 @@ path	class	status	lean	replay	note
 apps/core/src/accounts/cleanup.ts	decision	open	Spec.Access.cleanupBatches	formal/replay/access.test.ts	Only bounded batch kernel; reservation pagination, filesystem targets, ordered deletion and failure traces remain.
 apps/core/src/accounts/handler.ts	decision	open	Spec.Access.accountEndpoint	formal/replay/access.test.ts	Account-kind gate only; route dispatch, lifecycle provider decisions, budget and deletion orchestration remain.
 apps/core/src/harness/status-access.ts	decision	replayed	Spec.Access.statusDecision; subagentStatus; deploymentScopeMatches; embeddableReaches	formal/replay/access.test.ts	Public and child/parent gates replay with injected loaders; signed identifier parsing remains separately open in runtime-keys.
+apps/core/src/harness/trace-reveal.ts	decision	open			Which credential may ask Convex to decide a trace reveal, and opening each sealed field; no model or twin yet.
 apps/core/src/server.ts	decision	open	Spec.Access.coreAccountRoute	formal/replay/access.test.ts	Account dispatch predicate only; request conversion, budgets, shutdown and machine upgrades remain.
 apps/core/src/shared/auth.ts	decision	open	Spec.Access.resolve; credentialKind; extractBearer; claimLastUsed	formal/replay/access.test.ts	All credential resolution branches replay; exact bearer whitespace, throttle replay, prefix/admin collisions and complete auth payload refinement remain.
 apps/core/src/shared/domain/principal.ts	decision	modelled	Spec.Access.directChain; channelChain; delegatedChain; chainLabel; runPrincipal	formal/replay/access.test.ts	Identity projection modelled; chain labels and precedence replayed; optional display name/channel metadata is omitted (L103).
@@ -27,10 +28,10 @@ apps/gateway/src/upstream.ts	adapter	contract	Spec.Access.upgrade		Core scope lo
 apps/gateway/src/utils.ts	decision	open			Upgrade uses real origin/token helpers; independent helper models for origins, token precedence, headers, IPs, concurrency and env parsing remain.
 packages/convex/model/accountSecrets.ts	adapter	contract	Spec.Access.classify		Trusted crypto random bytes and SHA-256; emitted prefixes are bask_, bcli_, bpdk_, bsk_; formatting/hints are glue.
 packages/convex/model/apiAuthorization.ts	decision	open	Spec.Access.authorize; withinPin; ruleMatches	formal/replay/access.test.ts	Allow/deny, project pin and id selector replay; complete decision reasons/matched-rule order, roleDenial, rolePrincipal and action projection remain.
+packages/convex/model/observabilityTicket.ts	protocol	open			Signed ticket for read-only agent logs. Not modelled yet.
 packages/convex/model/principal.ts	glue	excluded			Types, constants or environment/CLI wiring; no subsystem state transition claimed.
 packages/convex/model/roleRules.ts	decision	open	Spec.Access.roleTtl	formal/replay/access.test.ts	TTL bounds tested; name/policy/scope/status normalization, empty patches and token-generation contracts remain.
 packages/convex/model/secretNames.ts	decision	replayed	Spec.Access.isSecretName	formal/replay/access.test.ts	Word splitting and classification replay; memo cache is observationally omitted.
 packages/convex/model/serviceBridge.ts	glue	excluded			Types, constants or environment/CLI wiring; no subsystem state transition claimed.
 packages/convex/model/stageSessionTicket.ts	protocol	open	Spec.Access.openTicket; ticketContext	formal/replay/access.test.ts	Purpose/expiry replay; base64url parser, signed-ticket grammar and exact claim validation remain.
 packages/convex/model/userToken.ts	protocol	open	Spec.Access.userOwns; embeddableReaches; openTicket	formal/replay/access.test.ts	User ownership is exercised by status replay; complete claim validation, credential encryption, skew/max TTL and requested-key projection remain.
-packages/convex/model/observabilityTicket.ts	protocol	open			Signed ticket for read-only agent logs. Not modelled yet.
