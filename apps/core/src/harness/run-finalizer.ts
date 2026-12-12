@@ -90,13 +90,6 @@ export function createRunFinalizer(inputs: RunFinalizerInputs): RunFinalizer {
   };
 }
 
-function passThrough(
-  attributes: TraceAttributes,
-  _error?: string,
-): TraceAttributes {
-  return attributes;
-}
-
 function rootSpanStatus(
   status: RunStatus,
   waitingOn: TaskWaitingOn | undefined,
@@ -144,32 +137,32 @@ async function settleRun(
     inputs.stepTiming.attemptAttributes,
   );
   inputs.stepTiming.clear();
-  const attributes = (inputs.seal ?? passThrough)(
-    {
-      ...inputs.rootAttributes(),
-      ...(waitingOn
-        ? { "task.state": rootStatus, "task.waiting_on": waitingOn }
-        : { "task.state": status }),
-      ...(openQuestions.length > 0
-        ? {
-            "task.questions": inputs.serialize(
-              formatQuestionsText(openQuestions),
-            ),
-          }
-        : {}),
-      "agent.step_count": stepCount,
-      "agent.tool_call_count": toolCallCount,
-      "agent.model_provider": inputs.modelProvider,
-      "agent.model_id": inputs.modelId,
-      "usage.input_tokens": taskTokens.inputTokens,
-      "usage.output_tokens": taskTokens.outputTokens,
-      "usage.reasoning_tokens": taskTokens.reasoningTokens,
-      "usage.cached_input_tokens": taskTokens.cachedInputTokens,
-      "usage.total_tokens": taskTokens.totalTokens,
-      ...inputs.sandboxCpu.typeAttributes(),
-    },
-    sanitizedError?.message,
-  );
+  const unsealed: TraceAttributes = {
+    ...inputs.rootAttributes(),
+    ...(waitingOn
+      ? { "task.state": rootStatus, "task.waiting_on": waitingOn }
+      : { "task.state": status }),
+    ...(openQuestions.length > 0
+      ? {
+          "task.questions": inputs.serialize(
+            formatQuestionsText(openQuestions),
+          ),
+        }
+      : {}),
+    "agent.step_count": stepCount,
+    "agent.tool_call_count": toolCallCount,
+    "agent.model_provider": inputs.modelProvider,
+    "agent.model_id": inputs.modelId,
+    "usage.input_tokens": taskTokens.inputTokens,
+    "usage.output_tokens": taskTokens.outputTokens,
+    "usage.reasoning_tokens": taskTokens.reasoningTokens,
+    "usage.cached_input_tokens": taskTokens.cachedInputTokens,
+    "usage.total_tokens": taskTokens.totalTokens,
+    ...inputs.sandboxCpu.typeAttributes(),
+  };
+  const attributes = inputs.seal
+    ? inputs.seal(unsealed, sanitizedError?.message)
+    : unsealed;
   const rootSpanRow: ObservabilitySpanRow = {
     traceId: root.traceId,
     spanId: root.spanId,

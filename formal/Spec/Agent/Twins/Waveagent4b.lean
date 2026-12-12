@@ -575,10 +575,11 @@ private def observabilityAttributes (scope : Json) : Json :=
      ("stage", field scope "stage"), ("endpoint_id", field scope "endpointId"),
      ("agent_id", field scope "agentId"), ("conversation_key", field scope "conversationKey")]
 
-/-- `startRunRoot` -/
+/-- `startRunRoot`: the root span and its tracker, which seals through `seal` when one is passed. -/
 def startRunRoot (call : Json) : Prog Json := do
   let session := Twin.callArg call 0
   let parent := Twin.param call 3
+  let sealer := Twin.callArg call 4
   let tracer ← Prog.effect "getTracer"
   let scope ← Prog.effect "sessionObservabilityScope" [session]
   let span ← Prog.effect "tracer.startSpan"
@@ -605,7 +606,8 @@ def startRunRoot (call : Json) : Prog Json := do
             if isUndef v then field session "agentId" else v),
           ("conversationKey", Twin.field session "conversationKey" |> fun v =>
             if isUndef v then field session "conversationKey" else v)]),
-       ("publish", Json.mkObj [("$fn", toJson "publishSpan")])]]
+       ("publish", Json.mkObj [("$fn", toJson "publishSpan")])] |> fun identity =>
+        if isUndef sealer then identity else identity.setObjVal! "seal" sealer]
   return Json.mkObj
     [("span", span), ("traceId", traceId), ("spanId", spanId), ("otelContext", otelContext),
      ("spans", spans)]
