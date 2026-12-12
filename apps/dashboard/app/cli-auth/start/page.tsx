@@ -1,7 +1,7 @@
 // `broods login`'s browser step: the terminal prints a code and waits, and the approval
 // here is what it collects.
 
-import { StatusPage } from "@/app/components/StatusPage";
+import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { approveCliLogin } from "@/app/cli-auth/start/actions";
 import { selfHosted } from "@/app/lib/selfHostSession";
@@ -89,23 +89,33 @@ export default async function CliAuthStartPage({
   const device = named && DEVICE_PATTERN.test(named) ? named : undefined;
 
   return (
-    <StatusPage label="broods login" title="Sign in the broods CLI?">
+    <StatusPage label="broods login" title="One last check">
       <form
         action={approveCliLogin}
-        className="flex flex-col items-center gap-2"
+        className="flex w-72 flex-col items-center gap-3"
       >
         <input type="hidden" name="code_challenge" value={codeChallenge} />
         <input type="hidden" name="org" value={org.slug} />
-        <p className="font-mono text-2xl tracking-widest text-foreground">
-          {code}
+        <p className="text-xs text-warning">
+          Approve only if you ran broods login yourself. Whoever sent you this
+          link gets your access.
         </p>
-        <p className="max-w-60 text-xs text-muted-foreground">
-          Approve only if your terminal shows this code.
-        </p>
-        <p className="font-mono text-xs text-muted-foreground">
-          {[device, email, org.name].filter(Boolean).join(" · ")}
-        </p>
-        <div className="flex justify-center gap-2 pt-2">
+        <div>
+          <p className="font-mono text-2xl tracking-widest text-foreground">
+            {code}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Must match your terminal
+          </p>
+        </div>
+        <StatusFacts
+          facts={[
+            ["Account", email],
+            ["Organization", org.name],
+            ["Device", device && <span className="font-mono">{device}</span>],
+          ]}
+        />
+        <div className="flex justify-center gap-2">
           <Button type="submit" className="cursor-pointer">
             Approve
           </Button>
