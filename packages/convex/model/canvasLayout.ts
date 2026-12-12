@@ -36,6 +36,8 @@ export const NODE_WIDTH = 176;
 export const NODE_HEIGHT = 96;
 
 export const GRID = 24;
+// Columns step by card or frame width plus one gap, so x lands on 8s, not on the 24 dots.
+export const SNAP_GRID: [number, number] = [8, GRID];
 
 const STACK_GAP = 48;
 
@@ -838,8 +840,8 @@ function sidePairs(
 
 function snapToGrid(position: LayoutPosition): LayoutPosition {
   return {
-    x: Math.round(position.x / GRID) * GRID,
-    y: Math.round(position.y / GRID) * GRID,
+    x: Math.round(position.x / SNAP_GRID[0]) * SNAP_GRID[0],
+    y: Math.round(position.y / SNAP_GRID[1]) * SNAP_GRID[1],
   };
 }
 
