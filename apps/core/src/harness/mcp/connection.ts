@@ -1,14 +1,18 @@
 // Server-run OAuth for a remote MCP server: the caller makes one request and a person opens a link.
 // Discovery, client registration, PKCE and the code exchange all happen here.
 
-import { hkdfSync, randomBytes } from "node:crypto";
+import { createHmac, hkdfSync, randomBytes } from "node:crypto";
 import {
   discoverAuthorizationServerMetadata,
   discoverOAuthProtectedResourceMetadata,
   registerClient,
   startAuthorization,
 } from "@modelcontextprotocol/client";
-import { resolveBearerAuth, type AuthContext } from "../../shared/auth.ts";
+import {
+  resolveBearerAuth,
+  timingSafeStringEqual,
+  type AuthContext,
+} from "../../shared/auth.ts";
 import type { McpRecord } from "../../shared/domain/mcp.ts";
 import { getHarnessPublicUrl, requireSecretsEnv } from "../../shared/env.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
@@ -27,13 +31,17 @@ import {
   type TokenSource,
 } from "../connections.ts";
 import { tokenGrant } from "./oauth.ts";
+import { signInCheckPage, signInStatusPage } from "./sign-in-page.ts";
 
 const CALLBACK_SEGMENT = "callback";
+const CONFIRM_INFO = "broods-mcp-oauth-confirm";
 const HKDF_INFO = "broods-mcp-oauth-state";
 const IV_BYTES = 12;
 const KEY_BYTES = 32;
 const NO_AAD = new Uint8Array();
+const OAUTH_ERROR = /^[a-z_]{1,64}$/;
 const PATH_PREFIX = "/v1/mcp-connections/";
+const SERVER_CHANGED = "This server changed during sign-in. Start again.";
 const STATE_TTL_MS = 10 * 60_000;
 
 class SignInUnsupportedError extends Error {}
@@ -46,6 +54,8 @@ interface PendingSignIn {
   tokenUrl: string;
   clientId: string;
   clientSecret?: string;
+  /** Where the person signs in, the host the check page names. */
+  provider: string;
   resource: string;
   redirectUri: string;
   verifier: string;
@@ -150,20 +160,13 @@ function connectionSource(record: McpRecord): TokenSource<StoredMcpConnection> {
 }
 
 async function finishSignIn(event: CoreRequest): Promise<Response> {
-  const page = (status: number, text: string): Response =>
-    new Response(text, {
-      status: status,
-      headers: { "content-type": "text/plain; charset=utf-8" },
-    });
-  const pending = await openState(event.query.get("state") ?? "");
+  const state = event.query.get("state") ?? "";
+  const pending = await openState(state);
   if (!pending || pending.expiresAt < Date.now()) {
-    return page(400, "This sign-in link expired. Start the connection again.");
-  }
-  const code = event.query.get("code");
-  if (!code) {
-    return page(
+    return signInStatusPage(
       400,
-      `Sign-in failed: ${event.query.get("error") ?? "no code"}`,
+      "This sign-in link expired",
+      "Start the connection again.",
     );
   }
   const record = await getStorage().mcp.getById(
@@ -171,7 +174,45 @@ async function finishSignIn(event: CoreRequest): Promise<Response> {
     pending.serverId,
   );
   if (record?.url !== pending.url) {
-    return page(409, "This server changed during sign-in. Start again.");
+    return signInStatusPage(409, "Sign-in failed", SERVER_CHANGED);
+  }
+  const answer = event.query.get("answer");
+  if (answer === "done") return donePage(record);
+  const code = event.query.get("code");
+  if (!code) {
+    const error = event.query.get("error") ?? "";
+
+    return signInStatusPage(
+      400,
+      "Sign-in failed",
+      OAUTH_ERROR.test(error)
+        ? `The provider answered ${error}.`
+        : "The provider sent no code.",
+    );
+  }
+  if (answer === "cancel") {
+    return signInStatusPage(
+      200,
+      "Connection cancelled",
+      `${record.name} is not connected. You can close this tab.`,
+    );
+  }
+  const secrets = requireSecretsEnv("MEDIA_TICKET_SECRET");
+  const confirm = event.query.get("confirm") ?? "";
+  const confirmed = secrets.some((secret) =>
+    timingSafeStringEqual(confirm, confirmTag(secret, state, code)),
+  );
+  if (answer !== "connect" || !confirmed) {
+    const account = await getStorage().accounts.getById(pending.accountId);
+
+    return signInCheckPage({
+      account: account?.username,
+      code: code,
+      confirm: confirmTag(secrets[0]!, state, code),
+      provider: pending.provider,
+      server: record.name,
+      state: state,
+    });
   }
   try {
     const tokens = await tokenGrant(
@@ -201,22 +242,48 @@ async function finishSignIn(event: CoreRequest): Promise<Response> {
       refreshToken: tokens.refreshToken ?? "",
       ...(pending.clientSecret ? { clientSecret: pending.clientSecret } : {}),
     });
-    if (!stored) {
-      return page(409, "This server changed during sign-in. Start again.");
-    }
+    if (!stored) return signInStatusPage(409, "Sign-in failed", SERVER_CHANGED);
     forgetTokens(tokenKey(pending.accountId, pending.serverId));
   } catch (error) {
-    return page(502, `Sign-in failed: ${toErrorMessage(error)}`);
+    return signInStatusPage(502, "Sign-in failed", toErrorMessage(error));
   }
 
-  return page(200, `${record.name} is connected. You can close this tab.`);
+  // Off the code's URL, so a reload cannot spend the single-use code twice.
+  return new Response(null, {
+    status: 303,
+    headers: {
+      location: `${PATH_PREFIX}${CALLBACK_SEGMENT}?${new URLSearchParams({ state: state, answer: "done" }).toString()}`,
+    },
+  });
+}
+
+function donePage(record: McpRecord): Response {
+  return record.connected
+    ? signInStatusPage(
+        200,
+        "Connected",
+        `${record.name} is connected. You can close this tab.`,
+      )
+    : signInStatusPage(
+        409,
+        "Not connected",
+        `${record.name} is not connected. Start the connection again.`,
+      );
+}
+
+// Bound to the provider's code, which only the person's browser sees, so a link someone else
+// edited cannot carry a Connect that skips the check page.
+function confirmTag(secret: string, state: string, code: string): string {
+  return createHmac("sha256", derivedKey(secret, CONFIRM_INFO))
+    .update(`${state}\n${code}`)
+    .digest("base64url");
 }
 
 // The first secret seals and every one opens, so rotating it keeps sign-ins in flight.
 async function openState(state: string): Promise<PendingSignIn | null> {
   const sealed = Buffer.from(state, "base64url");
   for (const secret of requireSecretsEnv("MEDIA_TICKET_SECRET")) {
-    const opened = await openWith(stateKey(secret), sealed);
+    const opened = await openWith(derivedKey(secret, HKDF_INFO), sealed);
     if (opened) return opened;
   }
 
@@ -243,7 +310,10 @@ async function openWith(
 
 async function sealState(pending: PendingSignIn): Promise<string> {
   const iv = randomBytes(IV_BYTES);
-  const key = stateKey(requireSecretsEnv("MEDIA_TICKET_SECRET")[0]!);
+  const key = derivedKey(
+    requireSecretsEnv("MEDIA_TICKET_SECRET")[0]!,
+    HKDF_INFO,
+  );
   const body = await NODE_CRYPTO.seal(
     key,
     iv,
@@ -333,6 +403,7 @@ export async function mcpSignInLink(record: McpRecord): Promise<string> {
         tokenUrl: String(metadata.token_endpoint),
         clientId: client.client_id,
         ...(client.client_secret ? { clientSecret: client.client_secret } : {}),
+        provider: new URL(String(metadata.authorization_endpoint)).host,
         resource: resource.href,
         redirectUri: redirectUri,
         verifier: codeVerifier,
@@ -344,9 +415,9 @@ export async function mcpSignInLink(record: McpRecord): Promise<string> {
   }
 }
 
-// Derived, so a sealed sign-in and a media ticket can never open each other.
-function stateKey(secret: string): Buffer {
-  return Buffer.from(hkdfSync("sha256", secret, "", HKDF_INFO, KEY_BYTES));
+// Derived per purpose, so a sealed sign-in, a confirm tag and a media ticket never open each other.
+function derivedKey(secret: string, info: string): Buffer {
+  return Buffer.from(hkdfSync("sha256", secret, "", info, KEY_BYTES));
 }
 
 function tokenKey(accountId: string, serverId: string): string {
