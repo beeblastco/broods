@@ -222,6 +222,17 @@ export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
   tls: boolean;
 }
 
+export interface AgentSignup {
+  accountId: string;
+  /** The account key, shown once. */
+  secret: string;
+  /** For a person to run `broods signup claim <code>` under their own login. */
+  claimCode: string;
+  /** Unix ms; the account is disabled then unless claimed. */
+  expiresAt: number;
+  claim: string;
+}
+
 export interface WorkspaceCheckpoint {
   name: string;
   createdAt: string;
@@ -1669,6 +1680,26 @@ export class BroodsAccountClient {
     });
   }
 
+  /** Makes the agent's own org this login's; it then lives on without the signup caps. */
+  async claimAgentSignup(
+    code: string,
+  ): Promise<{ orgId: string; name: string }> {
+    const result = await this.request<{ orgId: string; name: string }>(
+      "POST",
+      "/v1/account/claim",
+      { code: code },
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        "/v1/account/claim",
+        404,
+        "Claim code not found",
+      );
+
+    return result;
+  }
+
   /**
    * A token that mounts the workspace from any machine with `byeol mount`, read-write or
    * read-only, for up to 24 hours (the default). Off unless the deployment opens its mount
@@ -2617,6 +2648,38 @@ export class BroodsAccountClient {
       this.transport,
     );
   }
+}
+
+/**
+ * An agent signs itself up, with no credential: it gets an account key for a capped account
+ * (two workspaces, one running sandbox) and a claim code. A person claims it with
+ * `broods signup claim <code>` before `expiresAt`, or the account is disabled.
+ */
+export async function signupAgent(
+  options: { baseUrl?: string; name?: string; fetch?: typeof fetch } = {},
+): Promise<AgentSignup> {
+  const baseUrl = (
+    options.baseUrl ??
+    envVar("BROODS_BASE_URL") ??
+    DEFAULT_ACCOUNT_BASE_URL
+  ).replace(/\/+$/, "");
+  const response = await (options.fetch ?? fetch)(
+    `${baseUrl}/v1/account/signup`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options.name ? { name: options.name } : {}),
+    },
+  );
+  if (!response.ok)
+    throw new BroodsAccountApiError(
+      "POST",
+      "/v1/account/signup",
+      response.status,
+      await response.text(),
+    );
+
+  return (await response.json()) as AgentSignup;
 }
 
 // Lazy: the socket client reaches Node-only config, and this entry also loads on edge runtimes.

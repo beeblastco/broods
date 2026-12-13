@@ -486,6 +486,18 @@ export const ssoSecretsFields = {
   updatedAt: v.number(),
 };
 
+// An account an agent signed up for itself, until a person claims it. Only the claim code's
+// hash is kept; `sourceKey` buckets the caller's address for the signup rate limit.
+export const agentSignupsFields = {
+  accountId: v.id("accounts"),
+  orgId: v.id("orgs"),
+  claimHash: v.string(),
+  sourceKey: v.string(),
+  createdAt: v.number(),
+  expiresAt: v.number(),
+  claimedAt: v.optional(v.number()),
+};
+
 // `userId` is set once the email has an account; until then the invitation waits on `email`.
 export const orgInvitationsFields = {
   orgId: v.id("orgs"),
@@ -1619,6 +1631,11 @@ export default defineSchema({
   orgSso: defineTable(orgSsoFields)
     .index("by_orgId", ["orgId"])
     .index("by_workosOrganizationId", ["workosOrganizationId"]),
+  agentSignups: defineTable(agentSignupsFields)
+    .index("by_claimHash", ["claimHash"])
+    .index("by_accountId", ["accountId"])
+    .index("by_sourceKey_and_createdAt", ["sourceKey", "createdAt"])
+    .index("by_createdAt", ["createdAt"]),
   ssoSecrets: defineTable(ssoSecretsFields)
     .index("by_providerId", ["providerId"])
     .index("by_accountId", ["accountId"]),

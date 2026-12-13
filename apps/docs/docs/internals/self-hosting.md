@@ -441,6 +441,8 @@ The mount port is the only one a sandbox dials, so it must be reachable from eve
 
 Mounting a workspace from outside the cluster (`broods workspace mount`, `POST /v1/workspaces/{id}/mount-tokens`) is off until you set `BYEOL_PUBLIC_MOUNT_ADDRESS`. It is your deploy decision: expose the mount port through a load balancer or ingress that passes raw TCP, run it with TLS (`--tls-cert`, `--tls-key`), and give the TLS address. Only a token minted for one workspace mounts it, read-write or read-only, for at most 24 hours, and revoking it ends its mounts within seconds. Leave it unset and the mount port stays inside the cluster; the call answers 409.
 
+Agent self-signup (`broods signup --agent`, `POST /v1/account/signup`) is off until you set `BROODS_AGENT_SIGNUP=true` on Convex. An agent then gets its own capped account with no person behind it: two workspaces, one running sandbox, disabled after 7 days unless a person claims it with `broods signup claim`. Each source address gets 3 signups a day and the deployment `BROODS_AGENT_SIGNUPS_PER_DAY` (default 100). It adds no sign-in page: people still sign in through WorkOS or your SSO.
+
 In production:
 
 - Run exactly one `byeol serve` per store prefix, and one Byeol server per Broods deployment. Two servers on one prefix fence each other off, and Convex's daily sweep deletes every workspace disk on its server that no workspace of its own deployment owns.

@@ -210,6 +210,8 @@ http.route({
   method: "GET",
   handler: configHttp,
 });
+http.route({ path: "/v1/account/signup", method: "POST", handler: configHttp });
+http.route({ path: "/v1/account/claim", method: "POST", handler: configHttp });
 http.route({ path: "/v1/account/sso", method: "GET", handler: configHttp });
 http.route({ path: "/v1/account/sso", method: "PATCH", handler: configHttp });
 http.route({

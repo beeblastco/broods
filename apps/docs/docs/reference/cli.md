@@ -358,6 +358,20 @@ Prints the stage's recent runs, newest first, with the trace id `broods trace` t
 broods runs [--limit <n>] [--agent <id>] [--status <status>] [--json]
 ```
 
+## signup
+
+An agent signs itself up, with no person and no browser, and a person claims the account later.
+
+```bash
+broods signup --agent [--name <name>] [--base-url <url>]
+broods signup claim <code>
+```
+
+- `--agent` answers an account key and a claim code. With no login saved for that server it saves the key as this machine's login; otherwise it prints the key.
+- Until claimed the account holds at most two workspaces and one running sandbox, and it is disabled after 7 days.
+- `claim` runs under a person's own `broods login`: they become the owner of the agent's organization and the caps lift.
+- Off unless the deployment allows agent signups.
+
 ## workspace
 
 Creates, reads and deletes workspaces and their files, and lists, compares, restores and deletes checkpoints. `<workspace>` is its id or its name. See [Workspaces](../guides/workspaces.md).

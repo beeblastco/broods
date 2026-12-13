@@ -1455,6 +1455,76 @@ paths:
         "404":
           description: The account belongs to no organization
 
+  /v1/account/signup:
+    post:
+      tags: [Account]
+      summary: An agent signs itself up
+      description: |
+        Takes no credential. Makes an organization and its account for the agent and answers the account key and a claim code, each shown once. Until a person claims it, the account holds at most two workspaces and one running sandbox, on the free plan's budget, and it is disabled at `expiresAt`, 7 days on. A person claims it with `POST /v1/account/claim` under their own login.
+
+        Off unless the operator sets `BROODS_AGENT_SIGNUP=true` on Convex (403 otherwise). Each source address gets 3 signups a day and the deployment `BROODS_AGENT_SIGNUPS_PER_DAY` (default 100); past either it answers 403 `plan_limit_exceeded`. Sign-in for people stays WorkOS hosted on the managed service.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  {
+                    type: string,
+                    description: "The organization's name, up to 64 characters",
+                  }
+      responses:
+        "201":
+          description: The account
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accountId: { type: string }
+                  secret:
+                    { type: string, description: "The account key, `bask_…`" }
+                  claimCode: { type: string, description: "`bclaim_…`" }
+                  expiresAt: { type: number, description: "Unix ms" }
+                  claim: { type: string, description: "How a person claims it" }
+        "403":
+          {
+            description: "Signups are off, or the daily allowance is spent (`plan_limit_exceeded`)",
+          }
+
+  /v1/account/claim:
+    post:
+      tags: [Account]
+      summary: Claim an account an agent signed up for
+      description: A person's own CLI login, never a key, a role or a login lent to an agent, becomes the owner of the agent's organization; the signup caps lift and the account stays on. A code works once, before its account's `expiresAt`.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200":
+          description: The organization now theirs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orgId: { type: string }
+                  name: { type: string }
+        "403":
+          {
+            description: "Not a person's own login, or they own the most organizations their plan allows",
+          }
+        "404": { description: "The code is unknown, used or expired" }
+
   /v1/account/sso:
     get:
       tags:

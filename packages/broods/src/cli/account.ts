@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import {
   BroodsAccountClient,
+  signupAgent,
   type ApiPolicyAction,
   type SsoConnection,
   type SsoConnectionInput,
@@ -8,6 +9,11 @@ import {
   type SsoSettings,
   type SsoSettingsPatch,
 } from "../account.ts";
+import {
+  gatewayUrlForDashboard,
+  readStoredAuth,
+  writeStoredAuth,
+} from "../config.ts";
 import { loadBroodsRuntimeConfig } from "../runtime-config.ts";
 import {
   DEFAULT_DASHBOARD_URL,
@@ -53,6 +59,22 @@ export const BILLING_HELP = `Usage: broods billing [--output json|text]
 Shows the organization's plan status, as the dashboard's Billing tab does. Only
 the owner's own login sees seats, developers and the billing period. Change the
 plan or the card in the dashboard.
+
+${GLOBAL_OPTIONS}`;
+
+export const SIGNUP_HELP = `Usage: broods signup --agent [--name <name>]
+       broods signup claim <code>
+
+An agent signs itself up, with no person and no browser: it gets an account key
+and a claim code. Until a person claims it the account holds at most two
+workspaces and one running sandbox, and it is disabled after 7 days.
+
+  --agent           Make the account and save its key as this machine's login
+                    (unless one is saved already: then it prints the key)
+  claim <code>      Under your own \`broods login\`, take the agent's organization
+                    as its owner, which lifts the caps
+
+Off unless the deployment allows agent signups.
 
 ${GLOBAL_OPTIONS}`;
 
@@ -225,6 +247,58 @@ export function parseGroupRule(value: string): SsoGroupRule {
   }
 
   return { group: group, orgId: orgId, role: role };
+}
+
+export async function signupCommand(args: string[]): Promise<void> {
+  const [verb, code] = positionalArgs(args);
+  if (verb === "claim") {
+    if (!code) throw new Error(`Missing claim code.\n\n${SIGNUP_HELP}`);
+    const claimed = await (await accountClient(args)).claimAgentSignup(code);
+    printResult(
+      args,
+      claimed,
+      `Claimed ${claimed.name}: it is now your organization (${claimed.orgId})`,
+    );
+
+    return;
+  }
+  if (verb !== undefined || !hasFlag(args, "--agent"))
+    throw new Error(SIGNUP_HELP);
+  const runtime = loadBroodsRuntimeConfig();
+  const baseUrl =
+    optionValue(args, "--base-url") ??
+    process.env.BROODS_BASE_URL ??
+    gatewayUrlForDashboard(
+      optionValue(args, "--dashboard-url") ??
+        runtime.dashboardUrl ??
+        DEFAULT_DASHBOARD_URL,
+    );
+  const signup = await signupAgent({
+    ...(baseUrl ? { baseUrl: baseUrl } : {}),
+    ...(optionValue(args, "--name")
+      ? { name: optionValue(args, "--name") }
+      : {}),
+  });
+  const saved =
+    baseUrl !== undefined && readStoredAuth(baseUrl) === null
+      ? await writeStoredAuth({
+          baseUrl: baseUrl,
+          token: signup.secret,
+          createdAt: new Date().toISOString(),
+          account: { id: signup.accountId, username: signup.accountId },
+        }).then((): true => true)
+      : false;
+  printResult(
+    args,
+    { ...signup, saved: saved },
+    [
+      saved
+        ? "Signed up; this machine is now logged in as the new account."
+        : `Signed up. Account key (shown once): ${signup.secret}`,
+      `Claim code: ${signup.claimCode}`,
+      signup.claim,
+    ].join("\n"),
+  );
 }
 
 export async function ssoCommand(args: string[]): Promise<void> {

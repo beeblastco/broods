@@ -19,6 +19,7 @@ import {
 } from "../model/projectScope";
 import { resolveRequestId, withRequestId } from "../model/requestId";
 import { handleAccountRoute, parseAccountRoute } from "./routes/accounts";
+import { handleSignupRoute, parseSignupRoute } from "./routes/signup";
 import { handleSsoRoute, parseSsoRoute } from "./routes/sso";
 import {
   handleAuditRoute,
@@ -128,6 +129,9 @@ async function handleConfigRequest(
     if (connectionsPath) {
       return await handleConnectionsRoute(ctx, req, connectionsPath);
     }
+
+    const signupRoute = parseSignupRoute(pathname);
+    if (signupRoute) return await handleSignupRoute(ctx, req, signupRoute);
 
     const accountRoute = parseAccountRoute(pathname);
     if (accountRoute) return await handleAccountRoute(ctx, req, accountRoute);
@@ -441,6 +445,7 @@ function managesCredentials(method: string, pathname: string): boolean {
       pathname === "/v1/account/assume-role" ||
       pathname.startsWith("/v1/account/connections/") ||
       pathname === "/v1/account/sso" ||
+      pathname === "/v1/account/claim" ||
       pathname.startsWith("/v1/account/sso/") ||
       pathname === "/v1/account" ||
       pathname === "/v1/account/keys" ||

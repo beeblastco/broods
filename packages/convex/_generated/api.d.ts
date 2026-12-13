@@ -4192,6 +4192,32 @@ export declare const internal: {
         } | null
       >;
     };
+    signup: {
+      claim: FunctionReference<
+        "mutation",
+        "internal",
+        { authId: string; claimHash: string },
+        { name: string; orgId: Id<"orgs"> }
+      >;
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          claimHash: string;
+          name?: string;
+          secretHash: string;
+          secretHint: string;
+          sourceKey: string;
+        },
+        { accountId: Id<"accounts">; expiresAt: number; orgId: Id<"orgs"> }
+      >;
+      expire: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts"> },
+        null
+      >;
+    };
     storageTrust: {
       externalId: FunctionReference<
         "mutation",
