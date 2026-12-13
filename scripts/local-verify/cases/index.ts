@@ -68,6 +68,7 @@ import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { workspaceStatus } from "./workspace-status.ts";
 import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
 import { workspaceExec } from "./workspace-exec.ts";
+import { workspaceMountToken } from "./workspace-mount-token.ts";
 import { workspaceSqliteCase } from "./workspace-sqlite.ts";
 import { workspaceToolsCase } from "./workspace-tools.ts";
 import { sandboxInstances } from "./sandbox-instances.ts";
@@ -149,6 +150,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceToolsCase,
   workspaceSqliteCase,
   workspaceExec,
+  workspaceMountToken,
   workspaceSharedLogs,
   workspaceRevoke,
   workspaceFull,

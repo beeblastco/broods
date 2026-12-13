@@ -750,7 +750,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "workspace-files",
     {
       description:
-        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day.",
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds.",
       inputSchema: {
         action: z.enum([
           "list",
@@ -761,8 +761,14 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "delete",
           "link",
           "upload-link",
+          "mount-token-create",
+          "mount-token-list",
+          "mount-token-revoke",
         ]),
         workspaceId: z.string().min(1),
+        tokenId: z.string().min(1).optional(),
+        name: z.string().min(1).optional(),
+        readOnly: z.boolean().optional(),
         path: z.string().min(1).optional(),
         paths: z.array(z.string().min(1)).max(2000).optional(),
         content: z.string().optional(),
@@ -791,6 +797,25 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
             ...(input.limit ? { limit: input.limit } : {}),
             ...(input.cursor ? { cursor: input.cursor } : {}),
           });
+        if (input.action === "mount-token-create")
+          return await client.createWorkspaceMountToken(workspaceId, {
+            ...(input.name ? { name: input.name } : {}),
+            ...(input.readOnly ? { readOnly: true } : {}),
+            ...(input.expiresInSeconds
+              ? { ttlSeconds: input.expiresInSeconds }
+              : {}),
+          });
+        if (input.action === "mount-token-list")
+          return await client.listWorkspaceMountTokens(workspaceId);
+        if (input.action === "mount-token-revoke") {
+          if (!input.tokenId)
+            throw new Error("mount-token-revoke needs tokenId");
+
+          return await client.revokeWorkspaceMountToken(
+            workspaceId,
+            input.tokenId,
+          );
+        }
         if (input.action === "delete") {
           if (!input.paths) throw new Error("delete needs paths");
           assertConfirmed(input.confirm, "Deleted files go to the trash.");

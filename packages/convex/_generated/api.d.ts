@@ -10003,6 +10003,72 @@ export declare const internal: {
         } | null
       >;
     };
+    mountTokens: {
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          expiresAt: number;
+          name: string;
+          now: number;
+          readOnly: boolean;
+          sub: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        {
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          readOnly: boolean;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"workspaceMountTokens">;
+        }
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          now: number;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          readOnly: boolean;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"workspaceMountTokens">;
+        }>
+      >;
+      revoke: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          now: number;
+          tokenId: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null | {
+          sub: string;
+          token: {
+            createdAt: number;
+            expiresAt: number;
+            name: string;
+            readOnly: boolean;
+            revokedAt?: number;
+            status: "active" | "expired" | "revoked";
+            tokenId: Id<"workspaceMountTokens">;
+          };
+        }
+      >;
+    };
     usage: {
       forWorkspace: FunctionReference<
         "query",

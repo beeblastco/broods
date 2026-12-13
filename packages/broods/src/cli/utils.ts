@@ -34,6 +34,7 @@ const VALUE_OPTIONS = new Set([
   "--actions",
   "--agents",
   "--base-url",
+  "--byeol",
   "--certificate-file",
   "--client-id",
   "--cwd",

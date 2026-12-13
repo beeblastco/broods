@@ -961,6 +961,8 @@ function startCore(state: InstanceState): void {
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
       BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
       BYEOL_MOUNT_ADDRESS: `127.0.0.1:${ports(state).byeolMount}`,
+      // A deployment exposes its mount port only by choice; the local one is this host's own.
+      BYEOL_PUBLIC_MOUNT_ADDRESS: `127.0.0.1:${ports(state).byeolMount}`,
       BYEOL_TOKEN_SECRET: state.secrets.byeolToken ?? "",
       BYEOL_URL: byeolUrl(state, "127.0.0.1"),
       CONVEX_DEPLOY_KEY: state.adminKey ?? "",

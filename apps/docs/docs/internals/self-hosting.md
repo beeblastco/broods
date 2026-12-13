@@ -427,16 +427,19 @@ byeol serve --listen 0.0.0.0:7001 --admin 0.0.0.0:7002 --data-dir /var/lib/byeol
 
 Then set four variables on core and two on Convex:
 
-| Variable              | On           | Notes                                                                                             |
-| --------------------- | ------------ | ------------------------------------------------------------------------------------------------- |
-| `BYEOL_URL`           | core, Convex | The admin API's base URL, such as `http://byeol.<ns>.svc.cluster.local:7002`. Keep it internal    |
-| `BYEOL_ADMIN_SECRET`  | core, Convex | The server's `BYEOL_ADMIN_SECRET`                                                                 |
-| `BYEOL_TOKEN_SECRET`  | core         | The server's `BYEOL_TOKEN_SECRET`. Core signs mount tokens with it                                |
-| `BYEOL_MOUNT_ADDRESS` | core         | The `host:port` of `--listen` as a sandbox reaches it. `tls://host:port` when the server runs TLS |
+| Variable                     | On           | Notes                                                                                                                                                                                        |
+| ---------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BYEOL_URL`                  | core, Convex | The admin API's base URL, such as `http://byeol.<ns>.svc.cluster.local:7002`. Keep it internal                                                                                               |
+| `BYEOL_ADMIN_SECRET`         | core, Convex | The server's `BYEOL_ADMIN_SECRET`                                                                                                                                                            |
+| `BYEOL_TOKEN_SECRET`         | core         | The server's `BYEOL_TOKEN_SECRET`. Core signs mount tokens with it                                                                                                                           |
+| `BYEOL_MOUNT_ADDRESS`        | core         | The `host:port` of `--listen` as a sandbox reaches it. `tls://host:port` when the server runs TLS                                                                                            |
+| `BYEOL_PUBLIC_MOUNT_ADDRESS` | core         | Optional, unset by default. The mount port's address as a machine outside the cluster reaches it, `tls://host:port`. Setting it turns on workspace mount tokens and `broods workspace mount` |
 
 Optional, off by default: `WORKSPACE_MAX_BYTES` and `WORKSPACE_MAX_INODES` on core cap what each workspace disk holds (an own-bucket disk has no cap). Core sends them with every token it mints, so a change reaches a disk at its next command. A write past either fails with "The workspace is full" in the file tools, the API and a worker sandbox, and with `Disk quota exceeded` in a mounted shell, which `bash` follows with the same words.
 
 The mount port is the only one a sandbox dials, so it must be reachable from every `machine`, `sandbox`, `daytona` and `vercel` sandbox, whose images need the `byeol` binary and `fusermount3` on the `PATH` and FUSE. A workspace sandbox's egress allow-list gets the mount host on its own. A deployment without these variables boots and runs everything but workspaces; the first use of a workspace answers which variables are missing.
+
+Mounting a workspace from outside the cluster (`broods workspace mount`, `POST /v1/workspaces/{id}/mount-tokens`) is off until you set `BYEOL_PUBLIC_MOUNT_ADDRESS`. It is your deploy decision: expose the mount port through a load balancer or ingress that passes raw TCP, run it with TLS (`--tls-cert`, `--tls-key`), and give the TLS address. Only a token minted for one workspace mounts it, read-write or read-only, for at most 24 hours, and revoking it ends its mounts within seconds. Leave it unset and the mount port stays inside the cluster; the call answers 409.
 
 In production:
 

@@ -3578,6 +3578,111 @@ paths:
             description: "A workspace or the sandbox config does not exist; nothing was mounted",
           }
 
+  /v1/workspaces/{workspaceId}/mount-tokens:
+    parameters:
+      - {
+          name: workspaceId,
+          in: path,
+          required: true,
+          schema: { type: string },
+        }
+    post:
+      tags: [Workspaces]
+      summary: Mint a token that mounts the workspace from outside Broods
+      description: |
+        Answers a Byeol mount token once, with the `server` and `tls` that `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` dials. Read-write unless `readOnly`, which Byeol enforces: a write answers `EROFS`. It lives `ttlSeconds`, at most and by default 24 hours. Broods keeps only its session id, never the token.
+
+        Off unless the operator sets `BYEOL_PUBLIC_MOUNT_ADDRESS` on core: the mount port is then reachable from outside the cluster, which is a deploy decision (see self-hosting). Without it the call answers 409. A scoped key or role session needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                readOnly: { type: boolean }
+                ttlSeconds: { type: integer, minimum: 1, maximum: 86400 }
+      responses:
+        "201":
+          description: The token, shown once
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokenId: { type: string }
+                  name: { type: string }
+                  readOnly: { type: boolean }
+                  status: { type: string, enum: [active, expired, revoked] }
+                  expiresAt: { type: number, description: "Unix ms" }
+                  createdAt: { type: number }
+                  revokedAt: { type: number }
+                  token: { type: string }
+                  server: { type: string }
+                  tls: { type: boolean }
+        "404": { description: Workspace not found }
+        "409":
+          {
+            description: "The deployment does not let mounts in from outside, or the workspace has 100 live tokens",
+          }
+    get:
+      tags: [Workspaces]
+      summary: List a workspace's mount tokens
+      description: Newest first, up to 500, each `active`, `expired` or `revoked`. Needs `workspaces:read`.
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: The tokens, without their secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tokenId: { type: string }
+                        name: { type: string }
+                        readOnly: { type: boolean }
+                        status:
+                          { type: string, enum: [active, expired, revoked] }
+                        expiresAt: { type: number, description: "Unix ms" }
+                        createdAt: { type: number }
+                        revokedAt: { type: number }
+  /v1/workspaces/{workspaceId}/mount-tokens/{tokenId}:
+    parameters:
+      - {
+          name: workspaceId,
+          in: path,
+          required: true,
+          schema: { type: string },
+        }
+      - { name: tokenId, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Workspaces]
+      summary: Revoke a mount token
+      description: Byeol refuses the token's session from now on and ends its live mounts within seconds. Calling it again finishes a revoke that failed half way. Needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: The revoked token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokenId: { type: string }
+                  name: { type: string }
+                  readOnly: { type: boolean }
+                  status: { type: string, enum: [active, expired, revoked] }
+                  expiresAt: { type: number, description: "Unix ms" }
+                  createdAt: { type: number }
+                  revokedAt: { type: number }
+        "404": { description: Workspace or token not found }
+
   /v1/workspaces/{workspaceId}/file:
     parameters:
       - {

@@ -61,6 +61,7 @@ export interface CoreRouteHandlers {
   handleWorkspaceExecRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
+  handleMountTokensRequest: (request: Request) => Promise<Response>;
   harnessHandler: (
     request: CoreRequest,
     ctx: RequestContext,
@@ -70,6 +71,7 @@ export interface CoreRouteHandlers {
   routesToWorkspaceExec: (pathname: string) => boolean;
   routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
+  routesToMountTokens: (pathname: string) => boolean;
 }
 
 // Routes by path, never Host: Traefik does not pass the client's Host.
@@ -106,6 +108,12 @@ export function createRoute(
 
       return withRequestId(
         response,
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToMountTokens(url.pathname)) {
+      return withRequestId(
+        await handlers.handleMountTokensRequest(request),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -281,6 +289,8 @@ if (import.meta.main) {
     await import("./workspace-files.ts");
   const { handleWorkspaceExecRequest, routesToWorkspaceExec } =
     await import("./workspace-exec.ts");
+  const { handleMountTokensRequest, routesToMountTokens } =
+    await import("./workspace-mount-tokens.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
   const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
@@ -313,12 +323,14 @@ if (import.meta.main) {
       accountHandler: accountHandler,
       handleByeolFilesRequest: handleByeolFilesRequest,
       handleMediaRequest: handleMediaRequest,
+      handleMountTokensRequest: handleMountTokensRequest,
       handleWorkspaceExecRequest: handleWorkspaceExecRequest,
       handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
       readiness: coreReadiness,
       routesToByeolFiles: routesToByeolFiles,
       routesToMedia: routesToMedia,
+      routesToMountTokens: routesToMountTokens,
       routesToWorkspaceExec: routesToWorkspaceExec,
       routesToWorkspaceFiles: routesToWorkspaceFiles,
     },

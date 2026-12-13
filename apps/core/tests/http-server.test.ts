@@ -172,6 +172,11 @@ describe("createRoute", () => {
 
           return new Response("media");
         },
+        handleMountTokensRequest: async () => {
+          calls.push("mount-tokens");
+
+          return new Response("mount-tokens");
+        },
         handleWorkspaceExecRequest: async () => {
           calls.push("exec");
 
@@ -191,6 +196,7 @@ describe("createRoute", () => {
         readiness: async () => ({ convex: "ok" }),
         routesToByeolFiles: () => false,
         routesToMedia: () => false,
+        routesToMountTokens: () => false,
         routesToWorkspaceExec: () => false,
         routesToWorkspaceFiles: () => false,
         ...overrides,

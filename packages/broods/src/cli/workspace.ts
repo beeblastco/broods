@@ -1,5 +1,7 @@
-import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { spawn } from "node:child_process";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
+import { basename, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
@@ -39,6 +41,8 @@ export const WORKSPACE_VERBS = [
   "checkpoint",
   "fork",
   "exec",
+  "token",
+  "mount",
 ] as const;
 export const WORKSPACE_HELP = `Usage: broods workspace <verb> [workspace] [args]
 
@@ -71,6 +75,13 @@ Run:
                                          The same with several workspaces, each at <path>; all mount or
                                          none do, and :ro ones refuse writes
 
+Mount from anywhere (when the deployment lets mounts in from outside):
+  token create <workspace>               A mount token for byeol mount (--name, --read-only, --expires up to 24h)
+  token list <workspace>                 Its tokens: active, expired or revoked
+  token revoke <workspace> <token-id>    End the token's mounts and refuse it
+  mount <workspace> <dir>                Mount it at <dir> with byeol until Ctrl-C or the token expires
+                                         (--read-only, --expires up to 24h, --byeol <path to byeol>)
+
 Checkpoints:
   checkpoint list <workspace>            Checkpoints, newest first, and how many mounts write now
   checkpoint create <workspace> [name]   Checkpoint the files now (default name checkpoint-<UTC time>)
@@ -86,14 +97,17 @@ print JSON when stdout is not a terminal; checkpoint and fork print JSON with --
 Options:
   --output <json|text>  Force JSON or text output
   --json                Print the result as JSON
-  --expires <time>      With link and upload-link: how long it lives, like 12h or 7d, up to 30d
+  --expires <time>      With link and upload-link: how long it lives, like 12h or 7d, up to 30d;
+                        with token create and mount, up to 24h (the default)
   --inline              With link: the browser shows the file instead of saving it
   --to <name>           With checkpoint changes: up to this checkpoint instead of now
   --purge               With delete: delete the files now instead of the 7-day trash
-  --read-only           With exec: mount the workspace read-only
+  --read-only           With exec, token create and mount: the mount refuses writes (EROFS)
   --sandbox <id>        With exec: run on this sandbox config (default: the deployment's own, no network)
   --timeout <seconds>   With exec: the command's timeout
   --changes             With exec: list the files the command created or changed
+  --name <name>         With token create: what the token is listed as
+  --byeol <path>        With mount: the byeol binary to run (default byeol on PATH)
   --yes                 Skip the delete, restore and checkpoint delete confirmation
 
 ${GLOBAL_OPTIONS}`;
@@ -111,6 +125,8 @@ export async function workspaceCommand(args: string[]): Promise<void> {
       return await createWorkspace(args, needle);
     case "exec":
       return await execCommand(args);
+    case "token":
+      return await tokenCommand(args);
     case undefined:
       console.log(WORKSPACE_HELP);
 
@@ -129,6 +145,10 @@ export async function workspaceCommand(args: string[]): Promise<void> {
       return await deleteWorkspace(args, client, workspaceId, needle);
     case "ls":
       return await listFiles(args, client, workspaceId, path);
+    case "mount":
+      if (!path) throw new Error(`Missing directory.\n\n${WORKSPACE_HELP}`);
+
+      return await mountWorkspace(args, client, workspaceId, path);
     case "usage": {
       const usage = await client.readWorkspaceUsage(
         workspaceId,
@@ -492,6 +512,73 @@ async function listWorkspaces(args: string[]): Promise<void> {
   );
 }
 
+// Runs `byeol mount` in the foreground with a fresh token, revoked again once the mount stops.
+async function mountWorkspace(
+  args: string[],
+  client: BroodsAccountClient,
+  workspaceId: string,
+  dir: string,
+): Promise<void> {
+  const readOnly = hasFlag(args, "--read-only");
+  const created = await client.createWorkspaceMountToken(
+    workspaceId,
+    mountTokenOptions(args, `mount on ${hostname()}`),
+  );
+  const mountPath = resolve(dir);
+  await mkdir(mountPath, { recursive: true });
+  const tokenFile = `${mountPath}.token`;
+  await writeFile(tokenFile, `${created.token}\n`, { mode: 0o600 });
+  console.error(
+    `Mounting at ${mountPath} until ${new Date(created.expiresAt).toISOString()}; stop with Ctrl-C or fusermount3 -u ${mountPath}`,
+  );
+  try {
+    process.exitCode = await new Promise<number>((done, fail): void => {
+      spawn(
+        optionValue(args, "--byeol") ?? "byeol",
+        [
+          "mount",
+          "--server",
+          created.server,
+          ...(created.tls ? ["--tls"] : []),
+          "--token-file",
+          tokenFile,
+          "--cache-dir",
+          `${mountPath}.cache`,
+          ...(readOnly ? ["--read-only"] : []),
+          mountPath,
+        ],
+        { stdio: "inherit" },
+      )
+        .on("error", (error): void =>
+          fail(
+            new Error(
+              `could not run byeol (${error.message}): install it and fusermount3, or pass --byeol <path>`,
+            ),
+          ),
+        )
+        .on("exit", (code): void => done(code ?? 1));
+    });
+  } finally {
+    await rm(tokenFile, { force: true });
+    await client
+      .revokeWorkspaceMountToken(workspaceId, created.tokenId)
+      .catch((): null => null);
+  }
+}
+
+function mountTokenOptions(
+  args: string[],
+  name: string,
+): { name: string; readOnly: boolean; ttlSeconds?: number } {
+  const expires = optionValue(args, "--expires");
+
+  return {
+    name: optionValue(args, "--name") ?? name,
+    readOnly: hasFlag(args, "--read-only"),
+    ...(expires ? { ttlSeconds: expirySeconds(expires) } : {}),
+  };
+}
+
 async function putFile(
   args: string[],
   client: BroodsAccountClient,
@@ -513,5 +600,59 @@ async function putFile(
     args,
     { path: target, bytes: content.length },
     `${verb === "append" ? "Appended to" : "Wrote"} ${target} (${content.length} bytes)`,
+  );
+}
+
+async function tokenCommand(args: string[]): Promise<void> {
+  const [, action, needle, tokenId] = positionalArgs(args);
+  if (!needle) throw new Error(`Missing workspace.\n\n${WORKSPACE_HELP}`);
+  const client = await accountClient(args);
+  const workspaceId = await findWorkspaceId(client, needle);
+  switch (action) {
+    case "create": {
+      const created = await client.createWorkspaceMountToken(
+        workspaceId,
+        mountTokenOptions(args, `token ${new Date().toISOString()}`),
+      );
+      printResult(
+        args,
+        created,
+        [
+          created.token,
+          `Shown once. Mount it with: BYEOL_TOKEN=<token> byeol mount --server ${created.server}${created.tls ? " --tls" : ""} --cache-dir <dir>.cache <dir>`,
+        ].join("\n"),
+      );
+
+      return;
+    }
+    case "list": {
+      const tokens = await client.listWorkspaceMountTokens(workspaceId);
+      printResult(
+        args,
+        { tokens: tokens },
+        tokens
+          .map(
+            (token): string =>
+              `${token.tokenId}  ${token.status}  ${token.readOnly ? "read-only " : "read-write"}  ${token.name}  until ${new Date(token.expiresAt).toISOString()}`,
+          )
+          .join("\n") || "No mount tokens.",
+      );
+
+      return;
+    }
+    case "revoke": {
+      if (!tokenId) throw new Error(`Missing token id.\n\n${WORKSPACE_HELP}`);
+      const revoked = await client.revokeWorkspaceMountToken(
+        workspaceId,
+        tokenId,
+      );
+      if (!revoked) throw new Error(`No mount token ${tokenId}.`);
+      printResult(args, revoked, `Revoked ${revoked.name}`);
+
+      return;
+    }
+  }
+  throw new Error(
+    `Unknown token action: ${action ?? "(none)"}\n\n${WORKSPACE_HELP}`,
   );
 }

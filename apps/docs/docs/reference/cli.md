@@ -378,6 +378,10 @@ broods workspace mv <workspace> <path> <new-path>
 broods workspace rm <workspace> <path>...
 broods workspace exec <workspace> [--read-only] [--sandbox <id>] [--timeout <s>] [--changes] -- <command>
 broods workspace exec --mount <path>=<workspace>[:ro]... [--sandbox <id>] -- <command>
+broods workspace mount <workspace> <dir> [--read-only] [--expires <n>h] [--byeol <path>]
+broods workspace token create <workspace> [--name <name>] [--read-only] [--expires <n>h]
+broods workspace token list <workspace>
+broods workspace token revoke <workspace> <token-id>
 broods workspace checkpoint list <workspace> [--json]
 broods workspace checkpoint create <workspace> [name] [--json]
 broods workspace checkpoint changes <workspace> <name> [--to <name>] [--json]

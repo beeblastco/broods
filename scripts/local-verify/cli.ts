@@ -28,7 +28,23 @@ export async function broodsCli(
   args: string[],
   input?: string,
 ): Promise<CliResult> {
-  const child = Bun.spawn(["bun", CLI, ...args], {
+  const child = startBroodsCli(context, args, input);
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+
+  return { status: status, stdout: stdout, stderr: stderr };
+}
+
+/** `broods` from source left running, for a verb that only ends when stopped. */
+export function startBroodsCli(
+  context: VerifyContext,
+  args: string[],
+  input?: string,
+): Bun.Subprocess<"ignore" | Uint8Array, "pipe", "pipe"> {
+  return Bun.spawn(["bun", CLI, ...args], {
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",
@@ -39,11 +55,4 @@ export async function broodsCli(
       NO_COLOR: "1",
     },
   });
-  const [stdout, stderr, status] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-
-  return { status: status, stdout: stdout, stderr: stderr };
 }

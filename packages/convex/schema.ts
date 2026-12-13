@@ -1000,6 +1000,19 @@ export const workspaceDownloadTokensFields = {
   createdAt: v.number(),
 };
 
+// A token to mount a workspace from outside Broods. Only its session (`sub`) is kept, never the
+// token: revoking ends that session's mounts on Byeol.
+export const workspaceMountTokensFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  name: v.string(),
+  sub: v.string(),
+  readOnly: v.boolean(),
+  expiresAt: v.number(),
+  createdAt: v.number(),
+  revokedAt: v.optional(v.number()),
+};
+
 export const runtimeConversationEventsFields = {
   accountId: v.id("accounts"),
   conversationKey: v.string(),
@@ -1749,6 +1762,10 @@ export default defineSchema({
     .index("by_tokenHash", ["tokenHash"])
     .index("by_accountId", ["accountId"])
     .index("by_expiresAt", ["expiresAt"]),
+  workspaceMountTokens: defineTable(workspaceMountTokensFields).index(
+    "by_accountId_and_workspaceId",
+    ["accountId", "workspaceId"],
+  ),
   uploadGrants: defineTable(uploadGrantsFields)
     .index("by_accountId_and_expiresAt", ["accountId", "expiresAt"])
     .index("by_expiresAt", ["expiresAt"]),

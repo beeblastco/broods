@@ -203,6 +203,23 @@ export interface WorkspaceExecResult {
   timing: { totalMs: number; mountMs?: number; commandMs?: number };
 }
 
+export interface WorkspaceMountToken {
+  tokenId: string;
+  name: string;
+  readOnly: boolean;
+  status: "active" | "expired" | "revoked";
+  expiresAt: number;
+  createdAt: number;
+  revokedAt?: number;
+}
+
+/** The token is shown once; `server` and `tls` are what `byeol mount` dials. */
+export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
+  token: string;
+  server: string;
+  tls: boolean;
+}
+
 export interface WorkspaceCheckpoint {
   name: string;
   createdAt: string;
@@ -1622,6 +1639,49 @@ export class BroodsAccountClient {
       workspaces: workspaces,
       ...options,
     });
+  }
+
+  /**
+   * A token that mounts the workspace from any machine with `byeol mount`, read-write or
+   * read-only, for up to 24 hours (the default). Off unless the deployment opens its mount
+   * address to outside clients.
+   */
+  async createWorkspaceMountToken(
+    workspaceId: string,
+    options: { name?: string; readOnly?: boolean; ttlSeconds?: number } = {},
+  ): Promise<CreatedWorkspaceMountToken> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens`;
+    const created = await this.request<CreatedWorkspaceMountToken>(
+      "POST",
+      path,
+      options,
+    );
+    if (!created)
+      throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return created;
+  }
+
+  async listWorkspaceMountTokens(
+    workspaceId: string,
+  ): Promise<WorkspaceMountToken[]> {
+    const result = await this.request<{ tokens: WorkspaceMountToken[] }>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens`,
+    );
+
+    return result?.tokens ?? [];
+  }
+
+  /** Ends the token's mounts within seconds and refuses it from then on. Null when unknown. */
+  async revokeWorkspaceMountToken(
+    workspaceId: string,
+    tokenId: string,
+  ): Promise<WorkspaceMountToken | null> {
+    return await this.request<WorkspaceMountToken>(
+      "DELETE",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens/${encodeURIComponent(tokenId)}`,
+    );
   }
 
   /**

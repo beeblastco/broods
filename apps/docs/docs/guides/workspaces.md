@@ -314,6 +314,29 @@ broods workspace exec --mount out=notes --mount ref=handbook:ro -- 'cp ref/polic
 - The answer has `exitCode`, `stdout`, `stderr` and `timing` (`mountMs`, `commandMs`, `totalMs`); `--changes` (`listChanges`) adds the files the command created or changed, up to 200.
 - A save that fails makes the exit code non-zero and says so in `stderr`.
 
+## Mount a workspace anywhere
+
+A mount token mounts one workspace on any Linux machine with `byeol` and FUSE, such as a laptop or a CI runner, the same way a sandbox mounts it. The deployment must allow it: on the managed service, or when its operator sets `BYEOL_PUBLIC_MOUNT_ADDRESS` on a self-hosted one. Otherwise the call answers 409.
+
+```bash
+broods workspace mount notes ./notes            # until Ctrl-C or the token expires
+broods workspace mount notes ./notes --read-only --expires 2h
+broods workspace token create notes --read-only --name ci
+broods workspace token list notes
+broods workspace token revoke notes <token-id>
+```
+
+| Interface | Mount tokens                                                                                |
+| --------- | ------------------------------------------------------------------------------------------- |
+| API       | `POST`, `GET /v1/workspaces/{id}/mount-tokens`, `DELETE …/mount-tokens/{tokenId}`           |
+| SDK       | `createWorkspaceMountToken`, `listWorkspaceMountTokens`, `revokeWorkspaceMountToken`        |
+| CLI       | `broods workspace token create`, `list`, `revoke`, and `broods workspace mount`             |
+| MCP       | the `workspace-files` tool's `mount-token-create`, `mount-token-list`, `mount-token-revoke` |
+
+- A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
+- A read-only token mounts read-only: Byeol answers `EROFS` to a write.
+- Revoking ends its mounts within seconds and refuses it from then on. `broods workspace mount` revokes its own token when the mount stops.
+
 ## Checkpoints
 
 A checkpoint keeps the workspace's files as they are, so you can see what changed since and put them back. Take one before you let agents loose on a big change.
