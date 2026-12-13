@@ -34,16 +34,18 @@ test("a server that does not answer is refused under its URL, then added once it
   await dialog.getByLabel("URL").fill("https://mcp.example.com/mcp");
   await dialog.getByLabel("Token (optional)").fill("s3cret");
   await dialog.getByRole("button", { name: "Add server" }).click();
-  await expect(dialog).toContainText("search added");
-  await expect(dialog).toContainText("Connected, 12 tools. Linked to support.");
-  const code = dialog.getByLabel("code", { exact: true });
-  await expect(code).toHaveValue(/Bearer \$\{SEARCH_TOKEN\}/);
-  await expect(code).not.toHaveValue(/s3cret/);
+  await expect(dialog).toContainText("search is connected");
+  await expect(dialog).toContainText("12 tools · used by support");
+  const code = dialog.locator("pre");
+  await expect(code).toContainText("Bearer ${SEARCH_TOKEN}");
+  await expect(code).not.toContainText("s3cret");
+  expect(
+    await code.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    "the code fits its block without a sideways scroll",
+  ).toBe(true);
 
   await dialog.getByRole("tab", { name: "Prompt for agent" }).click();
-  await expect(
-    dialog.getByRole("textbox", { name: "prompt for agent" }),
-  ).toHaveValue(/broods env set SEARCH_TOKEN/);
+  await expect(dialog).toContainText("broods env set SEARCH_TOKEN");
   await dialog.getByRole("button", { name: "Done" }).click();
   await expect(dialog).toBeHidden();
 });

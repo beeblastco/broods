@@ -1,7 +1,8 @@
 "use client";
 
-import { CopyTextarea } from "@/app/components/CopyTextarea";
+import { CopyTextButton } from "@/app/components/CopyButton";
 import { SecretInput } from "@/app/components/SecretInput";
+import { StatusWord } from "@/app/components/StatusDot";
 import { Button } from "@/app/components/ui/button";
 import {
   Dialog,
@@ -112,6 +113,7 @@ interface Quickstart {
   nodeId: string;
   service: CodeService;
   status: string;
+  tools: number | null;
   agentName: string | null;
 }
 
@@ -130,7 +132,7 @@ export function AddServiceDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md" initialFocus={nameInput}>
+      <DialogContent className="sm:max-w-lg" initialFocus={nameInput}>
         <AddServiceBody
           {...body}
           nameInput={nameInput}
@@ -206,6 +208,7 @@ function AddServiceBody({
         nodeId: added.nodeId,
         service: service,
         status: addedStatus(added.tools, agent?.label ?? null),
+        tools: added.tools,
         agentName: agent?.label ?? null,
       });
     } catch (caught) {
@@ -426,41 +429,54 @@ function QuickstartView({
   onClose: () => void;
   onOpenNode: (nodeId: string) => void;
 }): React.JSX.Element {
+  const [tab, setTab] = useState<"code" | "prompt">("code");
+  const code = serviceCode(quickstart.service);
+  const prompt = servicePrompt(quickstart.service, quickstart.agentName);
+
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{label} added</DialogTitle>
-        <DialogDescription>{quickstart.status}</DialogDescription>
+        <DialogTitle>
+          {label} {quickstart.tools === null ? "added" : "is connected"}
+        </DialogTitle>
+        <DialogDescription>
+          <StatusWord tone={quickstart.agentName ? "ok" : "ended"}>
+            {quickstart.status}
+          </StatusWord>
+        </DialogDescription>
       </DialogHeader>
-      <div className="grid gap-3 py-2">
-        <Tabs defaultValue="code">
-          <TabsList className="w-full">
-            <TabsTrigger value="code" className="cursor-pointer">
-              Code
-            </TabsTrigger>
-            <TabsTrigger value="prompt" className="cursor-pointer">
-              Prompt for agent
-            </TabsTrigger>
+      <Tabs
+        value={tab}
+        onValueChange={(next) => setTab(next === "prompt" ? "prompt" : "code")}
+      >
+        <div className="flex items-center justify-between border-b border-border">
+          <TabsList variant="line">
+            <TabsTrigger value="code">Code</TabsTrigger>
+            <TabsTrigger value="prompt">Prompt for agent</TabsTrigger>
           </TabsList>
-          <TabsContent value="code">
-            <CopyTextarea
-              code={true}
-              label="code"
-              value={serviceCode(quickstart.service)}
-            />
-          </TabsContent>
-          <TabsContent value="prompt">
-            <CopyTextarea
-              label="prompt for agent"
-              value={servicePrompt(quickstart.service, quickstart.agentName)}
-            />
-          </TabsContent>
-        </Tabs>
-        <p className="text-xs text-muted-foreground">
-          Not in your code yet. Deploys keep it.
-        </p>
-      </div>
-      <DialogFooter>
+          <CopyTextButton
+            value={tab === "code" ? code : prompt}
+            label={tab === "code" ? "Copy code" : "Copy prompt for agent"}
+            title="Copy"
+          >
+            Copy
+          </CopyTextButton>
+        </div>
+        <TabsContent value="code">
+          <pre className="scheme-dark overflow-x-auto rounded-md border border-border bg-code-background p-3 font-mono text-xs leading-relaxed text-code-foreground">
+            <code>{code}</code>
+          </pre>
+        </TabsContent>
+        <TabsContent value="prompt">
+          <p className="max-h-60 overflow-y-auto rounded-md border border-border p-3 text-xs leading-relaxed whitespace-pre-wrap">
+            {prompt}
+          </p>
+        </TabsContent>
+      </Tabs>
+      <p className="text-xs text-muted-foreground">
+        Not in your code yet. Deploys keep it.
+      </p>
+      <DialogFooter className="sm:justify-between">
         <Button
           size="sm"
           type="button"
@@ -519,12 +535,10 @@ function SourceTabs<K extends string>({
 }
 
 function addedStatus(tools: number | null, agentName: string | null): string {
-  const link = agentName
-    ? `Linked to ${agentName}.`
-    : "Not linked to an agent.";
-  if (tools === null) return link;
+  const link = agentName ? `used by ${agentName}` : "not linked to an agent";
+  if (tools === null) return link.charAt(0).toUpperCase() + link.slice(1);
 
-  return `Connected, ${tools} ${tools === 1 ? "tool" : "tools"}. ${link}`;
+  return `${tools} ${tools === 1 ? "tool" : "tools"} · ${link}`;
 }
 
 function codeService(
