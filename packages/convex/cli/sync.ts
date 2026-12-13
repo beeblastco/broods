@@ -672,8 +672,11 @@ export const handChangesBySecretHash = internalQuery({
         syncedAt,
         HAND_CHANGE_SCAN - recent.length,
       );
-      busy ||= events === null;
-      recent.push(...(events ?? []));
+      if (!events) {
+        busy = true;
+        break;
+      }
+      recent.push(...events);
     }
     // The agents API records no stage on its events: the stage's own agents name it.
     const stageAgents = new Set(rows.agent.map((row) => row.agentId));
@@ -709,8 +712,7 @@ export const handChangesBySecretHash = internalQuery({
         !name ||
         !kind ||
         !inStage ||
-        (id !== undefined && apiMade.has(id)) ||
-        onlySecretsChanged(event)
+        (id !== undefined && apiMade.has(id))
       ) {
         continue;
       }
@@ -727,8 +729,7 @@ export const handChangesBySecretHash = internalQuery({
         change: made ? "added" : change === "added" ? "changed" : change,
         kind: kind,
         name: name,
-        by:
-          event.actor.name ?? event.actor.email ?? HAND_ACTOR[event.actor.kind],
+        by: event.actor.name ?? HAND_ACTOR[event.actor.kind],
         at: event.at,
       });
     }
@@ -1536,20 +1537,6 @@ async function auditEventsSince(
   }
 }
 
-function eventDetails(event: Doc<"auditEvents">): {
-  changedFields?: string[];
-  managedBy?: string;
-} {
+function eventDetails(event: Doc<"auditEvents">): { managedBy?: string } {
   return event.detailsJson ? JSON.parse(event.detailsJson) : {};
-}
-
-// The dashboard's agent editor also stores the agent's secrets, and a secret is not config.
-function onlySecretsChanged(event: Doc<"auditEvents">): boolean {
-  const { changedFields } = eventDetails(event);
-
-  return (
-    changedFields !== undefined &&
-    changedFields.length > 0 &&
-    changedFields.every((field) => field === "runtimeVariables")
-  );
 }
