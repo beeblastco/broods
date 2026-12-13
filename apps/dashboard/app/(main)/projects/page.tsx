@@ -14,29 +14,20 @@ import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
-import { useListState } from "@/app/hooks/useListState";
 import { useNow } from "@/app/hooks/useNow";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
 import { formatAge } from "@/app/lib/formatTime";
 import { applyProjectRename } from "@/app/lib/projectOptimistic";
-import type { SortKey } from "@/app/lib/tableState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import { Plus } from "lucide-react";
 import { useState } from "react";
 
-type Column = "project" | "updated";
-
 const NO_FIELDS: readonly never[] = [];
 const NO_PROJECTS: Doc<"projects">[] = [];
 const NO_STAGES: readonly never[] = [];
-
-const SORT_KEY: Record<Column, (project: Doc<"projects">) => SortKey> = {
-  project: (project) => project.name,
-  updated: (project) => project.updatedAt,
-};
 
 export default function ProjectsPage(): React.JSX.Element {
   const { canWrite } = useOrgRole();
@@ -48,13 +39,11 @@ export default function ProjectsPage(): React.JSX.Element {
   const rename = useMutation(api.project.update).withOptimisticUpdate(
     applyProjectRename,
   );
-  const list = useListState({
-    rows: projects ?? NO_PROJECTS,
-    fields: NO_FIELDS,
-    initialSort: { column: "updated", dir: "desc" },
-    sortKey: SORT_KEY,
-    text: projectText,
-  });
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const shown = (projects ?? NO_PROJECTS).filter((project) =>
+    projectText(project).includes(needle),
+  );
   const now = useNow();
   const [dialogOpen, setDialogOpen] = useState(false);
 
@@ -77,8 +66,8 @@ export default function ProjectsPage(): React.JSX.Element {
       />
       <Toolbar>
         <SearchInput
-          value={list.query}
-          onChange={list.setQuery}
+          value={query}
+          onChange={setQuery}
           fields={NO_FIELDS}
           placeholder="Search projects"
         />
@@ -102,20 +91,13 @@ export default function ProjectsPage(): React.JSX.Element {
         <DataTable>
           <DataTableHeader>
             <tr>
-              <DataTableHead sort={list.sortFor("project")}>
-                Project
-              </DataTableHead>
+              <DataTableHead>Project</DataTableHead>
               <DataTableHead>Open a stage</DataTableHead>
-              <DataTableHead
-                align="right"
-                sort={list.sortFor("updated", ["Oldest first", "Newest first"])}
-              >
-                Updated
-              </DataTableHead>
+              <DataTableHead align="right">Updated</DataTableHead>
             </tr>
           </DataTableHeader>
           <DataTableBody>
-            {list.shown.map((project) => (
+            {shown.map((project) => (
               <LiveProjectRow
                 key={project._id}
                 project={project}
@@ -165,5 +147,5 @@ function LiveProjectRow({
 }
 
 function projectText(project: Doc<"projects">): string {
-  return `${project.name} ${project.description ?? ""}`;
+  return `${project.name} ${project.description ?? ""}`.toLowerCase();
 }
