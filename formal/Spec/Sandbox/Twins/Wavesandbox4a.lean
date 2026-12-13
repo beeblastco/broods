@@ -302,7 +302,8 @@ def vercelRelease (call : Json) : Prog Json := do
   let _ ← Prog.catchFail body (rethrowingUnsupported fun error => do
     let gone ← Prog.effect "isSandboxGoneError" [error]
     if truthy gone then return undef else Prog.fail error)
-  let _ ← Prog.effect "revokeSandboxTokens" [key, name]
+  let ns := field request "namespace"
+  let _ ← Prog.effect "revokeSandboxTokens" [if isNullish ns then key else ns, name]
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "vercel", key, field (field config "controlPlane") "accountId", name]
   return undef
@@ -462,6 +463,8 @@ def microvmRelease (call : Json) : Prog Json := do
     | .pending => Prog.unsupported "termination never settled"
   if !terminated then
     return ← Prog.throwError "Error" s!"failed to terminate MicroVM {str microvmId}"
+  let ns := field request "namespace"
+  let _ ← Prog.effect "revokeSandboxTokens" [if isNullish ns then key else ns, microvmId]
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "lambda", key, field (field config "controlPlane") "accountId", microvmId]
   return undef

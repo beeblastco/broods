@@ -17,3 +17,4 @@ external	^new SandboxFileTooLargeError$	Builds the refusal from the checked path
 external	^agents\.listForStage$	The storage rows are the outside answer, read by the checked account, project and stage.
 external	^consumer\.info$	The NATS server's consumer state; the twin only hands its delivered stream sequence back as the cursor.
 external	^TRANSCRIPTION_FACTORIES\[providerName\]$	The AI SDK builds the transcription provider from the checked settings; the twin passes it on unread.
+external	^createHash\("sha256"\) \.update(\("byeol-kid:"\) \.update(\(secret\) \.digest)?)?$	Node crypto hashes the checked prefix and secret; the twin cuts Byeol's kid from the recorded hex digest.

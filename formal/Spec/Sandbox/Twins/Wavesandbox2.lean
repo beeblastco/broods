@@ -287,8 +287,9 @@ private def textPart (call : Json) : Json :=
 
 private def isFatalSandboxSetupError (call : Json) : Json :=
   let text := (str (Twin.callArg call 0)).toLower
-  toJson (["allocated memory limit", "resource limit", "quota exceeded", "invalid namespace: must match"].any
-    fun needle => (text.splitOn needle).length > 1)
+  toJson (["allocated memory limit", "resource limit", "invalid namespace: must match"].any
+    (fun needle => (text.splitOn needle).length > 1)
+    || (text.splitOn "quota exceeded").dropLast.any fun before => !before.endsWith "disk ")
 
 private def toolError (call : Json) : Prog Json := do
   let value := Twin.callArg call 0

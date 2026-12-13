@@ -202,7 +202,8 @@ def destroy (call : Json) : Prog Json := do
     | Prog.unsupported "a clock that is not an integer"
   -- At least one try every `DESTROY_RETRY_MS` inside `WRITER_GRACE_MS`, so this bound is loose.
   for _ in List.range (writerGraceMs / destroyRetryMs + 2) do
-    let response ← callDisk (Twin.self call) "DELETE" ""
+    let response ← callDisk (Twin.self call) "DELETE"
+      (if truthy (field (Twin.callArg call 0) "purge") then "?purge=1" else "")
     if status response == 404 then return undef
     let label := field diskState "label"
     if responseOk response && truthy (field diskState "plain") && truthy label && truthy base then
@@ -472,7 +473,8 @@ def destroyByeolWorkspace (call : Json) : Prog Json := do
   let owned ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, field ids "disks"]
   for id in items owned do
     let _ ← Prog.effect "new ByeolDisk" [server, id]
-    let _ ← Prog.effect "new ByeolDisk(server, id).destroy" []
+    let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
+    let _ ← Prog.effect "new ByeolDisk(server, id).destroy" [options]
   return toJson (items owned).length
 
 /-- `ByeolDisk.plainKeys`: whether Byeol holds live keys for a plain disk. -/

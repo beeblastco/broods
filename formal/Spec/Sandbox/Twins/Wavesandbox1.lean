@@ -1554,7 +1554,7 @@ private def mountWorkspace (call : Json) : Prog Json := do
   Prog.drain (fun label _ =>
     if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
   let mount ← Prog.effect "byeolMount"
-    [get config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution]
+    [get config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, get sandbox "id"]
   let _ ← Prog.effect "executeDaytonaSetupCommand"
     [sandbox, toJson s!"sudo mkdir -p {parent} {mountPath} && sudo chown \"$(id -u)\":\"$(id -g)\" {parent} {mountPath}"]
   let response ← Prog.effect "sandbox.process.run"

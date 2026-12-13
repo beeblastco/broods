@@ -73,7 +73,8 @@ private def releaseWith (provider : String) (cfg request : Json) (kill : Json �
   let externalId ← releaseTarget provider request key
   if !truthy externalId then return nothing
   goneOr (kill externalId)
-  let _ ← Prog.effect "revokeSandboxTokens" [key, externalId]
+  let ns := field request "namespace"
+  let _ ← Prog.effect "revokeSandboxTokens" [if nullish ns then key else ns, externalId]
   ignoring "deleteSandboxInstance" [jsStr provider, key, accountOf cfg, externalId]
   return nothing
 
@@ -341,15 +342,18 @@ private def workerInstanceInfo (call : Json) : Prog Json := do
   return .null
 
 /-- The `drop` callback handed to `releasePlatformSandbox`. -/
-private def workerDrop (args : Json) : Prog Unit := do
+private def workerDrop (request args : Json) : Prog Unit := do
   let connection ← Prog.effect "workerConnection"
   let _ ← Prog.effect "callPlatformWorker"
     [connection, jsStr "cloudflare v8 worker", jsStr ("/v1/sandboxes/" ++ str (Twin.arg args 0)),
      jsStr "DELETE"]
+  let ns := field request "namespace"
+  let key ← if nullish ns then Prog.effect "sandboxReservationKey" [request] else pure ns
+  let _ ← Prog.effect "revokeSandboxTokens" [key, Twin.arg args 0]
 
 private def workerRelease (call : Json) : Prog Json := do
   let cfg := config call
-  Prog.drain (fun _ args => workerDrop args) 8
+  Prog.drain (fun _ args => workerDrop (Twin.callArg call 0) args) 8
   let _ ← Prog.effect "releasePlatformSandbox"
     [jsStr "worker", accountOf cfg, Twin.callArg call 0, Json.mkObj [("$fn", jsStr "")]]
   return nothing
@@ -373,7 +377,8 @@ private def machineExecutorRun (call : Json) : Prog Json := do
       Prog.drain (fun label _ =>
         if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
       let mount ← Prog.effect "byeolMount"
-        [field cfg "storage", field request "namespace", fnRef, attribution]
+        [field cfg "storage", field request "namespace", fnRef, attribution,
+         field (field cfg "controlPlane") "sandboxConfigId"]
       let setupId ← Prog.effect "crypto.randomUUID"
       let mounted ← Prog.effect "sendFrame"
         [connection, obj [("type", jsStr "exec"), ("id", setupId), ("code", field mount "script"),
@@ -483,7 +488,8 @@ private def minNat (a b : Nat) : Nat := if a < b then a else b
 
 /-- `#workspace`: the Worker reaches the disk through core's `/v1/byeol` pass-through, with a token
 that lasts as long as the call can. -/
-private def workerWorkspace (cfg request cwd : Json) (timeoutMs : Nat) : Prog (Option Json) := do
+private def workerWorkspace (id : String) (cfg request cwd : Json) (timeoutMs : Nat) :
+    Prog (Option Json) := do
   let ns := field request "namespace"
   if !truthy ns then return none
   let baseUrl ← Prog.effect "getHarnessPublicUrl"
@@ -495,8 +501,8 @@ private def workerWorkspace (cfg request cwd : Json) (timeoutMs : Nat) : Prog (O
   let attribution ← Prog.effect "mountAttribution" [cfg, request]
   let ttl := (timeoutMs + 15000 + 999) / 1000
   let minted ← Prog.effect "byeolDiskToken"
-    [field cfg "storage", ns, toJson ttl, Json.mkObj [("aud", jsStr "files"), ("account", account)],
-     attribution]
+    [field cfg "storage", ns, toJson ttl,
+     Json.mkObj [("aud", jsStr "files"), ("account", account), ("sub", jsStr id)], attribution]
   return some (Json.mkObj
     [("path", cwd), ("url", jsStr s!"{str baseUrl}/v1/byeol"),
      ("disk", field minted "disk"), ("token", field minted "token")])
@@ -511,7 +517,7 @@ private def workerExec (cfg request : Json) (id : String) (persist : Bool) : Pro
   let timeoutMs := minNat (seconds * 1000) 60000
   let startedAt ← Prog.effect "Date.now"
   let cwd ← Prog.effect "requiredWorkspacePath" [request, jsStr "/workspace"]
-  let workspace ← workerWorkspace cfg request cwd timeoutMs
+  let workspace ← workerWorkspace id cfg request cwd timeoutMs
   Prog.catchFail
     (do
       let connection ← Prog.effect "workerConnection"

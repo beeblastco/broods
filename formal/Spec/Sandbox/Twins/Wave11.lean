@@ -501,7 +501,7 @@ private def release (call : Json) : Prog Json := do
         let gone ← Prog.effect "isSandboxGoneError" [error]
         if truthy gone then return
         if !truthy (← Prog.effect "isV0Gone" [error]) then Prog.fail error
-    let _ ← Prog.effect "revokeSandboxTokens" [key, externalId]
+    let _ ← Prog.effect "revokeSandboxTokens" [orElse (field request "namespace") key, externalId]
   ignoring "deleteSandboxInstance" [daytona, key, accountOf cfg, externalId]
   return nothing
 

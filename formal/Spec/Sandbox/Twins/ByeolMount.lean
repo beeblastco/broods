@@ -199,12 +199,13 @@ private def hmacDigest (secret body : String) (encoding : List Json) : Prog Json
   let _ ← Prog.effect "createHmac(\"sha256\", secret).update" [.str body]
   Prog.effect "createHmac(\"sha256\", secret).update(body).digest" encoding
 
-/-- `mintByeolToken`: `v1.<claims>.<HMAC-SHA256 of "v1.<claims>">`, each part base64url. -/
+/-- `mintByeolToken`: `v2.<kid>.<claims>.<HMAC-SHA256 of "v2.<kid>.<claims>">`, base64url. -/
 def mintByeolToken (call : Json) : Prog Json := do
   let secret := str (Twin.callArg call 0)
+  let prefix_ ← Prog.effect "tokenPrefix" [.str secret]
   let some json := claimsJson (Twin.callArg call 1)
     | Prog.unsupported "claims JSON.stringify would spell differently"
-  let body := "v1." ++ Access.Crypto.base64UrlEncode (Access.Crypto.utf8 json)
+  let body := str prefix_ ++ Access.Crypto.base64UrlEncode (Access.Crypto.utf8 json)
   let digest ← hmacDigest secret body [.str "base64url"]
   return .str s!"{body}.{str digest}"
 
@@ -222,6 +223,7 @@ private def lastDot (text : String) : Option Nat :=
 def verifyByeolToken (call : Json) : Prog Json := do
   let secret := str (Twin.callArg call 0)
   let token := str (Twin.callArg call 1)
+  let prefix_ := str (← Prog.effect "tokenPrefix" [.str secret])
   let chars := token.toList
   let dot := lastDot token
   let body := String.ofList (match dot with
@@ -232,10 +234,10 @@ def verifyByeolToken (call : Json) : Prog Json := do
     | none => chars))
   let expected ← hmacDigest secret body []
   let expectedBytes := Access.Crypto.base64Decode (str (field expected "$bytes"))
-  if dot.isNone || !body.startsWith "v1." || signature.length != expectedBytes.length then
+  if dot.isNone || !body.startsWith prefix_ || signature.length != expectedBytes.length then
     return .null
   if !truthy (← Prog.effect "timingSafeEqual" [bytesJson signature, expected]) then return .null
-  let claims ← Prog.effect "parseClaims" [.str (String.ofList (body.toList.drop 3))]
+  let claims ← Prog.effect "parseClaims" [.str (String.ofList (body.toList.drop prefix_.length))]
   if claims == .null then return .null
   let now ← Prog.effect "Date.now"
   match field claims "exp", now with
@@ -243,6 +245,15 @@ def verifyByeolToken (call : Json) : Prog Json := do
     if exp.exponent != 0 || ms.exponent != 0 then return ← Prog.unsupported "a fractional expiry"
     return if exp.mantissa * 1000 > ms.mantissa then claims else .null
   | _, _ => Prog.unsupported "an expiry that is not a number"
+
+/-- `tokenPrefix`: `v2.<kid>.`, the kid the first 16 hex of SHA-256 over `byeol-kid:` and the secret. -/
+def tokenPrefix (call : Json) : Prog Json := do
+  let _ ← Prog.effect "createHash" [.str "sha256"]
+  let _ ← Prog.effect "createHash(\"sha256\") .update" [.str "byeol-kid:"]
+  let _ ← Prog.effect "createHash(\"sha256\") .update(\"byeol-kid:\") .update" [Twin.callArg call 0]
+  let digest ← Prog.effect "createHash(\"sha256\") .update(\"byeol-kid:\") .update(secret) .digest"
+    [.str "hex"]
+  return .str s!"v2.{String.ofList ((str digest).toList.take 16)}."
 
 /-- `parseClaims`: a JSON object with a numeric `exp`, or null for anything else. -/
 def parseClaims (call : Json) : Prog Json := do
@@ -429,6 +440,7 @@ def twins : List Spec.Twin :=
    Twin.traced (source "mintByeolToken") mintByeolToken,
    Twin.traced (source "verifyByeolToken") verifyByeolToken,
    Twin.traced (source "parseClaims") parseClaims,
+   Twin.traced (source "tokenPrefix") tokenPrefix,
    Twin.traced (source "byeolDiskToken") byeolDiskToken,
    Twin.traced (source "byeolMount") byeolMount,
    Twin.traced (source "workspaceDisk") workspaceDisk,

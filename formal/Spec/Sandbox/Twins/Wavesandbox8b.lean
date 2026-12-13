@@ -191,7 +191,7 @@ private def vercelEnsureMount (self config sandbox request : Json) : Prog (Optio
   Prog.drain (fun label _ =>
     if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
   let mount ← Prog.effect "byeolMount"
-    [field config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution]
+    [field config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, field sandbox "name"]
   if ← vercelPersistent config request then
     vercelKeepAlive self sandbox (intOf (field request "timeoutSeconds"))
   let quoted := string mountPath

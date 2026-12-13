@@ -257,7 +257,7 @@ private def floorSeconds (now : Json) : Prog Int :=
 
 /-- `#ensureMount`: mounts the workspace in its own exec, so the token never reaches the command.
 Answers the mount's drain script. -/
-private def ensureMount (call request : Json) : Prog (Option Json) := do
+private def ensureMount (call sandbox request : Json) : Prog (Option Json) := do
   if !truthy (field request "namespace") then return none
   let attribution ← Prog.effect "mountAttribution" [config call, request]
   -- The recording shows only the callback's `shellQuote`, so the root is read off the config here.
@@ -272,7 +272,7 @@ private def ensureMount (call request : Json) : Prog (Option Json) := do
       [toJson s!"{dropTrailingSlashes root}/{str (field request "namespace")}"]
   Prog.drain mountPathWord 1
   let mount ← Prog.effect "byeolMount"
-    [field (config call) "storage", field request "namespace", fnRef, attribution]
+    [field (config call) "storage", field request "namespace", fnRef, attribution, sandboxId sandbox]
   let result ← Prog.effect "sandbox.exec"
     [field mount "script", Json.mkObj [("env", field mount "env")]]
   if !same (field result "exit_code") (toJson (0 : Nat)) then
@@ -318,7 +318,7 @@ def workdirRunBackground (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let key ← requirePersistent call request
   let (sandbox, _) ← acquireWithState call request
-  let _ ← ensureMount call request
+  let _ ← ensureMount call sandbox request
   runLifecycle call (← workDir call key)
   let jobId := field request "jobId"
   let jobsDir := s!"{str (← workspaceRoot call)}/.fp-jobs/{str key}"
