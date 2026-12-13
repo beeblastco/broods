@@ -408,7 +408,7 @@ export function DetailsTab({
                 saveModel(nextProvider, editModelId, editCustomBaseUrl);
               }}
             >
-              <SelectTrigger className="h-8 w-full cursor-pointer text-xs">
+              <SelectTrigger size="sm" className="w-full cursor-pointer">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -549,7 +549,7 @@ export function DetailsTab({
                         );
                       }}
                     >
-                      <SelectTrigger className="h-7 w-28 cursor-pointer text-xs">
+                      <SelectTrigger size="sm" className="w-28 cursor-pointer">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -594,13 +594,11 @@ export function DetailsTab({
         {publicAccess && agentConfig && (
           <UserTokenToggle configId={agentConfig._id} canWrite={canWrite} />
         )}
-        <div className="rounded-lg border border-border/70 bg-muted/20 p-3">
-          <p className="text-xs text-muted-foreground">
-            {publicAccess
-              ? "This agent is reachable over HTTP/SSE and WebSocket with the stage's runtime key. Select the agent per request with its Agent ID below."
-              : "Secured by default. This agent is not publicly accessible. Reach it through an internal endpoint or a channel webhook, or enable public access above."}
-          </p>
-        </div>
+        <p className="text-xs text-muted-foreground">
+          {publicAccess
+            ? "This agent is reachable over HTTP/SSE and WebSocket with the stage's runtime key. Select the agent per request with its Agent ID below."
+            : "Secured by default. Endpoint URLs stay hidden and public requests are refused. Reach this agent through an internal endpoint or a channel webhook, or enable public access above."}
+        </p>
 
         {!activeDeployment ? (
           <div className="flex flex-col gap-2 rounded-md border border-dashed border-border/70 bg-muted/40 p-3">
@@ -626,13 +624,7 @@ export function DetailsTab({
           </div>
         ) : (
           <div className="flex flex-col gap-2.5">
-            {!publicAccess ? (
-              <p className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
-                Endpoint URLs are hidden while public access is off. Requests to
-                this agent over the public endpoint are refused until you enable
-                public access above.
-              </p>
-            ) : !coreEndpoint.ok ? (
+            {!publicAccess ? null : !coreEndpoint.ok ? (
               <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
                 {coreEndpoint.message}
               </p>
@@ -933,7 +925,7 @@ function ModelKeyHint({
       Set {names} in{" "}
       <Link
         href={variablesHref}
-        className="cursor-pointer underline underline-offset-4"
+        className="cursor-pointer underline underline-offset-2"
       >
         Environment variables
       </Link>{" "}

@@ -115,8 +115,10 @@ function SortButton({
       onClick={() => sort.onSort(sorted === "asc" ? "desc" : "asc")}
     >
       {children}
-      {sorted === "asc" && <ArrowUp className="size-3" />}
-      {sorted === "desc" && <ArrowDown className="size-3" />}
+      <span className="contents">
+        {sorted === "asc" && <ArrowUp className="size-3" />}
+        {sorted === "desc" && <ArrowDown className="size-3" />}
+      </span>
     </Button>
   );
 }

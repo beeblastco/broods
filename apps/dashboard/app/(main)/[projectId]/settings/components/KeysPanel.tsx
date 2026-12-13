@@ -181,7 +181,7 @@ function RuntimeKeysTable({
                 Last used
               </DataTableHead>
               <DataTableHead sort={list.sortFor("rotatedAt")}>
-                Rotated at
+                Rotated
               </DataTableHead>
               <DataTableHead sort={list.sortFor("rotatedBy")}>
                 Rotated by
@@ -216,7 +216,7 @@ function RuntimeKeysTable({
                   {writable.some((stage) => stage._id === key.stageId) ? (
                     <Button
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       tone="muted"
                       className="cursor-pointer"
                       onClick={() => setRotating(key)}
@@ -349,7 +349,7 @@ function ApiKeysTable({
                 Last used
               </DataTableHead>
               <DataTableHead sort={list.sortFor("createdAt")}>
-                Created at
+                Created
               </DataTableHead>
               <DataTableHead sort={list.sortFor("createdBy")}>
                 Created by

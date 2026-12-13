@@ -41,12 +41,11 @@ export function emptyStreamMessage(
   history: ObservabilityHistoryStatus,
   error: string | null,
   noun: "logs" | "traces",
-  window: string,
 ): string {
-  if (history === "loading") return `Loading ${noun} from the last ${window}…`;
+  if (history === "loading") return `Loading ${noun} from the selected range…`;
   if (history === "failed")
     return `Couldn't load ${noun}: ${error ?? "history query failed"}`;
-  if (history === "loaded") return `No ${noun} in the last ${window}.`;
+  if (history === "loaded") return `No ${noun} in the selected range.`;
 
   return `Waiting for ${noun}…`;
 }

@@ -108,7 +108,7 @@ function SelectContent({
         <SelectPrimitive.Popup
           data-slot="select-content"
           className={cn(
-            "bg-popover text-popover-foreground relative isolate min-w-[max(8rem,var(--anchor-width))] origin-(--transform-origin) rounded-md border shadow-md motion-pop",
+            "bg-popover text-popover-foreground relative isolate min-w-[max(8rem,var(--anchor-width))] origin-(--transform-origin) rounded-lg border shadow-md motion-pop",
             className,
           )}
           {...props}

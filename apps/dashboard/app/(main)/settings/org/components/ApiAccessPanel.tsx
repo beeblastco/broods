@@ -326,7 +326,7 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
                     ? relativeTime(key.lastUsedAt, now)
                     : isScoped(key)
                       ? "never"
-                      : ""}
+                      : "—"}
                 </DataTableCell>
                 <DataTableCell>
                   <ExpiryLabel expiresAt={key.expiresAt} now={now} />

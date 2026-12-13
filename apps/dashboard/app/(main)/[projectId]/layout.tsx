@@ -81,7 +81,7 @@ export default function ProjectLayout({
   return (
     <StatusPage
       title="Project not found"
-      description="It was deleted, or you are not a member of its org."
+      description="It was deleted, or you are not a member of its organization."
     >
       {project && (
         <Button

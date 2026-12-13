@@ -223,7 +223,7 @@ export function DashboardPage(): React.JSX.Element {
           <ColumnLoading />
         ) : observabilityApiKey ? (
           <p className="text-xs text-muted-foreground">
-            Only an org admin can reveal the runtime key.
+            Only an organization admin can reveal the runtime key.
           </p>
         ) : (
           observabilityFallback

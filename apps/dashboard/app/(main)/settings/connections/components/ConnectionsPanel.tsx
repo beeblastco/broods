@@ -149,7 +149,7 @@ export function ConnectionsView({
               ) : (
                 <Button
                   variant="outline"
-                  size="xs"
+                  size="sm"
                   className="cursor-pointer"
                   onClick={() => setConnecting(type)}
                 >

@@ -496,10 +496,7 @@ function AddWebhookDialog({
               variant="muted"
               className="text-xs"
             >
-              Webhook URL{" "}
-              <span aria-hidden="true" className="text-destructive">
-                *
-              </span>
+              Webhook URL
             </Label>
             <Input
               id={`${fieldId}-url`}
@@ -516,10 +513,7 @@ function AddWebhookDialog({
               variant="muted"
               className="text-xs"
             >
-              Signing secret{" "}
-              <span aria-hidden="true" className="text-destructive">
-                *
-              </span>
+              Signing secret
             </Label>
             <SecretInput
               id={`${fieldId}-secret`}

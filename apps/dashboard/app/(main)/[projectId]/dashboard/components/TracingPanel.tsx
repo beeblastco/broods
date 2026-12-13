@@ -258,7 +258,7 @@ const DETAIL_FIELDS: ReadonlyArray<DetailField> = [
   { key: "model.finish_reason", label: "Finish reason", words: true },
   { key: "tool.success", label: "Succeeded", words: true },
   { key: "task.waiting_on", label: "Waiting on", words: true },
-  { key: "task.id", label: "Task id" },
+  { key: "task.id", label: "Task ID" },
   { key: "task.root_id", label: "Resumes task" },
 ];
 
@@ -1113,12 +1113,7 @@ export function TracingPanel({
             taskWaiting
               ? "Looking for this run…"
               : entries.length === 0 || end.shownHistory === "loading"
-                ? emptyStreamMessage(
-                    end.shownHistory,
-                    error,
-                    "traces",
-                    "selected range",
-                  )
+                ? emptyStreamMessage(end.shownHistory, error, "traces")
                 : "No loaded tasks match the current filters."
           }
           end={end}

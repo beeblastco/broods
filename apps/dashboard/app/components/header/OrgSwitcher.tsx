@@ -27,7 +27,7 @@ import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { clientErrorData } from "@broods/convex/model/clientError";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
-import { Building2, Check, ChevronDown, Plus, Settings } from "lucide-react";
+import { Building2, ChevronDown, Plus, Settings } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { toErrorMessage } from "@/app/lib/errors";
@@ -111,14 +111,22 @@ export function OrgSwitcher(): React.JSX.Element {
   }
 
   const label =
-    active?.name ?? (active === null ? "No organization" : "Loading...");
+    active?.name ?? (active === null ? "No organization" : "Loading…");
 
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger className="flex select-none items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-accent/80 data-popup-open:bg-accent data-popup-open:text-foreground cursor-pointer">
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="nav"
+              size="sm"
+              className="h-7 select-none cursor-pointer"
+            />
+          }
+        >
           <Building2 className="size-3.5 text-muted-foreground" />
-          <span className="max-w-40 truncate">{label}</span>
+          <span className="max-w-60 truncate">{label}</span>
           <ChevronDown className="size-3.5 text-muted-foreground" />
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -127,13 +135,11 @@ export function OrgSwitcher(): React.JSX.Element {
           className="flex max-h-[min(24rem,var(--available-height))] w-64 flex-col overflow-hidden"
         >
           <DropdownMenuGroup className="flex min-h-0 flex-1 flex-col">
-            <DropdownMenuLabel variant="muted" className="text-xs">
-              Organizations
-            </DropdownMenuLabel>
+            <DropdownMenuLabel variant="muted">Organizations</DropdownMenuLabel>
             <div className="min-h-0 flex-1 fade-block overflow-y-auto">
               {orgs === undefined ? (
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                  Loading...
+                  Loading…
                 </div>
               ) : orgs.length === 0 ? (
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">
@@ -143,14 +149,12 @@ export function OrgSwitcher(): React.JSX.Element {
                 orgs.map((org) => (
                   <DropdownMenuItem
                     key={org._id}
+                    data-active={active?._id === org._id}
                     className="cursor-pointer"
                     onClick={() => handleSwitch(org._id)}
                   >
                     <Building2 />
-                    <span className="flex-1 truncate">{org.name}</span>
-                    {active?._id === org._id && (
-                      <Check className="size-3.5 text-muted-foreground" />
-                    )}
+                    <span className="truncate">{org.name}</span>
                   </DropdownMenuItem>
                 ))
               )}
@@ -162,7 +166,7 @@ export function OrgSwitcher(): React.JSX.Element {
             onClick={() => setCreateOpen(true)}
           >
             <Plus />
-            Create organization
+            New organization
           </DropdownMenuItem>
           <DropdownMenuItem
             className="cursor-pointer"
@@ -205,7 +209,7 @@ export function OrgSwitcher(): React.JSX.Element {
               >
                 <p className="font-medium text-foreground">{needsPro}</p>
                 <p className="text-muted-foreground">
-                  You can still join an org when its owner invites you.
+                  You can still join an organization when its owner invites you.
                 </p>
               </div>
             )}
@@ -245,7 +249,7 @@ export function OrgSwitcher(): React.JSX.Element {
               disabled={creating || !newName.trim() || needsPro !== null}
               onClick={handleCreate}
             >
-              {creating ? "Creating..." : "Create"}
+              {creating ? "Creating…" : "Create"}
             </Button>
           </DialogFooter>
         </DialogContent>

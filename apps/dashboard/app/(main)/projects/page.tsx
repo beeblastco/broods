@@ -47,8 +47,8 @@ export default function ProjectsPage(): React.JSX.Element {
               className="cursor-pointer"
               onClick={() => setDialogOpen(true)}
             >
-              <Plus className="size-4" />
-              New Project
+              <Plus />
+              New project
             </Button>
           )}
         </div>
@@ -70,7 +70,7 @@ export default function ProjectsPage(): React.JSX.Element {
                 className="cursor-pointer"
                 onClick={() => setDialogOpen(true)}
               >
-                <Plus className="size-4" />
+                <Plus />
                 Create your first project
               </Button>
             )}

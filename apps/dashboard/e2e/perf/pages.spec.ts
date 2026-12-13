@@ -76,7 +76,7 @@ const PROJECT_PAGES: ProbePage[] = [
   {
     name: "Billing",
     path: "/dashboard?tab=billing",
-    ready: (page) => page.getByRole("heading", { name: "Billing & Plan" }),
+    ready: (page) => page.getByRole("heading", { name: "Billing & plan" }),
   },
   {
     name: "Scheduler",

@@ -254,7 +254,7 @@ function PlanCard({
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-card">
       <PlanTable current={current} status={status ?? null} />
-      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-2 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-3 py-2.5">
         <ClosestCap budget={budget} usageHref={usageHref} />
         {actions}
       </div>
@@ -365,7 +365,7 @@ function PlanActions({
           onClick={onUpgrade}
           disabled={checkoutLoading || !owner}
         >
-          <ArrowUpRight className="size-3.5" />
+          <ArrowUpRight />
           {checkoutLoading ? "Loading…" : "Upgrade to Pro"}
         </Button>
       )}
@@ -396,7 +396,7 @@ function AddSeatButton({ seats }: { seats: OrgSeats }): React.JSX.Element {
       {confirming && (
         <ConfirmDialog
           title="Add a developer seat"
-          description={`Add ${seatCount(seatsToAdd)} for ${perMonth(seatsToAdd)}, to use in any of your orgs. You are charged now for the rest of this period.`}
+          description={`Add ${seatCount(seatsToAdd)} for ${perMonth(seatsToAdd)}, to use in any of your organizations. You are charged now for the rest of this period.`}
           verb="Add seat"
           variant="default"
           pending={pending}
@@ -451,7 +451,7 @@ function SeatsSection({
               </Table>
             )}
             {canAdd && (
-              <div className="flex justify-end border-t border-border px-2 py-2.5">
+              <div className="flex justify-end border-t border-border px-3 py-2.5">
                 <AddSeatButton seats={seats} />
               </div>
             )}
@@ -470,7 +470,7 @@ function YourSeat({ seats }: { seats: OrgSeats }): React.JSX.Element {
       : "Your own Pro plan is billed separately.";
   const paidBy = seats.paid
     ? `A developer seat from ${seats.ownerName}'s Pro plan.`
-    : `A seat in ${seats.ownerName}'s org.`;
+    : `A seat in ${seats.ownerName}'s organization.`;
 
   return (
     <Section title="Your seat">
@@ -755,7 +755,7 @@ function planDetail(
   plan: PlanTier,
 ): string | null {
   if (seats && !seats.isOwner) {
-    return `This org runs on ${seats.ownerName}'s ${PLAN_CONFIGS[plan].label} plan. You are not charged.`;
+    return `This organization runs on ${seats.ownerName}'s ${PLAN_CONFIGS[plan].label} plan. You are not charged.`;
   }
   const billing = seats?.billing;
   if (billing) {
@@ -775,7 +775,7 @@ function planDetail(
   if (!seats) return reset;
   const who = seats.members === 1 ? "Just you" : `${seats.members} members`;
 
-  return `${reset} ${who} in this org.`;
+  return `${reset} ${who} in this organization.`;
 }
 
 // Nothing until budget and seats are known, so the line never swaps under the reader.
@@ -804,7 +804,7 @@ function seatsDescription(seats: OrgSeats): string {
   if (paid) {
     const extra = extraSeats > 0 ? ` and ${extraSeats} extra` : "";
 
-    return `${developers} of ${seats.seats} developer seats used across your orgs. ${PRO_INCLUDED_DEVELOPER_SEATS} included with Pro${extra}.`;
+    return `${developers} of ${seats.seats} developer seats used across your organizations. ${PRO_INCLUDED_DEVELOPER_SEATS} included with Pro${extra}.`;
   }
   if (billing) {
     return "Seats on hold until Stripe has the payment.";

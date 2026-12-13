@@ -147,12 +147,9 @@ export function AccountPanel(): React.JSX.Element {
             void handleSaveProfile();
           }}
         >
-          <div className="grid gap-2">
-            <Label htmlFor="account-display-name">
-              Display name{" "}
-              <span aria-hidden="true" className="text-destructive">
-                *
-              </span>
+          <div className="grid gap-1">
+            <Label htmlFor="account-display-name" variant="muted">
+              Display name
             </Label>
             <Input
               ref={nameInput}
@@ -171,8 +168,10 @@ export function AccountPanel(): React.JSX.Element {
               placeholder="Your display name"
             />
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="account-handle">Account handle</Label>
+          <div className="grid gap-1">
+            <Label htmlFor="account-handle" variant="muted">
+              Account handle
+            </Label>
             <Input
               ref={handleInput}
               id="account-handle"
@@ -219,7 +218,7 @@ export function AccountPanel(): React.JSX.Element {
               }
               disabled={isSavingProfile || !hasProfileChanges}
             >
-              {isSavingProfile ? "Saving..." : "Save changes"}
+              {isSavingProfile ? "Saving…" : "Save changes"}
             </Button>
           </div>
           {saveError && (

@@ -670,7 +670,10 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             ref={tabRowRef}
             className="-mb-0.5 shrink-0 overflow-x-auto pb-0.5"
           >
-            <TabsList variant="line" className="w-full min-w-max px-4 pt-2">
+            <TabsList
+              variant="line"
+              className="w-full min-w-max justify-start px-2 pt-2"
+            >
               {visibleTabs.map((tab) => (
                 <TabsTrigger
                   key={tab.value}

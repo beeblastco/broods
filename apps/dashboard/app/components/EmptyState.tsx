@@ -86,7 +86,7 @@ export function PageLink({
   return (
     <a
       href={target}
-      className="cursor-pointer text-foreground underline underline-offset-3"
+      className="cursor-pointer text-foreground underline underline-offset-2"
       {...handlers(target)}
     >
       {children}

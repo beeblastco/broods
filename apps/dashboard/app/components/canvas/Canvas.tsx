@@ -1748,7 +1748,7 @@ function CanvasInner({
             {canWrite && !nodeMenu && frameMenu && (
               <ContextMenuContent className="w-56">
                 <ContextMenuGroup>
-                  <ContextMenuLabel variant="muted" className="text-xs">
+                  <ContextMenuLabel variant="muted">
                     {frameMenu.label}
                   </ContextMenuLabel>
                   <ContextMenuItem
@@ -1764,7 +1764,7 @@ function CanvasInner({
             {canWrite && !nodeMenu && !frameMenu && (
               <ContextMenuContent className="w-48">
                 <ContextMenuGroup>
-                  <ContextMenuLabel variant="muted" className="text-xs">
+                  <ContextMenuLabel variant="muted">
                     Add service
                   </ContextMenuLabel>
                 </ContextMenuGroup>
@@ -1804,7 +1804,7 @@ function CanvasInner({
           )}
           {isEmpty && !canWrite && (
             <p className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-xs text-muted-foreground">
-              No services yet. An org admin can add one.
+              No services yet. An organization admin can add one.
             </p>
           )}
         </div>

@@ -22,7 +22,6 @@ import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusWord } from "@/app/components/StatusDot";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
-import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import {
   Dialog,
@@ -175,11 +174,11 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
           placeholder="Search members · role:"
         />
         {seats?.enforced && seats.isOwner && (
-          <Badge variant="outline">
+          <span className="text-2xs whitespace-nowrap text-muted-foreground">
             {seats.billing && !seats.paid
               ? "Seats on hold until Stripe has the payment"
               : `${seats.developers} of ${seats.seats} developer seats used`}
-          </Badge>
+          </span>
         )}
         <FilterButton columns={[{ label: "Role", filter: filters.role }]} />
         {canChange && (
@@ -471,7 +470,7 @@ function PendingInvitations({
                   <StatusWord tone="ended">
                     <span
                       title="They see it after they sign in with this email."
-                      className="cursor-help underline decoration-dotted underline-offset-3"
+                      className="cursor-help underline decoration-dotted underline-offset-2"
                     >
                       no account yet
                     </span>
@@ -827,8 +826,8 @@ function SeatNotice({
           <p className="text-muted-foreground">
             Charged now to the card on file, prorated to{" "}
             {formatDay(seats.billing.currentPeriodEnd * 1000)}, and usable in
-            any of your orgs. If the payment fails, nobody is invited. A
-            developer already in another of your orgs joins free.
+            any of your organizations. If the payment fails, nobody is invited.
+            A developer already in another of your organizations joins free.
           </p>
         </>
       )}

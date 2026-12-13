@@ -95,8 +95,8 @@ export function CommandPaletteDialog({
         onValueChange={onQueryChange}
         placeholder={
           only
-            ? `Switch ${only.toLowerCase().replace(/s$/, "")}...`
-            : "Search nodes, crons, variables, pages, actions..."
+            ? `Switch ${only.toLowerCase().replace(/s$/, "")}…`
+            : "Search nodes, crons, variables, pages, actions…"
         }
       />
       {onHighlight && (

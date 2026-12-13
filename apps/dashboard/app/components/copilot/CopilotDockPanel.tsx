@@ -27,7 +27,7 @@ const Streamdown = dynamic(
 const EXAMPLES = [
   "go to scheduler",
   "add an agent",
-  "pause nightly-digest",
+  "pause a schedule",
 ] as const;
 
 const MARKDOWN_COMPONENTS: Components = { a: AnswerLink, img: MarkdownImage };
@@ -58,7 +58,7 @@ export function CopilotDockPanel({
               Ask about this project, or tell me what to change. I move around
               on my own and show you the diff before I write anything.
             </p>
-            <div className="flex flex-col items-start gap-1">
+            <div className="-ml-2 flex flex-col items-start gap-1">
               {EXAMPLES.map((example) => (
                 <Button
                   key={example}
@@ -102,9 +102,7 @@ export function CopilotDockPanel({
                   ) : (
                     message.pending &&
                     !message.trace?.length && (
-                      <p className="text-sm text-muted-foreground">
-                        Thinking...
-                      </p>
+                      <p className="text-sm text-muted-foreground">Thinking…</p>
                     )
                   )}
                   {message.plan && (
@@ -143,7 +141,7 @@ export function CopilotDockPanel({
                 send();
               }
             }}
-            placeholder="Ask, or describe a change..."
+            placeholder="Ask, or describe a change…"
             rows={1}
             className="max-h-32 min-h-0 py-2 text-base md:text-sm"
           />

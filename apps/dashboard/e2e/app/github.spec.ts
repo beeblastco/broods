@@ -1,7 +1,7 @@
 /**
  * The GitHub starts follow the deployment: with a GitHub App the project's
- * Git tab offers to connect and Create project offers Import repo and New
- * repo; without one, Git says so and Create project stays a name field.
+ * Git tab offers to connect and New project offers Import repo and New
+ * repo; without one, Git says so and New project stays a name field.
  */
 import { expect, test } from "@playwright/test";
 import { hasProbe, MISSING_PROBE, readProjectId } from "../lib/session";
@@ -9,7 +9,7 @@ import { hasProbe, MISSING_PROBE, readProjectId } from "../lib/session";
 test.skip(!hasProbe(), MISSING_PROBE);
 
 // @rollout: needs the github functions, which the merge deploys.
-test("Git settings and Create project match whether GitHub is set up @rollout", async ({
+test("Git settings and New project match whether GitHub is set up @rollout", async ({
   page,
 }) => {
   await page.goto(`/${readProjectId()}/settings?tab=git`);
@@ -20,11 +20,11 @@ test("Git settings and Create project match whether GitHub is set up @rollout", 
     page.getByRole("heading", { level: 2, name: "Git", exact: true }),
   ).toBeVisible();
   // The heading shows while the status loads; read it only once that settles.
-  await expect(page.getByText("Loading...")).toHaveCount(0);
+  await expect(page.getByText("Loading…")).toHaveCount(0);
   const configured = !(await notSetUp.isVisible());
 
   await page.goto("/projects");
-  await page.getByRole("button", { name: "New Project" }).click();
+  await page.getByRole("button", { name: "New project" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel(/project name/i)).toBeVisible();
   const importTab = dialog.getByRole("tab", { name: "Import repo" });

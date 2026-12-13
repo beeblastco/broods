@@ -39,7 +39,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
   if (!project) {
     return (
       <Section description="Rename this project or update its description.">
-        <p className="text-xs text-muted-foreground">Loading...</p>
+        <p className="text-xs text-muted-foreground">Loading…</p>
       </Section>
     );
   }
@@ -122,7 +122,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
               disabled={!dirty || !trimmedName || saving}
               onClick={handleSave}
             >
-              {saving ? "Saving..." : "Save changes"}
+              {saving ? "Saving…" : "Save changes"}
             </Button>
           )}
         </div>

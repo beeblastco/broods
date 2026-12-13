@@ -27,6 +27,10 @@ import {
 } from "./sandboxFormat";
 
 const QUERY_FIELDS = ["provider", "status"] as const;
+const EMPTY_TITLE = {
+  security: "No sandbox instances to show security policies for.",
+  networking: "No sandbox instances to show network policies for.",
+};
 
 type Instance = Doc<"sandboxInstances">;
 type Field = (typeof QUERY_FIELDS)[number];
@@ -89,7 +93,7 @@ export function SandboxPolicyTable({
   });
 
   if (instances.length === 0) {
-    return <EmptyState title="No running sandbox instances." detail={note} />;
+    return <EmptyState title={EMPTY_TITLE[dimension]} detail={note} />;
   }
 
   return (

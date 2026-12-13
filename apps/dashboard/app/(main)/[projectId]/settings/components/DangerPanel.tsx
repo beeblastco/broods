@@ -69,7 +69,7 @@ export function DangerPanel({ projectId, stageId }: Props): React.JSX.Element {
       <div className="grid gap-6">
         <Section
           title="Delete stage"
-          description="Permanently delete the selected stage and all of its data. This cannot be undone."
+          description="Permanently delete the selected stage and all its data. This cannot be undone."
           danger
         >
           <div className="flex items-center justify-between gap-6">

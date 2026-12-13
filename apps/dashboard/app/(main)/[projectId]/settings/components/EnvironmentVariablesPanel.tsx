@@ -207,7 +207,7 @@ export function EnvironmentVariablesPanel({
               <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
               <DataTableHead>Value</DataTableHead>
               <DataTableHead sort={list.sortFor("updatedAt")}>
-                Updated at
+                Updated
               </DataTableHead>
               <DataTableHead align="right" />
             </tr>

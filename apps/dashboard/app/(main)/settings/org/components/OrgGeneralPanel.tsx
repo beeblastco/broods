@@ -74,12 +74,11 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
             />
             {canWrite && (
               <Button
-                size="sm"
                 className="cursor-pointer"
                 disabled={!dirty || saving}
                 onClick={handleSave}
               >
-                {saving ? "Saving..." : "Save"}
+                {saving ? "Saving…" : "Save"}
               </Button>
             )}
           </div>
