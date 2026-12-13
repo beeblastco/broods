@@ -1,4 +1,10 @@
-import type { SystemModelMessage, UserContent, UserModelMessage } from "ai";
+import type {
+  SystemModelMessage,
+  TextStreamPart,
+  ToolSet,
+  UserContent,
+  UserModelMessage,
+} from "ai";
 import type { Attachment, StreamOptions } from "chat";
 import { z } from "zod";
 import { guardedFetch } from "../harness/isolate/runner/pinned-fetch.mjs";
@@ -69,7 +75,7 @@ export interface ChannelActions {
   supportsReactions?: boolean;
   reactToMessage(emoji?: string): Promise<void>;
   stream?(
-    textStream: AsyncIterable<unknown>,
+    textStream: AsyncIterable<TextStreamPart<ToolSet>>,
     options?: StreamOptions,
   ): Promise<string | null>;
 }

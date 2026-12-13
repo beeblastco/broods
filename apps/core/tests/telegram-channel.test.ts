@@ -1,12 +1,67 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { ChannelAdapter, InboundMessage } from "../src/shared/channels.ts";
 import { MAX_ATTACHMENT_BYTES } from "../src/shared/media-types.ts";
-import { createTelegramChannel } from "../src/shared/telegram-channel.ts";
+import {
+  createTelegramChannel,
+  telegramDraftSteps,
+} from "../src/shared/telegram-channel.ts";
 import { stubPublicDns } from "./helpers/http.ts";
+import { streamParts } from "./helpers/stream.ts";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 
 const GROUP_CHAT = { id: 123, type: "supergroup" };
+
+describe("telegram draft steps", () => {
+  it("shows a tool step's text as a draft and replies with the final step only", async (): Promise<void> => {
+    const drafts: string[] = [];
+    const reply = await telegramDraftSteps(
+      streamParts([
+        { type: "text-delta", id: "t1", text: "Opening Edge." },
+        { type: "finish-step", finishReason: "tool-calls" },
+        { type: "text-delta", id: "t2", text: "The first post is from jason." },
+        { type: "finish-step", finishReason: "stop" },
+      ]),
+      async (text): Promise<void> => {
+        drafts.push(text);
+      },
+    );
+
+    expect(reply).toBe("The first post is from jason.");
+    expect(drafts[0]).toBe("Opening Edge.");
+    expect(
+      drafts.some(
+        (text) => text.includes("Opening Edge.") && text.includes("jason"),
+      ),
+    ).toBe(false);
+  });
+
+  it("replies with the last tool step's text when no step answers alone", async (): Promise<void> => {
+    const reply = await telegramDraftSteps(
+      streamParts([
+        { type: "text-delta", id: "t1", text: "Waiting for your approval." },
+        { type: "finish-step", finishReason: "tool-calls" },
+      ]),
+      async (): Promise<void> => {},
+    );
+
+    expect(reply).toBe("Waiting for your approval.");
+  });
+
+  it("still replies when Telegram refuses the draft", async (): Promise<void> => {
+    const reply = await telegramDraftSteps(
+      streamParts([
+        { type: "text-delta", id: "t1", text: "Done." },
+        { type: "finish-step", finishReason: "stop" },
+      ]),
+      async (): Promise<void> => {
+        throw new Error("Bad Request: method not found");
+      },
+    );
+
+    expect(reply).toBe("Done.");
+  });
+});
 
 describe("telegram channel adapter", () => {
   it("authenticates matching webhook secrets and rejects mismatches", () => {

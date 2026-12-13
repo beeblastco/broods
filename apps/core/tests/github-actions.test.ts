@@ -11,6 +11,7 @@ import type { ChannelActions } from "../src/shared/channels.ts";
 import type { GitHubSource } from "../src/shared/github-channel.ts";
 import { createGitHubChannel } from "../src/shared/github-channel.ts";
 import { requestUrl } from "./helpers/http.ts";
+import { streamParts } from "./helpers/stream.ts";
 
 const TEST_PRIVATE_KEY = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -124,10 +125,10 @@ describe("github outbound actions", () => {
 
     expect(typeof actions.stream).toBe("function");
     const messageId = await actions.stream!(
-      (async function* () {
-        yield "hello";
-        yield " github";
-      })(),
+      streamParts([
+        { type: "text-delta", id: "t1", text: "hello" },
+        { type: "text-delta", id: "t1", text: " github" },
+      ]),
     );
 
     expect(messageId).toBe("7004");

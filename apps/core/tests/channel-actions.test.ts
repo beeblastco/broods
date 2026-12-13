@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { formDataText, requestBodyText, requestUrl } from "./helpers/http.ts";
+import { streamParts } from "./helpers/stream.ts";
 import { createDiscordChannel } from "../src/shared/discord-channel.ts";
 import { createPancakeChannel } from "../src/shared/pancake-channel.ts";
 import { createSlackChannel } from "../src/shared/slack-channel.ts";
@@ -181,7 +182,6 @@ describe("telegram channel actions", () => {
     fetchMock.responses.push(
       telegramMessageResponse(50, "hello"),
       jsonResponse({ ok: true, result: true }),
-      jsonResponse({ ok: true, result: true }),
       telegramMessageResponse(51, "stream done"),
       jsonResponse({ ok: true, result: true }),
       jsonResponse({ ok: true, result: true }),
@@ -206,15 +206,15 @@ describe("telegram channel actions", () => {
       throw new Error("Expected Telegram actions to support SDK streaming");
     }
     const messageId = await actions.stream(
-      (async function* () {
-        yield "stream";
-        yield " done";
-      })(),
+      streamParts([
+        { type: "text-delta", id: "t1", text: "stream done" },
+        { type: "finish-step", finishReason: "stop" },
+      ]),
     );
     await actions.sendTyping();
     await actions.reactToMessage(":heart:");
 
-    expect(fetchMock.calls).toHaveLength(6);
+    expect(fetchMock.calls).toHaveLength(5);
     expect(requestUrl(fetchMock.calls[0]!.input)).toBe(
       "https://api.telegram.org/botbot-token/sendRichMessage",
     );
@@ -231,16 +231,13 @@ describe("telegram channel actions", () => {
 
     expect(messageId).toBe("123:51");
     expect(requestUrl(fetchMock.calls[1]!.input)).toBe(
-      "https://api.telegram.org/botbot-token/sendRichMessageDraft",
+      "https://api.telegram.org/botbot-token/sendMessageDraft",
     );
     expect(requestUrl(fetchMock.calls[2]!.input)).toBe(
-      "https://api.telegram.org/botbot-token/sendRichMessageDraft",
-    );
-    expect(requestUrl(fetchMock.calls[3]!.input)).toBe(
       "https://api.telegram.org/botbot-token/sendRichMessage",
     );
     expect(
-      JSON.parse(requestBodyText(fetchMock.calls[3]!.init?.body)),
+      JSON.parse(requestBodyText(fetchMock.calls[2]!.init?.body)),
     ).toMatchObject({
       chat_id: "123",
       rich_message: {
@@ -248,21 +245,21 @@ describe("telegram channel actions", () => {
       },
     });
 
-    expect(requestUrl(fetchMock.calls[4]!.input)).toBe(
+    expect(requestUrl(fetchMock.calls[3]!.input)).toBe(
       "https://api.telegram.org/botbot-token/sendChatAction",
     );
     expect(
-      JSON.parse(requestBodyText(fetchMock.calls[4]!.init?.body)),
+      JSON.parse(requestBodyText(fetchMock.calls[3]!.init?.body)),
     ).toMatchObject({
       chat_id: "123",
       action: "typing",
     });
 
-    expect(requestUrl(fetchMock.calls[5]!.input)).toBe(
+    expect(requestUrl(fetchMock.calls[4]!.input)).toBe(
       "https://api.telegram.org/botbot-token/setMessageReaction",
     );
     expect(
-      JSON.parse(requestBodyText(fetchMock.calls[5]!.init?.body)),
+      JSON.parse(requestBodyText(fetchMock.calls[4]!.init?.body)),
     ).toMatchObject({
       chat_id: "123",
       message_id: 42,
@@ -287,9 +284,7 @@ describe("telegram channel actions", () => {
       }),
     );
 
-    const messageId = await actions.stream?.(
-      (async function* (): AsyncGenerator<string> {})(),
-    );
+    const messageId = await actions.stream?.(streamParts([]));
 
     expect(messageId).toBeNull();
     expect(fetchMock.calls).toHaveLength(0);
