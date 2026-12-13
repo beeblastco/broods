@@ -13,8 +13,14 @@ export function Private({
   children: ReactNode;
 }): React.JSX.Element {
   const [streaming] = useStreamerMode();
-  const [shown, setShown] = useState(false);
   if (!streaming) return <span data-private="">{children}</span>;
+
+  return <Blurred>{children}</Blurred>;
+}
+
+// Unmounts when streamer mode turns off, so a value clicked open is blurred again next time.
+function Blurred({ children }: { children: ReactNode }): React.JSX.Element {
+  const [shown, setShown] = useState(false);
 
   return (
     <button
