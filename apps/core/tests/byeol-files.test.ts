@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, it } from "bun:test";
+import { createHmac } from "node:crypto";
 import { handleByeolFilesRequest } from "../src/byeol-files.ts";
 import {
   mintByeolToken,
@@ -9,7 +10,8 @@ import {
   setStorageForTests,
 } from "../src/shared/storage.ts";
 
-const SECRET = "token-secret";
+const SECRET = "token-secret-0123456789abcdef0123456789";
+const ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
 const DISK = "fs-0123abcd";
 const FILES: ByeolTokenGrant = { aud: "files", account: "acct_live" };
 
@@ -39,7 +41,7 @@ beforeEach((): void => {
   seen = [];
   revoked = {};
   process.env.BYEOL_URL = byeol.url.origin;
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret";
+  process.env.BYEOL_ADMIN_SECRET = ADMIN_SECRET;
   process.env.BYEOL_TOKEN_SECRET = SECRET;
   setStorageForTests({
     accounts: {
@@ -72,7 +74,7 @@ it("forwards a write on the token's disk with the admin secret and only path and
     {
       method: "PUT",
       url: `/v1/disks/${DISK}/file?path=a%2Fb.txt&mode=511`,
-      auth: "Bearer admin-secret",
+      auth: `Bearer ${ADMIN_SECRET}`,
       body: "bytes",
     },
   ]);
@@ -146,18 +148,19 @@ it("forwards an append and a mode change, and only their own flags", async (): P
   );
 });
 
-it("refuses another disk, an expired or read-only token on a write, and a route it does not pass", async (): Promise<void> => {
+it("refuses another disk, an expired, read-only or malformed token on a write, and a route it does not pass", async (): Promise<void> => {
   const answers = [
     await call("GET", "fs-other/files?path=", token(DISK, true)),
     await call("GET", `${DISK}/files?path=`, token(DISK, true, -1)),
     await call("DELETE", `${DISK}/file?path=a`, token(DISK, false)),
-    await call("GET", `${DISK}/files?path=`, "admin-secret"),
+    await call("GET", `${DISK}/files?path=`, ADMIN_SECRET),
+    await call("GET", `${DISK}/files?path=`, malformed()),
     await call("PUT", DISK, token(DISK, true)),
     await call("PUT", `${DISK}/rename`, token(DISK, true)),
   ].map((response): number => response.status);
   const read = await call("GET", `${DISK}/file?path=a`, token(DISK, false));
 
-  expect(answers).toEqual([401, 401, 401, 401, 404, 405]);
+  expect(answers).toEqual([401, 401, 401, 401, 401, 404, 405]);
   expect(read.status).toBe(207);
   expect(seen).toHaveLength(1);
 });
@@ -204,6 +207,13 @@ function call(
       ...(body === undefined ? {} : { body: body }),
     }),
   );
+}
+
+// Signed with the right secret and kid, but its claims part is not base64url JSON.
+function malformed(): string {
+  const body = `${token(DISK, true).split(".").slice(0, 2).join(".")}.%%%`;
+
+  return `${body}.${createHmac("sha256", SECRET).update(body).digest("base64url")}`;
 }
 
 function token(

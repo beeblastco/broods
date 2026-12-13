@@ -24,19 +24,19 @@ import {
 import { shellQuote } from "../src/harness/sandbox/utils.ts";
 import { getStorage } from "../src/shared/storage.ts";
 
-// Printed by the real binary: `BYEOL_TOKEN_SECRET=fixture-secret-0123456789 byeol token
-// fs-0123abcd 1` and the same with `ro`; `exp` and `iat` are what it stamped.
-const SECRET = "fixture-secret-0123456789";
+// Printed by the real binary: `BYEOL_TOKEN_SECRET=fixture-secret-0123456789abcdef0123456789 byeol
+// token fs-0123abcd 1` and the same with `ro`; `exp` and `iat` are what it stamped.
+const SECRET = "fixture-secret-0123456789abcdef0123456789";
 const CLAIMS = {
   aud: "mount" as const,
   disk: "fs-0123abcd",
-  exp: 1797084359,
-  iat: 1797084358,
+  exp: 1797135551,
+  iat: 1797135550,
 };
 const WRITE_TOKEN =
-  "v1.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzA4NDM1OSwiaWF0IjoxNzk3MDg0MzU4LCJ3cml0ZSI6dHJ1ZX0.mWC3QBNvTuteBGzPo4poLZOMy1vga_WeXu6esmk3Mrw";
+  "v2.550255f8333b3279.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzEzNTU1MSwiaWF0IjoxNzk3MTM1NTUwLCJ3cml0ZSI6dHJ1ZX0.CYn90f8vQmGlvPQ5mPcN_N2O2P2A8J0mzXyOOwaiUlc";
 const READ_TOKEN =
-  "v1.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzA4NDM1OSwiaWF0IjoxNzk3MDg0MzU4LCJ3cml0ZSI6ZmFsc2V9.tqW3gw2hrnAEBo9gJKtLe7PwaVXO9Gu6_2GX_l96w9g";
+  "v2.550255f8333b3279.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzEzNTU1MSwiaWF0IjoxNzk3MTM1NTUwLCJ3cml0ZSI6ZmFsc2V9.Xa_MFwKz3bdWgV3vgr8mP9MbarFt6QYEKtjBIyour8s";
 const BYEOL_URL = "http://byeol.test:7002";
 const R2_STORAGE = {
   provider: "s3" as const,
@@ -118,15 +118,24 @@ describe("byeol mount", () => {
     expect(verifyByeolToken(SECRET, WRITE_TOKEN)).toBeNull();
   });
 
-  test("a signed token whose claims are not a JSON object with an expiry verifies as nothing", () => {
-    const signed = (claims: string): string => {
-      const body = `v1.${Buffer.from(claims).toString("base64url")}`;
+  test("a signed token whose claims are not base64url of a JSON object with an expiry verifies as nothing", () => {
+    const signed = (encoded: string): string => {
+      const body = `${WRITE_TOKEN.split(".").slice(0, 2).join(".")}.${encoded}`;
 
       return `${body}.${createHmac("sha256", SECRET).update(body).digest("base64url")}`;
     };
+    const json = (claims: string): string =>
+      Buffer.from(claims).toString("base64url");
 
-    for (const claims of ["not json", "null", "[]", '{"disk":"fs-a"}'])
-      expect(verifyByeolToken(SECRET, signed(claims))).toBeNull();
+    for (const encoded of [
+      json("not json"),
+      json("null"),
+      json("[]"),
+      json('{"disk":"fs-a"}'),
+      "%%%not*base64%%%",
+      "",
+    ])
+      expect(verifyByeolToken(SECRET, signed(encoded))).toBeNull();
   });
 
   test("dials TLS only for a tls:// address, mounts at the given path and never prints the token", () => {
@@ -142,7 +151,7 @@ describe("byeol mount", () => {
     expect(plain).toContain(`--token-file "$1.token"`);
     expect(tls).toContain(`sh "$m" 'byeol.example:7443' --tls <`);
     expect(plain).toEndWith('unset BYEOL_TOKEN\ncd "$m" || exit 1');
-    expect(plain).not.toContain("v1.");
+    expect(plain).not.toContain("v2.");
   });
 
   test("makes a managed disk on every mount, so one destroyed since comes back, and hands the mount a token for it", async () => {
@@ -159,7 +168,7 @@ describe("byeol mount", () => {
     ]);
     expect(first.script).toStartWith('m="$HOME/.broods/workspaces/fs-managed"');
     const claims = JSON.parse(
-      Buffer.from(first.env.BYEOL_TOKEN.split(".")[1]!, "base64url").toString(),
+      Buffer.from(first.env.BYEOL_TOKEN.split(".")[2]!, "base64url").toString(),
     ) as { disk: string; write: boolean; aud: string };
     expect(claims).toMatchObject({
       disk: "fs-managed",

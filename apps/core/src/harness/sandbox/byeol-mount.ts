@@ -1,7 +1,7 @@
 // Every workspace lives on the deployment's Byeol server: core reads it here over the admin
 // API, and a sandbox mounts it with the script below and a short-lived token.
 
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import {
@@ -352,7 +352,7 @@ export async function revokeSandboxTokens(
   }
 }
 
-/** `v1.<claims>.<hmac-sha256 of "v1.<claims>">`, each part base64url: Byeol's `verify_token`. */
+/** `v2.<kid>.<claims>.<hmac-sha256 of "v2.<kid>.<claims>">`, base64url: Byeol's `verify_token`. */
 export function mintByeolToken(
   secret: string,
   claims: ByeolTokenClaims,
@@ -367,7 +367,7 @@ export function mintByeolToken(
     ...(claims.sub ? { sub: claims.sub } : {}),
     ...(claims.account ? { account: claims.account } : {}),
   });
-  const body = `v1.${Buffer.from(json).toString("base64url")}`;
+  const body = `${tokenPrefix(secret)}${Buffer.from(json).toString("base64url")}`;
 
   return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
 }
@@ -377,18 +377,19 @@ export function verifyByeolToken(
   secret: string,
   token: string,
 ): ByeolTokenClaims | null {
+  const prefix = tokenPrefix(secret);
   const dot = token.lastIndexOf(".");
   const body = token.slice(0, dot);
   const signature = Buffer.from(token.slice(dot + 1), "base64url");
   const expected = createHmac("sha256", secret).update(body).digest();
   if (
     dot < 0 ||
-    !body.startsWith("v1.") ||
+    !body.startsWith(prefix) ||
     signature.byteLength !== expected.byteLength ||
     !timingSafeEqual(signature, expected)
   )
     return null;
-  const claims = parseClaims(body.slice(3));
+  const claims = parseClaims(body.slice(prefix.length));
 
   return claims && claims.exp > Date.now() / 1000 ? claims : null;
 }
@@ -534,4 +535,15 @@ function parseClaims(encoded: string): ByeolTokenClaims | null {
   } catch {
     return null;
   }
+}
+
+// Byeol's `kid`: a server holding the current and previous secret picks one by it.
+function tokenPrefix(secret: string): string {
+  const kid = createHash("sha256")
+    .update("byeol-kid:")
+    .update(secret)
+    .digest("hex")
+    .slice(0, 16);
+
+  return `v2.${kid}.`;
 }
