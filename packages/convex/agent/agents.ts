@@ -326,8 +326,23 @@ export const remove = internalMutation({
     accountId: v.id("accounts"),
     agentId: v.string(),
   },
-  returns: v.null(),
-  handler: async (ctx, args): Promise<null> => {
+  // The stage the agent sat in, for the audit record: its config is gone after this.
+  returns: v.union(
+    v.null(),
+    v.object({
+      projectId: v.id("projects"),
+      stageId: v.id("stages"),
+      managedBy: v.optional(v.string()),
+    }),
+  ),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    projectId: Id<"projects">;
+    stageId: Id<"stages">;
+    managedBy?: string;
+  } | null> => {
     const normalized = ctx.db.normalizeId("agents", args.agentId);
     if (!normalized) {
       throw new ClientError("Agent does not belong to the supplied accountId");
@@ -383,7 +398,13 @@ export const remove = internalMutation({
     await deleteAgentRow(ctx, agent);
     await refreshAccountChannelEndpoints(ctx, args.accountId);
 
-    return null;
+    return linkedConfig?.projectId && linkedConfig.stageId
+      ? {
+          projectId: linkedConfig.projectId,
+          stageId: linkedConfig.stageId,
+          managedBy: linkedConfig.managedBy,
+        }
+      : null;
   },
 });
 

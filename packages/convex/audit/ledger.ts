@@ -13,6 +13,8 @@ import {
   appendAuditEvent,
   auditChainHeadRow,
   auditDetailsJson,
+  DAY_MS,
+  DEFAULT_RETENTION_DAYS,
   verifyChainRows,
   type AuditChainHead,
   type ChainVerification,
@@ -21,8 +23,6 @@ import { auditSinkRow } from "../model/auditSinks";
 import { orgIdOf, userByAuthId } from "../model/ownership/org";
 import { auditEventsFields } from "../schema";
 
-const DEFAULT_RETENTION_DAYS = 90;
-const DAY_MS = 24 * 60 * 60 * 1000;
 const PRUNE_BATCH_SIZE = 200;
 const PRUNE_ACCOUNT_PAGE_SIZE = 20;
 const VERIFY_ROWS_MAX = 1000;

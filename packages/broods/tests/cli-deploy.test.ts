@@ -19,6 +19,8 @@ afterEach(async (): Promise<void> => {
 type Stage = {
   stageKind: "development" | "production";
   userTokenSecretHint?: string;
+  handChanges?: object[];
+  unchecked?: "busy" | "old";
 };
 
 function serveBackend(stage: Stage): {
@@ -63,6 +65,13 @@ function serveBackend(stage: Stage): {
             apiKey: "bsk_runtime-key-test",
             ...stage,
           },
+        });
+      }
+      if (url.pathname.endsWith("/hand-changes") && stage.handChanges) {
+        return Response.json({
+          syncedAt: Date.now() - 3 * 86_400_000,
+          changes: stage.handChanges,
+          unchecked: stage.unchecked ?? null,
         });
       }
       if (url.pathname.endsWith("/user-token-secret")) {
@@ -395,4 +404,68 @@ export const search = defineMcp({
 
   expect(result.exitCode).toBe(0);
   expect(await readFile(imports, "utf8")).toBe("xx");
+});
+
+test("deploy stops when the stage is too old to check for hand changes", async (): Promise<void> => {
+  const backend = serveBackend({
+    stageKind: "production",
+    handChanges: [],
+    unchecked: "old",
+  });
+  const cwd = await projectDir();
+
+  const stopped = await runDeploy(cwd, backend.baseUrl, { NO_COLOR: "1" });
+
+  expect(stopped.exitCode).toBe(1);
+  expect(stopped.output).toContain(
+    "Deploy stopped: demo-app/production could not be checked for changes made by hand since the last deploy (3 days ago).",
+  );
+  expect(stopped.output).toContain("older changes are not listed");
+  expect(backend.regions).toEqual([]);
+});
+
+test("deploy stops on a hand change and sends nothing; --overwrite deploys", async (): Promise<void> => {
+  const day = 86_400_000;
+  const backend = serveBackend({
+    stageKind: "production",
+    handChanges: [
+      {
+        change: "added",
+        kind: "sandbox",
+        name: "builder",
+        by: "dashboard",
+        at: Date.now() - 2 * day,
+      },
+      {
+        change: "changed",
+        kind: "agent",
+        name: "support",
+        by: "Ann",
+        at: Date.now() - day,
+      },
+    ],
+  });
+  const cwd = await projectDir();
+
+  const stopped = await runDeploy(cwd, backend.baseUrl, { NO_COLOR: "1" });
+
+  expect(stopped.exitCode).toBe(1);
+  expect(stopped.output).toContain(
+    "Deploy stopped: demo-app/production was changed by hand since the last deploy (3 days ago).",
+  );
+  expect(stopped.output).toContain(
+    "  added     sandbox   builder   dashboard, 2 days ago",
+  );
+  expect(stopped.output).toContain(
+    "  changed   agent     support   Ann, yesterday          code owns this: deploy puts the code's version back",
+  );
+  expect(stopped.output).toContain(
+    "run the same command again with --overwrite",
+  );
+  expect(backend.regions).toEqual([]);
+
+  const forced = await runDeploy(cwd, backend.baseUrl, {}, ["--overwrite"]);
+
+  expect(forced.exitCode).toBe(0);
+  expect(backend.regions).toHaveLength(1);
 });

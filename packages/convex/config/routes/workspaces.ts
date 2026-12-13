@@ -177,7 +177,10 @@ export async function handleWorkspaceConfigRoute(
       action: "deleted",
       resource: { kind: "workspace", id: existing._id, name: existing.name },
       summary: "Workspace deleted",
-      detailsJson: auditDetailsJson({ workspaceId: existing._id }),
+      detailsJson: auditDetailsJson({
+        workspaceId: existing._id,
+        managedBy: existing.managedBy,
+      }),
     });
 
     return json({ deleted: true });
