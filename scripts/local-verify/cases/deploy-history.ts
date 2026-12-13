@@ -38,7 +38,10 @@ export async function deployHistory(context: VerifyContext): Promise<void> {
     afterDev.join("; "),
   );
 
-  const deploy = (next: CliManifest, title: string) =>
+  const deploy = (
+    next: CliManifest,
+    title: string,
+  ): ReturnType<typeof client.putManifest> =>
     client.putManifest(next, false, false, undefined, undefined, {
       title: title,
     });

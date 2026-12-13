@@ -13,7 +13,9 @@ export function readDeployInfo(cwd: string): StageDeployInfo {
   const branch = ci
     ? process.env.GITHUB_REF_NAME
     : git("rev-parse", "--abbrev-ref", "HEAD");
-  const title = git("log", "-1", "--pretty=%s")?.slice(0, 200);
+  const subject = git("log", "-1", "--pretty=%s");
+  // By code point: a cut through an emoji leaves half a character.
+  const title = subject && Array.from(subject).slice(0, 200).join("");
 
   return {
     ...(title ? { title: title } : {}),

@@ -59,7 +59,14 @@ export function DeployCanvasView({
   const graph = useMemo(() => {
     const nodes = (canvas?.nodes ?? []) as Node[];
     const edges = (canvas?.edges ?? []) as Edge[];
-    const framed = buildFramedGraph(nodes, edges, [], NO_FRAMES, null, null);
+    const framed = buildFramedGraph(
+      nodes,
+      edges,
+      [...frames.mcpServers.values()],
+      NO_FRAMES,
+      null,
+      null,
+    );
     const marks = new Map(
       deploy.changes.flatMap((entry): [string, string][] =>
         entry.change === "removed"
@@ -79,7 +86,7 @@ export function DeployCanvasView({
       orderNumbers: agreedSandboxOrderNumbers(nodes, edges),
       workspaceOnly: workspaceOnlySandboxIds(nodes, edges),
     };
-  }, [canvas, deploy.changes]);
+  }, [canvas, deploy.changes, frames.mcpServers]);
   const readOnly = useMemo(
     (): CanvasFramesValue => ({
       ...frames,

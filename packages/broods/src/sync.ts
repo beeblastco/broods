@@ -195,7 +195,7 @@ export interface CliHandChange {
 export interface CliStageDeploy {
   id: string;
   number: number;
-  /** `live` is the newest deploy that worked; a `failed` one left the stage as it was. */
+  /** `live` is the newest deploy that worked; a `failed` one lists what it changed first. */
   status: "live" | "replaced" | "failed";
   /** Where it ran: a laptop (`cli`), the dashboard's Apply, or CI (`github`). */
   origin: "cli" | "apply" | "github";

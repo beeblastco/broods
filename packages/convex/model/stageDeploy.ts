@@ -19,7 +19,12 @@ export type StageDeployChange = {
   fields?: string[];
 };
 
-type DeployResource = { kind: string; name: string; config: unknown };
+type DeployResource = {
+  kind: string;
+  name: string;
+  description?: string;
+  config: unknown;
+};
 
 /** What differs between a stage's resources before and after a deploy, by `kind:name`. */
 export function stageDeployChanges(
@@ -67,9 +72,12 @@ function changedFields(old: DeployResource, next: DeployResource): string[] {
   const a = configOf(old);
   const b = configOf(next);
 
-  return [...new Set([...Object.keys(a), ...Object.keys(b)])]
-    .filter((key) => stableJson(a[key]) !== stableJson(b[key]))
-    .sort();
+  return [
+    ...(old.description === next.description ? [] : ["description"]),
+    ...[...new Set([...Object.keys(a), ...Object.keys(b)])].filter(
+      (key) => stableJson(a[key]) !== stableJson(b[key]),
+    ),
+  ].sort();
 }
 
 function configOf(resource: DeployResource): Record<string, unknown> {

@@ -34,11 +34,7 @@ export function useDeploys(stageId: Id<"stages"> | null): DeploysState {
   const [open, setOpen] = useState(wanted);
   const [filter, setFilter] = useState<DeployResource | null>(null);
   const [pickedId, setPickedId] = useState<StageDeploy["id"] | null>(null);
-  const [seen, setSeen] = useState<number>(() =>
-    typeof window === "undefined"
-      ? 0
-      : Number(window.localStorage.getItem(seenKey) ?? "0"),
-  );
+  const [seen, setSeen] = useState<number>(() => readSeen(seenKey));
   const newest = deploys[0]?.number ?? 0;
   // Seen while the list is open: adjusted in render, the dot never flashes on an open list.
   if (open && newest > seen) setSeen(newest);
@@ -78,4 +74,12 @@ export function useDeploys(stageId: Id<"stages"> | null): DeploysState {
     }),
     [deploys, filter, seen, open, pickedId, close, pick, show],
   );
+}
+
+function readSeen(key: string): number {
+  try {
+    return Number(window.localStorage.getItem(key)) || 0;
+  } catch {
+    return 0;
+  }
 }

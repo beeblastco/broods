@@ -7,6 +7,7 @@ import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
 import { STAGE_DEPLOY_LIMIT, stageDeployChanges } from "../model/stageDeploy";
 import schema from "../schema";
+import type { StageDeploy } from "../stageDeploys";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -16,11 +17,27 @@ const ACCOUNT_KEY = `bask_${KEY_BODY}`;
 type T = ReturnType<typeof convexTest>;
 
 test("a deploy's changes name what was added, changed and removed", () => {
-  const agent = (name: string, model: string) => ({
+  const agent = (
+    name: string,
+    model: string,
+    description?: string,
+  ): Parameters<typeof stageDeployChanges>[0][number] => ({
     kind: "agent",
     name: name,
+    description: description,
     config: { model: model, agent: { system: "hi" } },
   });
+
+  expect(
+    stageDeployChanges([agent("support", "a")], [agent("support", "a", "new")]),
+  ).toEqual([
+    {
+      change: "changed",
+      kind: "agent",
+      name: "support",
+      fields: ["description"],
+    },
+  ]);
 
   expect(
     stageDeployChanges(
@@ -72,7 +89,7 @@ test("only the newest deploys are kept", async () => {
   expect(canvases).toHaveLength(STAGE_DEPLOY_LIMIT);
 });
 
-async function list(t: T) {
+async function list(t: T): Promise<StageDeploy[]> {
   return (
     (await t.query(internal.cli.sync.deploysBySecretHash, {
       secretHash: await sha256Hex(ACCOUNT_KEY),

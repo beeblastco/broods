@@ -35,7 +35,7 @@ import type { ProjectStageScope } from "../model/projectScope";
 import { uploadQuotaResponse, type UploadKind } from "../model/uploads";
 import { json, jsonError, methodNotAllowed } from "../model/httpJson";
 import { apiErrorBody } from "../model/apiError";
-import { ClientError } from "../model/clientError";
+import { ClientError, clientErrorData } from "../model/clientError";
 import { parseInput, skillFileDeclarations } from "../model/inputSchema";
 import { MAX_SKILL_BUNDLE_BYTES } from "../model/skillLimits";
 import { manifestHash } from "../model/manifestSnapshot";
@@ -735,7 +735,7 @@ async function handleManifestSync(
   const recordDeploy = async (
     outcome:
       | { changes: StageDeployChange[]; manifestHash: string }
-      | { error: string },
+      | { changes: StageDeployChange[]; error: string },
   ): Promise<number | null> => {
     if (!deploy || recorded) return null;
     recorded = true;
@@ -747,18 +747,23 @@ async function handleManifestSync(
       commitSha: deploy.commitSha,
       branch: deploy.branch,
       dirty: deploy.dirty,
-      changes: [],
       ...outcome,
     });
   };
-  try {
-    const before = deploy
-      ? await ctx.runQuery(internal.cli.sync.getManifestBySecretHash, {
-          secretHash: secretHash,
-          project: route.project,
-          stage: route.stage,
-        })
+  const readManifest = async (): Promise<CliManifest | null> =>
+    deploy
+      ? ((
+          await ctx.runQuery(internal.cli.sync.getManifestBySecretHash, {
+            secretHash: secretHash,
+            project: route.project,
+            stage: route.stage,
+          })
+        )?.manifest ?? null)
       : null;
+  // Undefined until read: a failure before that has no earlier state to compare with.
+  let before: CliManifest | null | undefined;
+  try {
+    before = await readManifest();
     // Again under the stage lock: another sync of this stage may have replaced one meanwhile.
     const replaced = await refuseUnheld();
     if (replaced) return replaced;
@@ -875,12 +880,17 @@ async function handleManifestSync(
       },
     );
 
+    // The stage is already synced: a history row that cannot be written must not fail the deploy.
     const deployNumber = await recordDeploy({
       changes: stageDeployChanges(
-        before?.manifest.resources ?? [],
+        before?.resources ?? [],
         refreshed?.manifest.resources ?? syncManifest.resources,
       ),
       manifestHash: synced.manifestHash,
+    }).catch((error: unknown): null => {
+      console.error("deploy history row not written", error);
+
+      return null;
     });
 
     // `refreshed` carries no warnings, so the sync's are merged back in either way.
@@ -900,8 +910,15 @@ async function handleManifestSync(
     });
   } catch (error) {
     // The refusal is what the caller must see, whether or not it could be recorded.
+    // A sync that fails after its first write has changed the stage: the row says what.
+    const now = await readManifest().catch((): null => null);
     await recordDeploy({
-      error: error instanceof Error ? error.message : String(error),
+      changes:
+        now && before !== undefined
+          ? stageDeployChanges(before?.resources ?? [], now.resources)
+          : [],
+      error:
+        clientErrorData(error)?.message ?? "The deploy failed on the server.",
     }).catch((): null => null);
     throw error;
   } finally {

@@ -52,7 +52,7 @@ const canvasValidator = v.object({
 
 export type StageDeploy = Infer<typeof stageDeployValidator>;
 
-/** The canvas as one deploy left it; null for a failed deploy, which changed nothing. */
+/** The canvas as one deploy left it; null for a failed deploy. */
 export const canvas = query({
   args: { deployId: v.id("stageDeploys") },
   returns: v.union(canvasValidator, v.null()),
