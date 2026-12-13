@@ -8,6 +8,11 @@ import {
   type AgentRunOverrides,
 } from "./run-input.ts";
 import { readSseStream, type AgentStreamPart } from "./stream.ts";
+import {
+  BroodsTimeoutError,
+  sendWithRetry,
+  type TransportOptions,
+} from "./transport.ts";
 import type {
   AnswersAccepted,
   AsyncRequestAccepted,
@@ -124,7 +129,7 @@ export interface ResourceApi {
   readonly policies?: Record<string, unknown>;
 }
 
-export interface BroodsClientOptions {
+export interface BroodsClientOptions extends TransportOptions {
   baseUrl?: string;
   host?: string;
   apiKey?: string;
@@ -150,6 +155,7 @@ export class BroodsClient {
   private readonly apiKey?: string;
   private readonly userToken?: BroodsClientOptions["userToken"];
   private readonly fetchImpl: typeof fetch;
+  private readonly transport: TransportOptions;
 
   constructor(options: BroodsClientOptions = {}) {
     loadBroodsRuntimeConfig();
@@ -163,6 +169,12 @@ export class BroodsClient {
     this.apiKey = options.apiKey || process.env.BROODS_API_KEY || undefined;
     this.userToken = options.userToken;
     this.fetchImpl = options.fetch ?? fetch;
+    this.transport = {
+      ...(options.retries === undefined ? {} : { retries: options.retries }),
+      ...(options.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: options.timeoutMs }),
+    };
   }
 
   channelWebhookUrl(ref: ChannelReference): string {
@@ -550,18 +562,23 @@ export class BroodsClient {
     signal: AbortSignal | undefined,
   ): Promise<Response> {
     try {
-      return await this.fetchImpl(targetUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "text/event-stream",
-          ...authHeaders,
+      return await sendWithRetry(
+        this.fetchImpl,
+        targetUrl,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+            ...authHeaders,
+          },
+          body: JSON.stringify(body),
+          signal: signal,
         },
-        body: JSON.stringify(body),
-        signal: signal,
-      });
+        this.transport,
+      );
     } catch (error) {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || error instanceof BroodsTimeoutError) throw error;
       throw new Error(
         `Cannot access the broods core service at ${targetUrl}. ` +
           `The SDK uses ${DEFAULT_CORE_BASE_URL} by default; set host/baseUrl or BROODS_HOST/BROODS_BASE_URL ` +
@@ -597,9 +614,15 @@ export class BroodsClient {
     init: RequestInit,
   ): Promise<Response> {
     try {
-      return await this.fetchImpl(targetUrl, init);
+      return await sendWithRetry(
+        this.fetchImpl,
+        targetUrl,
+        init,
+        this.transport,
+      );
     } catch (error) {
-      if (init.signal?.aborted) throw error;
+      if (init.signal?.aborted || error instanceof BroodsTimeoutError)
+        throw error;
       throw new Error(
         `Cannot access the broods core service at ${targetUrl}. ` +
           `Cause: ${error instanceof Error ? error.message : String(error)}`,

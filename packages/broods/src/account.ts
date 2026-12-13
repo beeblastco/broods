@@ -30,6 +30,7 @@ import {
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
+import { sendWithRetry, type TransportOptions } from "./transport.ts";
 import type { Cron, CronRun, Skill } from "./types.ts";
 import type {
   Connection,
@@ -42,6 +43,8 @@ import type { ByeolDiskSummary } from "../../convex/model/byeol.ts";
 import type { ApiPolicyAction } from "../../convex/model/policyDocument.ts";
 
 export { BroodsApiError };
+export { BroodsTimeoutError } from "./transport.ts";
+export type { TransportOptions } from "./transport.ts";
 export type { ApiPolicyAction };
 
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
@@ -57,7 +60,7 @@ export type ConfigPatch<T> = T extends readonly unknown[]
     ? { [K in keyof T]?: ConfigPatch<T[K]> | null }
     : T;
 
-export interface BroodsAccountClientOptions {
+export interface BroodsAccountClientOptions extends TransportOptions {
   baseUrl?: string;
   accountSecret?: string;
   /** From {@link BroodsAccountClient.assumeRole}; wins over `accountSecret`. */
@@ -605,6 +608,7 @@ export class BroodsAccountClient {
   private readonly baseUrl: string;
   private readonly bearerToken: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly transport: TransportOptions;
 
   constructor(options: BroodsAccountClientOptions = {}) {
     const baseUrl =
@@ -621,6 +625,12 @@ export class BroodsAccountClient {
     this.baseUrl = baseUrl.slice(0, baseUrlEnd);
     this.bearerToken = bearerToken;
     this.fetchImpl = options.fetch ?? fetch;
+    this.transport = {
+      ...(options.retries === undefined ? {} : { retries: options.retries }),
+      ...(options.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: options.timeoutMs }),
+    };
   }
 
   /** A read-only ticket for one stage's logs and traces. Needs a `broods login` credential. */
@@ -2250,13 +2260,18 @@ export class BroodsAccountClient {
     headers: Record<string, string> = {},
     body?: FileBody,
   ): Promise<Response> {
-    return await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: method,
-      headers: { Authorization: `Bearer ${this.bearerToken}`, ...headers },
-      ...(body !== undefined ? { body: body } : {}),
-      // A streamed body must say so to Node's fetch.
-      ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
-    });
+    return await sendWithRetry(
+      this.fetchImpl,
+      `${this.baseUrl}${path}`,
+      {
+        method: method,
+        headers: { Authorization: `Bearer ${this.bearerToken}`, ...headers },
+        ...(body !== undefined ? { body: body } : {}),
+        // A streamed body must say so to Node's fetch.
+        ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+      },
+      this.transport,
+    );
   }
 }
 

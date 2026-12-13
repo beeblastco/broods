@@ -20,6 +20,8 @@ There is no Python SDK yet. Call the [HTTP API](http-api.md) directly.
 bun add broods     # or: npm install broods
 ```
 
+The package ships ESM and CommonJS, so `require("broods")` works as well as `import`.
+
 `ai` is the Vercel AI SDK and a peer dependency. npm and bun install it for you. On a package manager that skips peers, add it yourself, or valid agent configs fail to compile.
 
 ## Generated references
@@ -54,6 +56,10 @@ const client = new BroodsClient({
 | `host`      | Hostname form of `baseUrl`. `gateway.broods.app` becomes `https://gateway.broods.app` |
 | `userToken` | None. The signed-in user's token, or a function that returns a fresh one per call     |
 | `fetch`     | Global `fetch`                                                                        |
+| `retries`   | `2`. Further tries, with backoff and jitter, see below                                |
+| `timeoutMs` | `60000`. How long to wait for the response's headers; a stream may then run longer    |
+
+Both clients retry a 429 or a 503 on any method, honouring `Retry-After`, because the server refused before doing anything. A lost answer (502, 504 or a network failure) is retried only for `GET`, `HEAD`, `PUT` and `DELETE`, which repeat safely; a run's `POST` is not, so reuse its `eventId` if you retry it yourself. A request with no answer in `timeoutMs` throws `BroodsTimeoutError`.
 
 The runtime key, `bsk_...`, is scoped to one project and stage. It reaches only agents with `publicAccess: true` in that stage.
 
@@ -323,6 +329,8 @@ const account = new BroodsAccountClient({
 | `sessionToken`  | `BROODS_SESSION_TOKEN`, a `bsts_...` value. Wins over the account key |
 | `baseUrl`       | `BROODS_BASE_URL`, then `https://gateway.broods.app`                  |
 | `fetch`         | Global `fetch`                                                        |
+| `retries`       | `2`, as for `BroodsClient`                                            |
+| `timeoutMs`     | `60000`, as for `BroodsClient`                                        |
 
 The entry point has no dependencies and uses plain `fetch`, so it runs in Convex actions, Cloudflare Workers and other edge runtimes where the main `broods` entry cannot load.
 

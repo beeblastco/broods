@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs a packed broods tarball into a fresh project and uses it the way a
 # user would: the CLI starts and reports its version, both entry points import,
-# and a consumer typechecks against the shipped types. check-broods-sdk.yaml
+# and a consumer typechecks against the shipped types. On node, require() loads them too. check-broods-sdk.yaml
 # runs it once per supported runtime. skipLibCheck stays on, as in most
 # projects: `ai`, a peer, ships types that need @types/node.
 #
@@ -72,6 +72,9 @@ if [[ "$actual" != "$expected" ]]; then
   exit 1
 fi
 "${imports[@]}" "await import('broods'); await import('broods/account');"
+if [[ "$runtime" == "node" ]]; then
+  node -e "require('broods'); require('broods/account'); require('broods/mcp');"
+fi
 node_modules/.bin/tsc -p tsconfig.json
 if [[ "$runtime" == "node" ]]; then
   # A global CLI in a folder with no broods install must still load the starter.
