@@ -410,6 +410,7 @@ function MemberPanel({
           description="Remove the member from the organization. They keep their account and can be invited again."
           verb="Remove"
           resourceName={member.name}
+          privateName
           resourceType="member"
           onDelete={() => remove({ membershipId: member.membershipId })}
           onDeleted={onClose}

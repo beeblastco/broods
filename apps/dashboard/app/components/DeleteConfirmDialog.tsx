@@ -11,6 +11,7 @@ import {
 } from "@/app/components/ui/dialog";
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
+import { Private } from "@/app/components/Private";
 import { toErrorMessage } from "@/app/lib/errors";
 import { type FormEvent, useRef, useState } from "react";
 
@@ -21,6 +22,8 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   resourceName: string;
+  // The name is a person's: streamer mode blurs it.
+  privateName?: true;
   resourceType: string;
   critical?: boolean;
   onConfirm: () => Promise<void>;
@@ -32,6 +35,7 @@ export function DeleteConfirmDialog({
   open,
   onOpenChange,
   resourceName,
+  privateName,
   resourceType,
   critical = false,
   onConfirm,
@@ -87,14 +91,15 @@ export function DeleteConfirmDialog({
                 className="select-text whitespace-pre-wrap wrap-break-word rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs leading-5 text-foreground"
                 aria-label="Text to type for delete confirmation"
               >
-                {deletePhrase}
+                {privateName ? <Private>{deletePhrase}</Private> : deletePhrase}
               </div>
               <Input
                 ref={phraseInput}
                 id="delete-confirm-primary"
                 value={phrase}
                 onChange={(e) => setPhrase(e.target.value)}
-                placeholder={deletePhrase}
+                placeholder={privateName ? undefined : deletePhrase}
+                data-private={privateName ? "" : undefined}
                 autoComplete="off"
               />
               {error ? (
