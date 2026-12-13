@@ -104,20 +104,14 @@ export function ResourceConfigTab({
   );
 }
 
-export function SandboxResourceDetailsTab({
+/** The sandbox settings form: the canvas side panel and the Add sandbox dialog both render it. */
+export function SandboxConfigFields({
   data,
-  editName,
-  setEditName,
-  onSaveName,
   onUpdateNodeData,
   managedByCode = false,
 }: {
   data: BaseNodeData;
-  editName: string;
-  setEditName: (name: string) => void;
-  onSaveName: () => void;
   onUpdateNodeData: UpdateNodeData;
-  /** Code owns this row, so the canvas save discards config edits: show them read-only. */
   managedByCode?: boolean;
 }): React.JSX.Element {
   const config = parseOr(configObject, data.config, SANDBOX_DEFAULT_CONFIG);
@@ -167,6 +161,134 @@ export function SandboxResourceDetailsTab({
   }
 
   return (
+    <div className="flex flex-col gap-3">
+      <SectionHeader>Sandbox config</SectionHeader>
+      <SelectField
+        label="Provider"
+        locked={managedByCode}
+        value={provider}
+        onValueChange={setProvider}
+        options={[
+          { value: "sandbox", label: "Sandbox" },
+          { value: "lambda", label: "Lambda" },
+          { value: "e2b", label: "e2b" },
+          { value: "daytona", label: "Daytona" },
+          { value: "worker", label: "Fast Cloudflare V8 Worker" },
+          { value: "machine", label: "Your computer" },
+        ]}
+      />
+      {provider === "lambda" && (
+        <SelectField
+          label="Image"
+          locked={managedByCode}
+          value={typeof config.image === "string" ? config.image : "default"}
+          onValueChange={(image) =>
+            setConfig({
+              image: image === "default" ? undefined : image,
+              // Exclusive with an image: an ARN pin, or a fallback that could not boot it.
+              snapshot: undefined,
+              fallbackProvider: undefined,
+            })
+          }
+          options={[
+            { value: "default", label: "Default" },
+            ...SANDBOX_IMAGES.map((image) => ({
+              value: image,
+              label: SANDBOX_IMAGE_LABEL[image],
+            })),
+          ]}
+        />
+      )}
+      {hasSnapshots && (
+        <SelectField
+          label="Snapshot"
+          locked={managedByCode}
+          value={snapshot ?? "none"}
+          onValueChange={(next) =>
+            setConfig({
+              snapshot: next === "none" ? undefined : next,
+              // A lambda snapshot boots its own image variant, so Image follows it.
+              ...(provider === "lambda" && next !== "none"
+                ? { image: snapshotImage(snapshots ?? [], next) }
+                : {}),
+            })
+          }
+          options={snapshotChoices}
+        />
+      )}
+      <SelectField
+        label="Permission mode"
+        locked={managedByCode}
+        value={
+          typeof config.permissionMode === "string"
+            ? config.permissionMode
+            : "ask"
+        }
+        onValueChange={(permissionMode) =>
+          setConfig({ permissionMode: permissionMode })
+        }
+        options={[
+          { value: "edit", label: "Edit" },
+          { value: "ask", label: "Ask" },
+          { value: "bypass", label: "Bypass" },
+        ]}
+      />
+      {machine ? (
+        <MachineConnectionStatus name={data.label} />
+      ) : (
+        <>
+          <ToggleRow
+            label="Internet"
+            description="Allow public network access from the sandbox."
+            locked={managedByCode}
+            checked={
+              network.mode === "allow-all" || network.mode === "restricted"
+            }
+            onCheckedChange={(internet) =>
+              setConfig({
+                network: {
+                  ...network,
+                  mode: internet
+                    ? network.mode === "restricted"
+                      ? "restricted"
+                      : "allow-all"
+                    : "deny-all",
+                },
+              })
+            }
+          />
+          <ToggleRow
+            label="Persistent"
+            description="Reserve a long-lived sandbox per workspace namespace."
+            locked={managedByCode}
+            checked={config.persistent === true}
+            onCheckedChange={(persistent) =>
+              setConfig({ persistent: persistent ? true : undefined })
+            }
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function SandboxResourceDetailsTab({
+  data,
+  editName,
+  setEditName,
+  onSaveName,
+  onUpdateNodeData,
+  managedByCode = false,
+}: {
+  data: BaseNodeData;
+  editName: string;
+  setEditName: (name: string) => void;
+  onSaveName: () => void;
+  onUpdateNodeData: UpdateNodeData;
+  /** Code owns this row, so the canvas save discards config edits: show them read-only. */
+  managedByCode?: boolean;
+}): React.JSX.Element {
+  return (
     <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
       <ResourceNameFields
         editName={editName}
@@ -183,114 +305,11 @@ export function SandboxResourceDetailsTab({
 
       <Separator />
 
-      <div className="flex flex-col gap-3">
-        <SectionHeader>Sandbox config</SectionHeader>
-        <SelectField
-          label="Provider"
-          locked={managedByCode}
-          value={provider}
-          onValueChange={setProvider}
-          options={[
-            { value: "sandbox", label: "Sandbox" },
-            { value: "lambda", label: "Lambda" },
-            { value: "e2b", label: "e2b" },
-            { value: "daytona", label: "Daytona" },
-            { value: "worker", label: "Fast Cloudflare V8 Worker" },
-            { value: "machine", label: "Your computer" },
-          ]}
-        />
-        {provider === "lambda" && (
-          <SelectField
-            label="Image"
-            locked={managedByCode}
-            value={typeof config.image === "string" ? config.image : "default"}
-            onValueChange={(image) =>
-              setConfig({
-                image: image === "default" ? undefined : image,
-                // Exclusive with an image: an ARN pin, or a fallback that could not boot it.
-                snapshot: undefined,
-                fallbackProvider: undefined,
-              })
-            }
-            options={[
-              { value: "default", label: "Default" },
-              ...SANDBOX_IMAGES.map((image) => ({
-                value: image,
-                label: SANDBOX_IMAGE_LABEL[image],
-              })),
-            ]}
-          />
-        )}
-        {hasSnapshots && (
-          <SelectField
-            label="Snapshot"
-            locked={managedByCode}
-            value={snapshot ?? "none"}
-            onValueChange={(next) =>
-              setConfig({
-                snapshot: next === "none" ? undefined : next,
-                // A lambda snapshot boots its own image variant, so Image follows it.
-                ...(provider === "lambda" && next !== "none"
-                  ? { image: snapshotImage(snapshots ?? [], next) }
-                  : {}),
-              })
-            }
-            options={snapshotChoices}
-          />
-        )}
-        <SelectField
-          label="Permission mode"
-          locked={managedByCode}
-          value={
-            typeof config.permissionMode === "string"
-              ? config.permissionMode
-              : "ask"
-          }
-          onValueChange={(permissionMode) =>
-            setConfig({ permissionMode: permissionMode })
-          }
-          options={[
-            { value: "edit", label: "Edit" },
-            { value: "ask", label: "Ask" },
-            { value: "bypass", label: "Bypass" },
-          ]}
-        />
-        {machine ? (
-          <MachineConnectionStatus name={data.label} />
-        ) : (
-          <>
-            <ToggleRow
-              label="Internet"
-              description="Allow public network access from the sandbox."
-              locked={managedByCode}
-              checked={
-                network.mode === "allow-all" || network.mode === "restricted"
-              }
-              onCheckedChange={(internet) =>
-                setConfig({
-                  network: {
-                    ...network,
-                    mode: internet
-                      ? network.mode === "restricted"
-                        ? "restricted"
-                        : "allow-all"
-                      : "deny-all",
-                  },
-                })
-              }
-            />
-            <ToggleRow
-              label="Persistent"
-              description="Reserve a long-lived sandbox per workspace namespace."
-              locked={managedByCode}
-              checked={config.persistent === true}
-              onCheckedChange={(persistent) =>
-                setConfig({ persistent: persistent ? true : undefined })
-              }
-            />
-          </>
-        )}
-      </div>
+      <SandboxConfigFields
+        data={data}
+        onUpdateNodeData={onUpdateNodeData}
+        managedByCode={managedByCode}
+      />
     </div>
   );
 }

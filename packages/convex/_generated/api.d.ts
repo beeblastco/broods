@@ -1129,6 +1129,17 @@ export declare const api: {
     >;
   };
   canvas: {
+    addSandbox: FunctionReference<
+      "mutation",
+      "public",
+      {
+        config: Record<string, any>;
+        name: string;
+        projectId: Id<"projects">;
+        stageId: Id<"stages">;
+      },
+      { nodeId: string; sandboxId: Id<"sandboxConfigs"> }
+    >;
     cliManagedResourceNames: FunctionReference<
       "query",
       "public",

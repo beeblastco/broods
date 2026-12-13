@@ -5,10 +5,15 @@ import { useStageSession } from "@/app/hooks/useStageSession";
 import { pickTab, SANDBOX_TABS } from "@/app/lib/navigation";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
+import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { CanvasNode } from "@broods/convex/model/canvasShapes";
 import { useQuery } from "convex/react";
 import { useParams, useSearchParams } from "next/navigation";
-import { SandboxInstancesTable } from "./components/SandboxInstancesTable";
+import {
+  type ConfiguredSandbox,
+  SandboxInstancesTable,
+} from "./components/SandboxInstancesTable";
 import type { SandboxObservabilityScope } from "./components/SandboxLogTail";
 import { SandboxPolicyTable } from "./components/SandboxPolicyTable";
 import { SandboxSnapshotsTable } from "./components/SandboxSnapshotsTable";
@@ -25,6 +30,10 @@ export function SandboxPage(): React.JSX.Element {
     activeStageId ? { projectId: projectId, stageId: activeStageId } : "skip",
   );
   const machines = useQuery(api.sandbox.machines.listForActiveOrg, stageArgs);
+  const layout = useQuery(
+    api.canvas.getByProject,
+    activeStageId ? { projectId: projectId, stageId: activeStageId } : "skip",
+  );
   const snapshots = useQuery(api.sandbox.snapshots.listForActiveOrg, {});
   const agents = useQuery(api.agent.agents.listForProject, {
     projectId: projectId,
@@ -40,6 +49,7 @@ export function SandboxPage(): React.JSX.Element {
     stages === undefined ||
     instances === undefined ||
     machines === undefined ||
+    layout === undefined ||
     snapshots === undefined ||
     account === undefined;
   const flush = view === "instances" && !loading && Boolean(account);
@@ -71,6 +81,7 @@ export function SandboxPage(): React.JSX.Element {
           <SandboxInstancesTable
             instances={instances}
             machines={machines}
+            configured={configuredSandboxes(layout?.nodes ?? [])}
             agents={agents ?? []}
             snapshots={snapshots}
             projectId={projectId}
@@ -86,6 +97,23 @@ export function SandboxPage(): React.JSX.Element {
       </div>
     </div>
   );
+}
+
+// Two cards can share one record, so rows are keyed by the record.
+function configuredSandboxes(nodes: CanvasNode[]): ConfiguredSandbox[] {
+  const byId = new Map<string, ConfiguredSandbox>();
+  for (const node of nodes) {
+    const { label, resourceId, config } = node.data;
+    if (node.type !== "sandbox" || typeof resourceId !== "string") continue;
+    const provider = parseOr(configObject, config, {}).provider;
+    byId.set(resourceId, {
+      id: resourceId,
+      name: typeof label === "string" ? label : "sandbox",
+      provider: typeof provider === "string" ? provider : "lambda",
+    });
+  }
+
+  return [...byId.values()];
 }
 
 // A stage session any member can mint, so the permanent runtime key never reaches this page.
