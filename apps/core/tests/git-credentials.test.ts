@@ -49,7 +49,7 @@ it("mints a token for the one repository with contents access and nothing else",
   ): Promise<Response> => {
     calls.push({
       url: url,
-      body: init?.body ? JSON.parse(String(init.body)) : null,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
     });
 
     return url.endsWith("/installation")

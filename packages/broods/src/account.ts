@@ -1290,7 +1290,7 @@ export class BroodsAccountClient {
     if (filter.namePrefix) query.set("namePrefix", filter.namePrefix);
     for (const [key, value] of Object.entries(filter.labels ?? {}))
       query.append("label", `${key}=${value}`);
-    const search = query.size > 0 ? `?${query}` : "";
+    const search = query.size > 0 ? `?${query.toString()}` : "";
     const result = await this.request<{ sandboxes: AccountSandbox[] }>(
       "GET",
       `/v1/sandboxes${search}`,
