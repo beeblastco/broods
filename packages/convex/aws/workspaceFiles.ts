@@ -1,7 +1,16 @@
 "use node";
 
 import { v } from "convex/values";
+import { internal } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
 import { internalAction } from "../_generated/server";
+import {
+  ByeolDisk,
+  byeolServer,
+  listByeolDisks,
+  orphanWorkspaceDisks,
+} from "../model/byeol";
+import { workspaceNamespace } from "../model/workspaceRules";
 import { workspaceStorageValidator } from "../workspace/files";
 import {
   deleteWorkspacePath,
@@ -10,11 +19,17 @@ import {
   renameWorkspacePath,
   uploadWorkspaceFile,
   withStorageAccess,
+  workspaceDisk,
+  workspacePathDisk,
   workspaceFileDownloadUrl,
   type WorkspaceFileEntry,
 } from "../model/workspaceFs";
 
-// Per-workspace storage, so a bring-your-own bucket is used where the sandbox mounts it.
+const PURGE_ATTEMPTS = 6;
+const PURGE_FIRST_RETRY_MS = 60_000;
+const WORKSPACE_PAGE_SIZE = 500;
+
+// Per-workspace storage, so an own bucket's disk gets that bucket's keys.
 const workspaceRef = {
   accountId: v.id("accounts"),
   workspaceId: v.id("workspaceConfigs"),
@@ -49,7 +64,6 @@ export const upload = internalAction({
     return await uploadWorkspaceFile(await withStorageAccess(ctx, args), {
       path: args.path,
       contentBase64: args.contentBase64,
-      contentType: args.contentType,
     });
   },
 });
@@ -59,6 +73,7 @@ export const downloadUrl = internalAction({
   returns: v.string(),
   handler: async (ctx, args): Promise<string> => {
     return await workspaceFileDownloadUrl(
+      ctx,
       await withStorageAccess(ctx, args),
       args.path,
     );
@@ -80,7 +95,92 @@ export const purge = internalAction({
   args: workspaceRef,
   returns: v.number(),
   handler: async (ctx, args): Promise<number> => {
-    return await purgeWorkspaceFilesystem(await withStorageAccess(ctx, args));
+    return await purgeWorkspaceFilesystem(args);
+  },
+});
+
+// For a workspace whose record is already gone: Convex never retries an action, so this does,
+// doubling the wait each time. The daily sweep catches a disk that outlasts every attempt.
+export const purgeDeleted = internalAction({
+  args: {
+    accountId: v.id("accounts"),
+    workspaceId: v.id("workspaceConfigs"),
+    attempt: v.optional(v.number()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const attempt = args.attempt ?? 1;
+    try {
+      await purgeWorkspaceFilesystem(args);
+    } catch (error) {
+      if (attempt >= PURGE_ATTEMPTS) throw error;
+      await ctx.scheduler.runAfter(
+        PURGE_FIRST_RETRY_MS * 2 ** (attempt - 1),
+        internal.aws.workspaceFiles.purgeDeleted,
+        {
+          accountId: args.accountId,
+          workspaceId: args.workspaceId,
+          attempt: attempt + 1,
+        },
+      );
+    }
+
+    return null;
+  },
+});
+
+// Disks are listed before workspaces: a disk is made only for a workspace that exists, so one
+// made during the sweep has its record in the second list.
+export const sweepOrphanDisks = internalAction({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx): Promise<number> => {
+    const server = byeolServer();
+    const { disks: diskIds } = await listByeolDisks(server);
+    const live = new Set<string>();
+    let cursor: string | null = null;
+    let isDone = false;
+    while (!isDone) {
+      const result: {
+        page: {
+          accountId: Id<"accounts">;
+          workspaceId: Id<"workspaceConfigs">;
+        }[];
+        isDone: boolean;
+        continueCursor: string;
+      } = await ctx.runQuery(internal.workspace.configs.listIdsPage, {
+        paginationOpts: { numItems: WORKSPACE_PAGE_SIZE, cursor: cursor },
+      });
+      for (const { accountId, workspaceId } of result.page)
+        live.add(await workspaceNamespace(accountId, workspaceId));
+      cursor = result.continueCursor;
+      isDone = result.isDone;
+    }
+    let deleted = 0;
+    for (const id of orphanWorkspaceDisks(diskIds, live)) {
+      try {
+        await new ByeolDisk(server, id).destroy();
+        deleted++;
+      } catch (error) {
+        console.warn(`orphan workspace disk ${id} was not deleted`, error);
+      }
+    }
+
+    return deleted;
+  },
+});
+
+// For the HTTP routes, which read the disk themselves but cannot mint an own bucket's keys:
+// the disk `path` lives on, an isolated folder's own when it is in one.
+export const attach = internalAction({
+  args: { ...workspaceRef, path: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { path, ...ref }): Promise<null> => {
+    const access = await withStorageAccess(ctx, ref);
+    if (path === undefined) await workspaceDisk(access);
+    else await workspacePathDisk(access, path);
+
+    return null;
   },
 });
 

@@ -110,8 +110,6 @@ export type ResourceInput<Name extends string, Config> = {
 export type SandboxDefinitionOptions = Record<string, unknown> & {
   /** The machine a `persistent` sandbox reconnects to; one key on two sandboxes shares it. */
   reservationKey?: string;
-  /** daytona: mount workspaces (its image needs mount-s3); sandbox: mount even without one. */
-  mountAwsS3Buckets?: boolean;
   /** `custom` sandbox: its https server, with a bearer `token` and `env()` credential headers. */
   endpoint?: string;
   token?: string | EnvRef;

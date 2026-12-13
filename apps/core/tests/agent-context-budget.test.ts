@@ -22,6 +22,7 @@ import {
 import * as actualS3 from "../src/shared/s3.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 import budget from "./agent-context-budget.json" with { type: "json" };
+import { startFakeByeol } from "./helpers/byeol.ts";
 
 const ACCOUNT_ID = "acct_budget";
 const AGENT_ID = "agent_budget";
@@ -86,6 +87,9 @@ setStorageForTests({
       workspaceId === workspace.workspaceId ? workspace : null,
   },
 } as unknown as Storage);
+
+const byeol = startFakeByeol();
+afterAll((): void => byeol.stop());
 
 const { Session } = await import("../src/harness/session.ts");
 const { createTools } = await import("../src/harness/tools/index.ts");

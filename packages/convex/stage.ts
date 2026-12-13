@@ -395,13 +395,11 @@ export async function deleteStageContents(
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
     .collect();
   for (const workspace of workspaces) {
-    // Managed files live in our S3; bring-your-own buckets are the customer's to keep.
-    if (!workspace.config?.storage?.bucket) {
-      await ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.purge, {
-        accountId: workspace.accountId,
-        workspaceId: workspace._id,
-      });
-    }
+    // Drops its Byeol disks; an own bucket's files stay the customer's.
+    await ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.purgeDeleted, {
+      accountId: workspace.accountId,
+      workspaceId: workspace._id,
+    });
     await ctx.db.delete(workspace._id);
   }
 

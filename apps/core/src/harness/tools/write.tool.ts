@@ -1,6 +1,7 @@
-import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
+  diskWrite,
+  filesInCore,
   resolveWorkspace,
   runSandbox,
   sandboxRunMetadata,
@@ -39,15 +40,12 @@ Usage notes:
           if (rel === ".") {
             return toolError("Error: file_path must reference a file");
           }
-          const q = shellQuote(rel);
-          const b64 = toBase64(content ?? "");
-          // Without `sync` the mount may not upload before the sandbox freezes: the write is lost.
-          const code =
-            `mkdir -p "$(dirname -- ${q})" && printf '%s' ${shellQuote(b64)} | base64 -d > ${q} && ` +
-            (SHELL_ONLY_SANDBOX_PROVIDERS.has(ws.sandbox.provider)
-              ? ""
-              : `sync ${q} && `) +
-            `printf 'Wrote %s (%s bytes)\\n' ${q} "$(wc -c < ${q})"`;
+          if (filesInCore(ws)) {
+            await diskWrite(ws, rel, content ?? "");
+
+            return `Wrote ${rel} (${Buffer.byteLength(content ?? "")} bytes)`;
+          }
+          const code = writeScript(rel, content ?? "");
           const result = await runSandbox(ws.sandbox, ws.namespace, code, {
             onSandboxCpu: context.onSandboxCpu,
             metadata: sandboxRunMetadata(context, ws),
@@ -67,6 +65,24 @@ Usage notes:
       },
     }),
   };
+}
+
+// A reader never sees half a file: the bytes land beside it, are checked whole and synced, then
+// renamed over it. The folder's fsync is what makes a Byeol mount ship the rename.
+function writeScript(rel: string, content: string): string {
+  const q = shellQuote(rel);
+  const temp = shellQuote(`.${crypto.randomUUID()}.broods-write`);
+
+  return [
+    `[ ! -d ${q} ] || { printf 'Error: %s is a directory\\n' ${q} >&2; exit 1; }`,
+    `d=$(dirname -- ${q}) && mkdir -p "$d" && t="$d/"${temp} || exit 1`,
+    `trap 'rm -f "$t"' EXIT`,
+    `printf '%s' ${shellQuote(toBase64(content))} | base64 -d > "$t" || exit 1`,
+    `[ "$(wc -c < "$t")" -eq ${Buffer.byteLength(content)} ] || { printf 'Error: short write to %s\\n' ${q} >&2; exit 1; }`,
+    `if [ -e ${q} ]; then chmod "$(stat -c %a ${q} 2>/dev/null || stat -f %Lp ${q})" "$t" || exit 1; fi`,
+    `sync "$t" && mv -f "$t" ${q} && sync "$d" || exit 1`,
+    `printf 'Wrote %s (%s bytes)\\n' ${q} ${Buffer.byteLength(content)}`,
+  ].join("\n");
 }
 
 function inputSchema(context: SandboxToolContext): JSONSchema7 {

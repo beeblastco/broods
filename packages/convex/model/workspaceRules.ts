@@ -41,8 +41,9 @@ const ROLE_ARN_PATTERN = /^arn:[a-z-]+:iam::(\d+):role\/.+$/;
 const R2_HOSTNAME_PATTERN =
   /^([a-f0-9]{32})(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com$/;
 
+export const DOWNLOAD_ROUTE_PREFIX = "/v1/downloads/";
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
-export const WORKSPACE_STORAGE_PROVIDERS = ["s3", "disk"] as const;
+export const WORKSPACE_STORAGE_PROVIDERS = ["s3"] as const;
 
 const optionalString = z.optional(z.string());
 const HARNESS_FEATURE = z.optional(
@@ -87,7 +88,9 @@ const WORKSPACE_CONFIG = z.looseObject({
           error: (issue): string | undefined =>
             issue.input === "vercel"
               ? '"vercel" is not supported yet; Vercel Drive workspace storage is not wired. Use "s3" or omit config.storage.'
-              : undefined,
+              : issue.input === "disk"
+                ? '"disk" was removed: every workspace is a Byeol disk now, so omit config.storage'
+                : undefined,
         }),
       ),
       bucket: optionalString,
@@ -137,6 +140,36 @@ export interface WorkspaceConfig {
     workspace?: { enabled?: boolean };
     memory?: { enabled?: boolean };
   };
+}
+
+// Disks are keyed by workspace, not by store: a changed store would leave the disk on the old one.
+export function assertWorkspaceStoreUnchanged(
+  before: WorkspaceConfig | undefined,
+  after: WorkspaceConfig,
+): void {
+  if (
+    workspaceStoreIdentity(before?.storage) ===
+    workspaceStoreIdentity(after.storage)
+  )
+    return;
+  throw new ClientError(
+    "A workspace's storage cannot change (bucket, prefix, endpoint, region, or your own bucket instead of the managed one): its files stay where they are. Create a new workspace for the new storage",
+    "conflict",
+  );
+}
+
+/** Where a workspace's files live: two configs with the same identity share one disk's files. */
+export function workspaceStoreIdentity(
+  storage: WorkspaceStorageConfig | undefined,
+): string {
+  if (!storage?.bucket) return "managed";
+
+  return JSON.stringify([
+    storage.bucket,
+    normalizeWorkspacePrefix(storage.prefix),
+    storage.endpoint ?? "",
+    storage.region ?? "",
+  ]);
 }
 
 export function platformAwsAccountId(): string | undefined {
@@ -239,6 +272,7 @@ export function normalizeUpdateWorkspaceConfigInput(
           ),
         )
       : existingConfig;
+  assertWorkspaceStoreUnchanged(existingConfig, config);
 
   return {
     ...(input.name !== undefined ? { name: input.name.trim() } : {}),
@@ -394,17 +428,6 @@ function normalizeWorkspaceStorage(
 ): WorkspaceStorageConfig {
   if (value === undefined) {
     return { provider: "s3" };
-  }
-  if (value.provider === "disk") {
-    const extra = ["bucket", "region", "endpoint", "prefix", "auth"].find(
-      (key): boolean => value[key] !== undefined,
-    );
-    if (extra)
-      throw new ClientError(
-        `config.storage.${extra} does not apply to "disk": its files live on the sandbox's own disk`,
-      );
-
-    return { provider: "disk" };
   }
   const [bucket, region, endpoint, prefix] = [
     value.bucket,

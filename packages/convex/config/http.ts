@@ -57,6 +57,10 @@ import {
   handleWorkspaceFilesRoute,
   parseDownloadRoute,
 } from "./routes/workspaceFiles";
+import {
+  handleWorkspaceCheckpointsRoute,
+  type CheckpointRoute,
+} from "./routes/workspaceCheckpoints";
 import { handleWorkspaceConfigRoute } from "./routes/workspaces";
 
 type ConfigRoute =
@@ -66,6 +70,7 @@ type ConfigRoute =
   | { kind: "mcpBundleUpload" }
   | { kind: "workspaceFiles"; workspaceId: string }
   | { kind: "workspaceDownloadLinks"; workspaceId: string }
+  | ({ kind: "workspaceCheckpoints" } & CheckpointRoute)
   | { kind: "crons"; cronId?: string; runs: boolean }
   | { kind: "workspaces"; workspaceId?: string }
   | { kind: "sandboxes"; sandboxId?: string }
@@ -225,6 +230,7 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
       return apiResource("mcp", undefined);
     case "workspaceFiles":
     case "workspaceDownloadLinks":
+    case "workspaceCheckpoints":
     case "workspaces":
       return apiResource("workspaces", route.workspaceId);
     case "crons":
@@ -320,6 +326,14 @@ async function dispatchResourceRoute(
         accountId,
         actor,
         route.workspaceId,
+      );
+    case "workspaceCheckpoints":
+      return await handleWorkspaceCheckpointsRoute(
+        ctx,
+        req,
+        accountId,
+        actor,
+        route,
       );
     case "crons":
       return await handleCronRoute(
@@ -544,6 +558,21 @@ function parseWorkspaceRoute(pathname: string): ConfigRoute | null {
     return {
       kind: "workspaceFiles",
       workspaceId: decodeURIComponent(files[1]),
+    };
+
+  const checkpoints = pathname.match(
+    /^\/v1\/workspaces\/([^/]+)\/checkpoints(?:\/([^/]+)(?:\/(changes|fork|restore))?)?$/,
+  );
+  if (checkpoints?.[1])
+    return {
+      kind: "workspaceCheckpoints",
+      workspaceId: decodeURIComponent(checkpoints[1]),
+      ...(checkpoints[2] ? { name: decodeURIComponent(checkpoints[2]) } : {}),
+      ...(checkpoints[3] === "changes" ||
+      checkpoints[3] === "fork" ||
+      checkpoints[3] === "restore"
+        ? { leaf: checkpoints[3] }
+        : {}),
     };
 
   const downloadLinks = pathname.match(

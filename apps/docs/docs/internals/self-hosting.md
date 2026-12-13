@@ -69,6 +69,7 @@ flowchart TB
 | cloudflare-mcp              | `apps/cloudflare-mcp`                            | Optional Worker. Hosted MCP off Lambda                  |
 | cloudflare-sandbox          | `apps/cloudflare-sandbox`                        | Optional Worker. The `cloudflare` sandbox provider      |
 | cloudflare-worker           | `apps/cloudflare-worker`                         | Optional Worker. The `worker` sandbox provider          |
+| Byeol                       | its own repo                                     | Required. Every workspace's files                       |
 
 Images are published to `ghcr.io/beeblastco/broods-{core,gateway,dashboard,discord-forwarder}`, or build them from the repo root with `docker build -f apps/core/Dockerfile .`.
 
@@ -149,6 +150,7 @@ From `packages/convex`, set each with `bunx convex env set NAME value`:
 | `SERVICE_AUTH_SECRET`                                                           | yes       | Same as core                                                                                                              |
 | `STAGE_TICKET_SECRET`                                                           | yes       | Same as core                                                                                                              |
 | `ANALYTICS_ID_SECRET`                                                           | no        | Same as core. Keys the dashboard's PostHog user id; unset leaves it anonymous per browser                                 |
+| `BYEOL_URL`, `BYEOL_ADMIN_SECRET`                                               | yes       | Same as core. Workspace files, see [Byeol](#byeol)                                                                        |
 | `BROODS_ACCOUNT_MANAGE_URL`                                                     | yes       | Core's in-cluster URL, such as `http://core.<ns>.svc.cluster.local`. Never the public host                                |
 | `AWS_REGION`                                                                    | yes       | The data plane region                                                                                                     |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`                                    | yes       | The bootstrap user's key. It can only assume `ConvexAwsRole`                                                              |
@@ -234,13 +236,14 @@ Refuses to start without `SERVICE_AUTH_SECRET`, `STAGE_TICKET_SECRET`, `TERMINAL
 | `ACCOUNT_CONFIG_ENCRYPTION_SECRET`                                                                                         | yes                       | Same as Convex. See [service secrets](operations.md#service-secrets)                                                                                                                                                                                                                                                                                                      |
 | `SERVICE_AUTH_SECRET`, `STAGE_TICKET_SECRET`                                                                               | yes                       | Same as Convex                                                                                                                                                                                                                                                                                                                                                            |
 | `TERMINAL_TICKET_SECRET`, `MEDIA_TICKET_SECRET`                                                                            | yes                       | Comma-separated lists                                                                                                                                                                                                                                                                                                                                                     |
+| `BYEOL_URL`, `BYEOL_ADMIN_SECRET`, `BYEOL_TOKEN_SECRET`, `BYEOL_MOUNT_ADDRESS`                                             | yes                       | Workspace files, see [Byeol](#byeol)                                                                                                                                                                                                                                                                                                                                      |
 | `ADMIN_ACCOUNT_SECRET`                                                                                                     | no                        | Enables `POST /v1/accounts`                                                                                                                                                                                                                                                                                                                                               |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`                                                                 | yes                       | The core runtime user's key                                                                                                                                                                                                                                                                                                                                               |
 | `FILESYSTEM_BUCKET_NAME`, `SKILLS_BUCKET_NAME`, `TOOL_BUNDLES_BUCKET_NAME`, `TOOL_RUNNER_FUNCTION_NAME`                    | yes                       | Stack outputs                                                                                                                                                                                                                                                                                                                                                             |
 | `PUBLIC_BASE_URL`                                                                                                          | yes                       | The public host. Sandbox job callbacks and status URLs use it                                                                                                                                                                                                                                                                                                             |
 | `WORKOS_AUTHKIT_DOMAIN`                                                                                                    | no                        | The AuthKit domain that signs MCP clients in at `/mcp`. In WorkOS, turn on Client ID Metadata Documents and Dynamic Client Registration, add `<PUBLIC_BASE_URL>/mcp` as a resource indicator. Leave the Connect Login URI empty: it replaces the hosted sign-in for every app in the environment, the dashboard's included. Without this variable, `/mcp` takes keys only |
 | `BROODS_DASHBOARD_URL`                                                                                                     | no                        | The dashboard a run's trace link opens. Defaults to `https://dashboard.broods.app`                                                                                                                                                                                                                                                                                        |
-| `SANDBOX_MOUNT_ROLE_ARN`                                                                                                   | for mounts                | Role assumed for prefix-scoped workspace mount credentials. Core also signs presigned URLs with it, so it needs read on the tool bundles bucket; unset, they are signed with core's own keys                                                                                                                                                                              |
+| `SANDBOX_MOUNT_ROLE_ARN`                                                                                                   | no                        | Core signs presigned URLs with it, so it needs read on the tool bundles bucket; unset, they are signed with core's own keys                                                                                                                                                                                                                                               |
 | `MICROVM_IMAGE_IDENTIFIER`, `MICROVM_EXECUTION_ROLE_ARN`, `MICROVM_LOG_GROUP_NAME`, `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN` | for `lambda` sandboxes    | Without the connector, `deny-all` MicroVMs fail to launch                                                                                                                                                                                                                                                                                                                 |
 | `WORKDIR_URL`, `WORKDIR_API_KEY`                                                                                           | for `sandbox`             | The workdir control plane                                                                                                                                                                                                                                                                                                                                                 |
 | `CLOUDFLARE_SANDBOX_URL`, `CLOUDFLARE_SANDBOX_API_KEY`                                                                     | for `cloudflare`          | See [Cloudflare sandbox bridge](#cloudflare-sandbox-bridge-optional)                                                                                                                                                                                                                                                                                                      |
@@ -384,7 +387,44 @@ Set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (Workers Paid plan, for D
 bunx wrangler secret put WORKER_API_KEY --name <cloudflareWorkers.worker>
 ```
 
-Then set core's `CLOUDFLARE_WORKER_URL` to the Worker's `https://` URL and `CLOUDFLARE_WORKER_API_KEY` to the same secret. Plain `http://` is accepted only on loopback, for `wrangler dev`. This provider cannot mount workspaces.
+Then set core's `CLOUDFLARE_WORKER_URL` to the Worker's `https://` URL and `CLOUDFLARE_WORKER_API_KEY` to the same secret. Plain `http://` is accepted only on loopback, for `wrangler dev`. A worker sandbox reads its workspace through core at `PUBLIC_BASE_URL`, so that URL must be reachable from Cloudflare.
+
+### Byeol
+
+Holds every [workspace](../guides/workspaces.md): a file server that owns one disk per workspace and keeps it in object storage, or as plain files in a workspace's own bucket. Sandboxes mount a disk with a short-lived token, never with bucket credentials, and core and Convex read and write through the server's admin API. Details are in [storage](storage.md).
+
+```mermaid
+flowchart LR
+  M["sandbox<br/>byeol mount"] -->|"BYEOL_MOUNT_ADDRESS<br/>token signed with BYEOL_TOKEN_SECRET"| B["byeol serve"]
+  Core[core] -->|"BYEOL_URL<br/>Bearer BYEOL_ADMIN_SECRET"| B
+  Cx[Convex] -->|"BYEOL_URL<br/>Bearer BYEOL_ADMIN_SECRET"| B
+  B --> S[("object storage")]
+```
+
+Run one `byeol serve` with two secrets of 16 bytes or more, `BYEOL_TOKEN_SECRET` and `BYEOL_ADMIN_SECRET`:
+
+```bash
+byeol serve --listen 0.0.0.0:7001 --admin 0.0.0.0:7002 --data-dir /var/lib/byeol --store <object store URL>
+```
+
+Then set four variables on core and two on Convex:
+
+| Variable              | On           | Notes                                                                                             |
+| --------------------- | ------------ | ------------------------------------------------------------------------------------------------- |
+| `BYEOL_URL`           | core, Convex | The admin API's base URL, such as `http://byeol.<ns>.svc.cluster.local:7002`. Keep it internal    |
+| `BYEOL_ADMIN_SECRET`  | core, Convex | The server's `BYEOL_ADMIN_SECRET`                                                                 |
+| `BYEOL_TOKEN_SECRET`  | core         | The server's `BYEOL_TOKEN_SECRET`. Core signs mount tokens with it                                |
+| `BYEOL_MOUNT_ADDRESS` | core         | The `host:port` of `--listen` as a sandbox reaches it. `tls://host:port` when the server runs TLS |
+
+The mount port is the only one a sandbox dials, so it must be reachable from every `machine`, `sandbox`, `daytona` and `vercel` sandbox, whose images need the `byeol` binary and `fusermount3` on the `PATH` and FUSE. A workspace sandbox's egress allow-list gets the mount host on its own. A deployment without these variables boots and runs everything but workspaces; the first use of a workspace answers which variables are missing.
+
+In production:
+
+- Run exactly one `byeol serve` per store prefix, and one Byeol server per Broods deployment. Two servers on one prefix fence each other off, and Convex's daily sweep deletes every workspace disk on its server that no workspace of its own deployment owns.
+- Put `--data-dir` on a persistent volume. It holds writes the store does not have yet.
+- Update by stopping the old server before the new one starts (`strategy: Recreate` on Kubernetes), never side by side.
+- Expose the mount port publicly only over TLS: start the server with `--tls-cert` and `--tls-key` and set `BYEOL_MOUNT_ADDRESS=tls://host:port`. Keep the admin port internal.
+- Checkpoints cover a workspace's own disk. With `isolation` set, each agent's or conversation's folder is a disk of its own, and no checkpoint covers it.
 
 ## 5. Create an account
 
@@ -455,6 +495,8 @@ flowchart LR
 
 ```bash
 bun run local:up        # --fresh wipes the instance first, --dashboard serves the dashboard
+                        # needs BYEOL_BIN=<path> or a byeol on PATH: it serves the workspaces
+                        # --reset-byeol deletes the stack's Byeol data, which a new build keeps
 bun run local:verify    # runs scripts/local-verify/cases through Traefik
 bun run local:status    # --key prints the admin sign-in key
 bun run local:down      # --purge deletes the instance state

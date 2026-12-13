@@ -162,6 +162,11 @@ describe("createRoute", () => {
 
           return new Response("account");
         },
+        handleByeolFilesRequest: async (request) => {
+          calls.push(`byeol ${await request.text()}`);
+
+          return new Response("byeol");
+        },
         handleMediaRequest: async () => {
           calls.push("media");
 
@@ -174,6 +179,7 @@ describe("createRoute", () => {
           return new Response("harness");
         },
         readiness: async () => ({ convex: "ok" }),
+        routesToByeolFiles: () => false,
         routesToMedia: () => false,
         ...overrides,
       },
@@ -205,6 +211,20 @@ describe("createRoute", () => {
       status: "degraded",
     });
     expect(calls).toEqual([]);
+  });
+
+  it("hands a Byeol file call its unread body", async () => {
+    const { route, calls } = routeWith({ routesToByeolFiles: () => true });
+
+    await route(
+      new Request("http://core/v1/byeol/v1/disks/d/file?path=a", {
+        method: "PUT",
+        body: "bytes",
+      }),
+      undefined,
+    );
+
+    expect(calls).toEqual(["byeol bytes"]);
   });
 
   it("sends a media path to the media handler", async () => {

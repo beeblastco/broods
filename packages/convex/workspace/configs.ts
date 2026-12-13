@@ -87,6 +87,42 @@ export const listPage = internalQuery({
   },
 });
 
+// Every workspace of every account, for the sweep that finds disks no workspace owns.
+export const listIdsPage = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: v.object({
+    page: v.array(
+      v.object({
+        accountId: v.id("accounts"),
+        workspaceId: v.id("workspaceConfigs"),
+      }),
+    ),
+    isDone: v.boolean(),
+    continueCursor: v.string(),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    page: { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> }[];
+    isDone: boolean;
+    continueCursor: string;
+  }> => {
+    const result = await ctx.db
+      .query("workspaceConfigs")
+      .paginate(args.paginationOpts);
+
+    return {
+      page: result.page.map((doc) => ({
+        accountId: doc.accountId,
+        workspaceId: doc._id,
+      })),
+      isDone: result.isDone,
+      continueCursor: result.continueCursor,
+    };
+  },
+});
+
 // Stored rows are never rewritten when a rule lands; a row it refuses fails to resolve.
 export const listStorageRuleViolations = internalQuery({
   args: { paginationOpts: paginationOptsValidator },

@@ -174,7 +174,8 @@ private def deleteAccountAttachments (call : Json) : Prog Json := do
 private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
   let mut total : JsonNumber := natNum 0
   for workspace in items (Twin.callArg call 1) do
-    let deleted ← Prog.effect "deleteWorkspaceFilesystem" [Twin.callArg call 0, field workspace "workspaceId", field (field workspace "config") "storage"]
+    let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
+    let deleted ← Prog.effect "destroyByeolWorkspace" [ns]
     match deleted with | .num n => total := numAdd total n | _ => return ← Prog.unsupported "non-numeric deletion count"
   return .num total
 private def handleMcpServiceRoute (call : Json) : Prog Json := do
@@ -619,6 +620,9 @@ private def deleteAccountResponse (call : Json) : Prog Json := do
       Prog.effect "getStorage().accounts.disable" [id]
   if !truth disabled then
     return ← Prog.effect "errorResponse" [toJson (404 : Nat), .str "Account not found", obj [("code", .str "account_not_found")]]
+  let some now := (← Prog.effect "Date.now").getInt?.toOption
+    | Prog.unsupported "a clock that is not an integer"
+  let _ ← Prog.effect "revokeAccountWorkspaceTokens" [id, toJson (now / 1000 + 1)]
   let store := ("getStorage", ([] : List Json))
   let results ← settled (← Prog.all
     [("deleteAccountRuntimeData", [disabled]), store, ("getStorage().agents.removeAllForAccount", [id]),
@@ -725,7 +729,9 @@ private def routers : List Json :=
      rule "/v1/audit(?:/verify)?" ["GET"], rule "/v1/usage" ["GET"],
      rule "/v1/audit/sink" ["GET", "PUT", "DELETE"],
      rule s!"/v1/(?:skills|mcp|hooks|workspaces|sandboxes|machines|policies|roles|channels|crons)(?:/{segment})?",
-     rule s!"/v1/workspaces/{segment}/files", rule s!"/v1/crons/{segment}/runs"],
+     rule s!"/v1/workspaces/{segment}/files",
+     rule s!"/v1/workspaces/{segment}/checkpoints(?:/{segment}(?:/(?:changes|restore))?)?",
+     rule s!"/v1/crons/{segment}/runs"],
    router "secret-webhooks" "core" "none"
     [rule s!"/v1/webhooks/{segment}(?:/dev/{segment})?/pancake",
      rule "/v1/webhooks/.*[^/]" ["GET"]] true,

@@ -1,6 +1,7 @@
-import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
+import { ByeolChangedError } from "@broods/convex/model/byeol";
 import {
+  filesInCore,
   resolveWorkspace,
   runSandbox,
   sandboxRunMetadata,
@@ -9,8 +10,9 @@ import {
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import type { SandboxRunResult } from "../sandbox/types.ts";
-import { shellQuote } from "../sandbox/utils.ts";
+import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
+import { MAX_ATTACHMENT_BYTES } from "../../shared/media-types.ts";
+import { workspaceDisk } from "../sandbox/byeol-mount.ts";
 import { toolError } from "./utils.ts";
 
 interface EditInput {
@@ -44,20 +46,19 @@ Usage notes:
           if (rel === ".") {
             return toolError("Error: file_path must reference a file");
           }
-          const sandbox = ws.sandbox;
-          const options = {
-            onSandboxCpu: context.onSandboxCpu,
-            metadata: sandboxRunMetadata(context, ws),
-          };
-          if (SHELL_ONLY_SANDBOX_PROVIDERS.has(sandbox.provider)) {
-            return await editOnShell(
-              (code) => runSandbox(sandbox, ws.namespace, code, options),
+          if (filesInCore(ws)) {
+            return await editOnDisk(
+              ws,
               rel,
               old_string ?? "",
               new_string ?? "",
               replace_all === true,
             );
           }
+          const options = {
+            onSandboxCpu: context.onSandboxCpu,
+            metadata: sandboxRunMetadata(context, ws),
+          };
           const code = editScript(
             toBase64(rel),
             toBase64(old_string ?? ""),
@@ -86,9 +87,10 @@ Usage notes:
   };
 }
 
-// The node script's rules, run in core: read the file out, replace here, write it back.
-async function editOnShell(
-  run: (code: string) => Promise<SandboxRunResult>,
+// The node script's rules, run in core on the Byeol disk. The write names the version read, so
+// an edit another writer made in between is never overwritten.
+async function editOnDisk(
+  ws: ResolvedWorkspace,
   rel: string,
   oldString: string,
   newString: string,
@@ -97,16 +99,10 @@ async function editOnShell(
   if (oldString.length === 0) toolError("Error: old_string must not be empty");
   if (oldString === newString)
     toolError("Error: old_string and new_string are identical");
-  const q = shellQuote(`./${rel}`);
-  const read = await run(
-    `if [ ! -f ${q} ]; then printf 'Error: file not found: %s\\n' ${shellQuote(rel)} >&2; exit 1; fi; base64 -w0 ${q}`,
-  );
-  if (!read.ok)
-    toolError(`${read.stderr}${read.stdout}`.trim() || "Error: edit failed");
-  // A cut read written back would drop the rest of the file.
-  if (read.truncated)
-    toolError(`Error: ${rel} is too large to edit here; rewrite it with write`);
-  const data = Buffer.from(read.stdout.trim(), "base64").toString("utf8");
+  const disk = await workspaceDisk(ws.config.storage, ws.namespace);
+  const read = await disk.readVersioned(rel, MAX_ATTACHMENT_BYTES);
+  if (!read) return toolError(`Error: file not found: ${rel}`);
+  const data = new TextDecoder().decode(read.bytes);
   const count = data.split(oldString).length - 1;
   if (count === 0) toolError(`Error: old_string not found in ${rel}`);
   if (!replaceAll && count > 1)
@@ -116,50 +112,79 @@ async function editOnShell(
   const updated = replaceAll
     ? data.split(oldString).join(newString)
     : data.replace(oldString, () => newString);
-  const wrote = await run(
-    `printf '%s' ${shellQuote(toBase64(updated))} | base64 -d > ${q}`,
-  );
-  if (!wrote.ok)
-    toolError(`${wrote.stderr}${wrote.stdout}`.trim() || "Error: edit failed");
+  try {
+    await disk.write(rel, updated, { mode: "keep", ifVersion: read.version });
+  } catch (error) {
+    if (error instanceof ByeolChangedError) toolError(changedMessage(rel));
+    throw error;
+  }
   const replacements = replaceAll ? count : 1;
 
   return `Edited ${rel} (${replacements} replacement${replacements === 1 ? "" : "s"})`;
 }
 
+// A symlink is edited where it points, and the file is checked unchanged right before the rename;
+// a write landing between that check and the rename can still be lost.
 function editScript(
   pathB64: string,
   oldB64: string,
   newB64: string,
   replaceAll: boolean,
 ): string {
+  const tempName = crypto.randomUUID();
+
   return [
     "node <<'NODEEOF'",
     "const fs = require('node:fs');",
+    "const { createHash } = require('node:crypto');",
     `const path = Buffer.from("${pathB64}", "base64").toString("utf8");`,
     `const oldString = Buffer.from("${oldB64}", "base64").toString("utf8");`,
     `const newString = Buffer.from("${newB64}", "base64").toString("utf8");`,
     `const replaceAll = ${replaceAll ? "true" : "false"};`,
     "function fail(message) { process.stderr.write(message + '\\n'); process.exit(1); }",
+    "function digest(bytes) { return createHash('sha256').update(bytes).digest('hex'); }",
     "if (oldString.length === 0) fail('Error: old_string must not be empty');",
     "if (oldString === newString) fail('Error: old_string and new_string are identical');",
-    "let data;",
+    "let real, bytes;",
     "try {",
-    "  data = fs.readFileSync(path, 'utf8');",
+    "  real = fs.realpathSync(path);",
+    "  bytes = fs.readFileSync(real);",
     "} catch (error) {",
     "  if (error && error.code === 'ENOENT') fail(`Error: file not found: ${path}`);",
     "  throw error;",
     "}",
+    "const before = fs.statSync(real);",
+    "const hash = digest(bytes);",
+    "const data = bytes.toString('utf8');",
     "const count = data.split(oldString).length - 1;",
     "if (count === 0) fail(`Error: old_string not found in ${path}`);",
     "if (!replaceAll && count > 1) fail(`Error: old_string is not unique (${count} matches); add context or set replace_all`);",
     "const updated = replaceAll ? data.split(oldString).join(newString) : data.replace(oldString, () => newString);",
-    // fsync so the mount uploads before the sandbox can freeze; see docs/internals/storage.md.
-    "const fd = fs.openSync(path, 'w');",
-    "try { fs.writeSync(fd, updated, null, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }",
+    // Beside the file, checked whole and synced, then renamed over it: a reader never sees half
+    // of it. The folder's fsync is what makes a Byeol mount ship the rename.
+    "const dir = require('node:path').dirname(real);",
+    `const temp = dir + '/.${tempName}.broods-edit';`,
+    "try {",
+    "  const fd = fs.openSync(temp, 'w');",
+    "  try { fs.fchmodSync(fd, before.mode & 0o7777); fs.writeFileSync(fd, updated, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }",
+    "  if (fs.statSync(temp).size !== Buffer.byteLength(updated)) throw new Error(`Error: short write to ${path}`);",
+    "  const now = fs.statSync(real);",
+    `  if (now.size !== before.size || now.mtimeMs !== before.mtimeMs || digest(fs.readFileSync(real)) !== hash) throw new Error(\`${changedMessage("${path}")}\`);`,
+    "  fs.renameSync(temp, real);",
+    "} catch (error) {",
+    "  fs.rmSync(temp, { force: true });",
+    "  fail(error instanceof Error ? error.message : String(error));",
+    "}",
+    "const dirFd = fs.openSync(dir, 'r');",
+    "try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }",
     "const replacements = replaceAll ? count : 1;",
     "process.stdout.write(`Edited ${path} (${replacements} replacement${replacements === 1 ? '' : 's'})\\n`);",
     "NODEEOF",
   ].join("\n");
+}
+
+function changedMessage(path: string): string {
+  return `Error: ${path} changed since it was read; read it again and retry`;
 }
 
 function inputSchema(context: SandboxToolContext): JSONSchema7 {

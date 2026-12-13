@@ -14,7 +14,10 @@ def paths : List String :=
    "/v1/projects/p/stages/s/agents/a/ws", "/v1/projects/p/stages/s/observability/ws",
    "/v1/webhooks/a/pancake", "/v1/webhooks/a/dev/b/pancake", "/v1/webhooks/a/other", "/v1/media/key",
    "/v1/webhooks/", "/v1/media/", "/v1/downloads/a/b", "/v1/projects//stages/s/agents/a/ws",
-   "/v1/webhooks//pancake", "/v1/webhooks/a/dev//pancake"] ++
+   "/v1/webhooks//pancake", "/v1/webhooks/a/dev//pancake", "/v1/workspaces/w/checkpoints",
+   "/v1/workspaces/w/checkpoints/c", "/v1/workspaces/w/checkpoints/c/changes",
+   "/v1/workspaces/w/checkpoints/c/restore", "/v1/workspaces/w/checkpoints/c/other",
+   "/v1/workspaces//checkpoints/c"] ++
    ["skills", "mcp", "hooks", "workspaces", "sandboxes", "policies", "roles", "channels", "crons"].flatMap
       (fun r => ["/v1/" ++ r, "/v1/" ++ r ++ "/id"])
 

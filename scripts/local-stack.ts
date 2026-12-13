@@ -12,6 +12,7 @@ import {
   openSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -56,6 +57,8 @@ const TRAEFIK_IMAGE = "traefik:v3.7.12";
 const HEALTH_TIMEOUT_MS = 60_000;
 const STATE_ROOT = join(homedir(), ".broods-local");
 interface InstancePorts {
+  byeolAdmin: number;
+  byeolMount: number;
   convexApi: number;
   convexSite: number;
   core: number;
@@ -69,6 +72,9 @@ interface InstancePorts {
 interface InstanceSecrets {
   accountConfigEncryption: string;
   adminAccount: string;
+  /** Filled in on an older stack. */
+  byeolAdmin?: string;
+  byeolToken?: string;
   /** PKCS#1 PEM the fake GitHub App signs its JWTs with; filled in on an older stack. */
   githubAppKey?: string;
   githubWebhook?: string;
@@ -81,6 +87,9 @@ interface InstanceSecrets {
 
 interface InstanceState {
   adminKey?: string;
+  /** The `byeol` binary this stack serves workspaces with, and its size and mtime. */
+  byeolBin?: string;
+  byeolBuild?: string;
   convexSourceHash?: string;
   deploymentEnvHash?: string;
   instanceId: string;
@@ -88,7 +97,7 @@ interface InstanceState {
   perf?: boolean;
   /** The dashboard serves the production build, not next dev. */
   dashboardProduction?: boolean;
-  pids: { core?: number; dashboard?: number; gateway?: number };
+  pids: { byeol?: number; core?: number; dashboard?: number; gateway?: number };
   portBase: number;
   secrets: InstanceSecrets;
 }
@@ -117,6 +126,7 @@ switch (command) {
       flags.has("--fresh"),
       flags.has("--perf"),
       flags.has("--dashboard"),
+      flags.has("--reset-byeol"),
     );
     break;
   case "down":
@@ -139,7 +149,7 @@ switch (command) {
     break;
   default:
     console.error(
-      "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--key|--record]",
+      "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--reset-byeol|--key|--record]",
     );
     process.exit(2);
 }
@@ -157,6 +167,7 @@ async function down(purge: boolean): Promise<void> {
     stopProcess(state.pids.dashboard, "dashboard"),
     stopProcess(state.pids.gateway, "gateway"),
     stopProcess(state.pids.core, "core"),
+    stopProcess(state.pids.byeol, "byeol"),
   ]);
   state.pids = {};
   saveState(state);
@@ -225,6 +236,9 @@ async function status(printKey: boolean): Promise<void> {
   console.log(
     `dashboard ${processState(state.pids.dashboard)} (:${ports(state).dashboard})`,
   );
+  console.log(
+    `byeol     ${processState(state.pids.byeol)} (:${ports(state).byeolMount} mounts, :${ports(state).byeolAdmin} admin)`,
+  );
 
   const health = await probeHttp(
     `http://127.0.0.1:${ports(state).edge}/healthz`,
@@ -251,13 +265,45 @@ async function up(
   fresh: boolean,
   perfMode: boolean,
   withDashboard: boolean,
+  resetByeol: boolean,
 ): Promise<void> {
   const startedAt = Date.now();
   const perf: PerfStep[] = [];
   if (fresh) {
     await down(true);
   }
+  const byeolBin = process.env.BYEOL_BIN ?? Bun.which("byeol");
+  if (!byeolBin) {
+    console.error(
+      "local:up needs Byeol, the workspace file server: set BYEOL_BIN to a byeol binary or put one on PATH (cargo build --release in beeblastco/byeol)",
+    );
+    process.exit(1);
+  }
   const state = loadOrCreateState();
+  const { size, mtimeMs } = statSync(byeolBin);
+  const byeolBuild = `${size}-${mtimeMs}`;
+  // A new build serves the data the old one left; only --reset-byeol deletes it. Core caches
+  // the disks it made, so it restarts with Byeol.
+  if (
+    resetByeol ||
+    state.byeolBin !== byeolBin ||
+    state.byeolBuild !== byeolBuild
+  ) {
+    await Promise.all([
+      stopProcess(state.pids.core, "core"),
+      stopProcess(state.pids.byeol, "byeol"),
+    ]);
+    state.pids.core = undefined;
+    state.pids.byeol = undefined;
+  }
+  if (resetByeol) {
+    const dir = join(instanceDir(state.instanceId), "byeol");
+    for (const sub of ["data", "store"])
+      rmSync(join(dir, sub), { recursive: true, force: true });
+    console.log(`reset ${state.instanceId}'s Byeol data`);
+  }
+  state.byeolBin = byeolBin;
+  state.byeolBuild = byeolBuild;
   const dashboard = withDashboard ? dashboardUrl(state) : undefined;
   const traefikImage = pullImage(TRAEFIK_IMAGE);
   console.log(
@@ -315,6 +361,7 @@ async function up(
   }
   state.perf = perfMode;
   await measureStep(perf, "start core + gateway + edge", async () => {
+    startByeol(state);
     startCore(state);
     startGateway(state);
     await traefikImage;
@@ -329,6 +376,14 @@ async function up(
       waitForHttp(`${edgeUrl}/healthz`, "gateway via edge"),
       waitForHttp(`http://127.0.0.1:${ports(state).core}/healthz`, "core"),
       waitForHttp(`${edgeUrl}/v1/agents`, "config plane via edge", 401),
+      waitForHttp(`${byeolUrl(state, "127.0.0.1")}/healthz`, "byeol").catch(
+        (error: unknown): never => {
+          console.error(
+            `byeol did not start; see ${join(instanceDir(state.instanceId), "logs")}. If its data is from another Byeol build, delete this stack's Byeol data with: bun run local:up -- --reset-byeol`,
+          );
+          throw error;
+        },
+      ),
     ]);
   });
 
@@ -597,6 +652,8 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
     BROODS_ACCOUNT_MANAGE_URL: `http://host.docker.internal:${ports(state).core}`,
     BROODS_AUTH_PROVIDER: "self-host",
     BROODS_SESSION_JWKS: JSON.stringify({ keys: [publicJwk(signingKey)] }),
+    BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
+    BYEOL_URL: byeolUrl(state, "host.docker.internal"),
     SERVICE_AUTH_SECRET: state.secrets.serviceAuth,
     STAGE_TICKET_SECRET: state.secrets.stageTicket,
   };
@@ -835,6 +892,34 @@ function spawnDetached(options: {
   return child.pid;
 }
 
+// The admin API binds every interface: Convex calls it from inside its container.
+function startByeol(state: InstanceState): void {
+  if (!state.byeolBin || isProcessAlive(state.pids.byeol)) return;
+  const dir = join(instanceDir(state.instanceId), "byeol");
+  mkdirSync(join(dir, "store"), { recursive: true });
+  state.pids.byeol = spawnDetached({
+    args: [
+      "serve",
+      "--listen",
+      `127.0.0.1:${ports(state).byeolMount}`,
+      "--admin",
+      `0.0.0.0:${ports(state).byeolAdmin}`,
+      "--data-dir",
+      join(dir, "data"),
+      "--store",
+      `file://${join(dir, "store")}`,
+    ],
+    command: state.byeolBin,
+    cwd: dir,
+    env: {
+      BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
+      BYEOL_TOKEN_SECRET: state.secrets.byeolToken ?? "",
+    },
+    instanceId: state.instanceId,
+    logName: "byeol",
+  });
+}
+
 // Mirrors apps/core `serve` plus --watch (keep in sync), which restarts only server.ts.
 function startCore(state: InstanceState): void {
   if (isProcessAlive(state.pids.core)) {
@@ -868,6 +953,10 @@ function startCore(state: InstanceState): void {
       ADMIN_ACCOUNT_SECRET: state.secrets.adminAccount,
       // Pinned over the shell's: the perf fake answers only this host; a gateway would bill.
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
+      BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
+      BYEOL_MOUNT_ADDRESS: `127.0.0.1:${ports(state).byeolMount}`,
+      BYEOL_TOKEN_SECRET: state.secrets.byeolToken ?? "",
+      BYEOL_URL: byeolUrl(state, "127.0.0.1"),
       CONVEX_DEPLOY_KEY: state.adminKey ?? "",
       CONVEX_URL: `http://127.0.0.1:${ports(state).convexApi}`,
       MEDIA_TICKET_SECRET: state.secrets.mediaTicket,
@@ -1126,6 +1215,13 @@ function verifyContext(
       baseUrl: edgeUrl,
     }),
     accountSecret: accountSecret,
+    byeol: {
+      adminSecret: state.secrets.byeolAdmin ?? "",
+      bin: state.byeolBin ?? "byeol",
+      mountAddress: `127.0.0.1:${ports(state).byeolMount}`,
+      tokenSecret: state.secrets.byeolToken ?? "",
+      url: byeolUrl(state, "127.0.0.1"),
+    },
     client: new BroodsClient({ apiKey: accountSecret, baseUrl: edgeUrl }),
     configPlaneUrl: `http://127.0.0.1:${ports(state).convexSite}`,
     convex: (args) => tryConvexCli(state, args),
@@ -1287,6 +1383,10 @@ function currentInstanceId(): string {
   return `${basename}-${digest}`;
 }
 
+function byeolUrl(state: InstanceState, host: string): string {
+  return `http://${host}:${ports(state).byeolAdmin}`;
+}
+
 function dashboardUrl(state: InstanceState): string {
   return `http://localhost:${ports(state).dashboard}`;
 }
@@ -1318,6 +1418,11 @@ function loadOrCreateState(): InstanceState {
     existing.secrets.githubWebhook = randomBytes(24).toString("hex");
     saveState(existing);
   }
+  if (existing && !existing.secrets.byeolAdmin) {
+    existing.secrets.byeolAdmin = randomBytes(24).toString("hex");
+    existing.secrets.byeolToken = randomBytes(24).toString("hex");
+    saveState(existing);
+  }
   if (existing) return existing;
 
   return reservePortBase(STATE_ROOT, (portBase): InstanceState => {
@@ -1329,6 +1434,8 @@ function loadOrCreateState(): InstanceState {
       secrets: {
         accountConfigEncryption: randomBytes(24).toString("hex"),
         adminAccount: `local_admin_${randomBytes(18).toString("hex")}`,
+        byeolAdmin: randomBytes(24).toString("hex"),
+        byeolToken: randomBytes(24).toString("hex"),
         githubAppKey: newGitHubAppKey(),
         githubWebhook: randomBytes(24).toString("hex"),
         mediaTicket: randomBytes(24).toString("hex"),
@@ -1374,6 +1481,8 @@ function ports(state: InstanceState): InstancePorts {
   const base = state.portBase;
 
   return {
+    byeolAdmin: base + 8,
+    byeolMount: base + 7,
     convexApi: base + 2,
     convexSite: base + 3,
     core: base + 1,

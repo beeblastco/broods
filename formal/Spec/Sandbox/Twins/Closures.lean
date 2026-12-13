@@ -54,9 +54,9 @@ private def catchToolError (body : Prog Json) : Prog Json :=
 /-- `catch (cause) { throw cause instanceof Error ? cause : new Error(String(cause)) }`. -/
 private def rethrowAsError (body : Prog Json) : Prog Json :=
   Prog.catchFail body fun cause =>
-    match (cause.getObjVal? "$error").toOption with
-    | some _ => Prog.fail cause
-    | none => Prog.throwError "Error" (render cause)
+    match (cause.getObjVal? "$error").toOption, (cause.getObjVal? "$unsupported").toOption with
+    | some _, _ | _, some _ => Prog.fail cause
+    | none, none => Prog.throwError "Error" (render cause)
 
 /-- `.replace(/\s+/g, " ").trim()`: the words of a string joined by single spaces. -/
 private def collapseSpaces (text : String) : String :=
@@ -85,12 +85,12 @@ private def runWithMetadata (runner : Json) (context ws : Json) (code : String) 
   Prog.effect "runSandbox"
     [runner, get ws "namespace", toJson code, literal [("metadata", metadata)]]
 
-private def pad (width : Nat) (n : Int) : String :=
+def pad (width : Nat) (n : Int) : String :=
   let digits := toString n.toNat
   String.ofList (List.replicate (width - digits.length) '0') ++ digits
 
 /-- `new Date(ms).toISOString()`, by the days-to-civil algorithm. -/
-private def isoFromMillis (ms : Int) : String :=
+def isoFromMillis (ms : Int) : String :=
   let day := ms / 86400000
   let rest := ms - day * 86400000
   let z := day + 719468
@@ -175,7 +175,8 @@ private def bashExecute (call : Json) : Prog Json := do
 
 /-! ## memory.tool.ts -/
 
-/-- `memoryTool/execute`: writes one memory file and rebuilds the index line in one shell command. -/
+/-- `memoryTool/execute`: writes one memory file on Byeol from core, then rewrites the index on the
+version it read. -/
 private def memoryExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -205,29 +206,15 @@ private def memoryExecute (call : Json) : Prog Json := do
       ["---", s!"name: {render slug}", s!"description: {quoteJson cleanDescription}", "metadata:",
        "  node_type: memory", s!"  type: {memoryType}", s!"  originSessionId: {render origin}", "---",
        "", textOr (get input "content"), ""]
-    let indexLine := s!"- [{cleanTitle}]({render slug}.md) — {cleanDescription}"
-    let qFile ← Prog.effect "shellQuote" [toJson filePath]
-    let qIndex ← Prog.effect "shellQuote" [toJson "memory/MEMORY.md"]
-    let qHeader ← Prog.effect "shellQuote" [toJson "# Memory Index"]
-    let qPattern ← Prog.effect "shellQuote" [toJson s!"^- \\[[^]]*]({render slug}\\.md) — "]
-    let qDir ← Prog.effect "shellQuote" [toJson "memory"]
-    let encoded ← Prog.effect "toBase64" [toJson entry]
-    let qEntry ← Prog.effect "shellQuote" [encoded]
-    let qLine ← Prog.effect "shellQuote" [toJson indexLine]
-    let code :=
-      s!"index_body='' && if [ -f {render qIndex} ]; then index_body=$(grep -v {render qPattern} {render qIndex}); [ \"$?\" -le 1 ] || exit 1; fi && " ++
-      s!"if [ -z \"$index_body\" ]; then index_body={render qHeader}; fi && " ++
-      s!"mkdir -p {render qDir} && printf '%s' {render qEntry} | base64 -d > {render qFile} && sync {render qFile} && " ++
-      s!"printf '%s\\n%s\\n' \"$index_body\" {render qLine} > {render qIndex} && " ++
-      s!"sync {render qIndex} && printf 'Saved memory %s (indexed in %s)\\n' {render qFile} {render qIndex}"
-    let metadata ← Prog.effect "sandboxRunMetadata" [context, ws]
-    let result ← Prog.effect "runSandbox"
-      [sandbox, get ws "namespace", toJson code,
-       literal [("onSandboxCpu", get context "onSandboxCpu"), ("metadata", metadata)]]
-    if !truthy (get result "ok") then
-      let output := trimText (textOr (get result "stderr") ++ textOr (get result "stdout"))
-      return ← toolError (if output == "" then "Error: memory save failed" else output)
-    pure (toJson (trimText (textOr (get result "stdout")))))
+    let disk ← Prog.effect "workspaceDisk" [get (get ws "config") "storage", get ws "namespace"]
+    let _ ← Prog.effect "disk.write" [toJson filePath, toJson entry]
+    let _ ← Prog.effect "disk.append" [toJson "memory/MEMORY.md", toJson "", toJson true]
+    -- The index rewrite calls back once per try with the index it read.
+    Prog.drain (fun label args => do
+      if label != "arg1" then Prog.unsupported s!"callback {label}"
+      let _ ← Prog.effect "withoutMemoryLine" [Twin.arg args 0, slug]) 8
+    let _ ← Prog.effect "rewriteMemoryIndex" [disk, Json.mkObj [("$fn", toJson "")]]
+    pure (toJson s!"Saved memory {filePath} (indexed in memory/MEMORY.md)"))
 
 /-! ## schedule.tool.ts -/
 
@@ -310,9 +297,14 @@ private def updateScheduleExecute (call : Json) : Prog Json := do
     return ← toolError s!"Scheduled task {render cronId} no longer exists"
   pure (toJson s!"Updated scheduled task '{render (get updated "name")}' ({render (get updated "cronId")}): {render (get updated "scheduleExpression")}{zoneSuffix updated}, {render (get updated "status")}.")
 
+/-- `!ws.sandbox || filesInCore(ws)`: core reads the files when there is no sandbox to ask. -/
+private def inCore (ws : Json) : Prog Bool := do
+  if !truthy (get ws "sandbox") then return true
+  return truthy (← Prog.effect "filesInCore" [ws])
+
 /-! ## glob.tool.ts -/
 
-/-- `globTool/execute`: lists files through the sandbox, filtering in core on a shell-only one. -/
+/-- `globTool/execute`: lists files on Byeol from core, or through the sandbox's shell. -/
 private def globExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -326,31 +318,12 @@ private def globExecute (call : Json) : Prog Json := do
     let ws ← Prog.effect "resolveWorkspace" [get context "workspaces", get input "workspace"]
     if !truthy ws then
       return ← toolError "Error: no workspace attached"
-    let runner := if truthy (get ws "sandbox") then get ws "sandbox" else get ws "readMount"
-    if !truthy runner then
-      return ← Prog.effect "s3Glob" [ws, pattern, get input "path"]
+    let runner := get ws "sandbox"
+    if ← inCore ws then
+      return ← Prog.effect "diskGlob" [ws, pattern, get input "path"]
     let root ← if truthy (get input "path") then
         Prog.effect "toWorkspaceRelative" [get input "path"]
       else pure (toJson ".")
-    if render (get runner "provider") == "worker" then
-      let quoted ← Prog.effect "shellQuote" [toJson s!"./{render root}"]
-      let listed ← runWithMetadata runner context ws s!"cd {render quoted} && find . -type f"
-      if !truthy (get listed "ok") then
-        return ← toolError (failureText listed "Error: glob failed")
-      let _ ← Prog.effect "new Bun.Glob" [pattern]
-      let mut found : Array String := #[]
-      for line in (textOr (get listed "stdout")).splitOn "\n" do
-        let rel := if line.startsWith "./" then (line.drop 2).toString else line
-        if rel.length > 0 then
-          let hit ← Prog.effect "matcher.match" [toJson rel]
-          if truthy hit then
-            found := found.push rel
-      let sorted := found.qsort (· < ·)
-      let cut := if truthy (get listed "truncated") then
-          "(listing cut at the sandbox's output limit; narrow the path)\n"
-        else ""
-      return ← pure (toJson (if sorted.size > 0 then s!"{"\n".intercalate sorted.toList}\n{cut}"
-          else s!"No files found\n{cut}"))
     let patternB64 ← Prog.effect "toBase64" [pattern]
     let rootB64 ← Prog.effect "toBase64" [root]
     let code ← Prog.effect "globScript" [patternB64, rootB64]
@@ -531,9 +504,9 @@ private def readExecute (call : Json) : Prog Json := do
     let spoken ← Prog.effect "spokenContents" [get context "agentConfig", ws, rel]
     if truthy spoken then
       return spoken
-    let runner := if truthy (get ws "sandbox") then get ws "sandbox" else get ws "readMount"
-    if !truthy runner then
-      return ← Prog.effect "s3ReadNumbered" [ws, rel, get input "offset", get input "limit"]
+    let runner := get ws "sandbox"
+    if ← inCore ws then
+      return ← Prog.effect "diskReadNumbered" [ws, rel, get input "offset", get input "limit"]
     let q ← Prog.effect "shellQuote" [rel]
     let start ← positiveOr (get input "offset") 1
     let size ← positiveOr (get input "limit") 2000
@@ -576,7 +549,7 @@ private def grepExecute (call : Json) : Prog Json := do
     let trimmed := trimText output
     pure (toJson (if trimmed == "" then "No matches found" else trimmed)))
 
-/-- `writeTool/execute`: writes base64 content through the workspace sandbox. -/
+/-- `writeTool/execute`: writes on Byeol from core, or base64 content through the sandbox. -/
 private def writeExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -588,12 +561,11 @@ private def writeExecute (call : Json) : Prog Json := do
     let rel ← Prog.effect "toWorkspaceRelative" [get input "file_path"]
     if rel == toJson "." then
       return ← toolError "Error: file_path must reference a file"
-    let q ← Prog.effect "shellQuote" [rel]
-    let b64 ← Prog.effect "toBase64" [toJson (textOr (get input "content"))]
-    let qData ← Prog.effect "shellQuote" [b64]
-    let sync := if isShellOnly sandbox then "" else s!"sync {render q} && "
-    let code := s!"mkdir -p \"$(dirname -- {render q})\" && printf '%s' {render qData} | base64 -d > {render q} && " ++
-      sync ++ s!"printf 'Wrote %s (%s bytes)\\n' {render q} \"$(wc -c < {render q})\""
+    let content := textOr (get input "content")
+    if truthy (← Prog.effect "filesInCore" [ws]) then
+      let _ ← Prog.effect "diskWrite" [ws, rel, toJson content]
+      return ← pure (toJson s!"Wrote {render rel} ({content.utf8ByteSize} bytes)")
+    let code ← Prog.effect "writeScript" [rel, toJson content]
     let metadata ← Prog.effect "sandboxRunMetadata" [context, ws]
     let result ← Prog.effect "runSandbox"
       [sandbox, get ws "namespace", toJson code, runOptions context metadata]
@@ -601,7 +573,26 @@ private def writeExecute (call : Json) : Prog Json := do
       return ← toolError (failureText result "Error: write failed")
     pure (toJson (trimText (textOr (get result "stdout")))))
 
-/-- `editTool/execute`: replaces text in one file, on the shell or with an `editScript`. -/
+/-- `writeScript`: the content lands in a temp file beside the target, is checked whole and synced,
+keeps an existing file's mode, and is renamed over the target before the folder is synced. -/
+private def writeScript (call : Json) : Prog Json := do
+  let content := textOr (Twin.callArg call 1)
+  let q := render (← Prog.effect "shellQuote" [Twin.callArg call 0])
+  let uuid := textOr (← Prog.effect "crypto.randomUUID")
+  let temp := render (← Prog.effect "shellQuote" [toJson s!".{uuid}.broods-write"])
+  let data := render (← Prog.effect "shellQuote" [← Prog.effect "toBase64" [toJson content]])
+  let bytes := content.utf8ByteSize
+  return toJson ("\n".intercalate
+    [s!"[ ! -d {q} ] || \{ printf 'Error: %s is a directory\\n' {q} >&2; exit 1; }",
+     s!"d=$(dirname -- {q}) && mkdir -p \"$d\" && t=\"$d/\"{temp} || exit 1",
+     "trap 'rm -f \"$t\"' EXIT",
+     s!"printf '%s' {data} | base64 -d > \"$t\" || exit 1",
+     s!"[ \"$(wc -c < \"$t\")\" -eq {bytes} ] || \{ printf 'Error: short write to %s\\n' {q} >&2; exit 1; }",
+     s!"if [ -e {q} ]; then chmod \"$(stat -c %a {q} 2>/dev/null || stat -f %Lp {q})\" \"$t\" || exit 1; fi",
+     s!"sync \"$t\" && mv -f \"$t\" {q} && sync \"$d\" || exit 1",
+     s!"printf 'Wrote %s (%s bytes)\\n' {q} {bytes}"])
+
+/-- `editTool/execute`: replaces text in one file, on Byeol from core or with an `editScript`. -/
 private def editExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -613,14 +604,12 @@ private def editExecute (call : Json) : Prog Json := do
     let rel ← Prog.effect "toWorkspaceRelative" [get input "file_path"]
     if rel == toJson "." then
       return ← toolError "Error: file_path must reference a file"
-    let metadata ← Prog.effect "sandboxRunMetadata" [context, ws]
     let oldText := toJson (textOr (get input "old_string"))
     let newText := toJson (textOr (get input "new_string"))
     let replaceAll := toJson (isTrue (get input "replace_all"))
-    if isShellOnly sandbox then
-      let edited ← Prog.effect "editOnShell"
-        [Json.mkObj [("$fn", toJson "")], rel, oldText, newText, replaceAll]
-      return ← pure (edited)
+    if truthy (← Prog.effect "filesInCore" [ws]) then
+      return ← Prog.effect "editOnDisk" [ws, rel, oldText, newText, replaceAll]
+    let metadata ← Prog.effect "sandboxRunMetadata" [context, ws]
     let pathB64 ← Prog.effect "toBase64" [rel]
     let oldB64 ← Prog.effect "toBase64" [oldText]
     let newB64 ← Prog.effect "toBase64" [newText]
@@ -1015,6 +1004,7 @@ def twins : List Spec.Twin :=
    Twin.traced (tools ++ "read.tool.ts#readTool/execute") readExecute,
    Twin.traced (tools ++ "grep.tool.ts#grepTool/execute") grepExecute,
    Twin.traced (tools ++ "write.tool.ts#writeTool/execute") writeExecute,
+   Twin.traced (tools ++ "write.tool.ts#writeScript") writeScript,
    Twin.traced (tools ++ "edit.tool.ts#editTool/execute") editExecute,
    Twin.traced (tools ++ "computer.tool.ts#computerTool/execute") computerExecute,
    Twin.traced (tools ++ "computer.tool.ts#computerTool/toModelOutput") computerToModelOutput,

@@ -133,11 +133,6 @@ describe("S3 wrappers", () => {
     expect(sent[0]?.input).toEqual({ Bucket: "bucket", Key: "key" });
   });
 
-  test("ensureS3DirectoryMarkers writes one marker per parent", async (): Promise<void> => {
-    await s3.ensureS3DirectoryMarkers("bucket", "a/b/file.txt");
-    expect(sent.map((command) => command.input.Key)).toEqual(["a/", "a/b/"]);
-  });
-
   test.each([
     ["both fields", { ContentLength: 3, ContentType: "text/plain" }],
     ["no fields", {}],
@@ -192,21 +187,6 @@ describe("S3 wrappers", () => {
       { Body: { transformToString: async (): Promise<string> => "text" } },
     ];
     expect(await s3.readS3Text("bucket", "key")).toBe("text");
-  });
-
-  test.each([
-    ["present", { ContentLength: 1 }, true],
-    ["absent", s3Error("NoSuchKey"), false],
-  ])("s3ObjectExists %s", async (_label, answer, exists): Promise<void> => {
-    answers = [answer];
-    expect(await s3.s3ObjectExists("bucket", "key")).toBe(exists);
-  });
-
-  test("s3ObjectExists rethrows a real failure", async (): Promise<void> => {
-    answers = [s3Error("AccessDenied")];
-    await expect(s3.s3ObjectExists("bucket", "key")).rejects.toThrow(
-      "AccessDenied",
-    );
   });
 
   test.each([

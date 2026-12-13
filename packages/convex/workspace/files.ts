@@ -55,9 +55,9 @@ const workspaceFileDoc = v.object({
   updatedAt: v.number(),
 });
 
-// Lets file ops reach the bucket the sandbox actually mounts, not always the managed one.
+// An own bucket's disk needs that bucket's keys before any file op.
 export const workspaceStorageValidator = v.object({
-  provider: v.union(v.literal("s3"), v.literal("disk")),
+  provider: v.literal("s3"),
   bucket: v.optional(v.string()),
   region: v.optional(v.string()),
   endpoint: v.optional(v.string()),

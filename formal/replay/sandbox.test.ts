@@ -29,9 +29,6 @@ type Vector =
   | {
       kind: "provider";
       provider: Provider;
-      disk: boolean;
-      persistent: boolean;
-      optIn: boolean;
       holds: boolean;
       capabilities: boolean[];
     }
@@ -182,13 +179,9 @@ test.each(vectors)("Lean vector %# $kind", async (vector): Promise<void> => {
     else expect(toWorkspaceRelative(vector.path)).toBe(vector.expected);
     return;
   }
-  expect(
-    providers.sandboxHoldsWorkspace(vector.disk ? "disk" : "s3", {
-      provider: vector.provider,
-      persistent: vector.persistent,
-      options: { mountAwsS3Buckets: vector.optIn },
-    }),
-  ).toBe(vector.holds);
+  expect(providers.sandboxHoldsWorkspace({ provider: vector.provider })).toBe(
+    vector.holds,
+  );
   expect([
     providers.STATELESS_SANDBOX_PROVIDERS.has(vector.provider),
     providers.PLATFORM_WORKER_SANDBOX_PROVIDERS.has(vector.provider),
@@ -196,8 +189,7 @@ test.each(vectors)("Lean vector %# $kind", async (vector): Promise<void> => {
     providers.SHELL_ONLY_SANDBOX_PROVIDERS.has(vector.provider),
     providers.SUSPEND_SANDBOX_PROVIDERS.has(vector.provider),
     providers.LIVE_TERMINAL_SANDBOX_PROVIDERS.has(vector.provider),
-    providers.MOUNT_FLAG_SANDBOX_PROVIDERS.has(vector.provider),
-    providers.S3_MOUNT_SANDBOX_PROVIDERS.has(vector.provider),
+    providers.WORKSPACE_MOUNT_SANDBOX_PROVIDERS.has(vector.provider),
   ]).toEqual(vector.capabilities);
 });
 
@@ -269,12 +261,23 @@ test("job script checks count before marker creation", (): void => {
 test("grep checks a glob-derived search root like an explicit path", async (): Promise<void> => {
   const { default: grepTool } =
     await import("../../apps/core/src/harness/tools/grep.tool.ts");
-  const oldUrl = process.env.CLOUDFLARE_WORKER_URL;
-  const oldKey = process.env.CLOUDFLARE_WORKER_API_KEY;
-  process.env.CLOUDFLARE_WORKER_URL = "https://worker.test";
-  process.env.CLOUDFLARE_WORKER_API_KEY = "offline";
+  // A worker sandbox reaches its workspace through core, so the run also mints a Byeol disk token.
+  const offlineEnv: Record<string, string> = {
+    CLOUDFLARE_WORKER_URL: "https://worker.test",
+    CLOUDFLARE_WORKER_API_KEY: "offline",
+    PUBLIC_BASE_URL: "https://core.test",
+    BYEOL_URL: "https://byeol.test",
+    BYEOL_ADMIN_SECRET: "offline",
+    BYEOL_TOKEN_SECRET: "offline",
+  };
+  const oldEnv = Object.fromEntries(
+    Object.keys(offlineEnv).map((name) => [name, process.env[name]]),
+  );
+  Object.assign(process.env, offlineEnv);
   const scripts: string[] = [];
   globalThis.fetch = (async (url, options): Promise<Response> => {
+    if (String(url as string | URL).startsWith("https://byeol.test/v1/disks/"))
+      return new Response(null, { status: 200 });
     if (
       !String(url as string | URL).startsWith(
         "https://worker.test/v1/sandboxes/",
@@ -300,7 +303,15 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
           workspaceId: "own",
           namespace: "own",
           config: { storage: { provider: "disk" } },
-          sandbox: { provider: "worker" },
+          // A workspace's sandbox always carries its run's account: the Worker's token names it.
+          sandbox: {
+            provider: "worker",
+            controlPlane: {
+              accountId: "acct",
+              name: "box",
+              specs: { vcpu: 1, memoryMb: 128, storageGb: 0 },
+            },
+          },
         },
       ],
     });
@@ -317,10 +328,10 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
     globalThis.fetch = (() => {
       throw new Error("unstubbed network call");
     }) as typeof fetch;
-    if (oldUrl === undefined) delete process.env.CLOUDFLARE_WORKER_URL;
-    else process.env.CLOUDFLARE_WORKER_URL = oldUrl;
-    if (oldKey === undefined) delete process.env.CLOUDFLARE_WORKER_API_KEY;
-    else process.env.CLOUDFLARE_WORKER_API_KEY = oldKey;
+    for (const [name, value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 });
 

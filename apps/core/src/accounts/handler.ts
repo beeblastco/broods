@@ -92,6 +92,7 @@ import {
 } from "../shared/terminal-ticket.ts";
 import {
   deleteAccountRuntimeData,
+  revokeAccountWorkspaceTokens,
   deleteAccountAttachments,
   deleteAccountSkills,
   deleteAccountBundles,
@@ -758,6 +759,11 @@ async function deleteAccountResponse(
       code: "account_not_found",
     });
   }
+  // Byeol refuses tokens issued before the cut, so one minted this second is cut too.
+  await revokeAccountWorkspaceTokens(
+    account.accountId,
+    Math.floor(Date.now() / 1000) + 1,
+  );
 
   // Cron rows and their schedules go with the Convex account cascade.
   const [

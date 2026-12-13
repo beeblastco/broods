@@ -1848,13 +1848,13 @@ export function errorMessage(error: unknown): string {
     return (
       `${message} The conversation references a file or skill uploaded to a different ` +
       `provider's storage. Re-upload it for the "${error.provider}" provider, switch ` +
-      `config.model.provider back, or attach the content as workspace (S3) files instead.`
+      `config.model.provider back, or attach the content as workspace files instead.`
     );
   }
   if (UnsupportedFunctionalityError.isInstance(error)) {
     return (
       `${message} The configured model provider does not support this capability; ` +
-      `use a provider that does, or attach the content as workspace (S3) files instead of ` +
+      `use a provider that does, or attach the content as workspace files instead of ` +
       `provider uploads.`
     );
   }

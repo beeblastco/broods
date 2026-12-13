@@ -5,12 +5,14 @@ apps/cloudflare-sandbox/src/index.ts	decision	open			Whole-file model and replay
 apps/cloudflare-sandbox/src/limits.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-sandbox/src/terminal-token.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/scripts/build-runtime.ts	glue	excluded			Bundling and generated asset wiring; no runtime decision model.
+apps/cloudflare-worker/src/byeol-fs.ts	adapter	open			A just-bash filesystem over a worker sandbox's Byeol disk; no model yet, covered by apps/cloudflare-worker/tests/byeol-fs.test.ts.
 apps/cloudflare-worker/src/contract.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/src/index.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/src/limits.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/src/modules.d.ts	glue	excluded			Ambient module types only.
 apps/cloudflare-worker/src/runtime.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/src/vfs-state.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/sandbox/byeol-mount.ts	adapter	open			Byeol mount script, token and plain-disk keys; no model yet, covered by tests/byeol-mount.test.ts and the workspace-sharing verify case.
 apps/core/src/harness/sandbox/cloudflare-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/daytona-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/e2b-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
@@ -67,7 +69,8 @@ apps/core/src/shared/sandbox-sizes.ts	decision	open			Whole-file model and repla
 apps/core/src/shared/sandbox-snapshot-builds.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/shared/sandbox-sweeper.ts	decision	open	Spec.Sandbox.cleanupSystem		Abstract sweep of one machine, reached through a reservation or an orphaned mirror row (replayed by the sandbox cleanup vectors); lease/pages/deferral/clock completeness open.
 apps/core/src/shared/workspaces.ts	decision	open			Account-scoped loading and reservation key preimages read; full resolver and isolation model/proofs remain open (L403,L404).
-packages/convex/model/sandboxProviders.ts	decision	replayed	Spec.Sandbox.providers; capabilities; holdsWorkspace	formal/replay/sandbox.test.ts	All providers and all boolean workspace capability combinations; constants compared as sets.
+packages/convex/model/byeol.ts	adapter	open			Byeol admin API client; no model yet, covered by tests/workspaceFs.test.ts and the workspace-sharing verify case.
+packages/convex/model/sandboxProviders.ts	decision	replayed	Spec.Sandbox.providers; capabilities; mountsWorkspace	formal/replay/sandbox.test.ts	All providers; constants compared as sets.
 packages/convex/model/sandboxRules.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 packages/convex/model/workspaceIsolation.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 packages/convex/model/workspaceRules.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.

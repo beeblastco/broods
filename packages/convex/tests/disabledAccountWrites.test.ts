@@ -36,6 +36,33 @@ vi.mock("../model/s3", async (importOriginal) => {
   };
 });
 
+const diskCalls = vi.hoisted(() => ({
+  list: vi.fn(async () => [
+    {
+      path: "notes.md",
+      isFolder: false,
+      executable: false,
+      size: 2,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+  ]),
+  remove: vi.fn().mockResolvedValue(1),
+  rename: vi.fn().mockResolvedValue(1),
+  write: vi.fn().mockResolvedValue(undefined),
+}));
+
+// The Byeol server is the other boundary: a workspace's files live there.
+vi.mock("../model/byeol", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../model/byeol")>();
+
+  return {
+    ...original,
+    byeolDisk: vi.fn(async (id: string) => ({ id: id, ...diskCalls })),
+    byeolServer: vi.fn(() => ({ url: "http://byeol.test", bearer: "admin" })),
+    isolatedFolders: vi.fn().mockResolvedValue([]),
+  };
+});
+
 type T = TestConvex<typeof schema>;
 
 afterEach((): void => {
@@ -162,7 +189,6 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
     }),
   ).rejects.toThrow(NOT_ACTIVE);
   // Listing is a read, so it stays open.
-  vi.stubEnv("FILESYSTEM_BUCKET_NAME", BUCKET);
   expect(
     await caller.action(api.workspace.filesPublic.list, workspace),
   ).toMatchObject([{ path: "notes.md", isFolder: false }]);
@@ -184,6 +210,9 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
   expect(storageCalls.writeObject).not.toHaveBeenCalled();
   expect(storageCalls.deleteObject).not.toHaveBeenCalled();
   expect(storageCalls.deletePrefix).not.toHaveBeenCalled();
+  expect(diskCalls.write).not.toHaveBeenCalled();
+  expect(diskCalls.rename).not.toHaveBeenCalled();
+  expect(diskCalls.remove).not.toHaveBeenCalled();
 });
 
 test("a disabled account cannot change or remove project config, and can still read it", async (): Promise<void> => {

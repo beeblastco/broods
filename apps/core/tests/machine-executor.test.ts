@@ -80,6 +80,7 @@ import {
   type MachineConnectionWrite,
   type MachineKeyGrant,
 } from "./helpers/machine.ts";
+import { startFakeByeol } from "./helpers/byeol.ts";
 
 const PNG_1X1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -138,6 +139,35 @@ test("a run round-trips through the daemon socket that claimed the record", asyn
     durationMs: 7,
     provider: "machine",
   });
+});
+
+test("a workspace mounts in an exec of its own, so the command's env never holds the token", async () => {
+  const byeol = startFakeByeol();
+  const frames: MachineExecFrame[] = [];
+  await connectDaemon(core(), "my-mac", (frame, socket) => {
+    frames.push(frame);
+    socket.send(JSON.stringify(result(frame.id, { stdout: "ok" })));
+  });
+
+  try {
+    await new MachineSandboxExecutor(machineExecutorConfig()).run({
+      code: "echo hi",
+      namespace: "fs-machine",
+      timeoutSeconds: 5,
+      outputLimitBytes: 1024,
+    });
+  } finally {
+    byeol.stop();
+  }
+
+  const [mount, command] = frames;
+  expect(frames).toHaveLength(2);
+  expect(mount?.code).toContain("byeol mount --server");
+  expect(Object.keys(mount?.env ?? {})).toEqual(["BYEOL_TOKEN"]);
+  expect(command?.code).toBe(
+    'cd "$HOME/.broods/workspaces/fs-machine" || exit 1\necho hi',
+  );
+  expect(JSON.stringify(command?.env ?? {})).not.toContain("BYEOL_TOKEN");
 });
 
 test("a run with no daemon connected names the command to fix it", async () => {

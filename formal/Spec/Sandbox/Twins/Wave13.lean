@@ -144,13 +144,13 @@ private def mapEntries (value : Json) : List (String × Json) :=
 private def cacheName : Cache → String
   | .tokens => "authTokens"
   | .reserved => "reservedEndpoints"
-  | .refresh => "mountCredentialRefreshes"
+  | .refresh => "mountTokenRefreshes"
   | .burst => "burstReported"
 
 private def initialMod (call : Json) : Mod :=
   { tokens := mapEntries (Twin.moduleValue call "authTokens")
     reserved := mapEntries (Twin.moduleValue call "reservedEndpoints")
-    refresh := mapEntries (Twin.moduleValue call "mountCredentialRefreshes")
+    refresh := mapEntries (Twin.moduleValue call "mountTokenRefreshes")
     burst := mapEntries (Twin.moduleValue call "burstReported") }
 
 /-- A method body: it may throw, and what it did to the caches survives the throw. -/
@@ -599,22 +599,15 @@ private def assertWorkspaceMounted (cfg id endpoint : Json) (workDir : String) :
     if (← nowMs) ≥ deadline then break
     delayMs wait
     wait := minInt (wait * 2) mountAssertMaxDelayMs
-  fail s!"MicroVM workspace mount is not live at {workDir}; the sandbox would write to local disk instead of S3"
+  fail s!"MicroVM workspace mount is not live at {workDir}; the sandbox would write to local disk instead of its Byeol disk"
 
-/-- `#s3Context`. -/
-private def s3Context (cfg request : Json) : M Json := do
-  let bucket ← effect "optionalEnv" [toJson "FILESYSTEM_BUCKET_NAME"]
-  let region ← effect "optionalEnv" [toJson "AWS_REGION"]
-  let region ← if truthy region then pure region else effect "optionalEnv" [toJson "AWS_DEFAULT_REGION"]
+/-- `#mountTarget`: the server, disk and token the image mounts with. -/
+private def mountTarget (cfg request : Json) : M Json := do
   let attribution ← effect "mountAttribution" [cfg, request]
-  let present (name : String) (value : Json) : List (String × Json) :=
-    if isUndef value then [] else [(name, value)]
-  return Json.mkObj
-    (present "storage" (field cfg "storage") ++ [("namespace", field request "namespace")] ++
-     present "managedBucket" bucket ++ present "region" region ++ present "attribution" attribution)
+  effect "byeolMountTarget" [field cfg "storage", field request "namespace", attribution]
 
-/-- `#refreshMountCredentials`: best effort, a failed push never fails the caller. -/
-private def refreshMountCredentials (cfg request id endpoint : Json) : M Unit := do
+/-- `#refreshMountToken`: best effort, a failed push never fails the caller. -/
+private def refreshMountToken (cfg request id endpoint : Json) : M Unit := do
   if !truthy (field request "namespace") then return
   let key ← effect "sandboxReservationKey" [request]
   if !truthy key then return
@@ -623,25 +616,21 @@ private def refreshMountCredentials (cfg request id endpoint : Json) : M Unit :=
   | some entry => if intOf (field entry "expiresAt") > (← nowMs) then return
   | none => pure ()
   let attempted ← attemptM (do
-    let context ← s3Context cfg request
-    let mount ← effect "resolveS3Mount" [context]
-    if !truthy (field mount "credentials") then
-      let _ ← effect "markMountCredentialsFresh" [key]
-      return
+    let mount ← mountTarget cfg request
     let token ← authToken id proxyPort
     let signal ← effect "AbortSignal.timeout" [toJson execGraceMs]
     let options := Json.mkObj
       [("method", toJson "POST"),
        ("headers", Json.mkObj [("content-type", toJson "application/json"),
           ("X-aws-proxy-auth", token), ("X-aws-proxy-port", toJson (toString proxyPort))]),
-       ("body", toJson (Twin.jsonStringify 64 (field mount "credentials"))),
+       ("body", toJson (Twin.jsonStringify 64 (Json.mkObj [("token", field mount "token")]))),
        ("signal", signal)]
-    let url := s!"https://{stripScheme (jsText endpoint)}/workspace/credentials"
+    let url := s!"https://{stripScheme (jsText endpoint)}/workspace/token"
     let response ← effect "fetch" [toJson url, options]
     let _ ← effect "res.body?.cancel"
     let status := intOf (field (field response "$response") "status")
-    if (status ≥ 200 && status ≤ 299) || status == 404 then
-      let _ ← effect "markMountCredentialsFresh" [key]
+    if status ≥ 200 && status ≤ 299 then
+      let _ ← effect "markMountTokenFresh" [key]
     )
   match attempted with
   | .ok _ => pure ()
@@ -682,11 +671,11 @@ private def releaseCreated (request id : Json) : M Unit := do
 private def prepareWorkspaceMount (cfg request : Json) (acquired : Acquired) (workDir : String) :
     M Unit := do
   if !acquired.first || !truthy (field request "namespace") then
-    refreshMountCredentials cfg request acquired.id acquired.endpoint
+    refreshMountToken cfg request acquired.id acquired.endpoint
     return
   let key ← effect "sandboxReservationKey" [request]
   if truthy key then
-    let _ ← effect "markMountCredentialsFresh" [key]
+    let _ ← effect "markMountTokenFresh" [key]
   match ← attemptM (assertWorkspaceMounted cfg acquired.id acquired.endpoint workDir) with
   | .ok _ => pure ()
   | .error error =>
@@ -714,22 +703,14 @@ private def networkConnectors (cfg : Json) (persistent : Bool) : M (List (String
     return ← clientFail "MicroVM sandbox cannot enforce network.allowDomains or network.allowCidrs; use deny-all or allow-all"
   return ingress ++ [("egressNetworkConnectors", Json.arr #[egress])]
 
-/-- `#runHookPayload`: the workspace mount the VM sets up itself, as the JSON string the hook reads. -/
+/-- `#runHookPayload`: the Byeol mount the VM sets up itself, as the JSON string the hook reads. -/
 private def runHookPayload (cfg request : Json) : M Json := do
   if !truthy (field request "namespace") then return undef
-  let context ← s3Context cfg request
-  let mount ← effect "resolveS3Mount" [context]
   let root := toJson (trimSlashes (str (orElse (field request "workspaceRoot") (toJson defaultWorkspaceRoot))))
   let localNs ← effect "microvmLocalNamespace" [field request "namespace"]
-  let present (name : String) (value : Json) : List (String × Json) :=
-    if truthy value then [(name, value)] else []
+  let target ← mountTarget cfg request
   let payload := ordered
-    [("workspace", ordered
-      [("namespace", localNs), ("root", root),
-       ("mount", ordered
-         ([("bucket", field mount "bucket"), ("prefix", field mount "prefix")] ++
-          present "region" (field mount "region") ++ present "endpoint" (field mount "endpoint") ++
-          present "env" (field mount "credentials")))])]
+    [("workspace", ordered [("namespace", localNs), ("root", root), ("byeol", target)])]
   return toJson (Twin.jsonStringify 64 payload)
 
 /-- `#logStream`: `<account>/<project>/<stage>/<uuid>`. -/
@@ -904,7 +885,7 @@ def run (call : Json) : Prog Json :=
     let cached ← if persistent then cachedTarget cfg request else pure none
     match cached with
     | some target =>
-      refreshMountCredentials cfg request target.1 target.2
+      refreshMountToken cfg request target.1 target.2
       match ← execReserved cfg request target payload with
       | some response => return ← effect "execRunResult" [request, response, provider, startedAt]
       | none => pure ()
@@ -919,6 +900,15 @@ def run (call : Json) : Prog Json :=
         let local_ ← effect "microvmLocalNamespace" [field request "namespace"]
         assertWorkspaceMounted cfg acquired.id acquired.endpoint (← workDirOf cfg (str local_))
       let response ← exec cfg acquired.id acquired.endpoint payload
+      -- The image's terminate hook stops the mount but cannot fail the run; this flush can.
+      if !persistent && truthy (field request "namespace") then
+        let local_ ← effect "microvmLocalNamespace" [field request "namespace"]
+        let workDir ← workDirOf cfg (str local_)
+        let quoted ← effect "shellQuote" [toJson workDir]
+        let script ← effect "byeolDrainScript" [quoted]
+        let (_, stderr, code) ← shell cfg acquired.id acquired.endpoint (str script)
+        if code != toJson (0 : Nat) then
+          return ← fail (if truthy stderr then str stderr else "MicroVM workspace changes were not saved")
       effect "execRunResult" [request, response, provider, startedAt])
     if !persistent then terminateDetached acquired.id
     match outcome with
@@ -1073,7 +1063,7 @@ def postReserved (call : Json) : Prog Json :=
     let cached ← cachedTarget cfg request
     match cached with
     | some target =>
-      refreshMountCredentials cfg reach target.1 target.2
+      refreshMountToken cfg reach target.1 target.2
       let attempted ← attemptM (do
         let workDir ← workDirOf cfg (← workspaceKey cfg reach)
         runLifecycle cfg target.1 target.2 workDir cachedWarmupBudgetMs
@@ -1189,7 +1179,7 @@ private def jsSeconds (ms : Int) : String :=
 
 /-- `SKIPPED_ROOTS` in `microvm-snapshot.ts`. -/
 private def skippedRoots : List String :=
-  ["/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp", "/var/run", "/mnt", "/lost+found"]
+  ["/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp", "/var/run", "/mnt", "/lost+found", "/var/lib/byeol"]
 
 /-- `snapshotCapture`: the script a VM runs to capture its changes, and its environment. -/
 def snapshotCapture (call : Json) : Prog Json := do

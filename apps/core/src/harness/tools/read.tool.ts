@@ -2,14 +2,15 @@ import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
   resolveWorkspace,
   runSandbox,
-  s3ReadNumbered,
+  diskReadNumbered,
+  filesInCore,
   sandboxRunMetadata,
   toWorkspaceRelative,
   workspaceMediaBytes,
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { S3ObjectTooLargeError } from "../../shared/errors.ts";
+import { ByeolFileTooLargeError } from "@broods/convex/model/byeol";
 import { contentTypeForPath } from "../../shared/media-types.ts";
 import { acceptsNativeMedia } from "../channel-media.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
@@ -55,9 +56,9 @@ Usage notes:
           if (spoken) {
             return spoken;
           }
-          const runner = ws.sandbox ?? ws.readMount;
-          if (!runner) {
-            return await s3ReadNumbered(ws, rel, offset, limit);
+          const runner = ws.sandbox;
+          if (!runner || filesInCore(ws)) {
+            return await diskReadNumbered(ws, rel, offset, limit);
           }
           const q = shellQuote(rel);
           const start = typeof offset === "number" && offset > 0 ? offset : 1;
@@ -129,7 +130,7 @@ async function spokenContents(
   // Unreadable: the line reader reports the missing file in the agent's usual words.
   const bytes = await workspaceMediaBytes(ws, rel).catch(
     (cause: unknown): undefined => {
-      if (cause instanceof S3ObjectTooLargeError) {
+      if (cause instanceof ByeolFileTooLargeError) {
         toolError(
           `Error: ${rel} is over the ${cause.maxBytes / 1024 / 1024} MB of audio the read tool transcribes`,
         );

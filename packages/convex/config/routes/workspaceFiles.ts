@@ -1,11 +1,19 @@
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
-import { sha256Hex } from "../../model/accountSecrets";
+import { randomToken, sha256Hex } from "../../model/accountSecrets";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import {
+  byeolDisk,
+  isolatedFolderCandidates,
+  type ByeolDisk,
+} from "../../model/byeol";
+import {
+  DOWNLOAD_ROUTE_PREFIX,
   normalizeFilePath,
   normalizeWorkspaceConfig,
+  workspaceNamespace,
+  type WorkspaceStorageConfig,
 } from "../../model/workspaceRules";
 import {
   DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS,
@@ -13,9 +21,16 @@ import {
 } from "../../workspace/files";
 import { json, jsonError, methodNotAllowed, writeAudit } from "./shared";
 
-export const DOWNLOAD_ROUTE_PREFIX = "/v1/downloads/";
+// A Convex HTTP action answers at most 20 MiB.
+const MAX_PROXIED_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+const LINK_HEADERS = {
+  "Cache-Control": "no-store",
+  // The link is a bearer credential; keep it out of referrers and indexes.
+  "Referrer-Policy": "no-referrer",
+  "X-Robots-Tag": "noindex, nofollow",
+};
 
-// The signed URL never reaches a chat client. Any bad token is a flat 404: the route is no oracle.
+// The token is the only credential. Any bad token is a flat 404: the route is no oracle.
 export async function handleDownloadRedeemRoute(
   ctx: ActionCtx,
   req: Request,
@@ -36,27 +51,29 @@ export async function handleDownloadRedeemRoute(
     workspaceId: resolved.workspaceId,
   });
   if (!workspace) return jsonError(404, "Not found");
-
-  let url: string;
-  try {
-    url = await ctx.runAction(internal.aws.workspaceFiles.downloadUrl, {
+  const file = await attachedDisk(
+    ctx,
+    {
       accountId: resolved.accountId,
       workspaceId: resolved.workspaceId,
       storage: normalizeWorkspaceConfig(workspace.config).storage,
-      path: resolved.path,
-    });
-  } catch {
-    return jsonError(404, "Not found");
-  }
+    },
+    resolved.path,
+  )
+    .then((at) => at.disk.open(at.path))
+    .catch(() => null);
+  if (!file) return jsonError(404, "Not found");
+  const size = Number(file.headers.get("content-length"));
+  const tooLarge = size > MAX_PROXIED_DOWNLOAD_BYTES;
+  if (tooLarge || req.method === "HEAD") await file.body?.cancel();
+  if (tooLarge) return jsonError(413, "This link serves files up to 20 MiB");
 
-  return new Response(null, {
-    status: 302,
+  return new Response(req.method === "HEAD" ? null : file.body, {
     headers: {
-      Location: url,
-      "Cache-Control": "no-store",
-      // The link is a bearer credential; keep it out of referrers and indexes.
-      "Referrer-Policy": "no-referrer",
-      "X-Robots-Tag": "noindex, nofollow",
+      ...LINK_HEADERS,
+      "Content-Length": String(size),
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(resolved.path.split("/").at(-1)!)}`,
     },
   });
 }
@@ -85,20 +102,22 @@ export async function handleWorkspaceDownloadLinkRoute(
   if (ttl instanceof Response) return ttl;
   const path = normalizeFilePath(body.path);
 
-  // Presign now so a link is never handed out for a file that would 404 when followed.
-  try {
-    await ctx.runAction(internal.aws.workspaceFiles.downloadUrl, {
+  // Checked now so a link is never handed out for a file that would 404 when followed.
+  const size = await attachedDisk(
+    ctx,
+    {
       accountId: accountId,
       workspaceId: workspace._id,
       storage: normalizeWorkspaceConfig(workspace.config).storage,
-      path: path,
-    });
-  } catch {
-    return jsonError(404, "Workspace file not found");
-  }
+    },
+    path,
+  )
+    .then((at) => at.disk.size(at.path))
+    .catch(() => null);
+  if (size === null) return jsonError(404, "Workspace file not found");
 
   const now = Date.now();
-  const token = generateDownloadToken();
+  const token = randomToken("");
   await ctx.runMutation(internal.workspace.files.createDownloadToken, {
     accountId: accountId,
     workspaceId: workspace._id,
@@ -273,16 +292,33 @@ export function parseDownloadRoute(pathname: string): string | null {
   return match?.[1] ?? null;
 }
 
-// base64url only: chat clients decode a `+` in a link back into a space.
-function generateDownloadToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
+// An own bucket's keys are minted in a Node action; the bytes then stream from here. A path in an
+// isolated folder is read from that folder's own disk.
+async function attachedDisk(
+  ctx: ActionCtx,
+  ref: {
+    accountId: Id<"accounts">;
+    workspaceId: Id<"workspaceConfigs">;
+    storage: WorkspaceStorageConfig;
+  },
+  path: string,
+): Promise<{ disk: ByeolDisk; path: string }> {
+  const attach = async (): Promise<void> => {
+    await ctx.runAction(internal.aws.workspaceFiles.attach, {
+      ...ref,
+      path: path,
+    });
+  };
+  if (ref.storage.bucket) await attach();
+  const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
+  const reattach = ref.storage.bucket ? attach : undefined;
+  for (const folder of isolatedFolderCandidates(path)) {
+    const disk = await byeolDisk(`${namespace}/${folder}`, reattach);
+    if ((await disk.bytes()) !== null)
+      return { disk: disk, path: path.slice(folder.length + 1) };
+  }
 
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  return { disk: await byeolDisk(namespace, reattach), path: path };
 }
 
 function parseDownloadTtlSeconds(value: unknown): number | Response {

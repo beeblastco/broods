@@ -1,19 +1,13 @@
+import {
+  ByeolFileTooLargeError,
+  type ByeolFile,
+} from "@broods/convex/model/byeol";
+import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import type { JSONSchema7 } from "ai";
 import type { AgentConfig } from "../../shared/domain/agent-config.ts";
 import type { SandboxPermissionMode } from "../../shared/domain/sandbox-config.ts";
-import {
-  isMissingS3Error,
-  listS3Prefix,
-  readS3Bytes,
-  readS3Text,
-  s3ObjectExists,
-} from "../../shared/s3.ts";
 import { getHarnessPublicUrl, requireSecretsEnv } from "../../shared/env.ts";
-import {
-  isTimeoutError,
-  S3ObjectTooLargeError,
-  toErrorMessage,
-} from "../../shared/errors.ts";
+import { isTimeoutError, toErrorMessage } from "../../shared/errors.ts";
 import { logWarn } from "../../shared/log.ts";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/media-types.ts";
 import {
@@ -33,10 +27,7 @@ import type { AsyncToolDelivery } from "../async-tool-result.ts";
 import { createSandboxExecutor } from "../sandbox/index.ts";
 import { isMachineConnected } from "../sandbox/machine-executor.ts";
 import { configString, SandboxCapacityError } from "../sandbox/utils.ts";
-import {
-  resolveS3ReadTarget,
-  workspaceReadContext,
-} from "../sandbox/s3-mount.ts";
+import { workspaceDisk } from "../sandbox/byeol-mount.ts";
 import type {
   SandboxCpuSample,
   SandboxExecutorConfig,
@@ -443,37 +434,28 @@ export function targetsAgentSandbox(
 
 const READ_DEFAULT_LIMIT = 2000;
 
-export async function s3ReadNumbered(
+export async function diskReadNumbered(
   ws: ResolvedWorkspace,
   rel: string,
   offset?: number,
   limit?: number,
 ): Promise<string> {
-  const target = await resolveS3ReadTarget(
-    workspaceReadContext(ws.config.storage, ws.namespace),
-  );
-  const key = `${target.prefix}${rel}`;
-  let text: string;
+  let bytes: Uint8Array | null;
   try {
-    text = await readS3Text(
-      target.bucket,
-      key,
-      target.access,
-      MAX_ATTACHMENT_BYTES,
-    );
+    bytes = await (
+      await workspaceDisk(ws.config.storage, ws.namespace)
+    ).read(rel, MAX_ATTACHMENT_BYTES);
   } catch (cause) {
-    if (isMissingS3Error(cause)) {
-      return toolError(`Error: file not found: ${rel}`);
-    }
-    if (cause instanceof S3ObjectTooLargeError) {
+    if (cause instanceof ByeolFileTooLargeError) {
       return toolError(
-        `Error: ${rel} is over the ${cause.maxBytes / 1024 / 1024} MB a workspace without a sandbox can read`,
+        `Error: ${rel} is over the ${cause.maxBytes / 1024 / 1024} MB core reads from a workspace`,
       );
     }
 
     return toolError(cause instanceof Error ? cause.message : String(cause));
   }
-
+  if (!bytes) return toolError(`Error: file not found: ${rel}`);
+  const text = new TextDecoder().decode(bytes);
   const lines = text.split("\n");
   if (text.endsWith("\n")) {
     lines.pop();
@@ -489,40 +471,51 @@ export async function s3ReadNumbered(
   return numbered.length > 0 ? `${numbered}\n` : "";
 }
 
-export async function s3Glob(
+/** Whether core reads and writes this workspace on Byeol itself instead of in its sandbox. */
+export function filesInCore(ws: ResolvedWorkspace): boolean {
+  return !ws.sandbox || SHELL_ONLY_SANDBOX_PROVIDERS.has(ws.sandbox.provider);
+}
+
+/** Writes a whole workspace file on Byeol, keeping an existing file's mode. Last writer wins. */
+export async function diskWrite(
+  ws: ResolvedWorkspace,
+  rel: string,
+  content: string,
+): Promise<void> {
+  const disk = await workspaceDisk(ws.config.storage, ws.namespace);
+  const parent = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+  const existing = (await disk.entries(parent)).find(
+    (entry): boolean => entry.path === rel,
+  );
+  if (existing?.isFolder) toolError(`Error: ${rel} is a directory`);
+  await disk.write(rel, content, { mode: existing ? "keep" : "file" });
+}
+
+export async function diskGlob(
   ws: ResolvedWorkspace,
   pattern: string,
   path?: string,
 ): Promise<string> {
-  const target = await resolveS3ReadTarget(
-    workspaceReadContext(ws.config.storage, ws.namespace),
-  );
   const rootRel = path ? toWorkspaceRelative(path) : ".";
-  const searchPrefix =
-    rootRel === "." ? target.prefix : `${target.prefix}${rootRel}/`;
-
-  let objects: Awaited<ReturnType<typeof listS3Prefix>>;
+  const folder = rootRel === "." ? "" : rootRel;
+  let files: ByeolFile[];
   try {
-    objects = target.access
-      ? await listS3Prefix(target.bucket, searchPrefix, target.access)
-      : await listS3Prefix(target.bucket, searchPrefix);
+    files = await (
+      await workspaceDisk(ws.config.storage, ws.namespace)
+    ).list(folder);
   } catch (cause) {
     return toolError(cause instanceof Error ? cause.message : String(cause));
   }
-
+  const searchPrefix = folder ? `${folder}/` : "";
   const matcher = new Bun.Glob(pattern);
-  const matches = objects
-    .map((object) => ({
-      rel: object.key.slice(searchPrefix.length),
-      lastModified: object.lastModified,
+  const matches = files
+    .filter((file): boolean => !file.isFolder)
+    .map((file) => ({
+      rel: file.path.slice(searchPrefix.length),
+      lastModified: file.updatedAt,
     }))
-    .filter(
-      (entry) =>
-        entry.rel.length > 0 &&
-        !entry.rel.endsWith("/") &&
-        matcher.match(entry.rel),
-    )
-    .sort((a, b) => (b.lastModified ?? "").localeCompare(a.lastModified ?? ""))
+    .filter((entry) => entry.rel.length > 0 && matcher.match(entry.rel))
+    .sort((a, b) => b.lastModified.localeCompare(a.lastModified))
     .map((entry) => entry.rel);
 
   return matches.length > 0 ? `${matches.join("\n")}\n` : "No files found\n";
@@ -541,13 +534,8 @@ export async function workspaceMediaUrl(
       "Error: sending a workspace file needs PUBLIC_BASE_URL configured",
     );
   }
-  const target = await resolveS3ReadTarget(
-    workspaceReadContext(ws.config.storage, ws.namespace),
-  );
-  const key = `${target.prefix}${rel}`;
-  const exists = target.access
-    ? await s3ObjectExists(target.bucket, key, target.access)
-    : await s3ObjectExists(target.bucket, key);
+  const disk = await workspaceDisk(ws.config.storage, ws.namespace);
+  const exists = (await disk.size(rel)) !== null;
   if (!exists) {
     return toolError(`Error: file not found: ${rel}`);
   }
@@ -564,22 +552,17 @@ export async function workspaceMediaUrl(
   return `${baseUrl}${MEDIA_PATH_PREFIX}${token}`;
 }
 
-// Slack and Discord take uploads only. S3 directly, not /media, skips a hop.
+// Slack and Discord take uploads only. Byeol directly, not /media, skips a hop.
 export async function workspaceMediaBytes(
   ws: ResolvedWorkspace,
   rel: string,
   maxBytes: number = MAX_ATTACHMENT_BYTES,
 ): Promise<Uint8Array> {
-  const target = await resolveS3ReadTarget(
-    workspaceReadContext(ws.config.storage, ws.namespace),
-  );
+  const disk = await workspaceDisk(ws.config.storage, ws.namespace);
+  const bytes = await disk.read(rel, maxBytes);
+  if (!bytes) throw new Error(`file not found: ${rel}`);
 
-  return await readS3Bytes(
-    target.bucket,
-    `${target.prefix}${rel}`,
-    target.access,
-    maxBytes,
-  );
+  return bytes;
 }
 
 export function formatRunText(

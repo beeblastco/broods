@@ -149,14 +149,7 @@ export async function handleWorkspaceConfigRoute(
       },
     );
     if (!existing) return jsonError(404, "Workspace not found");
-    if (!existing.config?.storage?.bucket) {
-      // A bring-your-own bucket is the customer's. A failed purge fails the DELETE, so the
-      // record is never removed while its files linger.
-      await ctx.runAction(internal.aws.workspaceFiles.purge, {
-        accountId: accountId,
-        workspaceId: existing._id,
-      });
-    }
+    // Sandboxes first: Byeol refuses to delete a disk a mount still writes.
     const namespace = await workspaceNamespace(accountId, existing._id);
     await terminateReservedInstances(
       ctx,
@@ -165,6 +158,12 @@ export async function handleWorkspaceConfigRoute(
         instance.reservationKey === namespace ||
         instance.reservationKey.startsWith(`${namespace}/`),
     ).catch(() => undefined);
+    // A failed purge fails the DELETE, so the record is never removed while its disks linger.
+    // An own bucket's files stay the customer's: Byeol only forgets that disk.
+    await ctx.runAction(internal.aws.workspaceFiles.purge, {
+      accountId: accountId,
+      workspaceId: existing._id,
+    });
     await ctx.runMutation(internal.workspace.configs.remove, {
       accountId: accountId,
       workspaceId: workspaceId,

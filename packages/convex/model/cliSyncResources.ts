@@ -58,6 +58,7 @@ import {
   normalizeSandboxConfig,
 } from "./sandboxRules";
 import {
+  assertWorkspaceStoreUnchanged,
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
 } from "./workspaceRules";
@@ -766,6 +767,7 @@ export async function syncWorkspaceResources(
             stableJson(renameComparableResource(resource.description, config)),
       );
     if (target) {
+      assertWorkspaceStoreUnchanged(target.config, config);
       claimed.add(target._id);
       await ctx.db.patch(target._id, {
         accountId: accountId,

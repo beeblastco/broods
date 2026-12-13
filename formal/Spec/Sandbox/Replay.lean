@@ -4,21 +4,11 @@ import Spec.Sandbox.Model
 namespace Spec.Sandbox.Replay
 open Lean
 
-def providerName : Provider → String
-  | .sandbox => "sandbox" | .lambda => "lambda" | .e2b => "e2b"
-  | .daytona => "daytona" | .vercel => "vercel" | .cloudflare => "cloudflare"
-  | .worker => "worker" | .machine => "machine" | .custom => "custom"
-
 /-- Exhaustive capability flags and directed lexical vectors, independent of TypeScript. -/
 def run (_args : List String) : IO Unit := do
   for p in providers do
-    for disk in [false, true] do
-      for persistent in [false, true] do
-        for optIn in [false, true] do
-          IO.println (Json.mkObj [("kind", "provider"), ("provider", toJson (providerName p)),
-            ("disk", toJson disk), ("persistent", toJson persistent), ("optIn", toJson optIn),
-            ("holds", toJson (holdsWorkspace p disk persistent optIn)),
-            ("capabilities", toJson (capabilities p))]).compress
+    IO.println (Json.mkObj [("kind", "provider"), ("provider", toJson (providerName p)),
+      ("holds", toJson (mountsWorkspace p)), ("capabilities", toJson (capabilities p))]).compress
   for path in ["", ".", "/", "a", " a/b ", "/a//./b/", "../a", "a/../b", "a/..",
       "..", "...", "a..b", "a\\..\\b", "/a/%2e%2e/b", "//./", "link/target", " /a/./b﻿", " ../a ", "​a​"] do
     IO.println (Json.mkObj [("kind", "path"), ("path", toJson path),

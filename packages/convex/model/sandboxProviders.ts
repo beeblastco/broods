@@ -23,54 +23,25 @@ export const PLATFORM_WORKER_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
 export const SNAPSHOT_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
   new Set<SandboxProvider>(["sandbox", "lambda", "daytona", "e2b", "vercel"]);
 
-const ALWAYS_S3_MOUNT_PROVIDERS: ReadonlySet<string> = new Set<SandboxProvider>(
-  ["lambda", "sandbox", "vercel"],
-);
-// Opt-in only: the Daytona snapshot must ship mount-s3.
-const OPT_IN_S3_MOUNT_PROVIDERS: ReadonlySet<string> = new Set<SandboxProvider>(
-  ["daytona"],
-);
-// daytona reads it to opt in, the workdir sandbox to mount even with no workspace named.
-export const MOUNT_FLAG_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
-  new Set<SandboxProvider>(["daytona", "sandbox"]);
-export const S3_MOUNT_PROVIDER_HINT = `${[...ALWAYS_S3_MOUNT_PROVIDERS].join("/")}, or ${[...OPT_IN_S3_MOUNT_PROVIDERS].join(" or ")} with options.mountAwsS3Buckets: true`;
+// The worker reads the disk over Byeol's file API; the rest run `byeol mount` (lambda from its
+// image's /run hook), so their images must ship `byeol` and fusermount3.
+export const WORKSPACE_MOUNT_SANDBOX_PROVIDERS: ReadonlySet<string> =
+  new Set<SandboxProvider>([
+    "machine",
+    "sandbox",
+    "daytona",
+    "vercel",
+    "worker",
+    "lambda",
+  ]);
 
-// A mount-s3 FUSE workspace has no rename or append.
-export const S3_MOUNT_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
-  new Set<SandboxProvider>(["daytona", "lambda", "sandbox", "vercel"]);
+export const WORKSPACE_SANDBOX_HINT = `a workspace mounts only on a sandbox whose provider is one of ${[...WORKSPACE_MOUNT_SANDBOX_PROVIDERS].join(", ")}: give it one, or set sandbox: null to reach its files without a sandbox`;
 
-export function supportsS3WorkspaceMount(
-  provider: string,
-  options: Readonly<Record<string, unknown>> | undefined,
-): boolean {
-  if (ALWAYS_S3_MOUNT_PROVIDERS.has(provider)) return true;
-
-  return (
-    OPT_IN_S3_MOUNT_PROVIDERS.has(provider) &&
-    options?.mountAwsS3Buckets === true
-  );
+export function sandboxHoldsWorkspace(sandbox: { provider: string }): boolean {
+  return WORKSPACE_MOUNT_SANDBOX_PROVIDERS.has(sandbox.provider);
 }
 
-// The Worker keeps one R2 disk per sandbox id, so a persistent one is a disk per workspace folder.
-export const DISK_WORKSPACE_HINT =
-  'a "disk" workspace lives on its sandbox\'s own disk: give it a worker sandbox with persistent: true';
-
-/** Whether this sandbox can back a workspace on `storage` ("s3" mounts, "disk" is its own disk). */
-export function sandboxHoldsWorkspace(
-  storage: string | undefined,
-  sandbox: {
-    provider: string;
-    persistent?: unknown;
-    options?: Readonly<Record<string, unknown>> | undefined;
-  },
-): boolean {
-  if (storage === "disk")
-    return sandbox.provider === "worker" && sandbox.persistent === true;
-
-  return supportsS3WorkspaceMount(sandbox.provider, sandbox.options);
-}
-
-// just-bash: builtins only, so no `node` and no `sync`; the file tools compute in core there.
+// just-bash: builtins only, so no `node` and no `sync`; the file tools go to Byeol from core.
 export const SHELL_ONLY_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
   new Set<SandboxProvider>(["worker"]);
 

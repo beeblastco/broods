@@ -117,7 +117,6 @@ import {
   scopedDirectConversationKey,
   scopedDirectEventId,
 } from "../shared/runtime-keys.ts";
-import { deleteS3Prefix } from "../shared/s3.ts";
 import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
 import { createMessengerChannel } from "../shared/messenger-channel.ts";
 import { createSlackChannel } from "../shared/slack-channel.ts";
@@ -157,10 +156,7 @@ import {
   type PublicDeploymentIngress,
 } from "./ingress.ts";
 import { toLifecycleValue } from "./lifecycle.ts";
-import {
-  resolveS3ReadTarget,
-  workspaceReadContext,
-} from "./sandbox/s3-mount.ts";
+import { workspaceDisk } from "./sandbox/byeol-mount.ts";
 import { channelPolicyIdentity, evaluateChannelInvoke } from "./policy.ts";
 import type { ConversationIngressEvent, RunSchedule } from "./session.ts";
 import { WORKER_QUEUE_FULL } from "./worker-queue.ts";
@@ -1739,14 +1735,11 @@ async function cleanupChannelPartitions(options: {
       options.accountId,
       [namespace],
     );
-    const target = await resolveS3ReadTarget(
-      workspaceReadContext(record.config.storage, namespace),
-    );
-    deleted += await deleteS3Prefix(
-      target.bucket,
-      target.prefix,
-      target.access,
-    );
+    // A plain disk's files are objects in the customer's bucket: delete them, then the disk.
+    const disk = await workspaceDisk(record.config.storage, namespace);
+    for (const file of await disk.list())
+      if (!file.path.includes("/")) deleted += await disk.remove(file.path);
+    await disk.destroy();
   }
 
   logInfo("Channel workspace scoped cleanup completed", {

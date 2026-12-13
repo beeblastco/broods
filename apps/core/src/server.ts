@@ -53,12 +53,14 @@ type BufferedBody = { text: string; bytes: number } | { refused: 408 | 503 };
 // Injected, not imported: a static harness import drags the whole runtime into this file.
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
+  handleByeolFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
   harnessHandler: (
     request: CoreRequest,
     ctx: RequestContext,
   ) => Promise<Response>;
   readiness: () => Promise<Checks>;
+  routesToByeolFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
 }
 
@@ -81,6 +83,24 @@ export function createRoute(
       );
     }
 
+    // Before the body is read as text: a file upload is bytes, streamed through.
+    if (handlers.routesToByeolFiles(url.pathname)) {
+      const response = await handlers
+        .handleByeolFilesRequest(request)
+        .catch((err: unknown): Response => {
+          logError("Byeol file call failed", {
+            path: url.pathname,
+            error: toErrorMessage(err),
+          });
+
+          return errorResponse(502, "Byeol file call failed");
+        });
+
+      return withRequestId(
+        response,
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
     const requestId = resolveRequestId(request.headers.get("x-request-id"));
     const body = await readBody(request);
     if ("refused" in body) {
@@ -231,6 +251,8 @@ if (import.meta.main) {
   );
   const { handler: accountHandler } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
+  const { handleByeolFilesRequest, routesToByeolFiles } =
+    await import("./byeol-files.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
   const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
@@ -261,9 +283,11 @@ if (import.meta.main) {
   const route = createRoute(
     {
       accountHandler: accountHandler,
+      handleByeolFilesRequest: handleByeolFilesRequest,
       handleMediaRequest: handleMediaRequest,
       harnessHandler: harnessHandler,
       readiness: coreReadiness,
+      routesToByeolFiles: routesToByeolFiles,
       routesToMedia: routesToMedia,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),

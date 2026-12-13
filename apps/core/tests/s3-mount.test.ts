@@ -34,7 +34,6 @@ const {
   mountRoleArn,
   resolveS3Mount,
   resolveS3MountIdentity,
-  resolveS3ReadTarget,
 } = await import("../src/harness/sandbox/s3-mount.ts");
 
 const NS = "fs-abc";
@@ -166,37 +165,16 @@ describe("resolveS3MountIdentity", () => {
     ).toThrow("roleArn must not be a role in the platform AWS account");
   });
 
-  it("requires public https endpoints unless the operator allows private ones", () => {
+  it("requires a public https endpoint unless the operator allows private ones", () => {
     const privateStorage = { ...BYO_STORAGE, endpoint: "http://10.0.0.5:9000" };
-    const privateOption = {
-      storage: undefined,
-      namespace: NS,
-      managedBucket: "managed-bucket",
-      endpoint: "https://localhost:9000",
-    };
     expect(() =>
       resolveS3MountIdentity({ storage: privateStorage, namespace: NS }),
     ).toThrow("config.storage.endpoint must use https");
-    expect(() => resolveS3MountIdentity(privateOption)).toThrow(
-      "options.s3Endpoint must not point to a private or internal address",
-    );
     process.env.ALLOW_PRIVATE_STORAGE_ENDPOINTS = "true";
     expect(
       resolveS3MountIdentity({ storage: privateStorage, namespace: NS })
         .endpoint,
     ).toBe("http://10.0.0.5:9000");
-    expect(resolveS3MountIdentity(privateOption).endpoint).toBe(
-      "https://localhost:9000",
-    );
-  });
-
-  it("ignores the sandbox endpoint when the workspace sets its own", () => {
-    const identity = resolveS3MountIdentity({
-      storage: { ...BYO_STORAGE, endpoint: "https://r2.example.com" },
-      namespace: NS,
-      endpoint: "http://10.0.0.5:9000",
-    });
-    expect(identity.endpoint).toBe("https://r2.example.com");
   });
 
   it("throws when neither storage.bucket nor a managed bucket is available", () => {
@@ -247,7 +225,7 @@ describe("mountRoleArn", () => {
       mountRoleArn({ ...storage, auth: { type: "managed" } }),
     ).toThrow(expected);
     await expect(
-      resolveS3ReadTarget({ storage: storage, namespace: NS }),
+      resolveS3Mount({ storage: storage, namespace: NS }),
     ).rejects.toThrow(expected);
     expect(assumeRoleSendMock).not.toHaveBeenCalled();
   });
@@ -416,95 +394,6 @@ describe("resolveS3Mount", () => {
   });
 });
 
-describe("resolveS3ReadTarget", () => {
-  it("reads the managed bucket directly, with no per-read assume even when a platform role is set", async () => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN = "arn:aws:iam::1:role/platform";
-    const target = await resolveS3ReadTarget({
-      storage: undefined,
-      namespace: NS,
-      managedBucket: "managed-bucket",
-      region: "us-east-1",
-    });
-    expect(target).toEqual({ bucket: "managed-bucket", prefix: `${NS}/` });
-    expect(assumeRoleSendMock).not.toHaveBeenCalled();
-  });
-
-  it("assumes the developer's role and carries creds/region/endpoint for a bring-your-own bucket", async () => {
-    const target = await resolveS3ReadTarget({
-      storage: {
-        provider: "s3",
-        bucket: "acme",
-        prefix: "agents/",
-        region: "eu-west-1",
-        endpoint: "https://r2.example.com",
-        auth: { type: "assumeRole", roleArn: "arn:aws:iam::2:role/byo" },
-        owner: { accountId: "acct_9", workspaceId: "ws_9" },
-      },
-      namespace: NS,
-    });
-    expect(target.bucket).toBe("acme");
-    expect(target.prefix).toBe("agents/");
-    expect(target.access?.credentials).toEqual({
-      accessKeyId: "ASIA_TEMP",
-      secretAccessKey: "temp-secret",
-      sessionToken: "temp-token",
-    });
-    expect(target.access?.region).toBe("eu-west-1");
-    expect(target.access?.endpoint).toBe("https://r2.example.com");
-    expect(lastAssumeRoleInput?.RoleArn).toBe("arn:aws:iam::2:role/byo");
-    expect(lastAssumeRoleInput?.ExternalId).toBe("broods-ext-acct_9");
-  });
-
-  it("reuses an assumed session across reads until it nears expiry", async () => {
-    const inAnHour = new Date(Date.now() + 60 * 60 * 1000);
-    assumeRoleSendMock.mockResolvedValueOnce({
-      Credentials: {
-        AccessKeyId: "ASIA_TEMP",
-        SecretAccessKey: "temp-secret",
-        SessionToken: "temp-token",
-        Expiration: inAnHour,
-      },
-    } as never);
-
-    const first = await resolveS3ReadTarget({
-      storage: BYO_STORAGE,
-      namespace: NS,
-    });
-    const second = await resolveS3ReadTarget({
-      storage: BYO_STORAGE,
-      namespace: NS,
-    });
-
-    // Same object, so s3.ts also reuses the client it built for it.
-    expect(second).toBe(first);
-    expect(assumeRoleSendMock).toHaveBeenCalledTimes(1);
-
-    // A different prefix is a different session policy: never shared.
-    await resolveS3ReadTarget({
-      storage: { ...BYO_STORAGE, prefix: "other/" },
-      namespace: NS,
-    });
-    expect(assumeRoleSendMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("assumes again when the cached session is about to expire", async () => {
-    const byoStorage = { ...BYO_STORAGE, bucket: "acme-expiring" };
-    assumeRoleSendMock.mockResolvedValueOnce({
-      Credentials: {
-        AccessKeyId: "ASIA_TEMP",
-        SecretAccessKey: "temp-secret",
-        SessionToken: "temp-token",
-        Expiration: new Date(Date.now() + 5 * 60 * 1000),
-      },
-    } as never);
-
-    await resolveS3ReadTarget({ storage: byoStorage, namespace: NS });
-    await resolveS3ReadTarget({ storage: byoStorage, namespace: NS });
-
-    expect(assumeRoleSendMock).toHaveBeenCalledTimes(2);
-  });
-});
-
 describe("R2 storage", () => {
   const R2_STORAGE = {
     provider: "s3" as const,
@@ -570,39 +459,5 @@ describe("R2 storage", () => {
       }),
     ).toThrow('config.storage.region must be "auto" or omitted for R2');
     expect(assumeRoleSendMock).not.toHaveBeenCalled();
-  });
-
-  it("never shares a cached read target between two workspaces on one bucket", async () => {
-    await resolveS3ReadTarget({ storage: R2_STORAGE, namespace: NS });
-    await resolveS3ReadTarget({ storage: R2_STORAGE, namespace: NS });
-    await resolveS3ReadTarget({
-      storage: {
-        ...R2_STORAGE,
-        owner: { accountId: "acct_2", workspaceId: "ws_2" },
-      },
-      namespace: NS,
-    });
-
-    expect(mints.map((mint) => mint[0])).toEqual(["acct_1", "acct_2"]);
-  });
-
-  it("remints a cached R2 read target after a minute, so a revoked token stops being used", async () => {
-    const storage = {
-      ...R2_STORAGE,
-      owner: { accountId: "acct_3", workspaceId: "ws_3" },
-    };
-    const now = Date.now();
-    const clock = spyOn(Date, "now").mockReturnValue(now);
-    try {
-      await resolveS3ReadTarget({ storage: storage, namespace: NS });
-      clock.mockReturnValue(now + 30_000);
-      await resolveS3ReadTarget({ storage: storage, namespace: NS });
-      clock.mockReturnValue(now + 61_000);
-      await resolveS3ReadTarget({ storage: storage, namespace: NS });
-    } finally {
-      clock.mockRestore();
-    }
-
-    expect(mints.map((mint) => mint[0])).toEqual(["acct_3", "acct_3"]);
   });
 });

@@ -26,6 +26,7 @@ import {
   getProjectForWrite,
 } from "./model/ownership/project";
 import {
+  assertWorkspaceStoreUnchanged,
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
 } from "./model/workspaceRules";
@@ -531,6 +532,7 @@ async function materializeWorkspaceNode(
       existing.managedBy !== "api" &&
       changed
     ) {
+      assertWorkspaceStoreUnchanged(existing.config, config);
       await ctx.db.patch(existing._id, {
         projectId: projectId,
         stageId: stageId,

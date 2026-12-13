@@ -73,6 +73,7 @@ private def releaseWith (provider : String) (cfg request : Json) (kill : Json �
   let externalId ← releaseTarget provider request key
   if !truthy externalId then return nothing
   goneOr (kill externalId)
+  let _ ← Prog.effect "revokeSandboxTokens" [key, externalId]
   ignoring "deleteSandboxInstance" [jsStr provider, key, accountOf cfg, externalId]
   return nothing
 
@@ -106,8 +107,23 @@ private def e2bSnapshot (call : Json) : Prog Json := do
 
 private def workdirState (sandbox : Json) : Json := field (Twin.field sandbox "data") "state"
 
-/-- `#reconnect`. -/
-private def workdirReconnect (externalId : Json) : Prog Json := do
+/-- `#reconnect`'s budget: a 60 s timer armed in the expiry promise's executor, raced against the
+reconnect, and cleared once the race ends either way. -/
+private def withReconnectBudget (inner : Prog Json) : Prog Json := do
+  Prog.drain (fun label _ => do
+    if label != "arg0" then Prog.unsupported s!"callback {label}"
+    let _ ← Prog.effect "setTimeout" [Json.mkObj [("$fn", toJson "")], toJson (60000 : Nat)]) 1
+  let timer := Json.mkObj [("$opaque", toJson "Timeout"), ("$fields", Json.mkObj [])]
+  let result ← Prog.catchFail inner fun error => do
+    -- A timer that fired ran its callback, which rejects the race, before the clear.
+    Prog.drain (fun _ _ => Prog.unsupported "a reconnect past its 60 s budget") 1
+    Prog.spawn "clearTimeout" [timer]
+    Prog.fail error
+  Prog.spawn "clearTimeout" [timer]
+  return result
+
+/-- `#reconnectStored`. -/
+private def workdirReconnectStored (externalId : Json) : Prog Json := do
   let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
   let state := workdirState sandbox
   let mapped ← Prog.effect "mapWorkdirState" [state]
@@ -116,6 +132,10 @@ private def workdirReconnect (externalId : Json) : Prog Json := do
   if state == jsStr "stopped" || state == jsStr "standby" then
     let _ ← Prog.effect "resumeWithClock" [sandbox]
   return sandbox
+
+/-- `#reconnect`: `#reconnectStored` within its budget. -/
+private def workdirReconnect (externalId : Json) : Prog Json :=
+  withReconnectBudget (workdirReconnectStored externalId)
 
 /-- `#workDir`. -/
 private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
@@ -174,6 +194,21 @@ private def workdirRelease (call : Json) : Prog Json :=
   releaseWith "sandbox" cfg (Twin.callArg call 0) fun externalId => do
     let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
     let mapped ← Prog.effect "mapWorkdirState" [workdirState sandbox]
+    -- A running sandbox's mounts ship what they hold first; a failed drain only logs.
+    if mapped == jsStr "running" then
+      let script ← Prog.effect "byeolDrainAllScript"
+      let failed : Option Json ← match ← Prog.attempt "sandbox.exec" [script] with
+        | .ok result =>
+          if (field result "exit_code").getInt?.toOption == some 0 then pure none
+          else
+            let text (name : String) : String := (field result name).getStr?.toOption.getD ""
+            let message := if text "stderr" != "" then text "stderr"
+              else if text "stdout" != "" then text "stdout" else "workdir workspace drain failed"
+            pure (some (Prog.errorJson "Error" message))
+        | .threw error _ => pure (some error)
+        | .pending => Prog.unsupported "a drain that never settled"
+      if let some error := failed then
+        let _ ← Prog.effect "toErrorMessage" [error]
     if mapped != jsStr "terminating" then
       let _ ← Prog.effect "sandbox.delete"
 
@@ -332,6 +367,25 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
   let connection ← Prog.effect "connectedMachine" [cfg]
+  -- Its own exec: a token in the command's env stays readable in /proc after `unset`.
+  let mount : Option Json ← if truthy (field request "namespace") then do
+      let attribution ← Prog.effect "mountAttribution" [cfg, request]
+      Prog.drain (fun label _ =>
+        if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
+      let mount ← Prog.effect "byeolMount"
+        [field cfg "storage", field request "namespace", fnRef, attribution]
+      let setupId ← Prog.effect "crypto.randomUUID"
+      let mounted ← Prog.effect "sendFrame"
+        [connection, obj [("type", jsStr "exec"), ("id", setupId), ("code", field mount "script"),
+          ("env", field mount "env"), ("timeoutSeconds", toJson (30 : Nat)),
+          ("outputLimitBytes", field request "outputLimitBytes")],
+         toJson (35000 : Nat)]
+      if field mounted "type" != jsStr "result" || field mounted "exitCode" != toJson (0 : Nat) then
+        let detail := if field mounted "type" == jsStr "result" then str (field mounted "stderr")
+          else str (field mounted "type")
+        Prog.throwError "Error" s!"machine workspace mount failed\n{detail}"
+      pure (some mount)
+    else pure none
   let id ← Prog.effect "crypto.randomUUID"
   let cwd ← Prog.effect "configString" [field (field cfg "options") "cwd"]
   let env ← Prog.effect "mergeSandboxEnv"
@@ -339,7 +393,11 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   let seconds := field request "timeoutSeconds"
   let some whole := wholeNumber seconds | Prog.unsupported "a fractional timeout"
   let frame := obj
-    [("type", jsStr "exec"), ("id", id), ("code", field request "code"), ("cwd", cwd), ("env", env),
+    [("type", jsStr "exec"), ("id", id),
+     ("code", match mount with
+       | some m => jsStr s!"cd {str (field m "path")} || exit 1\n{str (field request "code")}"
+       | none => field request "code"),
+     ("cwd", cwd), ("env", env),
      ("timeoutSeconds", seconds), ("outputLimitBytes", field request "outputLimitBytes")]
   let reply ← Prog.effect "sendFrame" [connection, frame, toJson (whole * 1000 + 5000)]
   checkReply reply "result" "an exec"
@@ -413,6 +471,26 @@ private def workerMeter (cfg request duration : Json) : Prog Unit := do
 
 private def minNat (a b : Nat) : Nat := if a < b then a else b
 
+/-- `#workspace`: the Worker reaches the disk through core's `/v1/byeol` pass-through, with a token
+that lasts as long as the call can. -/
+private def workerWorkspace (cfg request cwd : Json) (timeoutMs : Nat) : Prog (Option Json) := do
+  let ns := field request "namespace"
+  if !truthy ns then return none
+  let baseUrl ← Prog.effect "getHarnessPublicUrl"
+  if !truthy baseUrl then
+    Prog.throwError "Error" "A worker sandbox reaches its workspace through core: set PUBLIC_BASE_URL"
+  let account := field (field cfg "controlPlane") "accountId"
+  if !truthy account then
+    Prog.throwError "Error" "A worker sandbox's workspace needs the run's account"
+  let attribution ← Prog.effect "mountAttribution" [cfg, request]
+  let ttl := (timeoutMs + 15000 + 999) / 1000
+  let minted ← Prog.effect "byeolDiskToken"
+    [field cfg "storage", ns, toJson ttl, Json.mkObj [("aud", jsStr "files"), ("account", account)],
+     attribution]
+  return some (Json.mkObj
+    [("path", cwd), ("url", jsStr s!"{str baseUrl}/v1/byeol"),
+     ("disk", field minted "disk"), ("token", field minted "token")])
+
 /-- `#exec`. A Worker answer of 409, 413 or 500 (`RAN_STATUSES`) means the isolate ran, so it is
 metered. -/
 private def workerExec (cfg request : Json) (id : String) (persist : Bool) : Prog Json := do
@@ -422,18 +500,21 @@ private def workerExec (cfg request : Json) (id : String) (persist : Bool) : Pro
     | Prog.unsupported "a fractional output limit"
   let timeoutMs := minNat (seconds * 1000) 60000
   let startedAt ← Prog.effect "Date.now"
+  let cwd ← Prog.effect "requiredWorkspacePath" [request, jsStr "/workspace"]
+  let workspace ← workerWorkspace cfg request cwd timeoutMs
   Prog.catchFail
     (do
       let connection ← Prog.effect "workerConnection"
-      let cwd ← Prog.effect "requiredWorkspacePath" [request, jsStr "/workspace"]
       let env ← Prog.effect "mergeSandboxEnv"
         [field cfg "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
-      let body := Json.mkObj
+      let body := Json.mkObj <|
         [("script", field request "code"), ("args", .arr #[]),
          ("cwd", cwd), ("env", env), ("timeoutMs", toJson timeoutMs),
          ("outputLimitBytes", toJson (minNat limit 1048576)),
          ("enableInternet", toJson (field (field cfg "network") "mode" == jsStr "allow-all")),
-         ("persist", toJson persist)]
+         ("persist", toJson persist)] ++ (match workspace with
+           | some value => [("workspace", value)]
+           | none => [])
       let _ ← Prog.effect "callPlatformWorker"
         [connection, workerLabel, jsStr s!"/v1/sandboxes/{id}/exec", jsStr "POST", body,
          toJson (timeoutMs + 15000)]

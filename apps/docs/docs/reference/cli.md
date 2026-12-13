@@ -351,6 +351,21 @@ Prints the stage's recent runs, newest first, with the trace id `broods trace` t
 broods runs [--limit <n>] [--agent <id>] [--status <status>] [--json]
 ```
 
+## workspace
+
+Lists, creates, compares, restores and deletes a workspace's checkpoints. `<workspace>` is its id or its name. See [Checkpoints](../guides/workspaces.md#checkpoints).
+
+```bash
+broods workspace checkpoint list <workspace> [--json]
+broods workspace checkpoint create <workspace> [name] [--json]
+broods workspace checkpoint changes <workspace> <name> [--to <name>] [--json]
+broods workspace checkpoint restore <workspace> <name> [--yes] [--json]
+broods workspace checkpoint delete <workspace> <name> [--yes] [--json]
+broods workspace fork <workspace> <checkpoint> [name] [--json]
+```
+
+Without a name, `create` names the checkpoint `checkpoint-<UTC time>`. `restore` and `delete` ask first; without a terminal they need `--yes`. `fork` makes a new workspace with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it.
+
 ## audit
 
 Prints the account's audit events, newest first, without the hash chain. It reads the newest 500 and says so when older ones exist.

@@ -61,6 +61,12 @@ export const suite: Suite = {
       replace: "[...ROUTERS].reverse().find((router)",
     },
     {
+      name: "checkpoint restore reaches core",
+      file: "apps/edge/src/routes.ts",
+      find: "(?:/(?:changes|restore))?)?`",
+      replace: "(?:/changes)?)?`",
+    },
+    {
       name: "download path logged",
       file: "apps/edge/src/routes.ts",
       find: "secretPath: true,\n    rules: [{ path: `/v1/downloads/",

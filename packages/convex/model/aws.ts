@@ -32,13 +32,13 @@ export interface S3Access {
 let cached: { credentials: AssumedCredentials; expiresAt: number } | null =
   null;
 
-// A port of core's assumeScopedMountCredentials: never broader than the tenant's mount.
+// A port of core's assumeScopedMountCredentials: never broader than the tenant's own prefix.
 export async function assumeScopedS3Credentials(params: {
   roleArn: string;
   bucket: string;
   prefix: string;
   externalId: string;
-}): Promise<S3Access["credentials"]> {
+}): Promise<S3Access["credentials"] & { expiresAt?: Date }> {
   const access = awsAccess();
   const objectResource = `arn:aws:s3:::${params.bucket}/${params.prefix}*`;
   const statements = [
@@ -87,6 +87,7 @@ export async function assumeScopedS3Credentials(params: {
     accessKeyId: credentials.AccessKeyId,
     secretAccessKey: credentials.SecretAccessKey,
     sessionToken: credentials.SessionToken,
+    ...(credentials.Expiration ? { expiresAt: credentials.Expiration } : {}),
   };
 }
 

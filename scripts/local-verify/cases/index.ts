@@ -60,7 +60,10 @@ import { webhookHandshake } from "./webhook-handshake.ts";
 import { websocketAttachAbort } from "./websocket-attach-abort.ts";
 import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
+import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
+import { workspaceRevoke } from "./workspace-revoke.ts";
+import { workspaceSharing } from "./workspace-sharing.ts";
 
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
@@ -121,6 +124,9 @@ export const verifyCases: readonly VerifyCase[] = [
   auditLedger,
   runToken,
   workspaceIsolation,
+  workspaceSharing,
+  workspaceCheckpoints,
+  workspaceRevoke,
   orgSeatBilling,
   // Last: it blocks a source address on the config plane for 15 minutes.
   authFailures,

@@ -21,3 +21,4 @@ packages/convex/model/skillLimits.ts	glue	excluded			Constant/schema/tool wrappi
 packages/convex/model/skillRules.ts	decision	open	Spec.Hosted.Model	formal/replay/hosted.test.ts	skillPath replayed; skillName modelled. OPEN: Unicode trim; description/XML validation; simple YAML grammar; GitHub URL validation/encoding.
 apps/core/src/harness/mcp/authkit.ts	decision	open			Added by #1435. No model or twin yet: AuthKit token checks and protected-resource metadata remain.
 apps/core/src/harness/mcp/connection.ts	decision	open			Added by #1435. No model or twin yet: the MCP connection sign-in flow, its callback and stored tokens remain.
+apps/core/src/harness/mcp/sign-in-page.ts	glue	excluded			Added by #1692. The HTML pages and fixed headers a person sees after an MCP sign-in; no decision.

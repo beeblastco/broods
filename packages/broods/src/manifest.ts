@@ -25,10 +25,8 @@ import {
 } from "../../convex/model/modelProviders.ts";
 import { isWorkersSafeBundle } from "../../convex/model/isolateSafety.ts";
 import {
-  DISK_WORKSPACE_HINT,
-  S3_MOUNT_PROVIDER_HINT,
   sandboxHoldsWorkspace,
-  supportsS3WorkspaceMount,
+  WORKSPACE_SANDBOX_HINT,
 } from "../../convex/model/sandboxProviders.ts";
 import {
   MAX_CONFIGURED_SKILLS,
@@ -556,8 +554,7 @@ function assertSupportedWorkspaceStorage(resource: AnyResource): void {
     );
   }
   const provider = (storage as Record<string, unknown>).provider;
-  if (provider === undefined || provider === "s3" || provider === "disk")
-    return;
+  if (provider === undefined || provider === "s3") return;
   if (provider === "vercel") {
     throw new Error(
       `Workspace "${resource.name}" uses storage.provider "vercel", but Vercel Drive workspace storage is not supported yet. ` +
@@ -565,7 +562,9 @@ function assertSupportedWorkspaceStorage(resource: AnyResource): void {
     );
   }
   throw new Error(
-    `Workspace "${resource.name}" config.storage.provider must be one of: s3, disk`,
+    provider === "disk"
+      ? `Workspace "${resource.name}" uses storage.provider "disk", which was removed: every workspace is a Byeol disk now, so omit config.storage`
+      : `Workspace "${resource.name}" config.storage.provider must be "s3"`,
   );
 }
 
@@ -735,17 +734,6 @@ function assertSupportedWorkspaceSandboxMounts(resources: AnyResource[]): void {
         resource,
       ]),
   );
-  const localWorkspaces = new Map(
-    resources
-      .filter(
-        (resource): resource is WorkspaceResource<string> =>
-          resource.kind === "workspace",
-      )
-      .map((resource): [string, WorkspaceResource<string>] => [
-        resource.name,
-        resource,
-      ]),
-  );
   for (const resource of resources) {
     if (resource.kind !== "agent") continue;
     const config = resource.config as Record<string, unknown>;
@@ -762,32 +750,13 @@ function assertSupportedWorkspaceSandboxMounts(resources: AnyResource[]): void {
         defaultSandbox,
         sandboxes,
       );
-      const storage = workspaceStorageOf(entry, localWorkspaces);
-      if (storage === "disk") {
-        if (
-          sandbox &&
-          sandboxHoldsWorkspace("disk", {
-            provider: sandboxProvider(sandbox),
-            persistent: sandbox.config.persistent,
-          })
-        )
-          continue;
-        throw new Error(
-          `Agent "${resource.name}" workspace "${workspaceName}": ${DISK_WORKSPACE_HINT}.`,
-        );
-      }
       if (
         !sandbox ||
-        supportsS3WorkspaceMount(
-          sandboxProvider(sandbox),
-          sandbox.config.options,
-        )
+        sandboxHoldsWorkspace({ provider: sandboxProvider(sandbox) })
       )
         continue;
       throw new Error(
-        `Agent "${resource.name}" workspace "${workspaceName}" uses sandbox "${sandbox.name}" (${sandboxProvider(sandbox)}) ` +
-          `which does not support S3 workspace mounts. Use ${S3_MOUNT_PROVIDER_HINT}, ` +
-          `or set this workspace ref to sandbox: null for read-only S3 access.`,
+        `Agent "${resource.name}" workspace "${workspaceName}" uses sandbox "${sandbox.name}" (${sandboxProvider(sandbox)}): ${WORKSPACE_SANDBOX_HINT}.`,
       );
     }
   }
@@ -816,17 +785,6 @@ function effectiveWorkspaceSandbox(
   }
 
   return defaultSandbox;
-}
-
-function workspaceStorageOf(
-  entry: unknown,
-  workspaces: Map<string, AnyResource>,
-): unknown {
-  const resource = workspaces.get(workspaceNameFor(entry));
-
-  return resource?.kind === "workspace"
-    ? resource.config.storage?.provider
-    : undefined;
 }
 
 function workspaceNameFor(entry: unknown): string {

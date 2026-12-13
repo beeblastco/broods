@@ -623,6 +623,7 @@ private def normalizeUpdateWorkspaceConfigInput (call : Json) : Prog Json := do
       let merged ← Prog.effect "mergeConfigObjects" [existing, parsed]
       Prog.effect "normalizeWorkspaceConfig" [merged]
     | .error _ => pure existing
+  let _ ← Prog.effect "assertWorkspaceStoreUnchanged" [existing, config]
   let name := field input "name"
   let description := field input "description"
   let trimmedDescription : Json :=
@@ -635,6 +636,27 @@ private def normalizeUpdateWorkspaceConfigInput (call : Json) : Prog Json := do
      (if undef description || undef trimmedDescription then []
       else [("description", trimmedDescription)]) ++
      [("config", config)]))
+
+/-- `workspaceStoreIdentity`: `managed` without a bucket, else the bucket, normalized prefix,
+endpoint and region as one JSON array. -/
+private def workspaceStoreIdentity (call : Json) : Prog Json := do
+  let storage := Twin.callArg call 0
+  let bucket := field storage "bucket"
+  if undef bucket || bucket == .null || str bucket == "" then return toJson "managed"
+  let normalized ← Prog.effect "normalizeWorkspacePrefix" [field storage "prefix"]
+  let orEmpty (value : Json) : Json := if undef value || value == .null then toJson "" else value
+  return toJson (Twin.jsonStringify 16
+    (Json.arr #[bucket, normalized, orEmpty (field storage "endpoint"), orEmpty (field storage "region")]))
+
+/-- `assertWorkspaceStoreUnchanged`: the same store passes; any other is refused with 409. -/
+private def assertWorkspaceStoreUnchanged (call : Json) : Prog Json := do
+  let before ← Prog.effect "workspaceStoreIdentity" [field (Twin.callArg call 0) "storage"]
+  let after ← Prog.effect "workspaceStoreIdentity" [field (Twin.callArg call 1) "storage"]
+  if before == after then return Twin.undefinedJson
+  let error ← Prog.effect "new ClientError"
+    [toJson "A workspace's storage cannot change (bucket, prefix, endpoint, region, or your own bucket instead of the managed one): its files stay where they are. Create a new workspace for the new storage",
+     toJson "conflict"]
+  Prog.fail error
 
 /-- `workspaceNamespace`: the first 40 hex digits of a SHA-256 over the scoped id. -/
 private def workspaceNamespace (call : Json) : Prog Json := do
@@ -685,6 +707,10 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/workspaceRules.ts#normalizeUpdateWorkspaceConfigInput"
      normalizeUpdateWorkspaceConfigInput,
    Twin.traced "packages/convex/model/workspaceRules.ts#workspaceNamespace" workspaceNamespace,
+   Twin.traced "packages/convex/model/workspaceRules.ts#workspaceStoreIdentity"
+     workspaceStoreIdentity,
+   Twin.traced "packages/convex/model/workspaceRules.ts#assertWorkspaceStoreUnchanged"
+     assertWorkspaceStoreUnchanged,
    Twin.traced "packages/convex/model/workspaceIsolation.ts#isWorkspaceIsolation"
      isWorkspaceIsolation]
 

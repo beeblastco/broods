@@ -1,10 +1,19 @@
+import { RpcTarget } from "cloudflare:workers";
 import { z } from "zod";
 import RUNTIME from "../.generated/runtime.txt";
+import {
+  ByeolDisk,
+  type ByeolWriteOptions,
+} from "../../../packages/convex/model/byeol.ts";
 import { bearerMatches } from "../../cloudflare-sandbox/src/bearer.ts";
 import type { SandboxExecAnswer } from "../../core/src/shared/domain/sandbox-config.ts";
-import type { WorkerExecRequest } from "./contract.ts";
+import type {
+  WorkerExecRequest,
+  WorkerWorkspace,
+  WorkspaceFiles,
+} from "./contract.ts";
 import { MAX_OUTPUT_BYTES, MAX_STATE_BYTES, MAX_TIMEOUT_MS } from "./limits.ts";
-import type { Runtime } from "./runtime.ts";
+import type { Runtime, RuntimeWorkspace } from "./runtime.ts";
 
 const COMPATIBILITY_DATE = "2026-09-30";
 const SANDBOX_PATH = /^\/v1\/sandboxes\/([A-Za-z0-9_-]{1,128})(\/exec)?$/;
@@ -25,6 +34,14 @@ const execRequest: z.ZodType<WorkerExecRequest> = z.object({
   outputLimitBytes: z.number().int().positive().max(MAX_OUTPUT_BYTES),
   enableInternet: z.boolean(),
   persist: z.boolean(),
+  workspace: z.optional(
+    z.object({
+      path: z.string().startsWith("/"),
+      url: z.url({ protocol: /^https?$/ }),
+      disk: z.string().regex(/^[a-z0-9-]{1,64}$/),
+      token: z.string().min(1),
+    }),
+  ),
 });
 
 interface Env {
@@ -36,6 +53,59 @@ interface Env {
 interface StoredState {
   bytes: Uint8Array | null;
   etag: string;
+}
+
+// The isolate has no network of its own: it reaches the workspace through this, over RPC.
+class DiskFiles extends RpcTarget implements WorkspaceFiles {
+  readonly #disk: ByeolDisk;
+
+  constructor(workspace: WorkerWorkspace) {
+    super();
+    this.#disk = new ByeolDisk(
+      { url: workspace.url, bearer: workspace.token },
+      workspace.disk,
+    );
+  }
+
+  append(
+    path: string,
+    body: Uint8Array | string,
+    create?: boolean,
+  ): ReturnType<ByeolDisk["append"]> {
+    return this.#disk.append(path, body, create);
+  }
+
+  chmod(path: string, executable: boolean): ReturnType<ByeolDisk["chmod"]> {
+    return this.#disk.chmod(path, executable);
+  }
+
+  entries(path: string): ReturnType<ByeolDisk["entries"]> {
+    return this.#disk.entries(path);
+  }
+
+  read(path: string, maxBytes?: number): ReturnType<ByeolDisk["read"]> {
+    return this.#disk.read(path, maxBytes);
+  }
+
+  remove(path: string): ReturnType<ByeolDisk["remove"]> {
+    return this.#disk.remove(path);
+  }
+
+  rename(path: string, newPath: string): ReturnType<ByeolDisk["rename"]> {
+    return this.#disk.rename(path, newPath);
+  }
+
+  unlink(path: string): ReturnType<ByeolDisk["unlink"]> {
+    return this.#disk.unlink(path);
+  }
+
+  write(
+    path: string,
+    body: Uint8Array | string,
+    options?: ByeolWriteOptions,
+  ): ReturnType<ByeolDisk["write"]> {
+    return this.#disk.write(path, body, options);
+  }
 }
 
 class SandboxReleased extends Error {}
@@ -103,9 +173,13 @@ async function exec(
         },
       }),
     );
+    const { workspace, ...command } = request;
+    const mounted: RuntimeWorkspace | null = workspace
+      ? { path: workspace.path, files: new DiskFiles(workspace) }
+      : null;
     const answer = await worker
       .getEntrypoint<Runtime>("Runtime")
-      .exec(request, before?.bytes ?? null);
+      .exec(command, before?.bytes ?? null, mounted);
     const result: SandboxExecAnswer = {
       ...answer.result,
       duration_ms: Date.now() - startedAt,

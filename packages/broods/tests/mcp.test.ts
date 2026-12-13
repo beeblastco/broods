@@ -102,6 +102,38 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).not.toContain("list-orgs");
 });
 
+test("workspace-checkpoint restores through the checkpoint route and needs a name", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> => {
+    seen.push(`${init.method} ${new URL(url).pathname}`);
+
+    return Response.json({ restored: "v1", savedAs: "before-restore-1" });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const restored = await client.callTool({
+      name: "workspace-checkpoint",
+      arguments: { action: "restore", workspaceId: "ws_1", name: "v1" },
+    });
+    const unnamed = await client.callTool({
+      name: "workspace-checkpoint",
+      arguments: { action: "delete", workspaceId: "ws_1" },
+    });
+
+    expect(resultText(restored)).toContain("before-restore-1");
+    expect(unnamed.isError).toBe(true);
+    expect(resultText(unnamed)).toContain("needs the checkpoint name");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual(["POST /v1/workspaces/ws_1/checkpoints/v1/restore"]);
+});
+
 test("allowDestructive registers rotate-secret, delete-project and delete-stage", async (): Promise<void> => {
   const client = await connectWithSecret({
     allowDestructive: true,

@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { byeolDiskId } from "../model/byeol";
+import { sandboxHoldsWorkspace } from "../model/sandboxProviders";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { internal } from "../_generated/api";
@@ -294,6 +296,53 @@ describe("workspace config", () => {
     });
   });
 
+  it("refuses an update that moves an existing workspace to other storage", () => {
+    const ownBucket: WorkspaceConfig = {
+      storage: {
+        provider: "s3",
+        bucket: "acme-workspaces",
+        prefix: "agents/",
+        auth: {
+          type: "assumeRole",
+          roleArn: "arn:aws:iam::111122223333:role/broods-mount",
+        },
+      },
+    };
+    const moves = [
+      { storage: { bucket: "acme-other" } },
+      { storage: { prefix: "elsewhere" } },
+      { storage: { region: "eu-west-1" } },
+      { storage: { bucket: null, prefix: null, auth: null } },
+    ];
+
+    for (const config of moves)
+      expect(() =>
+        normalizeUpdateWorkspaceConfigInput(ownBucket, { config: config }),
+      ).toThrow(
+        /^A workspace's storage cannot change .*Create a new workspace for the new storage$/,
+      );
+    expect(() =>
+      normalizeUpdateWorkspaceConfigInput(
+        { storage: { provider: "s3" } },
+        { config: ownBucket },
+      ),
+    ).toThrow(/cannot change/);
+    // A new role or the same prefix spelled with its slash is the same store.
+    expect(
+      normalizeUpdateWorkspaceConfigInput(ownBucket, {
+        config: {
+          storage: {
+            prefix: "agents",
+            auth: {
+              type: "assumeRole",
+              roleArn: "arn:aws:iam::111122223333:role/broods-mount-2",
+            },
+          },
+        },
+      }).config.storage.prefix,
+    ).toBe("agents");
+  });
+
   it("keeps the existing config when no config patch is supplied", () => {
     const existing: WorkspaceConfig = {
       storage: { provider: "s3" },
@@ -499,14 +548,14 @@ describe("workspace storage access", () => {
     ]);
   });
 
-  it("applies the same endpoint rule to the sandbox s3Endpoint option", () => {
+  it("refuses the retired sandbox s3Endpoint option with its replacement", () => {
     expect(() =>
       normalizeSandboxConfig({
         provider: "daytona",
-        options: { s3Endpoint: "https://localhost:9000" },
+        options: { s3Endpoint: "https://s3.example.com" },
       }),
     ).toThrow(
-      "config.options.s3Endpoint must not point to a private or internal address",
+      "config.options.s3Endpoint was removed; workspaces mount through the deployment's Byeol server",
     );
   });
 });
@@ -762,15 +811,33 @@ describe("R2 workspace storage", () => {
   });
 });
 
-describe("disk workspace storage", () => {
-  it("takes no bucket field, since its files live on the sandbox", () => {
-    expect(normalizeWorkspaceConfig({ storage: { provider: "disk" } })).toEqual(
-      {
-        storage: { provider: "disk" },
-      },
-    );
+describe("workspace storage on Byeol", () => {
+  it("refuses the removed disk storage with what to do instead", () => {
     expect(() =>
-      normalizeWorkspaceConfig({ storage: { provider: "disk", prefix: "a/" } }),
-    ).toThrow('config.storage.prefix does not apply to "disk"');
+      normalizeWorkspaceConfig({ storage: { provider: "disk" } }),
+    ).toThrow('"disk" was removed: every workspace is a Byeol disk now');
+  });
+
+  it("mounts on the sandboxes that run byeol mount or read it over the file API, and on nothing else", () => {
+    for (const provider of [
+      "machine",
+      "sandbox",
+      "daytona",
+      "vercel",
+      "worker",
+      "lambda",
+    ])
+      expect(sandboxHoldsWorkspace({ provider: provider })).toBe(true);
+    for (const provider of ["e2b", "cloudflare", "custom"])
+      expect(sandboxHoldsWorkspace({ provider: provider })).toBe(false);
+  });
+
+  it("names one disk per namespace within Byeol's id rules", async () => {
+    const base = "fs-5b8b6a7019251b79d388ec03c44dcc3751e6cddc";
+    const isolated = await byeolDiskId(`${base}/agent/fs-0123/users/fs-4567`);
+    expect(await byeolDiskId(base)).toBe(base);
+    expect(isolated).toMatch(/^[a-z0-9-]{1,64}$/);
+    expect(isolated.startsWith(`${base}-`)).toBe(true);
+    expect(await byeolDiskId(`${base}/agent/fs-89ab`)).not.toBe(isolated);
   });
 });

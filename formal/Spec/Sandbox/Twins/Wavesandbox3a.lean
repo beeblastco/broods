@@ -114,11 +114,6 @@ private def tryFinally (body : Prog Json) (cleanup : Prog Unit) : Prog Json := d
   | .ok value => pure value
   | .error error => Prog.fail error
 
-/-- `fmt`-free `${stderr}${stdout}`.trim(), or the fallback when that is empty. -/
-private def shellFailure (result : Json) : String :=
-  let text := jsTrim (str (field result "stderr") ++ str (field result "stdout"))
-  if text.isEmpty then "Error: edit failed" else text
-
 private def toolError (message : String) : Prog Unit := do
   let _ ← Prog.effect "toolError" [toJson message]
 
@@ -128,25 +123,21 @@ private def replaceFirst (data old new_ : String) : String :=
   | [] => data
   | first :: rest => if rest.isEmpty then data else first ++ new_ ++ old.intercalate rest
 
-/-- `editOnShell`. -/
-private def editOnShell (call : Json) : Prog Json := do
+/-- `editOnDisk`: the edit script's rules, run in core on the file read from Byeol. -/
+private def editOnDisk (call : Json) : Prog Json := do
+  let ws := Twin.callArg call 0
   let rel := str (Twin.callArg call 1)
   let oldString := str (Twin.callArg call 2)
   let newString := str (Twin.callArg call 3)
   let replaceAll := truthy (Twin.callArg call 4)
   if oldString.isEmpty then toolError "Error: old_string must not be empty"
   if oldString == newString then toolError "Error: old_string and new_string are identical"
-  let q := str (← Prog.effect "shellQuote" [toJson s!"./{rel}"])
-  let quotedRel := str (← Prog.effect "shellQuote" [toJson rel])
-  let read ← Prog.effect "run"
-    [toJson (s!"if [ ! -f {q} ]; then printf 'Error: file not found: %s\\n' {quotedRel} >&2; " ++
-      s!"exit 1; fi; base64 -w0 {q}")]
-  if !truthy (field read "ok") then toolError (shellFailure read)
-  if truthy (field read "truncated") then
-    toolError s!"Error: {rel} is too large to edit here; rewrite it with write"
-  let bytes := base64Decode (jsTrim (str (field read "stdout")))
-  let some data := String.fromUTF8? (ByteArray.mk bytes.toArray)
-    | Prog.unsupported "file is not valid UTF-8, which Buffer.toString replaces lossily"
+  let _ ← Prog.effect "workspaceDisk" [field (field ws "config") "storage", field ws "namespace"]
+  let read ← Prog.effect "disk.readVersioned" [toJson rel, toJson (25 * 1024 * 1024 : Nat)]
+  if read == .null then
+    return ← Prog.effect "toolError" [toJson s!"Error: file not found: {rel}"]
+  let some data := String.fromUTF8? (ByteArray.mk (base64Decode (str (field (field read "bytes") "$bytes"))).toArray)
+    | Prog.unsupported "file is not valid UTF-8, which TextDecoder replaces lossily"
   let count := (data.splitOn oldString).length - 1
   if count == 0 then toolError s!"Error: old_string not found in {rel}"
   if !replaceAll && count > 1 then
@@ -154,10 +145,17 @@ private def editOnShell (call : Json) : Prog Json := do
   let updated :=
     if replaceAll then newString.intercalate (data.splitOn oldString)
     else replaceFirst data oldString newString
-  let encoded ← Prog.effect "toBase64" [toJson updated]
-  let quoted := str (← Prog.effect "shellQuote" [encoded])
-  let wrote ← Prog.effect "run" [toJson s!"printf '%s' {quoted} | base64 -d > {q}"]
-  if !truthy (field wrote "ok") then toolError (shellFailure wrote)
+  match ← Prog.attempt "disk.write" [toJson rel, toJson updated,
+      obj [("mode", toJson "keep"), ("ifVersion", field read "version")]] with
+  | .ok _ => pure ()
+  | .threw error _ =>
+    -- `ByeolChangedError`: the only refusal with this message.
+    if str (field (field error "$error") "message") ==
+        "the file changed since it was read; read it again and retry" then
+      let message ← Prog.effect "changedMessage" [toJson rel]
+      let _ ← Prog.effect "toolError" [message]
+    return ← Prog.fail error
+  | .pending => return ← Prog.unsupported "a write that never settled"
   let replacements := if replaceAll then count else 1
   let plural := if replacements == 1 then "" else "s"
   return toJson s!"Edited {rel} ({replacements} replacement{plural})"
@@ -507,19 +505,6 @@ private def deleteS3Object (call : Json) : Prog Json := do
   let _ ← Prog.effect "awsClient(access).send" [command]
   return undef
 
-/-- `ensureS3DirectoryMarkers`. -/
-private def ensureS3DirectoryMarkers (call : Json) : Prog Json := do
-  let parts := (str (Twin.callArg call 1)).splitOn "/" |>.filter (!·.isEmpty)
-  let mut prefix_ := ""
-  for part in parts.dropLast do
-    prefix_ := if prefix_.isEmpty then part else s!"{prefix_}/{part}"
-    let metadata ← Prog.effect "posixMetadata" [toJson "directory"]
-    let _ ← Prog.effect "putS3Object"
-      [Twin.callArg call 0, toJson s!"{prefix_}/", toJson "",
-       Json.mkObj
-         [("contentType", toJson "application/x-directory"), ("metadata", metadata)]]
-  return undef
-
 /-- `headS3Object`. -/
 private def headS3Object (call : Json) : Prog Json :=
   Prog.catchFail
@@ -609,12 +594,6 @@ private def readS3Text (call : Json) : Prog Json := do
   let _ ← Prog.effect "readS3Body"
     [Twin.callArg call 0, Twin.callArg call 1, Twin.callArg call 2, Twin.callArg call 3]
   Prog.effect "body.transformToString"
-
-/-- `s3ObjectExists`. -/
-private def s3ObjectExists (call : Json) : Prog Json := logged do
-  let head ← Prog.effect "headS3Object"
-    [Twin.callArg call 0, Twin.callArg call 1, Twin.callArg call 2]
-  return toJson (head != .null)
 
 /-- JavaScript's `length` of a string: UTF-16 code units. -/
 private def utf16Length (text : String) : Nat :=
@@ -753,7 +732,7 @@ private def store : String := sandboxDir ++ "instance-store.ts#"
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
-  [Twin.traced (core ++ "harness/tools/edit.tool.ts#editOnShell") editOnShell,
+  [Twin.traced (core ++ "harness/tools/edit.tool.ts#editOnDisk") editOnDisk,
    Twin.traced (core ++ "shared/sandbox-snapshot-builds.ts#refreshBuildingSnapshots")
      refreshBuildingSnapshots,
    Twin.traced (core ++ "shared/sandbox-sizes.ts#resolveSandboxSpecs") resolveSandboxSpecs,
@@ -773,12 +752,10 @@ def twins : List Spec.Twin :=
    Twin.traced (s3 ++ "posixMetadata") posixMetadata,
    Twin.traced (s3 ++ "copyS3Object") copyS3Object,
    Twin.traced (s3 ++ "deleteS3Object") deleteS3Object,
-   Twin.traced (s3 ++ "ensureS3DirectoryMarkers") ensureS3DirectoryMarkers,
    Twin.traced (s3 ++ "headS3Object") headS3Object,
    Twin.traced (s3 ++ "listS3Prefix") (fun call => logged (listPages call maxPages undef [])),
    Twin.traced (s3 ++ "putS3ObjectUrl") putS3ObjectUrl,
    Twin.traced (s3 ++ "readS3Text") readS3Text,
-   Twin.traced (s3 ++ "s3ObjectExists") s3ObjectExists,
    Twin.traced (s3 ++ "writeS3Object") writeS3Object,
    Twin.traced (s3 ++ "putS3Object") putS3Object,
    Twin.traced (instances ++ "setSandboxInstanceSpecs") setSandboxInstanceSpecs,

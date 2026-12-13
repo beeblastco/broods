@@ -4,6 +4,7 @@ import { WorkdirSandboxExecutor } from "../../../../apps/core/src/harness/sandbo
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
 import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
+import { startFakeByeol } from "../../../../apps/core/tests/helpers/byeol.ts";
 
 type Spy = { mockRestore: () => void };
 
@@ -16,6 +17,7 @@ let createStatus = 201;
 let getStatus = 200;
 let deleteStatus = 200;
 let createdBodies: Array<Record<string, unknown>> = [];
+let execBodies: Array<Record<string, unknown>> = [];
 let getState = "running";
 let execExit = 0;
 let snapshotBody: Record<string, unknown> = {};
@@ -47,6 +49,8 @@ async function fakeFetch(
   url: string | URL,
   init?: RequestInit,
 ): Promise<Response> {
+  const byeolUrl = process.env.BYEOL_URL;
+  if (byeolUrl && String(url).startsWith(byeolUrl)) return realFetch(url, init);
   const path = String(url).replace(/^https?:\/\/[^/]+/, "");
   const method = (init?.method ?? "GET").toUpperCase();
   calls.push(`${method} ${path}`);
@@ -65,6 +69,10 @@ async function fakeFetch(
       : reply({ error: { code: "x", message: "lookup failed" } }, getStatus);
   }
   if (method === "POST" && path.endsWith("/exec")) {
+    execBodies.push(
+      JSON.parse(init?.body as string) as Record<string, unknown>,
+    );
+
     return reply({
       exit_code: execExit,
       stdout: execOutputs.shift() ?? "ok\n",
@@ -116,6 +124,7 @@ beforeEach((): void => {
   getStatus = 200;
   deleteStatus = 200;
   createdBodies = [];
+  execBodies = [];
   getState = "running";
   execExit = 0;
   snapshotBody = {};
@@ -267,46 +276,59 @@ describe("workdir release", () => {
   });
 });
 
-describe("workdir S3 secrets", () => {
-  const withNames = (names: unknown): WorkdirSandboxExecutor =>
+describe("workdir workspace mount", () => {
+  const run = (): ReturnType<WorkdirSandboxExecutor["run"]> =>
     new WorkdirSandboxExecutor(
-      config({
-        persistent: false,
-        options: {
-          workdirUrl: "https://workdir.test",
-          apiKey: "k",
-          mountAwsS3Buckets: true,
-          workspaceBucketName: "bkt",
-          s3SecretNames: names,
-        },
-      }),
-    );
-  const run = (
-    executor: WorkdirSandboxExecutor,
-  ): ReturnType<WorkdirSandboxExecutor["run"]> =>
-    executor.run({
+      config({ persistent: false, network: { mode: "deny-all" } }),
+    ).run({
       code: "ls",
       namespace: "ns-1",
+      workspaceRoot: "/mnt/workspaces",
       timeoutSeconds: 30,
       outputLimitBytes: 1024,
     });
 
-  test("names only the usable secrets the account configured", async (): Promise<void> => {
-    await run(withNames(["MY_KEY", "  ", 5, "MY_SECRET"]));
+  test("mounts in its own exec, so only that exec carries the token", async (): Promise<void> => {
+    const byeol = startFakeByeol();
+    try {
+      await run();
 
-    expect(
-      (createdBodies[0]?.startup as { secrets: string[] }).secrets,
-    ).toEqual(["MY_KEY", "MY_SECRET"]);
+      expect(createdBodies[0]?.startup).toEqual({
+        network: { egress: "allowlist", allow: ["127.0.0.1/32"] },
+      });
+      const [mount, command] = execBodies;
+      expect(String(mount?.cmd)).toContain("byeol mount --server");
+      expect(JSON.stringify(mount)).toContain("BYEOL_TOKEN");
+      expect(JSON.stringify(command)).not.toContain("BYEOL_TOKEN");
+      expect(byeol.disks.has("ns-1")).toBe(true);
+    } finally {
+      byeol.stop();
+      clearByeolEnv();
+    }
   });
 
-  test("falls back to the default names when none are usable", async (): Promise<void> => {
-    await run(withNames(["  "]));
-
-    expect(
-      (createdBodies[0]?.startup as { secrets: string[] }).secrets,
-    ).toEqual(["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]);
+  test("a failed mount reports what it printed", async (): Promise<void> => {
+    const byeol = startFakeByeol();
+    execExit = 3;
+    try {
+      await expect(run()).rejects.toThrow("launch refused");
+      expect(execBodies).toHaveLength(1);
+    } finally {
+      byeol.stop();
+      clearByeolEnv();
+    }
   });
 });
+
+function clearByeolEnv(): void {
+  for (const name of [
+    "BYEOL_URL",
+    "BYEOL_ADMIN_SECRET",
+    "BYEOL_TOKEN_SECRET",
+    "BYEOL_MOUNT_ADDRESS",
+  ])
+    delete process.env[name];
+}
 
 describe("workdir reserved sandbox edge cases", () => {
   const executor = (

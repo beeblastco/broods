@@ -1,4 +1,3 @@
-import { posix } from "node:path";
 import { ClientError } from "@broods/convex/model/clientError";
 import {
   Client,
@@ -38,13 +37,13 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  type ResolvedS3Mount,
-  executorS3Context,
-  freshMountScript,
-  mountRoleArn,
-  resolveS3Mount,
-  resolveS3MountIdentity,
-} from "./s3-mount.ts";
+  byeolDrainAllScript,
+  byeolMount,
+  byeolMountHost,
+  revokeSandboxTokens,
+  withDrain,
+} from "./byeol-mount.ts";
+import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -78,7 +77,6 @@ import {
 } from "./utils.ts";
 
 const DEFAULT_WORKSPACE_ROOT = "/mnt/workspaces";
-const DEFAULT_S3_SECRET_NAMES = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
 
 // workdir answers an out-of-range auto_stop with a 400; clamp so a legal config still creates.
 const AUTO_STOP_MIN_SECONDS = 30;
@@ -183,13 +181,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
     const persistent = this.#persistent(request);
-    const execMount = this.#s3MountStrategy(request) === "exec";
-    const ephemeralMount =
-      execMount && !persistent
-        ? resolveS3Mount(executorS3Context(this.#config, request))
-        : undefined;
-    void ephemeralMount?.catch((): void => {});
-    const { sandbox, isFirstCreate } = await this.#acquireWithState(request);
+    const { sandbox } = await this.#acquireWithState(request);
     const endMeter = persistent
       ? undefined
       : meterEphemeralSandbox(
@@ -201,58 +193,57 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         );
 
     try {
-      if (execMount)
-        await this.#ensureS3Mount(
-          sandbox,
-          request,
-          isFirstCreate,
-          ephemeralMount,
+      return await withDrain(async (drainWith) => {
+        const drain = await this.#ensureMount(sandbox, request);
+        // The sandbox is deleted next, so what the mount holds must reach Byeol first.
+        if (!persistent && drain) drainWith(() => this.#drain(sandbox, drain));
+        if (persistent)
+          await this.#runLifecycle(
+            sandbox,
+            this.#workDir(sandboxReservationKey(request)!),
+          );
+        const cwd = request.namespace
+          ? workspacePath(request, this.#workspaceRoot())
+          : undefined;
+        // The workdir API has no exec timeout, so the command carries its own.
+        const execStartedAt = Date.now();
+        const result = await sandbox.exec(
+          `timeout -k 5 ${request.timeoutSeconds} bash -c ${shellQuote(request.code)}`,
+          {
+            ...(cwd ? { cwd: cwd } : {}),
+            env: mergeSandboxEnv(this.#config.envVars, {
+              principal: request.principal,
+            }),
+          },
         );
-      if (persistent)
-        await this.#runLifecycle(
-          sandbox,
-          this.#workDir(sandboxReservationKey(request)!),
+        const stdout = truncateText(
+          result.stdout ?? "",
+          request.outputLimitBytes,
         );
-      const cwd = request.namespace
-        ? workspacePath(request, this.#workspaceRoot())
-        : undefined;
-      // The workdir API has no exec timeout, so the command carries its own.
-      const execStartedAt = Date.now();
-      const result = await sandbox.exec(
-        `timeout -k 5 ${request.timeoutSeconds} bash -c ${shellQuote(request.code)}`,
-        {
-          ...(cwd ? { cwd: cwd } : {}),
-          env: mergeSandboxEnv(this.#config.envVars, {
-            principal: request.principal,
-          }),
-        },
-      );
-      const stdout = truncateText(
-        result.stdout ?? "",
-        request.outputLimitBytes,
-      );
-      const stderr = truncateText(
-        result.stderr ?? "",
-        request.outputLimitBytes,
-      );
+        const stderr = truncateText(
+          result.stderr ?? "",
+          request.outputLimitBytes,
+        );
 
-      // 124/137 are timeout's TERM/KILL, but before the deadline the command's own exit or an OOM.
-      const pastDeadline =
-        Date.now() - execStartedAt >= request.timeoutSeconds * 1000;
-      const timedOut =
-        pastDeadline && (result.exit_code === 124 || result.exit_code === 137);
+        // 124/137 are timeout's TERM/KILL; before the deadline, the command's own exit or an OOM.
+        const pastDeadline =
+          Date.now() - execStartedAt >= request.timeoutSeconds * 1000;
+        const timedOut =
+          pastDeadline &&
+          (result.exit_code === 124 || result.exit_code === 137);
 
-      return {
-        ok: result.exit_code === 0,
-        runtime: "bash",
-        exitCode: timedOut ? null : result.exit_code,
-        stdout: stdout.value,
-        stderr: stderr.value,
-        durationMs: Date.now() - startedAt,
-        truncated: stdout.truncated || stderr.truncated,
-        timedOut: timedOut,
-        provider: "sandbox",
-      };
+        return {
+          ok: result.exit_code === 0,
+          runtime: "bash",
+          exitCode: timedOut ? null : result.exit_code,
+          stdout: stdout.value,
+          stderr: stderr.value,
+          durationMs: Date.now() - startedAt,
+          truncated: stdout.truncated || stderr.truncated,
+          timedOut: timedOut,
+          provider: "sandbox",
+        };
+      });
     } finally {
       // Off the tool clock, but shutdown drains it: workdir has no TTL to reap a stranded VM.
       if (!persistent) {
@@ -267,6 +258,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             },
           ),
         );
+        waitUntil(revokeSandboxTokens(request.namespace, sandbox.id));
       }
     }
   }
@@ -275,9 +267,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     request: SandboxBackgroundRequest,
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
-    const { sandbox, isFirstCreate } = await this.#acquireWithState(request);
-    if (this.#s3MountStrategy(request) === "exec")
-      await this.#ensureS3Mount(sandbox, request, isFirstCreate);
+    const { sandbox } = await this.#acquireWithState(request);
+    await this.#ensureMount(sandbox, request);
     await this.#runLifecycle(sandbox, this.#workDir(ns));
     const jobId = request.jobId;
     const script = launchScript(
@@ -401,12 +392,22 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     if (!externalId) return;
     try {
       const sandbox = await this.#client.sandboxes.get(externalId);
+      const state = mapWorkdirState(sandbox.state);
+      if (state === "running")
+        await this.#drain(sandbox, byeolDrainAllScript()).catch(
+          (error: unknown): void => {
+            logWarn("workdir workspace drain before release failed", {
+              sandboxId: sandbox.id,
+              error: toErrorMessage(error),
+            });
+          },
+        );
       // workdir keeps the record of a deleted sandbox and refuses a second delete.
-      if (mapWorkdirState(sandbox.state) !== "terminating")
-        await sandbox.delete();
+      if (state !== "terminating") await sandbox.delete();
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
+    await revokeSandboxTokens(key, externalId);
     await deleteSandboxInstance(
       "sandbox",
       key,
@@ -453,20 +454,6 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     return `${this.#workspaceRoot()}/.fp-jobs/${reservationKey}`;
   }
 
-  // `exec` passes scoped credentials per call, which workdir's org-global secrets cannot hold.
-  // Keyed on namespace, not `storage`: a managed workspace carries no storage block.
-  #s3MountStrategy(request: {
-    namespace?: string;
-  }): "none" | "exec" | "declarative" {
-    if (!request.namespace && this.#options().mountAwsS3Buckets !== true)
-      return "none";
-
-    return this.#config.storage?.auth?.type === "r2" ||
-      mountRoleArn(this.#config.storage)
-      ? "exec"
-      : "declarative";
-  }
-
   #mountPath(request: { namespace?: string; workspaceRoot?: string }): string {
     const root = (request.workspaceRoot ?? this.#workspaceRoot()).replace(
       /\/+$/,
@@ -476,39 +463,14 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     return `${root}/${request.namespace}`;
   }
 
-  #s3Mounts(request: {
-    namespace?: string;
-    workspaceRoot?: string;
-  }): CreateOptions["mounts"] | undefined {
-    if (this.#s3MountStrategy(request) !== "declarative") return undefined;
-    const { bucket, prefix, region, endpoint } = resolveS3MountIdentity(
-      executorS3Context(this.#config, request),
-    );
-
-    return [
-      {
-        type: "s3",
-        bucket: bucket,
-        mount_path: this.#mountPath(request),
-        read_only: false,
-        ...(prefix ? { prefix: prefix } : {}),
-        ...(region ? { region: region } : {}),
-        ...(endpoint ? { endpoint: endpoint } : {}),
-      },
-    ];
-  }
-
   #createOptions(
     request: { namespace?: string; workspaceRoot?: string },
     persistent: boolean,
   ): CreateOptions {
     const options = this.#options();
-    const mounts = this.#s3Mounts(request);
-
     const startup: Record<string, unknown> = {};
-    const network = workdirNetwork(this.#config.network);
+    const network = workdirNetwork(this.#config.network, !!request.namespace);
     if (network) startup.network = network;
-    if (mounts) startup.secrets = s3SecretNames(options);
 
     const image = configString(this.#config.snapshot);
 
@@ -520,7 +482,6 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       ...(configString(options.imageVersion)
         ? { image_version: configString(options.imageVersion) }
         : {}),
-      ...(mounts ? { mounts: mounts } : {}),
       ...(options.docker === true ? { docker: { enabled: true } } : {}),
       ...(persistent
         ? {
@@ -752,83 +713,38 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  // Never the harness's own broad credentials: any code the agent runs could read them.
-  async #ensureS3Mount(
+  async #drain(sandbox: Sandbox, drain: string): Promise<void> {
+    const result = await sandbox.exec(drain);
+    if (result.exit_code !== 0)
+      throw new Error(
+        result.stderr || result.stdout || "workdir workspace drain failed",
+      );
+  }
+
+  // Its own exec, so the mount token never reaches the command's env. Answers the drain script.
+  async #ensureMount(
     sandbox: Sandbox,
     request: Pick<
       SandboxRunRequest,
       "namespace" | "workspaceRoot" | "metadata"
     >,
-    isFirstCreate: boolean,
-    minted?: Promise<ResolvedS3Mount>,
-  ): Promise<void> {
-    const context = executorS3Context(this.#config, request);
-    if (!isFirstCreate) {
-      const check = await sandbox.exec(
-        freshMountScript(
-          this.#mountPath(request),
-          Math.floor(Date.now() / 1000),
-        ),
-      );
-      if (check.exit_code === 0) return;
-    }
-    await this.#mountS3(
-      sandbox,
-      request,
-      await (minted ?? resolveS3Mount(context)),
+  ): Promise<string | undefined> {
+    if (!request.namespace) return undefined;
+    const mount = await byeolMount(
+      this.#config.storage,
+      request.namespace,
+      (): string => shellQuote(this.#mountPath(request)),
+      mountAttribution(this.#config, request),
+      sandbox.id,
     );
-  }
-
-  async #mountS3(
-    sandbox: Sandbox,
-    request: { namespace?: string; workspaceRoot?: string },
-    mount: ResolvedS3Mount,
-  ): Promise<void> {
-    if (!mount.credentials) {
-      throw new Error("workdir S3 assume-role mount resolved no credentials");
-    }
-    const mountPath = this.#mountPath(request);
-    const mountArgs = [
-      mount.bucket,
-      mountPath,
-      ...(mount.prefix ? ["--prefix", mount.prefix] : []),
-      "--allow-delete",
-      "--allow-overwrite",
-      ...(mount.region ? ["--region", mount.region] : []),
-      ...(mount.endpoint ? ["--endpoint-url", mount.endpoint] : []),
-    ]
-      .map(shellQuote)
-      .join(" ");
-    const quotedPath = shellQuote(mountPath);
-    const now = Math.floor(Date.now() / 1000);
-    const result = await sandbox.exec(
-      [
-        // Parallel calls after a resume would otherwise unmount each other's fresh mount.
-        // mkdir first: an agent-isolated namespace's parent folder may not exist yet.
-        `mkdir -p ${shellQuote(posix.dirname(mountPath))} && exec 9>${shellQuote(`${mountPath}.lock`)} && flock 9;`,
-        `if ! { ${freshMountScript(mountPath, now)}; }; then`,
-        `fusermount -u ${quotedPath} 2>/dev/null || umount -l ${quotedPath} 2>/dev/null;`,
-        `${clockScript()} 2>&1;`,
-        // 9>&-: the mount-s3 daemon would otherwise inherit the lock and hold it for good.
-        `mkdir -p ${quotedPath} && mount-s3 ${mountArgs} 9>&- && echo ${now} > "$stamp_file";`,
-        `fi`,
-      ].join("\n"),
-      {
-        env: {
-          ...mount.credentials,
-          // No IMDS in the guest; the AWS client would stall ~4s probing it on every mount.
-          AWS_EC2_METADATA_DISABLED: "true",
-          ...(mount.region
-            ? { AWS_REGION: mount.region, AWS_DEFAULT_REGION: mount.region }
-            : {}),
-        },
-      },
-    );
+    const result = await sandbox.exec(mount.script, { env: mount.env });
     if (result.exit_code !== 0) {
       throw new Error(
-        result.stderr || result.stdout || "workdir S3 workspace mount failed",
+        result.stderr || result.stdout || "workdir workspace mount failed",
       );
     }
+
+    return mount.drain;
   }
 }
 
@@ -903,18 +819,24 @@ function workdirClient(config: SandboxExecutorConfig): Client {
   return new Client(baseUrl, apiKey);
 }
 
+// A workspace sandbox always reaches the Byeol server it mounts from.
 function workdirNetwork(
   network: SandboxNetworkConfig | undefined,
+  mounts: boolean,
 ): Record<string, unknown> | undefined {
   if (!network) return undefined;
   if (network.mode === "allow-all") return { egress: "default" };
-  if (network.mode === "deny-all") return { egress: "none" };
+  const listed: Omit<SandboxNetworkConfig, "mode"> =
+    network.mode === "deny-all" ? {} : network;
+  const byeol = mounts ? byeolMountHost() : undefined;
+  const domains = [
+    ...(listed.allowDomains ?? []),
+    ...(byeol && !byeol.ip ? [byeol.host] : []),
+  ];
   const allow = [
-    ...(network.allowDomains ?? []).map((value) => ({
-      type: "domain",
-      value: value,
-    })),
-    ...(network.allowCidrs ?? []),
+    ...domains.map((value) => ({ type: "domain", value: value })),
+    ...(listed.allowCidrs ?? []),
+    ...(byeol?.ip ? [`${byeol.host}/32`] : []),
   ];
   if (allow.length === 0) return { egress: "none" };
 
@@ -942,7 +864,7 @@ function mapWorkdirState(state: unknown): SandboxInstanceInfo["state"] {
 }
 
 // A resumed guest's clock stays where it stopped and the image runs no time sync,
-// so S3 refuses every request mount-s3 signs with it (RequestTimeTooSkewed).
+// so every certificate and signed request it checks or makes is judged by a stale clock.
 // Best effort: a throw here would reach #acquireWithState, which deletes a "gone" sandbox.
 function resumeWithClock(sandbox: Sandbox): Promise<void> {
   const pending = resumesInFlight.get(sandbox.id);
@@ -976,16 +898,4 @@ function workdirRecordError(sandbox: Sandbox): string | undefined {
   const record = sandbox as unknown as { data?: { error?: unknown } };
 
   return configString(record.data?.error);
-}
-
-function s3SecretNames(options: Record<string, unknown>): string[] {
-  const names = options.s3SecretNames;
-  if (Array.isArray(names)) {
-    const list = names.filter(
-      (n): n is string => typeof n === "string" && n.trim().length > 0,
-    );
-    if (list.length > 0) return list;
-  }
-
-  return DEFAULT_S3_SECRET_NAMES;
 }

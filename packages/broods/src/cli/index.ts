@@ -159,7 +159,7 @@ const GLOBAL_OPTIONS = `Global options:
 
 const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
-  Ship      deploy  env  stage  github
+  Ship      deploy  env  stage  github  workspace
   Inspect   agent  runs  trace  audit  usage  whoami
   Account   login  logout  connect  disconnect  org  project  keys
   Tools     init  machine  mcp  update`;
@@ -531,6 +531,28 @@ Installs the newest published broods of the major you are running, with the
 package manager that installed it (bun or npm, or the one a project's lockfile
 names: bun, pnpm or yarn). Global installs are replaced in place; inside a
 project the dependency is upgraded instead. A new major is only announced.`,
+  workspace: `Usage: broods workspace checkpoint <list|create|delete|restore|changes> <workspace> [name]
+       broods workspace fork <workspace> <checkpoint> [name]
+
+A checkpoint keeps a workspace's files as they were, so you can see what
+changed since and put them back. <workspace> is a workspace id or name. A
+workspace in your own bucket has no checkpoints.
+
+Subcommands:
+  checkpoint list <workspace>            Checkpoints, newest first, and how many mounts write now
+  checkpoint create <workspace> [name]   Checkpoint the files now (default name checkpoint-<UTC time>)
+  checkpoint changes <workspace> <name>  Paths added (A), changed (M) or deleted (D) since <name>
+  checkpoint restore <workspace> <name>  Checkpoint the files now, then put them back as <name> holds them
+  checkpoint delete <workspace> <name>   Delete a checkpoint
+  fork <workspace> <checkpoint> [name]   A new workspace with the same config, its files as <checkpoint> holds them
+                                         (default name <workspace>-<checkpoint>)
+
+Options:
+  --to <name>           With changes: up to this checkpoint instead of now
+  --yes                 Skip the restore and delete confirmation
+  --json                Print the result as JSON
+
+${GLOBAL_OPTIONS}`,
   whoami: `Usage: broods whoami [options]
 
 Shows the login, server, org, plan, project and stage the next command uses.
@@ -664,6 +686,10 @@ async function main(): Promise<void> {
       return;
     case "mcp":
       await mcp();
+
+      return;
+    case "workspace":
+      await workspaceCommand(args);
 
       return;
     case "update":
@@ -3169,6 +3195,138 @@ async function keysCommand(args: string[]): Promise<void> {
     `Key ${key.name} for ${key.project}/${key.stage}, expires ${key.expiresAt}. Shown once:`,
   );
   console.log(key.token);
+}
+
+async function workspaceCommand(args: string[]): Promise<void> {
+  if (positionalArgs(args)[0] === "fork")
+    return await workspaceForkCommand(args);
+  const [group, subcommand, needle, name] = positionalArgs(args);
+  if (group !== "checkpoint" || !subcommand) {
+    console.log(renderCommandHelp("workspace", args));
+
+    return;
+  }
+  if (!needle)
+    throw new Error(`Missing workspace.\n\n${commandHelp("workspace")}`);
+  const client = await accountClient(args);
+  const workspaceId = await findWorkspaceId(client, needle);
+  const json = hasFlag(args, "--json");
+  const print = (value: unknown, line: string): void =>
+    console.log(json ? JSON.stringify(value, null, 2) : line);
+
+  if (subcommand === "list" || subcommand === "ls") {
+    const listed = await client.listWorkspaceCheckpoints(workspaceId);
+    const lines = listed.checkpoints.map(
+      (checkpoint): string => `${checkpoint.createdAt}  ${checkpoint.name}`,
+    );
+    print(
+      listed,
+      [
+        `${listed.writers} writer(s) on live`,
+        ...(lines.length > 0 ? lines : ["No checkpoints yet."]),
+      ].join("\n"),
+    );
+
+    return;
+  }
+  if (subcommand === "create") {
+    const checkpoint = await client.createWorkspaceCheckpoint(
+      workspaceId,
+      name,
+    );
+    print(checkpoint, `Created checkpoint ${checkpoint.name}`);
+
+    return;
+  }
+  if (!name)
+    throw new Error(`Missing checkpoint name.\n\n${commandHelp("workspace")}`);
+  if (subcommand === "changes") {
+    const to = optionValue(args, "--to");
+    const diff = await client.listWorkspaceChanges(
+      workspaceId,
+      name,
+      to ? { to: to } : {},
+    );
+    const letter = { added: "A", changed: "M", removed: "D" } as const;
+    const lines = diff.changes
+      .filter((entry): boolean => entry.kind !== "dir")
+      .map((entry): string => `${letter[entry.change]} ${entry.path}`);
+    print(
+      diff,
+      [
+        ...(lines.length > 0 ? lines : [`No changes since ${name}.`]),
+        ...(diff.truncated ? ["(the list stopped at 100,000 paths)"] : []),
+      ].join("\n"),
+    );
+
+    return;
+  }
+  if (subcommand !== "restore" && subcommand !== "delete")
+    throw new Error(
+      `Unknown workspace checkpoint subcommand: ${subcommand}\n\n${commandHelp("workspace")}`,
+    );
+  const question =
+    subcommand === "restore"
+      ? `Put the workspace back as ${name} holds it? The files now are checkpointed first.`
+      : `Delete checkpoint ${name}?`;
+  if (!hasFlag(args, "--yes") && !(await promptConfirm(question))) {
+    console.log("Left it alone. Pass --yes to skip this prompt.");
+
+    return;
+  }
+  if (subcommand === "restore") {
+    const restored = await client.restoreWorkspaceCheckpoint(workspaceId, name);
+    print(
+      restored,
+      `Restored ${restored.restored}. The files before it are checkpoint ${restored.savedAs}.`,
+    );
+
+    return;
+  }
+  const deleted = await client.deleteWorkspaceCheckpoint(workspaceId, name);
+  if (!deleted) throw new Error(`No checkpoint named ${name}.`);
+  print({ deleted: deleted }, `Deleted checkpoint ${name}`);
+}
+
+async function workspaceForkCommand(args: string[]): Promise<void> {
+  const [, needle, checkpoint, name] = positionalArgs(args);
+  if (!needle || !checkpoint)
+    throw new Error(
+      `Missing workspace or checkpoint.\n\n${commandHelp("workspace")}`,
+    );
+  const client = await accountClient(args);
+  const fork = await client.forkWorkspaceCheckpoint(
+    await findWorkspaceId(client, needle),
+    checkpoint,
+    name ? { name: name } : {},
+  );
+  console.log(
+    hasFlag(args, "--json")
+      ? JSON.stringify(fork, null, 2)
+      : `Forked ${needle} at ${checkpoint} as ${fork.workspace.name} (${fork.workspace.workspaceId})`,
+  );
+}
+
+// An id, or a name only one of the account's workspaces has.
+async function findWorkspaceId(
+  client: BroodsAccountClient,
+  needle: string,
+): Promise<string> {
+  const workspaces = await client.listWorkspaces();
+  if (workspaces.some((workspace): boolean => workspace.workspaceId === needle))
+    return needle;
+  const named = workspaces.filter(
+    (workspace): boolean => workspace.name === needle,
+  );
+  if (named.length === 1 && named[0]) return named[0].workspaceId;
+  if (named.length > 1)
+    throw new Error(
+      `${named.length} workspaces are named ${needle}. Pass one id: ${named.map((workspace): string => workspace.workspaceId).join(", ")}.`,
+    );
+
+  throw new Error(
+    `No workspace ${needle}. Existing: ${workspaces.map((workspace): string => `${workspace.name} (${workspace.workspaceId})`).join(", ") || "none"}.`,
+  );
 }
 
 function expirySeconds(value: string): number {

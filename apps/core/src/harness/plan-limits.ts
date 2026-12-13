@@ -120,6 +120,17 @@ export async function assertSandboxBudget(accountId: string): Promise<void> {
 }
 
 // 402, not 429 or 403, for a budget: waiting a minute will not help and the key is fine.
+/** The bytes one managed workspace disk may hold: the plan's storage cap. Undefined unpriced. */
+export async function workspaceDiskByteLimit(
+  accountId: string,
+): Promise<number | undefined> {
+  const status = await budgetFor(accountId);
+
+  return status
+    ? PLAN_LIMITS[status.plan].caps.storageGb * 1_000_000_000
+    : undefined;
+}
+
 export function planRefusalResponse(refusal: PlanRefusal): Response {
   if (refusal.kind === "budget") {
     return errorResponse(402, refusal.message, { code: BUDGET_EXHAUSTED });

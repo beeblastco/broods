@@ -22,15 +22,19 @@ def platformWorkerProviders : List String := ["cloudflare", "worker"]
 
 def snapshotProviders : List String := ["sandbox", "lambda", "daytona", "e2b", "vercel"]
 
-def mountFlagProviders : List String := ["daytona", "sandbox"]
-
 def platformOptionKeys : List String := ["reservationKey", "workspaceRoot"]
 
 /-- `BOOT_HINT`. -/
 def bootHint : String := "set config.snapshot to pick what the sandbox boots from"
 
-/-- `RETIRED_OPTIONS[provider]`: each retired key with its hint, in `Object.entries` order. -/
+/-- `MOUNT_HINT`. -/
+def mountHint : String := "workspaces mount through the deployment's Byeol server"
+
+/-- `RETIRED_MOUNT_OPTIONS` then `RETIRED_OPTIONS[provider]`, in `Object.entries` order. -/
 def retiredOptions (provider : String) : List (String × String) :=
+  [("mountAwsS3Buckets", mountHint), ("s3Endpoint", mountHint)] ++ providerRetiredOptions provider
+
+where providerRetiredOptions (provider : String) : List (String × String) :=
   match provider with
   | "daytona" =>
     [("snapshot", bootHint),
@@ -329,17 +333,8 @@ def validateProviderOptions (provider : String) (options snapshot : Json) : R Un
   if has options "networkId" then
     let _ ← requireString (get options "networkId") "config.options.networkId"
     if provider != "vercel" then fail "config.options.networkId is only supported by the vercel provider"
-  if has options "mountAwsS3Buckets" then
-    match get options "mountAwsS3Buckets" with
-    | .bool _ => pure ()
-    | _ => fail "config.options.mountAwsS3Buckets must be a boolean"
-    if !mountFlagProviders.contains provider then
-      fail s!"config.options.mountAwsS3Buckets is only read by the daytona and sandbox providers, not {provider}; lambda and vercel mount any attached workspace without it"
   if provider == "machine" && has options "cwd" then
     let _ ← requireString (get options "cwd") "config.options.cwd"
-  if has options "s3Endpoint" then
-    let endpoint ← requireString (get options "s3Endpoint") "config.options.s3Endpoint"
-    assertStorageEndpoint endpoint "config.options.s3Endpoint"
   assertNoRetiredOptions provider options
   if provider == "daytona" then
     let image ← optionalString (opt options "image") "config.options.image"
@@ -597,11 +592,6 @@ def normalizeUpdateInput (normalize : Json → R Json) (existing value : Json) :
     | none => none
   pure (objOf [("name", name), ("description", description), ("config", some config)])
 
-/-- sandboxProviders.ts `supportsS3WorkspaceMount`. -/
-def supportsS3WorkspaceMount (provider : String) (options : Json) : Bool :=
-  ["lambda", "sandbox", "vercel"].contains provider ||
-    (provider == "daytona" && get options "mountAwsS3Buckets" == .bool true)
-
 /-- A provider argument as a string, or a stop. -/
 def providerArg (value : Json) : R String :=
   match value with
@@ -701,8 +691,6 @@ def sandboxRulesTwins : List Spec.Twin :=
       if truthy (get row "projectId") && truthy (get row "stageId") then
         pure (Json.mkObj [("projectId", get row "projectId"), ("stageId", get row "stageId")])
       else pure (.str "account"),
-    twin "packages/convex/model/sandboxProviders.ts#supportsS3WorkspaceMount" fun args => do
-      pure (.bool (supportsS3WorkspaceMount (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1))),
     twin "packages/convex/model/workspaceRules.ts#assertStorageEndpoint" fun args => do
       match Spec.Twin.arg args 0, Spec.Twin.arg args 1 with
       | .str value, .str label =>

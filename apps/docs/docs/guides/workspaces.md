@@ -1,18 +1,15 @@
 # Workspaces
 
-A workspace is a persistent folder of files. It lives in object storage, and each run mounts it into a sandbox. Everything the agent writes there survives the sandbox, including notes, generated files, `memory/` and staged skills. Agents that attach the same workspace share the same files.
+A workspace is a persistent folder of files. It lives on your deployment's file server, and each run mounts it into a sandbox as a normal folder. Everything the agent writes there survives the sandbox, including notes, generated files, `memory/` and staged skills. Agents, people and the API that use the same workspace share the same files, live.
 
 A workspace alone stores files. The agent needs a [sandbox](sandboxes/index.md) to mount it with full read and write tools; without one it can only read.
 
 ```ts title="broods/index.ts"
 import { defineAgent, defineSandbox, defineWorkspace } from "broods";
 
-export const box = defineSandbox({ name: "box", provider: "lambda" });
+export const box = defineSandbox({ name: "box", provider: "sandbox" });
 
-export const notes = defineWorkspace({
-  name: "notes",
-  storage: { provider: "s3" }, // the default, may be omitted
-});
+export const notes = defineWorkspace({ name: "notes" });
 
 export const myAgent = defineAgent({
   name: "my-agent",
@@ -35,22 +32,22 @@ workspaces: [
 ],
 ```
 
-| Entry                | Effective sandbox                                                        |
-| -------------------- | ------------------------------------------------------------------------ |
-| bare workspace       | the agent's first sandbox, or read-only when the agent has none          |
-| `sandbox: <sandbox>` | that sandbox, with its own `permissionMode`                              |
-| `sandbox: null`      | none. Reads go straight to storage. Cheapest, but they lag recent writes |
+| Entry                | Effective sandbox                                               |
+| -------------------- | --------------------------------------------------------------- |
+| bare workspace       | the agent's first sandbox, or read-only when the agent has none |
+| `sandbox: <sandbox>` | that sandbox, with its own `permissionMode`                     |
+| `sandbox: null`      | none. Reads go straight to the file server, with no cold start  |
 
 That lets one agent give different workspaces different sandboxes and approval rules, lets two agents reach one workspace through their own sandboxes, and makes a workspace read-only.
 
 ### Tools per workspace
 
-| Effective sandbox     | Tools                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------- |
-| a sandbox             | `read`, `write`, `edit`, `glob`, `grep`, `bash`, `memory_save`, `memory_delete` (memory on) |
-| none                  | `read` and `glob` through a read-only mount, which sees writes at once                      |
-| none, `sandbox: null` | `read` and `glob` straight from storage, no cold start, reads can lag                       |
-| none, your own bucket | `read` and `glob` straight from storage, reads can lag                                      |
+| Effective sandbox | Tools                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------- |
+| a sandbox         | `read`, `write`, `edit`, `glob`, `grep`, `bash`, `memory_save`, `memory_delete` (memory on) |
+| none              | `read` and `glob`, straight from the file server, which sees every write at once            |
+
+A workspace mounts on a `machine`, `sandbox`, `daytona`, `vercel`, `worker` or `lambda` sandbox. An `e2b`, `cloudflare` or `custom` sandbox cannot hold one yet: deploying an agent that puts a workspace there is refused, so give the workspace one of the six, or `sandbox: null`.
 
 | Agent has                | Tools                                                              |
 | ------------------------ | ------------------------------------------------------------------ |
@@ -72,25 +69,14 @@ It matters whether the workspace's sandbox is the agent's own first sandbox:
 
 The refusal exists because the workspace is the only storage that outlives a sandbox. `sandboxes: [a, b]` with a workspace on `b` is rejected, since `b` would be reachable both with and without the mount.
 
-### Disk workspaces
+### Shared live
 
-`storage: { provider: "disk" }` keeps a workspace's files on its sandbox's own disk instead of a bucket. It needs a persistent `worker` sandbox: no mount and no container, so every file tool answers in a fraction of a second.
+Every mount of a workspace, the dashboard and the files API read and write the same files at once. Two agents working in one workspace, or an agent and a person, see each other's changes within seconds, with no sync step and no last-write-wins copy.
 
-```ts
-export const disk = defineSandbox({
-  name: "disk",
-  provider: "worker",
-  persistent: true,
-});
-export const project = defineWorkspace({
-  name: "project",
-  storage: { provider: "disk" },
-});
-```
-
-- Each workspace folder, partition and user conversation is its own disk, up to 24 MiB.
-- `read`, `write`, `edit`, `glob`, `grep` and `bash` all work. `edit` and `glob` read the file out and compute in Broods, since the shell has no `node`.
-- There is no bucket behind it: download links and the workspace files API read nothing, and the memory harness (`memory_save`, `memory_delete` and its prompt) is off. Reach a user's files with [`GET` and `PUT .../files`](../reference/http-api.md#a-users-conversation-files) on the agent's URL, with the runtime key and that user's token.
+- An upload, rename or delete made while a sandbox has the workspace mounted shows up in the mount within seconds, and what the agent writes shows up in the dashboard the same way. If a mount does not share the files within 45 seconds, the change answers 503: retry it.
+- `mv`, `sed -i` and `>>` work on workspace files.
+- A folder made through the dashboard or the API takes the owner and mode of the folder it is made in, so the agent can add and remove files there too.
+- A sandbox image needs the `byeol` binary and `fusermount3` on its `PATH`, and FUSE. On a `machine` that is your computer (Linux); see the [sandbox providers](sandboxes/providers.md) for the others.
 
 ## Partitioning
 
@@ -138,7 +124,7 @@ A new child folder starts empty. Files at the root are not copied in. A [channel
 
 ### Per agent
 
-`partitioned: "agent"` splits the workspace by agent instead of by conversation. Every agent that attaches it gets its own folder under `agent/`, with its own sandbox, S3 prefix and mount credentials, so two agents on one workspace cannot read each other's files. It needs no `partition` on the connections, and every conversation of one agent shares that agent's folder.
+`partitioned: "agent"` splits the workspace by agent instead of by conversation. Every agent that attaches it gets its own folder under `agent/`, with its own sandbox and mount, so two agents on one workspace cannot read each other's files. It needs no `partition` on the connections, and every conversation of one agent shares that agent's folder.
 
 ```ts
 export const scratch = defineWorkspace({
@@ -154,11 +140,11 @@ export const scratch = defineWorkspace({
 | GitHub issue or pull request                                                                                | closed                    | yes            |
 | Slack, Discord, Telegram, Pancake, Zalo, Linear, WhatsApp, Teams, Google Chat, Twilio, Messenger, Instagram | never, threads do not end | no             |
 
-Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, so prune them from the dashboard Files view or the files API, or use `shared` there.
+Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The dashboard Files view and the files API show the workspace root, not the child folders.
 
 ## Bring your own bucket
 
-A workspace can live in an S3 bucket you own. Your bucket needs your credentials:
+A workspace can keep its files in an S3 bucket you own, as plain objects your other tools can read. Sandboxes still mount it through the file server, which reaches your bucket with your credentials, so sharing works the same. Your bucket needs your credentials:
 
 ```ts
 export const notes = defineWorkspace({
@@ -167,7 +153,7 @@ export const notes = defineWorkspace({
     provider: "s3",
     bucket: "acme-workspaces",
     region: "us-west-2",
-    prefix: "agents/", // required, the mount is scoped to bucket/prefix/
+    prefix: "agents/", // required, the files live under bucket/prefix/
     auth: {
       type: "assumeRole",
       roleArn: "arn:aws:iam::111122223333:role/broods-mount",
@@ -176,11 +162,11 @@ export const notes = defineWorkspace({
 });
 ```
 
-| `auth.type`        | Credentials                         | Use                      |
-| ------------------ | ----------------------------------- | ------------------------ |
-| `managed`, default | the platform's role                 | the managed bucket only  |
-| `assumeRole`       | your IAM role, assumed for each run | an AWS `bucket`          |
-| `r2`               | your R2 API token, from env vars    | a Cloudflare R2 `bucket` |
+| `auth.type`        | Credentials                         | Use                        |
+| ------------------ | ----------------------------------- | -------------------------- |
+| `managed`, default | none                                | the deployment's own disks |
+| `assumeRole`       | your IAM role, assumed for each run | an AWS `bucket`            |
+| `r2`               | your R2 API token, from env vars    | a Cloudflare R2 `bucket`   |
 
 A workspace with `bucket` is rejected unless:
 
@@ -188,7 +174,7 @@ A workspace with `bucket` is rejected unless:
 - `bucket` is not one of the platform's own buckets.
 - `endpoint`, if set, is a public `https` URL. Other S3-compatible stores keep `provider: "s3"` and change `endpoint`.
 
-With `assumeRole`, the platform assumes your role for each run and narrows the session to `bucket/prefix*`, so code in the sandbox only ever holds credentials for that prefix. No access keys are stored. Static access keys for MinIO and other stores are not supported. `deny-all` sandboxes cannot reach your bucket; use `allow-all`.
+With `assumeRole`, the platform assumes your role and narrows the session to `bucket/prefix*`, and only the file server holds those credentials, renewed before they expire. Code in a sandbox never sees them, and a `deny-all` sandbox works, since it only dials the file server. No access keys are stored. Static access keys for MinIO and other stores are not supported. Deleting the workspace leaves its files in your bucket. With `isolation`, each agent's, user's or conversation's folder under the prefix belongs to it alone: sandboxes mounting the shared workspace no longer see it, while the Files tab and the files API still list it at its path. A workspace's storage (bucket, prefix, endpoint, region, or your bucket instead of the managed one) cannot change after it is created: a change is refused with 409. Create a new workspace for new storage; files are not moved.
 
 ### Trusting Broods
 
@@ -228,7 +214,7 @@ Workspaces created before Broods assigned the id used the `externalId` you chose
 1. Read your id as above and put it in each role's trust policy, replacing any `sts:ExternalId` you set yourself.
 2. Drop `externalId` from each workspace's `auth`: remove it from your `defineWorkspace` and deploy, send `"externalId": null` in a `PATCH /v1/workspaces/{workspaceId}`, or press **Remove** in the dashboard.
 
-Until the trust policy names the new id, mounts and file reads of that workspace fail. A workspace still storing `externalId` is rejected on its next save and its files cannot be browsed from the dashboard. R2 workspaces and the managed bucket are not affected.
+Until the trust policy names the new id, every use of that workspace's files fails. A workspace still storing `externalId` is rejected on its next save and its files cannot be browsed from the dashboard. R2 workspaces and the managed bucket are not affected.
 
 :::
 
@@ -260,13 +246,13 @@ broods env set R2_ACCESS_KEY_ID
 broods env set R2_SECRET_ACCESS_KEY
 ```
 
-Over the API, write the keys as `"${R2_ACCESS_KEY_ID}"` references to account env vars set under `/v1/env`. A literal key is rejected, and so is any endpoint other than `https://<32-character account id>.r2.cloudflarestorage.com` (the `eu` and `fedramp` jurisdiction hosts work too). Leave `region` unset or `auto`. Only the two keys take `env()`. For each run the config plane signs R2 [temporary credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/) that last one hour and only reach `bucket/prefix`. The token's own keys never enter a sandbox. Revoking the token stops every credential minted from it. An env var the keys reference cannot be deleted while the workspace uses it.
+Over the API, write the keys as `"${R2_ACCESS_KEY_ID}"` references to account env vars set under `/v1/env`. A literal key is rejected, and so is any endpoint other than `https://<32-character account id>.r2.cloudflarestorage.com` (the `eu` and `fedramp` jurisdiction hosts work too). Leave `region` unset or `auto`. Only the two keys take `env()`. The config plane signs R2 [temporary credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/) that last one hour and only reach `bucket/prefix`, and hands them to the file server. The token's own keys never enter a sandbox. Revoking the token stops every credential minted from it. An env var the keys reference cannot be deleted while the workspace uses it.
 
 These rules are checked when you save and again whenever the storage is used, so a workspace saved before a rule existed fails with the same error until you fix it.
 
 ## Files and sharing
 
-The dashboard Files tab lists, previews, uploads, renames and deletes the same files the agent mounts. Selecting a file previews it below the tree, and Enter keeps it open as a tab so several files can be reviewed side by side. Uploads and previews are capped at 512 KiB per file; agents can write larger files through the mount, and those offer Download instead of a preview.
+The dashboard Files tab lists, previews, uploads, renames and deletes the same files the agent mounts, live. Selecting a file previews it below the tree, and Enter keeps it open as a tab so several files can be reviewed side by side. Uploads and previews are capped at 512 KiB per file; agents can write larger files through the mount, and those offer Download instead of a preview.
 
 To hand a file to a person, mint a download link:
 
@@ -277,12 +263,41 @@ curl -X POST "$BROODS_BASE_URL/v1/workspaces/$WORKSPACE_ID/download-links" \
   -d '{"path": "documents/report.docx", "expiresInSeconds": 86400}'
 ```
 
-It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to the base URL. It lasts as long as you asked, 24 hours by default and 30 days at most, and anyone holding it can download that one file. Deleting the workspace or the account revokes it.
+It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to the base URL. It lasts as long as you asked, 24 hours by default and 30 days at most, and anyone holding it can download that one file, up to 20 MiB. Deleting the workspace or the account revokes it.
 
-`GET /v1/workspaces/{id}/files?path=…` returns a presigned storage URL instead. It expires in five minutes and breaks when a chat or email client rewrites it, so use it only for machine fetches you make right away.
+`GET /v1/workspaces/{id}/files?path=…` returns a link of the same kind that expires in five minutes, for machine fetches you make right away.
+
+## Checkpoints
+
+A checkpoint keeps the workspace's files as they are, so you can see what changed since and put them back. Take one before you let agents loose on a big change.
+
+```bash
+broods workspace checkpoint create docs before-refactor
+broods workspace checkpoint changes docs before-refactor
+broods workspace checkpoint restore docs before-refactor --yes
+broods workspace fork docs before-refactor docs-experiment
+```
+
+`changes` prints each file added (A), changed (M) or deleted (D) since the checkpoint. `restore` checkpoints the files as they are now, as `before-restore-<UTC time>-<random>`, in the same step, so a restore can be undone too. If a restore fails without a clear answer, the error says it may have happened and names that checkpoint. `fork` makes a new workspace with the same config whose files start as the checkpoint holds them; the two then change apart. Without a name it is `<workspace>-<checkpoint>`.
+
+| Where     | How                                                                                                                                                                   |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dashboard | The workspace's History tab: create, expand a checkpoint to see what changed, restore, fork, delete                                                                   |
+| CLI       | `broods workspace checkpoint list\|create\|changes\|restore\|delete <workspace> [name]`, `broods workspace fork <workspace> <checkpoint> [name]`                      |
+| SDK       | `listWorkspaceCheckpoints`, `createWorkspaceCheckpoint`, `listWorkspaceChanges`, `restoreWorkspaceCheckpoint`, `forkWorkspaceCheckpoint`, `deleteWorkspaceCheckpoint` |
+| MCP       | the `workspace-checkpoint` tool of `broods mcp`                                                                                                                       |
+| HTTP      | `/v1/workspaces/{id}/checkpoints`, see the [API reference](/api-reference)                                                                                            |
+
+Gotchas:
+
+- A restore works while sandboxes have the workspace mounted: they send their writes first and see the restored files within about a second. The list shows how many write now (`writers`).
+- A checkpoint holds the workspace's shared files only. With `isolation` set, each agent's or conversation's own folder is a disk of its own, and no checkpoint covers it. The Files tab and the files API still list those folders at their paths.
+- `changes` compares to now, or with `--to <name>` (`to` in the API) to another checkpoint.
+- A workspace in your own bucket has no checkpoints: its files are plain objects in that bucket, and every checkpoint call answers 409.
+- A fork shares the stored data of the workspace it came from, so that workspace's files stay stored until its forks are deleted too. A fork made over the API or CLI belongs to the account, not to a project's canvas.
 
 ## Freshness
 
-The agent always sees its own writes, because its tools read through the mount. A file written through the mount reaches storage when it is closed, so other readers, such as the dashboard Files tab, another sandbox, or `memory/MEMORY.md` loaded at the start of a turn, can briefly see the older version. Details are in [Storage internals](../internals/storage.md).
+Everyone sees the same files: the agent's mount, the dashboard, the API, `memory/MEMORY.md` loaded at the start of a turn and another sandbox all read one copy, and a write shows up everywhere within seconds. Details are in [Storage internals](../internals/storage.md).
 
 See [Memory and sessions](memory-and-sessions.md) for what the agent stores in a workspace on its own.

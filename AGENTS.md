@@ -34,13 +34,14 @@ These decide which features Broods gets and how each one is built. When a change
 - `packages/demos` is runnable demos on SDK against deployed core. not a workspace package.
 - `verification` is Lean 4 models of gateway routing, the run lifecycle, SDK sync and the CLI's concurrent loops, with proofs. not a workspace package. `lake build` there; touch the mirrored code = update the model, and CI's drift check (`mirrors.json`) says when you did not.
 - `formal` is a second Lean 4 spec of the runtime only (core, gateway, edge, forwarder, runners, the Convex rules core imports), written from code without reading `verification`, to guide a rewrite. not a workspace package. it is tied to the code by replay and by twins checked on calls recorded under the repo's own tests. `bun formal/scripts/conform.ts --all` records calls and compares twins, `bun formal/scripts/check.ts` runs the audit and replay and prints coverage, `bun formal/scripts/twin-controls.ts` shows twins can fail; `formal/AUTHORING.md` says how to extend it. CI runs all three nightly on dev and on PRs that touch `formal/`.
+- `lambda-sandbox` is a git submodule of `beeblastco/lambda-sanbdox` (`git submodule update --init` to fetch it): a Rust HTTP server baked into an AWS Lambda **MicroVM** image (Firecracker), runs bash/python/node in the sandbox. not a Lambda custom runtime anymore, that model is dead. backs `apps/core` `microvm-executor.ts`, where provider string is still `"lambda"`. not a workspace package; root lint, format and comment checks skip it. change it upstream, then move the submodule pointer.
 
 they are one product, not thirteen islands. Traefik (`apps/edge`) is the door, the gateway own the sockets, core own runtime truth, convex own config + persistence, dashboard and CLI are two faces on the same config plane, docs and demos describe it. touch a public contract in one, walk the others.
 
 outside repo, sibling of checkout:
 
 - `../infra` is k8s cluster + VM provision. keep `apps/core/sst.config.ts` constants, naming, tags aligned with it.
-- `../lambda-sanbdox` is a Rust HTTP server baked into an AWS Lambda **MicroVM** image (Firecracker), runs bash/python/node in the sandbox. not a Lambda custom runtime anymore, that model is dead. backs `apps/core` `microvm-executor.ts`, where provider string is still `"lambda"`.
+- `../byeol` is Byeol, the file server that holds every workspace: one disk per workspace namespace, a plain disk in the customer's bucket for an own-bucket workspace. sandboxes mount it, core and Convex use its admin API, nothing reads workspace files from a bucket. `local:up` needs its binary (`BYEOL_BIN` or a `byeol` on PATH), keeps its data across builds, and deletes it only with `local:up -- --reset-byeol`.
 
 ## How To Work Here
 

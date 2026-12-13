@@ -1,16 +1,15 @@
-import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
   resolveWorkspace,
   runSandbox,
-  s3Glob,
+  diskGlob,
+  filesInCore,
   sandboxRunMetadata,
   toBase64,
   toWorkspaceRelative,
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
 interface GlobInput {
@@ -39,38 +38,11 @@ Usage notes:
           if (!ws) {
             return toolError("Error: no workspace attached");
           }
-          const runner = ws.sandbox ?? ws.readMount;
-          if (!runner) {
-            return await s3Glob(ws, pattern, path);
+          const runner = ws.sandbox;
+          if (!runner || filesInCore(ws)) {
+            return await diskGlob(ws, pattern, path);
           }
           const root = path ? toWorkspaceRelative(path) : ".";
-          if (SHELL_ONLY_SANDBOX_PROVIDERS.has(runner.provider)) {
-            const listed = await runSandbox(
-              runner,
-              ws.namespace,
-              `cd ${shellQuote(`./${root}`)} && find . -type f`,
-              { metadata: sandboxRunMetadata(context, ws) },
-            );
-            if (!listed.ok)
-              return toolError(
-                `${listed.stderr}${listed.stdout}`.trim() ||
-                  "Error: glob failed",
-              );
-            const matcher = new Bun.Glob(pattern);
-            const matches = listed.stdout
-              .split("\n")
-              .map((line) => line.replace(/^\.\//, ""))
-              .filter((rel) => rel.length > 0 && matcher.match(rel))
-              .sort();
-
-            const cut = listed.truncated
-              ? "(listing cut at the sandbox's output limit; narrow the path)\n"
-              : "";
-
-            return matches.length > 0
-              ? `${matches.join("\n")}\n${cut}`
-              : `No files found\n${cut}`;
-          }
           const code = globScript(toBase64(pattern), toBase64(root));
           const result = await runSandbox(runner, ws.namespace, code, {
             metadata: sandboxRunMetadata(context, ws),

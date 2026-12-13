@@ -174,32 +174,11 @@ private def storeAttachment (c : Json) : Prog Json := do
         return ← throw error
       return failed (← errorMessage error) received
 
-/-- `writeMediaObject`. The second write's bucket and key are computed because the writes overlap the
-lookups that name them: `workspaceReadContext` reads the same `FILESYSTEM_BUCKET_NAME`. -/
-private def writeMediaObject (c : Json) : Prog Json := do
-  let workspace := a c 0
-  let accountId := a c 1
-  let path := a c 2
-  let bytes := a c 3
-  let mediaType := a c 4
-  let ticket := obj [("accountId", accountId), ("path", path)]
-  let context ← Prog.effect "workspaceReadContext"
-    [get (get workspace "config") "storage", get workspace "namespace"]
-  let target ← Prog.effect "resolveS3ReadTarget" [context]
-  let bucket := get context "managedBucket"
-  if nullish bucket then
-    return ← Prog.unsupported "no managed bucket: requireEnv throws mid-way through the array"
-  let key := s!"attachments/{encodeComponent (text accountId)}/{text path}"
-  let contentType := [("contentType", mediaType)]
-  let outcomes ← Prog.all [
-    ("writeS3Object", [get target "bucket", .str (text (get target "prefix") ++ text path), bytes,
-      obj (contentType ++ present "access" (get target "access"))]),
-    ("requireEnv", [.str "FILESYSTEM_BUCKET_NAME"]),
-    ("attachmentStoreKey", [ticket]),
-    ("writeS3Object", [bucket, .str key, bytes, obj contentType])]
-  if let some error := firstThrown outcomes then
-    return ← throw error
-  Prog.effect "sealedLinkFor" [ticket]
+/-- `writeMediaObject`: the workspace copy and the attachment copy are written together, and the
+attachment's bucket is the answer of `requireEnv`, which overlaps the write that needs it. Nothing
+else the twin may read names that bucket, so the call is left out. -/
+private def writeMediaObject (_c : Json) : Prog Json :=
+  Prog.unsupported "the attachment write's bucket is only answered by an overlapping effect"
 
 /-! ## Channel factories -/
 

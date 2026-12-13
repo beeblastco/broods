@@ -18,16 +18,16 @@ export const suite: Suite = {
       replace: "false",
     },
     {
-      name: "disk ignores persistence",
+      name: "a worker cannot hold a workspace",
       file: "packages/convex/model/sandboxProviders.ts",
-      find: 'sandbox.provider === "worker" && sandbox.persistent === true',
-      replace: 'sandbox.provider === "worker"',
+      find: '"vercel",\n    "worker",\n    "lambda",\n  ]);',
+      replace: '"vercel",\n    "lambda",\n  ]);',
     },
     {
-      name: "Daytona mount ignores opt in",
+      name: "the mount rule ignores the provider",
       file: "packages/convex/model/sandboxProviders.ts",
-      find: "options?.mountAwsS3Buckets === true",
-      replace: "true",
+      find: "return WORKSPACE_MOUNT_SANDBOX_PROVIDERS.has(sandbox.provider);",
+      replace: "return true;",
     },
     {
       name: "paths allow traversal",

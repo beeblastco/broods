@@ -1,46 +1,33 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import {
+  fakeByeol,
+  type FakeByeol,
+} from "../../cloudflare-worker/tests/fake-byeol.ts";
 import editTool from "../src/harness/tools/edit.tool.ts";
 import globTool from "../src/harness/tools/glob.tool.ts";
+import memoryDeleteTool from "../src/harness/tools/memory-delete.tool.ts";
+import memoryTool from "../src/harness/tools/memory.tool.ts";
+import readTool from "../src/harness/tools/read.tool.ts";
+import writeTool from "../src/harness/tools/write.tool.ts";
 import type { SandboxToolContext } from "../src/harness/tools/filesystem-utils.ts";
 
-const ORIGINAL_FETCH = globalThis.fetch;
 const ORIGINAL_ENV = { ...process.env };
-const root = mkdtempSync(join(tmpdir(), "shell-only-"));
-const scripts: string[] = [];
-// Set to a byte count, the stand-in cuts stdout there and says so, as the Worker's cap does.
-let outputCap: number | undefined;
-
-// A Worker stand-in: runs each script in real bash with no node on PATH, like just-bash.
-beforeAll((): void => {
-  process.env.CLOUDFLARE_WORKER_URL = "http://127.0.0.1:9";
-  process.env.CLOUDFLARE_WORKER_API_KEY = "key";
-  globalThis.fetch = (async (_url: string, init: RequestInit) => {
-    const { script } = JSON.parse(init.body as string) as { script: string };
-    scripts.push(script);
-    const run = Bun.spawnSync(["bash", "-c", script], {
-      cwd: root,
-      env: { PATH: "/usr/bin:/bin" },
-    });
-
-    return Response.json({
-      ok: run.exitCode === 0,
-      exit_code: run.exitCode,
-      timed_out: false,
-      truncated: outputCap !== undefined,
-      stdout: run.stdout.toString().slice(0, outputCap),
-      stderr: run.stderr.toString(),
-      duration_ms: 1,
-    });
-  }) as typeof fetch;
+const byeol: FakeByeol = fakeByeol("fs-test", "admin-secret");
+const server = Bun.serve({
+  port: 0,
+  fetch: (request): Promise<Response> => byeol.handle(request),
 });
 
-afterAll((): void => {
-  globalThis.fetch = ORIGINAL_FETCH;
+// No CLOUDFLARE_WORKER_URL: a command sent to the sandbox would fail the tool.
+beforeAll((): void => {
+  delete process.env.CLOUDFLARE_WORKER_URL;
+  process.env.BYEOL_URL = server.url.origin;
+  process.env.BYEOL_ADMIN_SECRET = "admin-secret";
+});
+
+afterAll(async (): Promise<void> => {
   process.env = ORIGINAL_ENV;
-  rmSync(root, { recursive: true, force: true });
+  await server.stop(true);
 });
 
 const context = {
@@ -49,62 +36,129 @@ const context = {
       name: "project",
       workspaceId: "ws_a",
       namespace: "fs-test",
-      config: { storage: { provider: "disk" } },
+      config: {},
       sandbox: { provider: "worker", network: { mode: "deny-all" } },
     },
   ],
 } as unknown as SandboxToolContext;
 type Runnable = { execute(input: Record<string, unknown>): Promise<unknown> };
 
-describe("file tools on a shell-only sandbox", () => {
-  it("edit reads, replaces in core and writes back, with no node", async () => {
-    writeFileSync(join(root, "a.ts"), "const a = 1;\nconst b = 1;\n");
+describe("file tools on a worker workspace go to Byeol from core", () => {
+  it("write, edit, read and glob the disk with nothing run in the sandbox", async () => {
+    byeol.write("bin/run.sh", "echo a\n", 0o777);
+    const write = writeTool(context).write as unknown as Runnable;
     const edit = editTool(context).edit as unknown as Runnable;
+    const read = readTool(context).read as unknown as Runnable;
+    const glob = globTool(context).glob as unknown as Runnable;
 
-    const out = await edit.execute({
-      file_path: "a.ts",
+    const wrote = await write.execute({
+      file_path: "src/a.ts",
+      content: "const a = 1;\nconst b = 1;\n",
+    });
+    const edited = await edit.execute({
+      file_path: "src/a.ts",
       old_string: "a = 1",
       new_string: "a = 2",
     });
+    await edit.execute({
+      file_path: "bin/run.sh",
+      old_string: "a",
+      new_string: "b",
+    });
 
-    expect(String(out)).toBe("Edited a.ts (1 replacement)");
-    expect(readFileSync(join(root, "a.ts"), "utf8")).toBe(
-      "const a = 2;\nconst b = 1;\n",
+    expect(String(wrote)).toBe("Wrote src/a.ts (26 bytes)");
+    expect(String(edited)).toBe("Edited src/a.ts (1 replacement)");
+    expect(byeol.read("src/a.ts")).toBe("const a = 2;\nconst b = 1;\n");
+    expect(byeol.mode("bin/run.sh")).toBe(0o777);
+    expect(String(await read.execute({ file_path: "src/a.ts" }))).toBe(
+      "     1\tconst a = 2;\n     2\tconst b = 1;\n",
     );
-    expect(scripts.some((script) => script.includes("node"))).toBe(false);
+    expect(String(await glob.execute({ pattern: "**/*.ts" }))).toBe(
+      "src/a.ts\n",
+    );
     await expect(
       edit.execute({
-        file_path: "a.ts",
+        file_path: "src/a.ts",
         old_string: "const",
         new_string: "let",
       }),
     ).rejects.toThrow("not unique");
   });
 
-  it("edit refuses a read cut at the output cap instead of writing back the prefix", async () => {
-    writeFileSync(join(root, "big.ts"), "const a = 1;\n".repeat(100));
+  it("an edit refuses a file another writer changed after it was read, and keeps their change", async () => {
     const edit = editTool(context).edit as unknown as Runnable;
-    outputCap = 40;
+    byeol.write("race.txt", "one\ntwo\n");
+    byeol.afterCall = (call): void => {
+      if (call !== "GET file race.txt") return;
+      byeol.afterCall = undefined;
+      byeol.write("race.txt", "one\ntwo\nthree\n");
+    };
 
     await expect(
       edit.execute({
-        file_path: "big.ts",
-        old_string: "a = 1",
-        new_string: "a = 2",
-        replace_all: true,
+        file_path: "race.txt",
+        old_string: "two",
+        new_string: "2",
       }),
-    ).rejects.toThrow("too large to edit here");
-    outputCap = undefined;
-    expect(readFileSync(join(root, "big.ts"), "utf8")).toBe(
-      "const a = 1;\n".repeat(100),
+    ).rejects.toThrow(
+      "Error: race.txt changed since it was read; read it again and retry",
     );
+    expect(byeol.read("race.txt")).toBe("one\ntwo\nthree\n");
+    await edit.execute({
+      file_path: "race.txt",
+      old_string: "two",
+      new_string: "2",
+    });
+    expect(byeol.read("race.txt")).toBe("one\n2\nthree\n");
   });
 
-  it("glob lists with find and matches in core", async () => {
-    const glob = globTool(context).glob as unknown as Runnable;
+  it("a write keeps an existing file's mode and gives a new one the shared mode", async () => {
+    const write = writeTool(context).write as unknown as Runnable;
+    byeol.write("private.txt", "old\n", 0o600);
 
-    const out = await glob.execute({ pattern: "**/*.ts" });
+    await write.execute({ file_path: "private.txt", content: "new\n" });
+    await write.execute({ file_path: "made.txt", content: "made\n" });
 
-    expect(JSON.stringify(out)).toContain("a.ts");
+    expect(byeol.mode("private.txt")).toBe(0o600);
+    expect(byeol.mode("made.txt")).toBe(0o666);
+  });
+
+  it("memory_save and memory_delete keep the file and its index line together, with no sync to run", async () => {
+    const save = memoryTool({ ...context, conversationKey: "api:conv_1" })
+      .memory_save as unknown as Runnable;
+    const remove = memoryDeleteTool(context)
+      .memory_delete as unknown as Runnable;
+    // Another save lands its line between this save's read of the index and its write.
+    byeol.afterCall = (call): void => {
+      if (call !== "GET file memory/MEMORY.md") return;
+      byeol.afterCall = undefined;
+      byeol.write(
+        "memory/MEMORY.md",
+        "# Memory Index\n- [Other](other.md) — theirs\n",
+      );
+    };
+
+    expect(
+      await save.execute({
+        title: "Launch owner",
+        description: "Dana owns launch",
+        content: "Dana",
+      }),
+    ).toBe("Saved memory memory/launch-owner.md (indexed in memory/MEMORY.md)");
+    expect(byeol.read("memory/MEMORY.md")).toBe(
+      "# Memory Index\n- [Other](other.md) — theirs\n- [Launch owner](launch-owner.md) — Dana owns launch\n",
+    );
+    expect(byeol.read("memory/launch-owner.md")).toContain("\nDana\n");
+
+    expect(await remove.execute({ title: "Launch owner" })).toBe(
+      "Deleted memory memory/launch-owner.md and removed its line from memory/MEMORY.md.",
+    );
+    expect(byeol.read("memory/MEMORY.md")).toBe(
+      "# Memory Index\n- [Other](other.md) — theirs\n",
+    );
+    expect(byeol.read("memory/launch-owner.md")).toBeNull();
+    await expect(remove.execute({ title: "Launch owner" })).rejects.toThrow(
+      "Error: no memory at memory/launch-owner.md",
+    );
   });
 });

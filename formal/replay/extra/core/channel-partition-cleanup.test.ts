@@ -7,7 +7,6 @@ interface SentCommand {
 }
 
 const sent: SentCommand[] = [];
-let listPages: Record<string, unknown>[] = [];
 
 function commandClass(
   name: string,
@@ -25,7 +24,6 @@ function commandClass(
 class FakeS3Client {
   async send(command: SentCommand): Promise<Record<string, unknown>> {
     sent.push(command);
-    if (command.name === "list") return listPages.shift() ?? {};
 
     return {};
   }
@@ -71,6 +69,10 @@ const { setStorageForTests } =
   await import("../../../../apps/core/src/shared/storage.ts");
 const { coreRequest } =
   await import("../../../../apps/core/tests/helpers/http.ts");
+const { startFakeByeol } =
+  await import("../../../../apps/core/tests/helpers/byeol.ts");
+const { workspaceNamespace } =
+  await import("../../../../apps/core/src/shared/workspaces.ts");
 
 const SECRET = "partition-secret";
 const BUCKET = "managed-bucket";
@@ -81,7 +83,6 @@ process.env["CONVEX_DEPLOY_KEY"] ??= "prod:test|key";
 
 afterEach((): void => {
   sent.length = 0;
-  listPages = [];
   query.mockClear();
   mutate.mockClear();
   adminMutation.mockClear();
@@ -192,31 +193,41 @@ async function closeIssue(
 }
 
 describe("channel partition cleanup", (): void => {
-  test("a closed issue deletes the conversation workspace prefix and skips the others", async (): Promise<void> => {
+  test("a closed issue empties and drops the conversation workspace's disk only", async (): Promise<void> => {
     const lookups: string[] = [];
     install(lookups);
-    listPages = [
-      { Contents: [{ Key: "a/1" }, { Key: "a/2" }], IsTruncated: false },
-    ];
+    const byeol = startFakeByeol();
+    try {
+      const result = await closeIssue(
+        agentConfig({ by: "conversation", alias: "issue" }),
+      );
 
-    const result = await closeIssue(
-      agentConfig({ by: "conversation", alias: "issue" }),
-    );
-
-    expect(result.status).toBe(200);
-    expect(lookups).toEqual(["ws_conversation", "ws_shared", "ws_missing"]);
-    const listed = sent.filter((command) => command.name === "list");
-    const deleted = sent.filter((command) => command.name === "deleteMany");
-    expect(listed).toHaveLength(1);
-    expect(listed[0]?.input["Bucket"]).toBe(BUCKET);
-    expect(String(listed[0]?.input["Prefix"])).toMatch(/\/$/);
-    expect(deleted).toHaveLength(1);
-    expect(deleted[0]?.input["Delete"]).toEqual({
-      Objects: [{ Key: "a/1" }, { Key: "a/2" }],
-      Quiet: true,
-    });
-    expect(adminMutation).toHaveBeenCalledTimes(1);
-    expect(mutate).toHaveBeenCalled();
+      expect(result.status).toBe(200);
+      expect(lookups).toEqual(["ws_conversation", "ws_shared", "ws_missing"]);
+      const base = workspaceNamespace("acct_test", "ws_conversation");
+      const disks = new Set(
+        byeol.requests.map((request) => request.split(" ")[1]?.split("/")[3]),
+      );
+      expect(disks.size).toBe(1);
+      const [disk = ""] = disks;
+      expect(disk.startsWith(`${base}-`)).toBe(true);
+      expect(byeol.requests).toEqual([
+        `GET /v1/disks/${disk}/files`,
+        `DELETE /v1/disks/${disk}`,
+      ]);
+      expect(sent).toEqual([]);
+      expect(adminMutation).toHaveBeenCalledTimes(1);
+      expect(mutate).toHaveBeenCalled();
+    } finally {
+      byeol.stop();
+      for (const name of [
+        "BYEOL_URL",
+        "BYEOL_ADMIN_SECRET",
+        "BYEOL_TOKEN_SECRET",
+        "BYEOL_MOUNT_ADDRESS",
+      ])
+        delete process.env[name];
+    }
   });
 
   test("a shared partition cleans nothing", async (): Promise<void> => {

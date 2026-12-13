@@ -266,11 +266,11 @@ export const lambdaSandbox = defineSandbox({
 
 Persistent files, mounted into a sandbox. See [Workspaces](../guides/workspaces.md).
 
-| Field         | Default              | Description                                                                                                                                                                                                |
-| ------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage`     | `{ provider: "s3" }` | Managed bucket, your own with `bucket`, `region`, `prefix`, `endpoint`, `auth`, or `{ provider: "disk" }` on a persistent `worker` sandbox. See [Disk workspaces](../guides/workspaces.md#disk-workspaces) |
-| `partitioned` |                      | `"conversation"` lets channels split the workspace per conversation, `"agent"` gives each agent its own                                                                                                    |
-| `harness`     |                      | `workspace.enabled` for the workspace prompt, `memory.enabled` for structured memory. Both on by default                                                                                                   |
+| Field         | Default              | Description                                                                                                                                                       |
+| ------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`     | `{ provider: "s3" }` | The deployment's own disks, or your bucket with `bucket`, `region`, `prefix`, `endpoint`, `auth`. See [Workspaces](../guides/workspaces.md#bring-your-own-bucket) |
+| `partitioned` |                      | `"conversation"` lets channels split the workspace per conversation, `"agent"` gives each agent its own                                                           |
+| `harness`     |                      | `workspace.enabled` for the workspace prompt, `memory.enabled` for structured memory. Both on by default                                                          |
 
 ```ts
 export const notes = defineWorkspace({

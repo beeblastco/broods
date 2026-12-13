@@ -2417,11 +2417,61 @@ export declare const api: {
       >;
     };
     filesPublic: {
+      checkpointChanges: FunctionReference<
+        "action",
+        "public",
+        {
+          name: string;
+          projectId: Id<"projects">;
+          to?: string;
+          workspaceId: string;
+        },
+        {
+          changes: Array<{
+            change: "added" | "changed" | "removed";
+            kind: "file" | "dir" | "symlink";
+            path: string;
+          }>;
+          truncated: boolean;
+        }
+      >;
+      checkpoints: FunctionReference<
+        "action",
+        "public",
+        { projectId: Id<"projects">; workspaceId: string },
+        {
+          checkpoints: Array<{ createdAt: string; name: string }>;
+          writers: number;
+        }
+      >;
+      createCheckpoint: FunctionReference<
+        "action",
+        "public",
+        { name: string; projectId: Id<"projects">; workspaceId: string },
+        { createdAt: string; name: string }
+      >;
+      deleteCheckpoint: FunctionReference<
+        "action",
+        "public",
+        { name: string; projectId: Id<"projects">; workspaceId: string },
+        boolean
+      >;
       downloadUrl: FunctionReference<
         "action",
         "public",
         { path: string; projectId: Id<"projects">; workspaceId: string },
         string
+      >;
+      forkCheckpoint: FunctionReference<
+        "action",
+        "public",
+        {
+          forkName?: string;
+          name: string;
+          projectId: Id<"projects">;
+          workspaceId: string;
+        },
+        { name: string; workspaceId: string }
       >;
       list: FunctionReference<
         "action",
@@ -2457,6 +2507,12 @@ export declare const api: {
           workspaceId: string;
         },
         null
+      >;
+      restoreCheckpoint: FunctionReference<
+        "action",
+        "public",
+        { name: string; projectId: Id<"projects">; workspaceId: string },
+        { restored: string; savedAs: string }
       >;
       upload: FunctionReference<
         "action",
@@ -5254,12 +5310,41 @@ export declare const internal: {
       snapshotAccount: FunctionReference<
         "action",
         "internal",
-        { accountId: Id<"accounts">; snapshotAt: number },
+        {
+          accountId: Id<"accounts">;
+          snapshotAt: number;
+          workspaces: Array<{
+            diskIds: Array<string>;
+            projectId?: Id<"projects">;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
+        },
         null
       >;
       snapshotAll: FunctionReference<"action", "internal", {}, null>;
     };
     workspaceFiles: {
+      attach: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          path?: string;
+          storage?: {
+            auth?:
+              | { type: "managed" }
+              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { roleArn: string; type: "assumeRole" };
+            bucket?: string;
+            endpoint?: string;
+            prefix?: string;
+            provider: "s3";
+            region?: string;
+          };
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
       downloadUrl: FunctionReference<
         "action",
         "internal",
@@ -5274,7 +5359,7 @@ export declare const internal: {
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
@@ -5294,7 +5379,7 @@ export declare const internal: {
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
@@ -5320,12 +5405,22 @@ export declare const internal: {
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
         },
         number
+      >;
+      purgeDeleted: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          attempt?: number;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
       >;
       removePath: FunctionReference<
         "action",
@@ -5341,7 +5436,7 @@ export declare const internal: {
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
@@ -5363,13 +5458,14 @@ export declare const internal: {
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
         },
         number
       >;
+      sweepOrphanDisks: FunctionReference<"action", "internal", {}, number>;
       upload: FunctionReference<
         "action",
         "internal",
@@ -5386,7 +5482,7 @@ export declare const internal: {
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
@@ -9221,6 +9317,28 @@ export declare const internal: {
           updatedAt: number;
         }>
       >;
+      listIdsPage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            accountId: Id<"accounts">;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
+        }
+      >;
       listPage: FunctionReference<
         "query",
         "internal",
@@ -9358,7 +9476,7 @@ export declare const internal: {
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;

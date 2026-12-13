@@ -518,6 +518,65 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
+    "workspace-checkpoint",
+    {
+      description:
+        "Checkpoints of one workspace's files. list (with how many mounts write now), create (name optional), changes (paths added, changed or removed since name, up to live or to), restore (checkpoints live first; mounted sandboxes reload to it), delete, fork (a new workspace with the same config whose files start as name holds them; forkName optional). A workspace in its own bucket has none (409).",
+      inputSchema: {
+        action: z.enum([
+          "list",
+          "create",
+          "changes",
+          "restore",
+          "delete",
+          "fork",
+        ]),
+        workspaceId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        to: z.string().min(1).optional(),
+        forkName: z.string().min(1).optional(),
+      },
+    },
+    async ({
+      action,
+      forkName,
+      name,
+      to,
+      workspaceId,
+    }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        if (action === "list")
+          return await client.listWorkspaceCheckpoints(workspaceId);
+        if (action === "create")
+          return await client.createWorkspaceCheckpoint(workspaceId, name);
+        if (!name) throw new Error(`${action} needs the checkpoint name`);
+        switch (action) {
+          case "changes":
+            return await client.listWorkspaceChanges(
+              workspaceId,
+              name,
+              to === undefined ? {} : { to: to },
+            );
+          case "restore":
+            return await client.restoreWorkspaceCheckpoint(workspaceId, name);
+          case "fork":
+            return await client.forkWorkspaceCheckpoint(
+              workspaceId,
+              name,
+              forkName === undefined ? {} : { name: forkName },
+            );
+          case "delete":
+            return {
+              deleted: await client.deleteWorkspaceCheckpoint(
+                workspaceId,
+                name,
+              ),
+            };
+        }
+      }),
+  );
+
+  server.registerTool(
     "upload-skill",
     {
       description:

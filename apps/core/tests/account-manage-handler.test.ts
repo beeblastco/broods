@@ -13,6 +13,7 @@ import * as sandboxIndex from "../src/harness/sandbox/index.ts";
 import * as sandboxAudit from "../src/shared/convex/sandbox-audit-events.ts";
 import * as sandboxInstances from "../src/shared/convex/sandbox-instances.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
+import { workspaceNamespace } from "../src/shared/workspaces.ts";
 
 const originalAdminSecret = process.env.ADMIN_ACCOUNT_SECRET;
 const originalServiceSecret = process.env.SERVICE_AUTH_SECRET;
@@ -313,6 +314,90 @@ describe("account management HTTP handler", () => {
       successfulDeletionResponse(),
     );
     expect(disableCalls).toBe(0);
+  });
+
+  it("revokes the account's workspace tokens right after the disable, and a failed revoke does not stop the delete", async () => {
+    stubAccountDeletionDependencies();
+    process.env.BYEOL_URL = "http://byeol.test";
+    process.env.BYEOL_ADMIN_SECRET = "byeol-admin";
+    const accountSecret = "bask_revoke";
+    const account = {
+      ...fakeAccount(),
+      secretHash: hashAccountSecret(accountSecret),
+    };
+    const namespace = workspaceNamespace(account.accountId, "ws_1");
+    const events: string[] = [];
+    let revokeStatus = 200;
+    spyOn(globalThis, "fetch").mockImplementation((async (
+      url: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const path = new URL(url).pathname;
+      events.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/v1/disks")
+        return Response.json({
+          disks: [namespace, `${namespace}-${"a".repeat(20)}`, "fs-other"],
+        });
+      if (path.endsWith("/revoke")) {
+        const body = JSON.parse(
+          typeof init?.body === "string" ? init.body : "{}",
+        ) as { before: number };
+        events.push(`before=${body.before}`);
+
+        return Response.json({}, { status: revokeStatus });
+      }
+
+      return new Response(null, { status: 204 });
+    }) as typeof fetch);
+    setStorageForTests(
+      createFakeStorage({
+        accounts: {
+          getBySecretHash: async () => account,
+          disable: async () => {
+            events.push("disable");
+
+            return { ...account, status: "disabled" as const };
+          },
+        },
+        workspaceConfigs: {
+          list: async () => [{ workspaceId: "ws_1" }],
+        },
+      }),
+    );
+    const headers = { authorization: `Bearer ${accountSecret}` };
+    const now = Math.floor(Date.now() / 1000);
+
+    expect(
+      (await handler(createEvent("DELETE", "/v1/account", headers))).status,
+    ).toBe(200);
+    const revoked = events.filter((event) => event.endsWith("/revoke"));
+    const before = Number(
+      events.find((event) => event.startsWith("before="))?.slice(7),
+    );
+    const early = [
+      `POST /v1/disks/${namespace}/revoke`,
+      `POST /v1/disks/${namespace}-${"a".repeat(20)}/revoke`,
+    ];
+    expect(events.indexOf("disable")).toBeLessThan(events.indexOf(early[0]!));
+    // Right after the disable, then again by each disk's destroy.
+    expect(revoked.slice(0, 2)).toEqual(early);
+    expect(revoked).toHaveLength(4);
+    // Exclusive: a token minted in the second of the disable is cut too.
+    expect(before).toBeGreaterThan(now);
+    expect(
+      events.findIndex((event) => event.startsWith("DELETE /v1/disks/")),
+    ).toBeGreaterThan(events.indexOf(early[1]!));
+
+    events.length = 0;
+    revokeStatus = 500;
+    expect(
+      (await handler(createEvent("DELETE", "/v1/account", headers))).status,
+    ).toBe(200);
+    expect(
+      events.filter((event) => event === `POST /v1/disks/${namespace}/revoke`),
+    ).toHaveLength(4);
+    delete process.env.BYEOL_URL;
+    delete process.env.BYEOL_ADMIN_SECRET;
   });
 
   it("keeps admin deletion available for an already-disabled account", async () => {
