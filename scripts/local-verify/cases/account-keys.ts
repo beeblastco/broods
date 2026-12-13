@@ -49,7 +49,7 @@ export async function accountKeys(context: VerifyContext): Promise<void> {
     JSON.stringify(listed),
   );
 
-  const cli = broodsCli(context, ["keys", "list"]);
+  const cli = await broodsCli(context, ["keys", "list"]);
   const tools = await broodsMcpTools(context);
   try {
     const mcp = await tools.call("account-key", { action: "list" });

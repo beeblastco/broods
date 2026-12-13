@@ -2485,6 +2485,38 @@ paths:
       responses:
         "200": { description: Deleted }
 
+  /v1/sandbox-instances:
+    get:
+      tags: [Sandboxes]
+      summary: List live sandbox instances
+      description: >-
+        The account's live persistent reservations, as the dashboard lists
+        them: state, reservation key, provider and size. Pass `sandboxId`, or
+        `project` and `stage` together, to narrow it. Act on one with
+        `POST /v1/sandboxes/{sandboxId}/{exec,refresh,suspend,resume,terminate}`;
+        an `ephemeral` instance lives for one call and refuses them. A scoped
+        key or role session needs `sandboxes:read` on the whole account.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: sandboxId, in: query, schema: { type: string } }
+        - { name: project, in: query, schema: { type: string } }
+        - { name: stage, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: The instances
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [instances]
+                properties:
+                  instances:
+                    type: array
+                    items: { $ref: "#/components/schemas/SandboxInstance" }
+        "400": { description: "`project` without `stage`, or the reverse" }
+        "403": { description: The caller may not read sandboxes account-wide }
+        "404": { description: No such project and stage in this account }
+
   /v1/sandboxes/{sandboxId}/suspend:
     post:
       tags: [Sandboxes]
@@ -5586,6 +5618,47 @@ components:
         createdAt:
           type: string
           format: date-time
+    SandboxInstance:
+      type: object
+      required:
+        [
+          reservationKey,
+          name,
+          provider,
+          status,
+          externalId,
+          specs,
+          ephemeral,
+          createdAt,
+          lastUsedAt,
+        ]
+      properties:
+        sandboxId:
+          type: string
+          description: Unset on an instance Broods made for itself.
+        reservationKey: { type: string }
+        name: { type: string }
+        provider: { type: string }
+        status:
+          type: string
+          enum: [running, suspending, suspended, terminating, error]
+        errorMessage: { type: string }
+        externalId: { type: string }
+        snapshotId: { type: string }
+        specs:
+          type: object
+          required: [vcpu, memoryMb]
+          properties:
+            vcpu: { type: number }
+            memoryMb: { type: number }
+            storageGb: { type: number }
+        project: { type: string }
+        stage: { type: string }
+        agentId: { type: string }
+        workspaceId: { type: string }
+        ephemeral: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
     WorkspaceCheckpoint:
       type: object
       required: [name, createdAt]

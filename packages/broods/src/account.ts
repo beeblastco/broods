@@ -9,6 +9,7 @@ import type {
   PolicyDocument,
   CreateCronInput,
   SandboxConfig,
+  SandboxProvider,
   UpdateCronInput,
   WorkspaceConfig,
 } from "./contracts.ts";
@@ -453,6 +454,43 @@ export interface DeleteAccountResult {
 
 export interface SandboxLifecycleResult {
   status: string;
+}
+
+/** A live reservation of a sandbox config; `sandboxId` is unset on one Broods made for itself. */
+export interface SandboxInstance {
+  sandboxId?: string;
+  reservationKey: string;
+  name: string;
+  provider: SandboxProvider;
+  status: "running" | "suspending" | "suspended" | "terminating" | "error";
+  errorMessage?: string;
+  externalId: string;
+  snapshotId?: string;
+  specs: { vcpu: number; memoryMb: number; storageGb?: number };
+  project?: string;
+  stage?: string;
+  agentId?: string;
+  workspaceId?: string;
+  /** Lives for one call: no outside action may reach it. */
+  ephemeral: boolean;
+  createdAt: string;
+  lastUsedAt: string;
+}
+
+export interface SandboxExecResult {
+  ok: boolean;
+  runtime: string;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  truncated: boolean;
+  provider: string;
+}
+
+export interface SandboxRefreshResult {
+  status: SandboxInstance["status"] | "terminated";
+  externalId?: string;
 }
 
 export interface SandboxSnapshotResult {
@@ -1464,6 +1502,48 @@ export class BroodsAccountClient {
     );
 
     return result?.revoked ?? false;
+  }
+
+  /** Live reservations, newest rows the dashboard shows; narrow by sandbox or stage. */
+  async listSandboxInstances(
+    filter: { sandboxId?: string; scope?: StageScope } = {},
+  ): Promise<SandboxInstance[]> {
+    const query = new URLSearchParams({
+      ...(filter.sandboxId ? { sandboxId: filter.sandboxId } : {}),
+      ...filter.scope,
+    });
+    const result = await this.request<{ instances: SandboxInstance[] }>(
+      "GET",
+      `/v1/sandbox-instances${query.size > 0 ? `?${query.toString()}` : ""}`,
+    );
+
+    return result?.instances ?? [];
+  }
+
+  /** Runs bash on a persistent reservation; a non-zero exit is `ok: false`, not a throw. */
+  async execSandbox(
+    sandboxId: string,
+    reservationKey: string,
+    code: string,
+    options: { timeoutSeconds?: number; outputLimitBytes?: number } = {},
+  ): Promise<SandboxExecResult> {
+    return await this.sandboxAction<SandboxExecResult>(sandboxId, "exec", {
+      reservationKey: reservationKey,
+      code: code,
+      ...options,
+    });
+  }
+
+  /** Asks the provider for the reservation's state and records it. */
+  async refreshSandbox(
+    sandboxId: string,
+    reservationKey: string,
+  ): Promise<SandboxRefreshResult> {
+    return await this.sandboxAction<SandboxRefreshResult>(
+      sandboxId,
+      "refresh",
+      { reservationKey: reservationKey },
+    );
   }
 
   async suspendSandbox(

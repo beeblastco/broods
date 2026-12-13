@@ -41,7 +41,10 @@ import { handleMcpRoute, handleMcpUploadsRoute } from "./routes/mcp";
 import { handlePolicyConfigRoute } from "./routes/policies";
 import { handleAssumeRoleRoute, handleRoleRoute } from "./routes/roles";
 import { handleMachineRoute } from "./routes/machines";
-import { handleSandboxConfigRoute } from "./routes/sandboxes";
+import {
+  handleSandboxConfigRoute,
+  handleSandboxInstancesRoute,
+} from "./routes/sandboxes";
 import {
   auditActorForAuth,
   jsonError,
@@ -74,6 +77,7 @@ type ConfigRoute =
   | { kind: "crons"; cronId?: string; runs: boolean }
   | { kind: "workspaces"; workspaceId?: string }
   | { kind: "sandboxes"; sandboxId?: string }
+  | { kind: "sandboxInstances" }
   | { kind: "policies"; policyId?: string }
   | { kind: "channels"; channelId?: string }
   | { kind: "agents"; agentId?: string }
@@ -237,6 +241,8 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
       return apiResource("crons", route.cronId);
     case "sandboxes":
       return apiResource("sandboxes", route.sandboxId);
+    case "sandboxInstances":
+      return apiResource("sandboxes", undefined);
     case "policies":
       return apiResource("policies", route.policyId);
     case "channels":
@@ -362,6 +368,8 @@ async function dispatchResourceRoute(
         actor,
         route.sandboxId,
       );
+    case "sandboxInstances":
+      return await handleSandboxInstancesRoute(ctx, req, accountId);
     case "policies":
       return await handlePolicyConfigRoute(
         ctx,
@@ -545,6 +553,8 @@ function parseCronRoute(pathname: string): ConfigRoute | null {
 }
 
 function parseRoute(pathname: string): ConfigRoute | null {
+  if (pathname === "/v1/sandbox-instances") return { kind: "sandboxInstances" };
+
   return (
     parseCollectionRoute(pathname) ??
     parseWorkspaceRoute(pathname) ??

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 import type { VerifyContext } from "./harness.ts";
@@ -20,15 +19,19 @@ export interface CliResult {
   stderr: string;
 }
 
-/** The CLI from source on the case's account credential; stdout is piped, so verbs print JSON. */
-export function broodsCli(
+/**
+ * The CLI from source on the case's account credential; stdout is piped, so verbs print JSON.
+ * Async, so a machine daemon in this process still answers while it runs.
+ */
+export async function broodsCli(
   context: VerifyContext,
   args: string[],
   input?: string,
-): CliResult {
-  return spawnSync("bun", [CLI, ...args], {
-    encoding: "utf8",
-    input: input,
+): Promise<CliResult> {
+  const child = Bun.spawn(["bun", CLI, ...args], {
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    stdout: "pipe",
+    stderr: "pipe",
     env: {
       ...process.env,
       BROODS_BASE_URL: context.edgeUrl,
@@ -36,4 +39,11 @@ export function broodsCli(
       NO_COLOR: "1",
     },
   });
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+
+  return { status: status, stdout: stdout, stderr: stderr };
 }

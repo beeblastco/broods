@@ -7,11 +7,11 @@ const TEXT = "written by the cli\n";
 export async function cliWorkspaceSandbox(
   context: VerifyContext,
 ): Promise<void> {
-  const broods = (args: string[], input?: string): CliResult =>
+  const broods = (args: string[], input?: string): Promise<CliResult> =>
     broodsCli(context, args, input);
   const name = `cli-${context.runId}`;
 
-  const created = broods(["workspace", "create", name]);
+  const created = await broods(["workspace", "create", name]);
   const { workspaceId } = JSON.parse(created.stdout) as {
     workspaceId: string;
   };
@@ -21,15 +21,20 @@ export async function cliWorkspaceSandbox(
     created.stderr,
   );
 
-  const put = broods(["workspace", "put", name, "cli/hello.txt"], TEXT);
-  const cat = broods(["workspace", "cat", name, "cli/hello.txt"]);
+  const put = await broods(["workspace", "put", name, "cli/hello.txt"], TEXT);
+  const cat = await broods(["workspace", "cat", name, "cli/hello.txt"]);
   assertStep(
     "put from stdin then cat by name returns the same bytes",
     put.status === 0 && cat.stdout === TEXT,
     `${put.stderr} ${cat.stderr} ${JSON.stringify(cat.stdout)}`,
   );
 
-  const link = broods(["workspace", "link", workspaceId, "cli/hello.txt"]);
+  const link = await broods([
+    "workspace",
+    "link",
+    workspaceId,
+    "cli/hello.txt",
+  ]);
   const { url } = JSON.parse(link.stdout) as { url: string };
   const downloaded = await fetch(url);
   assertStep(
@@ -38,8 +43,8 @@ export async function cliWorkspaceSandbox(
     `${link.stderr} HTTP ${downloaded.status}`,
   );
 
-  const listed = broods(["workspace", "ls", name, "--output", "text"]);
-  const sandboxes = broods(["sandbox", "list"]);
+  const listed = await broods(["workspace", "ls", name, "--output", "text"]);
+  const sandboxes = await broods(["sandbox", "list"]);
   assertStep(
     "ls lists the file and sandbox list answers JSON",
     listed.stdout.includes("cli/hello.txt") &&
@@ -49,7 +54,13 @@ export async function cliWorkspaceSandbox(
     `${listed.stderr} ${sandboxes.stderr}`,
   );
 
-  const deleted = broods(["workspace", "delete", name, "--yes", "--purge"]);
+  const deleted = await broods([
+    "workspace",
+    "delete",
+    name,
+    "--yes",
+    "--purge",
+  ]);
   assertStep(
     "delete removes the workspace",
     deleted.status === 0 &&

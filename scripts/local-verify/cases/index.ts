@@ -61,6 +61,7 @@ import { websocketAttachAbort } from "./websocket-attach-abort.ts";
 import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
 import { accountKeys } from "./account-keys.ts";
+import { sandboxInstances } from "./sandbox-instances.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
@@ -130,6 +131,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceCheckpoints,
   cliWorkspaceSandbox,
   accountKeys,
+  sandboxInstances,
   workspaceRevoke,
   workspaceFull,
   orgSeatBilling,

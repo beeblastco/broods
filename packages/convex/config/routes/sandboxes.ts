@@ -234,6 +234,29 @@ export async function handleSandboxConfigRoute(
   return methodNotAllowed(["GET", "PATCH", "DELETE"]);
 }
 
+export async function handleSandboxInstancesRoute(
+  ctx: ActionCtx,
+  req: Request,
+  accountId: Id<"accounts">,
+): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed(["GET"]);
+  const query = new URL(req.url).searchParams;
+  const project = query.get("project") ?? undefined;
+  const stage = query.get("stage") ?? undefined;
+  if ((project === undefined) !== (stage === undefined))
+    return jsonError(400, "project and stage go together");
+  const instances = await ctx.runQuery(internal.sandbox.instances.listForApi, {
+    accountId: accountId,
+    sandboxId: query.get("sandboxId") ?? undefined,
+    project: project,
+    stage: stage,
+  });
+
+  return instances
+    ? json({ instances: instances })
+    : jsonError(404, `No stage ${project}/${stage}`);
+}
+
 export async function decryptSandboxConfig(
   cipher: AccountCipher,
   doc: Doc<"sandboxConfigs">,

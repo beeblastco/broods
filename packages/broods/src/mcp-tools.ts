@@ -21,6 +21,7 @@ import {
   type BroodsAccount,
   type CreateAgentResult,
   type RotateSecretResult,
+  type SandboxInstance,
 } from "./account.ts";
 import type { CreateCronInput } from "./contracts.ts";
 import type {
@@ -474,12 +475,37 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
+    "list-sandbox-instances",
+    {
+      description:
+        "Live sandbox reservations with state, reservationKey and provider, as the dashboard lists them. Narrow by sandboxId, or by project and stage. Feed sandboxId and reservationKey to sandbox-action.",
+      annotations: READ_ONLY,
+      inputSchema: {
+        sandboxId: z.string().min(1).optional(),
+        ...SCOPE_FIELDS,
+      },
+    },
+    async ({ project, sandboxId, stage }): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<SandboxInstance[]> =>
+          await client.listSandboxInstances({
+            ...(sandboxId ? { sandboxId: sandboxId } : {}),
+            ...(project && stage
+              ? { scope: { project: project, stage: stage } }
+              : {}),
+          }),
+      ),
+  );
+
+  server.registerTool(
     "sandbox-action",
     {
       description:
-        "Act on one persistent sandbox reservation. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
+        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
       inputSchema: {
         action: z.enum([
+          "exec",
+          "refresh",
           "suspend",
           "resume",
           "terminate",
@@ -488,16 +514,24 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
         ]),
         ...LIFECYCLE_FIELDS,
         name: z.string().min(1).optional(),
+        code: z.string().min(1).max(20_000).optional(),
       },
     },
     async ({
       action,
+      code,
       name,
       reservationKey,
       sandboxId,
     }): Promise<CallToolResult> =>
       await attempt(async (): Promise<unknown> => {
         switch (action) {
+          case "exec":
+            if (!code) throw new Error("exec needs code");
+
+            return await client.execSandbox(sandboxId, reservationKey, code);
+          case "refresh":
+            return await client.refreshSandbox(sandboxId, reservationKey);
           case "suspend":
             return await client.suspendSandbox(sandboxId, reservationKey);
           case "resume":

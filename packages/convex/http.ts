@@ -310,6 +310,11 @@ http.route({
   handler: configHttp,
 });
 http.route({ path: "/v1/sandboxes", method: "GET", handler: configHttp });
+http.route({
+  path: "/v1/sandbox-instances",
+  method: "GET",
+  handler: configHttp,
+});
 http.route({ path: "/v1/sandboxes", method: "POST", handler: configHttp });
 http.route({
   pathPrefix: "/v1/sandboxes/",

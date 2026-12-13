@@ -74,6 +74,8 @@ const CASES: [string, string, Upstream | null][] = [
   ["POST", "/v1/workspaces/ws_123/checkpoints/v1.2/restore", "config"],
   ["POST", "/v1/workspaces/ws_123/checkpoints/v1.2/fork", "config"],
   ["POST", "/v1/workspaces/ws_123/checkpoints/v1.2/branch", "core"],
+  ["GET", "/v1/sandbox-instances", "config"],
+  ["POST", "/v1/sandbox-instances", "core"],
   ["GET", "/v1/downloads/tok_abc", "config"],
   ["HEAD", "/v1/downloads/tok_abc", "config"],
   ["DELETE", "/v1/downloads/tok_abc", "core"],

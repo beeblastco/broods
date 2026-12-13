@@ -9049,6 +9049,44 @@ export declare const internal: {
           workspaceName?: string;
         }>
       >;
+      listForApi: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          project?: string;
+          sandboxId?: string;
+          stage?: string;
+        },
+        Array<{
+          agentId?: string;
+          createdAt: string;
+          ephemeral: boolean;
+          errorMessage?: string;
+          externalId: string;
+          lastUsedAt: string;
+          name: string;
+          project?: string;
+          provider:
+            | "sandbox"
+            | "lambda"
+            | "e2b"
+            | "daytona"
+            | "vercel"
+            | "cloudflare"
+            | "worker"
+            | "machine"
+            | "custom";
+          reservationKey: string;
+          sandboxId?: Id<"sandboxConfigs">;
+          snapshotId?: string;
+          specs: { memoryMb: number; storageGb?: number; vcpu: number };
+          stage?: string;
+          status:
+            "running" | "suspending" | "suspended" | "terminating" | "error";
+          workspaceId?: string;
+        }> | null
+      >;
       recordBurst: FunctionReference<
         "mutation",
         "internal",

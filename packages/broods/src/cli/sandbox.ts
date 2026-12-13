@@ -1,3 +1,4 @@
+import { buffer } from "node:stream/consumers";
 import type { BroodsAccountClient } from "../account.ts";
 import { accountClient } from "./account.ts";
 import {
@@ -7,12 +8,16 @@ import {
   confirmed,
   printResult,
   positionalArgs,
+  wantsJson,
 } from "./utils.ts";
 
 export const SANDBOX_VERBS = [
   "list",
   "get",
   "delete",
+  "instances",
+  "exec",
+  "refresh",
   "suspend",
   "resume",
   "terminate",
@@ -30,6 +35,9 @@ Sandboxes:
   delete <sandbox>                       Delete the sandbox record
 
 Persistent reservations (--key is the reservation key, like an agent's conversation):
+  instances [sandbox]                    Live reservations with their state and key
+  exec <sandbox> [code] --key <key>      Run bash on it; code from stdin when left out
+  refresh <sandbox> --key <key>          Ask the provider for its state and record it
   suspend <sandbox> --key <key>          Pause it, keeping its state
   resume <sandbox> --key <key>           Start it again where it stopped
   terminate <sandbox> --key <key>        Drop it and its state
@@ -56,8 +64,11 @@ export async function sandboxCommand(args: string[]): Promise<void> {
     throw new Error(`Unknown sandbox verb: ${verb}\n\n${SANDBOX_HELP}`);
   const client = await accountClient(args);
   if (verb === "list") return await listSandboxes(args, client);
+  if (verb === "instances" && !needle)
+    return await listInstances(args, client, undefined);
   if (!needle) throw new Error(`Missing sandbox.\n\n${SANDBOX_HELP}`);
   const sandboxId = await findSandboxId(client, needle);
+  if (verb === "instances") return await listInstances(args, client, sandboxId);
   if (verb === "get") return await getSandbox(args, client, sandboxId);
   if (verb === "delete") {
     if (!(await confirmed(args, `Delete sandbox ${needle}?`))) return;
@@ -75,6 +86,24 @@ export async function sandboxCommand(args: string[]): Promise<void> {
   if (!key)
     throw new Error(`Missing --key <reservation key>.\n\n${SANDBOX_HELP}`);
   switch (verb) {
+    case "exec": {
+      const code = name ?? (await buffer(process.stdin)).toString("utf8");
+      const result = await client.execSandbox(sandboxId, key, code);
+      if (wantsJson(args)) console.log(JSON.stringify(result, null, 2));
+      else {
+        process.stdout.write(result.stdout);
+        process.stderr.write(result.stderr);
+      }
+      if (!result.ok) process.exitCode = result.exitCode ?? 1;
+
+      return;
+    }
+    case "refresh": {
+      const result = await client.refreshSandbox(sandboxId, key);
+      printResult(args, result, `${needle} ${key}: ${result.status}`);
+
+      return;
+    }
     case "suspend":
     case "resume": {
       const result =
@@ -136,6 +165,28 @@ async function getSandbox(
       ...(sandbox.description ? [sandbox.description] : []),
       JSON.stringify(sandbox.config, null, 2),
     ].join("\n"),
+  );
+}
+
+async function listInstances(
+  args: string[],
+  client: BroodsAccountClient,
+  sandboxId: string | undefined,
+): Promise<void> {
+  const instances = await client.listSandboxInstances(
+    sandboxId ? { sandboxId: sandboxId } : {},
+  );
+  printResult(
+    args,
+    { instances: instances },
+    instances.length === 0
+      ? "No live reservations."
+      : instances
+          .map(
+            (instance): string =>
+              `${instance.name.padEnd(24)} ${instance.status.padEnd(10)} ${instance.reservationKey}  ${instance.sandboxId ?? "-"}  ${instance.provider}`,
+          )
+          .join("\n"),
   );
 }
 
