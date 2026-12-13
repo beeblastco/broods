@@ -19,7 +19,7 @@ import {
 
 const ISSUER = "https://auth.example.com";
 const SERVER_URL = "https://mcp.example.com/mcp";
-const ACCOUNT = { accountId: "acct_1" } as AccountRecord;
+const ACCOUNT = { accountId: "acct_1", username: "research" } as AccountRecord;
 const tokenForms: URLSearchParams[] = [];
 const saved: unknown[] = [];
 let rotatedSaves: unknown[] = [];
@@ -89,6 +89,9 @@ beforeEach((): void => {
   process.env.MEDIA_TICKET_SECRET = "test-secret";
   process.env.PUBLIC_BASE_URL = "https://broods.test";
   setStorageForTests({
+    accounts: {
+      getById: async (): Promise<AccountRecord> => ACCOUNT,
+    },
     mcp: {
       getById: async (): Promise<McpRecord> => record(),
       setConnection: async (connection: unknown): Promise<boolean> => {
@@ -119,16 +122,39 @@ describe("MCP connections", () => {
     expect(link.searchParams.get("code_challenge_method")).toBe("S256");
     expect(link.searchParams.get("resource")).toBe(SERVER_URL);
 
+    const callback = `code=code_1&state=${link.searchParams.get("state")}`;
+    const check = await handleMcpConnectionRequest(
+      request("GET", "/v1/mcp-connections/callback", callback, ""),
+    );
+    const checkPage = await check.text();
+
+    expect(check.status).toBe(200);
+    expect(check.headers.get("content-security-policy")).toContain(
+      "frame-ancestors 'none'",
+    );
+    expect(checkPage).toContain("One last check");
+    expect(checkPage).toContain("auth.example.com");
+    expect(checkPage).toContain("research");
+    expect(tokenForms).toEqual([]);
+    expect(saved).toEqual([]);
+
+    const confirm = /name="confirm" value="([^"]+)"/.exec(checkPage)?.[1];
     const finished = await handleMcpConnectionRequest(
       request(
         "GET",
         "/v1/mcp-connections/callback",
-        `code=code_1&state=${link.searchParams.get("state")}`,
+        `${callback}&confirm=${confirm}&answer=connect`,
         "",
       ),
     );
 
-    expect(finished.status).toBe(200);
+    expect(finished.status).toBe(303);
+    expect(finished.headers.get("location")).not.toContain("code_1");
+    const done = new URL(finished.headers.get("location")!, "https://x.test");
+    const landed = await handleMcpConnectionRequest(
+      request("GET", done.pathname, done.search.slice(1), ""),
+    );
+    expect(await landed.text()).toContain("linked is connected");
     expect(tokenForms[0]?.get("grant_type")).toBe("authorization_code");
     expect(tokenForms[0]?.get("code_verifier")?.length).toBeGreaterThan(40);
     expect(tokenForms[0]?.get("resource")).toBe(SERVER_URL);
@@ -149,6 +175,40 @@ describe("MCP connections", () => {
     expect(await execute({}, {} as never)).toContain(
       `Give the user this link to sign in to linked: ${ISSUER}/authorize?`,
     );
+  });
+
+  it("shows the last check to a Connect the check page did not sign", async () => {
+    const state = await startedState();
+
+    const response = await handleMcpConnectionRequest(
+      request(
+        "GET",
+        "/v1/mcp-connections/callback",
+        `code=code_1&state=${state}&answer=connect&confirm=forged`,
+        "",
+      ),
+    );
+
+    expect(await response.text()).toContain("One last check");
+    expect(tokenForms).toEqual([]);
+    expect(saved).toEqual([]);
+  });
+
+  it("stores nothing when the person cancels the last check", async () => {
+    const state = await startedState();
+
+    const response = await handleMcpConnectionRequest(
+      request(
+        "GET",
+        "/v1/mcp-connections/callback",
+        `code=code_1&state=${state}&answer=cancel`,
+        "",
+      ),
+    );
+
+    expect(await response.text()).toContain("Connection cancelled");
+    expect(tokenForms).toEqual([]);
+    expect(saved).toEqual([]);
   });
 
   it("refuses a forged sign-in state", async () => {
@@ -265,6 +325,15 @@ describe("MCP connections", () => {
     expect(await auth()).toEqual({ auth: "Bearer access_second" });
   });
 });
+
+async function startedState(): Promise<string | null> {
+  const started = await handleMcpConnectionRequest(
+    request("POST", "/v1/mcp-connections/server_1"),
+  );
+  const { authorizeUrl } = (await started.json()) as { authorizeUrl: string };
+
+  return new URL(authorizeUrl).searchParams.get("state");
+}
 
 function record(): McpRecord {
   return {

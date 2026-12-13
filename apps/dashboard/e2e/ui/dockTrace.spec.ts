@@ -25,6 +25,23 @@ test("an answer's trace folds into one row that opens to each step's input and o
   await expect(trace).toContainText("First 4 KB of 6 KB shown.");
 });
 
+test("reasoning reads at the answer's size and renders its Markdown", async ({
+  page,
+}) => {
+  await page.goto("/ui-gallery?tab=dock-apply");
+  await page.locator('main[data-hydrated="true"]').waitFor();
+  const trace = page.locator("[data-dock-trace]");
+  await trace.getByRole("button", { name: "Worked for 9s · 5 tools" }).click();
+  const reasoning = trace.locator("[data-dock-reasoning]").first();
+  const answer = page.locator("[data-dock-trace] + *").first();
+  const size = (el: Element): string => getComputedStyle(el).fontSize;
+
+  await expect(reasoning.locator("code")).toHaveText("broods");
+  expect(await reasoning.locator("p").first().evaluate(size)).toBe(
+    await answer.evaluate(size),
+  );
+});
+
 test("a dashboard link in an answer navigates without a reload", async ({
   page,
 }) => {

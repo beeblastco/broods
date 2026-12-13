@@ -16,7 +16,6 @@ import {
   useObservabilityStream,
   type ObservabilityLogEntry,
 } from "@/app/hooks/useObservabilityStream";
-import { DataTableFooter } from "@/app/components/DataTable";
 import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
@@ -360,11 +359,6 @@ export function MonitoringPanel({
           loading={end.loading}
           label={filtered.length === 0 ? "" : "Loading older logs…"}
           onLoad={loadMore}
-        />
-        <DataTableFooter
-          shown={filtered.length}
-          total={entries.length}
-          noun={["line", "lines"]}
         />
       </DetailSplit>
     </div>

@@ -49,3 +49,23 @@ export function StatusPage({
     </main>
   );
 }
+
+/** What an approval page hands over, as label and value rows. A missing value drops its row. */
+export function StatusFacts({
+  facts,
+}: {
+  facts: [string, React.ReactNode][];
+}): React.JSX.Element {
+  return (
+    <dl className="grid w-full grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-y py-2 text-left text-xs">
+      {facts
+        .filter(([, value]): boolean => Boolean(value))
+        .map(([label, value]): React.JSX.Element => (
+          <div key={label} className="contents">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="min-w-0 truncate text-foreground">{value}</dd>
+          </div>
+        ))}
+    </dl>
+  );
+}

@@ -1,7 +1,7 @@
 // MCP sign-in's browser step: WorkOS sends an MCP client's sign-in here (its Login URI), and
 // the org picked here goes into the client's token, so dashboard switching never moves it.
 
-import { StatusPage } from "@/app/components/StatusPage";
+import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { connectMcpClient } from "@/app/mcp-auth/start/actions";
 import {
@@ -70,7 +70,7 @@ export default async function McpAuthStartPage({
     );
   }
 
-  const { accessToken } = await withAuth({ ensureSignedIn: true });
+  const { accessToken, user } = await withAuth({ ensureSignedIn: true });
   const client = await syncedCaller(accessToken);
   // A first sign-in creates the user's own org, as the dashboard and `broods login` do.
   await client.mutation(api.org.orgs.getOrCreate, {});
@@ -78,12 +78,12 @@ export default async function McpAuthStartPage({
   if (orgs.length === 0) return <NotAdmin />;
 
   return (
-    <StatusPage
-      label="mcp"
-      title="Connect an MCP client"
-      description="Pick the organization it works in. It stays there until you connect again."
-    >
-      <OrgPicker externalAuthId={externalAuthId} orgs={orgs} />
+    <StatusPage label="mcp" title="One last check">
+      <OrgPicker
+        email={user.email}
+        externalAuthId={externalAuthId}
+        orgs={orgs}
+      />
     </StatusPage>
   );
 }
@@ -135,15 +135,22 @@ function NotAdmin(): React.JSX.Element {
 }
 
 function OrgPicker({
+  email,
   externalAuthId,
   orgs,
 }: {
+  email: string;
   externalAuthId: string;
   orgs: (McpSignInOrg & { role: OrgRole; selected: boolean })[];
 }): React.JSX.Element {
   return (
     <form action={connectMcpClient} className="flex w-72 flex-col gap-3">
       <input type="hidden" name="external_auth_id" value={externalAuthId} />
+      <p className="text-xs text-warning">
+        Connect only if you started this from your MCP client. It works in the
+        organization you pick until you connect again.
+      </p>
+      <StatusFacts facts={[["Account", email]]} />
       <fieldset className="flex max-h-52 flex-col overflow-y-auto rounded-md border text-left">
         <legend className="sr-only">Organization</legend>
         {orgs.map((org, index) => (
@@ -167,9 +174,9 @@ function OrgPicker({
                 {org.slug}
               </span>
             </span>
-            <span className="text-xs text-muted-foreground">
+            <span className="flex flex-col items-end text-xs text-muted-foreground">
               {roleLabel(org.role)}
-              {org.selected ? " · selected now" : ""}
+              {org.selected && <span className="text-2xs">Selected now</span>}
             </span>
           </label>
         ))}

@@ -362,6 +362,39 @@ describe("buildFramedGraph", () => {
     },
   );
 
+  test("a collapsed frame keeps its column's centre and a drag moves its members by the drag", () => {
+    const centre = (collapsed: ReadonlySet<string>): number => {
+      const frame = buildFramedGraph(
+        NODES,
+        EDGES,
+        SERVERS,
+        collapsed,
+        null,
+      ).nodes.find((item) => item.id === CLOUD_FRAME);
+
+      return (frame?.position.x ?? 0) + (frame?.width ?? 0) / 2;
+    };
+    const collapsed = new Set([CLOUD_FRAME]);
+    const before = NODES.find((item) => item.id === "cloud")?.position;
+    const after = applyFramedNodeChanges(
+      [{ id: CLOUD_FRAME, position: { x: 56, y: 24 }, type: "position" }],
+      NODES,
+      EDGES,
+      SERVERS,
+      collapsed,
+    ).find((item) => item.id === "cloud")?.position;
+    const frameX = buildFramedGraph(
+      NODES,
+      EDGES,
+      SERVERS,
+      collapsed,
+      null,
+    ).nodes.find((item) => item.id === CLOUD_FRAME)?.position.x;
+
+    expect(centre(collapsed)).toBe(centre(NONE));
+    expect((after?.x ?? 0) - (before?.x ?? 0)).toBe(56 - (frameX ?? 0));
+  });
+
   test("collapsing hides members and re-points their mount and inheritance to the frame", () => {
     const { nodes, edges } = buildFramedGraph(
       NODES,
