@@ -6983,6 +6983,21 @@ export declare const internal: {
           repoId: Id<"gitRepos">;
         }>
       >;
+      listDiskIdsPage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        { continueCursor: string; isDone: boolean; page: Array<string> }
+      >;
       listTokens: FunctionReference<
         "query",
         "internal",

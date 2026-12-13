@@ -102,9 +102,9 @@ crons.interval(
   internal.aws.storageMeter.snapshotAll,
   {},
 );
-// A deleted workspace's disks normally go with it; this catches any a failed purge left.
+// A deleted workspace's or repo's disks normally go with it; this catches any a failed purge left.
 crons.interval(
-  "sweep orphan workspace disks",
+  "sweep orphan workspace and repo disks",
   { hours: 24 },
   internal.aws.workspaceFiles.sweepOrphanDisks,
   {},

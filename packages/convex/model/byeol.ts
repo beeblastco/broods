@@ -16,6 +16,7 @@ const DESTROY_RETRY_MS = 500;
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const VERSION_HEADER = "x-byeol-version";
 const WORKSPACE_DISK_ID = /^(fs-[0-9a-f]{40})(?:-[0-9a-f]{20})?$/;
+const REPO_DISK_ID = /^git-[0-9a-f]{32}$/;
 // An isolated namespace's suffix is pairs of `<folder>/fs-<hash>`: `agent/…`, `users/…`, an alias.
 const NAMESPACE_SEGMENT = /^fs-[0-9a-f]{40}$/;
 
@@ -1032,6 +1033,16 @@ export async function isolatedFolders(
 /** The workspace namespace a disk belongs to: `fs-<hash>` for its own and its isolated disks. */
 export function workspaceDiskBase(diskId: string): string | null {
   return WORKSPACE_DISK_ID.exec(diskId)?.[1] ?? null;
+}
+
+/** Git repo disks no repo row names. Any other disk is never one. */
+export function orphanRepoDisks(
+  diskIds: readonly string[],
+  liveDiskIds: ReadonlySet<string>,
+): string[] {
+  return diskIds.filter(
+    (id): boolean => REPO_DISK_ID.test(id) && !liveDiskIds.has(id),
+  );
 }
 
 /** Workspace disks whose namespace no live workspace has. Any other disk is never one. */

@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
@@ -104,6 +105,28 @@ export const list = internalQuery({
       .take(LIST_LIMIT);
 
     return rows.map(view);
+  },
+});
+
+// Every repo's disk id, a page at a time, for the orphan disk sweep.
+export const listDiskIdsPage = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: v.object({
+    page: v.array(v.string()),
+    isDone: v.boolean(),
+    continueCursor: v.string(),
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ page: string[]; isDone: boolean; continueCursor: string }> => {
+    const result = await ctx.db.query("gitRepos").paginate(args.paginationOpts);
+
+    return {
+      page: result.page.map((row): string => row.diskId),
+      isDone: result.isDone,
+      continueCursor: result.continueCursor,
+    };
   },
 });
 
