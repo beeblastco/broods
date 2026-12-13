@@ -158,7 +158,8 @@ type HandChange = Infer<typeof handChangeValidator>;
 
 // A sync's own writes carry these actors: only a person's or an API caller's change counts.
 const SYNC_ACTORS: ReadonlySet<string> = new Set(["cli", "deployKey"]);
-const HAND_CHANGE_SCAN = 1000;
+const HAND_CHANGE_KINDS = ["agent", "sandbox", "workspace"] as const;
+const HAND_CHANGE_SCAN = 300;
 
 const HAND_CHANGE_BY_ACTION: Record<string, HandChange["change"] | undefined> =
   { created: "added", updated: "changed", deleted: "removed" };
@@ -633,37 +634,48 @@ export const handChangesBySecretHash = internalQuery({
     if (syncedAt === undefined) return null;
 
     const changes = new Map<string, HandChange>();
-    const recent = await ctx.db
-      .query("auditEvents")
-      .withIndex("by_accountId_and_seq", (q) => q.eq("accountId", account._id))
-      .order("desc")
-      .take(HAND_CHANGE_SCAN);
+    const recent = (
+      await Promise.all(
+        HAND_CHANGE_KINDS.map((kind) =>
+          ctx.db
+            .query("auditEvents")
+            .withIndex("by_accountId_and_resourceKind_and_seq", (q) =>
+              q.eq("accountId", account._id).eq("resource.kind", kind),
+            )
+            .order("desc")
+            .take(HAND_CHANGE_SCAN),
+        ),
+      )
+    ).flat();
     // Oldest first, so the newest event on a resource is the one reported.
-    for (const event of recent.reverse()) {
+    for (const event of recent.sort((a, b) => a.seq - b.seq)) {
       const change = HAND_CHANGE_BY_ACTION[event.action];
-      const { kind, name } = event.resource;
+      const { name } = event.resource;
+      const kind = HAND_CHANGE_KINDS.find(
+        (known) => known === event.resource.kind,
+      );
       if (
         event.at <= syncedAt ||
         SYNC_ACTORS.has(event.actor.kind) ||
         !change ||
         !name ||
-        (kind !== "agent" && kind !== "sandbox" && kind !== "workspace")
+        !kind ||
+        onlySecretsChanged(event)
       ) {
         continue;
       }
       // The agents API records no stage on its events: the agent's config names it.
-      const agentId = kind === "agent" ? event.resource.id : undefined;
-      const eventStageId =
-        event.stageId ??
-        (agentId
-          ? (
-              await ctx.db
-                .query("agentConfigs")
-                .withIndex("by_agentId", (q) => q.eq("agentId", agentId))
-                .first()
-            )?.stageId
-          : undefined);
-      if (eventStageId !== stageDoc._id) continue;
+      const agentId =
+        kind === "agent" && !event.stageId ? event.resource.id : undefined;
+      const config = agentId
+        ? await ctx.db
+            .query("agentConfigs")
+            .withIndex("by_agentId", (q) => q.eq("agentId", agentId))
+            .first()
+        : null;
+      // An agent the API made sits in the account's first stage by default, not by choice.
+      if (config?.managedBy === "api") continue;
+      if ((event.stageId ?? config?.stageId) !== stageDoc._id) continue;
       const earlier = changes.get(`${kind}:${name}`);
       changes.set(`${kind}:${name}`, {
         // Added then edited is still new to the code; added then removed never mattered.
@@ -699,10 +711,11 @@ export const handChangesBySecretHash = internalQuery({
         .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageDoc._id))
         .collect(),
     };
-    for (const kind of ["agent", "sandbox", "workspace"] as const) {
+    for (const kind of HAND_CHANGE_KINDS) {
       for (const row of rows[kind]) {
         if (
           row.managedBy === "cli" ||
+          row.managedBy === "api" ||
           row._creationTime <= syncedAt ||
           changes.has(`${kind}:${row.name}`)
         ) {
@@ -712,7 +725,7 @@ export const handChangesBySecretHash = internalQuery({
           change: "added",
           kind: kind,
           name: row.name,
-          by: row.managedBy === "api" ? "API" : "dashboard",
+          by: "dashboard",
           at: row._creationTime,
         });
       }
@@ -1465,4 +1478,18 @@ async function touchProject(
   const now = Date.now();
   if (now - project.updatedAt < PROJECT_TOUCH_INTERVAL_MS) return;
   await ctx.db.patch(project._id, { updatedAt: now });
+}
+
+// The dashboard's agent editor also stores the agent's secrets, and a secret is not config.
+function onlySecretsChanged(event: Doc<"auditEvents">): boolean {
+  if (!event.detailsJson) return false;
+  const { changedFields } = JSON.parse(event.detailsJson) as {
+    changedFields?: unknown;
+  };
+
+  return (
+    Array.isArray(changedFields) &&
+    changedFields.length > 0 &&
+    changedFields.every((field) => field === "runtimeVariables")
+  );
 }

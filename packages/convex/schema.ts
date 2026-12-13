@@ -1677,10 +1677,14 @@ export default defineSchema({
     .index("by_stageId", ["stageId"])
     .index("by_revealedByAuthId", ["revealedByAuthId"])
     .index("by_revealedByCliAuthId", ["revealedByCliAuthId"]),
-  auditEvents: defineTable(auditEventsFields).index("by_accountId_and_seq", [
-    "accountId",
-    "seq",
-  ]),
+  auditEvents: defineTable(auditEventsFields)
+    .index("by_accountId_and_seq", ["accountId", "seq"])
+    // Config changes are rare beside run events: a scan by kind never wades through those.
+    .index("by_accountId_and_resourceKind_and_seq", [
+      "accountId",
+      "resource.kind",
+      "seq",
+    ]),
   auditChainHeads: defineTable(auditChainHeadsFields).index("by_accountId", [
     "accountId",
   ]),

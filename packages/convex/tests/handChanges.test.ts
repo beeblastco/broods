@@ -90,6 +90,42 @@ test("only what people changed after the last sync is listed", async () => {
   await audit(t, scope, ANN, "created", "workspace", "gone-again");
   await audit(t, scope, ANN, "deleted", "workspace", "gone-again");
   await audit(t, scope, ANN, "set", "environmentVariable", "OPENAI_KEY");
+  await t.run(async (ctx) => {
+    // Secrets set in the agent editor, and an agent the API parked in this stage.
+    await appendAuditEvent(ctx.db, {
+      ...scope,
+      actor: ANN,
+      action: "updated",
+      resource: { kind: "agent", name: "keyed" },
+      summary: "Agent configuration updated",
+      detailsJson: JSON.stringify({ changedFields: ["runtimeVariables"] }),
+    });
+    await ctx.db.insert("agentConfigs", {
+      authId: "auth_owner",
+      name: "sdk-made",
+      agentId: "agent_sdk",
+      projectId: scope.projectId,
+      stageId: scope.stageId,
+      managedBy: "api",
+      updatedAt: Date.now(),
+    });
+    await appendAuditEvent(ctx.db, {
+      accountId: scope.accountId,
+      actor: API,
+      action: "created",
+      resource: { kind: "agent", id: "agent_sdk", name: "sdk-made" },
+      summary: "Agent created",
+    });
+    for (let turn = 0; turn < 400; turn += 1) {
+      await appendAuditEvent(ctx.db, {
+        accountId: scope.accountId,
+        actor: { kind: "service" },
+        action: "run.completed",
+        resource: { kind: "run", id: `run_${turn}` },
+        summary: "Run completed",
+      });
+    }
+  });
   await audit(
     t,
     { ...scope, stageId: await otherStage(t, scope) },
