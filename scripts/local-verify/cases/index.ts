@@ -65,6 +65,8 @@ import { accountKeys } from "./account-keys.ts";
 import { billing } from "./billing.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { workspaceStatus } from "./workspace-status.ts";
+import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
+import { workspaceSqliteCase } from "./workspace-sqlite.ts";
 import { workspaceToolsCase } from "./workspace-tools.ts";
 import { sandboxInstances } from "./sandbox-instances.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
@@ -142,6 +144,8 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceStatus,
   countCaps,
   workspaceToolsCase,
+  workspaceSqliteCase,
+  workspaceSharedLogs,
   workspaceRevoke,
   workspaceFull,
   orgSeatBilling,

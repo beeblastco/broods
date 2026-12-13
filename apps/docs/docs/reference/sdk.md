@@ -12,7 +12,7 @@ The `broods` package ships three clients:
 | `WebSocketClient`     | `broods`         | Runtime key                 | Run and steer agents over one socket         |
 | `BroodsAccountClient` | `broods/account` | Account key or role session | Create and change config while your app runs |
 
-For Python, use the [Python SDK](python-sdk.md).
+For Python, use the [Python SDK](python-sdk.md). `broods/tools` gives an agent built with another framework file tools on a workspace, see [other agent frameworks](../guides/agent-frameworks.md), and `workspaceSqlite` queries a SQLite file on a workspace, see [databases](../guides/databases.md).
 
 ## Install
 
