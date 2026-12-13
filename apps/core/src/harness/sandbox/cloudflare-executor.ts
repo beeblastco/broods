@@ -1,5 +1,6 @@
 // A Container that sleeps loses its disk: persistent means one warm machine, not durable files.
 
+import { posix } from "node:path";
 import { z } from "zod";
 import {
   MAX_OUTPUT_BYTES,
@@ -11,6 +12,12 @@ import { waitUntil } from "../../shared/in-flight.ts";
 import { logWarn } from "../../shared/log.ts";
 import { resolveSandboxLifecycle } from "../../shared/sandbox.ts";
 import { CLOUDFLARE_INSTANCE_TYPES } from "../../shared/sandbox-sizes.ts";
+import {
+  byeolDrainAllScript,
+  byeolMount,
+  revokeSandboxTokens,
+  withDrain,
+} from "./byeol-mount.ts";
 import { getSandboxExternalId } from "./instance-store.ts";
 import {
   callPlatformWorker,
@@ -29,6 +36,7 @@ import type {
   SandboxRunResult,
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
+import { mountAttribution } from "./s3-mount.ts";
 import {
   configuredSandboxSpecs,
   execRunResult,
@@ -37,6 +45,7 @@ import {
   parseExecResponse,
   requiredWorkspacePath,
   sandboxReservationKey,
+  shellQuote,
 } from "./utils.ts";
 
 const RUN_IN_CWD =
@@ -45,6 +54,7 @@ const BRIDGE_OVERHEAD_MS = 60_000;
 // How long an ephemeral Container outlives its command if its DELETE fails.
 const EPHEMERAL_IDLE_GRACE_SECONDS = 60;
 const LABEL = "cloudflare sandbox bridge";
+const SETUP_TIMEOUT_SECONDS = 60;
 
 const statusResult = z.object({ running: z.boolean() });
 
@@ -60,15 +70,15 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
   readonly #config: SandboxExecutorConfig;
 
   constructor(config: SandboxExecutorConfig) {
-    if (config.storage)
-      throw new Error(
-        "the cloudflare sandbox provider cannot mount workspaces",
-      );
     this.#config = config;
   }
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
+    if (request.namespace && this.#config.network?.mode !== "allow-all")
+      throw new Error(
+        "a workspace mounts on a cloudflare sandbox only with network allow-all: a Container has no allow-list, and the mount dials the deployment's file server",
+      );
     const key = sandboxReservationKey(request);
     const controlPlane = this.#config.controlPlane;
     const reserved =
@@ -90,22 +100,30 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
           () => configuredSandboxSpecs(this.#config),
         );
     try {
-      const response = await this.#exec(
-        id,
-        [
-          "bash",
-          "-c",
-          RUN_IN_CWD,
-          "bash",
-          requiredWorkspacePath(request, "/workspace"),
-          request.code,
-        ],
-        request,
-        reserved !== undefined,
-      );
-      if (reserved && key) this.#mirror(key, reserved, request.metadata);
+      return await withDrain(async (drainWith) => {
+        const drain = await this.#mountWorkspace(id, request, reserved);
+        // The Container is destroyed next, so what the mount holds must reach Byeol first.
+        if (!reserved && drain)
+          drainWith(async (): Promise<void> => {
+            await this.#setup(id, drain, {}, request, false, "drain");
+          });
+        const response = await this.#exec(
+          id,
+          [
+            "bash",
+            "-c",
+            RUN_IN_CWD,
+            "bash",
+            requiredWorkspacePath(request, "/workspace"),
+            request.code,
+          ],
+          request,
+          reserved !== undefined,
+        );
+        if (reserved && key) this.#mirror(key, reserved, request.metadata);
 
-      return execRunResult(request, response, "cloudflare", startedAt);
+        return execRunResult(request, response, "cloudflare", startedAt);
+      });
     } finally {
       if (!reserved) {
         waitUntil(
@@ -118,6 +136,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
               }),
           ),
         );
+        waitUntil(revokeSandboxTokens(request.namespace, id));
       }
     }
   }
@@ -128,15 +147,10 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
     const key = sandboxReservationKey(request);
     const id = key ? await getSandboxExternalId("cloudflare", key) : null;
     if (!id) return null;
-    const response = await callPlatformWorker(
-      cloudflareConnection(),
-      LABEL,
-      `/v1/sandboxes/${id}`,
-      "GET",
-    );
-    const { running } = statusResult.parse(await response.json());
 
-    return running ? { externalId: id, state: "running" } : null;
+    return (await this.#running(id))
+      ? { externalId: id, state: "running" }
+      : null;
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
@@ -144,7 +158,28 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
       "cloudflare",
       this.#config.controlPlane?.accountId,
       request,
-      (id): Promise<void> => this.#destroy(id),
+      async (id): Promise<void> => {
+        // A sleeping Container holds no mount, and a drain exec would only wake it.
+        if (await this.#running(id))
+          await this.#setup(
+            id,
+            byeolDrainAllScript(),
+            {},
+            { timeoutSeconds: SETUP_TIMEOUT_SECONDS },
+            true,
+            "drain",
+          ).catch((error: unknown): void =>
+            logWarn("cloudflare workspace drain before release failed", {
+              id: id,
+              error: toErrorMessage(error),
+            }),
+          );
+        await this.#destroy(id);
+        await revokeSandboxTokens(
+          request.namespace ?? request.reservationKey,
+          id,
+        );
+      },
     );
   }
 
@@ -165,6 +200,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
       "env" | "outputLimitBytes" | "principal" | "timeoutSeconds"
     >,
     reserved: boolean,
+    accountEnv = true,
   ): Promise<SandboxExecResponse> {
     const timeoutMs = Math.min(request.timeoutSeconds * 1000, MAX_TIMEOUT_MS);
     const response = await callPlatformWorker(
@@ -174,10 +210,12 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
       "POST",
       {
         argv: argv,
-        env: mergeSandboxEnv(this.#config.envVars, {
-          principal: request.principal,
-          ...(request.env ? { requestEnv: request.env } : {}),
-        }),
+        env: accountEnv
+          ? mergeSandboxEnv(this.#config.envVars, {
+              principal: request.principal,
+              ...(request.env ? { requestEnv: request.env } : {}),
+            })
+          : (request.env ?? {}),
         timeoutMs: timeoutMs,
         outputLimitBytes: Math.min(request.outputLimitBytes, MAX_OUTPUT_BYTES),
         idleTimeoutSeconds: reserved
@@ -190,6 +228,73 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
     );
 
     return parseExecResponse(await response.text(), LABEL);
+  }
+
+  async #running(id: string): Promise<boolean> {
+    const response = await callPlatformWorker(
+      cloudflareConnection(),
+      LABEL,
+      `/v1/sandboxes/${id}`,
+      "GET",
+    );
+
+    return statusResult.parse(await response.json()).running;
+  }
+
+  // Every call: a Container that slept lost its FUSE mount. The token rides only this setup
+  // exec's env, never the agent's. Answers the drain script.
+  async #mountWorkspace(
+    id: string,
+    request: SandboxRunRequest,
+    reserved: string | undefined,
+  ): Promise<string | undefined> {
+    if (!request.namespace) return undefined;
+    const path = requiredWorkspacePath(request, "/workspace");
+    const mountPath = shellQuote(path);
+    const mount = await byeolMount(
+      this.#config.storage,
+      request.namespace,
+      (): string => mountPath,
+      mountAttribution(this.#config, request),
+      id,
+    );
+    await this.#setup(
+      id,
+      `mkdir -p ${shellQuote(posix.dirname(path))} ${mountPath}\n${mount.script}`,
+      mount.env,
+      request,
+      reserved !== undefined,
+      "mount",
+    );
+
+    return mount.drain;
+  }
+
+  // A setup exec gets only its own env: no run identity, no account variables.
+  async #setup(
+    id: string,
+    script: string,
+    env: Record<string, string>,
+    request: Pick<SandboxRunRequest, "timeoutSeconds"> &
+      Partial<Pick<SandboxRunRequest, "outputLimitBytes">>,
+    reserved: boolean,
+    step: "mount" | "drain",
+  ): Promise<void> {
+    const response = await this.#exec(
+      id,
+      ["bash", "-c", script],
+      {
+        env: env,
+        outputLimitBytes: request.outputLimitBytes ?? MAX_OUTPUT_BYTES,
+        timeoutSeconds: Math.min(request.timeoutSeconds, SETUP_TIMEOUT_SECONDS),
+      },
+      reserved,
+      false,
+    );
+    if (response.exit_code !== 0)
+      throw new Error(
+        `Cloudflare workspace ${step} failed\n${[response.stderr, response.stdout].filter(Boolean).join("\n")}`,
+      );
   }
 
   // Called only once the Container answered, so a start that failed is never billed.

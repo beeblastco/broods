@@ -826,10 +826,11 @@ describe("workspace storage on Byeol", () => {
       "vercel",
       "worker",
       "lambda",
+      "e2b",
+      "cloudflare",
     ])
       expect(sandboxHoldsWorkspace({ provider: provider })).toBe(true);
-    for (const provider of ["e2b", "cloudflare", "custom"])
-      expect(sandboxHoldsWorkspace({ provider: provider })).toBe(false);
+    expect(sandboxHoldsWorkspace({ provider: "custom" })).toBe(false);
   });
 
   it("names one disk per namespace within Byeol's id rules", async () => {

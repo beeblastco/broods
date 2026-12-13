@@ -582,7 +582,7 @@ describe("resolveAgentRuntime", () => {
           config:
             id === "sb_mac"
               ? { provider: "machine", permissionMode: "edit" }
-              : { provider: "e2b" },
+              : { provider: "custom" },
         }),
       },
       workspaceConfigs: {
@@ -594,7 +594,7 @@ describe("resolveAgentRuntime", () => {
       },
     } as never);
 
-    // A machine mounts any workspace, its own bucket's too; an e2b sandbox mounts none.
+    // A machine mounts any workspace, its own bucket's too; a custom server mounts none.
     expect(
       await resolveAgentRuntime(
         {
@@ -613,17 +613,17 @@ describe("resolveAgentRuntime", () => {
         { accountId: "acct_1" },
       ),
     ).rejects.toThrow(
-      `Workspace "notes" cannot run on a e2b sandbox: ${WORKSPACE_SANDBOX_HINT}`,
+      `Workspace "notes" cannot run on a custom sandbox: ${WORKSPACE_SANDBOX_HINT}`,
     );
   });
 
-  it("refuses a workspace whose sandbox falls back to cloudflare", async () => {
+  it("refuses a workspace whose sandbox falls back to a custom server", async () => {
     setStorageForTests({
       sandboxConfigs: {
         getById: async () => ({
           config: {
             provider: "sandbox",
-            fallbackProvider: "cloudflare",
+            fallbackProvider: "custom",
             permissionMode: "edit",
           },
         }),
@@ -641,10 +641,10 @@ describe("resolveAgentRuntime", () => {
         },
         { accountId: "acct_1" },
       ),
-    ).rejects.toThrow('Workspace "notes" cannot run on a cloudflare sandbox');
+    ).rejects.toThrow('Workspace "notes" cannot run on a custom sandbox');
   });
 
-  it("refuses an e2b fallback and runs a vercel one", async () => {
+  it("refuses a custom fallback and runs an e2b or cloudflare one", async () => {
     const runtimeFor = (fallbackProvider: string): Promise<unknown> => {
       setStorageForTests({
         sandboxConfigs: {
@@ -670,10 +670,11 @@ describe("resolveAgentRuntime", () => {
       );
     };
 
-    await expect(runtimeFor("e2b")).rejects.toThrow(
-      'Workspace "notes" cannot run on a e2b sandbox',
+    await expect(runtimeFor("custom")).rejects.toThrow(
+      'Workspace "notes" cannot run on a custom sandbox',
     );
-    expect(await runtimeFor("vercel")).toHaveProperty("workspaces");
+    expect(await runtimeFor("e2b")).toHaveProperty("workspaces");
+    expect(await runtimeFor("cloudflare")).toHaveProperty("workspaces");
   });
 
   it("resolves a read-only workspace (no agent sandbox, no override) without a sandbox", async () => {

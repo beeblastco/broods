@@ -2957,37 +2957,86 @@ describe("createSandboxExecutor", () => {
     expect(result.truncated).toBe(true);
   });
 
-  it("does not synthesize an S3 workspace cwd for E2B commands", async () => {
+  it("mounts the workspace's Byeol disk on E2B in setup commands of its own, then drains it", async () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
     const executor = createSandboxExecutor({
       provider: "e2b",
       envVars: { MY_API_BASE: "https://api.example.com" },
-      snapshot: "mounted-template",
-      options: { workspaceRoot: "/workspace" },
+      snapshot: "byeol-template",
+      options: { workspaceRoot: "/mnt/workspaces" },
     });
 
     const result = await executor.run({
-      code: "mkdir -p notes && echo hi > notes/a.txt && cat notes/a.txt",
+      code: "echo hi > notes.txt",
       namespace: NS,
-      workspaceRoot: "/workspace",
+      workspaceRoot: "/mnt/workspaces",
       timeoutSeconds: 30,
       outputLimitBytes: 4096,
     });
 
     expect(result).toMatchObject({ ok: true, provider: "e2b", stdout: "ok\n" });
     expect(e2bCreateMock).toHaveBeenCalledWith(
-      expect.objectContaining({ template: "mounted-template" }),
+      expect.objectContaining({ template: "byeol-template" }),
     );
-    expect(e2bRunMock.mock.calls[0]).toEqual([
-      "mkdir -p notes && echo hi > notes/a.txt && cat notes/a.txt",
+    const mountPath = `'/mnt/workspaces/${NS}'`;
+    const commands = e2bRunMock.mock.calls.map(([code]) => String(code));
+    expect(commands[0]).toBe(
+      `sudo mkdir -p '/mnt/workspaces' ${mountPath} && sudo chown "$(id -u)":"$(id -g)" '/mnt/workspaces' ${mountPath}`,
+    );
+    const mount = e2bRunMock.mock.calls[1];
+    expect(String(mount?.[0])).toStartWith(`m=${mountPath}`);
+    expect(String(mount?.[0])).toContain("byeol mount --server");
+    expect(Object.keys((mount?.[1] as { envs: object }).envs)).toEqual([
+      "BYEOL_TOKEN",
+    ]);
+    // The token never reaches the agent's command.
+    expect(e2bRunMock.mock.calls[2]).toEqual([
+      "echo hi > notes.txt",
       {
         timeoutMs: 30000,
+        cwd: `/mnt/workspaces/${NS}`,
         envs: { MY_API_BASE: "https://api.example.com" },
       },
     ]);
+    expect(commands.at(-1)).toStartWith(
+      `m=${mountPath}\nif mountpoint -q "$m"; then`,
+    );
     expect(e2bKillMock).toHaveBeenCalledTimes(1);
+    await drainInFlight();
+  });
+
+  it("drains an E2B mount when the command throws, keeping the command's error and naming a failed drain", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const runDefault = e2bRunMock.getMockImplementation()!;
+    e2bRunMock.mockImplementation(async (command: string) => {
+      if (command === "echo boom") throw new Error("e2b exec lost");
+      if (command.includes("kill -TERM"))
+        throw new E2BCommandExitError(1, "", "NOT SHIPPED");
+
+      return { exitCode: 0, stdout: "", stderr: "" };
+    });
+
+    const error = await createSandboxExecutor({ provider: "e2b" })
+      .run({
+        code: "echo boom",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      })
+      .catch((caught: unknown) => caught)
+      .finally(() => e2bRunMock.mockImplementation(runDefault));
+
+    expect(String(error)).toContain("e2b exec lost");
+    expect(String(error)).toContain(
+      "the workspace's last writes may not be saved: E2B workspace drain failed",
+    );
+    expect(e2bKillMock).toHaveBeenCalledTimes(1);
+    await drainInFlight();
   });
 
   it("returns an E2B non-zero exit as a result with its output", async () => {

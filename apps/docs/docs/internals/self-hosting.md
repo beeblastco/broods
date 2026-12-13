@@ -368,7 +368,7 @@ Set `CLOUDFLARE_API_TOKEN` (a user API token with Containers Edit: the Container
 bunx wrangler secret put SANDBOX_API_KEY --name <cloudflareWorkers.sandbox>
 ```
 
-Then set core's `CLOUDFLARE_SANDBOX_URL` to the Worker's `https://` URL and `CLOUDFLARE_SANDBOX_API_KEY` to the same secret. Plain `http://` is accepted only on loopback, for `wrangler dev`. This provider cannot mount workspaces.
+Then set core's `CLOUDFLARE_SANDBOX_URL` to the Worker's `https://` URL and `CLOUDFLARE_SANDBOX_API_KEY` to the same secret. Plain `http://` is accepted only on loopback, for `wrangler dev`. It mounts a workspace only with `network.mode` `allow-all`, and only once the image ships the `byeol` binary.
 
 ### Cloudflare V8 Worker (optional)
 
@@ -418,7 +418,7 @@ Then set four variables on core and two on Convex:
 
 Optional, off by default: `WORKSPACE_MAX_BYTES` and `WORKSPACE_MAX_INODES` on core cap what each workspace disk holds (an own-bucket disk has no cap). Core sends them with every token it mints, so a change reaches a disk at its next command. A write past either fails with "The workspace is full" in the file tools, the API and a worker sandbox, and with `Disk quota exceeded` in a mounted shell, which `bash` follows with the same words.
 
-The mount port is the only one a sandbox dials, so it must be reachable from every `machine`, `sandbox`, `daytona` and `vercel` sandbox, whose images need the `byeol` binary and `fusermount3` on the `PATH` and FUSE. A workspace sandbox's egress allow-list gets the mount host on its own. A deployment without these variables boots and runs everything but workspaces; the first use of a workspace answers which variables are missing.
+The mount port is the only one a sandbox dials, so it must be reachable from every `machine`, `sandbox`, `daytona`, `vercel`, `e2b` and `cloudflare` sandbox, whose images need the `byeol` binary and `fusermount3` on the `PATH` and FUSE. A workspace sandbox's egress allow-list gets the mount host on its own. A deployment without these variables boots and runs everything but workspaces; the first use of a workspace answers which variables are missing.
 
 In production:
 

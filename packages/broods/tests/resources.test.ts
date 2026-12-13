@@ -594,7 +594,7 @@ export const repo = defineWorkspace({
 
 export const runner = defineSandbox({
   name: "runner",
-  provider: "e2b", network: { mode: "allow-all" }, persistent: true,
+  provider: "custom", options: { endpoint: "https://exec.example.com" },
 });
 
 export const support = defineAgent({
@@ -606,11 +606,11 @@ export const support = defineAgent({
   );
 
   await expect(compileProject({ cwd: cwd, command: "dev" })).rejects.toThrow(
-    'Agent "support" workspace "repo" uses sandbox "runner" (e2b): a workspace mounts only on a sandbox whose provider is one of machine, sandbox, daytona, vercel',
+    'Agent "support" workspace "repo" uses sandbox "runner" (custom): a workspace mounts only on a sandbox whose provider is one of machine, sandbox, daytona, vercel',
   );
 });
 
-test("compileProject refuses the removed disk storage and a workspace on an e2b sandbox", async (): Promise<void> => {
+test("compileProject refuses the removed disk storage and a workspace on a custom sandbox", async (): Promise<void> => {
   const project = (storage: string): Promise<string> =>
     fixtureProject(
       "",
@@ -619,7 +619,7 @@ import { defineAgent, defineSandbox, defineWorkspace } from "${RESOURCES_MODULE}
 
 export const project = defineWorkspace({ name: "project"${storage} });
 
-export const box = defineSandbox({ name: "box", provider: "e2b", persistent: true });
+export const box = defineSandbox({ name: "box", provider: "custom", options: { endpoint: "https://exec.example.com" } });
 
 export const coder = defineAgent({ name: "coder", sandboxes: [box], workspaces: [project] });
 `,
@@ -633,7 +633,7 @@ export const coder = defineAgent({ name: "coder", sandboxes: [box], workspaces: 
   ).rejects.toThrow('"disk", which was removed');
   await expect(
     compileProject({ cwd: await project(""), command: "dev" }),
-  ).rejects.toThrow('uses sandbox "box" (e2b): a workspace mounts only');
+  ).rejects.toThrow('uses sandbox "box" (custom): a workspace mounts only');
 });
 
 test("compileProject accepts a workspace on a vercel sandbox", async (): Promise<void> => {
@@ -683,21 +683,21 @@ export const defaultRunner = defineSandbox({
   provider: "lambda",
 });
 
-export const e2bRunner = defineSandbox({
-  name: "e2b-runner",
-  provider: "e2b", network: { mode: "allow-all" }, persistent: true,
+export const customRunner = defineSandbox({
+  name: "custom-runner",
+  provider: "custom", options: { endpoint: "https://exec.example.com" },
 });
 
 export const support = defineAgent({
   name: "support",
   sandboxes: [defaultRunner],
-  workspaces: [{ workspace: repo, sandbox: e2bRunner }],
+  workspaces: [{ workspace: repo, sandbox: customRunner }],
 });
 `,
   );
 
   await expect(compileProject({ cwd: cwd, command: "dev" })).rejects.toThrow(
-    'Agent "support" workspace "repo" uses sandbox "e2b-runner" (e2b): a workspace mounts only',
+    'Agent "support" workspace "repo" uses sandbox "custom-runner" (custom): a workspace mounts only',
   );
 });
 
