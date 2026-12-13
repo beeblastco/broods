@@ -182,7 +182,7 @@ func perform(_ request: Request, into reply: inout Reply) throws {
     guard let name = request.text, !name.isEmpty else {
       throw ActionError(message: "open_application needs text: an app name or bundle id")
     }
-    reply.text = "Opened \(try openApplication(name))"
+    reply.text = try openApplication(name)
   case "key":
     guard let chord = request.text, !chord.isEmpty else {
       throw ActionError(message: "key needs text, e.g. \"Return\" or \"cmd+s\"")
@@ -272,6 +272,7 @@ func wakeDisplay() {
 // --- applications -----------------------------------------------------------
 
 // Launches the app, or brings it forward when it runs, and waits until it is frontmost.
+// Says so when it never got there, so the agent does not type into another app.
 func openApplication(_ name: String) throws -> String {
   guard let url = applicationURL(name) else {
     let running = NSWorkspace.shared.runningApplications
@@ -299,8 +300,10 @@ func openApplication(_ name: String) throws -> String {
   for _ in 0..<20 where NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
     usleep(CLICK_DELAY_US)
   }
+  let reply = "Opened \(app.localizedName ?? name)"
+  if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { return reply }
 
-  return app.localizedName ?? name
+  return "\(reply), but another app is still in front"
 }
 
 // A bundle id, a running app's name, or an app bundle's name in the usual folders.

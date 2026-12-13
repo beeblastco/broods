@@ -372,7 +372,7 @@ private def machineComputerAction (call : Json) : Prog Json := do
   if !listed then
     let name := str (field connection "name")
     let error ← Prog.effect "new ClientError"
-      [jsStr s!"the broods CLI on machine sandbox \"{name}\" is too old for {str action}. On that computer, update it with `npm install -g broods` and run `broods machine start`.",
+      [jsStr s!"the broods CLI on machine sandbox \"{name}\" is too old for {str action}. On that computer, update it with `npm install -g broods`, then restart it: `broods machine start`, or rerun `broods machine` in its terminal.",
        jsStr "conflict"]
     return ← Prog.fail error
   let id ← Prog.effect "crypto.randomUUID"
