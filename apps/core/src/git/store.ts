@@ -15,7 +15,7 @@ import { optionalEnv, positiveIntegerEnv } from "../shared/env.ts";
 const GENERATION_FILE = "broods-generation";
 // Only these paths cross between disk and cache: never config, hooks or objects/info.
 const SYNCED_PATH =
-  /^(?:HEAD|packed-refs|refs\/[A-Za-z0-9._/-]{1,1000}|objects\/pack\/pack-[0-9a-f]{40,64}\.(?:pack|idx|rev)|objects\/[0-9a-f]{2}\/[0-9a-f]{38,62})$/;
+  /^(?!.*\.\.)(?:HEAD|packed-refs|refs\/[A-Za-z0-9._/-]{1,1000}|objects\/pack\/pack-[0-9a-f]{40,64}\.(?:pack|idx|rev)|objects\/[0-9a-f]{2}\/[0-9a-f]{38,62})$/;
 const UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024;
 const REPACK_AFTER_PACKS = 32;
 const CACHE_IDLE_MS = 30 * 60 * 1000;

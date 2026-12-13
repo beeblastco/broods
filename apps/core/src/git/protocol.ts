@@ -469,7 +469,9 @@ async function uploadPack(repo: RepoView, request: Request): Promise<Response> {
   );
   void proc.exited.finally(release);
   void new Response(proc.stderr).text();
-  void pump(request, proc, UPLOAD_PACK_REQUEST_BYTES);
+  void pump(request, proc, UPLOAD_PACK_REQUEST_BYTES).catch((): void => {
+    proc.kill();
+  });
 
   return new Response(proc.stdout, {
     headers: {
