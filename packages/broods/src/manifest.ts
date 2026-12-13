@@ -554,7 +554,13 @@ function assertSupportedWorkspaceStorage(resource: AnyResource): void {
     );
   }
   const provider = (storage as Record<string, unknown>).provider;
-  if (provider === undefined || provider === "s3") return;
+  if (
+    provider === undefined ||
+    provider === "s3" ||
+    provider === "gcs" ||
+    provider === "azure"
+  )
+    return;
   if (provider === "vercel") {
     throw new Error(
       `Workspace "${resource.name}" uses storage.provider "vercel", but Vercel Drive workspace storage is not supported yet. ` +
@@ -564,7 +570,7 @@ function assertSupportedWorkspaceStorage(resource: AnyResource): void {
   throw new Error(
     provider === "disk"
       ? `Workspace "${resource.name}" uses storage.provider "disk", which was removed: every workspace is a Byeol disk now, so omit config.storage`
-      : `Workspace "${resource.name}" config.storage.provider must be "s3"`,
+      : `Workspace "${resource.name}" config.storage.provider must be "s3", "gcs" or "azure"`,
   );
 }
 

@@ -219,7 +219,7 @@ describe("mountRoleArn", () => {
     process.env.SANDBOX_MOUNT_ROLE_ARN = "arn:aws:iam::1:role/platform";
     const storage = { provider: "s3" as const, bucket: "acme", prefix: "a/" };
     const expected =
-      '"assumeRole" or "r2" is required when config.storage.bucket is set';
+      'is required when config.storage.bucket is set on provider "s3"';
     expect(() => mountRoleArn(storage)).toThrow(expected);
     expect(() =>
       mountRoleArn({ ...storage, auth: { type: "managed" } }),

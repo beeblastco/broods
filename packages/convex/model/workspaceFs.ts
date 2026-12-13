@@ -5,12 +5,13 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { randomToken, sha256Hex } from "./accountSecrets";
-import { assumeScopedS3Credentials } from "./aws";
+import { assumeScopedS3Credentials, platformBucketKeys } from "./aws";
 import {
   ByeolFileTooLargeError,
   byeolDisk,
   byeolServer,
   destroyByeolWorkspace,
+  importLegacyFilesWith,
   isolatedFolderCandidates,
   isolatedFolders,
   undeleteByeolWorkspace,
@@ -23,14 +24,18 @@ import {
   MAX_WORKSPACE_FILE_BYTES,
   normalizeFilePath,
   normalizeWorkspacePrefix,
+  ownBucketStore,
   workspaceNamespace,
   workspaceStorageOwnAuth,
+  type WorkspaceBucketKeys,
   type WorkspaceStorageConfig,
 } from "./workspaceRules";
 import { ClientError } from "./clientError";
 
 // As long as a presigned S3 link lasted.
 const DOWNLOAD_URL_TTL_MS = 300_000;
+
+importLegacyFilesWith(platformBucketKeys);
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -180,7 +185,7 @@ export async function uploadWorkspaceFile(
   };
 }
 
-// Every action calls this before an op: only a ctx can mint R2 keys or read the external id.
+// Every action calls this before an op: only a ctx can read stored keys or the external id.
 export async function withStorageAccess<Ref extends WorkspaceFsRef>(
   ctx: ActionCtx,
   ref: Ref,
@@ -190,47 +195,29 @@ export async function withStorageAccess<Ref extends WorkspaceFsRef>(
   const auth = workspaceStorageOwnAuth(storage);
   if (!auth) throw new Error("Workspace storage has no credentials of its own");
   const prefix = normalizeWorkspacePrefix(storage.prefix);
-  const credentials =
-    auth.type === "assumeRole"
-      ? await assumeScopedS3Credentials({
-          roleArn: auth.roleArn,
-          bucket: storage.bucket,
-          prefix: prefix,
-          externalId: await ctx.runMutation(
-            internal.account.storageTrust.externalId,
-            { accountId: ref.accountId },
-          ),
-        })
-      : await ctx
-          .runMutation(internal.workspace.configs.r2Credentials, {
+  const keys =
+    auth.type === "anonymous"
+      ? undefined
+      : auth.type === "assumeRole"
+        ? await assumeScopedS3Credentials({
+            roleArn: auth.roleArn,
+            bucket: storage.bucket,
+            prefix: prefix,
+            externalId: await ctx.runMutation(
+              internal.account.storageTrust.externalId,
+              { accountId: ref.accountId },
+            ),
+          }).then(({ expiresAt, ...rest }): WorkspaceBucketKeys => ({
+            ...rest,
+            ...(expiresAt ? { expiration: expiresAt.toISOString() } : {}),
+          }))
+        : await ctx.runMutation(internal.workspace.configs.bucketCredentials, {
             accountId: ref.accountId,
             workspaceId: ref.workspaceId,
             prefix: prefix,
-          })
-          .then((minted): ByeolPlainStore["credentials"] => ({
-            accessKeyId: minted.accessKeyId,
-            secretAccessKey: minted.secretAccessKey,
-            sessionToken: minted.sessionToken,
-            expiresAt: new Date(minted.expiration),
-          }));
-  // As core resolves it, or Byeol refuses the keys as for another store.
-  const region =
-    auth.type === "r2"
-      ? "auto"
-      : (storage.region ??
-        process.env.AWS_REGION ??
-        process.env.AWS_DEFAULT_REGION);
+          });
 
-  return {
-    ...ref,
-    plain: {
-      bucket: storage.bucket,
-      prefix: prefix,
-      ...(region ? { region: region } : {}),
-      ...(storage.endpoint ? { endpoint: storage.endpoint } : {}),
-      credentials: credentials,
-    },
-  };
+  return { ...ref, plain: ownBucketStore(storage, prefix, keys) };
 }
 
 /** The workspace's disk, ready to use: an own-bucket one gets its fresh keys first. */

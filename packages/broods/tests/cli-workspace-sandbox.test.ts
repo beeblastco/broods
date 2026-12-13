@@ -27,6 +27,21 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
         });
       if (route === "POST /v1/workspaces/ws_old/undelete")
         return Response.json({ workspaceId: "ws_old", name: "old" });
+      if (route === "POST /v1/workspaces/ws_docs/relist")
+        return Response.json({
+          workspaceId: "ws_docs",
+          name: "docs",
+          config: {},
+          status: {
+            bytes: 5,
+            inodes: 2,
+            writers: 0,
+            notMirroredCount: 1,
+            notMirrored: [{ key: "a\u0001b", reason: "a control character" }],
+            notImportedCount: 0,
+            notImported: [],
+          },
+        });
       if (route === "GET /v1/workspaces")
         return Response.json({
           workspaces: [{ workspaceId: "ws_docs", name: "docs" }],
@@ -239,6 +254,23 @@ test("sandbox verbs print JSON when piped and text on request", async (): Promis
   expect(suspended.stdout.trim()).toBe("box conv-1: suspended");
   expect(keyless.exitCode).not.toBe(0);
   expect(keyless.stderr).toContain("Missing --key");
+});
+
+test("workspace relist lists the bucket now and prints the names that stay on one side", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const relisted = await runCli(baseUrl, [
+    "workspace",
+    "relist",
+    "docs",
+    "--output",
+    "text",
+  ]);
+
+  expect(calls).toContain("POST /v1/workspaces/ws_docs/relist");
+  expect(relisted.stdout).toContain(
+    "1 names stay on the disk, not in the bucket:\n  a\u0001b: a control character",
+  );
 });
 
 test("workspace trash lists deleted ones, undelete restores by id, sandbox list filters", async (): Promise<void> => {

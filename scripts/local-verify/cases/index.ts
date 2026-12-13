@@ -31,6 +31,8 @@ import { modelPrices } from "./model-prices.ts";
 import { modelTimeout } from "./model-timeout.ts";
 import { orgSeatBilling } from "./org-seat-billing.ts";
 import { ownBucketSandbox } from "./own-bucket-sandbox.ts";
+import { ownBucketKeys } from "./own-bucket-keys.ts";
+import { legacyImport } from "./legacy-import.ts";
 import { productionRegion } from "./production-region.ts";
 import { projectUsage } from "./project-usage.ts";
 import { providerTools } from "./provider-tools.ts";
@@ -107,6 +109,8 @@ export const verifyCases: readonly VerifyCase[] = [
   bashTimeout,
   providerTools,
   ownBucketSandbox,
+  ownBucketKeys,
+  legacyImport,
   snapshotStage,
   browserSandbox,
   mcpCommand,

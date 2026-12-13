@@ -162,19 +162,23 @@ export const notes = defineWorkspace({
 });
 ```
 
-| `auth.type`        | Credentials                         | Use                        |
-| ------------------ | ----------------------------------- | -------------------------- |
-| `managed`, default | none                                | the deployment's own disks |
-| `assumeRole`       | your IAM role, assumed for each run | an AWS `bucket`            |
-| `r2`               | your R2 API token, from env vars    | a Cloudflare R2 `bucket`   |
+| `provider` | `auth.type`        | Credentials                                 | Use                                                                          |
+| ---------- | ------------------ | ------------------------------------------- | ---------------------------------------------------------------------------- |
+| `s3`       | `managed`, default | none                                        | the deployment's own disks                                                   |
+| `s3`       | `assumeRole`       | your IAM role, assumed for each run         | an AWS `bucket`                                                              |
+| `s3`       | `r2`               | your R2 API token, from env vars            | a Cloudflare R2 `bucket`                                                     |
+| `s3`       | `keys`             | static access keys, from env vars           | AWS, MinIO, Wasabi, Backblaze B2, DigitalOcean Spaces, Tigris, GCS HMAC, ... |
+| `gcs`      | `gcs`              | a service account JSON key, from an env var | a Google Cloud Storage `bucket` on its own API                               |
+| `azure`    | `azure`            | the account key, or an app's client secret  | an Azure Blob container in storage `account`                                 |
+| any        | `anonymous`        | none                                        | a public bucket, read-only                                                   |
 
 A workspace with `bucket` is rejected unless:
 
-- `auth.type` is `assumeRole` and `roleArn` is a role outside the platform's AWS account, or `auth.type` is `r2` (see below).
+- its `auth.type` is one its `provider` takes, and an `assumeRole` `roleArn` is a role outside the platform's AWS account.
 - `bucket` is not one of the platform's own buckets.
-- `endpoint`, if set, is a public `https` URL. Other S3-compatible stores keep `provider: "s3"` and change `endpoint`.
+- `endpoint`, if set, is a public `https` URL.
 
-With `assumeRole`, the platform assumes your role and narrows the session to `bucket/prefix*`, and only the file server holds those credentials, renewed before they expire. Code in a sandbox never sees them, and a `deny-all` sandbox works, since it only dials the file server. No access keys are stored. Static access keys for MinIO and other stores are not supported. Deleting the workspace leaves its files in your bucket. With `isolation`, each agent's, user's or conversation's folder under the prefix belongs to it alone: sandboxes mounting the shared workspace no longer see it, while the Files tab and the files API still list it at its path. A workspace's storage (bucket, prefix, endpoint, region, or your bucket instead of the managed one) cannot change after it is created: a change is refused with 409. Create a new workspace for new storage; files are not moved.
+With `assumeRole`, the platform assumes your role and narrows the session to `bucket/prefix*`, and only the file server holds those credentials, renewed before they expire. Code in a sandbox never sees them, and a `deny-all` sandbox works, since it only dials the file server. No access keys are stored. Deleting the workspace leaves its files in your bucket. With `isolation`, each agent's, user's or conversation's folder under the prefix belongs to it alone: sandboxes mounting the shared workspace no longer see it, while the Files tab and the files API still list it at its path. A workspace's storage (bucket, prefix, endpoint, region, or your bucket instead of the managed one) cannot change after it is created: a change is refused with 409. Create a new workspace for new storage; files are not moved.
 
 ### Trusting Broods
 
@@ -248,6 +252,77 @@ broods env set R2_SECRET_ACCESS_KEY
 
 Over the API, write the keys as `"${R2_ACCESS_KEY_ID}"` references to account env vars set under `/v1/env`. A literal key is rejected, and so is any endpoint other than `https://<32-character account id>.r2.cloudflarestorage.com` (the `eu` and `fedramp` jurisdiction hosts work too). Leave `region` unset or `auto`. Only the two keys take `env()`. The config plane signs R2 [temporary credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/) that last one hour and only reach `bucket/prefix`, and hands them to the file server. The token's own keys never enter a sandbox. Revoking the token stops every credential minted from it. An env var the keys reference cannot be deleted while the workspace uses it.
 
+### Static keys, GCS and Azure
+
+Every key is an `env()` reference to an account env var, encrypted like every other one; the config never holds a key, and an env var a workspace's keys use cannot be deleted. Only the file server receives the keys, never a sandbox.
+
+```ts
+import { defineWorkspace, env } from "broods";
+
+// Any S3-compatible store; leave endpoint out for AWS. GCS HMAC keys: https://storage.googleapis.com
+export const minio = defineWorkspace({
+  name: "minio-files",
+  storage: {
+    provider: "s3",
+    bucket: "agent-files",
+    prefix: "broods/",
+    endpoint: "https://minio.example.com",
+    auth: {
+      type: "keys",
+      accessKeyId: env("S3_ACCESS_KEY_ID"),
+      secretAccessKey: env("S3_SECRET_ACCESS_KEY"),
+    },
+  },
+});
+
+export const gcs = defineWorkspace({
+  name: "gcs-files",
+  storage: {
+    provider: "gcs",
+    bucket: "agent-files",
+    prefix: "broods/",
+    auth: { type: "gcs", serviceAccountKey: env("GCS_SERVICE_ACCOUNT_KEY") },
+  },
+});
+
+export const azure = defineWorkspace({
+  name: "azure-files",
+  storage: {
+    provider: "azure",
+    account: "acmefiles", // the storage account; bucket is the container
+    bucket: "workspaces",
+    prefix: "broods/",
+    auth: { type: "azure", accountKey: env("AZURE_ACCOUNT_KEY") },
+    // or { type: "azure", tenantId: "…", clientId: "…", clientSecret: env("AZURE_CLIENT_SECRET") }
+  },
+});
+```
+
+Static keys are used as given, so scope them to the bucket yourself. Leave `region` out and the file server asks the bucket for its region; a store that names none is signed for `us-east-1`. `region` is for `s3` only; `endpoint` on `azure` replaces `https://<account>.blob.core.windows.net`. Only `s3` keeps empty folders, as `folder/` objects.
+
+### A public bucket
+
+`auth: { type: "anonymous" }` reads a public bucket with no keys, on any provider. The workspace is read-only: a mount answers `EROFS` to every change, and the files API refuses writes with 403. The file server lists the bucket again every 5 minutes; `POST /v1/workspaces/{id}/relist` lists it now.
+
+```ts
+export const noaa = defineWorkspace({
+  name: "noaa",
+  storage: {
+    provider: "s3",
+    bucket: "noaa-ghcn-pds",
+    region: "us-east-1",
+    prefix: "csv/",
+    auth: { type: "anonymous" },
+  },
+});
+```
+
+### What stays on one side
+
+A file name that cannot be an object key (not UTF-8, a control character, a key over 1,024 bytes) stays on the disk and out of the bucket, and a bucket key the files cannot hold (below a key that is a file, an empty or `.` segment) stays in the bucket and off the disk. The workspace's status lists both, as `notMirrored` and `notImported`, with a reason each.
+
+Changes made in the bucket by other tools arrive within 5 minutes, at the next listing. `POST /v1/workspaces/{id}/relist` (`broods workspace relist`, the SDK's `relistWorkspace`, MCP `workspace-files` `relist`) lists the bucket now and answers the workspace with its status.
+
 These rules are checked when you save and again whenever the storage is used, so a workspace saved before a rule existed fails with the same error until you fix it.
 
 ## Files and sharing
@@ -290,7 +365,7 @@ It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to th
 
 ### Status and usage
 
-`GET /v1/workspaces/{id}` (`broods workspace get`, the SDK's `getWorkspace`, MCP `get-resource`) carries the disk now: its bytes and entries, how many mounts write it, whether every change is in the store, and for your own bucket how many changes it does not hold yet. `GET /v1/usage?workspaceId={id}&range=30d` (`broods workspace usage`, `readWorkspaceUsage`, MCP `read-usage`) answers its size at each daily storage snapshot.
+`GET /v1/workspaces/{id}` (`broods workspace get`, the SDK's `getWorkspace`, MCP `get-resource`) carries the disk now: its bytes and entries, how many mounts write it, whether every change is in the store, and for your own bucket how many changes it does not hold yet and which names stay on one side. A managed workspace whose files the deployment kept as plain objects before its file server shows `import`: the files show at once and copy in behind, with `state`, files and bytes copied, and files that cannot be copied. `GET /v1/usage?workspaceId={id}&range=30d` (`broods workspace usage`, `readWorkspaceUsage`, MCP `read-usage`) answers its size at each daily storage snapshot.
 
 ## Run a command on a workspace
 

@@ -59,18 +59,28 @@ const workspaceFileDoc = v.object({
 
 // An own bucket's disk needs that bucket's keys before any file op.
 export const workspaceStorageValidator = v.object({
-  provider: v.literal("s3"),
+  provider: v.union(v.literal("s3"), v.literal("gcs"), v.literal("azure")),
   bucket: v.optional(v.string()),
+  account: v.optional(v.string()),
   region: v.optional(v.string()),
   endpoint: v.optional(v.string()),
   prefix: v.optional(v.string()),
   auth: v.optional(
     v.union(
       v.object({ type: v.literal("managed") }),
+      v.object({ type: v.literal("anonymous") }),
       v.object({
-        type: v.literal("r2"),
+        type: v.union(v.literal("r2"), v.literal("keys")),
         accessKeyId: v.string(),
         secretAccessKey: v.string(),
+      }),
+      v.object({ type: v.literal("gcs"), serviceAccountKey: v.string() }),
+      v.object({ type: v.literal("azure"), accountKey: v.string() }),
+      v.object({
+        type: v.literal("azure"),
+        tenantId: v.string(),
+        clientId: v.string(),
+        clientSecret: v.string(),
       }),
       v.object({
         type: v.literal("assumeRole"),

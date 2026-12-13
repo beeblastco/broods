@@ -3,6 +3,7 @@
 
 import { STSClient, AssumeRoleCommand } from "@aws-sdk/client-sts";
 import { S3Client } from "@aws-sdk/client-s3";
+import { staticPlatformKeys, type ByeolPlainCredentials } from "./byeol";
 
 interface AssumedCredentials {
   accessKeyId: string;
@@ -82,6 +83,60 @@ export async function assumeScopedS3Credentials(params: {
   ) {
     throw new Error("Failed to assume the workspace S3 storage role");
   }
+
+  return {
+    accessKeyId: credentials.AccessKeyId,
+    secretAccessKey: credentials.SecretAccessKey,
+    sessionToken: credentials.SessionToken,
+    ...(credentials.Expiration ? { expiresAt: credentials.Expiration } : {}),
+  };
+}
+
+/** Keys that read and delete one prefix of the platform bucket, for Byeol's cutover import. */
+export async function platformBucketKeys(
+  prefix: string,
+): Promise<ByeolPlainCredentials> {
+  const fixed = staticPlatformKeys();
+  if (fixed) return fixed;
+  const access = awsAccess();
+  const bucket = process.env.LEGACY_WORKSPACE_BUCKET;
+  const result = await new STSClient({
+    region: access.region,
+    credentials: {
+      accessKeyId: access.accessKeyId,
+      secretAccessKey: access.secretAccessKey,
+    },
+  }).send(
+    new AssumeRoleCommand({
+      RoleArn: access.roleArn,
+      RoleSessionName: "broods-convex-import",
+      ExternalId: access.externalId,
+      DurationSeconds: 3600,
+      Policy: JSON.stringify({
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Effect: "Allow",
+            Action: ["s3:GetObject", "s3:DeleteObject"],
+            Resource: [`arn:aws:s3:::${bucket}/${prefix}*`],
+          },
+          {
+            Effect: "Allow",
+            Action: ["s3:ListBucket"],
+            Resource: [`arn:aws:s3:::${bucket}`],
+            Condition: { StringLike: { "s3:prefix": [`${prefix}*`] } },
+          },
+        ],
+      }),
+    }),
+  );
+  const credentials = result.Credentials;
+  if (
+    !credentials?.AccessKeyId ||
+    !credentials.SecretAccessKey ||
+    !credentials.SessionToken
+  )
+    throw new Error("AssumeRole returned no credentials");
 
   return {
     accessKeyId: credentials.AccessKeyId,

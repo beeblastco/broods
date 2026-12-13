@@ -8,6 +8,7 @@ import { toPublicWorkspaceConfigResponse } from "../../model/responses";
 import {
   normalizeCreateWorkspaceConfigInput,
   normalizeUpdateWorkspaceConfigInput,
+  normalizeWorkspaceConfig,
   workspaceNamespace,
 } from "../../model/workspaceRules";
 import {
@@ -20,6 +21,9 @@ import {
   writeAudit,
 } from "./shared";
 
+/** `POST /v1/workspaces/{id}/<action>`. */
+export type WorkspaceAction = "undelete" | "relist";
+
 export async function handleWorkspaceConfigRoute(
   ctx: ActionCtx,
   req: Request,
@@ -27,7 +31,7 @@ export async function handleWorkspaceConfigRoute(
   actor: AuditActor,
   role: RolePrincipal | undefined,
   workspaceId?: string,
-  undelete?: true,
+  action?: WorkspaceAction,
 ): Promise<Response> {
   if (!workspaceId) {
     if (req.method === "GET") {
@@ -86,10 +90,12 @@ export async function handleWorkspaceConfigRoute(
 
     return methodNotAllowed(["GET", "POST"]);
   }
-  if (undelete) {
+  if (action) {
     if (req.method !== "POST") return methodNotAllowed(["POST"]);
 
-    return await undeleteWorkspace(ctx, accountId, actor, workspaceId);
+    return action === "undelete"
+      ? await undeleteWorkspace(ctx, accountId, actor, workspaceId)
+      : await relistWorkspace(ctx, accountId, workspaceId);
   }
 
   if (req.method === "GET") {
@@ -269,4 +275,32 @@ async function undeleteWorkspace(
   });
 
   return json(toPublicWorkspaceConfigResponse(restored));
+}
+
+// An own bucket is listed every 5 minutes; this lists it now, with that bucket's keys.
+async function relistWorkspace(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  workspaceId: string,
+): Promise<Response> {
+  const record: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
+    internal.workspace.configs.getById,
+    { accountId: accountId, workspaceId: workspaceId },
+  );
+  if (!record) return jsonError(404, "Workspace not found");
+  const config = normalizeWorkspaceConfig(record.config);
+  if (!config.storage.bucket)
+    return jsonError(
+      409,
+      "Only a workspace in your own bucket is listed again: the managed one holds every change already",
+    );
+
+  return json({
+    ...toPublicWorkspaceConfigResponse(record),
+    status: await ctx.runAction(internal.aws.workspaceFiles.relist, {
+      accountId: accountId,
+      workspaceId: record._id,
+      storage: config.storage,
+    }),
+  });
 }

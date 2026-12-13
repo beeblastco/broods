@@ -305,6 +305,7 @@ if (import.meta.main) {
     await import("./shared/sandbox-snapshot-builds.ts");
   const { isMachineUpgrade, machineWebSocketHandler, upgradeMachineSocket } =
     await import("./harness/sandbox/machine-executor.ts");
+  const { startLegacyImport } = await import("./shared/legacy-import.ts");
 
   requireEnv("SERVICE_AUTH_SECRET");
   requireEnv("STAGE_TICKET_SECRET");
@@ -317,6 +318,7 @@ if (import.meta.main) {
   startSandboxSweeper();
   startSnapshotBuildWatcher();
   startIngressRecovery();
+  startLegacyImport();
 
   const route = createRoute(
     {

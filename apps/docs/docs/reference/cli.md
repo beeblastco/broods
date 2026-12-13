@@ -384,6 +384,7 @@ broods workspace create <name> [--description <text>]
 broods workspace delete <workspace> [--purge] [--yes]
 broods workspace trash
 broods workspace undelete <workspace-id>
+broods workspace relist <workspace>
 broods workspace ls <workspace> [prefix]
 broods workspace put <workspace> <path> [file]
 broods workspace append <workspace> <path> [file]
@@ -416,6 +417,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 | Verb          | What it does                                                                                                                                                                  |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now        |
+| `relist`      | Lists a workspace's own bucket now instead of at its next 5-minute listing, and prints its status with the names that stay on one side                                        |
 | `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                  |
 | `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                   |
 | `cat`         | Writes the file's bytes to stdout                                                                                                                                             |

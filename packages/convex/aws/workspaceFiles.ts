@@ -9,6 +9,7 @@ import {
   byeolServer,
   listByeolDisks,
   orphanWorkspaceDisks,
+  type ByeolDiskSummary,
 } from "../model/byeol";
 import { workspaceNamespace } from "../model/workspaceRules";
 import { workspaceStorageValidator } from "../workspace/files";
@@ -38,6 +39,36 @@ const workspaceRef = {
   workspaceId: v.id("workspaceConfigs"),
   storage: v.optional(workspaceStorageValidator),
 };
+
+const skipped = v.array(v.object({ key: v.string(), reason: v.string() }));
+const diskSummary = v.object({
+  bytes: v.number(),
+  inodes: v.number(),
+  writers: v.number(),
+  exclusiveWriter: v.boolean(),
+  inStore: v.boolean(),
+  pendingUploads: v.optional(v.number()),
+  notMirrored: v.optional(skipped),
+  notMirroredCount: v.optional(v.number()),
+  notImported: v.optional(skipped),
+  notImportedCount: v.optional(v.number()),
+  import: v.optional(
+    v.object({
+      state: v.union(
+        v.literal("listing"),
+        v.literal("copying"),
+        v.literal("complete"),
+      ),
+      files: v.number(),
+      bytes: v.number(),
+      filesDone: v.number(),
+      bytesDone: v.number(),
+      errorCount: v.number(),
+      verifiedAt: v.optional(v.string()),
+      sourceDeleted: v.optional(v.number()),
+    }),
+  ),
+});
 
 const fileEntry = v.object({
   path: v.string(),
@@ -229,6 +260,17 @@ export const sweepOrphanDisks = internalAction({
     }
 
     return deleted;
+  },
+});
+
+// Lists an own bucket now: the disk takes what changed there without waiting for its next listing.
+export const relist = internalAction({
+  args: workspaceRef,
+  returns: v.union(v.null(), diskSummary),
+  handler: async (ctx, args): Promise<ByeolDiskSummary | null> => {
+    return await (
+      await workspaceDisk(await withStorageAccess(ctx, args))
+    ).relist();
   },
 });
 

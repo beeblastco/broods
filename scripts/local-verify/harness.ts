@@ -90,6 +90,13 @@ export interface VerifyContext {
     url: string;
   };
   client: BroodsClient;
+  /** The stack's MinIO: own buckets, and `legacyBucket` that the cutover import reads. */
+  s3: {
+    endpoint: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    legacyBucket: string;
+  };
   configPlaneUrl: string;
   convex: (args: readonly string[]) => { ok: boolean; output: string };
   /** `convex` without blocking, for a case that serves a fake the backend calls. */

@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import type {
+  AccountWorkspace,
   BroodsAccountClient,
   WorkspaceExecMount,
   WorkspaceExecResult,
@@ -45,6 +46,7 @@ export const WORKSPACE_VERBS = [
   "mount",
   "trash",
   "undelete",
+  "relist",
 ] as const;
 export const WORKSPACE_HELP = `Usage: broods workspace <verb> [workspace] [args]
 
@@ -53,7 +55,9 @@ workspace id or name.
 
 Workspaces:
   list                                   Workspaces in the account
-  get <workspace>                        One workspace with its config and its disk now: size, writers
+  get <workspace>                        One workspace with its config and its disk now: size, writers,
+                                         an own bucket's names that stay on one side, an import's progress
+  relist <workspace>                     List an own bucket now, not at its next 5-minute listing
   usage <workspace> [--range 30d]        Its size at each daily snapshot (7d, 30d or 1y)
   create <name> [--description <text>]   A new workspace
   delete <workspace> [--purge]           Delete it. Files sit in the trash for 7 days unless --purge
@@ -161,6 +165,8 @@ export async function workspaceCommand(args: string[]): Promise<void> {
   switch (verb) {
     case "get":
       return await getWorkspace(args, client, workspaceId);
+    case "relist":
+      return printWorkspace(args, await client.relistWorkspace(workspaceId));
     case "delete":
       return await deleteWorkspace(args, client, workspaceId, needle);
     case "ls":
@@ -456,6 +462,12 @@ async function getWorkspace(
 ): Promise<void> {
   const workspace = await client.getWorkspace(workspaceId);
   if (!workspace) throw new Error(`No workspace ${workspaceId}.`);
+  printWorkspace(args, workspace);
+}
+
+function printWorkspace(args: string[], workspace: AccountWorkspace): void {
+  const status = workspace.status;
+  const copy = status?.import;
   printResult(
     args,
     workspace,
@@ -463,9 +475,30 @@ async function getWorkspace(
       `${workspace.name} (${workspace.workspaceId})`,
       ...(workspace.description ? [workspace.description] : []),
       `created ${workspace.createdAt}, updated ${workspace.updatedAt}`,
-      workspace.status
-        ? `${workspace.status.bytes} bytes in ${workspace.status.inodes} entries, ${workspace.status.writers} writing now${workspace.status.pendingUploads ? `, ${workspace.status.pendingUploads} changes not in the bucket yet` : ""}`
+      status
+        ? `${status.bytes} bytes in ${status.inodes} entries, ${status.writers} writing now${status.pendingUploads ? `, ${status.pendingUploads} changes not in the bucket yet` : ""}`
         : "nothing written yet",
+      ...(status?.notMirroredCount
+        ? [
+            `${status.notMirroredCount} names stay on the disk, not in the bucket:`,
+            ...(status.notMirrored ?? []).map(
+              (entry): string => `  ${entry.key}: ${entry.reason}`,
+            ),
+          ]
+        : []),
+      ...(status?.notImportedCount
+        ? [
+            `${status.notImportedCount} bucket keys stay in the bucket, not on the disk:`,
+            ...(status.notImported ?? []).map(
+              (entry): string => `  ${entry.key}: ${entry.reason}`,
+            ),
+          ]
+        : []),
+      ...(copy
+        ? [
+            `import ${copy.state}: ${copy.filesDone} of ${copy.files} files, ${copy.bytesDone} of ${copy.bytes} bytes copied${copy.errorCount ? `, ${copy.errorCount} cannot be copied` : ""}`,
+          ]
+        : []),
       JSON.stringify(workspace.config, null, 2),
     ].join("\n"),
   );

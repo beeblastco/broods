@@ -3182,20 +3182,26 @@ paths:
                   properties:
                     storage:
                       type: object
-                      description: Omit `bucket` for the deployment's own disks. A workspace that names its own `bucket` keeps its files there as plain objects, reached through the file server with credentials Broods mints, so so `prefix` and `auth.type` `assumeRole` (AWS) or `r2` (Cloudflare R2) are then required. The request is rejected when `bucket` is a platform bucket, when `auth.roleArn` belongs to the platform AWS account, or when `endpoint` is not a public https URL.
+                      description: "Omit `bucket` for the deployment's own disks. A workspace that names its own `bucket` keeps its files there as plain objects, reached through the file server with keys no sandbox sees, so `prefix` and an `auth` of its provider are then required: `s3` takes `assumeRole` (AWS), `r2` (Cloudflare R2), `keys` (any S3-compatible store) or `anonymous`; `gcs` takes `gcs` or `anonymous`; `azure` takes `azure` or `anonymous`. Every secret is one `${NAME}` env reference, encrypted with the account's env vars, never a value. The request is rejected when `bucket` is a platform bucket, when `auth.roleArn` belongs to the platform AWS account, or when `endpoint` is not a public https URL."
                       properties:
                         provider:
                           type: string
-                          enum: [s3]
-                          description: "The only value, and the default. `disk` was removed and answers 400. A workspace mounts on a `machine`, `sandbox`, `daytona` or `vercel` sandbox; using one answers 400 on a deployment with no file server configured."
+                          enum: [s3, gcs, azure]
+                          default: s3
+                          description: "Where an own `bucket` is: `s3` for AWS and every S3-compatible store (R2, MinIO, Wasabi, Backblaze B2, DigitalOcean Spaces, Tigris, GCS by HMAC keys), `gcs` for Google Cloud Storage's own API, `azure` for Azure Blob Storage. The managed disks are `s3`. `disk` was removed and answers 400. A workspace mounts on a `machine`, `sandbox`, `daytona` or `vercel` sandbox; using one answers 400 on a deployment with no file server configured."
                         bucket:
                           type: string
-                          description: A bucket you own. Requires `prefix` and `auth.type` `assumeRole` or `r2`.
-                        region: { type: string }
+                          description: A bucket you own, on Azure a container. Requires `prefix` and an `auth`.
+                        account:
+                          type: string
+                          description: The Azure storage account, 3 to 24 lowercase letters and digits. `azure` only, and required there.
+                        region:
+                          type: string
+                          description: "`s3` only. Omitted, the file server asks the bucket for its region, and signs for `us-east-1` when the store names none. `assumeRole` defaults to the deployment's region; R2 takes only `auto`."
                         endpoint:
                           type: string
                           format: uri
-                          description: S3-compatible endpoint for `bucket`. Must be a public https URL; only valid together with `bucket`.
+                          description: "The store's endpoint for `bucket`: an S3-compatible one (`https://storage.googleapis.com` for GCS by HMAC keys), or on Azure one replacing `https://<account>.blob.core.windows.net`. Must be a public https URL; only valid together with `bucket`."
                         prefix:
                           type: string
                           description: Key prefix the workspace is scoped to. Required with `bucket`.
@@ -3214,7 +3220,7 @@ paths:
                                 roleArn: { type: string }
                             - type: object
                               required: [type, accessKeyId, secretAccessKey]
-                              description: "A Cloudflare R2 API token's S3 keys, each one `${NAME}` env reference, never a value. Requires `bucket`, `prefix` and `endpoint` set to `https://<account id>.r2.cloudflarestorage.com`; `region` must be omitted or `auto`. The file server gets one-hour R2 temporary credentials scoped to `bucket/prefix`, renewed before they expire; no sandbox sees them."
+                              description: "A Cloudflare R2 API token's S3 keys. Requires `endpoint` set to `https://<account id>.r2.cloudflarestorage.com`; `region` must be omitted or `auto`. The file server gets one-hour R2 temporary credentials scoped to `bucket/prefix`, renewed before they expire."
                               properties:
                                 type: { type: string, enum: [r2] }
                                 accessKeyId:
@@ -3227,6 +3233,53 @@ paths:
                                     type: string,
                                     example: "${R2_SECRET_ACCESS_KEY}",
                                   }
+                            - type: object
+                              required: [type, accessKeyId, secretAccessKey]
+                              description: "Static S3 keys for any S3-compatible store: AWS without `endpoint`, any other with it (path-style). GCS HMAC keys are these, with `endpoint` `https://storage.googleapis.com`. The file server holds them as given, so scope them to the bucket yourself."
+                              properties:
+                                type: { type: string, enum: [keys] }
+                                accessKeyId:
+                                  {
+                                    type: string,
+                                    example: "${S3_ACCESS_KEY_ID}",
+                                  }
+                                secretAccessKey:
+                                  {
+                                    type: string,
+                                    example: "${S3_SECRET_ACCESS_KEY}",
+                                  }
+                            - type: object
+                              required: [type, serviceAccountKey]
+                              description: "`gcs` only: a service account's JSON key, on GCS's own API."
+                              properties:
+                                type: { type: string, enum: [gcs] }
+                                serviceAccountKey:
+                                  {
+                                    type: string,
+                                    example: "${GCS_SERVICE_ACCOUNT_KEY}",
+                                  }
+                            - type: object
+                              required: [type]
+                              description: "`azure` only: the storage account key, or an app's `tenantId`, `clientId` and `clientSecret` (the ids as they are, the secret an env reference)."
+                              properties:
+                                type: { type: string, enum: [azure] }
+                                accountKey:
+                                  {
+                                    type: string,
+                                    example: "${AZURE_ACCOUNT_KEY}",
+                                  }
+                                tenantId: { type: string }
+                                clientId: { type: string }
+                                clientSecret:
+                                  {
+                                    type: string,
+                                    example: "${AZURE_CLIENT_SECRET}",
+                                  }
+                            - type: object
+                              required: [type]
+                              description: A public bucket, read with no keys. The workspace is read-only - every write answers 403, and a mount answers EROFS - and its listing is refreshed every 5 minutes or by `POST .../relist`.
+                              properties:
+                                type: { type: string, enum: [anonymous] }
                     isolation:
                       type: string
                       enum: [conversation, agent]
@@ -3285,6 +3338,39 @@ paths:
                         type: r2
                         accessKeyId: "${R2_ACCESS_KEY_ID}"
                         secretAccessKey: "${R2_SECRET_ACCESS_KEY}"
+              minioBucket:
+                value:
+                  name: minio-files
+                  config:
+                    storage:
+                      provider: s3
+                      bucket: agent-files
+                      prefix: broods/
+                      endpoint: https://minio.example.com
+                      auth:
+                        type: keys
+                        accessKeyId: "${MINIO_ACCESS_KEY_ID}"
+                        secretAccessKey: "${MINIO_SECRET_ACCESS_KEY}"
+              azureContainer:
+                value:
+                  name: azure-files
+                  config:
+                    storage:
+                      provider: azure
+                      account: acmefiles
+                      bucket: workspaces
+                      prefix: broods/
+                      auth: { type: azure, accountKey: "${AZURE_ACCOUNT_KEY}" }
+              publicBucket:
+                value:
+                  name: open-data
+                  config:
+                    storage:
+                      provider: s3
+                      bucket: noaa-ghcn-pds
+                      region: us-east-1
+                      prefix: csv/
+                      auth: { type: anonymous }
       responses:
         "201": { description: Workspace created }
         "400":
@@ -3364,6 +3450,54 @@ paths:
                       pendingUploads:
                         type: integer
                         description: Own bucket only, changes the bucket does not hold yet
+                      notMirrored:
+                        type: array
+                        description: "Own bucket only: names that cannot be object keys (not UTF-8, a control character, over 1,024 bytes), kept on the disk and out of the bucket. At most 1,000; `notMirroredCount` is the whole count."
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string }
+                            reason: { type: string }
+                      notMirroredCount: { type: integer }
+                      notImported:
+                        type: array
+                        description: "Own bucket only: bucket keys the files cannot hold (below a key that is a file, an empty or `.` segment), kept in the bucket and off the disk. At most 1,000; `notImportedCount` is the whole count."
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string }
+                            reason: { type: string }
+                      notImportedCount: { type: integer }
+                      import:
+                        type: object
+                        description: "A managed workspace whose files Broods kept as plain objects before its file server: they show at once and copy in behind. Absent when there were none."
+                        required:
+                          [
+                            state,
+                            files,
+                            bytes,
+                            filesDone,
+                            bytesDone,
+                            errorCount,
+                          ]
+                        properties:
+                          state:
+                            type: string
+                            enum: [listing, copying, complete]
+                          files: { type: integer }
+                          bytes: { type: integer }
+                          filesDone: { type: integer }
+                          bytesDone: { type: integer }
+                          errorCount:
+                            type: integer
+                            description: Files that cannot be copied, because their old object changed or went away
+                          verifiedAt:
+                            type: string
+                            format: date-time
+                            description: When an operator verified every copy
+                          sourceDeleted:
+                            type: integer
+                            description: Old objects an operator deleted once every copy verified
         "404": { description: Not found }
     patch:
       tags: [Workspaces]
@@ -3434,6 +3568,26 @@ paths:
           {
             description: A live workspace in its stage has its name; rename that one first,
           }
+
+  /v1/workspaces/{workspaceId}/relist:
+    post:
+      tags: [Workspaces]
+      summary: List an own bucket now
+      description: The file server lists a workspace's own bucket every 5 minutes and brings in what changed there. This lists it now and answers the workspace with its `status`, as `GET /v1/workspaces/{workspaceId}` does.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: workspaceId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      responses:
+        "200": { description: The workspace with its status after the listing }
+        "404": { description: Not found }
+        "409":
+          { description: The workspace is managed, not in a bucket of its own }
+        "503": { description: The bucket cannot be reached; retry }
 
   /v1/workspaces/{workspaceId}/files:
     get:

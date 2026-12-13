@@ -28,7 +28,7 @@ import {
 } from "../packages/convex/model/selfHostAuth.ts";
 import { BroodsAccountClient } from "../packages/broods/src/account.ts";
 import { BroodsClient } from "../packages/broods/src/client.ts";
-import { reservePortBase } from "./local-stack-ports.ts";
+import { reservePortBase, sidePort } from "./local-stack-ports.ts";
 import { verifyCases } from "./local-verify/cases/index.ts";
 import {
   CRASH_CASES,
@@ -54,9 +54,16 @@ const CONVEX_IMAGE =
   "ghcr.io/convex/convex-backend@sha256:b756b06641d15a55b5ec0692897ce5ad3715ddccfd02e1e213621e9e764255c8";
 // Keep equal to the cluster's Traefik.
 const TRAEFIK_IMAGE = "traefik:v3.7.12";
+// The S3 store own-bucket and cutover cases use, the one Byeol's own tests pin.
+const MINIO_IMAGE =
+  "chainguard/minio@sha256:8f5871e8b468f4495c6c25abd7823e8b41dd8e74eb3c6befc0447a22bcb24ad5";
+const MINIO_KEYS = { id: "broods-local", secret: "broods-local-secret" };
+// Where managed workspaces kept their files before Byeol, for the cutover import.
+const LEGACY_BUCKET = "broods-legacy";
 const HEALTH_TIMEOUT_MS = 60_000;
 const STATE_ROOT = join(homedir(), ".broods-local");
 interface InstancePorts {
+  minio: number;
   byeolAdmin: number;
   byeolMount: number;
   convexApi: number;
@@ -180,6 +187,9 @@ async function down(purge: boolean): Promise<void> {
     docker(["rm", "-f", traefikContainerName(instanceId)], {
       allowFailure: true,
     });
+    docker(["rm", "-f", minioContainerName(instanceId)], {
+      allowFailure: true,
+    });
     docker(["volume", "rm", dataVolumeName(instanceId)], {
       allowFailure: true,
     });
@@ -189,9 +199,15 @@ async function down(purge: boolean): Promise<void> {
     return;
   }
 
-  docker(["stop", container, traefikContainerName(instanceId)], {
-    allowFailure: true,
-  });
+  docker(
+    [
+      "stop",
+      container,
+      traefikContainerName(instanceId),
+      minioContainerName(instanceId),
+    ],
+    { allowFailure: true },
+  );
   console.log(`stopped ${instanceId} (state kept for fast restart)`);
 }
 
@@ -308,6 +324,7 @@ async function up(
   state.byeolBuild = byeolBuild;
   const dashboard = withDashboard ? dashboardUrl(state) : undefined;
   const traefikImage = pullImage(TRAEFIK_IMAGE);
+  const minioImage = pullImage(MINIO_IMAGE);
   console.log(
     `[${state.instanceId}] edge :${ports(state).edge} gateway :${ports(state).gateway} core :${ports(state).core} convex :${ports(state).convexApi}/${ports(state).convexSite}`,
   );
@@ -363,6 +380,8 @@ async function up(
   }
   state.perf = perfMode;
   await measureStep(perf, "start core + gateway + edge", async () => {
+    await minioImage;
+    await ensureMinioContainer(state);
     startByeol(state);
     startCore(state);
     startGateway(state);
@@ -654,6 +673,7 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
     BROODS_ACCOUNT_MANAGE_URL: `http://host.docker.internal:${ports(state).core}`,
     BROODS_AUTH_PROVIDER: "self-host",
     BROODS_SESSION_JWKS: JSON.stringify({ keys: [publicJwk(signingKey)] }),
+    ...storageEnv(state),
     BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
     BYEOL_URL: byeolUrl(state, "host.docker.internal"),
     // Better Auth's SSO redirects come back to the dashboard (`packages/convex/sso/auth.ts`).
@@ -914,6 +934,8 @@ function startByeol(state: InstanceState): void {
       "--store",
       `file://${join(dir, "store")}`,
       "--insecure",
+      // Own buckets and the old managed bucket are the stack's MinIO, on loopback.
+      "--allow-private-endpoints",
     ],
     command: state.byeolBin,
     cwd: dir,
@@ -959,6 +981,7 @@ function startCore(state: InstanceState): void {
       ADMIN_ACCOUNT_SECRET: state.secrets.adminAccount,
       // Pinned over the shell's: the perf fake answers only this host; a gateway would bill.
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
+      ...storageEnv(state),
       BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
       BYEOL_MOUNT_ADDRESS: `127.0.0.1:${ports(state).byeolMount}`,
       // A deployment exposes its mount port only by choice; the local one is this host's own.
@@ -1248,6 +1271,12 @@ function verifyContext(
       webhookSecret: state.secrets.githubWebhook ?? "",
     },
     identityProviderPort: ports(state).identityProvider,
+    s3: {
+      endpoint: minioUrl(state),
+      accessKeyId: MINIO_KEYS.id,
+      secretAccessKey: MINIO_KEYS.secret,
+      legacyBucket: LEGACY_BUCKET,
+    },
     serviceSecret: state.secrets.serviceAuth,
     stageTicketSecret: state.secrets.stageTicket,
   };
@@ -1395,6 +1424,50 @@ function currentInstanceId(): string {
   return `${basename}-${digest}`;
 }
 
+// Byeol reaches the store on loopback; Convex and core only hand it the endpoint and keys.
+function storageEnv(state: InstanceState): Record<string, string> {
+  return {
+    ALLOW_PRIVATE_STORAGE_ENDPOINTS: "true",
+    LEGACY_WORKSPACE_BUCKET: LEGACY_BUCKET,
+    LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID: MINIO_KEYS.id,
+    LEGACY_WORKSPACE_BUCKET_ENDPOINT: minioUrl(state),
+    LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY: MINIO_KEYS.secret,
+  };
+}
+
+function minioUrl(state: InstanceState): string {
+  return `http://127.0.0.1:${ports(state).minio}`;
+}
+
+function minioContainerName(instanceId: string): string {
+  return `broods-minio-${instanceId}`;
+}
+
+async function ensureMinioContainer(state: InstanceState): Promise<void> {
+  const name = minioContainerName(state.instanceId);
+  const containerState = dockerContainerState(name);
+  if (containerState !== "running") {
+    if (containerState) docker(["start", name]);
+    else
+      docker([
+        "run",
+        "-d",
+        "--name",
+        name,
+        "-p",
+        `127.0.0.1:${ports(state).minio}:9000`,
+        "-e",
+        `MINIO_ROOT_USER=${MINIO_KEYS.id}`,
+        "-e",
+        `MINIO_ROOT_PASSWORD=${MINIO_KEYS.secret}`,
+        MINIO_IMAGE,
+        "server",
+        "/data",
+      ]);
+  }
+  await waitForHttp(`${minioUrl(state)}/minio/health/ready`, "minio");
+}
+
 function byeolUrl(state: InstanceState, host: string): string {
   return `http://${host}:${ports(state).byeolAdmin}`;
 }
@@ -1493,6 +1566,7 @@ function ports(state: InstanceState): InstancePorts {
   const base = state.portBase;
 
   return {
+    minio: sidePort(base),
     byeolAdmin: base + 8,
     byeolMount: base + 7,
     convexApi: base + 2,

@@ -119,6 +119,10 @@ def get_workspace(*, workspace_id: str) -> Call[AccountWorkspace | None]:
     return Call(method="GET", path=_workspace(workspace_id=workspace_id), decode=_maybe)
 
 
+def relist_workspace(*, workspace_id: str) -> Call[AccountWorkspace]:
+    return Call(method="POST", path=_workspace(workspace_id=workspace_id, leaf="relist"), decode=_expect)
+
+
 def update_workspace(*, workspace_id: str, patch: UpdateWorkspaceInput) -> Call[AccountWorkspace | None]:
     return Call(method="PATCH", path=_workspace(workspace_id=workspace_id), json=patch, decode=_maybe)
 

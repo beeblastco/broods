@@ -1479,6 +1479,19 @@ export class BroodsAccountClient {
     return result?.deleted ?? false;
   }
 
+  /**
+   * Lists an own-bucket workspace's bucket now, instead of at its next 5-minute listing, and
+   * answers it with its disk status. 409 for a managed workspace, which holds every change.
+   */
+  async relistWorkspace(workspaceId: string): Promise<AccountWorkspace> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/relist`;
+    const result = await this.request<AccountWorkspace>("POST", path);
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return result;
+  }
+
   /** Brings a workspace back from the trash with its files; 409 when its name is taken. */
   async undeleteWorkspace(workspaceId: string): Promise<AccountWorkspace> {
     const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/undelete`;

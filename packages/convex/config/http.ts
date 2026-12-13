@@ -66,7 +66,10 @@ import {
   handleWorkspaceCheckpointsRoute,
   type CheckpointRoute,
 } from "./routes/workspaceCheckpoints";
-import { handleWorkspaceConfigRoute } from "./routes/workspaces";
+import {
+  handleWorkspaceConfigRoute,
+  type WorkspaceAction,
+} from "./routes/workspaces";
 
 type ConfigRoute =
   | { kind: "skills"; skillName?: string }
@@ -81,7 +84,11 @@ type ConfigRoute =
     }
   | ({ kind: "workspaceCheckpoints" } & CheckpointRoute)
   | { kind: "crons"; cronId?: string; runs: boolean }
-  | { kind: "workspaces"; workspaceId?: string; undelete?: true }
+  | {
+      kind: "workspaces";
+      workspaceId?: string;
+      action?: WorkspaceAction;
+    }
   | { kind: "sandboxes"; sandboxId?: string }
   | { kind: "sandboxInstances" }
   | { kind: "policies"; policyId?: string }
@@ -374,7 +381,7 @@ async function dispatchResourceRoute(
         actor,
         role,
         route.workspaceId,
-        route.undelete,
+        route.action,
       );
     case "sandboxes":
       return await handleSandboxConfigRoute(
@@ -615,12 +622,14 @@ function parseWorkspaceRoute(pathname: string): ConfigRoute | null {
       link: links[2],
     };
 
-  const undelete = pathname.match(/^\/v1\/workspaces\/([^/]+)\/undelete$/);
-  if (undelete?.[1])
+  const action = pathname.match(
+    /^\/v1\/workspaces\/([^/]+)\/(undelete|relist)$/,
+  );
+  if (action?.[1] && (action[2] === "undelete" || action[2] === "relist"))
     return {
       kind: "workspaces",
-      workspaceId: decodeURIComponent(undelete[1]),
-      undelete: true,
+      workspaceId: decodeURIComponent(action[1]),
+      action: action[2],
     };
 
   const workspaces = pathname.match(/^\/v1\/workspaces(?:\/([^/]+))?$/);
