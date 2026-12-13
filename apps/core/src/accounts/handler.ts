@@ -33,6 +33,7 @@ import {
   resolveBearerAuth,
   type AuthContext,
 } from "../shared/auth.ts";
+import { resolveCliLoginAuth } from "../shared/cli-login.ts";
 import { handleMcpServiceRpc } from "./mcp-service.ts";
 import {
   recordSandboxAuditEvent,
@@ -98,6 +99,8 @@ import {
   deleteAccountBundles,
 } from "./cleanup.ts";
 
+const SANDBOX_LIFECYCLE_ROUTE =
+  /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal)$/;
 const COMPUTE_ACTIONS: ReadonlySet<SandboxLifecycleAction> = new Set([
   "exec",
   "resume",
@@ -168,10 +171,17 @@ async function handleAccountRequest(request: CoreRequest): Promise<Response> {
 
     const isAccountSelfDelete =
       method === "DELETE" && rawPath === "/v1/account";
-    const auth = await resolveBearerAuth(headers, {
+    const bearer = await resolveBearerAuth(headers, {
       // Cleanup can fail after the account is disabled; only its own secret may retry.
       allowDisabledAccountSecret: isAccountSelfDelete,
     });
+    // `broods sandbox` verbs carry the CLI login; no other route here takes one.
+    const auth =
+      bearer ??
+      (SANDBOX_LIFECYCLE_ROUTE.test(rawPath)
+        ? await resolveCliLoginAuth(headers.authorization, method)
+        : null);
+    if (auth instanceof Response) return auth;
     if (!auth) {
       logWarn("Account manage request unauthorized", {
         method: method,
@@ -211,9 +221,7 @@ async function handleAccountRequest(request: CoreRequest): Promise<Response> {
       return jsonResponse(200, { rechecked: true });
     }
 
-    const selfSandboxLifecycleMatch = rawPath.match(
-      /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal)$/,
-    );
+    const selfSandboxLifecycleMatch = rawPath.match(SANDBOX_LIFECYCLE_ROUTE);
     if (selfSandboxLifecycleMatch?.[1] && selfSandboxLifecycleMatch[2]) {
       return await handleSandboxLifecycleRoute(
         auth,
