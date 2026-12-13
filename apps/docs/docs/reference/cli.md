@@ -493,7 +493,7 @@ broods github repos                      # repos the org's connected accounts le
 broods github link acme/web              # main deploys Development, or Production when the project has it
 broods github link acme/web --production-branch main --development-branch dev
 broods github unlink [--yes]
-broods github connect                    # install the Broods GitHub App on another account
+broods github connect                    # connect accounts with the Broods GitHub App, or install it
 ```
 
 | Flag                                | Description                                                                                                           |

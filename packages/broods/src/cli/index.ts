@@ -440,8 +440,8 @@ Subcommands:
                        Development, or Production when the project has that
                        stage, with dev (created when missing) for Development
   unlink               Unlink and revoke the keys; the repo keeps its workflow
-  connect              Open the page that installs the Broods GitHub App on an
-                       account (org admins)
+  connect              Sign in to GitHub to connect the accounts that have the
+                       Broods GitHub App, or install it on one (org admins)
 
 Options:
   --folder <path>                The folder holding broods/, when there are several
@@ -1316,7 +1316,7 @@ async function githubCommand(args: string[]): Promise<void> {
   if (subcommand === "connect") {
     const { url } = await client.githubConnect();
     print({ url: url }, (): void => {
-      console.log(`Install the Broods GitHub App: ${url}`);
+      console.log(`Connect GitHub: ${url}`);
       openBrowser(url);
     });
 

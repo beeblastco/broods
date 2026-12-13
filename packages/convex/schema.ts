@@ -802,6 +802,8 @@ export const githubSignInsFields = {
       baseUrl: v.string(),
     }),
   ),
+  /** The round trip opened the App's install page, not the sign-in page. */
+  install: v.optional(v.boolean()),
   expiresAt: v.number(),
 };
 
