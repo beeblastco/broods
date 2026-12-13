@@ -3187,7 +3187,7 @@ function TaskListPane({
       data-scroll-pane
       className={cn(
         "fade-block max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
-        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
+        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-96",
       )}
     >
       <div
@@ -3334,6 +3334,11 @@ const TaskListRow = memo(function TaskListRow({
         <span className="min-w-0 flex-1 truncate">{request}</span>
         {!rail && (
           <>
+            {!isSubagent && root.agentId && (
+              <span className="max-w-24 shrink-0 truncate text-muted-foreground">
+                {root.agentId}
+              </span>
+            )}
             <span
               className={cn(
                 "truncate",

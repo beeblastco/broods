@@ -4,6 +4,11 @@ import { AutoSaveField } from "@/app/components/AutoSaveField";
 import { Private } from "@/app/components/Private";
 import { Section } from "@/app/components/Section";
 import {
+  CopyValue,
+  SettingRow,
+  SettingRows,
+} from "@/app/components/SettingRow";
+import {
   Avatar,
   AvatarFallback,
   AvatarImage,
@@ -77,11 +82,8 @@ export function AccountPanel(): React.JSX.Element {
 
   return (
     <div className="grid gap-8">
-      <Section
-        title="Profile"
-        description="Editable attributes for your account."
-      >
-        <div className="grid gap-4">
+      <Section title="Profile">
+        <SettingRows>
           <AutoSaveField
             id="account-display-name"
             label="Display name"
@@ -108,7 +110,6 @@ export function AccountPanel(): React.JSX.Element {
                 ? "Use 3-32 chars: lowercase letters, numbers, '_' or '-'."
                 : null
             }
-            hint="Public identifier shown as @handle."
             onSave={(next) =>
               updateProfile({
                 name: savedName,
@@ -116,105 +117,79 @@ export function AccountPanel(): React.JSX.Element {
               })
             }
           />
-        </div>
-      </Section>
-
-      <Separator />
-
-      <Section
-        title="Avatar"
-        description="Preview from your identity provider."
-      >
-        <div className="flex items-center gap-5 rounded-lg border border-border bg-card px-5 py-4">
-          <Avatar className="size-24" data-private="">
-            {avatarUrl && <AvatarImage src={avatarUrl} alt={name || "User"} />}
-            <AvatarFallback className="text-xl font-semibold">
-              {(name || "U")
-                .split(" ")
-                .map((part) => part[0])
-                .slice(0, 2)
-                .join("")
-                .toUpperCase()}
-            </AvatarFallback>
-          </Avatar>
-          <div className="grid gap-1">
-            <p className="text-xs font-medium text-foreground">Profile photo</p>
-            <p className="text-xs text-muted-foreground">
-              Avatar URL is hidden here. This is a larger preview only.
-            </p>
-          </div>
-        </div>
-      </Section>
-
-      <Separator />
-
-      <Section
-        title="Account overview"
-        description="Read-only account details."
-      >
-        <div className="rounded-lg border border-border bg-card">
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <span className="text-xs text-muted-foreground">Email</span>
-            <span className="text-xs text-foreground">
+          <SettingRow label="Photo">
+            <Avatar className="size-10" data-private="">
+              {avatarUrl && (
+                <AvatarImage src={avatarUrl} alt={name || "User"} />
+              )}
+              <AvatarFallback className="text-xs font-semibold">
+                {(name || "U")
+                  .split(" ")
+                  .map((part) => part[0])
+                  .slice(0, 2)
+                  .join("")
+                  .toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+          </SettingRow>
+          <SettingRow label="Email">
+            <span className="pl-3">
               <Private>{email}</Private>
             </span>
-          </div>
-          <div className="flex items-center justify-between px-4 py-3">
-            <span className="text-xs text-muted-foreground">Account ID</span>
-            <span className="font-mono text-xs text-muted-foreground">
-              {accountId}
-            </span>
-          </div>
-        </div>
+          </SettingRow>
+          <SettingRow label="Account ID">
+            <CopyValue value={accountId} label="account ID" />
+          </SettingRow>
+        </SettingRows>
       </Section>
 
       <OwnedOrgsBilling />
 
       <Separator />
 
-      <Section
-        title="Preferences"
-        description="Local preferences for your workspace."
-      >
-        <div className="rounded-lg border border-border bg-card p-4">
-          <p className="mb-3 text-xs font-medium text-foreground">Theme</p>
-          <div className="flex items-center gap-2">
-            {THEMES.map(({ value, label, Icon }) => (
-              <Button
-                key={value}
-                size="sm"
-                className="cursor-pointer"
-                variant={theme === value ? "default" : "outline"}
-                aria-pressed={theme === value}
-                onClick={() => setTheme(value)}
-              >
-                <Icon className="size-4 mr-1" />
-                {label}
-              </Button>
-            ))}
-          </div>
-          <p className="mt-4 mb-1 text-xs font-medium text-foreground">
-            Streamer mode
-          </p>
-          <p className="mb-3 text-xs text-muted-foreground">
-            Blur names, emails and revealed content in this browser. Click one
-            to see it.
-          </p>
-          <div className="flex items-center gap-2">
-            {[false, true].map((on) => (
-              <Button
-                key={String(on)}
-                size="sm"
-                className="cursor-pointer"
-                variant={streamer === on ? "default" : "outline"}
-                aria-pressed={streamer === on}
-                onClick={() => setStreamer(on)}
-              >
-                {on ? "On" : "Off"}
-              </Button>
-            ))}
-          </div>
-        </div>
+      <Section title="Preferences">
+        <SettingRows>
+          <SettingRow label="Theme">
+            <div className="flex items-center gap-2">
+              {THEMES.map(({ value, label, Icon }) => (
+                <Button
+                  key={value}
+                  size="sm"
+                  className="cursor-pointer"
+                  variant={theme === value ? "default" : "outline"}
+                  aria-pressed={theme === value}
+                  onClick={() => setTheme(value)}
+                >
+                  <Icon className="size-4 mr-1" />
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </SettingRow>
+          <SettingRow
+            label="Streamer mode"
+            note={
+              <span className="text-xs text-muted-foreground">
+                Blurs names, emails and revealed content in this browser.
+              </span>
+            }
+          >
+            <div className="flex items-center gap-2">
+              {[false, true].map((on) => (
+                <Button
+                  key={String(on)}
+                  size="sm"
+                  className="cursor-pointer"
+                  variant={streamer === on ? "default" : "outline"}
+                  aria-pressed={streamer === on}
+                  onClick={() => setStreamer(on)}
+                >
+                  {on ? "On" : "Off"}
+                </Button>
+              ))}
+            </div>
+          </SettingRow>
+        </SettingRows>
       </Section>
     </div>
   );
@@ -234,16 +209,16 @@ function OwnedOrgsBilling(): React.JSX.Element | null {
         title="Billing"
         description={`Your plan covers every organization you own. ${PRO_OFFER} You own:`}
       >
-        <div className="rounded-lg border border-border bg-card">
+        <div className="divide-y divide-border">
           {owned.length === 0 && (
-            <p className="px-4 py-3 text-xs text-muted-foreground">
+            <p className="py-3 text-xs text-muted-foreground">
               No organization yet.
             </p>
           )}
           {owned.map((org) => (
             <div
               key={org.orgId}
-              className="grid grid-cols-3 items-center gap-4 border-b border-border px-4 py-3 last:border-b-0"
+              className="grid grid-cols-3 items-center gap-4 py-3"
             >
               <span className="truncate text-xs text-foreground">
                 {org.name}

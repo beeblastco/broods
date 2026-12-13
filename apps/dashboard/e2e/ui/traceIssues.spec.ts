@@ -61,7 +61,7 @@ test("an open span sits under the trace header and folds the task list", async (
   await answerObservabilitySocket(page, { traces: liveRun() });
   await page.goto(`/ui-gallery?tab=tracing&range=30d&trace=${TRACE_ID}`);
   const list = page.locator("[data-scroll-pane]").first();
-  await expect.poll(async () => (await list.boundingBox())?.width).toBe(320);
+  await expect.poll(async () => (await list.boundingBox())?.width).toBe(384);
 
   await page.getByRole("button", { name: "1 failed" }).click();
   const detail = page.locator('[data-slot="resizable-panel"]').nth(1);
@@ -76,7 +76,7 @@ test("an open span sits under the trace header and folds the task list", async (
   await expect.poll(async () => (await list.boundingBox())?.width).toBe(208);
 
   await page.getByRole("button", { name: "Show the task list" }).click();
-  await expect.poll(async () => (await list.boundingBox())?.width).toBe(320);
+  await expect.poll(async () => (await list.boundingBox())?.width).toBe(384);
 
   await page.getByRole("button", { name: "Close details" }).click();
   await expect(detail).toHaveCount(0);

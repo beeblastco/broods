@@ -2,6 +2,11 @@
 
 import { AutoSaveField } from "@/app/components/AutoSaveField";
 import { Section } from "@/app/components/Section";
+import {
+  CopyValue,
+  SettingRow,
+  SettingRows,
+} from "@/app/components/SettingRow";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
@@ -20,18 +25,15 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
 
   if (!project) {
     return (
-      <Section description="Rename this project or update its description.">
+      <Section title="General">
         <p className="text-xs text-muted-foreground">Loading…</p>
       </Section>
     );
   }
 
   return (
-    <Section
-      title="Project details"
-      description="Rename this project or update its description."
-    >
-      <div className="grid gap-4">
+    <Section title="General">
+      <SettingRows>
         <AutoSaveField
           id="project-name"
           label="Name"
@@ -40,12 +42,10 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
           validate={(next) => (next ? null : "Name is required.")}
           // Without a description, the server keeps one someone else saved meanwhile.
           onSave={(next) => update({ projectId: projectId, name: next })}
-          hint={
-            <>
-              Slug: <code className="font-mono">{project.slug}</code>
-            </>
-          }
         />
+        <SettingRow label="Slug">
+          <CopyValue value={project.slug} label="slug" />
+        </SettingRow>
         <AutoSaveField
           id="project-description"
           label="Description"
@@ -61,7 +61,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
             })
           }
         />
-      </div>
+      </SettingRows>
     </Section>
   );
 }

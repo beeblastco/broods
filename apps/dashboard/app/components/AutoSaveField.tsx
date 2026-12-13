@@ -1,7 +1,7 @@
 "use client";
 
 import { Input } from "@/app/components/ui/input";
-import { Label } from "@/app/components/ui/label";
+import { SettingRow } from "@/app/components/SettingRow";
 import { Textarea } from "@/app/components/ui/textarea";
 import { toErrorMessage } from "@/app/lib/errors";
 import { useState } from "react";
@@ -19,7 +19,6 @@ export function AutoSaveField({
   multiline = false,
   readOnly = false,
   placeholder,
-  hint,
   isPrivate = false,
 }: {
   id: string;
@@ -31,7 +30,6 @@ export function AutoSaveField({
   multiline?: boolean;
   readOnly?: boolean;
   placeholder?: string;
-  hint?: React.ReactNode;
   isPrivate?: boolean;
 }): React.JSX.Element {
   const [draft, setDraft] = useState<string | null>(null);
@@ -98,34 +96,37 @@ export function AutoSaveField({
     onKeyDown: onKeyDown,
   };
 
+  const state =
+    status === "saving"
+      ? "Saving…"
+      : editing
+        ? "Enter to save, Esc to cancel"
+        : status === "saved"
+          ? "Saved"
+          : "";
+
   return (
-    <div className="grid gap-1">
-      <div className="flex items-center justify-between gap-2">
-        <Label htmlFor={id} variant="muted">
-          {label}
-        </Label>
-        <span className="text-2xs text-muted-foreground" aria-live="polite">
-          {status === "saving"
-            ? "Saving…"
-            : editing
-              ? "Enter to save · Esc to cancel"
-              : status === "saved"
-                ? "Saved"
-                : ""}
-        </span>
-      </div>
+    <SettingRow
+      label={label}
+      htmlFor={id}
+      top={multiline}
+      note={
+        error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : (
+          <span className="text-2xs text-muted-foreground" aria-live="polite">
+            {state}
+          </span>
+        )
+      }
+    >
       {multiline ? (
         <Textarea {...fieldProps} className="resize-none" rows={3} />
       ) : (
         <Input {...fieldProps} />
       )}
-      {error ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : (
-        hint && <p className="text-xs text-muted-foreground">{hint}</p>
-      )}
-    </div>
+    </SettingRow>
   );
 }

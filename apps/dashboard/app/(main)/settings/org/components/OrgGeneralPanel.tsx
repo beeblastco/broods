@@ -3,9 +3,13 @@
 import { PLAN_CONFIGS } from "@/app/lib/pricing";
 import { AutoSaveField } from "@/app/components/AutoSaveField";
 import { Section } from "@/app/components/Section";
+import {
+  CopyValue,
+  SettingRow,
+  SettingRows,
+} from "@/app/components/SettingRow";
 import { Badge } from "@/app/components/ui/badge";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
-import { Label } from "@/app/components/ui/label";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc } from "@broods/convex/_generated/dataModel";
 import { useMutation } from "convex/react";
@@ -30,11 +34,8 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
   );
 
   return (
-    <Section
-      title="Organization details"
-      description="Rename this organization or review its plan."
-    >
-      <div className="grid gap-4">
+    <Section title="General">
+      <SettingRows>
         <AutoSaveField
           id="org-name"
           label="Name"
@@ -42,20 +43,14 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
           readOnly={!canWrite}
           validate={(next) => (next ? null : "Name is required.")}
           onSave={(next) => updateOrg({ orgId: org._id, name: next })}
-          hint={
-            <>
-              Slug: <code className="font-mono">{org.slug}</code>
-            </>
-          }
         />
-
-        <div className="grid gap-1">
-          <Label variant="muted">Plan</Label>
-          <div>
-            <Badge variant="secondary">{PLAN_CONFIGS[org.plan].label}</Badge>
-          </div>
-        </div>
-      </div>
+        <SettingRow label="Slug">
+          <CopyValue value={org.slug} label="slug" />
+        </SettingRow>
+        <SettingRow label="Plan">
+          <Badge variant="secondary">{PLAN_CONFIGS[org.plan].label}</Badge>
+        </SettingRow>
+      </SettingRows>
     </Section>
   );
 }
