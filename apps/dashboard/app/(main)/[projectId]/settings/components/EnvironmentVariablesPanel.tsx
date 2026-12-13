@@ -29,7 +29,8 @@ import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Check, Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 type EnvironmentVariable = FunctionReturnType<
   typeof api.environmentVariables.list
@@ -73,6 +74,7 @@ export function EnvironmentVariablesPanel({
   });
 
   const [adding, setAdding] = useState(false);
+  const newButton = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -139,7 +141,7 @@ export function EnvironmentVariablesPanel({
       });
       setName("");
       setValue("");
-      setAdding(false);
+      closeAdd();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -148,10 +150,16 @@ export function EnvironmentVariablesPanel({
   }
 
   function cancelAdd(): void {
-    setAdding(false);
+    closeAdd();
     setName("");
     setValue("");
     setError(null);
+  }
+
+  // The button is disabled while the row is open, so it takes focus only once that has rendered.
+  function closeAdd(): void {
+    flushSync(() => setAdding(false));
+    newButton.current?.focus();
   }
 
   async function handleDeleteVar(): Promise<void> {
@@ -189,6 +197,7 @@ export function EnvironmentVariablesPanel({
           />
           {canWrite && (
             <Button
+              ref={newButton}
               size="sm"
               className="cursor-pointer"
               disabled={!stageId || adding}

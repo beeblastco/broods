@@ -1816,7 +1816,14 @@ function CanvasInner({
                 node={node}
                 closing={selectedNode === null}
                 selectedAt={selectedAt}
-                onClose={onPaneClick}
+                onClose={() => {
+                  const closed = document.querySelector<HTMLElement>(
+                    `.react-flow__node[data-id="${CSS.escape(selectedNode?.id ?? "")}"]`,
+                  );
+                  onPaneClick();
+                  // React Flow blurs a node on Escape; focus it once that has run.
+                  setTimeout(() => closed?.focus());
+                }}
                 onRequestDelete={requestNodeDelete}
                 onUpdateNodeLabel={updateNodeLabel}
                 onUpdateNodeData={updateNodeData}
