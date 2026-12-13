@@ -420,7 +420,17 @@ private def machineComputerAction (call : Json) : Prog Json := do
   if !truthy (field connection "computer") then
     let name := str (field connection "name")
     let error ← Prog.effect "new ClientError"
-      [jsStr s!"computer use is off on machine sandbox \"{name}\". Restart it with `broods machine {name} --computer`.",
+      [jsStr s!"computer use is off on machine sandbox \"{name}\". On that computer, turn on \"Let agents control the screen\" in the Broods menu, or restart a terminal session with `broods machine {name} --computer`.",
+       jsStr "conflict"]
+    return ← Prog.fail error
+  let action := field input "action"
+  let listed := match field (field connection "computerActions") "$set" with
+    | .arr values => values.contains action
+    | _ => false
+  if !listed then
+    let name := str (field connection "name")
+    let error ← Prog.effect "new ClientError"
+      [jsStr s!"the broods CLI on machine sandbox \"{name}\" is too old for {str action}. On that computer, update it with `npm install -g broods`, then restart it: `broods machine start`, or stop it in its terminal and rerun `broods machine {name} --computer`.",
        jsStr "conflict"]
     return ← Prog.fail error
   let id ← Prog.effect "crypto.randomUUID"

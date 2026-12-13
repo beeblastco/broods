@@ -196,6 +196,8 @@ export async function machineServe(): Promise<void> {
       }
       power?.pause(false);
       screen = config.computer ? await screenGrants(log) : undefined;
+      // A stop during the grant check fired before the listener below exists.
+      if (stop.signal.aborted) break;
       status("connecting");
       const run = new AbortController();
       const onAbort = (): void => run.abort();
@@ -556,6 +558,7 @@ function installService(menu: boolean): void {
       buildSwiftHelper(DISPLAY_NAME, menuSource),
       STATUS_FILE,
       PAUSED_FILE,
+      CONFIG_FILE,
       serviceTarget(),
       menu ? "menu" : "headless",
       LOG_FILE,
