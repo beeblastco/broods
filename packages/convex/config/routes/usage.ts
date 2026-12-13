@@ -25,7 +25,7 @@ export async function handleUsageRoute(
   if (!project || !stage)
     return jsonError(400, "usage needs ?project= and &stage=");
   if (url.searchParams.get("view") === "bill") {
-    const bill = await ctx.runQuery(internal.logs.billForAccountStage, {
+    const bill = await ctx.runQuery(internal.account.budget.billForStage, {
       accountId: accountId,
       project: project,
       stage: stage,

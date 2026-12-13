@@ -4,13 +4,10 @@ import { internalQuery, query, type QueryCtx } from "./_generated/server";
 import { activeDeployment } from "./agent/deployments";
 import { authKit } from "./auth";
 import { estimateModelTokenCost, priceLookupIds } from "./model/modelPricing";
-import { forecastAmount, monthPace, runsOutDay } from "./model/monthForecast";
-import { UNIT_PRICE_EUR } from "./model/orgBilling";
-import type { ResourceCaps } from "./model/planLimits";
+import { forecastAmount, monthPace } from "./model/monthForecast";
 import { resolveProjectStage } from "./model/projectScope";
 import { projectEndpoints, type UsageEndpoint } from "./model/usageEndpoints";
-import { budgetUsage } from "./model/usageMeter";
-import { modelPricesFields, planValidator } from "./schema";
+import { modelPricesFields } from "./schema";
 import { taskIdParts, type UsageGrain } from "./usage";
 
 const usageRange = v.union(
@@ -68,7 +65,7 @@ const usageStats = v.object({
   }),
 });
 
-const monthCost = v.object({
+export const monthCost = v.object({
   month: v.string(),
   days: v.array(v.object({ day: v.string(), usd: v.number() })),
   soFarUsd: v.number(),
@@ -76,36 +73,7 @@ const monthCost = v.object({
   unpricedModels: v.array(v.string()),
 });
 
-const bill = v.object({
-  month: v.string(),
-  enforced: v.boolean(),
-  plan: planValidator,
-  planEur: v.number(),
-  modelCost: monthCost,
-  limits: v.array(
-    v.object({
-      resource: v.union(
-        v.literal("sandboxHours"),
-        v.literal("hostedMcpHours"),
-        v.literal("storageGb"),
-        v.literal("egressGb"),
-      ),
-      used: v.union(v.number(), v.null()),
-      cap: v.union(v.number(), v.null()),
-      forecast: v.union(v.number(), v.null()),
-      runsOut: v.union(v.string(), v.null()),
-    }),
-  ),
-});
-
 const DAY_SECONDS = 24 * 60 * 60;
-
-// Storage is a size, not a sum over the month: it has no pace to carry forward.
-const PACED_LIMITS: ReadonlySet<keyof ResourceCaps> = new Set([
-  "sandboxHours",
-  "hostedMcpHours",
-  "egressGb",
-]);
 
 const RANGE_CONFIG: Record<
   "1h" | "3h" | "1d" | "7d" | "30d" | "1y",
@@ -244,56 +212,6 @@ export const fetchMonthCost = query({
   },
 });
 
-/** `GET /v1/usage?view=bill`: the route has already checked the caller against this account. */
-export const billForAccountStage = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    project: v.string(),
-    stage: v.string(),
-  },
-  returns: v.union(bill, v.null()),
-  handler: async (ctx, { accountId, project, stage }) => {
-    const account = await ctx.db.get(accountId);
-    const scope = account
-      ? await resolveProjectStage(ctx, account, project, stage)
-      : null;
-    const deployment = scope
-      ? await activeDeployment(ctx, scope.projectDoc._id, scope.stageDoc._id)
-      : null;
-    if (!deployment) return null;
-    const nowMs = Date.now();
-    const pace = monthPace(nowMs);
-    const [budget, cost] = await Promise.all([
-      budgetUsage(ctx, accountId, nowMs),
-      monthCostForEndpoints(ctx, [deployment], nowMs),
-    ]);
-    const used = budget.pool?.shared ? budget.pool.totals : budget.totals;
-
-    return {
-      month: pace.month,
-      enforced: budget.enforced,
-      plan: budget.plan,
-      planEur: budget.plan === "pro" ? UNIT_PRICE_EUR : 0,
-      modelCost: cost,
-      limits: (
-        ["sandboxHours", "hostedMcpHours", "storageGb", "egressGb"] as const
-      ).map((resource) => {
-        const amount = used[resource];
-        const cap = budget.caps?.[resource] ?? null;
-        const paced = amount !== null && PACED_LIMITS.has(resource);
-
-        return {
-          resource: resource,
-          used: amount,
-          cap: cap,
-          forecast: paced ? forecastAmount(amount, pace) : null,
-          runsOut: paced && cap !== null ? runsOutDay(amount, cap, pace) : null,
-        };
-      }),
-    };
-  },
-});
-
 async function usageForEndpoints(
   ctx: QueryCtx,
   endpoints: UsageEndpoint[],
@@ -342,7 +260,7 @@ async function usageForEndpoints(
   return { ...base, buckets: buckets, rates: rates, totals: totals };
 }
 
-async function monthCostForEndpoints(
+export async function monthCostForEndpoints(
   ctx: QueryCtx,
   endpoints: UsageEndpoint[],
   nowMs: number,

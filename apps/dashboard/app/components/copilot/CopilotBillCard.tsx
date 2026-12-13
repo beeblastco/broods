@@ -4,9 +4,13 @@ import { ALLOWANCE_ROWS, formatAmount, formatDay } from "@/app/lib/allowance";
 import type { DockTracePart } from "@/app/lib/dockTrace";
 import { formatUsd } from "@/app/lib/modelCost";
 import { COST_FOCUS, tabHref } from "@/app/lib/navigation";
+import { PLAN_CONFIGS } from "@/app/lib/pricing";
+import { dayLabel, monthDays } from "@/app/lib/resourceUsage";
+import { cn } from "@/app/lib/utils";
 import { ArrowUpRight } from "lucide-react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
+import { useMemo } from "react";
 import * as z from "zod/mini";
 
 const BILL_TOOL = "read-bill";
@@ -14,23 +18,18 @@ const BILL_PATH = /^GET \/v1\/usage\?.*\bview=bill\b/;
 
 // `GET /v1/usage?view=bill`, as the `read-bill` MCP tool and the account API answer it.
 const billSchema = z.object({
+  month: z.string(),
   enforced: z.boolean(),
   plan: z.enum(["free", "pro"]),
   planEur: z.number(),
   modelCost: z.object({
-    month: z.string(),
     soFarUsd: z.number(),
     forecastUsd: z.number(),
     unpricedModels: z.array(z.string()),
   }),
   limits: z.array(
     z.object({
-      resource: z.enum([
-        "sandboxHours",
-        "hostedMcpHours",
-        "storageGb",
-        "egressGb",
-      ]),
+      resource: z.string(),
       used: z.nullable(z.number()),
       cap: z.nullable(z.number()),
       runsOut: z.nullable(z.string()),
@@ -38,11 +37,18 @@ const billSchema = z.object({
   ),
 });
 
-export type DockBill = z.infer<typeof billSchema>;
+type DockBill = z.infer<typeof billSchema>;
+
+interface BillRow {
+  label: string;
+  value: string;
+  className?: string;
+}
 
 /** The last bill a dock answer read, whether through the MCP tool or the account API. */
 export function traceBill(trace: readonly DockTracePart[]): DockBill | null {
-  for (const part of [...trace].reverse()) {
+  for (let index = trace.length - 1; index >= 0; index -= 1) {
+    const part = trace[index];
     if (part.kind !== "tool" || typeof part.output !== "string") continue;
     const named =
       part.name === BILL_TOOL || part.name.endsWith(`__${BILL_TOOL}`);
@@ -52,9 +58,7 @@ export function traceBill(trace: readonly DockTracePart[]): DockBill | null {
     try {
       const parsed = billSchema.safeParse(JSON.parse(body));
       if (parsed.success) return parsed.data;
-    } catch {
-      continue;
-    }
+    } catch {}
   }
 
   return null;
@@ -66,41 +70,14 @@ export function CopilotBillCard({
 }: {
   trace: readonly DockTracePart[];
 }): React.JSX.Element | null {
+  const bill = useMemo(() => traceBill(trace), [trace]);
+
+  return bill && <BillCard bill={bill} />;
+}
+
+function BillCard({ bill }: { bill: DockBill }): React.JSX.Element {
   const { projectId } = useParams<{ projectId?: string }>();
   const search = useSearchParams();
-  const bill = traceBill(trace);
-  if (!bill) return null;
-  const { modelCost } = bill;
-  const plus = modelCost.unpricedModels.length > 0 ? "+" : "";
-  const [year, month] = modelCost.month.split("-").map(Number);
-  const lastDay = formatDay(Date.UTC(year, month, 0));
-  const rows = [
-    ...(bill.enforced
-      ? [
-          {
-            label: `Broods, ${bill.plan === "pro" ? "Pro" : "Hobby"} plan`,
-            value: `€${bill.planEur}`,
-          },
-        ]
-      : []),
-    {
-      label: "Model tokens so far",
-      value: `${formatUsd(modelCost.soFarUsd, 2)}${plus}`,
-    },
-  ];
-  const runningOut = bill.limits.flatMap((limit) => {
-    const row = ALLOWANCE_ROWS.find((entry) => entry.key === limit.resource);
-    if (!row || !limit.runsOut || limit.used === null || limit.cap === null)
-      return [];
-
-    return [
-      {
-        key: limit.resource,
-        label: `${row.label}, ${formatAmount(limit.used, row.unit)} of ${formatAmount(limit.cap, row.unit)}`,
-        value: `Out ${formatDay(Date.parse(limit.runsOut))}`,
-      },
-    ];
-  });
   const card = (
     <>
       <span className="flex items-center justify-between border-b border-border px-3 py-2 font-medium">
@@ -108,29 +85,16 @@ export function CopilotBillCard({
         <ArrowUpRight className="size-3.5 text-muted-foreground" />
       </span>
       <dl className="divide-y divide-border">
-        {rows.map((row) => (
+        {billRows(bill).map((row) => (
           <div
             key={row.label}
-            className="flex justify-between gap-4 px-3 py-1.5"
-          >
-            <dt className="text-muted-foreground">{row.label}</dt>
-            <dd className="tabular-nums">{row.value}</dd>
-          </div>
-        ))}
-        <div className="flex justify-between gap-4 px-3 py-1.5">
-          <dt>Forecast, {lastDay}</dt>
-          <dd className="font-semibold tabular-nums">
-            {formatUsd(modelCost.forecastUsd, 2)}
-            {plus}
-          </dd>
-        </div>
-        {runningOut.map((row) => (
-          <div
-            key={row.key}
-            className="flex justify-between gap-4 px-3 py-1.5 text-warning"
+            className={cn(
+              "flex justify-between gap-4 px-3 py-1.5",
+              row.className,
+            )}
           >
             <dt>{row.label}</dt>
-            <dd className="whitespace-nowrap">{row.value}</dd>
+            <dd className="whitespace-nowrap tabular-nums">{row.value}</dd>
           </div>
         ))}
       </dl>
@@ -151,4 +115,47 @@ export function CopilotBillCard({
   ) : (
     <div className={className}>{card}</div>
   );
+}
+
+function billRows(bill: DockBill): BillRow[] {
+  const { modelCost } = bill;
+  const plus = modelCost.unpricedModels.length > 0 ? "+" : "";
+  const lastDay = dayLabel(bill.month, monthDays(bill.month).dayCount - 1);
+  const plan: BillRow[] = bill.enforced
+    ? [
+        {
+          label: `Broods, ${PLAN_CONFIGS[bill.plan].label} plan`,
+          value: `€${bill.planEur}`,
+          className: "text-muted-foreground",
+        },
+      ]
+    : [];
+  const runningOut = bill.limits.flatMap((limit): BillRow[] => {
+    const row = ALLOWANCE_ROWS.find((entry) => entry.key === limit.resource);
+    if (!row || !limit.runsOut || limit.used === null || limit.cap === null)
+      return [];
+
+    return [
+      {
+        label: `${row.label}, ${formatAmount(limit.used, row.unit)} of ${formatAmount(limit.cap, row.unit)}`,
+        value: `Out ${formatDay(Date.parse(limit.runsOut))}`,
+        className: "text-warning",
+      },
+    ];
+  });
+
+  return [
+    ...plan,
+    {
+      label: "Model tokens so far",
+      value: `${formatUsd(modelCost.soFarUsd, 2)}${plus}`,
+      className: "text-muted-foreground",
+    },
+    {
+      label: `Forecast, ${lastDay}`,
+      value: `${formatUsd(modelCost.forecastUsd, 2)}${plus}`,
+      className: "font-semibold",
+    },
+    ...runningOut,
+  ];
 }

@@ -11,7 +11,6 @@ import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
 import { useQueryState } from "nuqs";
 import { useEffect, useMemo, useRef } from "react";
 import { UsageChart, type UsageChartSeries } from "./UsageChart";
@@ -33,8 +32,6 @@ const SERIES: UsageChartSeries[] = [
   },
 ];
 
-type MonthCost = FunctionReturnType<typeof api.logs.fetchMonthCost>;
-
 interface Props {
   projectId: Id<"projects">;
   stageId: Id<"stages"> | null;
@@ -49,16 +46,6 @@ export function CostThisMonth({
     projectId: projectId,
     stageId: stageId ?? undefined,
   });
-
-  return <MonthCostView cost={cost} />;
-}
-
-// Undefined while loading. The UI gallery renders it with no backend.
-export function MonthCostView({
-  cost,
-}: {
-  cost: MonthCost | undefined;
-}): React.JSX.Element {
   const [focus, setFocus] = useQueryState("focus");
   const focused = focus === COST_FOCUS;
   const section = useRef<HTMLElement>(null);

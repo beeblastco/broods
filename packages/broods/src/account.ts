@@ -496,8 +496,6 @@ export interface StageBill {
   /** The plan's own monthly price; extra developer seats are billed on top. */
   planEur: number;
   modelCost: {
-    month: string;
-    days: Array<{ day: string; usd: number }>;
     soFarUsd: number;
     forecastUsd: number;
     unpricedModels: string[];

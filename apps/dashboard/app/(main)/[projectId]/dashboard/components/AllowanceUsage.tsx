@@ -40,10 +40,10 @@ import { tabHref } from "@/app/lib/navigation";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import {
-  forecastAmount,
   type MonthPace,
+  limitForecast,
+  type LimitForecast,
   monthPace,
-  runsOutDay,
 } from "@broods/convex/model/monthForecast";
 import { budgetLevel } from "@broods/convex/model/planLimits";
 import { useQuery } from "convex/react";
@@ -641,24 +641,21 @@ function resetLabel(budget: BudgetUsage): string {
     : "";
 }
 
-// Storage is a size, not a sum over the month, and ingress has no cap: neither has a pace.
+// Ingress has no cap, so no forecast.
 function rowForecast(
   row: AllowanceRow,
   used: number | null,
   cap: number | null,
   pace: MonthPace | null,
-): {
-  forecast: number | null;
-  forecastShare: number | null;
-  runsOut: string | null;
-} {
-  if (!pace || used === null || row.share === null || row.key === "storageGb")
-    return { forecast: null, forecastShare: null, runsOut: null };
-  const forecast = forecastAmount(used, pace);
+): LimitForecast & { forecastShare: number | null } {
+  const { forecast, runsOut } =
+    pace && row.share !== null
+      ? limitForecast(row.key, used, cap, pace)
+      : { forecast: null, runsOut: null };
 
   return {
     forecast: forecast,
-    forecastShare: cap ? (forecast / cap) * 100 : null,
-    runsOut: cap === null ? null : runsOutDay(used, cap, pace),
+    forecastShare: forecast !== null && cap ? (forecast / cap) * 100 : null,
+    runsOut: runsOut,
   };
 }

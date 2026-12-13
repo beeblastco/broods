@@ -29,8 +29,30 @@ export function forecastAmount(amount: number, pace: MonthPace): number {
   return (amount / pace.elapsedDays) * pace.days;
 }
 
-/** The UTC day a cap is reached at this month's pace; null when it holds to the month's end. */
-export function runsOutDay(
+export interface LimitForecast {
+  forecast: number | null;
+  /** The UTC day the cap is reached at this pace; null when it holds to the month's end. */
+  runsOut: string | null;
+}
+
+// Storage is a size, not a sum over the month: it has no pace to carry forward.
+export function limitForecast(
+  resource: string,
+  used: number | null,
+  cap: number | null,
+  pace: MonthPace,
+): LimitForecast {
+  if (used === null || resource === "storageGb") {
+    return { forecast: null, runsOut: null };
+  }
+
+  return {
+    forecast: forecastAmount(used, pace),
+    runsOut: cap === null ? null : runsOutDay(used, cap, pace),
+  };
+}
+
+function runsOutDay(
   amount: number,
   cap: number,
   pace: MonthPace,

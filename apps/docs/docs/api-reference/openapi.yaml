@@ -4760,17 +4760,8 @@ components:
         modelCost:
           type: object
           description: The stage's model tokens at public USD rates; the provider bills them.
-          required: [month, days, soFarUsd, forecastUsd, unpricedModels]
+          required: [soFarUsd, forecastUsd, unpricedModels]
           properties:
-            month: { type: string }
-            days:
-              type: array
-              items:
-                type: object
-                required: [day, usd]
-                properties:
-                  day: { type: string, format: date }
-                  usd: { type: number }
             soFarUsd: { type: number }
             forecastUsd:
               {

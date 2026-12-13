@@ -223,8 +223,6 @@ describe("the bill card", () => {
     plan: "free",
     planEur: 0,
     modelCost: {
-      month: "2026-12",
-      days: [],
       soFarUsd: 38.2,
       forecastUsd: 91.1,
       unpricedModels: [],

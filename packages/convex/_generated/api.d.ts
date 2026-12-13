@@ -2777,6 +2777,30 @@ export declare const internal: {
       >;
     };
     budget: {
+      billForStage: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; project: string; stage: string },
+        {
+          enforced: boolean;
+          limits: Array<{
+            cap: number | null;
+            forecast: number | null;
+            resource:
+              "sandboxHours" | "hostedMcpHours" | "storageGb" | "egressGb";
+            runsOut: string | null;
+            used: number | null;
+          }>;
+          modelCost: {
+            forecastUsd: number;
+            soFarUsd: number;
+            unpricedModels: Array<string>;
+          };
+          month: string;
+          plan: "free" | "pro";
+          planEur: number;
+        } | null
+      >;
       claimWarning: FunctionReference<
         "mutation",
         "internal",
@@ -6674,35 +6698,6 @@ export declare const internal: {
     >;
   };
   logs: {
-    billForAccountStage: FunctionReference<
-      "query",
-      "internal",
-      { accountId: Id<"accounts">; project: string; stage: string },
-      {
-        enforced: boolean;
-        limits: Array<{
-          cap: number | null;
-          forecast: number | null;
-          resource:
-            | "sandboxHours"
-            | "hostedMcpHours"
-            | "storageGb"
-            | "egressGb";
-          runsOut: string | null;
-          used: number | null;
-        }>;
-        modelCost: {
-          days: Array<{ day: string; usd: number }>;
-          forecastUsd: number;
-          month: string;
-          soFarUsd: number;
-          unpricedModels: Array<string>;
-        };
-        month: string;
-        plan: "free" | "pro";
-        planEur: number;
-      } | null
-    >;
     usageForAccountStage: FunctionReference<
       "query",
       "internal",
