@@ -123,6 +123,16 @@ private def sandboxSection (context agentConfig sandboxContext : Json) (hasBackg
       tools ← assignFrom tools "memoryTool"
         [obj (fsEntries ++ [("conversationKey", conversationKey)])]
       tools ← assignFrom tools "memoryDeleteTool" [fsContext]
+  if ← someEffect "workspaceCheckpointTool" (get · "config") (items workspaces) then
+    tools ← assignFrom tools "workspaceCheckpointToolSet" [workspaces]
+  let githubApp := get (get agentConfig "channels") "github"
+  if truthy (get tools "bash") && truthy (get githubApp "appId") && truthy (get githubApp "privateKey")
+      && truthy session then
+    tools ← assignFrom tools "gitRemoteTool"
+      [sandboxContext,
+       obj ([("appId", get githubApp "appId"), ("privateKey", get githubApp "privateKey")]
+         ++ optional "apiUrl" (get githubApp "apiUrl")),
+       get session "eventId"]
   return tools
 
 private def channelSection (context agentConfig start : Json) : Prog Json := do

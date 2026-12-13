@@ -12,6 +12,7 @@ apps/cloudflare-worker/src/limits.ts	decision	open			Whole-file model and replay
 apps/cloudflare-worker/src/modules.d.ts	glue	excluded			Ambient module types only.
 apps/cloudflare-worker/src/runtime.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/src/vfs-state.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/git-credentials.ts	protocol	open			git_remote's clone and push commands and the credential helper's env; no model yet, covered by tests/git-credentials.test.ts.
 apps/core/src/harness/sandbox/byeol-mount.ts	adapter	open			Byeol mount script, token and plain-disk keys; no model yet, covered by tests/byeol-mount.test.ts and the workspace-sharing verify case.
 apps/core/src/harness/sandbox/cloudflare-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/daytona-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
@@ -44,6 +45,7 @@ apps/core/src/harness/tools/computer.tool.ts	decision	open			Whole-file model an
 apps/core/src/harness/tools/edit.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/file-operation.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/filesystem-utils.ts	decision	open	Spec.Sandbox.lexicalPath; Spec.Sandbox.select; Spec.Sandbox.selectBash; Spec.Sandbox.selectComputer; Spec.Sandbox.tool_attachment	formal/replay/sandbox.test.ts	Lexical path and computer selection kernels replayed; remaining helpers, approval inputs, and full attachment/account composition open (L400,L403).
+apps/core/src/harness/tools/git-remote.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/glob.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/grep.tool.ts	decision	open		formal/replay/sandbox.test.ts	Offline real-tool test checks the glob-derived search root like an explicit path; full search behavior unmodelled.
 apps/core/src/harness/tools/index.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
@@ -58,7 +60,9 @@ apps/core/src/harness/tools/sandbox-stand-in.ts	decision	open			Whole-file model
 apps/core/src/harness/tools/schedule.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/stop-subagent.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/utils.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/tools/workspace-checkpoint.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/write.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/workspace-checkpoints.ts	decision	open			Checkpoint names and the turn checkpoints of opted-in workspaces; no model yet; twins are credited separately in coverage.json.
 apps/core/src/shared/convex/sandbox-audit-events.ts	glue	excluded			Best-effort audit formatting and forwarding; outside the abstract cleanup observation.
 apps/core/src/shared/convex/sandbox-instances.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/shared/convex/sandbox-snapshots.ts	glue	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.

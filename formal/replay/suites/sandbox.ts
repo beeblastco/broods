@@ -20,8 +20,8 @@ export const suite: Suite = {
     {
       name: "a worker cannot hold a workspace",
       file: "packages/convex/model/sandboxProviders.ts",
-      find: '"vercel",\n    "worker",\n    "lambda",\n  ]);',
-      replace: '"vercel",\n    "lambda",\n  ]);',
+      find: '"vercel",\n    "worker",\n    "lambda",',
+      replace: '"vercel",\n    "lambda",',
     },
     {
       name: "the mount rule ignores the provider",

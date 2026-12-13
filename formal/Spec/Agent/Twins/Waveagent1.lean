@@ -35,7 +35,7 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   let workspace := match field input "workspace" with | .str s => toJson s | _ => Twin.undefinedJson
   let target ← Prog.effect "bashSandboxTarget" [field input "sandbox"]
   let approval := toJson "user-approval"
-  if name == "bash" then
+  if name == "bash" || name == "git_remote" then
     if !undef (field input "sandbox") && undef target then return approval
     let needed ← Prog.effect "bashNeedsApproval"
       [obj [("workspaces", field opts "workspaces"), ("sandboxes", field opts "sandboxes")],

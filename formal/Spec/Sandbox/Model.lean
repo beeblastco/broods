@@ -19,7 +19,8 @@ def providerName : Provider → String
 /-- packages/convex/model/sandboxProviders.ts: `byeol mount` in the shell (lambda from its image's
 `/run` hook), or Byeol's file API for worker. In `WORKSPACE_MOUNT_SANDBOX_PROVIDERS` order, which
 the hint prints. -/
-def mountProviders : List Provider := [.machine, .sandbox, .daytona, .vercel, .worker, .lambda]
+def mountProviders : List Provider :=
+  [.machine, .sandbox, .daytona, .vercel, .worker, .lambda, .e2b, .cloudflare]
 
 def mountsWorkspace (p : Provider) : Bool := mountProviders.contains p
 

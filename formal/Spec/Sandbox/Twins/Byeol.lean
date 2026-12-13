@@ -444,8 +444,17 @@ def listByeolDisks (call : Json) : Prog Json := do
   let listing ← Prog.effect "response.json"
   let disks := field listing "disks"
   let labels := field listing "labels"
+  let trash := field listing "trash"
   return Json.mkObj [("disks", if isUndef disks || disks == .null then Json.arr #[] else disks),
-    ("labels", if isUndef labels || labels == .null then Json.mkObj [] else labels)]
+    ("labels", if isUndef labels || labels == .null then Json.mkObj [] else labels),
+    ("trash", if isUndef trash || trash == .null then Json.mkObj [] else trash)]
+
+/-- `Object.keys` of a recorded object, in the order `$keys` keeps when sorting would lose it. -/
+private def objectKeys (value : Json) : List Json :=
+  match value.getObjVal? "$keys", value with
+  | .ok (.arr names), _ => names.toList
+  | _, .obj kvs => kvs.toArray.toList.map fun (key, _) => Json.str key
+  | _, _ => []
 
 /-- `isolatedFolder`: the namespace's suffix with a trailing `/`, undefined for a base one. -/
 def isolatedFolder (call : Json) : Prog Json :=
@@ -466,14 +475,18 @@ def isolatedFolders (call : Json) : Prog Json := do
       | .ok (.str label) => if label.isEmpty then none else some (Json.str label)
       | _ => none)
 
-/-- `destroyByeolWorkspace`: deletes the workspace's disk and each of its isolated disks. -/
+/-- `destroyByeolWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
+`purge` those already in the trash too. -/
 def destroyByeolWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "byeolServer"
   let ids ← Prog.effect "listByeolDisks" [server]
-  let owned ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, field ids "disks"]
+  let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
+  let candidates := if truthy (field options "purge")
+    then Json.arr ((items (field ids "disks")) ++ objectKeys (field ids "trash")).toArray
+    else field ids "disks"
+  let owned ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, candidates]
   for id in items owned do
     let _ ← Prog.effect "new ByeolDisk" [server, id]
-    let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
     let _ ← Prog.effect "new ByeolDisk(server, id).destroy" [options]
   return toJson (items owned).length
 
@@ -574,6 +587,17 @@ def revoke (call : Json) : Prog Json := do
     let _ ← Prog.effect "response.body?.cancel"
     return undef
   settledEffect response "revoke tokens"
+  return undef
+
+/-- `ByeolDisk.revokeSub`: Byeol refuses the disk's tokens issued to one sandbox; a missing disk has
+none. -/
+def revokeSub (call : Json) : Prog Json := do
+  let response ← callDisk (Twin.self call) "POST" "/revoke" jsonHeaders
+    (some (.str (stringifyIn [("sub", Twin.callArg call 0)])))
+  if status response == 404 then
+    let _ ← Prog.effect "response.body?.cancel"
+    return undef
+  settledEffect response "revoke a sandbox's tokens"
   return undef
 
 /-- `ROUTE`'s disk id: 1 to 64 of `a-z`, `0-9` and `-`. -/
@@ -731,6 +755,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "plainLocation") plainLocation,
    Twin.traced (model "ByeolDisk.attachPlain") attachPlain,
    Twin.traced (model "ByeolDisk.revoke") revoke,
+   Twin.traced (model "ByeolDisk.revokeSub") revokeSub,
    Twin.traced (model "ByeolDisk.exclude") exclude,
    Twin.traced (model "isolatedFolder") isolatedFolder,
    Twin.traced (model "isolatedFolders") isolatedFolders,
