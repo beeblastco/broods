@@ -129,11 +129,15 @@ async function linkRequest(
   });
   if (!resolved || (resolved.kind === "upload") !== (link === "upload"))
     return errorResponse(404, "Not found");
-  const workspace = await getStorage().workspaceConfigs.getById(
-    resolved.accountId,
-    resolved.workspaceId,
-  );
-  if (!workspace) return errorResponse(404, "Not found");
+  const [account, workspace] = await Promise.all([
+    getStorage().accounts.getById(resolved.accountId),
+    getStorage().workspaceConfigs.getById(
+      resolved.accountId,
+      resolved.workspaceId,
+    ),
+  ]);
+  if (account?.status !== "active" || !workspace)
+    return errorResponse(404, "Not found");
   const response = await byeolFile(
     request,
     await fileTarget(workspace, resolved.path, link === "upload"),
