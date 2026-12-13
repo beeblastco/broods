@@ -442,7 +442,7 @@ export function StageSelector(): React.JSX.Element | null {
 }
 
 // Stage colour cue: production must never read like development.
-function StageDot({
+export function StageDot({
   kind,
 }: {
   kind: Doc<"stages">["kind"];
