@@ -90,7 +90,7 @@ export const ROUTERS: readonly EdgeRouter[] = [
       },
       { path: `/v1/workspaces/${SEGMENT}/files` },
       {
-        path: `/v1/workspaces/${SEGMENT}/checkpoints(?:/${SEGMENT}(?:/(?:changes|restore))?)?`,
+        path: `/v1/workspaces/${SEGMENT}/checkpoints(?:/${SEGMENT}(?:/(?:changes|fork|restore))?)?`,
       },
       { path: `/v1/crons/${SEGMENT}/runs` },
     ],

@@ -49,7 +49,7 @@
   },
   "Gateway": {
     "apps/edge/src/routes.ts": {
-      "ROUTERS": "826305e149834f60",
+      "ROUTERS": "5ac8ef77880c4921",
       "resolveRouter": "3ee948aef0561a03"
     },
     "apps/core/src/shared/paths.ts": {

@@ -97,11 +97,12 @@ where
     shape [.lit "v1", .lit "workspaces", .any, .lit "files"] p ||
     checkpoints p ||
     shape [.lit "v1", .lit "crons", .any, .lit "runs"] p
-  /-- `^/v1/workspaces/[^/]+/checkpoints(?:/[^/]+(?:/(?:changes|restore))?)?$`. -/
+  /-- `^/v1/workspaces/[^/]+/checkpoints(?:/[^/]+(?:/(?:changes|fork|restore))?)?$`. -/
   checkpoints (p : Path) : Bool :=
     let base := [Pat.lit "v1", .lit "workspaces", .any, .lit "checkpoints"]
     shape base p || shape (base ++ [.any]) p ||
-    shape (base ++ [.any, .lit "changes"]) p || shape (base ++ [.any, .lit "restore"]) p
+    shape (base ++ [.any, .lit "changes"]) p || shape (base ++ [.any, .lit "fork"]) p ||
+    shape (base ++ [.any, .lit "restore"]) p
   /-- The `webhooks`, `media` and `core` routers: `/v1` or anything under `/v1/`,
   core's MCP Tasks server at `/mcp`, and its OAuth protected-resource metadata. -/
   isCore : Path → Bool

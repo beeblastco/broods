@@ -63,8 +63,8 @@ export const suite: Suite = {
     {
       name: "checkpoint restore reaches core",
       file: "apps/edge/src/routes.ts",
-      find: "(?:/(?:changes|restore))?)?`",
-      replace: "(?:/changes)?)?`",
+      find: "(?:/(?:changes|fork|restore))?)?`",
+      replace: "(?:/(?:changes|fork))?)?`",
     },
     {
       name: "download path logged",
