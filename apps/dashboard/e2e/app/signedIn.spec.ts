@@ -179,11 +179,13 @@ test("a saved display name shows in the sidebar user menu @rollout", async ({
     '[data-slot="sidebar-container"][data-hydrated="true"] [data-slot="sidebar-footer"]',
   );
 
-  await nameInput.fill(renamed);
-  await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(userMenu).toContainText(renamed);
-
-  await nameInput.fill(before);
-  await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(userMenu).toContainText(before);
+  try {
+    await nameInput.fill(renamed);
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(userMenu).toContainText(renamed);
+  } finally {
+    await nameInput.fill(before);
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(userMenu).toContainText(before);
+  }
 });

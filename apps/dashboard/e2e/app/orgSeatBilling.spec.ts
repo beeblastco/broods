@@ -185,7 +185,7 @@ test("creating an org needs Pro, and Upgrade opens the Hobby org's Billing", asy
     dialog.getByRole("button", { name: "Create", exact: true }),
   ).toBeDisabled();
   await dialog.getByRole("button", { name: "Upgrade to Pro" }).click();
-  await page.waitForURL(/\/dashboard\?tab=billing/);
+  await page.waitForURL(/\/settings\/org\?tab=billing$/);
   await expect(page.getByRole("heading", { name: "Your plan" })).toBeVisible();
   run(STACK_ADMIN, "org/orgs:setActive", { orgId: adminOrg._id });
 });
@@ -359,6 +359,7 @@ test("Account settings lists every org you own on your plan", async ({
       .getByRole("button", { name: "Billing", exact: true })
       .click();
     await page.waitForURL(/\/settings\/org\?tab=billing$/);
+    await expect(page.getByRole("button", { name: LAB })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Your plan" }),
     ).toBeVisible();

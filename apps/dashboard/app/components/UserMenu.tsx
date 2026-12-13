@@ -112,9 +112,14 @@ export function UserMenu(): React.JSX.Element | null {
 
   const firstName = user?.firstName ?? "";
   const lastName = user?.lastName ?? "";
+  // Blank until the saved name loads, so the WorkOS name never swaps under the reader.
   const name =
-    (currentUser?.name || `${firstName} ${lastName}`.trim() || user?.email) ??
-    "User";
+    currentUser === undefined
+      ? ""
+      : ((currentUser?.name ||
+          `${firstName} ${lastName}`.trim() ||
+          user?.email) ??
+        "User");
   const email = user?.email ?? null;
   const picture = user?.profilePictureUrl ?? null;
   const initials = name
