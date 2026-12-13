@@ -1,13 +1,13 @@
 {
   "totals": {
-    "statements": 21081,
+    "statements": 21260,
     "excluded": 620,
-    "verifiable": 20461,
-    "verified": 10570,
-    "byTwin": 9799,
+    "verifiable": 20640,
+    "verified": 10569,
+    "byTwin": 9798,
     "byReplay": 771,
-    "arms": 15374,
-    "armsVerified": 7560
+    "arms": 15509,
+    "armsVerified": 7558
   },
   "twins": 1953,
   "creditedTwins": [
@@ -1984,15 +1984,15 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "2382", "143", "2239", "53.8%", "1188", "17", "897/1686"],
-    ["agent", "4208", "147", "4061", "47.4%", "1815", "108", "1402/2995"],
+    ["access", "2554", "143", "2411", "50.0%", "1188", "17", "897/1814"],
+    ["agent", "4215", "147", "4068", "47.3%", "1815", "108", "1402/3002"],
     ["channels", "3813", "2", "3811", "68.2%", "2436", "162", "1946/3165"],
     ["config", "626", "0", "626", "86.4%", "469", "72", "364/519"],
     ["hosted", "2331", "320", "2011", "44.7%", "756", "142", "583/1345"],
-    ["runs", "1783", "8", "1775", "39.1%", "635", "59", "478/1243"],
+    ["runs", "1783", "8", "1775", "39.0%", "634", "59", "476/1243"],
     ["sandbox", "5846", "0", "5846", "45.0%", "2445", "185", "1872/4389"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "21081", "620", "20461", "51.7%", "9799", "771", "7560/15374"]
+    ["all", "21260", "620", "20640", "51.2%", "9798", "771", "7558/15509"]
   ],
   "largestUnverified": [
     {
@@ -2148,6 +2148,10 @@
       "count": 32
     },
     {
+      "source": "apps/core/src/server.ts#createRoute",
+      "count": 31
+    },
+    {
       "source": "apps/core/src/harness/integrations.ts#handleChannelWebhook",
       "count": 31
     },
@@ -2216,6 +2220,10 @@
       "count": 29
     },
     {
+      "source": "apps/core/src/workspace-mount-tokens.ts#handleMountTokensRequest",
+      "count": 28
+    },
+    {
       "source": "apps/core/src/harness/channel-media.ts#ingestInboundAttachments",
       "count": 28
     },
@@ -2224,11 +2232,11 @@
       "count": 28
     },
     {
-      "source": "apps/core/src/server.ts#createRoute",
+      "source": "apps/core/src/workspace-files.ts#fileRequest",
       "count": 27
     },
     {
-      "source": "apps/core/src/workspace-files.ts#fileRequest",
+      "source": "apps/core/src/workspace-exec.ts#resolveMounts",
       "count": 27
     },
     {
@@ -2290,6 +2298,10 @@
     {
       "source": "apps/core/src/harness/tools/memory.tool.ts#memoryTool",
       "count": 26
+    },
+    {
+      "source": "apps/core/src/workspace-exec.ts#shellMounts",
+      "count": 25
     },
     {
       "source": "apps/core/src/harness/harness.ts#watchModelStream",
@@ -2492,6 +2504,10 @@
       "count": 20
     },
     {
+      "source": "apps/core/src/workspace-exec.ts#handleWorkspaceExecRequest",
+      "count": 19
+    },
+    {
       "source": "apps/core/src/harness/session.ts#Session.constructor",
       "count": 19
     },
@@ -2598,6 +2614,10 @@
     {
       "source": "packages/convex/model/byeol.ts#ByeolDisk.destroy",
       "count": 18
+    },
+    {
+      "source": "apps/core/src/workspace-mount-tokens.ts#mint",
+      "count": 17
     },
     {
       "source": "apps/core/src/harness/policy.ts#sanitizePolicyValue",
@@ -2773,26 +2793,6 @@
     },
     {
       "source": "apps/gateway/src/observability.ts#relayNatsMessages",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/harness.ts#recordFailedTurn",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/session.ts#Session.compactConversation",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/skills.ts#stageSkillBundleForSandbox",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.takeFollowUp",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/shared/convex/keys.ts#escapedNames",
       "count": 14
     }
   ]
