@@ -236,6 +236,52 @@
   }
 }
 
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes fade-block-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes fade-block-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
+/* A vertical scroller fades its content at an edge only while more lies beyond it,
+   driven by its own scroll position; --fade-offset starts the top fade below a sticky header. */
+@utility fade-block {
+  --fade-size: 1.5rem;
+  scroll-padding-block-end: var(--fade-size);
+  mask:
+    linear-gradient(black, black) no-clip subtract,
+    linear-gradient(to bottom, black, transparent) 0 var(--fade-offset, 0px) /
+      100% var(--fade-start) no-repeat no-clip,
+    linear-gradient(to bottom, transparent, black) 0 100% / 100% var(--fade-end)
+      no-repeat no-clip;
+  animation:
+    fade-block-start linear both,
+    fade-block-end linear both;
+  /* The build writes the shorthand's missing duration as 0s, which pins both fades on. */
+  animation-duration: auto;
+  animation-timeline: scroll(self block);
+  animation-range:
+    0 var(--fade-size),
+    calc(100% - var(--fade-size)) 100%;
+}
+
 html,
 body {
   height: 100%;
@@ -435,7 +481,7 @@ body {
 /* Reduced motion: every transition and animation ends where it starts.
    Unlayered, so it beats any utility. The trace flash is a color fade only. */
 @media (prefers-reduced-motion: reduce) {
-  *:not(.animate-trace-flash),
+  *:not(.animate-trace-flash, .fade-block),
   ::before,
   ::after {
     transition-duration: 0s;

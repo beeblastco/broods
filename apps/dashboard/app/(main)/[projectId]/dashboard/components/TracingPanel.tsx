@@ -2830,7 +2830,7 @@ function TaskListPane({
     <div
       data-scroll-pane
       className={cn(
-        "max-h-72 shrink-0 scroll-pt-9.5 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
+        "fade-block max-h-72 shrink-0 scroll-pt-9.5 overflow-x-hidden [--fade-offset:--spacing(9.5)] overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
         rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
       )}
     >
