@@ -195,6 +195,13 @@ it("opens sealed content only in its own account, stage, span and attribute, and
       sealed,
     ),
   ).toBeNull();
+  expect(
+    openTraceContent(
+      { ...scope, traceId: "d".repeat(32) },
+      "tool.output",
+      sealed,
+    ),
+  ).toBeNull();
   // Same project and stage names, recreated: another stage id, so another endpoint.
   expect(
     openTraceContent(

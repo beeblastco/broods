@@ -20,6 +20,9 @@ private def field (value : Json) (key : String) : Json :=
 
 private def text (value : Json) : String := value.getStr?.toOption.getD ""
 
+/-- `...(value ? { key: value } : {})`: a falsy value is left out like an undefined one. -/
+private def ifTruthy (value : Json) : Json := if Access.Js.truthy value then value else undef
+
 /-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
 private def obj (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
@@ -128,11 +131,11 @@ def handleTraceRevealRequest (call : Json) : Prog Json := do
     revealed := revealed ++ [(key, ← Prog.effect "openTraceContent" [sealScope, toJson key, value])]
   let _ ← Prog.effect "getStorage"
   let input := obj
-    [("accountId", field scope "accountId"), ("projectId", field scope "projectId"),
-     ("stageId", field scope "stageId"), ("traceId", traceId), ("spanId", spanId),
+    [("accountId", field scope "accountId"), ("projectId", ifTruthy (field scope "projectId")),
+     ("stageId", ifTruthy (field scope "stageId")), ("traceId", traceId), ("spanId", spanId),
      ("fields", toJson (revealed.map (·.1))),
      ("opened", toJson ((revealed.filter (·.2 != Json.null)).map (·.1))),
-     ("actor", field scope "actor"), ("viewerAuthId", field scope "viewerAuthId")]
+     ("actor", field scope "actor"), ("viewerAuthId", ifTruthy (field scope "viewerAuthId"))]
   let allowed ← match ← Prog.attempt "getStorage().auditLedger.recordTraceReveal" [input] with
     | .ok value => pure value
     | .threw _ _ =>
