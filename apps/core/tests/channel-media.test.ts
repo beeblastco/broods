@@ -227,7 +227,7 @@ describe("ingestInboundAttachments", () => {
       {
         accountId: ACCOUNT,
         usage: { ingressGb: PNG_BYTES.byteLength / 1e9 },
-        source: { agentId: "agent_1" },
+        source: { agentId: "agent_1", workspaceId: "ws_1" },
       },
     ]);
   });

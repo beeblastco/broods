@@ -188,7 +188,14 @@ export async function ingestInboundAttachments(
     recordUsage(
       context.accountId,
       { ingressGb: receivedBytes / 1e9 },
-      context.agentId === undefined ? undefined : { agentId: context.agentId },
+      context.agentId === undefined
+        ? undefined
+        : {
+            agentId: context.agentId,
+            ...(context.workspace
+              ? { workspaceId: context.workspace.workspaceId }
+              : {}),
+          },
     );
   }
 

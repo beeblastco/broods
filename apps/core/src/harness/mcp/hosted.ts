@@ -110,6 +110,7 @@ interface PendingCall {
 interface OpenBatch {
   record: HostedBundleRecord;
   tenantId: string;
+  agentId: string | undefined;
   calls: PendingCall[];
   timer: ReturnType<typeof setTimeout>;
 }
@@ -185,7 +186,7 @@ export function hostedMcpFetch(
     const body = await request.text();
     const result = await enqueueCall(
       record,
-      tenantId,
+      { tenantId: tenantId, agentId: connection.agentId },
       {
         method: request.method,
         headers: Object.fromEntries(request.headers),
@@ -324,7 +325,7 @@ async function drainInvokeStream(
 
 function enqueueCall(
   record: McpRecord,
-  tenantId: string,
+  { tenantId, agentId }: Pick<OpenBatch, "tenantId" | "agentId">,
   request: HostedMcpRequest,
   abortSignal: AbortSignal,
   onCpuUsec: ((cpuUsec: number) => void) | undefined,
@@ -342,12 +343,13 @@ function enqueueCall(
   abortSignal.addEventListener("abort", () => reject(abortSignal.reason), {
     once: true,
   });
-  const key = `${tenantId}:${workersUrl(record) ?? "lambda"}:${record.sha256}`;
+  const key = `${tenantId}:${workersUrl(record) ?? "lambda"}:${record.serverId}:${record.sha256}`;
   let batch = openBatches.get(key);
   if (!batch) {
     const opened: OpenBatch = {
       record: record,
       tenantId: tenantId,
+      agentId: agentId,
       calls: [],
       timer: setTimeout(
         () => flushBatch(key, opened),
@@ -457,7 +459,7 @@ function hostedMcpTenantId(
 }
 
 async function runBatch(
-  record: HostedBundleRecord,
+  { record, agentId }: Pick<OpenBatch, "record" | "agentId">,
   requests: HostedMcpBatchRequest[],
   drain: BatchDrain,
 ): Promise<HostedMcpBatchResult> {
@@ -499,14 +501,18 @@ async function runBatch(
             ((Date.now() - invokedAt) / 1000) * HOSTED_MCP_MEMORY_GB,
           hostedMcpRequests: 1,
         },
-        { projectId: record.projectId },
+        {
+          projectId: record.projectId,
+          mcpServerId: record.serverId,
+          ...(agentId === undefined ? {} : { agentId: agentId }),
+        },
       );
     }
   }
 }
 
 async function sendBatch(
-  batch: Pick<OpenBatch, "record" | "tenantId">,
+  batch: Pick<OpenBatch, "record" | "tenantId" | "agentId">,
   requests: HostedMcpBatchRequest[],
   abortSignal: AbortSignal,
 ): Promise<HostedMcpBatchResult> {
@@ -525,7 +531,7 @@ async function sendBatch(
   };
   const bridgeUrl = workersUrl(record);
   if (!bridgeUrl) {
-    return await runBatch(record, requests, (queue, onInvoked): Promise<void> =>
+    return await runBatch(batch, requests, (queue, onInvoked): Promise<void> =>
       drainInvokeStream(
         defaultClient(),
         payload,
@@ -536,7 +542,7 @@ async function sendBatch(
     );
   }
   try {
-    return await runBatch(record, requests, (queue, onInvoked): Promise<void> =>
+    return await runBatch(batch, requests, (queue, onInvoked): Promise<void> =>
       drainBridgeStream(bridgeUrl, payload, abortSignal, queue, onInvoked),
     );
   } catch (error) {
@@ -553,7 +559,7 @@ async function sendBatch(
       reason: error.message,
     });
 
-    return await runBatch(record, requests, (queue, onInvoked): Promise<void> =>
+    return await runBatch(batch, requests, (queue, onInvoked): Promise<void> =>
       drainInvokeStream(
         defaultClient(),
         payload,

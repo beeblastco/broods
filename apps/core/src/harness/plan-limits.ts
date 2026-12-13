@@ -162,6 +162,8 @@ export function recordUsage(
     source?.projectId,
     source?.agentId,
     source?.workspaceId,
+    source?.mcpServerId,
+    source?.sandboxConfigId,
   ]);
   const pending = sources.get(key);
   if (pending) {

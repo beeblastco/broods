@@ -321,6 +321,8 @@ export interface UsageSource {
   projectId?: string;
   agentId?: string;
   workspaceId?: string;
+  mcpServerId?: string;
+  sandboxConfigId?: string;
 }
 
 interface BudgetStore {

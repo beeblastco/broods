@@ -43,6 +43,12 @@ const EPHEMERAL_SANDBOX_GRACE_MS = 2 * 60 * 1000;
 
 const MONTHS_SHOWN = 12;
 
+const SERVICE_TABLES = {
+  sandbox: "sandboxConfigs",
+  mcp: "mcp",
+  workspace: "workspaceConfigs",
+} as const;
+
 const BILLED_STATUSES: ReadonlySet<Doc<"sandboxInstances">["status"]> = new Set(
   ["running", "suspending", "terminating"],
 );
@@ -99,6 +105,16 @@ export interface UsageAmounts {
   ingressGb: number;
 }
 
+export type UsageServiceKind = NonNullable<
+  Doc<"usageSourceDays">["serviceKind"]
+>;
+
+/** Who used it, as far as the meter knows: either part may be unknown. */
+export interface UsageOrigin {
+  agent?: Id<"agents"> | "shared";
+  service?: { kind: UsageServiceKind; id: string };
+}
+
 export type BurstTotals = NonNullable<Doc<"sandboxInstances">["burstBilled"]>;
 
 export interface SandboxAccrual {
@@ -112,6 +128,7 @@ export async function addUsage(
   usage: Partial<UsageQuantities>,
   now: number,
   projectId?: Id<"projects">,
+  origin?: UsageOrigin,
 ): Promise<void> {
   if (!hasUsage(usage)) return;
   const snapshot = snapshotFields(usage);
@@ -155,7 +172,11 @@ export async function addUsage(
       updatedAt: now,
     });
   }
-  if (projectId) await addProjectUsage(ctx, accountId, projectId, usage, now);
+  if (!projectId) return;
+  await addProjectUsage(ctx, accountId, projectId, usage, now);
+  if (origin) {
+    await addSourceUsage(ctx, accountId, projectId, origin, usage, now);
+  }
 }
 
 // Project day only: the storage snapshot splits a size the account's meter already took whole.
@@ -190,6 +211,61 @@ export async function addProjectUsage(
       updatedAt: now,
     });
   }
+}
+
+// On top of the project day, never instead of it: what no row claims reads as unattributed.
+export async function addSourceUsage(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  projectId: Id<"projects">,
+  origin: UsageOrigin,
+  usage: Partial<UsageQuantities>,
+  now: number,
+): Promise<void> {
+  if (!hasUsage(usage) || (!origin.agent && !origin.service)) return;
+  const day = meterDay(now);
+  const row = await ctx.db
+    .query("usageSourceDays")
+    .withIndex("by_accountId_projectId_day_and_source", (q) =>
+      q
+        .eq("accountId", accountId)
+        .eq("projectId", projectId)
+        .eq("day", day)
+        .eq("agent", origin.agent)
+        .eq("serviceKind", origin.service?.kind)
+        .eq("serviceId", origin.service?.id),
+    )
+    .unique();
+  if (row) {
+    await ctx.db.patch(row._id, {
+      ...withUsage(row, usage),
+      ...snapshotFields(usage),
+      updatedAt: now,
+    });
+
+    return;
+  }
+  const agent =
+    origin.agent && origin.agent !== "shared"
+      ? await ctx.db.get(origin.agent)
+      : null;
+  const serviceName = origin.service
+    ? await serviceNameOf(ctx, origin.service)
+    : null;
+  await ctx.db.insert("usageSourceDays", {
+    accountId: accountId,
+    projectId: projectId,
+    day: day,
+    ...(origin.agent ? { agent: origin.agent } : {}),
+    ...(agent ? { agentName: agent.name } : {}),
+    ...(origin.service
+      ? { serviceKind: origin.service.kind, serviceId: origin.service.id }
+      : {}),
+    ...(serviceName === null ? {} : { serviceName: serviceName }),
+    ...withUsage(null, usage),
+    ...snapshotFields(usage),
+    updatedAt: now,
+  });
 }
 
 // Projects need not sum to the account: account-wide and pre-project usage is in none.
@@ -525,7 +601,8 @@ type MeterRow =
   | Doc<"usageMeters">
   | Doc<"usagePools">
   | Doc<"usageDays">
-  | Doc<"usageProjectDays">;
+  | Doc<"usageProjectDays">
+  | Doc<"usageSourceDays">;
 
 interface PoolRead {
   row: Doc<"usagePools"> | Doc<"usageMeters"> | null;
@@ -687,7 +764,7 @@ async function readPoolRow(
     .unique();
 }
 
-function pickUsage(row: MeterRow | null): UsageQuantities {
+export function pickUsage(row: MeterRow | null): UsageQuantities {
   if (!row) return { ...EMPTY_USAGE };
 
   return {
@@ -705,7 +782,7 @@ function pickUsage(row: MeterRow | null): UsageQuantities {
   };
 }
 
-function toAmounts(
+export function toAmounts(
   usage: UsageQuantities,
   storageGb: number | null,
 ): UsageAmounts {
@@ -718,6 +795,15 @@ function toAmounts(
     egressGb: usage.egressGb,
     ingressGb: usage.ingressGb,
   };
+}
+
+export async function serviceNameOf(
+  ctx: QueryCtx,
+  service: NonNullable<UsageOrigin["service"]>,
+): Promise<string | null> {
+  const id = ctx.db.normalizeId(SERVICE_TABLES[service.kind], service.id);
+
+  return id ? ((await ctx.db.get(id))?.name ?? null) : null;
 }
 
 function hasUsage(usage: Partial<UsageQuantities>): boolean {

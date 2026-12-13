@@ -609,6 +609,8 @@ export const sandboxInstancesFields = {
     v.object({ vcpuSeconds: v.number(), gbSeconds: v.number() }),
   ),
   ownCredentials: v.optional(v.boolean()),
+  // Set for good once a second agent uses the machine: its time then bills to no single agent.
+  sharedAcrossAgents: v.optional(v.boolean()),
   meteredUntil: v.optional(v.number()),
   logStream: v.optional(v.string()),
   // Lives for one call and broods drops the row itself, so nothing may suspend or terminate it.
@@ -1430,6 +1432,28 @@ export const usageProjectDaysFields = {
   updatedAt: v.number(),
 };
 
+export const usageServiceKindValidator = v.union(
+  v.literal("sandbox"),
+  v.literal("mcp"),
+  v.literal("workspace"),
+);
+
+// One project day split by who used it. Names are the ones at the row's first write, kept for
+// when the agent or service is deleted; `serviceId` is an id of the table `serviceKind` names.
+export const usageSourceDaysFields = {
+  accountId: v.id("accounts"),
+  projectId: v.id("projects"),
+  day: v.string(),
+  agent: v.optional(v.union(v.id("agents"), v.literal("shared"))),
+  agentName: v.optional(v.string()),
+  serviceKind: v.optional(usageServiceKindValidator),
+  serviceId: v.optional(v.string()),
+  serviceName: v.optional(v.string()),
+  ...usageQuantityFields,
+  storageGb: v.optional(v.number()),
+  updatedAt: v.number(),
+};
+
 export const usageWritesFields = {
   writeId: v.string(),
   createdAt: v.number(),
@@ -1847,10 +1871,23 @@ export default defineSchema({
     "accountId",
     "day",
   ]),
-  usageProjectDays: defineTable(usageProjectDaysFields).index(
-    "by_accountId_and_day_and_projectId",
-    ["accountId", "day", "projectId"],
-  ),
+  usageProjectDays: defineTable(usageProjectDaysFields)
+    .index("by_accountId_and_day_and_projectId", [
+      "accountId",
+      "day",
+      "projectId",
+    ])
+    .index("by_projectId_and_day", ["projectId", "day"]),
+  usageSourceDays: defineTable(usageSourceDaysFields)
+    .index("by_accountId_projectId_day_and_source", [
+      "accountId",
+      "projectId",
+      "day",
+      "agent",
+      "serviceKind",
+      "serviceId",
+    ])
+    .index("by_day", ["day"]),
   usageWrites: defineTable(usageWritesFields)
     .index("by_writeId", ["writeId"])
     .index("by_createdAt", ["createdAt"]),

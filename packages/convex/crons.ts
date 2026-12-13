@@ -97,6 +97,12 @@ crons.interval(
   {},
 );
 crons.interval(
+  "prune usage source days",
+  { hours: 24 },
+  internal.account.budget.pruneSourceDays,
+  {},
+);
+crons.interval(
   "snapshot storage usage",
   { hours: 24 },
   internal.aws.storageMeter.snapshotAll,
