@@ -101,7 +101,7 @@ export function AllowanceView({
     <section className="grid min-w-0 gap-4 *:min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex items-baseline gap-2">
-          <h2 className="text-sm font-semibold text-foreground">Resources</h2>
+          <h2 className="text-sm font-semibold text-foreground">Limits</h2>
           {budget && (
             <span className="text-xs text-muted-foreground">
               {resetLabel(budget)}

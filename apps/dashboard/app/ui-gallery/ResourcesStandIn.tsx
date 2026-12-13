@@ -120,7 +120,7 @@ export function ResourcesStandIn(): React.JSX.Element {
   );
 }
 
-/** `/ui-gallery?tab=resource-ledger`: the breakdown under the Usage tab's Resources table. */
+/** `/ui-gallery?tab=resource-ledger`: the breakdown under the Usage tab's Limits table. */
 export function ResourceLedgerStandIn(): React.JSX.Element {
   return (
     <div className="mx-auto w-full max-w-6xl px-6 pt-6 pb-12">
