@@ -79,6 +79,8 @@ export interface SubagentStartedLog {
 export interface VerifyContext {
   account: BroodsAccountClient;
   accountSecret: string;
+  /** ADMIN_ACCOUNT_SECRET, the stack's break-glass key. */
+  adminSecret: string;
   /** The stack's Byeol server, which holds every workspace. */
   byeol: {
     adminSecret: string;
@@ -95,6 +97,8 @@ export interface VerifyContext {
     args: readonly string[],
   ) => Promise<{ ok: boolean; output: string }>;
   coreLogPath: string;
+  /** Where Better Auth sends SSO redirects; the dashboard may not be running. */
+  dashboardUrl: string;
   edgeUrl: string;
   /** The fake GitHub's port and the App credentials Convex holds for it. */
   github: typeof LOCAL_GITHUB_APP & {
@@ -104,6 +108,8 @@ export interface VerifyContext {
     webhookSecret: string;
   };
   hasModelKey: boolean;
+  /** The port the `sso-sign-in` case serves its OIDC identity provider on. */
+  identityProviderPort: number;
   measure: <T>(step: string, fn: () => Promise<T>) => Promise<T>;
   model: SmokeModel;
   runId: string;

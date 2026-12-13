@@ -34,12 +34,22 @@ const VALUE_OPTIONS = new Set([
   "--actions",
   "--agents",
   "--base-url",
+  "--certificate-file",
+  "--client-id",
   "--cwd",
   "--dashboard-url",
+  "--default-role",
   "--description",
   "--development-branch",
+  "--discovery-url",
+  "--domain",
+  "--entity-id",
   "--expires",
   "--folder",
+  "--group-rule",
+  "--groups-attribute",
+  "--groups-claim",
+  "--issuer",
   "--production-branch",
   "--stage",
   "--from",
@@ -53,6 +63,7 @@ const VALUE_OPTIONS = new Set([
   "--range",
   "--region",
   "--sandbox",
+  "--sso-url",
   "--to",
   "-n",
 ]);
@@ -102,6 +113,23 @@ export function optionValue(args: string[], name: string): string | undefined {
   }
 
   return undefined;
+}
+
+/** Every value of an option given more than once, in order. */
+export function optionValues(args: string[], name: string): string[] {
+  const values: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    const value =
+      arg === name
+        ? args[index + 1]
+        : arg?.startsWith(`${name}=`)
+          ? arg.slice(name.length + 1)
+          : undefined;
+    if (value) values.push(value);
+  }
+
+  return values;
 }
 
 export function positionalArgs(args: string[]): string[] {

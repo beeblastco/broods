@@ -472,10 +472,6 @@ export interface RotateSecretResult {
   secret: string;
 }
 
-/**
- * `externalId` is per account and sent on every AssumeRole; it is never set in config.
- * `principalArn` and `trustPolicy` are absent on a deployment with no AWS.
- */
 /** The owner's own login sees the seat pool; any other caller sees only the plan's status. */
 export type AccountBilling =
   | {
@@ -491,11 +487,79 @@ export type AccountBilling =
     }
   | { kind: "member"; status: string | null };
 
+/**
+ * `externalId` is per account and sent on every AssumeRole; it is never set in config.
+ * `principalArn` and `trustPolicy` are absent on a deployment with no AWS.
+ */
 export interface StorageTrust {
   externalId: string;
   principalArn?: string;
   trustPolicy?: string;
 }
+
+export type SsoRole = "admin" | "member";
+
+/** A person in `group` at their first SSO sign-in also joins `orgId` with `role`. */
+export interface SsoGroupRule {
+  group: string;
+  orgId: string;
+  role: SsoRole;
+}
+
+/**
+ * One identity provider for one email domain and its subdomains. Register `callbackUrl` at the
+ * provider: the OIDC redirect URI or the SAML ACS URL. `metadataUrl` is the SAML SP metadata
+ * and entity id. The client secret is never returned.
+ */
+export interface SsoConnection {
+  id: string;
+  type: "oidc" | "saml";
+  domain: string;
+  issuer: string;
+  callbackUrl: string;
+  metadataUrl?: string;
+}
+
+/** Self-hosted only. `groupsClaim` and `groupsAttribute` default to `groups`. */
+export type SsoConnectionInput =
+  | {
+      type: "oidc";
+      domain: string;
+      issuer: string;
+      clientId: string;
+      clientSecret: string;
+      discoveryUrl?: string;
+      groupsClaim?: string;
+    }
+  | {
+      type: "saml";
+      domain: string;
+      entityId: string;
+      ssoUrl: string;
+      /** PEM. */
+      certificate: string;
+      groupsAttribute?: string;
+    };
+
+/**
+ * Who joins the org through SSO. `self-host` signs in through the org's own connections;
+ * `workos` is the managed service, set up through the WorkOS Admin Portal.
+ */
+export interface SsoSettings {
+  provider: "self-host" | "workos";
+  defaultRole: SsoRole;
+  groupRules: Array<SsoGroupRule & { orgName: string }>;
+  connections: SsoConnection[];
+  workosOrganizationId: string | null;
+}
+
+/** `groupRules` replaces the whole list. */
+export interface SsoSettingsPatch {
+  defaultRole?: SsoRole;
+  groupRules?: SsoGroupRule[];
+}
+
+export type SsoPortalIntent = "sso" | "dsync" | "domain_verification";
 
 export interface DeleteAccountResult {
   deleted: boolean;
@@ -843,6 +907,72 @@ export class BroodsAccountClient {
       throw new BroodsAccountApiError("GET", path, 404, "No organization");
 
     return result.billing;
+  }
+
+  /** Needs a member's own `broods login` with members:write, never a key or a role. */
+  async getSso(): Promise<SsoSettings> {
+    const path = "/v1/account/sso";
+    const result = await this.request<{ sso: SsoSettings }>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "No organization");
+
+    return result.sso;
+  }
+
+  /** `groupRules` replaces the whole list. */
+  async updateSso(patch: SsoSettingsPatch): Promise<SsoSettings> {
+    const path = "/v1/account/sso";
+    const result = await this.request<{ sso: SsoSettings }>(
+      "PATCH",
+      path,
+      patch,
+    );
+    if (!result)
+      throw new BroodsAccountApiError("PATCH", path, 404, "No organization");
+
+    return result.sso;
+  }
+
+  /** Self-hosted only; the managed service answers 400 and sets SSO up through `ssoPortalLink`. */
+  async addSsoConnection(input: SsoConnectionInput): Promise<SsoConnection> {
+    const path = "/v1/account/sso/connections";
+    const result = await this.request<{ connection: SsoConnection }>(
+      "POST",
+      path,
+      input,
+    );
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "No organization");
+
+    return result.connection;
+  }
+
+  /** `id` is the connection's domain. False when there was no such connection. */
+  async removeSsoConnection(id: string): Promise<boolean> {
+    const path = `/v1/account/sso/connections/${encodeURIComponent(id)}`;
+    const response = await this.send("DELETE", path);
+    if (response.status === 404) return false;
+    if (!response.ok)
+      throw new BroodsAccountApiError(
+        "DELETE",
+        path,
+        response.status,
+        await response.text(),
+      );
+
+    return true;
+  }
+
+  /** A WorkOS Admin Portal link for the org, on the managed service only. */
+  async ssoPortalLink(intent: SsoPortalIntent): Promise<string> {
+    const path = "/v1/account/sso/portal";
+    const result = await this.request<{ url: string }>("POST", path, {
+      intent: intent,
+    });
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "No organization");
+
+    return result.url;
   }
 
   async getStorageTrust(): Promise<StorageTrust> {

@@ -466,6 +466,25 @@ Shows the organization's plan status, as the dashboard's Billing tab does. Only 
 broods billing [--output json|text]
 ```
 
+## sso
+
+Who joins the organization through single sign-on. See [single sign-on](../guides/sso.md). Needs your own `broods login` with `members:write`; keys and roles are refused.
+
+```bash
+broods sso [get]
+broods sso set [--default-role admin|member] [--group-rule <group>=<orgId>:<role> ...] [--clear-group-rules]
+broods sso add-oidc --domain <domain> --issuer <url> --client-id <id> [--discovery-url <url>] [--groups-claim <claim>]
+broods sso add-saml --domain <domain> --entity-id <id> --sso-url <url> --certificate-file <pem> [--groups-attribute <name>]
+broods sso remove <domain>
+broods sso portal [sso|dsync|domain_verification]
+```
+
+`set` changes only what you pass. `--group-rule` repeats, and the rules you pass replace every rule; `--clear-group-rules` removes them all. A group may hold `=` and `:`, since the rule splits at the last of each.
+
+`add-oidc` reads the client secret from the prompt, or from stdin when piped, never from the command line: `printf %s "$SECRET" | broods sso add-oidc ...`. `add-oidc` and `add-saml` are self-hosted only and print the URL to register at the identity provider.
+
+`portal` prints a WorkOS Admin Portal link on the managed service, where your IT admin sets up SSO, directory sync or domain verification. Every verb takes `--output json|text`.
+
 ## stream
 
 Live-tails logs for the whole project and stage until Ctrl+C. No backfill.
@@ -581,7 +600,7 @@ claude mcp add broods -- broods mcp
 
 Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `list-sandbox-instances` lists live reservations, and `sandbox-action` runs a command on one, refreshes, suspends, resumes, terminates, snapshots it or opens a terminal. `workspace-files` lists, reads, writes, appends, deletes and links a workspace's files. `account-key` lists, mints and revokes scoped keys, and `get-billing` reads the plan status. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
-With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project.
+With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project. The same login also brings the single sign-on tools `get-sso`, `update-sso`, `add-sso-connection`, `remove-sso-connection` (with `confirm: true`) and `get-sso-portal-link`, which answer only a member's own login.
 
 The server reads credentials from the environment once, at startup.
 

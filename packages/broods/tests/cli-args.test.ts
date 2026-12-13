@@ -2,11 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseGroupRule } from "../src/cli/account.ts";
 import {
   browserCommand,
   hasFlag,
   loginWithBrowser,
   optionValue,
+  optionValues,
   positionalArgs,
 } from "../src/cli/utils.ts";
 
@@ -41,6 +43,25 @@ test("hasFlag reads a value option inline and a boolean flag only bare", (): voi
   expect(hasFlag(["--sandbox=abc"], "--sandbox")).toBe(true);
   expect(hasFlag(["--force"], "--force")).toBe(true);
   expect(hasFlag(["--forced"], "--force")).toBe(false);
+});
+
+test("sso --group-rule repeats and splits at the last = and :, so a DN group survives", (): void => {
+  const args = [
+    "set",
+    "--group-rule",
+    "cn=eng,ou=groups=org_1:admin",
+    "--group-rule=ops=org_2:member",
+  ];
+
+  expect(positionalArgs(args)).toEqual(["set"]);
+  expect(optionValues(args, "--group-rule").map(parseGroupRule)).toEqual([
+    { group: "cn=eng,ou=groups", orgId: "org_1", role: "admin" },
+    { group: "ops", orgId: "org_2", role: "member" },
+  ]);
+  expect((): unknown => parseGroupRule("eng=org_1:owner")).toThrow(
+    "--group-rule takes",
+  );
+  expect((): unknown => parseGroupRule("org_1:admin")).toThrow();
 });
 
 test("hasFlag ignores a boolean flag given a value", (): void => {

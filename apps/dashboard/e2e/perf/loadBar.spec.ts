@@ -74,6 +74,7 @@ const ACCOUNT_PAGES: LoadPage[] = [
   { name: "OrgPolicies", path: "/settings/org?tab=policies" },
   { name: "OrgPermissions", path: "/settings/org?tab=permissions" },
   { name: "OrgApiAccess", path: "/settings/org?tab=api-access" },
+  { name: "OrgSso", path: "/settings/org?tab=sso" },
   { name: "OrgDanger", path: "/settings/org?tab=danger" },
   { name: "Account", path: "/settings/account" },
   { name: "AccountDanger", path: "/settings/account?tab=danger" },

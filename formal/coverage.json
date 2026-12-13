@@ -4,12 +4,12 @@
     "excluded": 620,
     "verifiable": 20255,
     "verified": 10669,
-    "byTwin": 9921,
-    "byReplay": 748,
+    "byTwin": 9912,
+    "byReplay": 757,
     "arms": 15202,
-    "armsVerified": 7687
+    "armsVerified": 7685
   },
-  "twins": 1961,
+  "twins": 1960,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -179,7 +179,6 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
-    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -1996,11 +1995,11 @@
     ["agent", "4179", "147", "4032", "47.7%", "1815", "108", "1400/2974"],
     ["channels", "3796", "2", "3794", "68.5%", "2436", "162", "1946/3154"],
     ["config", "626", "0", "626", "86.4%", "485", "56", "375/519"],
-    ["hosted", "2331", "320", "2011", "44.8%", "758", "142", "587/1345"],
+    ["hosted", "2331", "320", "2011", "44.8%", "749", "151", "585/1345"],
     ["runs", "1780", "8", "1772", "39.2%", "635", "59", "478/1243"],
     ["sandbox", "5689", "0", "5689", "47.9%", "2549", "178", "1986/4249"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "20875", "620", "20255", "52.7%", "9921", "748", "7687/15202"]
+    ["all", "20875", "620", "20255", "52.7%", "9912", "757", "7685/15202"]
   ],
   "largestUnverified": [
     {

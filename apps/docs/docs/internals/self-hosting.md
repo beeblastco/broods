@@ -168,7 +168,8 @@ From `packages/convex`, set each with `bunx convex env set NAME value`:
 | `BROODS_MAX_SANDBOX_SIZE`                                                       | no        | Largest sandbox `size` a config may ask for. Default `large`; `xlarge`, `2xlarge` or `4xlarge` opens the bigger sizes on the `sandbox` provider                                 |
 | `WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, `WORKOS_WEBHOOK_SECRET`                   | no        | The managed service's login. Leave unset                                                                                                                                        |
 | `CHATGPT_PLAN_ENABLED`                                                          | no        | `true` lets the managed service offer `chatgpt` connections. Self-hosted offers them always                                                                                     |
-| `DASHBOARD_ORIGIN`                                                              | billing   | Allowed origin for Stripe return URLs                                                                                                                                           |
+| `DASHBOARD_ORIGIN`                                                              | SSO       | The dashboard's public origin, needed for SSO and billing. Better Auth's base URL, and the allowed origin for Stripe return URLs                                                |
+| `BROODS_SSO_TRUSTED_ORIGINS`                                                    | no        | Comma list of identity provider origins on a private network, which SSO otherwise refuses to fetch                                                                              |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                                    | no        | Billing                                                                                                                                                                         |
 | `STRIPE_PRO_PRICE_ID`                                                           | no        | Monthly Pro price, with 2 developer seats; Upgrade bills it                                                                                                                     |
 | `STRIPE_SEAT_PRICE_ID`                                                          | no        | Monthly price of one seat past Pro's 2; Upgrade and Add seat bill it                                                                                                            |
@@ -309,6 +310,7 @@ Stateless; scale it with replicas.
 | `ADMIN_ACCOUNT_SECRET`        | runtime    | The admin sign-in key. At least 32 characters or the dashboard refuses to start |
 | `BROODS_SESSION_SIGNING_KEY`  | runtime    | Private ES256 JWK that signs the session                                        |
 | `BROODS_BASE_URL`             | runtime    | The public host `broods login` hands the CLI. Login fails without it            |
+| `CONVEX_SITE_URL`             | runtime    | Convex HTTP actions URL that SSO sign-in goes to. Unset turns SSO off           |
 
 Make the key pair once. The first line goes to the dashboard, the second to Convex:
 
@@ -317,6 +319,18 @@ bun -e 'const { privateKey } = require("node:crypto").generateKeyPairSync("ec", 
 ```
 
 A session lasts 12 hours in an httpOnly cookie; the browser's Convex tokens last 15 minutes. To end every session at once, make a new key pair and set both values. Rotating `ADMIN_ACCOUNT_SECRET` does not end sessions. See `apps/dashboard/.env.example`.
+
+### Single sign-on
+
+People sign in with their work account through Better Auth's SSO plugin, SAML 2.0 or OIDC, running on the Convex deployment. The dashboard forwards `/api/auth/*` to `CONVEX_SITE_URL`, so the callback URLs live on the dashboard's own origin, and Convex needs `DASHBOARD_ORIGIN` as Better Auth's base URL. An org adds connections with `broods sso add-oidc` or `add-saml`; the [single sign-on guide](../guides/sso.md) covers the rest.
+
+- One connection per email domain, its subdomains included, unique across the whole stack.
+- A person's first SSO sign-in creates their user and lands them in the connection's org with its default role, plus every org a group rule names. Later sign-ins change no membership.
+- Better Auth refuses to fetch an identity provider on a private network. List its origin in `BROODS_SSO_TRUSTED_ORIGINS` on Convex.
+- `ADMIN_ACCOUNT_SECRET` stays a break-glass sign-in on the dashboard.
+- SCIM directory sync is not shipped. Better Auth's SCIM plugin needs a database adapter with interactive transactions, and the Convex adapter has none, so every `/scim/v2` call would answer 501.
+
+The managed service keeps WorkOS hosted sign-in: `broods sso portal` opens the WorkOS Admin Portal for the org's own WorkOS organization, made on first use. Its operator must turn on the WorkOS webhook events `organization_membership.created`, `organization_membership.deleted` and `dsync.user.deleted`, which add people with the default role and remove them again (never the owner).
 
 ### Forwarders
 

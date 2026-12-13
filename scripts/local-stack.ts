@@ -67,6 +67,8 @@ interface InstancePorts {
   gateway: number;
   /** The fake GitHub the `github-repo` verify case serves while it runs. */
   github: number;
+  /** The OIDC identity provider the `sso-sign-in` verify case serves while it runs. */
+  identityProvider: number;
 }
 
 interface InstanceSecrets {
@@ -654,6 +656,8 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
     BROODS_SESSION_JWKS: JSON.stringify({ keys: [publicJwk(signingKey)] }),
     BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
     BYEOL_URL: byeolUrl(state, "host.docker.internal"),
+    // Better Auth's SSO redirects come back to the dashboard (`packages/convex/sso/auth.ts`).
+    DASHBOARD_ORIGIN: dashboardUrl(state),
     SERVICE_AUTH_SECRET: state.secrets.serviceAuth,
     STAGE_TICKET_SECRET: state.secrets.stageTicket,
   };
@@ -1007,6 +1011,7 @@ async function startDashboard(
     ADMIN_ACCOUNT_SECRET: state.secrets.adminAccount,
     BROODS_BASE_URL: edgeUrl,
     BROODS_SESSION_SIGNING_KEY: state.secrets.sessionSigningKey,
+    CONVEX_SITE_URL: `http://127.0.0.1:${ports(state).convexSite}`,
     NEXT_PUBLIC_BROODS_BASE_URL: edgeUrl,
     NEXT_PUBLIC_CONVEX_URL: `http://127.0.0.1:${ports(state).convexApi}`,
     WORKOS_API_KEY: "",
@@ -1217,6 +1222,7 @@ function verifyContext(
       baseUrl: edgeUrl,
     }),
     accountSecret: accountSecret,
+    adminSecret: state.secrets.adminAccount,
     byeol: {
       adminSecret: state.secrets.byeolAdmin ?? "",
       bin: state.byeolBin ?? "byeol",
@@ -1229,6 +1235,7 @@ function verifyContext(
     convex: (args) => tryConvexCli(state, args),
     convexAsync: (args) => tryConvexCliAsync(state, args),
     coreLogPath: join(instanceDir(state.instanceId), "logs", "core.log"),
+    dashboardUrl: dashboardUrl(state),
     edgeUrl: edgeUrl,
     measure: measure,
     runId: runId,
@@ -1238,6 +1245,7 @@ function verifyContext(
       privateKey: state.secrets.githubAppKey ?? "",
       webhookSecret: state.secrets.githubWebhook ?? "",
     },
+    identityProviderPort: ports(state).identityProvider,
     serviceSecret: state.secrets.serviceAuth,
     stageTicketSecret: state.secrets.stageTicket,
   };
@@ -1492,6 +1500,7 @@ function ports(state: InstanceState): InstancePorts {
     edge: base,
     gateway: base + 4,
     github: base + 6,
+    identityProvider: base + 9,
   };
 }
 

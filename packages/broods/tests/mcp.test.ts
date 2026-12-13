@@ -53,6 +53,7 @@ test("a stored login alone still reads logs, traces, runs, audit and usage", asy
     "list-runs",
     "read-audit",
     "read-usage",
+    "get-sso",
   ])
     expect(names).toContain(tool);
   expect(names).not.toContain("list-resources");
@@ -100,6 +101,7 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).not.toContain("rotate-secret");
   expect(names).not.toContain("delete-project");
   expect(names).not.toContain("list-orgs");
+  expect(names).not.toContain("get-sso");
 });
 
 test("workspace-checkpoint restores through the checkpoint route and needs a name", async (): Promise<void> => {

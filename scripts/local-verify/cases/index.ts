@@ -63,6 +63,7 @@ import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
 import { accountKeys } from "./account-keys.ts";
 import { billing } from "./billing.ts";
+import { ssoSignIn } from "./sso-sign-in.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { workspaceStatus } from "./workspace-status.ts";
 import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
@@ -140,6 +141,7 @@ export const verifyCases: readonly VerifyCase[] = [
   accountKeys,
   sandboxInstances,
   billing,
+  ssoSignIn,
   workspaceFilesApi,
   workspaceStatus,
   countCaps,

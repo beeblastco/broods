@@ -60,6 +60,7 @@ export const ORG_TABS = [
   { id: "policies", label: "Policies" },
   { id: "permissions", label: "Permissions" },
   { id: "api-access", label: "API access" },
+  { id: "sso", label: "SSO" },
   { danger: true, id: "danger", label: "Danger zone" },
 ] as const;
 

@@ -24,6 +24,8 @@ import {
   type CreateAgentResult,
   type RotateSecretResult,
   type SandboxInstance,
+  type SsoConnection,
+  type SsoSettings,
 } from "./account.ts";
 import type { CreateCronInput } from "./contracts.ts";
 import type {
@@ -81,6 +83,8 @@ const SUMMARY_FIELDS: ReadonlySet<string> = new Set([
 
 const READ_ONLY = { readOnlyHint: true };
 const MAX_READ_BYTES = 256 * 1024;
+
+const SSO_ROLE = z.enum(["admin", "member"]);
 
 const CONFIRM_FIELD = z
   .boolean()
@@ -1107,6 +1111,116 @@ export function registerObservability(
 
         return await login.readLogPage(scopeOf(project, stage), options);
       }),
+  );
+}
+
+// SSO settings answer only a member's own login, so they are served only beside a stored one.
+export function registerSso(
+  server: McpServer,
+  login: BroodsAccountClient,
+): void {
+  server.registerTool(
+    "get-sso",
+    {
+      description:
+        "The organization's single sign-on: provider (self-host or workos), the default role, group rules and connections with the URL to register at each identity provider.",
+      annotations: READ_ONLY,
+      inputSchema: {},
+    },
+    async (): Promise<CallToolResult> =>
+      await attempt(async (): Promise<SsoSettings> => await login.getSso()),
+  );
+
+  server.registerTool(
+    "update-sso",
+    {
+      description:
+        "Set the role a person gets at their first SSO sign-in, and group rules that also add them to other orgs. groupRules replaces the whole list; pass [] to clear it.",
+      inputSchema: {
+        defaultRole: SSO_ROLE.optional(),
+        groupRules: z
+          .array(
+            z.object({
+              group: z.string().min(1),
+              orgId: z.string().min(1),
+              role: SSO_ROLE,
+            }),
+          )
+          .max(100)
+          .optional(),
+      },
+    },
+    async (patch): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<SsoSettings> => await login.updateSso(patch),
+      ),
+  );
+
+  server.registerTool(
+    "add-sso-connection",
+    {
+      description:
+        "Self-hosted only: connect an OIDC or SAML 2.0 identity provider for one email domain and its subdomains. Returns callbackUrl to register at the provider. The managed service uses get-sso-portal-link instead.",
+      inputSchema: {
+        connection: z.discriminatedUnion("type", [
+          z.object({
+            type: z.literal("oidc"),
+            domain: z.string().min(1),
+            issuer: z.string().min(1),
+            clientId: z.string().min(1),
+            clientSecret: z.string().min(1),
+            discoveryUrl: z.string().min(1).optional(),
+            groupsClaim: z.string().min(1).optional(),
+          }),
+          z.object({
+            type: z.literal("saml"),
+            domain: z.string().min(1),
+            entityId: z.string().min(1),
+            ssoUrl: z.string().min(1),
+            certificate: z.string().min(1).describe("PEM"),
+            groupsAttribute: z.string().min(1).optional(),
+          }),
+        ]),
+      },
+    },
+    async ({ connection }): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<SsoConnection> =>
+          await login.addSsoConnection(connection),
+      ),
+  );
+
+  server.registerTool(
+    "remove-sso-connection",
+    {
+      description:
+        "Remove the SSO connection for a domain (its id). People on that domain can no longer sign in through it. Requires confirm:true.",
+      inputSchema: { id: z.string().min(1), confirm: CONFIRM_FIELD },
+    },
+    async ({ confirm, id }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<{ deleted: boolean }> => {
+        assertConfirmed(
+          confirm,
+          `People on ${id} can no longer sign in through SSO.`,
+        );
+
+        return { deleted: await login.removeSsoConnection(id) };
+      }),
+  );
+
+  server.registerTool(
+    "get-sso-portal-link",
+    {
+      description:
+        "Managed service only: a WorkOS Admin Portal link where an IT admin sets up SSO (sso), directory sync (dsync) or domain verification for the org.",
+      inputSchema: {
+        intent: z.enum(["sso", "dsync", "domain_verification"]).optional(),
+      },
+    },
+    async ({ intent }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<{ url: string }> => ({
+        url: await login.ssoPortalLink(intent ?? "sso"),
+      })),
   );
 }
 

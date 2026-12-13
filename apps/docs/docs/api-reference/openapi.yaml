@@ -1455,6 +1455,183 @@ paths:
         "404":
           description: The account belongs to no organization
 
+  /v1/account/sso:
+    get:
+      tags:
+        - Accounts
+      summary: Read SSO settings
+      description: >-
+        Who joins the organization through single sign-on: the provider
+        (`self-host` signs in through the org's own connections, `workos` is the
+        managed service), the role a person gets at their first SSO sign-in,
+        the group rules and the connections. Needs a member's own CLI login
+        whose role has `members:write`; the account key, scoped keys and role
+        sessions get 403.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The SSO settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sso]
+                properties:
+                  sso:
+                    $ref: "#/components/schemas/SsoSettings"
+        "403":
+          description: Not a member's own CLI login, or its role lacks `members:write`
+        "404":
+          description: The account belongs to no organization
+    patch:
+      tags:
+        - Accounts
+      summary: Change SSO settings
+      description: >-
+        Sets the default role and the group rules. A person's first SSO
+        sign-in lands them in the connection's organization with the default
+        role, plus every organization a rule for one of their groups names.
+        `groupRules` replaces the whole list. Same callers as the read.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                defaultRole:
+                  type: string
+                  enum: [admin, member]
+                groupRules:
+                  type: array
+                  maxItems: 100
+                  items:
+                    $ref: "#/components/schemas/SsoGroupRule"
+      responses:
+        "200":
+          description: The SSO settings after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sso]
+                properties:
+                  sso:
+                    $ref: "#/components/schemas/SsoSettings"
+        "400":
+          description: A malformed body, or more than 100 rules
+        "403":
+          description: Not a member's own CLI login, its role lacks `members:write`, or a rule names an organization or role beyond what the caller manages
+        "404":
+          description: A rule names an organization that does not exist
+
+  /v1/account/sso/connections:
+    post:
+      tags:
+        - Accounts
+      summary: Add an SSO connection
+      description: >-
+        Self-hosted only: connects an OIDC or SAML 2.0 identity provider for
+        one email domain and its subdomains. A domain has one connection
+        across the whole deployment, so no two connections may serve the
+        same address. Register the answer's `callbackUrl` at
+        the provider. The client secret is never returned. The managed
+        service answers 400 and sets SSO up through the Admin Portal link.
+        Same callers as the read.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SsoConnectionInput"
+      responses:
+        "201":
+          description: Connected
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connection]
+                properties:
+                  connection:
+                    $ref: "#/components/schemas/SsoConnection"
+        "400":
+          description: A malformed field, the deployment's 100 connections reached, or the managed service
+        "403":
+          description: Not a member's own CLI login, or its role lacks `members:write`
+        "409":
+          description: A connection already serves this domain, a parent domain or a subdomain
+
+  /v1/account/sso/connections/{connectionId}:
+    delete:
+      tags:
+        - Accounts
+      summary: Remove an SSO connection
+      description: >-
+        People on the domain can no longer sign in through it; their
+        memberships stay. Same callers as the read.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: connectionId
+          in: path
+          required: true
+          description: The connection's domain.
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Removed
+        "403":
+          description: Not a member's own CLI login, or its role lacks `members:write`
+        "404":
+          description: No such connection in this organization
+
+  /v1/account/sso/portal:
+    post:
+      tags:
+        - Accounts
+      summary: Open the WorkOS Admin Portal
+      description: >-
+        Managed service only: a short-lived WorkOS Admin Portal link where the
+        organization's IT admin sets up SSO, directory sync or domain
+        verification. The first call creates the organization's WorkOS
+        organization. Self-hosted Broods answers 400. Same callers as the read.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [intent]
+              properties:
+                intent:
+                  type: string
+                  enum: [sso, dsync, domain_verification]
+      responses:
+        "200":
+          description: The portal link
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+        "400":
+          description: An unknown intent, or a self-hosted deployment
+        "403":
+          description: Not a member's own CLI login, or its role lacks `members:write`
+
   /v1/account/storage-trust:
     get:
       tags:
@@ -5929,6 +6106,117 @@ components:
         createdAt:
           type: string
           format: date-time
+    SsoGroupRule:
+      type: object
+      required: [group, orgId, role]
+      properties:
+        group:
+          type: string
+          description: >-
+            A group from the OIDC `groups` claim or the SAML `groups`
+            attribute, unless the connection names another.
+        orgId:
+          type: string
+        role:
+          type: string
+          enum: [admin, member]
+    SsoConnection:
+      type: object
+      required: [id, type, domain, issuer, callbackUrl]
+      properties:
+        id:
+          type: string
+          description: The connection's domain.
+        type:
+          type: string
+          enum: [oidc, saml]
+        domain:
+          type: string
+        issuer:
+          type: string
+          description: The OIDC issuer, or the SAML identity provider's entity id.
+        callbackUrl:
+          type: string
+          description: >-
+            What to register at the identity provider: the OIDC redirect URI or
+            the SAML ACS URL.
+        metadataUrl:
+          type: string
+          description: SAML only. The service provider's metadata URL, also its entity id.
+    SsoConnectionInput:
+      oneOf:
+        - type: object
+          required: [type, domain, issuer, clientId, clientSecret]
+          properties:
+            type:
+              type: string
+              enum: [oidc]
+            domain:
+              type: string
+            issuer:
+              type: string
+            clientId:
+              type: string
+            clientSecret:
+              type: string
+            discoveryUrl:
+              type: string
+              description: Defaults to `<issuer>/.well-known/openid-configuration`.
+            groupsClaim:
+              type: string
+              description: The claim that lists the person's groups. Defaults to `groups`.
+        - type: object
+          required: [type, domain, entityId, ssoUrl, certificate]
+          properties:
+            type:
+              type: string
+              enum: [saml]
+            domain:
+              type: string
+            entityId:
+              type: string
+              description: The identity provider's entity id.
+            ssoUrl:
+              type: string
+              description: The identity provider's sign-in URL.
+            certificate:
+              type: string
+              description: The identity provider's signing certificate, PEM.
+            groupsAttribute:
+              type: string
+              description: The attribute that lists the person's groups. Defaults to `groups`.
+      discriminator:
+        propertyName: type
+    SsoSettings:
+      type: object
+      required:
+        [provider, defaultRole, groupRules, connections, workosOrganizationId]
+      properties:
+        provider:
+          type: string
+          enum: [self-host, workos]
+        defaultRole:
+          type: string
+          enum: [admin, member]
+          description: The role a person gets in the connection's organization at their first SSO sign-in.
+        groupRules:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/SsoGroupRule"
+              - type: object
+                required: [orgName]
+                properties:
+                  orgName:
+                    type: string
+        connections:
+          type: array
+          items:
+            $ref: "#/components/schemas/SsoConnection"
+        workosOrganizationId:
+          type: string
+          nullable: true
+          description: Managed service only. Set once the Admin Portal was first opened.
     SandboxInstance:
       type: object
       required:

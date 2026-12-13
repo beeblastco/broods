@@ -2162,6 +2162,113 @@ export declare const api: {
       { description: string; name: string; path: string; sizeBytes: number }
     >;
   };
+  sso: {
+    settings: {
+      addConnection: FunctionReference<
+        "mutation",
+        "public",
+        {
+          connection:
+            | {
+                clientId: string;
+                clientSecret: string;
+                discoveryUrl?: string;
+                domain: string;
+                groupsClaim?: string;
+                issuer: string;
+                type: "oidc";
+              }
+            | {
+                certificate: string;
+                domain: string;
+                entityId: string;
+                groupsAttribute?: string;
+                ssoUrl: string;
+                type: "saml";
+              };
+          orgId: Id<"orgs">;
+        },
+        {
+          callbackUrl: string;
+          domain: string;
+          id: string;
+          issuer: string;
+          metadataUrl?: string;
+          type: "oidc" | "saml";
+        }
+      >;
+      get: FunctionReference<
+        "query",
+        "public",
+        { orgId: Id<"orgs"> },
+        {
+          connections: Array<{
+            callbackUrl: string;
+            domain: string;
+            id: string;
+            issuer: string;
+            metadataUrl?: string;
+            type: "oidc" | "saml";
+          }>;
+          defaultRole: "admin" | "member";
+          groupRules: Array<{
+            group: string;
+            orgId: string;
+            orgName: string;
+            role: "admin" | "member";
+          }>;
+          provider: "self-host" | "workos";
+          workosOrganizationId: null | string;
+        }
+      >;
+      removeConnection: FunctionReference<
+        "mutation",
+        "public",
+        { connectionId: string; orgId: Id<"orgs"> },
+        null
+      >;
+      update: FunctionReference<
+        "mutation",
+        "public",
+        {
+          defaultRole?: "admin" | "member";
+          groupRules?: Array<{
+            group: string;
+            orgId: string;
+            role: "admin" | "member";
+          }>;
+          orgId: Id<"orgs">;
+        },
+        {
+          connections: Array<{
+            callbackUrl: string;
+            domain: string;
+            id: string;
+            issuer: string;
+            metadataUrl?: string;
+            type: "oidc" | "saml";
+          }>;
+          defaultRole: "admin" | "member";
+          groupRules: Array<{
+            group: string;
+            orgId: string;
+            orgName: string;
+            role: "admin" | "member";
+          }>;
+          provider: "self-host" | "workos";
+          workosOrganizationId: null | string;
+        }
+      >;
+    };
+    workos: {
+      portalLink: FunctionReference<
+        "action",
+        "public",
+        { intent: "sso" | "dsync" | "domain_verification"; orgId: Id<"orgs"> },
+        { url: string }
+      >;
+    };
+  };
   stage: {
     create: FunctionReference<
       "mutation",
@@ -9310,6 +9417,172 @@ export declare const internal: {
       >;
     };
   };
+  sso: {
+    auth: {
+      handle: FunctionReference<
+        "action",
+        "internal",
+        {
+          body?: string;
+          headers: Array<{ name: string; value: string }>;
+          method: string;
+          path: string;
+        },
+        {
+          body: string;
+          headers: Array<{ name: string; value: string }>;
+          status: number;
+        }
+      >;
+    };
+    settings: {
+      addConnectionFor: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          authId: string;
+          connection:
+            | {
+                clientId: string;
+                clientSecret: string;
+                discoveryUrl?: string;
+                domain: string;
+                groupsClaim?: string;
+                issuer: string;
+                type: "oidc";
+              }
+            | {
+                certificate: string;
+                domain: string;
+                entityId: string;
+                groupsAttribute?: string;
+                ssoUrl: string;
+                type: "saml";
+              };
+          orgId: string;
+        },
+        {
+          callbackUrl: string;
+          domain: string;
+          id: string;
+          issuer: string;
+          metadataUrl?: string;
+          type: "oidc" | "saml";
+        }
+      >;
+      getFor: FunctionReference<
+        "query",
+        "internal",
+        { authId: string; orgId: string },
+        {
+          connections: Array<{
+            callbackUrl: string;
+            domain: string;
+            id: string;
+            issuer: string;
+            metadataUrl?: string;
+            type: "oidc" | "saml";
+          }>;
+          defaultRole: "admin" | "member";
+          groupRules: Array<{
+            group: string;
+            orgId: string;
+            orgName: string;
+            role: "admin" | "member";
+          }>;
+          provider: "self-host" | "workos";
+          workosOrganizationId: null | string;
+        }
+      >;
+      land: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          authId: string;
+          email: string;
+          groups: Array<string>;
+          name: string;
+          providerId: string;
+        },
+        null
+      >;
+      linkWorkos: FunctionReference<
+        "mutation",
+        "internal",
+        { orgId: Id<"orgs">; workosOrganizationId: string },
+        null
+      >;
+      removeConnectionFor: FunctionReference<
+        "mutation",
+        "internal",
+        { authId: string; connectionId: string; orgId: string },
+        null
+      >;
+      updateFor: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          authId: string;
+          defaultRole?: "admin" | "member";
+          groupRules?: Array<{
+            group: string;
+            orgId: string;
+            role: "admin" | "member";
+          }>;
+          orgId: string;
+        },
+        {
+          connections: Array<{
+            callbackUrl: string;
+            domain: string;
+            id: string;
+            issuer: string;
+            metadataUrl?: string;
+            type: "oidc" | "saml";
+          }>;
+          defaultRole: "admin" | "member";
+          groupRules: Array<{
+            group: string;
+            orgId: string;
+            orgName: string;
+            role: "admin" | "member";
+          }>;
+          provider: "self-host" | "workos";
+          workosOrganizationId: null | string;
+        }
+      >;
+      workosMemberAdded: FunctionReference<
+        "mutation",
+        "internal",
+        { attempt: number; authId: string; workosOrganizationId: string },
+        null
+      >;
+      workosMemberRemoved: FunctionReference<
+        "mutation",
+        "internal",
+        { authId?: string; email?: string; workosOrganizationId: string },
+        null
+      >;
+      workosTarget: FunctionReference<
+        "query",
+        "internal",
+        { authId: string; orgId: string },
+        { name: string; orgId: Id<"orgs">; workosOrganizationId: null | string }
+      >;
+    };
+    workos: {
+      portalLinkFor: FunctionReference<
+        "action",
+        "internal",
+        {
+          authId: string;
+          intent: "sso" | "dsync" | "domain_verification";
+          orgId: string;
+        },
+        { url: string }
+      >;
+    };
+  };
   stageSources: {
     latestHash: FunctionReference<
       "query",
@@ -9739,4 +10012,5 @@ export declare const components: {
   workOSAuthKit: import("@convex-dev/workos-authkit/_generated/component.js").ComponentApi<"workOSAuthKit">;
   stripe: import("@convex-dev/stripe/_generated/component.js").ComponentApi<"stripe">;
   crons: import("@convex-dev/crons/_generated/component.js").ComponentApi<"crons">;
+  betterAuth: import("../betterAuth/_generated/component.js").ComponentApi<"betterAuth">;
 };

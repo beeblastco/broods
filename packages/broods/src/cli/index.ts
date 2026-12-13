@@ -135,9 +135,12 @@ import {
   BILLING_HELP,
   KEYS_HELP,
   KEYS_VERBS,
+  SSO_HELP,
+  SSO_VERBS,
   accountClient,
   billingCommand,
   keysCommand,
+  ssoCommand,
 } from "./account.ts";
 import {
   COMPLETION_HELP,
@@ -179,7 +182,7 @@ const COMMAND_GROUPS = `Commands
   Ship      deploy  env  stage  github
   Resources workspace  sandbox
   Inspect   agent  runs  trace  audit  usage  whoami
-  Account   login  logout  connect  disconnect  org  project  keys  billing
+  Account   login  logout  connect  disconnect  org  project  keys  billing  sso
   Tools     init  machine  mcp  update  completion`;
 // Verbs shell completion offers after each command; the rest take free arguments.
 const COMMAND_VERBS: Record<string, readonly string[]> = {
@@ -192,6 +195,7 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   org: ["list", "use", "create"],
   project: ["list", "delete"],
   sandbox: SANDBOX_VERBS,
+  sso: SSO_VERBS,
   stage: ["list", "use", "create", "delete"],
   update: UPDATE_VERBS,
   workspace: WORKSPACE_VERBS,
@@ -413,6 +417,7 @@ Only orgs where you are owner or admin can be selected from the CLI.
 
 ${GLOBAL_OPTIONS}`,
   sandbox: SANDBOX_HELP,
+  sso: SSO_HELP,
   run: `Usage: broods run <agent> [prompt]
 
 Chats with an agent in a terminal UI (reasoning, tool cards, y/n approvals).
@@ -689,6 +694,10 @@ async function main(): Promise<void> {
       return;
     case "billing":
       await billingCommand(args);
+
+      return;
+    case "sso":
+      await ssoCommand(args);
 
       return;
     case "machine":

@@ -2,13 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { parseReturnTo } from "@/app/lib/authConfig";
 import {
   SESSION_COOKIE,
-  SESSION_TTL_SECONDS,
   adminKeyMatches,
   currentSession,
   keyPagePath,
   redirectToPath,
   selfHosted,
-  signSessionToken,
+  setSessionCookie,
 } from "@/app/lib/selfHostSession";
 
 // The client's Convex token refresh; `null` once signed out.
@@ -30,22 +29,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     parseReturnTo(typeof returnToValue === "string" ? returnToValue : null) ??
     "/";
   if (!selfHosted || typeof key !== "string" || !adminKeyMatches(key)) {
-    return redirectToPath(keyPagePath(returnTo, true), 303);
+    return redirectToPath(keyPagePath(returnTo, "key"), 303);
   }
 
   const response = redirectToPath(returnTo, 303);
-  response.cookies.set({
-    httpOnly: true,
-    maxAge: SESSION_TTL_SECONDS,
-    name: SESSION_COOKIE,
-    path: "/",
-    sameSite: "lax",
-    // Behind a TLS-terminating proxy the request itself arrives over http.
-    secure:
-      request.nextUrl.protocol === "https:" ||
-      request.headers.get("x-forwarded-proto") === "https",
-    value: await signSessionToken(),
-  });
+  await setSessionCookie(request, response);
 
   return response;
 }

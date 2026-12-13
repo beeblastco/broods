@@ -455,6 +455,27 @@ export const orgMembersFields = {
   createdAt: v.number(),
 };
 
+export const ssoRoleValidator = v.union(
+  v.literal("admin"),
+  v.literal("member"),
+);
+
+// One row per org that set SSO up. `groupRules` land a person in `orgId` when the identity
+// provider puts them in `group`; the managed service links a WorkOS organization instead.
+export const orgSsoFields = {
+  orgId: v.id("orgs"),
+  defaultRole: ssoRoleValidator,
+  groupRules: v.array(
+    v.object({
+      group: v.string(),
+      orgId: v.id("orgs"),
+      role: ssoRoleValidator,
+    }),
+  ),
+  workosOrganizationId: v.optional(v.string()),
+  updatedAt: v.number(),
+};
+
 // `userId` is set once the email has an account; until then the invitation waits on `email`.
 export const orgInvitationsFields = {
   orgId: v.id("orgs"),
@@ -1568,6 +1589,9 @@ export default defineSchema({
   orgMembers: defineTable(orgMembersFields)
     .index("by_userId", ["userId"])
     .index("by_orgId_and_userId", ["orgId", "userId"]),
+  orgSso: defineTable(orgSsoFields)
+    .index("by_orgId", ["orgId"])
+    .index("by_workosOrganizationId", ["workosOrganizationId"]),
   orgInvitations: defineTable(orgInvitationsFields)
     .index("by_orgId_and_email", ["orgId", "email"])
     .index("by_email_and_userId", ["email", "userId"])

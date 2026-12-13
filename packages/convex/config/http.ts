@@ -19,6 +19,7 @@ import {
 } from "../model/projectScope";
 import { resolveRequestId, withRequestId } from "../model/requestId";
 import { handleAccountRoute, parseAccountRoute } from "./routes/accounts";
+import { handleSsoRoute, parseSsoRoute } from "./routes/sso";
 import {
   handleAuditRoute,
   parseAuditRoute,
@@ -130,6 +131,9 @@ async function handleConfigRequest(
 
     const accountRoute = parseAccountRoute(pathname);
     if (accountRoute) return await handleAccountRoute(ctx, req, accountRoute);
+
+    const ssoRoute = parseSsoRoute(pathname);
+    if (ssoRoute) return await handleSsoRoute(ctx, req, ssoRoute);
 
     // No Authorization header: the token in the path is the whole credential.
     const downloadToken = parseDownloadRoute(pathname);
@@ -435,6 +439,8 @@ function managesCredentials(method: string, pathname: string): boolean {
       pathname.startsWith("/v1/machines/") ||
       pathname === "/v1/account/assume-role" ||
       pathname.startsWith("/v1/account/connections/") ||
+      pathname === "/v1/account/sso" ||
+      pathname.startsWith("/v1/account/sso/") ||
       pathname === "/v1/account" ||
       pathname === "/v1/account/keys" ||
       pathname.startsWith("/v1/account/keys/") ||
