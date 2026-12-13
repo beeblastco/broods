@@ -1,4 +1,4 @@
-import type { CliHandChanges, DiffEntry } from "../sync.ts";
+import type { CliHandChanges, CliStageDeploy, DiffEntry } from "../sync.ts";
 
 const RESET = "\x1b[0m";
 const DIM = "\x1b[2m";
@@ -122,6 +122,48 @@ export function formatError(
   options: FormatOptions = {},
 ): string {
   return `${paint("✖", RED, shouldUseColor(options))} ${message}`;
+}
+
+const DEPLOY_FROM: Record<CliStageDeploy["origin"], string> = {
+  apply: "Apply",
+  cli: "laptop",
+  github: "CI",
+};
+
+/** What `broods deploys` prints: one line per deploy, then what it changed or why it failed. */
+export function formatDeploys(
+  deploys: readonly CliStageDeploy[],
+  now: number,
+): string {
+  const rows = deploys.map((deploy): string[] => [
+    `#${deploy.number}`,
+    deploy.status,
+    formatAgo(now - deploy.createdAt),
+    deploy.by,
+    DEPLOY_FROM[deploy.origin],
+    deploy.commitSha
+      ? `${deploy.commitSha.slice(0, 7)}${deploy.dirty ? "+" : ""}`
+      : "-",
+    deploy.title ?? "",
+  ]);
+  const widths = [0, 1, 2, 3, 4, 5].map((column): number =>
+    Math.max(...rows.map((row): number => row[column]!.length)),
+  );
+
+  return deploys
+    .flatMap((deploy, index): string[] => [
+      rows[index]!.map((cell, column): string =>
+        cell.padEnd(widths[column] ?? 0),
+      )
+        .join("  ")
+        .trimEnd(),
+      ...(deploy.error ? [`    ${deploy.error.split("\n")[0]}`] : []),
+      ...deploy.changes.map(
+        (entry): string =>
+          `    ${entry.change} ${entry.kind} ${entry.name}${entry.fields?.length ? ` (${entry.fields.join(", ")})` : ""}`,
+      ),
+    ])
+    .join("\n");
 }
 
 /** The refusal `deploy` prints; `declared` holds the `kind:name` of everything the code defines. */

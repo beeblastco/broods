@@ -28,6 +28,7 @@ import type {
   CliOnboardingOrg,
   CliProject,
   CliStage,
+  CliStageDeploy,
 } from "./sync.ts";
 import type { Cron, CronRun, Skill } from "./types.ts";
 
@@ -360,6 +361,21 @@ export function registerCliScope(
     async ({ project }): Promise<CallToolResult> =>
       await attempt(
         async (): Promise<CliStage[]> => await cli.listStages(project),
+      ),
+  );
+
+  server.registerTool(
+    "list-deploys",
+    {
+      description:
+        "A stage's deploys, newest first: when, who, from where (cli, apply or github), the commit, what each one changed, and the error of a failed one. `broods dev` syncs are not deploys.",
+      annotations: READ_ONLY,
+      inputSchema: { project: z.string().min(1), stage: z.string().min(1) },
+    },
+    async ({ project, stage }): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<CliStageDeploy[]> =>
+          await cli.listDeploys(project, stage),
       ),
   );
 

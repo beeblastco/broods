@@ -1682,6 +1682,106 @@ paths:
         "404":
           description: The project or stage does not exist, or has no deployment yet
 
+  /v1/account/projects/{project}/stages/{stage}/deploys:
+    get:
+      tags:
+        - Accounts
+      summary: List a stage's deploys
+      description: >-
+        The last 50 deploys of a stage, newest first. A deploy is a manifest
+        sync whose body carries a `deploy` object: `broods deploy` sends one,
+        from a laptop, from CI and from the dashboard's Apply; `broods dev`
+        does not, so its syncs are not listed. Each entry says who deployed,
+        from where, the commit, and what the deploy changed on the stage. A
+        deploy the server refused is listed as `failed` with its error; a
+        refusal late in a deploy can leave part of it applied.
+        Authenticate with the account key, a project key (`bpdk_...`) for this
+        stage, or a `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+        - name: stage
+          in: path
+          required: true
+          description: Stage name, e.g. `production`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The deploys, newest first. Empty for a stage with none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deploys]
+                properties:
+                  deploys:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        [id, number, status, origin, by, changes, createdAt]
+                      properties:
+                        id:
+                          type: string
+                        number:
+                          type: integer
+                          description: Counts up from 1 per stage
+                        status:
+                          type: string
+                          enum: [live, replaced, failed]
+                          description: "`live` is the newest deploy that worked"
+                        origin:
+                          type: string
+                          enum: [cli, apply, github]
+                          description: A laptop (`cli`), the dashboard's Apply, or GitHub Actions
+                        by:
+                          type: string
+                          description: The member's name, the project key's name, or `account key`
+                        title:
+                          type: string
+                          description: The subject of the commit that was checked out
+                        commitSha:
+                          type: string
+                        branch:
+                          type: string
+                        dirty:
+                          type: boolean
+                          description: The checkout had uncommitted changes
+                        error:
+                          type: string
+                          description: Why a `failed` deploy was refused
+                        changes:
+                          type: array
+                          items:
+                            type: object
+                            required: [change, kind, name]
+                            properties:
+                              change:
+                                type: string
+                                enum: [added, changed, removed]
+                              kind:
+                                type: string
+                              name:
+                                type: string
+                              fields:
+                                type: array
+                                description: Top-level config keys that differ, for `changed`
+                                items:
+                                  type: string
+                        createdAt:
+                          type: integer
+                          description: Milliseconds since the epoch
+        "401":
+          description: Missing token, an unknown key, or a project key for another project or stage
+        "405":
+          description: Any method but `GET`
   /v1/account/projects/{project}/stages/{stage}/hand-changes:
     get:
       tags:

@@ -2,6 +2,7 @@
 
 import type { StageMcpServer } from "@/app/lib/canvasFrameNodes";
 import type { WorkspaceMountTarget } from "@/app/lib/canvasFrameEdits";
+import type { StageDeploy } from "@/app/lib/deploys";
 import type { MachineConnection } from "@/app/lib/machineConnection";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
@@ -12,6 +13,8 @@ export type CanvasFramesValue = {
     | Readonly<Record<Id<"agentConfigs">, AgentCanvasBadge>>
     | undefined;
   canWrite: boolean;
+  /** The newest deploy that worked and changed this card's resource. */
+  lastDeployOf?: (kind: string, name: string) => StageDeploy | undefined;
   expandedMemberId: string | null;
   machineConnections: readonly MachineConnection[] | undefined;
   mcpServers: ReadonlyMap<string, StageMcpServer>;
@@ -21,6 +24,8 @@ export type CanvasFramesValue = {
     workspaceId: string,
     target: WorkspaceMountTarget,
   ) => void;
+  /** Opens the deploy list on the deploys that changed one resource. */
+  onOpenDeploys?: (resource: { kind: string; name: string }) => void;
   onRenameNode?: (nodeId: string, label: string) => void;
   /** Opens (an id) or closes (null) the inline name field on one card. */
   onRenaming?: (nodeId: string | null) => void;
