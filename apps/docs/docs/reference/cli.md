@@ -246,11 +246,12 @@ Nothing was deployed.
   To go ahead, run: broods deploy --overwrite
 ```
 
-- A change counts when an agent, sandbox or workspace was added, edited or removed through the dashboard or the API. Environment variables, an agent's own secrets and moving cards on Architecture do not count. Neither does an agent made with `POST /v1/agents`, which belongs to the account and not to a stage's code.
+- A change counts when an agent, sandbox or workspace was added, edited or removed through the dashboard or the API. Environment variables, an agent's own secrets and moving cards on Architecture do not count. Neither does an agent, sandbox or workspace the API made, which belongs to the account and not to a stage's code.
 - `--overwrite` deploys anyway. Code wins for what `broods/` declares. Something made by hand that the code does not declare is left alone; only `--prune` removes resources, and only ones code created.
 - The list starts again after every sync, so the next deploy passes until someone changes the stage by hand again. A stage that was never synced has nothing to compare.
 - `dev` does not check. It syncs on every save.
-- The list starts at the stage's last sync of any kind, a `dev` sync or a dashboard Apply included. Apply itself always goes ahead: its change is the one you just approved in the dashboard.
+- Deploy also stops when it cannot read every change: the last deploy is older than the account keeps its audit records (90 days by default), or the account wrote more than 5,000 agent, sandbox and workspace records since. `--overwrite` goes ahead.
+- The list starts at the stage's last sync of any kind, a `dev` sync or a dashboard Apply included. The copy of the repo Broods stores after a GitHub deploy does not restart it. Apply itself always goes ahead: its change is the one you just approved in the dashboard.
 - Not listed, because nothing records them against the stage: an edit made on the Architecture canvas to a sandbox or workspace that already existed, a connection drawn or removed there, an agent deleted through the API, and an API call made with a `broods login` token or a project key.
 
 The read is `GET /v1/account/projects/{project}/stages/{stage}/hand-changes`, and SDK callers use `BroodsSyncClient.handChanges`. The check lives in the CLI: `putManifest` itself never refuses for this.

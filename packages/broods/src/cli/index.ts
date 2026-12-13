@@ -1544,7 +1544,7 @@ async function deploy(args: string[]): Promise<void> {
   const hand = hasFlag(args, "--overwrite")
     ? null
     : await client.handChanges(manifest.project, manifest.stage);
-  if (hand && hand.changes.length > 0) {
+  if (hand && (hand.changes.length > 0 || hand.unchecked)) {
     printError(
       formatHandChanges(
         `${manifest.project}/${manifest.stage}`,

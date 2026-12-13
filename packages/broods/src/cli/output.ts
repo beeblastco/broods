@@ -148,12 +148,23 @@ export function formatHandChanges(
   const since =
     hand.syncedAt === null ? "" : ` (${formatAgo(now - hand.syncedAt)})`;
 
+  const unchecked =
+    hand.unchecked === "old"
+      ? "The last deploy is older than the account keeps its audit records, so older changes are not listed."
+      : hand.unchecked === "busy"
+        ? "The account changed too much since the last deploy to read every change."
+        : null;
+
   return [
-    `Deploy stopped: ${target} was changed by hand since the last deploy${since}.`,
+    rows.length > 0
+      ? `Deploy stopped: ${target} was changed by hand since the last deploy${since}.`
+      : `Deploy stopped: ${target} could not be checked for changes made by hand since the last deploy${since}.`,
     "",
     ...rows.map((row): string =>
       `  ${row.map((cell, column): string => cell.padEnd(widths[column] ?? 0)).join("   ")}`.trimEnd(),
     ),
+    ...(rows.length > 0 && unchecked ? [""] : []),
+    ...(unchecked ? [`  ${unchecked}`] : []),
     "",
     "Nothing was deployed.",
     "  To keep a change to something code owns, copy it into broods/ first.",

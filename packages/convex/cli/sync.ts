@@ -6,6 +6,7 @@ import {
   internalMutation,
   internalQuery,
   type MutationCtx,
+  type QueryCtx,
 } from "../_generated/server";
 import {
   ensureStageDeployment,
@@ -21,6 +22,8 @@ import { refreshAgentConfigsForEnvironmentVariable } from "../model/agentSync";
 import {
   auditDetailsJson,
   appendAuditEvent,
+  DAY_MS,
+  DEFAULT_RETENTION_DAYS,
   type AuditActor,
 } from "../model/auditEvents";
 import {
@@ -159,7 +162,8 @@ type HandChange = Infer<typeof handChangeValidator>;
 // A sync's own writes carry these actors: only a person's or an API caller's change counts.
 const SYNC_ACTORS: ReadonlySet<string> = new Set(["cli", "deployKey"]);
 const HAND_CHANGE_KINDS = ["agent", "sandbox", "workspace"] as const;
-const HAND_CHANGE_SCAN = 300;
+const HAND_CHANGE_PAGE = 300;
+const HAND_CHANGE_SCAN = 5000;
 
 const HAND_CHANGE_BY_ACTION: Record<string, HandChange["change"] | undefined> =
   { created: "added", updated: "changed", deleted: "removed" };
@@ -610,12 +614,21 @@ export const handChangesBySecretHash = internalQuery({
   },
   returns: v.union(
     v.null(),
-    v.object({ syncedAt: v.number(), changes: v.array(handChangeValidator) }),
+    v.object({
+      syncedAt: v.number(),
+      changes: v.array(handChangeValidator),
+      // Why the list may miss changes: too many events to read, or events past retention.
+      unchecked: v.union(v.null(), v.literal("busy"), v.literal("old")),
+    }),
   ),
   handler: async (
     ctx,
     args,
-  ): Promise<{ syncedAt: number; changes: HandChange[] } | null> => {
+  ): Promise<{
+    syncedAt: number;
+    changes: HandChange[];
+    unchecked: "busy" | "old" | null;
+  } | null> => {
     const account = await accountFromSecretHash(ctx, args.secretHash);
     if (!account) return null;
     const resolved = await resolveProjectStage(
@@ -635,19 +648,19 @@ export const handChangesBySecretHash = internalQuery({
 
     const changes = new Map<string, HandChange>();
     const madeSince = new Set<string>();
-    const recent = (
-      await Promise.all(
-        HAND_CHANGE_KINDS.map((kind) =>
-          ctx.db
-            .query("auditEvents")
-            .withIndex("by_accountId_and_resourceKind_and_seq", (q) =>
-              q.eq("accountId", account._id).eq("resource.kind", kind),
-            )
-            .order("desc")
-            .take(HAND_CHANGE_SCAN),
-        ),
-      )
-    ).flat();
+    const recent: Doc<"auditEvents">[] = [];
+    let busy = false;
+    for (const kind of HAND_CHANGE_KINDS) {
+      const events = await auditEventsSince(
+        ctx,
+        account._id,
+        kind,
+        syncedAt,
+        HAND_CHANGE_SCAN - recent.length,
+      );
+      busy ||= events === null;
+      recent.push(...(events ?? []));
+    }
     // Oldest first, so the newest event on a resource is the one reported.
     for (const event of recent.sort((a, b) => a.seq - b.seq)) {
       const change = HAND_CHANGE_BY_ACTION[event.action];
@@ -656,7 +669,6 @@ export const handChangesBySecretHash = internalQuery({
         (known) => known === event.resource.kind,
       );
       if (
-        event.at <= syncedAt ||
         SYNC_ACTORS.has(event.actor.kind) ||
         !change ||
         !name ||
@@ -674,8 +686,10 @@ export const handChangesBySecretHash = internalQuery({
             .withIndex("by_agentId", (q) => q.eq("agentId", agentId))
             .first()
         : null;
-      // An agent the API made sits in the account's first stage by default, not by choice.
-      if (config?.managedBy === "api") continue;
+      // What the API made sits in the account's first stage by default, not by choice.
+      if (config?.managedBy === "api" || (await madeByApi(ctx, event))) {
+        continue;
+      }
       if ((event.stageId ?? config?.stageId) !== stageDoc._id) continue;
       const key = `${kind}:${name}`;
       // Made after the sync: edits keep it new to the code, removing it means it never mattered.
@@ -733,9 +747,13 @@ export const handChangesBySecretHash = internalQuery({
       }
     }
 
+    const kept =
+      (account.auditRetentionDays ?? DEFAULT_RETENTION_DAYS) * DAY_MS;
+
     return {
       syncedAt: syncedAt,
       changes: [...changes.values()].sort((a, b) => a.at - b.at),
+      unchecked: Date.now() - syncedAt > kept ? "old" : busy ? "busy" : null,
     };
   },
 });
@@ -1480,6 +1498,57 @@ async function touchProject(
   const now = Date.now();
   if (now - project.updatedAt < PROJECT_TOUCH_INTERVAL_MS) return;
   await ctx.db.patch(project._id, { updatedAt: now });
+}
+
+/** A kind's audit events after `since`; `null` when `limit` ran out before reaching it. */
+async function auditEventsSince(
+  ctx: QueryCtx,
+  accountId: Id<"accounts">,
+  kind: (typeof HAND_CHANGE_KINDS)[number],
+  since: number,
+  limit: number,
+): Promise<Doc<"auditEvents">[] | null> {
+  const events: Doc<"auditEvents">[] = [];
+  let before = Number.MAX_SAFE_INTEGER;
+  while (events.length < limit) {
+    const page = await ctx.db
+      .query("auditEvents")
+      .withIndex("by_accountId_and_resourceKind_and_seq", (q) =>
+        q
+          .eq("accountId", accountId)
+          .eq("resource.kind", kind)
+          .lt("seq", before),
+      )
+      .order("desc")
+      .take(HAND_CHANGE_PAGE);
+    const fresh = page.filter((event) => event.at > since);
+    events.push(...fresh);
+    if (fresh.length < HAND_CHANGE_PAGE) return events;
+    before = page[page.length - 1]?.seq ?? 0;
+  }
+
+  return null;
+}
+
+/** Whether a sandbox or workspace event is on a row the API made, deleted rows included. */
+async function madeByApi(
+  ctx: QueryCtx,
+  event: Doc<"auditEvents">,
+): Promise<boolean> {
+  const table =
+    event.resource.kind === "sandbox"
+      ? "sandboxConfigs"
+      : event.resource.kind === "workspace"
+        ? "workspaceConfigs"
+        : null;
+  if (!table || !event.resource.id) return false;
+  const id = ctx.db.normalizeId(table, event.resource.id);
+  const row = id ? await ctx.db.get(id) : null;
+  const details = event.detailsJson
+    ? (JSON.parse(event.detailsJson) as { managedBy?: string })
+    : {};
+
+  return (row?.managedBy ?? details.managedBy) === "api";
 }
 
 // The dashboard's agent editor also stores the agent's secrets, and a secret is not config.

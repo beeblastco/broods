@@ -186,6 +186,117 @@ test("something code owns that was removed, made again and removed is still remo
   ).toEqual(["removed scratch", "changed kept"]);
 });
 
+test("an edit is still listed behind hundreds of later API calls", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await synced(t, scope);
+  vi.setSystemTime(T0 + 10);
+  await audit(t, scope, ANN, "updated", "agent", "support");
+  await t.run(async (ctx) => {
+    for (let index = 0; index < 301; index += 1) {
+      await appendAuditEvent(ctx.db, {
+        accountId: scope.accountId,
+        actor: API,
+        action: "updated",
+        resource: { kind: "agent", id: `agent_${index}`, name: `a${index}` },
+        summary: "Agent updated",
+      });
+    }
+  });
+
+  const hand = await handChanges(t);
+
+  expect(hand?.changes.map((change) => change.name)).toEqual(["support"]);
+  expect(hand?.unchecked).toBeNull();
+});
+
+test("storing the repo after a deploy does not restart the list", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await synced(t, scope);
+  vi.setSystemTime(T0 + 10);
+  await audit(t, scope, ANN, "updated", "agent", "support");
+  vi.setSystemTime(T0 + 20);
+  await t.mutation(internal.stageSources.recordSync, {
+    stageId: scope.stageId,
+    manifestHash: "m",
+    uploaded: false,
+  });
+
+  expect((await handChanges(t))?.changes).toHaveLength(1);
+
+  await t.mutation(internal.stageSources.recordSync, {
+    stageId: scope.stageId,
+    manifestHash: "m",
+    uploaded: true,
+  });
+
+  expect((await handChanges(t))?.changes).toHaveLength(0);
+});
+
+test("a sandbox or workspace the API made never counts, deleted or not", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await synced(t, scope);
+  vi.setSystemTime(T0 + 10);
+  await t.run(async (ctx) => {
+    const id = await ctx.db.insert("workspaceConfigs", {
+      ...scope,
+      name: "customer-1",
+      config: {},
+      managedBy: "api",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    await appendAuditEvent(ctx.db, {
+      ...scope,
+      actor: API,
+      action: "updated",
+      resource: { kind: "workspace", id: id, name: "customer-1" },
+      summary: "Workspace updated",
+    });
+    await appendAuditEvent(ctx.db, {
+      ...scope,
+      actor: API,
+      action: "deleted",
+      resource: { kind: "sandbox", id: "gone", name: "customer-2" },
+      summary: "Sandbox config deleted",
+      detailsJson: JSON.stringify({ sandboxId: "gone", managedBy: "api" }),
+    });
+  });
+
+  expect((await handChanges(t))?.changes).toEqual([]);
+});
+
+test("more records than one read covers marks the list busy", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await synced(t, scope);
+  vi.setSystemTime(T0 + 10);
+  await t.run(async (ctx) => {
+    for (let index = 0; index < 5001; index += 1) {
+      await appendAuditEvent(ctx.db, {
+        accountId: scope.accountId,
+        actor: API,
+        action: "updated",
+        resource: { kind: "agent", id: `agent_${index}`, name: `a${index}` },
+        summary: "Agent updated",
+      });
+    }
+  });
+
+  expect((await handChanges(t))?.unchecked).toBe("busy");
+});
+
+test("a stage last deployed before the audit retention is marked old", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await synced(t, scope);
+  vi.setSystemTime(T0 + 91 * 86_400_000);
+
+  expect((await handChanges(t))?.unchecked).toBe("old");
+});
+
 test("GET .../hand-changes answers an empty list for a stage that never synced", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   await seed(t);
@@ -197,7 +308,11 @@ test("GET .../hand-changes answers an empty list for a stage that never synced",
   );
 
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ syncedAt: null, changes: [] });
+  expect(await response.json()).toEqual({
+    syncedAt: null,
+    changes: [],
+    unchecked: null,
+  });
 });
 
 async function audit(
@@ -223,6 +338,7 @@ async function audit(
 
 async function handChanges(t: T): Promise<{
   syncedAt: number;
+  unchecked: "busy" | "old" | null;
   changes: Array<{ at: number; [key: string]: unknown }>;
 } | null> {
   return await t.query(internal.cli.sync.handChangesBySecretHash, {
@@ -244,6 +360,16 @@ async function otherStage(t: T, scope: Scope): Promise<Id<"stages">> {
         updatedAt: Date.now(),
       }),
   );
+}
+
+async function synced(t: T, scope: Scope): Promise<void> {
+  await t.run(async (ctx) => {
+    await ctx.db.insert("stageSyncs", {
+      stageId: scope.stageId,
+      revision: 1,
+      syncedAt: T0,
+    });
+  });
 }
 
 async function sandbox(

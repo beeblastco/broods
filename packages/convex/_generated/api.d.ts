@@ -6200,6 +6200,7 @@ export declare const internal: {
             name: string;
           }>;
           syncedAt: number;
+          unchecked: null | "busy" | "old";
         }
       >;
       listEnvBySecretHash: FunctionReference<
@@ -9229,6 +9230,7 @@ export declare const internal: {
           storageId?: Id<"_storage">;
         };
         stageId: Id<"stages">;
+        uploaded: boolean;
       },
       number | null
     >;

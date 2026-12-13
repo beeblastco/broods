@@ -1717,7 +1717,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [syncedAt, changes]
+                required: [syncedAt, changes, unchecked]
                 properties:
                   syncedAt:
                     type: integer
@@ -1743,6 +1743,16 @@ paths:
                         at:
                           type: integer
                           description: Milliseconds since the epoch
+                  unchecked:
+                    type: string
+                    nullable: true
+                    enum: [busy, old, null]
+                    description: >-
+                      Set when the list may miss changes. `busy`: more records
+                      since the last sync than one read covers. `old`: the last
+                      sync is older than the account keeps its audit records.
+                      `broods deploy` stops on either, unless it runs with
+                      `--overwrite`.
         "401":
           description: Missing token, an unknown key, or a project key for another project or stage
         "405":
