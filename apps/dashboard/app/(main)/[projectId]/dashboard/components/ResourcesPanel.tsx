@@ -173,6 +173,8 @@ export function ResourcesView({
   onPins: (next: Partial<ResourcePins>) => void;
 }): React.JSX.Element {
   const [hovered, setHovered] = useState<string | null>(null);
+  // A rail row lights its tile and keeps the rail: swapping it would pull the row away.
+  const [railHover, setRailHover] = useState<string | null>(null);
   const [period, setPeriod] = useState<Exclude<Period, "day">>("month");
   const all = useMemo(
     () => sourceRows(usage, days.dayCount),
@@ -195,21 +197,24 @@ export function ResourcesView({
       (row) =>
         row.serviceKey === pins.service || row.service?.name === pins.service,
     )?.serviceKey ?? null;
-  const pickedDay =
+  const dayIndex =
     pins.day?.startsWith(days.month) === true
-      ? Math.min(Number(pins.day.slice(8)) - 1, days.today)
-      : null;
+      ? Number(pins.day.slice(8)) - 1
+      : -1;
+  const pickedDay = dayIndex < 0 ? null : Math.min(dayIndex, days.today);
   const view: View = {
     resource: pins.resource,
     all: all,
     rows: agent ? all.filter((row) => row.agent?.id === agent.id) : all,
     days: days,
     span: periodSpan(pickedDay === null ? period : "day", pickedDay, days),
-    focus: hovered ?? pinned,
+    focus: hovered ?? railHover ?? pinned,
     pinned: pinned,
     budget: budget,
     toneOf: agentTones(all),
   };
+
+  const shownService = hovered ?? pinned;
 
   function pickDay(index: number): void {
     onPins({
@@ -221,6 +226,7 @@ export function ResourcesView({
   }
 
   function pin(serviceKey: string, from: Resource): void {
+    setRailHover(null);
     onPins({
       resource: from,
       service: pinned === serviceKey ? null : serviceKey,
@@ -274,12 +280,12 @@ export function ResourcesView({
         </div>
       </main>
       <aside className="w-72 shrink-0 overflow-auto border-l border-border">
-        {view.focus ? (
+        {shownService ? (
           <ServiceRail
-            serviceKey={view.focus}
+            serviceKey={shownService}
             view={view}
             onUnpin={
-              view.focus === pinned
+              shownService === pinned
                 ? (): void => onPins({ service: null })
                 : null
             }
@@ -287,7 +293,7 @@ export function ResourcesView({
         ) : (
           <ResourceRail
             view={view}
-            onHover={setHovered}
+            onHover={setRailHover}
             onPin={(serviceKey) => pin(serviceKey, view.resource)}
           />
         )}
@@ -882,13 +888,13 @@ function ServiceRail({
       {used.map((info) => {
         const rows = mine.filter((row) => row.resource === info.id);
         const amount = usedIn(rows, info.id, view.span);
-        const all = usedIn(view.rows, info.id, view.span);
+        const all = usedIn(view.all, info.id, view.span);
         const daily = Array.from({ length: today + 1 }, (_, day) =>
           rows.reduce((sum, row) => sum + row.days[day], 0),
         );
         const peak = Math.max(...daily);
         const calls = callsIn(rows, view.span);
-        const callsBefore = callsIn(rows, before);
+        const callsBefore = today >= 7 ? callsIn(rows, before) : 0;
 
         return (
           <div key={info.id} className="grid gap-2">
