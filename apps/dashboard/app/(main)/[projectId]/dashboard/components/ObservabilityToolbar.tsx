@@ -1,14 +1,19 @@
 "use client";
 
+import { AgentPicker } from "@/app/components/AgentPicker";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SegmentedControl } from "@/app/components/SegmentedControl";
 import { RefreshButton, Toolbar } from "@/app/components/Toolbar";
 import { VolumeStrip } from "@/app/components/VolumeStrip";
 import type { ObservabilityHistoryStatus } from "@/app/hooks/useObservabilityStream";
 import {
+  type AgentName,
+  agentTokenValue,
+  namedAgent,
   RANGE_PRESETS,
   rangeMs,
   volumeBins,
+  withField,
   type RangePreset,
   type TimeWindow,
 } from "@/app/lib/queryTokens";
@@ -24,6 +29,10 @@ interface Props {
   onSearchChange: (value: string) => void;
   searchPlaceholder: string;
   searchFields: readonly string[];
+  /** The stage's agents: a picker writes the search's `agent:` token. */
+  agents: readonly AgentName[];
+  /** Given when the agents load on demand: the picker then shows before they are known. */
+  onAgentsWanted?: () => void;
   range: RangePreset;
   onRangeChange: (range: RangePreset) => void;
   window: TimeWindow | null;
@@ -55,6 +64,8 @@ export function ObservabilityToolbar({
   onSearchChange,
   searchPlaceholder,
   searchFields,
+  agents,
+  onAgentsWanted,
   range,
   onRangeChange,
   window,
@@ -106,6 +117,23 @@ export function ObservabilityToolbar({
           fields={searchFields}
           placeholder={searchPlaceholder}
         />
+        {(agents.length > 1 || onAgentsWanted) && (
+          <AgentPicker
+            agents={agents}
+            onOpen={onAgentsWanted}
+            agentId={namedAgent(search, agents)?.id ?? null}
+            onPick={(id) => {
+              const picked = agents.find((agent) => agent.id === id);
+              onSearchChange(
+                withField(
+                  search,
+                  "agent",
+                  picked ? agentTokenValue(picked, agents) : null,
+                ),
+              );
+            }}
+          />
+        )}
         <SegmentedControl
           options={RANGE_PRESETS}
           value={range}

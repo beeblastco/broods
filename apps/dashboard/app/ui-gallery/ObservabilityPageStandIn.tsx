@@ -12,6 +12,7 @@ import {
   SidebarTrigger,
 } from "@/app/components/ui/sidebar";
 import { NAV_ITEMS } from "@/app/lib/navigation";
+import type { AgentName } from "@/app/lib/queryTokens";
 import { MonitoringPanel } from "../(main)/[projectId]/dashboard/components/MonitoringPanel";
 import { TracingPanel } from "../(main)/[projectId]/dashboard/components/TracingPanel";
 
@@ -20,6 +21,10 @@ const AGENT_NAMES = new Map([
   ["agent-2", "researcher"],
   ["agent-3", "triage"],
 ]);
+export const GALLERY_AGENTS: readonly AgentName[] = [
+  { id: "agent-support", name: "support" },
+  { id: "agent-intake", name: "intake" },
+];
 
 export function ObservabilityPageStandIn({
   tab,
@@ -60,12 +65,14 @@ export function ObservabilityPageStandIn({
                   stageSlug="dev"
                   apiKey="gallery-viewing-key"
                   agentNames={AGENT_NAMES}
+                  agents={GALLERY_AGENTS}
                 />
               ) : (
                 <MonitoringPanel
                   projectSlug="gallery"
                   stageSlug="dev"
                   apiKey="gallery-viewing-key"
+                  agents={GALLERY_AGENTS}
                 />
               )}
             </div>
