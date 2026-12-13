@@ -60,7 +60,14 @@ beforeEach(() => {
     }
     if (!checkpoints)
       return Response.json({ error: "no such disk" }, { status: 404 });
-    if (route === "") return Response.json({ bytes: 0, writers: writers });
+    if (route === "")
+      return Response.json({
+        bytes: 12,
+        inodes: 3,
+        in_store: true,
+        lease_holder: null,
+        writers: writers,
+      });
     if (route === "diff")
       return checkpoints.has(searchParams.get("from") ?? "")
         ? Response.json({
@@ -382,6 +389,68 @@ test("a fork is a new workspace with the source's config on a Byeol branch at th
   ]);
   const branches = requests.filter((call) => call.includes("/branches"));
   expect(branches).toHaveLength(3);
+});
+
+test("a workspace GET carries its disk's status, and usage answers its snapshots in range", async () => {
+  const t = convexTest(schema, modules);
+  await seedAccount(t);
+  const get = async (path: string): Promise<Response> =>
+    await t.fetch(path, {
+      headers: { Authorization: `Bearer ${ACCOUNT_SECRET}` },
+    });
+  const created = (await (
+    await t.fetch("/v1/workspaces", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ACCOUNT_SECRET}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: "docs" }),
+    })
+  ).json()) as { workspaceId: string; accountId: string };
+  const before = (await (
+    await get(`/v1/workspaces/${created.workspaceId}`)
+  ).json()) as { status: unknown };
+  disks.set(
+    await workspaceNamespace(created.accountId, created.workspaceId),
+    new Map(),
+  );
+  writers = 1;
+  const mounted = (await (
+    await get(`/v1/workspaces/${created.workspaceId}`)
+  ).json()) as { status: unknown };
+
+  const day = 24 * 60 * 60 * 1000;
+  await t.run(async (ctx) => {
+    const workspace = await ctx.db.query("workspaceConfigs").first();
+    if (!workspace) throw new Error("no workspace");
+    for (const [ago, bytes] of [
+      [40, 1],
+      [6, 100],
+      [1, 250],
+    ] as const)
+      await ctx.db.insert("workspaceStorageSnapshots", {
+        accountId: workspace.accountId,
+        workspaceId: workspace._id,
+        at: Date.now() - ago * day,
+        bytes: bytes,
+      });
+  });
+  const usage = (await (
+    await get(`/v1/usage?workspaceId=${created.workspaceId}&range=7d`)
+  ).json()) as { storage: { bytes: number }[] };
+  const missing = await get("/v1/usage?workspaceId=nope&range=7d");
+
+  expect(before.status).toBeNull();
+  expect(mounted.status).toEqual({
+    bytes: 12,
+    inodes: 3,
+    writers: 1,
+    exclusiveWriter: false,
+    inStore: true,
+  });
+  expect(usage.storage.map((row) => row.bytes)).toEqual([100, 250]);
+  expect(missing.status).toBe(404);
 });
 
 async function seedAccount(t: ReturnType<typeof convexTest>): Promise<void> {

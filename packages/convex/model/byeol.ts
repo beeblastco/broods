@@ -56,6 +56,19 @@ export interface ByeolFile {
   updatedAt: string;
 }
 
+/** A disk as an API caller sees it: what it holds, who writes it, what its bucket still lacks. */
+export interface ByeolDiskSummary {
+  bytes: number;
+  inodes: number;
+  writers: number;
+  /** One mount holds the whole disk; unset while it is shared or not mounted. */
+  exclusiveWriter: boolean;
+  /** Every change is in the store, so a crash of the server loses nothing. */
+  inStore: boolean;
+  /** An own-bucket disk only: changes its bucket does not hold yet. */
+  pendingUploads?: number;
+}
+
 export interface ByeolDiskListing {
   disks: string[];
   /** Disk id to the folder an isolated disk holds. */
@@ -111,11 +124,14 @@ interface ByeolAppended {
 
 interface ByeolDiskStatus {
   bytes: number;
+  inodes: number;
+  in_store: boolean;
+  lease_holder: string | null;
   label?: string;
   revoked?: ByeolRevocation;
   /** Mounts holding a lease on the disk. */
   writers: number;
-  plain?: { credentials: ByeolPlainKeysState };
+  plain?: { credentials: ByeolPlainKeysState; pending: number };
 }
 
 interface ByeolPlainKeys {
@@ -578,6 +594,22 @@ export class ByeolDisk {
     const status = await this.#status();
 
     return status ? (status.revoked ?? {}) : null;
+  }
+
+  /** Null for a disk that was never made. */
+  async summary(): Promise<ByeolDiskSummary | null> {
+    const status = await this.#status();
+
+    return status
+      ? {
+          bytes: status.bytes,
+          inodes: status.inodes,
+          writers: status.writers,
+          exclusiveWriter: status.lease_holder !== null,
+          inStore: status.in_store,
+          ...(status.plain ? { pendingUploads: status.plain.pending } : {}),
+        }
+      : null;
   }
 
   async writers(): Promise<number> {

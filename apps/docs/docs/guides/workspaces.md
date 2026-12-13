@@ -288,6 +288,10 @@ It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to th
 | CLI       | `broods workspace ls`, `put`, `append`, `cat`, `link`, `upload-link`, `rm`                                                                                                                          |
 | MCP       | the `workspace-files` tool of `broods mcp`                                                                                                                                                          |
 
+### Status and usage
+
+`GET /v1/workspaces/{id}` (`broods workspace get`, the SDK's `getWorkspace`, MCP `get-resource`) carries the disk now: its bytes and entries, how many mounts write it, whether every change is in the store, and for your own bucket how many changes it does not hold yet. `GET /v1/usage?workspaceId={id}&range=30d` (`broods workspace usage`, `readWorkspaceUsage`, MCP `read-usage`) answers its size at each daily storage snapshot.
+
 ## Checkpoints
 
 A checkpoint keeps the workspace's files as they are, so you can see what changed since and put them back. Take one before you let agents loose on a big change.

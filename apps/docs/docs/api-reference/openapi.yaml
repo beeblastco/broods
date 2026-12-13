@@ -3030,6 +3030,7 @@ paths:
     get:
       tags: [Workspaces]
       summary: Get workspace
+      description: The workspace's config and its disk now, read live from the file server. `status` is null before anything wrote the workspace. Folders split off as their own disks (`isolation`) are not counted.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -3039,7 +3040,32 @@ paths:
             schema: { type: string },
           }
       responses:
-        "200": { description: Workspace }
+        "200":
+          description: Workspace
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: object
+                    nullable: true
+                    required: [bytes, inodes, writers, exclusiveWriter, inStore]
+                    properties:
+                      bytes: { type: integer }
+                      inodes: { type: integer }
+                      writers:
+                        type: integer
+                        description: Mounts writing it now
+                      exclusiveWriter:
+                        type: boolean
+                        description: One mount holds the whole disk
+                      inStore:
+                        type: boolean
+                        description: Every change is in the store
+                      pendingUploads:
+                        type: integer
+                        description: Own bucket only, changes the bucket does not hold yet
         "404": { description: Not found }
     patch:
       tags: [Workspaces]
@@ -4381,20 +4407,26 @@ paths:
   /v1/usage:
     get:
       tags: [Accounts]
-      summary: Read one stage's usage
+      summary: Read one stage's or one workspace's usage
       description: >-
         The numbers the dashboard's Usage tab shows: tokens, invocations, model
-        calls, run time and sandbox CPU over a range. Account secret, a CLI
-        login, or a role with `account:read`.
+        calls, run time and sandbox CPU over a range. With `workspaceId`
+        instead of `project` and `stage`, the workspace's size at each daily
+        storage snapshot in the range, oldest first (`storage`). Account
+        secret, a CLI login, or a role with `account:read`.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: project
           in: query
-          required: true
+          required: false
           schema: { type: string }
         - name: stage
           in: query
-          required: true
+          required: false
+          schema: { type: string }
+        - name: workspaceId
+          in: query
+          required: false
           schema: { type: string }
         - name: range
           in: query
@@ -4415,9 +4447,19 @@ paths:
                   totals:
                     type: object
                     additionalProperties: { type: number }
+                  workspaceId: { type: string }
+                  storage:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at: { type: string, format: date-time }
+                        bytes: { type: integer }
         "400":
-          { description: A missing `project` or `stage`, or an unknown `range` }
-        "404": { description: No deployed stage by that name }
+          {
+            description: "Neither `workspaceId` nor both `project` and `stage`, or an unknown `range`",
+          }
+        "404": { description: No deployed stage or no workspace by that name }
   /v1/audit:
     get:
       tags: [Audit]

@@ -22,6 +22,7 @@ export const WORKSPACE_VERBS = [
   "get",
   "create",
   "delete",
+  "usage",
   "ls",
   "put",
   "append",
@@ -40,7 +41,8 @@ workspace id or name.
 
 Workspaces:
   list                                   Workspaces in the account
-  get <workspace>                        One workspace with its config
+  get <workspace>                        One workspace with its config and its disk now: size, writers
+  usage <workspace> [--range 30d]        Its size at each daily snapshot (7d, 30d or 1y)
   create <name> [--description <text>]   A new workspace
   delete <workspace> [--purge]           Delete it. Files sit in the trash for 7 days unless --purge
 
@@ -107,6 +109,22 @@ export async function workspaceCommand(args: string[]): Promise<void> {
       return await deleteWorkspace(args, client, workspaceId, needle);
     case "ls":
       return await listFiles(args, client, workspaceId, path);
+    case "usage": {
+      const usage = await client.readWorkspaceUsage(
+        workspaceId,
+        optionValue(args, "--range") ?? "30d",
+      );
+      if (!usage) throw new Error(`No workspace ${needle}.`);
+      printResult(
+        args,
+        usage,
+        usage.storage
+          .map((row): string => `${row.at.slice(0, 10)}  ${row.bytes} bytes`)
+          .join("\n") || "No snapshot in that range yet; one is taken daily.",
+      );
+
+      return;
+    }
   }
   if (!path) throw new Error(`Missing path.\n\n${WORKSPACE_HELP}`);
   switch (verb) {
@@ -332,6 +350,9 @@ async function getWorkspace(
       `${workspace.name} (${workspace.workspaceId})`,
       ...(workspace.description ? [workspace.description] : []),
       `created ${workspace.createdAt}, updated ${workspace.updatedAt}`,
+      workspace.status
+        ? `${workspace.status.bytes} bytes in ${workspace.status.inodes} entries, ${workspace.status.writers} writing now${workspace.status.pendingUploads ? `, ${workspace.status.pendingUploads} changes not in the bucket yet` : ""}`
+        : "nothing written yet",
       JSON.stringify(workspace.config, null, 2),
     ].join("\n"),
   );

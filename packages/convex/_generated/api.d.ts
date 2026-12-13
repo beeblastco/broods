@@ -9711,6 +9711,27 @@ export declare const internal: {
         } | null
       >;
     };
+    usage: {
+      forWorkspace: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; since: number; workspaceId: string },
+        null | Array<{ at: number; bytes: number }>
+      >;
+      recordSnapshots: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          at: number;
+          workspaces: Array<{
+            bytes: number;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
+        },
+        null
+      >;
+    };
   };
 };
 

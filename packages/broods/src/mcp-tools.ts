@@ -977,18 +977,20 @@ export function registerObservability(
     "read-usage",
     {
       description:
-        "One stage's tokens, invocations, model calls, run time and sandbox CPU over a range.",
+        "One stage's tokens, invocations, model calls, run time and sandbox CPU over a range. With workspaceId instead: that workspace's size at each daily snapshot. A workspace's live size and writers come with get-resource.",
       annotations: READ_ONLY,
       inputSchema: {
         range: z.enum(USAGE_RANGES).optional(),
+        workspaceId: z.string().min(1).optional(),
         ...SCOPE_FIELDS,
       },
     },
-    async ({ project, range, stage }): Promise<CallToolResult> =>
-      await attempt(
-        async (): Promise<unknown> =>
-          (await client.readUsage(scopeOf(project, stage), range))?.totals ??
-          null,
+    async ({ project, range, stage, workspaceId }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> =>
+        workspaceId
+          ? await client.readWorkspaceUsage(workspaceId, range)
+          : ((await client.readUsage(scopeOf(project, stage), range))?.totals ??
+            null),
       ),
   );
 

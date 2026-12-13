@@ -50,6 +50,7 @@ const VALUE_OPTIONS = new Set([
   "--name",
   "--output",
   "--project",
+  "--range",
   "--region",
   "--sandbox",
   "--to",

@@ -38,6 +38,7 @@ import type {
   ConnectionStartResult,
   ConnectionType,
 } from "../../convex/model/connections.ts";
+import type { ByeolDiskSummary } from "../../convex/model/byeol.ts";
 import type { ApiPolicyAction } from "../../convex/model/policyDocument.ts";
 
 export { BroodsApiError };
@@ -119,6 +120,17 @@ export interface AccountWorkspace {
   config: WorkspaceConfig;
   createdAt: string;
   updatedAt: string;
+  /** On `getWorkspace` only: the disk now, or null before anything wrote it. */
+  status?: WorkspaceStatus | null;
+}
+
+export type WorkspaceStatus = ByeolDiskSummary;
+
+/** The bytes the workspace held at each daily storage snapshot in the range, oldest first. */
+export interface WorkspaceUsage {
+  workspaceId: string;
+  range: string;
+  storage: { at: string; bytes: number }[];
 }
 
 export interface WorkspaceFileEntry {
@@ -774,6 +786,21 @@ export class BroodsAccountClient {
       scanned: `newest ${events.length} of ${newest} events${since > 0 ? "; older ones not checked" : ""}`,
       ...auditSummaries(events, { ...options, limit: options.limit ?? 30 }),
     };
+  }
+
+  async readWorkspaceUsage(
+    workspaceId: string,
+    range = "30d",
+  ): Promise<WorkspaceUsage | null> {
+    const query = new URLSearchParams({
+      workspaceId: workspaceId,
+      range: range,
+    });
+
+    return await this.request<WorkspaceUsage>(
+      "GET",
+      `/v1/usage?${query.toString()}`,
+    );
   }
 
   async readUsage(scope: StageScope, range = "7d"): Promise<StageUsage | null> {

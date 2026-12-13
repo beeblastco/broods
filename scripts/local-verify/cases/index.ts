@@ -63,6 +63,7 @@ import { workToolWebhooks } from "./work-tool-webhooks.ts";
 import { accountKeys } from "./account-keys.ts";
 import { billing } from "./billing.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
+import { workspaceStatus } from "./workspace-status.ts";
 import { sandboxInstances } from "./sandbox-instances.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
@@ -136,6 +137,7 @@ export const verifyCases: readonly VerifyCase[] = [
   sandboxInstances,
   billing,
   workspaceFilesApi,
+  workspaceStatus,
   workspaceRevoke,
   workspaceFull,
   orgSeatBilling,

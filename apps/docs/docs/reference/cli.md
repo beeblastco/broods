@@ -365,6 +365,7 @@ Creates, reads and deletes workspaces and their files, and lists, compares, rest
 ```bash
 broods workspace list
 broods workspace get <workspace>
+broods workspace usage <workspace> [--range 7d|30d|1y]
 broods workspace create <name> [--description <text>]
 broods workspace delete <workspace> [--purge] [--yes]
 broods workspace ls <workspace> [prefix]
