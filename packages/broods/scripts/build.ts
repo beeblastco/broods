@@ -3,7 +3,7 @@ import { chmod, readFile, rm, writeFile } from "node:fs/promises";
 await rm("dist", { recursive: true, force: true });
 await rm(".dts-temp", { recursive: true, force: true });
 
-const shared = {
+const shared: Partial<Bun.BuildConfig> = {
   target: "node",
   loader: { ".md": "text", ".sh": "text", ".swift": "text" },
   minify: true,
@@ -11,7 +11,7 @@ const shared = {
   // Not bundled: the MCP client alone would double the CLI, and `ai` is the project's peer.
   // `@ai-sdk/tui` stays bundled: its exact `ai` pin would install a second copy.
   external: ["esbuild", "@modelcontextprotocol/client", "ai"],
-} as const;
+};
 const builds = [
   await Bun.build({
     ...shared,
