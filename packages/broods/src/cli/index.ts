@@ -61,6 +61,7 @@ import {
   RouteNotMountedError,
 } from "../sync.ts";
 import { readStageSource } from "../source.ts";
+import { readDeployInfo } from "./git.ts";
 import type { StageSource } from "../../../convex/model/stageSource.ts";
 import {
   BroodsClient,
@@ -116,6 +117,7 @@ import {
   formatDuration,
   formatHandChanges,
   formatWarning,
+  formatDeploys,
   printDeploymentTarget,
   printDiffEntries,
   printEnvSync,
@@ -160,7 +162,7 @@ const GLOBAL_OPTIONS = `Global options:
 
 const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
-  Ship      deploy  env  stage  github
+  Ship      deploy  deploys  env  stage  github
   Inspect   agent  runs  trace  audit  usage  whoami
   Account   login  logout  connect  disconnect  org  project  keys
   Tools     init  machine  mcp  update`;
@@ -172,6 +174,7 @@ const HELP_PLAIN: FormatOptions = { color: false };
 const STAGE_SCOPED_COMMANDS = new Set([
   "agent",
   "deploy",
+  "deploys",
   "dev",
   "diff",
   "env",
@@ -220,6 +223,16 @@ Options:
   --rotate-key          Mint a fresh runtime key and write it to .env.local
   --region <region>     Production's region, pinned by its first deploy
                         (default: ${DEFAULT_SERVICE_REGION})
+
+${GLOBAL_OPTIONS}`,
+  deploys: `Usage: broods deploys [--json] [options]
+
+Lists the deploys of the stage \`broods deploy\` targets, newest first: when,
+who, from where (laptop, CI or Apply), the commit, and what each one changed.
+A commit marked + had uncommitted changes. \`broods dev\` syncs are not listed.
+
+Options:
+  --json                Print the list as JSON
 
 ${GLOBAL_OPTIONS}`,
   dev: `Usage: broods dev [--once] [options]
@@ -617,6 +630,10 @@ async function main(): Promise<void> {
       return;
     case "deploy":
       await deploy(args);
+
+      return;
+    case "deploys":
+      await deploys(args);
 
       return;
     case "dev":
@@ -1538,6 +1555,7 @@ async function deploy(args: string[]): Promise<void> {
     hasFlag(args, "--rotate-key"),
     undefined,
     await sourceToStore(),
+    readDeployInfo(process.cwd()),
   );
   await writeGeneratedFiles(
     manifest,
@@ -1551,9 +1569,47 @@ async function deploy(args: string[]): Promise<void> {
   printSuccess(
     `Synced ${result.manifest.resources.length} resources to ${manifest.project}/${manifest.stage}`,
   );
+  if (result.deployNumber !== undefined) {
+    const dashboardUrl =
+      optionValue(args, "--dashboard-url") ??
+      loadBroodsRuntimeConfig().dashboardUrl ??
+      DEFAULT_DASHBOARD_URL;
+    console.log(
+      `Deploy #${result.deployNumber}: ${dashboardUrl}?project=${encodeURIComponent(manifest.project)}&stage=${encodeURIComponent(manifest.stage)}&deploys=1`,
+    );
+  }
   await applyDeploymentKey(client, manifest, result.deployment);
   printChannelEndpoints(channels, result);
   printSyncWarnings(result);
+}
+
+async function deploys(args: string[]): Promise<void> {
+  const { manifest, config } = await compileProject({
+    project: optionValue(args, "--project"),
+    stage: optionValue(args, "--stage"),
+    command: "deploy",
+    useRuntimeStage: false,
+  });
+  const auth = await requireAuth(
+    optionValue(args, "--base-url") ?? config.baseUrl,
+  );
+  const found = await new BroodsSyncClient({
+    baseUrl: auth.baseUrl,
+    token: auth.token,
+  }).listDeploys(manifest.project, manifest.stage);
+  if (hasFlag(args, "--json")) {
+    console.log(JSON.stringify(found, null, 2));
+
+    return;
+  }
+  if (found.length === 0) {
+    console.log(
+      `No deploys recorded for ${manifest.project}/${manifest.stage}.`,
+    );
+
+    return;
+  }
+  console.log(stripVTControlCharacters(formatDeploys(found, Date.now())));
 }
 
 async function applyDeploymentKey(
