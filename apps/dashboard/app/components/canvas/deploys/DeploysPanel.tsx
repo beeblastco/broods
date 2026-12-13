@@ -106,6 +106,21 @@ export function DeploysPanel({
                 </DataTableCell>
               </DataTableRow>
             )}
+            {!state.filter && hand?.unchecked && (
+              <DataTableRow>
+                <DataTableCell className="whitespace-normal" colSpan={2}>
+                  <span className="flex items-center gap-2 font-medium text-warning">
+                    <StatusDot tone="warn" label="not checked" />
+                    Changes by hand since the last deploy could not be checked
+                  </span>
+                  <DataTableSub className="pl-4 whitespace-normal">
+                    {hand.unchecked === "old"
+                      ? "The last deploy is older than the audit log keeps records."
+                      : "Too much has happened in this account since the last deploy."}
+                  </DataTableSub>
+                </DataTableCell>
+              </DataTableRow>
+            )}
             {rows.map((deploy) => (
               <DeployRow
                 key={deploy.id}
