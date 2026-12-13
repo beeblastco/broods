@@ -28,6 +28,7 @@ apps/core/src/harness/sandbox/microvm-executor.ts	adapter	open			Whole-file mode
 apps/core/src/harness/sandbox/microvm-harness-driver.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/microvm-snapshot.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/microvm-websocket-proxy.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/sandbox/mirror-writes.ts	decision	open			Added after #1438. No model yet: the per-account queue of sandbox row writes, its lanes, merging of upserts and the send timer remain.
 apps/core/src/harness/sandbox/platform-worker.ts	decision	open	Spec.Sandbox.instanceStep	formal/replay/sandbox.test.ts	Cached physical-id release race proved and replayed (G401); full reserve/claim/transport model open.
 apps/core/src/harness/sandbox/s3-mount.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/types.ts	glue	excluded			Executor and request/result types only; external provider isolation is A5.
@@ -74,8 +75,8 @@ apps/core/src/shared/sandbox-snapshot-builds.ts	decision	open			Whole-file model
 apps/core/src/shared/sandbox-sweeper.ts	decision	open	Spec.Sandbox.cleanupSystem		Abstract sweep of one machine, reached through a reservation or an orphaned mirror row (replayed by the sandbox cleanup vectors); lease/pages/deferral/clock completeness open.
 apps/core/src/shared/workspaces.ts	decision	open			Account-scoped loading and reservation key preimages read; full resolver and isolation model/proofs remain open (L403,L404).
 packages/convex/model/byeol.ts	adapter	open			Byeol admin API client; no model yet, covered by tests/workspaceFs.test.ts and the workspace-sharing verify case.
+packages/convex/model/platformSandboxes.ts	decision	open			Whether a sandbox instance row belongs on the project's Sandboxes list (Apply's own compile sandbox does not); no file-level model claimed.
 packages/convex/model/sandboxProviders.ts	decision	replayed	Spec.Sandbox.providers; capabilities; mountsWorkspace	formal/replay/sandbox.test.ts	All providers; constants compared as sets.
 packages/convex/model/sandboxRules.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 packages/convex/model/workspaceIsolation.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 packages/convex/model/workspaceRules.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
-apps/core/src/harness/sandbox/mirror-writes.ts	decision	open			Added after #1438. No model yet: the per-account queue of sandbox row writes, its lanes, merging of upserts and the send timer remain.

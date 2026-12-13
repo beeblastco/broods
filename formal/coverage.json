@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 20705,
+    "statements": 20875,
     "excluded": 620,
-    "verifiable": 20085,
-    "verified": 10730,
-    "byTwin": 9983,
-    "byReplay": 747,
-    "arms": 15059,
-    "armsVerified": 7711
+    "verifiable": 20255,
+    "verified": 10560,
+    "byTwin": 9788,
+    "byReplay": 772,
+    "arms": 15207,
+    "armsVerified": 7558
   },
-  "twins": 1966,
+  "twins": 1951,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -25,14 +25,10 @@
     "apps/cloudflare-sandbox/src/terminal-token.ts#signTerminalToken",
     "apps/cloudflare-sandbox/src/terminal-token.ts#timingSafeEqual",
     "apps/cloudflare-sandbox/src/terminal-token.ts#verifyTerminalToken",
-    "apps/cloudflare-worker/src/runtime.ts#Runtime.exec",
     "apps/cloudflare-worker/src/runtime.ts#capped",
     "apps/cloudflare-worker/src/runtime.ts#execResult",
     "apps/cloudflare-worker/src/runtime.ts#withPositionals",
     "apps/cloudflare-worker/src/vfs-state.ts#compressState",
-    "apps/cloudflare-worker/src/vfs-state.ts#decodeState",
-    "apps/cloudflare-worker/src/vfs-state.ts#emptyFs",
-    "apps/cloudflare-worker/src/vfs-state.ts#packState",
     "apps/cloudflare-worker/src/vfs-state.ts#samePacked",
     "apps/core/src/accounts/cleanup.ts#deleteAccountAttachments",
     "apps/core/src/accounts/cleanup.ts#deleteAccountBundles",
@@ -183,7 +179,6 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
-    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -552,7 +547,6 @@
     "apps/core/src/harness/sandbox/byeol-mount.ts#tokenPrefix",
     "apps/core/src/harness/sandbox/byeol-mount.ts#verifyByeolToken",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.getInstanceInfo",
-    "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.run",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#cloudflareConnection",
     "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.jobFinished",
     "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.jobLogs",
@@ -568,13 +562,13 @@
     "apps/core/src/harness/sandbox/daytona-executor.ts#idleExpirySeconds",
     "apps/core/src/harness/sandbox/daytona-executor.ts#isV0Gone",
     "apps/core/src/harness/sandbox/daytona-executor.ts#pulledImageName",
-    "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.release",
-    "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.run",
     "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.runBackground",
     "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.snapshot",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bApiOptions",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bBackgroundCommand",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bCreateOptions",
+    "apps/core/src/harness/sandbox/e2b-executor.ts#e2bExec",
+    "apps/core/src/harness/sandbox/e2b-executor.ts#e2bOutput",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bSpecs",
     "apps/core/src/harness/sandbox/harness-shell-process.ts#delay",
     "apps/core/src/harness/sandbox/harness-shell-process.ts#processFileStream",
@@ -1797,7 +1791,6 @@
     "packages/convex/model/clientError.ts#clientErrorResponse",
     "packages/convex/model/clientError.ts#isClientErrorCode",
     "packages/convex/model/configValues.ts#mergeConfigObjects",
-    "packages/convex/model/configValues.ts#mergeConfigValue",
     "packages/convex/model/configValues.ts#redactConfigSecrets",
     "packages/convex/model/configValues.ts#redactSecrets",
     "packages/convex/model/connections.ts#isConnectionType",
@@ -1903,13 +1896,8 @@
     "packages/convex/model/sandboxMounts.ts#findLaterSandboxMount",
     "packages/convex/model/sandboxMounts.ts#workspaceOnLaterSandbox",
     "packages/convex/model/sandboxProviders.ts#sandboxHoldsWorkspace",
-    "packages/convex/model/sandboxRules.ts#assertCustomOptions",
     "packages/convex/model/sandboxRules.ts#assertEnvVarsAndOptions",
-    "packages/convex/model/sandboxRules.ts#assertImage",
-    "packages/convex/model/sandboxRules.ts#assertNetworkEnforceable",
     "packages/convex/model/sandboxRules.ts#assertNoRetiredOptions",
-    "packages/convex/model/sandboxRules.ts#assertResourceLimits",
-    "packages/convex/model/sandboxRules.ts#assertStatelessProviderFields",
     "packages/convex/model/sandboxRules.ts#assertWorkerLifecycle",
     "packages/convex/model/sandboxRules.ts#browserSandboxRefusal",
     "packages/convex/model/sandboxRules.ts#buildNormalizedConfig",
@@ -1917,10 +1905,7 @@
     "packages/convex/model/sandboxRules.ts#normalizeNetwork",
     "packages/convex/model/sandboxRules.ts#normalizePersistentFields",
     "packages/convex/model/sandboxRules.ts#normalizeSandboxConfig",
-    "packages/convex/model/sandboxRules.ts#normalizeUpdateSandboxConfigInput",
-    "packages/convex/model/sandboxRules.ts#optionalString",
     "packages/convex/model/sandboxRules.ts#positiveIntegerEnv",
-    "packages/convex/model/sandboxRules.ts#requireString",
     "packages/convex/model/sandboxRules.ts#sandboxScope",
     "packages/convex/model/sandboxRules.ts#snapshotBootRefusal",
     "packages/convex/model/sandboxRules.ts#validateProviderOptions",
@@ -1998,14 +1983,14 @@
       "branch arms"
     ],
     ["access", "2258", "143", "2115", "56.9%", "1188", "16", "897/1579"],
-    ["agent", "4153", "147", "4006", "48.0%", "1815", "108", "1400/2955"],
-    ["channels", "3796", "2", "3794", "68.5%", "2436", "162", "1946/3154"],
-    ["config", "626", "0", "626", "86.4%", "485", "56", "375/519"],
-    ["hosted", "2331", "320", "2011", "44.8%", "758", "142", "587/1345"],
-    ["runs", "1780", "8", "1772", "39.2%", "635", "59", "478/1243"],
-    ["sandbox", "5669", "0", "5669", "49.2%", "2611", "178", "2010/4232"],
+    ["agent", "4155", "147", "4008", "48.0%", "1815", "108", "1402/2957"],
+    ["channels", "3813", "2", "3811", "68.2%", "2436", "162", "1946/3165"],
+    ["config", "626", "0", "626", "86.4%", "469", "72", "364/519"],
+    ["hosted", "2331", "320", "2011", "44.7%", "747", "151", "581/1345"],
+    ["runs", "1783", "8", "1775", "39.1%", "635", "59", "478/1243"],
+    ["sandbox", "5817", "0", "5817", "45.1%", "2443", "178", "1872/4367"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "20705", "620", "20085", "53.4%", "9983", "747", "7711/15059"]
+    ["all", "20875", "620", "20255", "52.1%", "9788", "772", "7558/15207"]
   ],
   "largestUnverified": [
     {
@@ -2022,7 +2007,7 @@
     },
     {
       "source": "apps/core/src/shared/convex/storage.ts#<unlisted>",
-      "count": 103
+      "count": 105
     },
     {
       "source": "apps/core/src/harness/handler.ts#runChannelTurns",
@@ -2033,16 +2018,16 @@
       "count": 89
     },
     {
+      "source": "apps/core/src/harness/tools/index.ts#createTools",
+      "count": 73
+    },
+    {
       "source": "apps/gateway/src/agent.ts#followExecution",
       "count": 71
     },
     {
       "source": "apps/gateway/src/observability.ts#fetchTempoBackfill",
       "count": 71
-    },
-    {
-      "source": "apps/core/src/harness/tools/index.ts#createTools",
-      "count": 67
     },
     {
       "source": "apps/core/src/harness/isolate/executor.ts#streamViaOneShot",
@@ -2073,12 +2058,12 @@
       "count": 47
     },
     {
-      "source": "apps/core/src/harness/sandbox/machine-executor.ts#claimSandbox",
+      "source": "apps/core/src/harness/continuation.ts#runParentPasses",
       "count": 47
     },
     {
-      "source": "apps/core/src/harness/continuation.ts#runParentPasses",
-      "count": 46
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#claimSandbox",
+      "count": 47
     },
     {
       "source": "apps/core/src/harness/handler.ts#directTurnResponse",
@@ -2217,6 +2202,10 @@
       "count": 29
     },
     {
+      "source": "apps/cloudflare-worker/src/vfs-state.ts#packState",
+      "count": 29
+    },
+    {
       "source": "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
       "count": 29
     },
@@ -2341,6 +2330,10 @@
       "count": 24
     },
     {
+      "source": "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.run",
+      "count": 24
+    },
+    {
       "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.run",
       "count": 24
     },
@@ -2378,6 +2371,10 @@
     },
     {
       "source": "apps/core/src/harness/mcp-tasks.ts#createTaskServer",
+      "count": 23
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.run",
       "count": 23
     },
     {
@@ -2441,11 +2438,11 @@
       "count": 21
     },
     {
-      "source": "apps/core/src/harness/tools/read.tool.ts#readTool",
+      "source": "apps/core/src/harness/sandbox/mirror-writes.ts#pump",
       "count": 21
     },
     {
-      "source": "apps/core/src/harness/sandbox/mirror-writes.ts#pump",
+      "source": "apps/core/src/harness/tools/read.tool.ts#readTool",
       "count": 21
     },
     {
@@ -2593,11 +2590,19 @@
       "count": 17
     },
     {
+      "source": "apps/core/src/shared/github-channel.ts#mintRepoToken",
+      "count": 17
+    },
+    {
       "source": "apps/core/src/harness/mcp/hosted.ts#sendBatch",
       "count": 17
     },
     {
       "source": "apps/cloudflare-sandbox/src/index.ts#Sandbox.exec",
+      "count": 17
+    },
+    {
+      "source": "apps/cloudflare-worker/src/runtime.ts#Runtime.exec",
       "count": 17
     },
     {
@@ -2741,11 +2746,11 @@
       "count": 15
     },
     {
-      "source": "apps/core/src/harness/sandbox/workdir-harness-driver.ts#WorkdirHarnessSession.constructor",
+      "source": "apps/core/src/harness/sandbox/mirror-writes.ts#enqueue",
       "count": 15
     },
     {
-      "source": "apps/core/src/harness/sandbox/mirror-writes.ts#enqueue",
+      "source": "apps/core/src/harness/sandbox/workdir-harness-driver.ts#WorkdirHarnessSession.constructor",
       "count": 15
     },
     {
@@ -2781,31 +2786,11 @@
       "count": 14
     },
     {
+      "source": "apps/cloudflare-worker/src/vfs-state.ts#decodeState",
+      "count": 14
+    },
+    {
       "source": "apps/core/src/harness/sandbox/byeol-mount.ts#withDrain",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/byeol-mount.ts#workspaceDisk",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#HarnessShellProcess.start",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#raceWithAbort",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/machine-executor.ts#MachineSandboxExecutor.run",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.runBackground",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/tools/filesystem-utils.ts#diskGlob",
       "count": 14
     }
   ]
