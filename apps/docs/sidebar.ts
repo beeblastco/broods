@@ -56,6 +56,11 @@ const sidebars: SidebarsConfig = {
         { type: "doc", id: "guides/workspaces", label: "Workspaces" },
         {
           type: "doc",
+          id: "guides/agent-frameworks",
+          label: "Other agent frameworks",
+        },
+        {
+          type: "doc",
           id: "guides/memory-and-sessions",
           label: "Memory and sessions",
         },

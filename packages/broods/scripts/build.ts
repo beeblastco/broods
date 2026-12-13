@@ -19,6 +19,7 @@ const builds = [
       "src/index.ts",
       "src/account.ts",
       "src/mcp-tools.ts",
+      "src/tools.ts",
       "src/cli/index.ts",
     ],
     outdir: "dist",
@@ -28,7 +29,12 @@ const builds = [
   // For `require("broods")`; the CLI stays ESM.
   await Bun.build({
     ...shared,
-    entrypoints: ["src/index.ts", "src/account.ts", "src/mcp-tools.ts"],
+    entrypoints: [
+      "src/index.ts",
+      "src/account.ts",
+      "src/mcp-tools.ts",
+      "src/tools.ts",
+    ],
     outdir: "dist/cjs",
     format: "cjs",
     naming: "[name].cjs",

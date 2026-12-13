@@ -56,6 +56,11 @@
       "types": "./dist/mcp-tools.d.ts",
       "import": "./dist/mcp-tools.js",
       "require": "./dist/cjs/mcp-tools.cjs"
+    },
+    "./tools": {
+      "types": "./dist/tools.d.ts",
+      "import": "./dist/tools.js",
+      "require": "./dist/cjs/tools.cjs"
     }
   },
   "scripts": {
