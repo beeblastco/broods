@@ -1,6 +1,8 @@
 import { v } from "convex/values";
-import { internalQuery } from "../_generated/server";
+import { internalQuery, query } from "../_generated/server";
+import { authKit } from "../auth";
 import { orgIdOf } from "../model/ownership/org";
+import { getProjectForRole } from "../model/ownership/project";
 import { resolveProject } from "../model/projectScope";
 import {
   RESOURCES,
@@ -44,6 +46,36 @@ const resourceUsageValidator = v.object({
       days: v.array(v.object({ day: v.string(), ...resourceAmountsFields })),
     }),
   ),
+});
+
+const MONTH = /^\d{4}-\d{2}$/;
+
+/** The dashboard's Resources tab and Billing ledger: one calendar month, to a signed-in member. */
+export const forMonth = query({
+  args: { projectId: v.id("projects"), month: v.string() },
+  returns: v.union(resourceUsageValidator, v.null()),
+  handler: async (ctx, args): Promise<ResourceUsage | null> => {
+    const user = await authKit.getAuthUser(ctx);
+    if (!user) throw new Error("User not found or not authenticated");
+    const project = MONTH.test(args.month)
+      ? await getProjectForRole(ctx, user.id, args.projectId)
+      : null;
+    if (!project) return null;
+    const account = await ctx.db
+      .query("accounts")
+      .withIndex("by_orgId", (q) => q.eq("orgId", project.orgId))
+      .unique();
+
+    return account
+      ? await resourceUsage(
+          ctx,
+          project,
+          account._id,
+          { from: `${args.month}-01`, to: `${args.month}-31` },
+          {},
+        )
+      : null;
+  },
 });
 
 /** `GET /v1/usage?view=resources`: the route has already checked the caller and the dates. */

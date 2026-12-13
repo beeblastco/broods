@@ -304,6 +304,54 @@ export declare const api: {
         }>
       >;
     };
+    resourceUsage: {
+      forMonth: FunctionReference<
+        "query",
+        "public",
+        { month: string; projectId: Id<"projects"> },
+        {
+          from: string;
+          project: string;
+          rows: Array<{
+            agent: { deleted: boolean; id: string; name: string } | null;
+            days: Array<{
+              day: string;
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            }>;
+            service: {
+              deleted: boolean;
+              id: string;
+              kind: "sandbox" | "mcp" | "workspace";
+              name: string;
+            } | null;
+            shared: boolean;
+            totals: {
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            };
+          }>;
+          to: string;
+          totals: {
+            egressGb: number;
+            hostedMcpHours: number;
+            hostedMcpRequests: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
+          trackedFrom: string | null;
+        } | null
+      >;
+    };
     storageTrust: {
       getForActiveOrg: FunctionReference<
         "mutation",
