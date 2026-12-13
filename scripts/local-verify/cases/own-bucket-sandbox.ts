@@ -11,7 +11,11 @@ export async function ownBucketSandbox(context: VerifyContext): Promise<void> {
   const key = `own-bucket-${context.runId}`;
   const sandbox = await context.account.createSandbox({
     name: key,
-    config: { provider: "e2b", network: { mode: "allow-all" } },
+    config: {
+      provider: "custom",
+      network: { mode: "allow-all" },
+      options: { endpoint: "https://exec.example.com" },
+    },
   });
   const workspace = await context.account.createWorkspace({
     name: key,
@@ -37,7 +41,7 @@ export async function ownBucketSandbox(context: VerifyContext): Promise<void> {
     },
   });
   const status = await context.measure(
-    "own bucket on an e2b run",
+    "own bucket on a custom-server run",
     (): Promise<AsyncStatus> =>
       runToTerminal(context, {
         agentId: agentId,
@@ -46,11 +50,11 @@ export async function ownBucketSandbox(context: VerifyContext): Promise<void> {
         text: "Say OK.",
       }),
   );
-  // e2b runs no `byeol mount`, so an e2b sandbox holds no workspace.
+  // A custom server runs no `byeol mount`, so it holds no workspace.
   assertStep(
-    "an own-bucket workspace on an e2b sandbox is refused with the hint",
+    "an own-bucket workspace on a custom sandbox is refused with the hint",
     status.status === "failed" &&
-      (status.error ?? "").includes('Workspace "byo" cannot run on a e2b') &&
+      (status.error ?? "").includes('Workspace "byo" cannot run on a custom') &&
       (status.error ?? "").includes(WORKSPACE_SANDBOX_HINT),
     JSON.stringify(status),
   );
