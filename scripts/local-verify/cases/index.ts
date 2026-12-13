@@ -71,6 +71,7 @@ import { workspaceStatus } from "./workspace-status.ts";
 import { workspaceDurability } from "./workspace-durability.ts";
 import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
 import { agentSignup } from "./agent-signup.ts";
+import { eveProvider } from "./eve-provider.ts";
 import { workspaceExec } from "./workspace-exec.ts";
 import { gitCommitApi } from "./git-commit-api.ts";
 import { gitFork } from "./git-fork.ts";
@@ -165,6 +166,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceToolsCase,
   workspaceSqliteCase,
   workspaceExec,
+  eveProvider,
   workspaceMountToken,
   gitHosting,
   gitCommitApi,
