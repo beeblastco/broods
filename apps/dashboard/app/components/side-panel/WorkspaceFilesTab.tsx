@@ -824,7 +824,7 @@ export function WorkspaceFilesView({
         onLayoutChanged={split.onLayoutChanged}
       >
         <ResizablePanel id="files-tree" minSize={88}>
-          <div className="h-full overflow-y-auto">
+          <div className="h-full fade-block overflow-y-auto">
             {files === undefined ? (
               <div className="flex items-center justify-center py-10">
                 <span className="text-sm text-muted-foreground">Loading…</span>

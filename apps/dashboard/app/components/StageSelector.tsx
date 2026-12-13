@@ -192,7 +192,7 @@ export function StageSelector(): React.JSX.Element | null {
             <DropdownMenuLabel>Stages</DropdownMenuLabel>
             <DropdownMenuSeparator />
 
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 fade-block overflow-y-auto">
               {stages.map((stage: Doc<"stages">) => (
                 <DropdownMenuItem
                   key={stage._id}

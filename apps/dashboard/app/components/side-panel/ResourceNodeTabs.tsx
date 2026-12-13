@@ -88,7 +88,7 @@ export function ResourceConfigTab({
       : SANDBOX_DEFAULT_CONFIG;
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       <BranchEditor
         title={nodeType === "workspace" ? "Workspace Config" : "Sandbox Config"}
         value={data.config ?? fallback}
@@ -289,7 +289,7 @@ export function SandboxResourceDetailsTab({
   managedByCode?: boolean;
 }): React.JSX.Element {
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       <ResourceNameFields
         editName={editName}
         setEditName={setEditName}
@@ -365,7 +365,7 @@ export function WorkspaceResourceDetailsTab({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       <ResourceNameFields
         editName={editName}
         setEditName={setEditName}
