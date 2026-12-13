@@ -441,6 +441,21 @@ export interface RotateSecretResult {
  * `externalId` is per account and sent on every AssumeRole; it is never set in config.
  * `principalArn` and `trustPolicy` are absent on a deployment with no AWS.
  */
+/** The owner's own login sees the seat pool; any other caller sees only the plan's status. */
+export type AccountBilling =
+  | {
+      kind: "owner";
+      seats: number;
+      developers: number;
+      subscription: {
+        status: string;
+        /** Unix seconds, as Stripe sends it. */
+        currentPeriodEnd: number;
+        cancelAtPeriodEnd: boolean;
+      } | null;
+    }
+  | { kind: "member"; status: string | null };
+
 export interface StorageTrust {
   externalId: string;
   principalArn?: string;
@@ -762,6 +777,15 @@ export class BroodsAccountClient {
       );
 
     return result.account;
+  }
+
+  async getBilling(): Promise<AccountBilling> {
+    const path = "/v1/account/billing";
+    const result = await this.request<{ billing: AccountBilling }>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "No organization");
+
+    return result.billing;
   }
 
   async getStorageTrust(): Promise<StorageTrust> {

@@ -2,6 +2,7 @@ import { StripeSubscriptions } from "@convex-dev/stripe";
 import { v, type Infer } from "convex/values";
 import Stripe from "stripe";
 import { components, internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
 import {
   action,
   internalAction,
@@ -9,6 +10,7 @@ import {
   internalQuery,
   query,
   type ActionCtx,
+  type QueryCtx,
 } from "./_generated/server";
 import { authKit } from "./auth";
 import { ClientError } from "./model/clientError";
@@ -22,7 +24,11 @@ import {
   seatsOf,
   syncUserPlan,
 } from "./model/orgBilling";
-import { getActiveOrgForUser, userByAuthId } from "./model/ownership/org";
+import {
+  getActiveOrgForUser,
+  orgIdOf,
+  userByAuthId,
+} from "./model/ownership/org";
 import { planValidator } from "./schema";
 
 // Each customer deleted within 24 hours of its creation costs one attempt.
@@ -140,57 +146,53 @@ export const createPortalSession = action({
   },
 });
 
+const billingInfoValidator = v.union(
+  v.object({
+    kind: v.literal("owner"),
+    seats: v.number(),
+    developers: v.number(),
+    subscription: v.union(
+      v.null(),
+      v.object({
+        status: v.string(),
+        currentPeriodEnd: v.number(),
+        cancelAtPeriodEnd: v.boolean(),
+      }),
+    ),
+  }),
+  v.object({
+    kind: v.literal("member"),
+    status: v.union(v.null(), v.string()),
+  }),
+);
+
+type BillingInfo = Infer<typeof billingInfoValidator>;
+
 export const getBillingInfo = query({
   args: {},
-  returns: v.union(
-    v.null(),
-    v.object({
-      kind: v.literal("owner"),
-      seats: v.number(),
-      developers: v.number(),
-      subscription: v.union(
-        v.null(),
-        v.object({
-          status: v.string(),
-          currentPeriodEnd: v.number(),
-          cancelAtPeriodEnd: v.boolean(),
-        }),
-      ),
-    }),
-    v.object({
-      kind: v.literal("member"),
-      status: v.union(v.null(), v.string()),
-    }),
-  ),
-  handler: async (ctx) => {
+  returns: v.union(v.null(), billingInfoValidator),
+  handler: async (ctx): Promise<BillingInfo | null> => {
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) return null;
     const user = await userByAuthId(ctx, authUser.id);
     const org = user ? await getActiveOrgForUser(ctx, user._id) : null;
     if (!org) return null;
 
-    const subs = await ctx.runQuery(
-      components.stripe.public.listSubscriptionsByUserId,
-      { userId: org.ownerAuthId },
-    );
-    const live = currentOf(subs);
-    // A member sees only the status; the owner's orgs, developers and period stay private.
-    if (org.ownerAuthId !== authUser.id) {
-      return { kind: "member" as const, status: live?.status ?? null };
-    }
+    return await billingInfo(ctx, org, authUser.id);
+  },
+});
 
-    return {
-      kind: "owner" as const,
-      seats: seatsOf(subs),
-      developers: (await developersOf(ctx, org.ownerAuthId)).size,
-      subscription: live
-        ? {
-            status: live.status,
-            currentPeriodEnd: live.currentPeriodEnd,
-            cancelAtPeriodEnd: live.cancelAtPeriodEnd,
-          }
-        : null,
-    };
+/** The dashboard's billing view for an API caller: only the owner's own login sees the detail. */
+export const billingForAccount = internalQuery({
+  args: { accountId: v.id("accounts"), authId: v.optional(v.string()) },
+  returns: v.union(v.null(), billingInfoValidator),
+  handler: async (ctx, args): Promise<BillingInfo | null> => {
+    const account = await ctx.db.get(args.accountId);
+    const orgId = account ? orgIdOf(ctx, account) : null;
+    const org = orgId ? await ctx.db.get(orgId) : null;
+    if (!org) return null;
+
+    return await billingInfo(ctx, org, args.authId);
   },
 });
 
@@ -597,4 +599,33 @@ function safeDashboardUrl(value: string, label: string): string {
   }
 
   return url.toString();
+}
+
+async function billingInfo(
+  ctx: QueryCtx,
+  org: Doc<"orgs">,
+  authId: string | undefined,
+): Promise<BillingInfo> {
+  const subs = await ctx.runQuery(
+    components.stripe.public.listSubscriptionsByUserId,
+    { userId: org.ownerAuthId },
+  );
+  const live = currentOf(subs);
+  // A member sees only the status; the owner's orgs, developers and period stay private.
+  if (org.ownerAuthId !== authId) {
+    return { kind: "member", status: live?.status ?? null };
+  }
+
+  return {
+    kind: "owner",
+    seats: seatsOf(subs),
+    developers: (await developersOf(ctx, org.ownerAuthId)).size,
+    subscription: live
+      ? {
+          status: live.status,
+          currentPeriodEnd: live.currentPeriodEnd,
+          cancelAtPeriodEnd: live.cancelAtPeriodEnd,
+        }
+      : null,
+  };
 }

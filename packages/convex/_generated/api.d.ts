@@ -9362,6 +9362,23 @@ export declare const internal: {
       },
       null
     >;
+    billingForAccount: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; authId?: string },
+      | null
+      | {
+          developers: number;
+          kind: "owner";
+          seats: number;
+          subscription: null | {
+            cancelAtPeriodEnd: boolean;
+            currentPeriodEnd: number;
+            status: string;
+          };
+        }
+      | { kind: "member"; status: null | string }
+    >;
     cancelUserSubscriptionsInternal: FunctionReference<
       "action",
       "internal",

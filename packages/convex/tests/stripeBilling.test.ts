@@ -923,6 +923,57 @@ describe("seat pool", () => {
     expect(await t.query(api.stripe.listSeatHolders, {})).toEqual([]);
   });
 
+  test("GET /v1/account/billing matches the dashboard: the owner's login sees the pool, a member's only the status", async () => {
+    vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+    const t = billingTest();
+    await seedPayer(t);
+    await sendEvent(
+      t,
+      "customer.subscription.created",
+      subscription("active", SUBSCRIPTION_ID, 3),
+    );
+    await addMember(t, "auth_member", "member@example.com");
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      const accountId = await ctx.db.insert("accounts", {
+        orgId: payerOrgId,
+        username: "payer-org",
+        secretHash: createHash("sha256").update("bask_payer").digest("hex"),
+        status: "active",
+        createdAt: now,
+        updatedAt: now,
+      });
+      for (const authId of [AUTH_ID, "auth_member"])
+        await ctx.db.insert("cliTokens", {
+          tokenHash: createHash("sha256")
+            .update(`bcli_${authId}`)
+            .digest("hex"),
+          authId: authId,
+          orgId: payerOrgId,
+          accountId: accountId,
+          status: "active",
+          expiresAt: now + 60_000,
+          createdAt: now,
+        });
+    });
+    const billing = async (token: string): Promise<unknown> =>
+      await (
+        await t.fetch("/v1/account/billing", {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).json();
+
+    expect(await billing(`bcli_${AUTH_ID}`)).toMatchObject({
+      billing: { kind: "owner", seats: 4, developers: 1 },
+    });
+    expect(await billing("bcli_auth_member")).toEqual({
+      billing: { kind: "member", status: "active" },
+    });
+    expect(await billing("bask_payer")).toEqual({
+      billing: { kind: "member", status: "active" },
+    });
+  });
+
   test("once the owner cancels, a developer seated in one org cannot join another", async () => {
     vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
     const t = billingTest();

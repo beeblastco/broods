@@ -4,6 +4,7 @@ import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   BroodsAccountClient,
+  type AccountBilling,
   type ApiPolicyAction,
   type CreateMcpInput,
   type SkillUploadInput,
@@ -760,6 +761,20 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
             ...(username === undefined ? {} : { username: username }),
             ...(description === undefined ? {} : { description: description }),
           }),
+      ),
+  );
+
+  server.registerTool(
+    "get-billing",
+    {
+      description:
+        "The organization's plan status, as the dashboard's Billing tab shows it. Only the owner's own login sees seats, developers and the billing period.",
+      annotations: READ_ONLY,
+      inputSchema: {},
+    },
+    async (): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<AccountBilling> => await client.getBilling(),
       ),
   );
 

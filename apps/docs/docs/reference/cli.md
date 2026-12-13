@@ -452,6 +452,14 @@ broods keys revoke <keyId>
 
 Without `--actions`, `create` mints a key that starts and reads its own runs on the current stage, over `/mcp` and `/v1/runs`, and nothing else. With `--actions` (API actions like `agents:read,workspaces:write`) the key may do only those, account-wide unless `--project` and `--stage` pin it. `--expires` defaults to `30d` and goes up to `365d`. The key prints once. `list` shows each key's hint, actions, stage and last use; `list` and `revoke` print JSON when piped.
 
+## billing
+
+Shows the organization's plan status, as the dashboard's Billing tab does. Only the owner's own `broods login` sees seats, developers and the billing period; anyone else sees the status. Change the plan or the card in the dashboard.
+
+```bash
+broods billing [--output json|text]
+```
+
 ## stream
 
 Live-tails logs for the whole project and stage until Ctrl+C. No backfill.
@@ -565,7 +573,7 @@ Serves the account config plane to a coding agent over MCP on stdio. Start it fr
 claude mcp add broods -- broods mcp
 ```
 
-Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `list-sandbox-instances` lists live reservations, and `sandbox-action` runs a command on one, refreshes, suspends, resumes, terminates, snapshots it or opens a terminal. `account-key` lists, mints and revokes scoped keys. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
+Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `list-sandbox-instances` lists live reservations, and `sandbox-action` runs a command on one, refreshes, suspends, resumes, terminates, snapshots it or opens a terminal. `account-key` lists, mints and revokes scoped keys, and `get-billing` reads the plan status. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
 With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project.
 

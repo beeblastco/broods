@@ -1405,6 +1405,56 @@ paths:
         "404":
           description: No such key in this account
 
+  /v1/account/billing:
+    get:
+      tags:
+        - Accounts
+      summary: Read billing
+      description: >-
+        The organization's plan status, as the dashboard's Billing tab shows
+        it. Only the organization owner's own CLI login sees the seat pool,
+        developers and billing period (`kind: owner`); the account key, other
+        members' logins, scoped keys and role sessions see only the status
+        (`kind: member`). Scoped keys and role sessions need read access to the
+        account. Plan and card changes stay in the dashboard.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The billing view
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [billing]
+                properties:
+                  billing:
+                    oneOf:
+                      - type: object
+                        required: [kind, seats, developers, subscription]
+                        properties:
+                          kind: { type: string, enum: [owner] }
+                          seats: { type: integer }
+                          developers: { type: integer }
+                          subscription:
+                            type: object
+                            nullable: true
+                            required:
+                              [status, currentPeriodEnd, cancelAtPeriodEnd]
+                            properties:
+                              status: { type: string }
+                              currentPeriodEnd:
+                                type: integer
+                                description: Unix seconds.
+                              cancelAtPeriodEnd: { type: boolean }
+                      - type: object
+                        required: [kind, status]
+                        properties:
+                          kind: { type: string, enum: [member] }
+                          status: { type: string, nullable: true }
+        "404":
+          description: The account belongs to no organization
+
   /v1/account/storage-trust:
     get:
       tags:

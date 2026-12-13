@@ -195,6 +195,11 @@ http.route({
   handler: configHttp,
 });
 http.route({
+  path: "/v1/account/billing",
+  method: "GET",
+  handler: configHttp,
+});
+http.route({
   path: "/v1/account/assume-role",
   method: "POST",
   handler: configHttp,

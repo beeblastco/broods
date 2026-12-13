@@ -39,6 +39,7 @@ type AccountHttpRoute =
   | { kind: "selfStorageTrust" }
   | { kind: "selfKeys" }
   | { kind: "selfKey"; keyId: string }
+  | { kind: "selfBilling" }
   | { kind: "adminList" }
   | { kind: "adminRecord"; accountId: string }
   | { kind: "adminRotate"; accountId: string }
@@ -99,7 +100,8 @@ export async function handleAccountRoute(
     route.kind === "selfRotate" ||
     route.kind === "selfStorageTrust" ||
     route.kind === "selfKeys" ||
-    route.kind === "selfKey"
+    route.kind === "selfKey" ||
+    route.kind === "selfBilling"
   )
     return await handleSelfAccountRoute(ctx, req, route);
 
@@ -156,7 +158,13 @@ async function handleSelfAccountRoute(
   route: Extract<
     AccountHttpRoute,
     {
-      kind: "self" | "selfRotate" | "selfStorageTrust" | "selfKeys" | "selfKey";
+      kind:
+        | "self"
+        | "selfRotate"
+        | "selfStorageTrust"
+        | "selfKeys"
+        | "selfKey"
+        | "selfBilling";
     }
   >,
 ): Promise<Response> {
@@ -203,6 +211,21 @@ async function handleSelfAccountRoute(
     return methodNotAllowed(["GET", "PATCH"]);
   }
 
+  if (route.kind === "selfBilling") {
+    if (req.method !== "GET") return methodNotAllowed(["GET"]);
+    const billing = await ctx.runQuery(internal.stripe.billingForAccount, {
+      accountId: account._id,
+      authId:
+        accountAuth.kind === "account"
+          ? accountAuth.cliLogin?.authId
+          : undefined,
+    });
+
+    return billing
+      ? json({ billing: billing })
+      : jsonError(404, "This account has no organization");
+  }
+
   if (route.kind === "selfStorageTrust") {
     if (req.method !== "GET") return methodNotAllowed(["GET"]);
     const trust: StorageTrust = await ctx.runMutation(
@@ -225,6 +248,7 @@ export function parseAccountRoute(pathname: string): AccountHttpRoute | null {
   if (pathname === "/v1/account/storage-trust")
     return { kind: "selfStorageTrust" };
   if (pathname === "/v1/account/keys") return { kind: "selfKeys" };
+  if (pathname === "/v1/account/billing") return { kind: "selfBilling" };
   const key = pathname.match(/^\/v1\/account\/keys\/([^/]+)$/);
   if (key?.[1]) return { kind: "selfKey", keyId: decodeURIComponent(key[1]) };
   if (pathname === "/v1/accounts") return { kind: "adminList" };

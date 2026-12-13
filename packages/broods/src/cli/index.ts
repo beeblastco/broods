@@ -132,9 +132,11 @@ import {
   type HelpContext,
 } from "./output.ts";
 import {
+  BILLING_HELP,
   KEYS_HELP,
   KEYS_VERBS,
   accountClient,
+  billingCommand,
   keysCommand,
 } from "./account.ts";
 import {
@@ -177,7 +179,7 @@ const COMMAND_GROUPS = `Commands
   Ship      deploy  env  stage  github
   Resources workspace  sandbox
   Inspect   agent  runs  trace  audit  usage  whoami
-  Account   login  logout  connect  disconnect  org  project  keys
+  Account   login  logout  connect  disconnect  org  project  keys  billing
   Tools     init  machine  mcp  update  completion`;
 // Verbs shell completion offers after each command; the rest take free arguments.
 const COMMAND_VERBS: Record<string, readonly string[]> = {
@@ -225,6 +227,7 @@ Subcommands:
   get <name>           Show an agent's model, sandboxes, workspaces, tools and channels
 
 ${GLOBAL_OPTIONS}`,
+  billing: BILLING_HELP,
   completion: COMPLETION_HELP,
   connect: `Usage: broods connect [type]
 
@@ -682,6 +685,10 @@ async function main(): Promise<void> {
       return;
     case "keys":
       await keysCommand(args);
+
+      return;
+    case "billing":
+      await billingCommand(args);
 
       return;
     case "machine":

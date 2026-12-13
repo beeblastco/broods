@@ -34,6 +34,30 @@ Options:
 
 ${GLOBAL_OPTIONS}`;
 export const KEYS_VERBS = ["create", "list", "revoke"] as const;
+export const BILLING_HELP = `Usage: broods billing [--output json|text]
+
+Shows the organization's plan status, as the dashboard's Billing tab does. Only
+the owner's own login sees seats, developers and the billing period. Change the
+plan or the card in the dashboard.
+
+${GLOBAL_OPTIONS}`;
+
+export async function billingCommand(args: string[]): Promise<void> {
+  const billing = await (await accountClient(args)).getBilling();
+  const text =
+    billing.kind === "member"
+      ? `Plan status: ${billing.status ?? "no subscription"}`
+      : [
+          `Plan status: ${billing.subscription?.status ?? "no subscription"}`,
+          `Seats: ${billing.developers} of ${billing.seats} used`,
+          ...(billing.subscription
+            ? [
+                `${billing.subscription.cancelAtPeriodEnd ? "Ends" : "Renews"} ${new Date(billing.subscription.currentPeriodEnd * 1000).toISOString().slice(0, 10)}`,
+              ]
+            : []),
+        ].join("\n");
+  printResult(args, { billing: billing }, text);
+}
 
 // The config-plane client for the `broods login` session, or BROODS_TOKEN when set.
 export async function accountClient(
