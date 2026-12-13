@@ -13,6 +13,10 @@ import {
   type SkillManifestConfig,
 } from "./manifest.ts";
 import { snapshotResource } from "../../convex/model/manifestSnapshot.ts";
+import type {
+  StageDeployChange,
+  StageDeployInfo,
+} from "../../convex/model/stageDeploy.ts";
 import type { StageSource } from "../../convex/model/stageSource.ts";
 import { stableJson } from "../../convex/model/objects.ts";
 import { MAX_CLI_SKILL_SYNC_BYTES } from "../../convex/model/skillLimits.ts";
@@ -32,6 +36,8 @@ export interface RemoteManifestResponse {
   revision?: number;
   /** sha256 of the stage's manifest as `broods diff` compares it. */
   manifestHash?: string;
+  /** This deploy's number in the stage's history, when the sync was a deploy. */
+  deployNumber?: number;
   /** The stored source revision the stage now runs, when the sync carried source. */
   sourceRevision?: number;
   warnings?: { missingPolicies?: string[]; reservedResources?: string[] };
@@ -176,6 +182,42 @@ export interface CliGitHubLinkInput {
   developmentBranch?: string | null;
 }
 
+export interface CliHandChange {
+  change: "added" | "changed" | "removed";
+  kind: "agent" | "sandbox" | "workspace";
+  name: string;
+  /** Who made it: a person's name, or `dashboard` / `API` when none is recorded. */
+  by: string;
+  at: number;
+}
+
+/** One `broods deploy`, Apply or CI deploy of a stage. */
+export interface CliStageDeploy {
+  id: string;
+  number: number;
+  /** `live` is the newest deploy that worked; a `failed` one lists what it changed first. */
+  status: "live" | "replaced" | "failed";
+  /** Where it ran: a laptop (`cli`), the dashboard's Apply, or CI (`github`). */
+  origin: "cli" | "apply" | "github";
+  by: string;
+  title?: string;
+  commitSha?: string;
+  branch?: string;
+  /** The checkout had uncommitted changes. */
+  dirty?: boolean;
+  error?: string;
+  changes: StageDeployChange[];
+  createdAt: number;
+}
+
+export interface CliHandChanges {
+  /** When the stage last took a sync; `null` when it never has. */
+  syncedAt: number | null;
+  changes: CliHandChange[];
+  /** Set when the list may miss changes: too many records since the last sync, or too old. */
+  unchecked: "busy" | "old" | null;
+}
+
 /** A stored environment variable as listed by the CLI (name only; value is write-only). */
 export interface CliEnvVar {
   name: string;
@@ -227,6 +269,7 @@ export class BroodsSyncClient {
     rotateRuntimeKey = false,
     revision?: number,
     source?: StageSource,
+    deploy?: StageDeployInfo,
   ): Promise<RemoteManifestResponse> {
     const bundled = await this.externalizeLargeMcpBundles(manifest);
     const put = async (uploaded: CliManifest): Promise<Response> =>
@@ -243,6 +286,7 @@ export class BroodsSyncClient {
             rotateRuntimeKey: rotateRuntimeKey,
             ...(revision !== undefined ? { revision: revision } : {}),
             ...(source ? { source: source } : {}),
+            ...(deploy ? { deploy: deploy } : {}),
           }),
         },
         // A sync deploys MCP bundles and can hold the connection for minutes.
@@ -519,6 +563,37 @@ export class BroodsSyncClient {
     await assertOk(response, "Remove environment variable failed");
   }
 
+  /** The stage's deploys, newest first; empty on an older server. */
+  async listDeploys(project: string, stage: string): Promise<CliStageDeploy[]> {
+    const response = await this.request(project, stage, "/deploys", {
+      method: "GET",
+    });
+    if (response.status === 404) return [];
+    await assertOk(response, "List deploys failed");
+    const payload = (await response.json()) as { deploys?: CliStageDeploy[] };
+
+    return payload.deploys ?? [];
+  }
+
+  /** What people changed in the stage since its last sync; `null` on an older server. */
+  async handChanges(
+    project: string,
+    stage: string,
+  ): Promise<CliHandChanges | null> {
+    const response = await this.request(project, stage, "/hand-changes", {
+      method: "GET",
+    });
+    if (response.status === 404) return null;
+    await assertOk(response, "Read hand changes failed");
+    const payload = (await response.json()) as Partial<CliHandChanges>;
+
+    return {
+      syncedAt: payload.syncedAt ?? null,
+      changes: payload.changes ?? [],
+      unchecked: payload.unchecked ?? null,
+    };
+  }
+
   async getOnboarding(): Promise<CliOnboardingContext> {
     const response = await this.send(`${this.baseUrl}/v1/account/onboarding`, {
       method: "GET",
@@ -706,7 +781,7 @@ export class BroodsSyncClient {
     await this.github("DELETE", "/link", project);
   }
 
-  /** Page that installs the Broods GitHub App on another account; it returns to the dashboard. */
+  /** GitHub sign-in that connects accounts with the App, or its install page when none is new. */
   async githubConnect(): Promise<{ url: string }> {
     return await this.github<{ url: string }>("POST", "/connect");
   }

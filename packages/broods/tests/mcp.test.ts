@@ -121,6 +121,7 @@ test("a stored login alone serves only the org, project and stage tools", async 
   expect(await toolNames(client)).toEqual([
     "create-org",
     "create-stage",
+    "list-deploys",
     "list-orgs",
     "list-projects",
     "list-stages",
