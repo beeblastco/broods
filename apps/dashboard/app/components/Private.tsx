@@ -21,17 +21,23 @@ export function Private({
 // Unmounts when streamer mode turns off, so a value clicked open is blurred again next time.
 function Blurred({ children }: { children: ReactNode }): React.JSX.Element {
   const [shown, setShown] = useState(false);
+  // Shown stays shown, so its text can be selected and copied.
+  if (shown)
+    return (
+      <span data-private="" data-shown="">
+        {children}
+      </span>
+    );
 
   return (
     <button
       type="button"
       data-private=""
-      data-shown={shown ? "" : undefined}
-      title={shown ? undefined : "Click to show"}
+      title="Click to show"
       className="cursor-pointer text-left"
       onClick={(event): void => {
         event.stopPropagation();
-        setShown(!shown);
+        setShown(true);
       }}
     >
       {children}
