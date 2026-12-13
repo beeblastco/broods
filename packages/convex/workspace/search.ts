@@ -482,7 +482,7 @@ async function indexChanges(
       accountId: run.accountId,
       workspaceId: run.workspaceId,
       path: file.path,
-      stamp: file.stamp,
+      stamp: file.stamp ?? "",
       chunks: chunks.map((chunk, index) => ({
         ...chunk,
         ...(embeddings[index] ? { embedding: embeddings[index] } : {}),

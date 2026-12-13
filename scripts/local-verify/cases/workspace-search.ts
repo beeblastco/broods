@@ -189,7 +189,7 @@ function meaning(text: string): number[] {
       group >= 0
         ? group
         : MEANINGS.length +
-          ([...word].reduce((sum, char) => sum + char.charCodeAt(0), 0) %
+          ((word.length * 31 + word.charCodeAt(0)) %
             (DIMENSIONS - MEANINGS.length));
     vector[dimension]! += 1;
   }

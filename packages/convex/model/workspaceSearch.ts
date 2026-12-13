@@ -105,7 +105,9 @@ export function inSearchFolders(path: string, folders: string[]): boolean {
 export function searchableText(bytes: Uint8Array): string | null {
   if (bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)) return null;
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+      bytes,
+    );
   } catch {
     return null;
   }

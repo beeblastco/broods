@@ -59,8 +59,8 @@ export interface ByeolFile {
   executable: boolean;
   size: number;
   updatedAt: string;
-  /** Changes whenever the file does; not the version a conditional write names. */
-  stamp: string;
+  /** Changes whenever the file does, unlike a write's version; set by `entries`. */
+  stamp?: string;
 }
 
 /** A disk as an API caller sees it: what it holds, who writes it, what its bucket still lacks. */

@@ -168,7 +168,7 @@ function archiveServer(
   return state;
 }
 
-function tarGz(files: Record<string, string>): Uint8Array {
+function tarGz(files: Record<string, string>): Uint8Array<ArrayBuffer> {
   const dir = mkdtempSync(join(tmpdir(), "broods-source-"));
   try {
     for (const [path, text] of Object.entries(files)) {

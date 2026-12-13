@@ -96,7 +96,8 @@ test("vectors come back in input order, zero-padded to the index's dimensions", 
   expect(second?.slice(0, 2)).toEqual([0, 1]);
   expect(first).toHaveLength(WORKSPACE_SEARCH_DIMENSIONS);
   expect(fetch.mock.calls[0]?.[0]).toBe("http://embed.test/v1/embeddings");
-  expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+  const body = fetch.mock.calls[0]?.[1]?.body;
+  expect(typeof body === "string" ? JSON.parse(body) : body).toEqual({
     model: "small",
     input: ["a", "b"],
     dimensions: 2,
