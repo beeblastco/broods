@@ -436,7 +436,11 @@ function awsClient(access?: S3Access): AwsS3Client {
 
     return client;
   }
-  defaultClient ??= new AwsS3Client({ region: process.env.AWS_REGION });
+  const endpoint = optionalEnv("AWS_ENDPOINT_URL_S3");
+  defaultClient ??= new AwsS3Client({
+    region: process.env.AWS_REGION,
+    ...(endpoint ? { endpoint: endpoint, forcePathStyle: true } : {}),
+  });
 
   return defaultClient;
 }

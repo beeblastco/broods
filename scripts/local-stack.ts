@@ -36,6 +36,7 @@ import {
   type CrashCase,
 } from "./local-verify/crash-recovery.ts";
 import { runPerf } from "./local-verify/perf.ts";
+import { ensureBucket } from "./local-verify/s3.ts";
 import { modelTimeReport } from "./local-verify/model-time.ts";
 import {
   LOCAL_GITHUB_APP,
@@ -60,6 +61,7 @@ const MINIO_IMAGE =
 const MINIO_KEYS = { id: "broods-local", secret: "broods-local-secret" };
 // Where managed workspaces kept their files before Byeol, for the cutover import.
 const LEGACY_BUCKET = "broods-legacy";
+const SKILLS_BUCKET = "broods-skills";
 const HEALTH_TIMEOUT_MS = 60_000;
 const STATE_ROOT = join(homedir(), ".broods-local");
 interface InstancePorts {
@@ -344,6 +346,8 @@ async function up(
     });
   }
 
+  await minioImage;
+  await ensureMinioContainer(state);
   const deploymentEnv = deploymentEnvEntries(state);
   const deploymentEnvHash = createHash("sha256")
     .update(JSON.stringify(deploymentEnv))
@@ -380,8 +384,6 @@ async function up(
   }
   state.perf = perfMode;
   await measureStep(perf, "start core + gateway + edge", async () => {
-    await minioImage;
-    await ensureMinioContainer(state);
     startByeol(state);
     startCore(state);
     startGateway(state);
@@ -673,7 +675,8 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
     BROODS_ACCOUNT_MANAGE_URL: `http://host.docker.internal:${ports(state).core}`,
     BROODS_AUTH_PROVIDER: "self-host",
     BROODS_SESSION_JWKS: JSON.stringify({ keys: [publicJwk(signingKey)] }),
-    ...storageEnv(state),
+    // The minio port is published on loopback only, so the container reaches it on the bridge.
+    ...storageEnv(state, `http://${minioBridgeIp(state)}:9000`),
     BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
     BYEOL_URL: byeolUrl(state, "host.docker.internal"),
     // Better Auth's SSO redirects come back to the dashboard (`packages/convex/sso/auth.ts`).
@@ -983,7 +986,7 @@ function startCore(state: InstanceState): void {
       ALLOW_PRIVATE_WEBHOOK_URLS: "true",
       // Pinned over the shell's: the perf fake answers only this host; a gateway would bill.
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
-      ...storageEnv(state),
+      ...storageEnv(state, minioUrl(state)),
       BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
       BYEOL_MOUNT_ADDRESS: `127.0.0.1:${ports(state).byeolMount}`,
       // A deployment exposes its mount port only by choice; the local one is this host's own.
@@ -1276,12 +1279,7 @@ function verifyContext(
       webhookSecret: state.secrets.githubWebhook ?? "",
     },
     identityProviderPort: ports(state).identityProvider,
-    s3: {
-      endpoint: minioUrl(state),
-      accessKeyId: MINIO_KEYS.id,
-      secretAccessKey: MINIO_KEYS.secret,
-      legacyBucket: LEGACY_BUCKET,
-    },
+    s3: minioStore(state),
     serviceSecret: state.secrets.serviceAuth,
     stageTicketSecret: state.secrets.stageTicket,
   };
@@ -1429,19 +1427,45 @@ function currentInstanceId(): string {
   return `${basename}-${digest}`;
 }
 
-// Byeol reaches the store on loopback; Convex and core only hand it the endpoint and keys.
-function storageEnv(state: InstanceState): Record<string, string> {
+// Byeol reaches the legacy store on loopback; the caller reads skills at `s3Endpoint`.
+function storageEnv(
+  state: InstanceState,
+  s3Endpoint: string,
+): Record<string, string> {
   return {
     ALLOW_PRIVATE_STORAGE_ENDPOINTS: "true",
+    AWS_ACCESS_KEY_ID: MINIO_KEYS.id,
+    AWS_ENDPOINT_URL_S3: s3Endpoint,
+    AWS_REGION: "us-east-1",
+    AWS_SECRET_ACCESS_KEY: MINIO_KEYS.secret,
     LEGACY_WORKSPACE_BUCKET: LEGACY_BUCKET,
     LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID: MINIO_KEYS.id,
     LEGACY_WORKSPACE_BUCKET_ENDPOINT: minioUrl(state),
     LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY: MINIO_KEYS.secret,
+    SKILLS_BUCKET_NAME: SKILLS_BUCKET,
+  };
+}
+
+function minioStore(state: InstanceState): VerifyContext["s3"] {
+  return {
+    endpoint: minioUrl(state),
+    accessKeyId: MINIO_KEYS.id,
+    secretAccessKey: MINIO_KEYS.secret,
+    legacyBucket: LEGACY_BUCKET,
   };
 }
 
 function minioUrl(state: InstanceState): string {
   return `http://127.0.0.1:${ports(state).minio}`;
+}
+
+function minioBridgeIp(state: InstanceState): string {
+  return docker([
+    "inspect",
+    "-f",
+    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+    minioContainerName(state.instanceId),
+  ]).trim();
 }
 
 function minioContainerName(instanceId: string): string {
@@ -1471,6 +1495,7 @@ async function ensureMinioContainer(state: InstanceState): Promise<void> {
       ]);
   }
   await waitForHttp(`${minioUrl(state)}/minio/health/ready`, "minio");
+  await ensureBucket(minioStore(state), SKILLS_BUCKET);
 }
 
 function byeolUrl(state: InstanceState, host: string): string {
