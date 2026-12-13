@@ -900,6 +900,7 @@ test("a rule may scope only to the caller's own projects and stages", async (): 
         rules: [
           {
             ...rule,
+            resources: { toolNames: ["bash", "read"] },
             conditions: [
               {
                 attribute: "project.id",
@@ -914,6 +915,7 @@ test("a rule may scope only to the caller's own projects and stages", async (): 
   });
   const [stored] = await t.query(api.access.listPolicies, {});
   expect(stored?.rules.map((rule) => rule.scope)).toEqual(["organization"]);
+  expect(stored?.rules.map((rule) => rule.target)).toEqual(["bash, read"]);
 });
 
 test("a renamed role or policy keeps the names creating one allows", async (): Promise<void> => {

@@ -128,6 +128,7 @@ const ruleRowValidator = v.object({
   effect: v.union(v.literal("allow"), v.literal("deny")),
   permissions: v.array(v.string()),
   scope: v.string(),
+  target: v.optional(v.string()),
   condition: v.optional(v.string()),
 });
 
@@ -961,6 +962,7 @@ function policyRow(
       effect: rule.effect,
       permissions: rule.actions,
       scope: ruleScope(rule, names),
+      target: ruleTarget(rule),
       condition: ruleCondition(rule),
     })),
     permissions: [...new Set(rules.flatMap((rule) => rule.actions))],
@@ -1007,6 +1009,12 @@ function ruleCondition(rule: PolicyRule): string | undefined {
         `${condition.attribute} ${POLICY_CONDITION_OPERATORS.find((operator) => operator.value === condition.operator)?.label} ${String(condition.value)}`,
     )
     .join(", ");
+}
+
+function ruleTarget(rule: PolicyRule): string | undefined {
+  const targets = Object.values(rule.resources ?? {}).flat();
+
+  return targets.length > 0 ? targets.join(", ") : undefined;
 }
 
 function conditionValue(rule: PolicyRule, attribute: string): string | null {

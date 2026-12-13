@@ -101,6 +101,7 @@ export declare const api: {
           id: string;
           permissions: Array<string>;
           scope: string;
+          target?: string;
         }>;
         scope: string;
       }>
