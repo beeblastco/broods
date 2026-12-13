@@ -32,6 +32,18 @@ export function workspaceGuidanceEnabled(
   return config?.harness?.workspace?.enabled !== false;
 }
 
+export function workspaceCheckpointsEachTurn(
+  config: WorkspaceConfig | undefined,
+): boolean {
+  return config?.checkpoints?.eachTurn === true;
+}
+
+export function workspaceCheckpointTool(
+  config: WorkspaceConfig | undefined,
+): boolean {
+  return config?.checkpoints?.tool === true;
+}
+
 export function workspaceMemoryHarnessEnabled(
   config: WorkspaceConfig | undefined,
 ): boolean {

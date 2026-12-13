@@ -2841,6 +2841,16 @@ paths:
                       type: string
                       enum: [conversation, agent]
                       description: "How the workspace splits its files. `conversation` mounts a folder per channel partition, `agent` a folder per attached agent (its own sandbox and mount). Omit to share the workspace root."
+                    checkpoints:
+                      type: object
+                      description: Checkpoints taken from inside a run, each off by default. Refused on a workspace in your own bucket.
+                      properties:
+                        tool:
+                          type: boolean
+                          description: The agent gets a `workspace_checkpoint` tool.
+                        eachTurn:
+                          type: boolean
+                          description: A `turn-<UTC time>-<random>` checkpoint before each turn.
                     harness:
                       type: object
                       description: Named harness features, each defaulting to enabled. No top-level enabled flag.

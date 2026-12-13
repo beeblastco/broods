@@ -288,6 +288,22 @@ broods workspace fork docs before-refactor docs-experiment
 | MCP       | the `workspace-checkpoint` tool of `broods mcp`                                                                                                                       |
 | HTTP      | `/v1/workspaces/{id}/checkpoints`, see the [API reference](/api-reference)                                                                                            |
 
+### From inside a run
+
+Two workspace settings, both off by default, take checkpoints from the agent's side:
+
+```ts
+export const docs = defineWorkspace({
+  name: "docs",
+  checkpoints: { tool: true, eachTurn: true },
+});
+```
+
+- `tool` gives the agent a `workspace_checkpoint` tool that checkpoints the workspace now, under a name it picks or `agent-<UTC time>-<random>`. Restoring stays outside the run.
+- `eachTurn` checkpoints the workspace before each turn, as `turn-<UTC time>-<random>`, so every turn can be undone with a restore. A checkpoint that fails is logged and the turn goes on. Turn checkpoints are kept until you delete them.
+
+A workspace in your own bucket refuses both (400).
+
 Gotchas:
 
 - A restore works while sandboxes have the workspace mounted: they send their writes first and see the restored files within about a second. The list shows how many write now (`writers`).

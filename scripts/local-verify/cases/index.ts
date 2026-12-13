@@ -65,6 +65,7 @@ import { workspaceIsolation } from "./workspace-isolation.ts";
 import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
 import { workspaceSharing } from "./workspace-sharing.ts";
 import { workspaceTrash } from "./workspace-trash.ts";
+import { workspaceTurnCheckpoints } from "./workspace-turn-checkpoints.ts";
 
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
@@ -128,6 +129,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceSharing,
   workspaceCheckpoints,
   workspaceTrash,
+  workspaceTurnCheckpoints,
   workspaceRevoke,
   workspaceFull,
   orgSeatBilling,
