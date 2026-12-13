@@ -1,10 +1,12 @@
 "use client";
 
 import { useConvex } from "convex/react";
-import type {
-  FunctionArgs,
-  FunctionReference,
-  FunctionReturnType,
+import {
+  getFunctionName,
+  makeFunctionReference,
+  type FunctionArgs,
+  type FunctionReference,
+  type FunctionReturnType,
 } from "convex/server";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
@@ -21,12 +23,24 @@ export function useOptionalQuery<Query extends FunctionReference<"query">>(
 ): FunctionReturnType<Query> | undefined {
   const convex = useConvex();
   const key = args === "skip" ? null : JSON.stringify(args);
+  // `api.a.b` is a new object on every read, so the subscription is keyed by its name.
+  const name = getFunctionName(query);
   const watch = useMemo(
     () =>
       key === null
         ? null
-        : convex.watchQuery(query, JSON.parse(key) as FunctionArgs<Query>),
-    [convex, query, key],
+        : convex.watchQuery<
+            FunctionReference<
+              "query",
+              "public",
+              FunctionArgs<Query>,
+              FunctionReturnType<Query>
+            >
+          >(
+            makeFunctionReference(name),
+            JSON.parse(key) as FunctionArgs<Query>,
+          ),
+    [convex, name, key],
   );
   const subscribe = useCallback(
     (onChange: () => void) => watch?.onUpdate(onChange) ?? unsubscribed,

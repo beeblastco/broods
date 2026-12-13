@@ -1,7 +1,7 @@
 "use client";
 
 import { DataTableCell, DataTableSub } from "@/app/components/DataTable";
-import { RunStrip, runTotals, type RunHour } from "@/app/components/RunStrip";
+import { RunCount, RunStrip, type RunHour } from "@/app/components/RunStrip";
 import { StageDot } from "@/app/components/StageDot";
 import { Button } from "@/app/components/ui/button";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
@@ -29,7 +29,8 @@ export function ProjectRow({
   description?: string;
   href: string;
   stages: readonly RowStage[];
-  runs: readonly RunHour[];
+  /** Undefined until the counts have loaded. */
+  runs: readonly RunHour[] | undefined;
   runsSince: number;
   updated: string;
   canWrite: boolean;
@@ -50,7 +51,7 @@ export function ProjectRow({
           className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           {...handlers(href)}
         />
-        <div className="flex items-center gap-2 font-medium">
+        <div className="flex min-h-6 items-center gap-2 font-medium">
           <Folder className="size-4 shrink-0 text-muted-foreground" />
           {renaming ? (
             <InlineEdit
@@ -112,10 +113,14 @@ export function ProjectRow({
         </span>
       </DataTableCell>
       <DataTableCell muted className="tabular-nums">
-        {runs.length > 0 && (
+        {runs && (
           <span className="flex items-center gap-2">
-            <RunStrip hours={runs} since={runsSince} className="w-24" />
-            <span aria-hidden>{runTotals(runs).runs}</span>
+            <RunStrip
+              hours={runs}
+              since={runsSince}
+              className="pointer-events-none w-24"
+            />
+            <RunCount hours={runs} />
           </span>
         )}
       </DataTableCell>

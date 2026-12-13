@@ -271,7 +271,13 @@ function ProjectCardStandIn({
       description={`The ${initialName} project`}
       href={href}
       stages={NO_STAGES}
-      runs={initialName === "alpha" ? ALPHA_RUNS : NO_STAGES}
+      runs={
+        initialName === "alpha"
+          ? ALPHA_RUNS
+          : initialName === "beta"
+            ? NO_STAGES
+            : undefined
+      }
       runsSince={0}
       updated="2h"
       canWrite={canWrite}

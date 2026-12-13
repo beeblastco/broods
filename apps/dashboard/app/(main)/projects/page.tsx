@@ -31,7 +31,6 @@ import { useState } from "react";
 const NO_FIELDS: readonly never[] = [];
 const NO_PROJECTS: Doc<"projects">[] = [];
 const NO_STAGES: readonly never[] = [];
-const NO_RUNS: readonly never[] = [];
 
 export default function ProjectsPage(): React.JSX.Element {
   const { canWrite } = useOrgRole();
@@ -101,7 +100,7 @@ export default function ProjectsPage(): React.JSX.Element {
           <DataTableHeader>
             <tr>
               <DataTableHead>Project</DataTableHead>
-              <DataTableHead>Open a stage</DataTableHead>
+              <DataTableHead>Stages</DataTableHead>
               <DataTableHead>Runs, 24h</DataTableHead>
               <DataTableHead align="right">Updated</DataTableHead>
             </tr>
@@ -113,7 +112,7 @@ export default function ProjectsPage(): React.JSX.Element {
                 project={project}
                 runs={
                   projectRuns?.find((runs) => runs.projectId === project._id)
-                    ?.hours ?? NO_RUNS
+                    ?.hours
                 }
                 runsSince={runsSince}
                 updated={formatAge(project.updatedAt, now)}
@@ -142,7 +141,7 @@ function LiveProjectRow({
   onRename,
 }: {
   project: Doc<"projects">;
-  runs: readonly RunHour[];
+  runs: readonly RunHour[] | undefined;
   runsSince: number;
   updated: string;
   canWrite: boolean;

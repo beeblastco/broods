@@ -5,7 +5,7 @@ import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
 import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
-import { RunStrip, runTotals, type RunHour } from "@/app/components/RunStrip";
+import { RunCount, RunStrip, type RunHour } from "@/app/components/RunStrip";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { formatDateTime } from "@/app/lib/formatTime";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
@@ -293,24 +293,33 @@ export function BaseNode({
         </div>
       </div>
 
+      {runs && (
+        <div
+          data-slot="card-runs"
+          className={cn(
+            "mt-1.5 flex items-center gap-2 px-3 text-2xs text-muted-foreground tabular-nums",
+            runs.lastFinishedAt !== null && "cursor-help",
+          )}
+          title={
+            runs.lastFinishedAt === null
+              ? undefined
+              : `Last run ${formatDateTime(runs.lastFinishedAt)}`
+          }
+        >
+          <RunStrip
+            hours={runs.hours}
+            since={runs.since}
+            className="min-w-0 flex-1"
+          />
+          <RunCount hours={runs.hours} />
+        </div>
+      )}
+
       <div
         data-slot="card-status"
         className="mt-auto px-3 pt-2 pb-2.5 flex items-center gap-1.5"
       >
         {status && <NodeStatusLabel status={status} />}
-        {runs && runs.hours.length > 0 && (
-          <span
-            className="ml-auto flex shrink-0 cursor-help items-center gap-1.5 text-2xs text-muted-foreground tabular-nums"
-            title={
-              runs.lastFinishedAt === null
-                ? undefined
-                : `Last run ${formatDateTime(runs.lastFinishedAt)}`
-            }
-          >
-            <RunStrip hours={runs.hours} since={runs.since} className="w-10" />
-            <span aria-hidden>{runTotals(runs.hours).runs}</span>
-          </span>
-        )}
         {showNetwork && (
           <NetworkBadge nodeType={nodeType} on={isNetworkOn(nodeType, data)} />
         )}

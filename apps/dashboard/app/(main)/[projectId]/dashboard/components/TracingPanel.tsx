@@ -3352,19 +3352,20 @@ const TaskListRow = memo(function TaskListRow({
                 {agent}
               </span>
             )}
-            <span
-              className={cn(
-                "truncate",
-                cause && !waiting
-                  ? "max-w-1/3 min-w-0 text-destructive"
-                  : "shrink-0",
-                waiting
-                  ? "text-needs-input"
-                  : !cause &&
-                      "min-w-10 text-right text-muted-foreground tabular-nums",
-              )}
-            >
-              {waiting ?? cause ?? age}
+            {(waiting ?? cause) && (
+              <span
+                className={cn(
+                  "truncate",
+                  waiting
+                    ? "shrink-0 text-needs-input"
+                    : "max-w-1/4 min-w-0 text-destructive",
+                )}
+              >
+                {waiting ?? cause}
+              </span>
+            )}
+            <span className="w-8 shrink-0 text-right text-muted-foreground tabular-nums">
+              {age}
             </span>
             <span className="w-13 shrink-0 text-right text-muted-foreground tabular-nums">
               {formatDuration(taskDurationMs)}

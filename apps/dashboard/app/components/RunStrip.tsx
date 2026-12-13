@@ -20,6 +20,22 @@ export function runTotals(hours: readonly RunHour[]): {
   };
 }
 
+// The count beside a strip: the total, and the failed part in red when there is one.
+export function RunCount({
+  hours,
+}: {
+  hours: readonly RunHour[];
+}): React.JSX.Element {
+  const { runs, failed } = runTotals(hours);
+
+  return (
+    <span aria-hidden className="flex shrink-0 gap-1.5">
+      {runs} {runs === 1 ? "run" : "runs"}
+      {failed > 0 && <span className="text-destructive">{failed} failed</span>}
+    </span>
+  );
+}
+
 // Finished runs per hour over the last 24 hours; an hour with a failure is red.
 export function RunStrip({
   hours,
