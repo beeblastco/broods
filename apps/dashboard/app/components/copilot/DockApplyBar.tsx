@@ -102,7 +102,7 @@ export function DockApplyBar(): React.JSX.Element | null {
       {isOpen && (
         <div
           data-apply-drawer
-          className="flex max-h-72 flex-col gap-2 overflow-y-auto border-t border-border px-2.5 pt-1.5 pb-2"
+          className="flex max-h-72 flex-col gap-2 fade-block overflow-y-auto border-t border-border px-2.5 pt-1.5 pb-2"
         >
           {proposal.changes.map(({ action, index }) => (
             <StepDetail
