@@ -573,35 +573,75 @@ private def normalizeFilePath (call : Json) : Prog Json := do
     then clientError "Invalid workspace file path"
     else pure (toJson path)
 
-/-- `workspaceEnvRefFields`. -/
-private def workspaceEnvRefFields (call : Json) : Prog Json :=
+/-- `workspaceStorageSecretRefs`: the auth's secret env references, in a fixed order. -/
+private def workspaceStorageSecretRefs (call : Json) : Prog Json :=
+  let auth := Twin.callArg call 0
+  let refs := match str (field auth "type") with
+    | "r2" | "keys" => [field auth "accessKeyId", field auth "secretAccessKey"]
+    | "gcs" => [field auth "serviceAccountKey"]
+    | "azure" =>
+      if undef (field auth "accountKey") then [field auth "clientSecret"] else [field auth "accountKey"]
+    | _ => []
+  pure (Json.arr refs.toArray)
+
+/-- `workspaceEnvRefFields`: the first and second secret reference's env names. -/
+private def workspaceEnvRefFields (call : Json) : Prog Json := do
   let auth := field (field (Twin.callArg call 0) "storage") "auth"
-  let isR2 := field auth "type" == toJson "r2"
-  let name (key : String) : Json :=
-    if isR2 then optionalJson (envRefName (str (field auth key))) else Twin.undefinedJson
-  let present := [("r2AccessKeyEnv", name "accessKeyId"),
-    ("r2SecretAccessKeyEnv", name "secretAccessKey")].filter (fun entry => !undef entry.2)
+  let refs ← Prog.effect "workspaceStorageSecretRefs" [auth]
+  let name (index : Nat) : Json :=
+    match (items refs)[index]? with
+    | some ref => optionalJson (envRefName (str ref))
+    | none => Twin.undefinedJson
+  let present := [("r2AccessKeyEnv", name 0), ("r2SecretAccessKeyEnv", name 1)].filter
+    (fun entry => !undef entry.2)
   pure (Json.mkObj present)
 
-/-- `normalizeWorkspaceStorageAuth`: r2 keys must be env references, never values. -/
+/-- `envReference`: one `${NAME}` env reference, trimmed, or a client error naming the field. -/
+private def envReference (call : Json) : Prog Json := do
+  let reference := jsTrim (str (Twin.callArg call 0))
+  if (envRefName reference).isNone then
+    clientError ("config.storage.auth." ++ str (Twin.callArg call 1) ++
+      " must be one ${NAME} env reference; workspace config never stores key values")
+  else pure (toJson reference)
+
+/-- `normalizeAzureAuth`: the account key alone, or all three app fields. -/
+private def normalizeAzureAuth (call : Json) : Prog Json := do
+  let value := Twin.callArg call 0
+  let trimmed (key : String) : Option String :=
+    let text := jsTrim (str (field value key))
+    if text.isEmpty then none else some text
+  match trimmed "accountKey", trimmed "tenantId", trimmed "clientId", trimmed "clientSecret" with
+  | some key, none, none, none =>
+    let reference ← Prog.effect "envReference" [toJson key, toJson "accountKey"]
+    pure (Json.mkObj [("type", toJson "azure"), ("accountKey", reference)])
+  | none, some tenant, some client, some secret =>
+    let reference ← Prog.effect "envReference" [toJson secret, toJson "clientSecret"]
+    pure (Json.mkObj [("type", toJson "azure"), ("tenantId", toJson tenant),
+      ("clientId", toJson client), ("clientSecret", reference)])
+  | _, _, _, _ =>
+    clientError "config.storage.auth.type \"azure\" takes accountKey, or tenantId, clientId and clientSecret"
+
+/-- `normalizeWorkspaceStorageAuth`: every bucket key an env reference, never a value. -/
 private def normalizeWorkspaceStorageAuth (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
   let kind := field value "type"
-  if kind == toJson "r2" then
-    let accessKeyId := jsTrim (str (field value "accessKeyId"))
-    let secretAccessKey := jsTrim (str (field value "secretAccessKey"))
-    if (envRefName accessKeyId).isNone || (envRefName secretAccessKey).isNone then
-      clientError ("config.storage.auth.accessKeyId and secretAccessKey must each be one " ++
-        "${NAME} env reference; workspace config never stores key values")
-    else
-      pure (Json.mkObj [("type", kind), ("accessKeyId", toJson accessKeyId),
-        ("secretAccessKey", toJson secretAccessKey)])
-  else if kind == toJson "assumeRole" then
+  match str kind with
+  | "managed" | "anonymous" => pure (Json.mkObj [("type", kind)])
+  | "assumeRole" =>
     pure (Json.mkObj [("type", kind), ("roleArn", toJson (jsTrim (str (field value "roleArn"))))])
-  else if nullish value then
-    pure Twin.undefinedJson
-  else
-    pure (Json.mkObj [("type", toJson "managed")])
+  | "r2" | "keys" =>
+    let accessKeyId ← Prog.effect "envReference" [field value "accessKeyId", toJson "accessKeyId"]
+    let secretAccessKey ←
+      Prog.effect "envReference" [field value "secretAccessKey", toJson "secretAccessKey"]
+    pure (Json.mkObj [("type", kind), ("accessKeyId", accessKeyId),
+      ("secretAccessKey", secretAccessKey)])
+  | "gcs" =>
+    let key ← Prog.effect "envReference" [field value "serviceAccountKey", toJson "serviceAccountKey"]
+    pure (Json.mkObj [("type", kind), ("serviceAccountKey", key)])
+  | "azure" => Prog.effect "normalizeAzureAuth" [value]
+  | _ =>
+    if undef value then pure Twin.undefinedJson
+    else Prog.unsupported "an auth type the config schema refuses"
 
 /-- `normalizeCreateWorkspaceConfigInput`. -/
 private def normalizeCreateWorkspaceConfigInput (call : Json) : Prog Json := do
@@ -645,8 +685,11 @@ private def workspaceStoreIdentity (call : Json) : Prog Json := do
   if undef bucket || bucket == .null || str bucket == "" then return toJson "managed"
   let normalized ← Prog.effect "normalizeWorkspacePrefix" [field storage "prefix"]
   let orEmpty (value : Json) : Json := if undef value || value == .null then toJson "" else value
+  let provider := field storage "provider"
+  let other := if provider == toJson "s3" then #[] else #[provider, orEmpty (field storage "account")]
   return toJson (Twin.jsonStringify 16
-    (Json.arr #[bucket, normalized, orEmpty (field storage "endpoint"), orEmpty (field storage "region")]))
+    (Json.arr (#[bucket, normalized, orEmpty (field storage "endpoint"),
+      orEmpty (field storage "region")] ++ other)))
 
 /-- `assertWorkspaceStoreUnchanged`: the same store passes; any other is refused with 409. -/
 private def assertWorkspaceStoreUnchanged (call : Json) : Prog Json := do
@@ -702,6 +745,10 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/workspaceRules.ts#workspaceEnvRefFields" workspaceEnvRefFields,
    Twin.traced "packages/convex/model/workspaceRules.ts#normalizeWorkspaceStorageAuth"
      normalizeWorkspaceStorageAuth,
+   Twin.traced "packages/convex/model/workspaceRules.ts#workspaceStorageSecretRefs"
+     workspaceStorageSecretRefs,
+   Twin.traced "packages/convex/model/workspaceRules.ts#envReference" envReference,
+   Twin.traced "packages/convex/model/workspaceRules.ts#normalizeAzureAuth" normalizeAzureAuth,
    Twin.traced "packages/convex/model/workspaceRules.ts#normalizeCreateWorkspaceConfigInput"
      normalizeCreateWorkspaceConfigInput,
    Twin.traced "packages/convex/model/workspaceRules.ts#normalizeUpdateWorkspaceConfigInput"

@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 21260,
+    "statements": 21366,
     "excluded": 620,
-    "verifiable": 20640,
-    "verified": 10569,
-    "byTwin": 9798,
-    "byReplay": 771,
-    "arms": 15509,
-    "armsVerified": 7558
+    "verifiable": 20746,
+    "verified": 10583,
+    "byTwin": 9810,
+    "byReplay": 773,
+    "arms": 15652,
+    "armsVerified": 7575
   },
-  "twins": 1953,
+  "twins": 1956,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -1947,9 +1947,11 @@
     "packages/convex/model/userToken.ts#userConversationPrefix",
     "packages/convex/model/userToken.ts#userOwnsConversation",
     "packages/convex/model/workspaceIsolation.ts#isWorkspaceIsolation",
+    "packages/convex/model/workspaceRules.ts#assertCustomerRole",
     "packages/convex/model/workspaceRules.ts#assertStorageEndpoint",
     "packages/convex/model/workspaceRules.ts#assertWorkspaceStoreUnchanged",
     "packages/convex/model/workspaceRules.ts#disabledFeature",
+    "packages/convex/model/workspaceRules.ts#envReference",
     "packages/convex/model/workspaceRules.ts#isClusterEndpoint",
     "packages/convex/model/workspaceRules.ts#normalizeCreateWorkspaceConfigInput",
     "packages/convex/model/workspaceRules.ts#normalizeFilePath",
@@ -1963,6 +1965,7 @@
     "packages/convex/model/workspaceRules.ts#workspaceEnvRefFields",
     "packages/convex/model/workspaceRules.ts#workspaceNamespace",
     "packages/convex/model/workspaceRules.ts#workspaceStorageOwnAuth",
+    "packages/convex/model/workspaceRules.ts#workspaceStorageSecretRefs",
     "packages/convex/model/workspaceRules.ts#workspaceStoreIdentity"
   ],
   "excludedByCategory": {
@@ -1989,10 +1992,10 @@
     ["channels", "3813", "2", "3811", "68.2%", "2436", "162", "1946/3165"],
     ["config", "626", "0", "626", "86.4%", "469", "72", "364/519"],
     ["hosted", "2331", "320", "2011", "44.7%", "756", "142", "583/1345"],
-    ["runs", "1783", "8", "1775", "39.0%", "634", "59", "476/1243"],
-    ["sandbox", "5846", "0", "5846", "45.0%", "2445", "185", "1872/4389"],
+    ["runs", "1787", "8", "1779", "39.0%", "635", "59", "478/1247"],
+    ["sandbox", "5948", "0", "5948", "44.4%", "2456", "187", "1887/4528"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "21260", "620", "20640", "51.2%", "9798", "771", "7558/15509"]
+    ["all", "21366", "620", "20746", "51.0%", "9810", "773", "7575/15652"]
   ],
   "largestUnverified": [
     {
@@ -2009,7 +2012,7 @@
     },
     {
       "source": "apps/core/src/shared/convex/storage.ts#<unlisted>",
-      "count": 105
+      "count": 109
     },
     {
       "source": "apps/core/src/harness/handler.ts#runChannelTurns",
@@ -2724,6 +2727,10 @@
       "count": 16
     },
     {
+      "source": "packages/convex/model/byeol.ts#ByeolDisk.attachPlain",
+      "count": 16
+    },
+    {
       "source": "apps/core/src/accounts/handler.ts#execSandbox",
       "count": 15
     },
@@ -2790,10 +2797,6 @@
     {
       "source": "apps/core/src/harness/sandbox/workdir-harness-driver.ts#WorkdirHarnessSession.constructor",
       "count": 15
-    },
-    {
-      "source": "apps/gateway/src/observability.ts#relayNatsMessages",
-      "count": 14
     }
   ]
 }

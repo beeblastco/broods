@@ -172,10 +172,14 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
       return ← clientError
         "config.storage.endpoint requires config.storage.bucket; the managed bucket has no custom endpoint"
     let _ ← Prog.effect "assertStorageEndpoint" [endpoint, toJson "config.storage.endpoint"]
+  let provider := field storage "provider"
   if !truthy bucket then
-    if authType == toJson "r2" then
+    if truthy auth && authType != toJson "managed" then
       return ← clientError
-        "config.storage.auth.type \"r2\" requires config.storage.bucket; R2 has no managed bucket"
+        s!"config.storage.auth.type \"{str authType}\" requires config.storage.bucket; only the managed bucket needs none"
+    if provider != toJson "s3" || truthy (field storage "account") then
+      return ← clientError
+        s!"config.storage.provider \"{str provider}\" requires config.storage.bucket; the managed bucket is \"s3\""
     return undef
   let lowered := (str bucket).toLower
   if bucketEnvNames.any (fun name =>
@@ -183,6 +187,16 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
       !isUndef value && (str value).toLower == lowered) then
     return ← clientError
       "config.storage.bucket must be a bucket you own; omit it to use the managed bucket"
+  let allowed ← match str provider with
+    | "s3" => pure ["assumeRole", "r2", "keys", "anonymous"]
+    | "gcs" => pure ["gcs", "anonymous"]
+    | "azure" => pure ["azure", "anonymous"]
+    | _ => Prog.unsupported "a provider the config schema refuses"
+  if !truthy auth || authType == toJson "managed" || !allowed.contains (str authType) then
+    let named := ", ".intercalate (allowed.map fun kind => s!"\"{kind}\"")
+    return ← clientError
+      s!"config.storage.auth.type {named} is required when config.storage.bucket is set on provider \"{str provider}\"; a named bucket is only reached with its own credentials"
+  let _ ← Prog.effect "assertProviderFields" [storage]
   if authType == toJson "r2" then
     let hasAccount ←
       if truthy endpoint then
@@ -196,10 +210,13 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
     if !isUndef region && region != toJson "auto" then
       return ← clientError "config.storage.region must be \"auto\" or omitted for R2"
     return auth
-  if authType != toJson "assumeRole" then
-    return ← clientError
-      "config.storage.auth.type \"assumeRole\" or \"r2\" is required when config.storage.bucket is set; a named bucket is only reached with its own credentials"
-  match roleArnAccount (str (field auth "roleArn")) with
+  if authType == toJson "assumeRole" then
+    let _ ← Prog.effect "assertCustomerRole" [field auth "roleArn"]
+  return auth
+
+/-- `assertCustomerRole`: an IAM role ARN outside the platform's AWS account. -/
+def assertCustomerRole (call : Json) : Prog Json := do
+  match roleArnAccount (str (Twin.callArg call 0)) with
   | none => clientError "config.storage.auth.roleArn must be an IAM role ARN"
   | some account =>
     let marker := s!"::{account}:"
@@ -209,7 +226,26 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
           !isUndef value && contains (str value) marker) then
       clientError "config.storage.auth.roleArn must not be a role in the platform AWS account"
     else
-      return auth
+      return undef
+
+/-- `assertProviderFields`: an Azure account only on Azure, a region only on `s3`. -/
+def assertProviderFields (call : Json) : Prog Json := do
+  let storage := Twin.callArg call 0
+  let provider := field storage "provider"
+  let account := field storage "account"
+  if provider == toJson "azure" then
+    let name := str account
+    let valid := 3 ≤ name.length && name.length ≤ 24 &&
+      name.toList.all (fun c => ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9'))
+    if !truthy account || !valid then
+      return ← clientError
+        "config.storage.account must be the Azure storage account name, 3 to 24 lowercase letters and digits"
+  else if truthy account then
+    return ← clientError "config.storage.account is only for provider \"azure\""
+  if provider != toJson "s3" && !isUndef (field storage "region") then
+    return ← clientError
+      s!"config.storage.region is only for provider \"s3\"; {str provider} buckets need none"
+  return undef
 
 /-- `resolveS3MountIdentity`. -/
 def resolveS3MountIdentity (call : Json) : Prog Json := do
@@ -627,6 +663,7 @@ def normalizeWorkspaceStorage (call : Json) : Prog Json := do
         s!"config.storage.{extra} does not apply to \"disk\": its files live on the sandbox's own disk"
     | none => return Json.mkObj [("provider", toJson "disk")]
   let bucket := trimmedOrUndef (field value "bucket")
+  let account := trimmedOrUndef (field value "account")
   let region := trimmedOrUndef (field value "region")
   let endpoint := trimmedOrUndef (field value "endpoint")
   let keyPrefix := trimmedOrUndef (field value "prefix")
@@ -635,18 +672,22 @@ def normalizeWorkspaceStorage (call : Json) : Prog Json := do
       "config.storage.prefix is required when config.storage.bucket is set; the sandbox mount is scoped to that prefix"
   let auth ← Prog.effect "normalizeWorkspaceStorageAuth" [field value "auth"]
   let literals : List (String × Json) :=
-    [("config.storage.bucket", bucket), ("config.storage.region", region),
-     ("config.storage.endpoint", endpoint), ("config.storage.prefix", keyPrefix)] ++
+    [("config.storage.bucket", bucket), ("config.storage.account", account),
+     ("config.storage.region", region), ("config.storage.endpoint", endpoint),
+     ("config.storage.prefix", keyPrefix)] ++
     (if field auth "type" == toJson "assumeRole"
-      then [("config.storage.auth.roleArn", field auth "roleArn")] else [])
+      then [("config.storage.auth.roleArn", field auth "roleArn")] else []) ++
+    (if field auth "type" == toJson "azure" && !isUndef (field auth "tenantId")
+      then [("config.storage.auth.tenantId", field auth "tenantId"),
+        ("config.storage.auth.clientId", field auth "clientId")] else [])
   match literals.find? (fun (_, literal) => truthy literal && hasEnvPlaceholder (str literal)) with
-  | some (name, _) => clientError s!"{name} cannot be an env reference; only R2 keys take env()"
+  | some (name, _) => clientError s!"{name} cannot be an env reference; only bucket keys take env()"
   | none =>
     let provider := orElse (field value "provider") (toJson "s3")
     let optional (key : String) (item : Json) : List (String × Json) :=
       if truthy item then [(key, item)] else []
     let storage := Json.mkObj ([("provider", provider)] ++ optional "bucket" bucket ++
-      optional "region" region ++ optional "endpoint" endpoint ++ optional "prefix" keyPrefix ++
+      optional "account" account ++ optional "region" region ++ optional "endpoint" endpoint ++ optional "prefix" keyPrefix ++
       optional "auth" auth)
     let _ ← Prog.effect "workspaceStorageOwnAuth" [storage]
     return storage
@@ -1125,6 +1166,8 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/sandboxRules.ts#positiveIntegerEnv" positiveIntegerEnv,
    Twin.traced (rules ++ "assertStorageEndpoint") assertStorageEndpoint,
    Twin.traced (rules ++ "workspaceStorageOwnAuth") workspaceStorageOwnAuth,
+   Twin.traced (rules ++ "assertCustomerRole") assertCustomerRole,
+   Twin.traced (rules ++ "assertProviderFields") assertProviderFields,
    Twin.traced (sandboxDir ++ "s3-mount.ts#resolveS3MountIdentity") resolveS3MountIdentity,
    Twin.traced (microvm ++ "isMicrovmGone") isMicrovmGone,
    Twin.traced (sandboxDir ++ "utils.ts#isSandboxGoneError") isSandboxGoneError,

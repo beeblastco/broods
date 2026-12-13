@@ -67,6 +67,7 @@ apps/core/src/harness/workspace-checkpoints.ts	decision	open			Checkpoint names 
 apps/core/src/shared/convex/sandbox-audit-events.ts	glue	excluded			Best-effort audit formatting and forwarding; outside the abstract cleanup observation.
 apps/core/src/shared/convex/sandbox-instances.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/shared/convex/sandbox-snapshots.ts	glue	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/shared/legacy-import.ts	adapter	open			Cutover import keys: platform keys for a managed namespace's pre-Byeol prefix, minted by the mount role or given statically; no model yet.
 apps/core/src/shared/machine-socket.ts	protocol	open	Spec.Sandbox.acceptsHello		Directed actual-parser round trips tested; Lean wire codec, all validator branches and Unicode holder truncation open.
 apps/core/src/shared/s3.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/shared/sandbox-cleanup.ts	decision	open	Spec.Sandbox.cleanupSystem		Conditional single-machine progress, failed-teardown reachability and retry, and declared-outcome privacy proved; provider candidates and concurrent transitions open (L402, G403).
