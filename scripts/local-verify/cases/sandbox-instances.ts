@@ -170,7 +170,7 @@ async function fileTransfer(
     assertStep(
       "a missing file downloads as null and a relative path is refused",
       missing === null && relative.includes("absolute path"),
-      `${missing} ${relative}`,
+      `${missing === null ? "null" : `${missing.byteLength} bytes`} ${relative}`,
     );
   } finally {
     await context.account.execSandbox(
