@@ -687,7 +687,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
           <TabsContent
             value="details"
-            className="flex flex-col overflow-y-auto"
+            className="flex flex-col fade-block overflow-y-auto"
             render={<fieldset disabled={!canWrite} />}
           >
             {isAgent ? (
@@ -911,7 +911,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           {canWrite && (
             <TabsContent
               value="settings"
-              className="flex flex-col overflow-y-auto"
+              className="flex flex-col fade-block overflow-y-auto"
             >
               <SettingsTab
                 nodeType={nodeType}

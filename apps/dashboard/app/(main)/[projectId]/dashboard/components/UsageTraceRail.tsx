@@ -3,6 +3,7 @@
 import { Input } from "@/app/components/ui/input";
 import { useNow } from "@/app/hooks/useNow";
 import { TRACE_RETENTION_DAYS } from "@/app/hooks/useObservabilityStream";
+import { fadeBelow } from "@/app/lib/fadeBelow";
 import { formatNumber } from "@/app/lib/formatNumber";
 import { formatUsd, modelKey } from "@/app/lib/modelCost";
 import { tabHref } from "@/app/lib/navigation";
@@ -83,7 +84,10 @@ export function UsageTraceRail({
 
   return (
     <Rail>
-      <div className="sticky top-0 z-10 grid gap-2 border-b border-border bg-card px-3 py-2">
+      <div
+        ref={fadeBelow}
+        className="sticky top-0 z-10 grid gap-2 border-b border-border bg-card px-3 py-2"
+      >
         <div className="flex min-w-0 items-center justify-between gap-2">
           <span className="truncate text-sm font-medium tabular-nums">
             {formatBucketLabel(bin.startMs, bin.binSeconds, true)}
@@ -205,7 +209,7 @@ function UsageTraceRow({
 
 function Rail({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
-    <div className="max-h-112.5 overflow-y-auto overscroll-contain border-t border-border @3xl:h-112.5 @3xl:border-t-0 @3xl:border-l">
+    <div className="fade-block max-h-112.5 overflow-y-auto overscroll-contain border-t border-border @3xl:h-112.5 @3xl:border-t-0 @3xl:border-l">
       {children}
     </div>
   );

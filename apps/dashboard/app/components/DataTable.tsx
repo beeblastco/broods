@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/app/components/ui/dropdown-menu";
 import type { SortDir } from "@/app/lib/tableState";
+import { fadeBelow } from "@/app/lib/fadeBelow";
 import { cn } from "@/app/lib/utils";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import {
@@ -184,6 +185,7 @@ export function DataTableHeader({
 }: ComponentProps<"thead">): React.JSX.Element {
   return (
     <thead
+      ref={fadeBelow}
       className={cn(
         "sticky top-0 z-10 border-b border-border bg-card/95 text-muted-foreground",
         className,
