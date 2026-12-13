@@ -1361,20 +1361,39 @@ private def executorMethods (className : String) : Option (List String) :=
   | "HttpSandboxExecutor" | "MachineSandboxExecutor" | "WorkerSandboxExecutor" => some []
   | _ => none
 
-/-- `createSandboxExecutor`: on platform credentials every compute method goes through `budgeted`. -/
+/-- `createSandboxExecutor`: with an account, `run` and `runBackground` go through `capped` on
+every provider but machine and custom; on platform credentials every compute method then goes
+through `budgeted`. -/
 private def createSandboxExecutor (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let executor ← Prog.effect "providerExecutor" [config]
   let plane := get config "controlPlane"
   let accountId := get plane "accountId"
-  if !truthy accountId || truthy (get plane "ownCredentials") then return executor
+  if !truthy accountId then return executor
   match executorMethods (text (get executor "$opaque")) with
   | none => Prog.unsupported "an executor class outside the model"
   | some methods =>
+    if !["machine", "custom"].contains (text (get config "provider")) then
+      for method in "run" :: (methods.filter (· == "runBackground")) do
+        let bound ← Prog.effect s!"executor.{method}.bind" [executor]
+        let _ ← Prog.effect "capped" [accountId, bound]
+    if truthy (get plane "ownCredentials") then return executor
     for method in "run" :: methods do
       let bound ← Prog.effect s!"executor.{method}.bind" [executor]
       let _ ← Prog.effect "budgeted" [accountId, bound]
     return executor
+
+/-- `capped`: hands back the wrapper; what it does is `capped/return`. -/
+private def capped (_call : Json) : Prog Json :=
+  pure (Json.mkObj [("$fn", toJson "")])
+
+/-- The wrapper `capped` returns: asks for the running-sandbox cap of the request's reservation,
+then makes the call. -/
+private def cappedCall (call : Json) : Prog Json := do
+  let request := Twin.callArg call 0
+  let key ← Prog.effect "sandboxReservationKey" [request]
+  let _ ← Prog.effect "assertRunningSandboxCap" [Twin.moduleValue call "accountId", key]
+  Prog.effect "call" [request]
 
 /-- `budgeted`: hands back the wrapper; what it does is `budgeted/return`. -/
 private def budgeted (_call : Json) : Prog Json :=
@@ -1643,6 +1662,8 @@ Twin.traced (sandbox "live-status" "parseSandboxUsage") parseSandboxUsage,
    Twin.traced (sandbox "index" "createSandboxExecutor") createSandboxExecutor,
    Twin.traced (sandbox "index" "budgeted") budgeted,
    Twin.traced (sandbox "index" "budgeted/return") budgetedCall,
+   Twin.traced (sandbox "index" "capped") capped,
+   Twin.traced (sandbox "index" "capped/return") cappedCall,
 Twin.traced "apps/cloudflare-worker/src/vfs-state.ts#packState" packState,
    Twin.traced (sandbox "microvm-websocket-proxy" "microvmUpstreamUrl") microvmUpstreamUrl,
    Twin.traced (sandbox "microvm-executor" "burstHeader") burstHeader,
