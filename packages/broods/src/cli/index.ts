@@ -301,8 +301,8 @@ ${GLOBAL_OPTIONS}`,
   sandbox: `Usage: broods sandbox add <name> [--agent <name>]
 
 Adds a sandbox to the stage without writing code. It appears on the dashboard's
-Architecture as a card and stays editable and deletable there: \`deploy\` never
-changes or removes it. A sandbox declared in broods/ is the one \`deploy\` owns.
+Architecture as a card and stays editable and deletable there. \`deploy\` leaves
+it alone unless broods/ declares a sandbox of the same name: code then takes it over.
 
 Options:
   --agent <name>       Connect it to an agent built in the dashboard. An agent

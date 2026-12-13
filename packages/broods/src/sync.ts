@@ -524,7 +524,7 @@ export class BroodsSyncClient {
     await assertOk(response, "Remove environment variable failed");
   }
 
-  /** Adds a sandbox the dashboard owns: it shows on Architecture and no deploy changes it. */
+  /** Adds a sandbox the dashboard owns: it shows on Architecture, outside the manifest. */
   async addSandbox(
     project: string,
     stage: string,

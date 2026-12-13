@@ -28,7 +28,10 @@ import {
 } from "./model/cliSync";
 import { assertAgentRuntimeRefs } from "./model/agentRules";
 import { toNestedAgentConfig } from "./model/agentConfigCodec";
-import { pushEncryptedConfigToAgentRow } from "./model/agentSync";
+import {
+  ensureAgentsRowForConfig,
+  pushEncryptedConfigToAgentRow,
+} from "./model/agentSync";
 import { appendAuditEvent, auditDetailsJson } from "./model/auditEvents";
 import { resolveProjectStage } from "./model/projectScope";
 import { hasReservation } from "./model/cliSyncResources";
@@ -538,6 +541,12 @@ async function connectSandboxToAgent(
     extraConfig: extraConfig,
     updatedAt: Date.now(),
   });
+  await ensureAgentsRowForConfig(
+    ctx,
+    config._id,
+    config.authId,
+    options.accountId,
+  );
   await pushEncryptedConfigToAgentRow(ctx, config._id, options.accountId);
 
   return {

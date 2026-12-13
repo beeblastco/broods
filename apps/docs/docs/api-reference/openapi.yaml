@@ -1686,8 +1686,9 @@ paths:
       description: >-
         Create a sandbox in one project stage together with its card on the
         dashboard's Architecture canvas. The sandbox is owned by the dashboard,
-        not by code: it stays editable and deletable there, and a manifest sync
-        never changes or removes it. `broods sandbox add` calls this route.
+        not by code: it stays editable and deletable there. A manifest sync
+        leaves it alone unless the manifest declares a sandbox of the same
+        name, which takes it over. `broods sandbox add` calls this route.
         Pass `agent` to connect the sandbox to an agent built in the dashboard;
         an agent defined in code takes its sandboxes from its manifest and is
         refused. Authenticate with the account key, a project key (`bpdk_...`)

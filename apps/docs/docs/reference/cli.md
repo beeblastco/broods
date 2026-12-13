@@ -297,7 +297,7 @@ broods sandbox add <name> [--agent <name>]
 | `--project`      | Project, default `BROODS_PROJECT` or the folder |
 | `--stage`        | Stage, default `BROODS_STAGE` or `development`  |
 
-- The sandbox is owned by the dashboard, not by code. It appears on Architecture as a card, you edit or delete it there, and `deploy` never changes or removes it, `--prune` included. Declare a sandbox in `broods/` when you want `deploy` to own it.
+- The sandbox is owned by the dashboard, not by code. It appears on Architecture as a card, and you edit or delete it there. `deploy` leaves it alone, `--prune` included, as long as `broods/` declares no sandbox of the same name. Declaring one takes it over: the next sync replaces its config and code owns it from then on.
 - It starts with the default config (`lambda`, permission mode `ask`). Change the config on the dashboard.
 - `--agent` works for an agent built in the dashboard. An agent defined in code takes its sandboxes from its code, so the command refuses it.
 - A name already used by a sandbox in the stage is refused.

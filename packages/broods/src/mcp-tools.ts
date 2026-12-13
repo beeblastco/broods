@@ -389,7 +389,7 @@ export function registerCliScope(
     "add-sandbox",
     {
       description:
-        "Add a sandbox to a stage, owned by the dashboard: it appears on Architecture as a card, stays editable there, and no deploy changes or removes it. Pass agent to connect it to a dashboard-built agent; an agent defined in code takes its sandboxes from its code and is refused.",
+        "Add a sandbox to a stage, owned by the dashboard: it appears on Architecture as a card and stays editable there. A deploy leaves it alone unless the manifest declares a sandbox of the same name, which takes it over. Pass agent to connect it to a dashboard-built agent; an agent defined in code takes its sandboxes from its code and is refused.",
       inputSchema: {
         project: z.string().min(1),
         stage: z.string().min(1),
