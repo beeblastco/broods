@@ -6,6 +6,8 @@ import { sha256Hex } from "./accountSecrets";
 import { stableJson, stripUndefined } from "./objects";
 
 export const AUDIT_LIST_LIMIT_MAX = 500;
+export const DAY_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_RETENTION_DAYS = 90;
 const DETAILS_JSON_LIMIT_BYTES = 8 * 1024;
 const ENCODER = new TextEncoder();
 const TRUNCATED_MARKER = "…[truncated]";

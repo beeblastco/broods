@@ -4445,7 +4445,11 @@ export declare const internal: {
         "mutation",
         "internal",
         { accountId: Id<"accounts">; agentId: string },
-        null
+        null | {
+          managedBy?: string;
+          projectId: Id<"projects">;
+          stageId: Id<"stages">;
+        }
       >;
       scopes: FunctionReference<
         "query",
@@ -6186,6 +6190,22 @@ export declare const internal: {
           };
           manifest: any;
           revision: number;
+        }
+      >;
+      handChangesBySecretHash: FunctionReference<
+        "query",
+        "internal",
+        { project: string; secretHash: string; stage: string },
+        null | {
+          changes: Array<{
+            at: number;
+            by: string;
+            change: "added" | "changed" | "removed";
+            kind: "agent" | "sandbox" | "workspace";
+            name: string;
+          }>;
+          syncedAt: number;
+          unchecked: null | "busy" | "old";
         }
       >;
       listEnvBySecretHash: FunctionReference<
@@ -9221,6 +9241,7 @@ export declare const internal: {
           storageId?: Id<"_storage">;
         };
         stageId: Id<"stages">;
+        uploaded: boolean;
       },
       number | null
     >;
