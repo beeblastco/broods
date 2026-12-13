@@ -23,6 +23,7 @@ export function DangerZone({
 export function DeleteZone({
   description,
   resourceName,
+  privateName,
   resourceType,
   onDelete,
   onDeleted,
@@ -31,6 +32,7 @@ export function DeleteZone({
 }: {
   description: string;
   resourceName: string;
+  privateName?: true;
   resourceType: string;
   onDelete: () => Promise<unknown>;
   onDeleted: () => void;
@@ -67,6 +69,7 @@ export function DeleteZone({
           open
           onOpenChange={(open) => !open && setConfirming(false)}
           resourceName={resourceName}
+          privateName={privateName}
           resourceType={resourceType}
           critical={false}
           onConfirm={confirm}

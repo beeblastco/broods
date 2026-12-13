@@ -102,53 +102,55 @@ export function SandboxPolicyTable({
           placeholder="Search instances"
         />
       </Toolbar>
-      <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-card">
-        <DataTable>
-          <DataTableHeader>
-            <tr>
-              <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
-              <DataTableHead sort={list.sortFor("status")}>
-                Status
-              </DataTableHead>
-              <DataTableHead sort={list.sortFor("provider")}>
-                Provider
-              </DataTableHead>
-              <DataTableHead sort={list.sortFor("policy")}>
-                {copy.column}
-              </DataTableHead>
-            </tr>
-          </DataTableHeader>
-          <DataTableBody>
-            {list.shown.map((instance) => (
-              <DataTableRow key={instance._id}>
-                <DataTableCell className="max-w-64 truncate font-medium">
-                  {instance.name}
-                </DataTableCell>
-                <DataTableCell>
-                  <StatusWord tone={INSTANCE_TONE[instance.status]}>
-                    {instance.status}
-                  </StatusWord>
-                </DataTableCell>
-                <DataTableCell muted>
-                  {formatProvider(instance.provider)}
-                </DataTableCell>
-                <DataTableCell>
-                  {dimension === "security"
-                    ? permissionModeBadge(instance.permissionMode)
-                    : egressBadge(instance.egress)}
-                </DataTableCell>
-              </DataTableRow>
-            ))}
-          </DataTableBody>
-        </DataTable>
-        {list.shown.length === 0 && (
-          <EmptyState title="No instances match the current filters." />
-        )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={instances.length}
-          noun={["instance", "instances"]}
-        />
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
+        <div className="fade-block min-h-0 flex-1 overflow-auto">
+          <DataTable>
+            <DataTableHeader>
+              <tr>
+                <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
+                <DataTableHead sort={list.sortFor("status")}>
+                  Status
+                </DataTableHead>
+                <DataTableHead sort={list.sortFor("provider")}>
+                  Provider
+                </DataTableHead>
+                <DataTableHead sort={list.sortFor("policy")}>
+                  {copy.column}
+                </DataTableHead>
+              </tr>
+            </DataTableHeader>
+            <DataTableBody>
+              {list.shown.map((instance) => (
+                <DataTableRow key={instance._id}>
+                  <DataTableCell className="max-w-64 truncate font-medium">
+                    {instance.name}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <StatusWord tone={INSTANCE_TONE[instance.status]}>
+                      {instance.status}
+                    </StatusWord>
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    {formatProvider(instance.provider)}
+                  </DataTableCell>
+                  <DataTableCell>
+                    {dimension === "security"
+                      ? permissionModeBadge(instance.permissionMode)
+                      : egressBadge(instance.egress)}
+                  </DataTableCell>
+                </DataTableRow>
+              ))}
+            </DataTableBody>
+          </DataTable>
+          {list.shown.length === 0 && (
+            <EmptyState title="No instances match the current filters." />
+          )}
+          <DataTableFooter
+            shown={list.shown.length}
+            total={instances.length}
+            noun={["instance", "instances"]}
+          />
+        </div>
       </div>
       <p className="mt-2 text-xs text-muted-foreground">{note}</p>
     </div>
