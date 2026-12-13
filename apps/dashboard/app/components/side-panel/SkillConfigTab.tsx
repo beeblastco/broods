@@ -37,7 +37,7 @@ export function SkillConfigTab({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       <BranchEditor
         title="Skills"
         value={skills}

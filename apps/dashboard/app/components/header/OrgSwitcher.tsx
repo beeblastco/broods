@@ -130,7 +130,7 @@ export function OrgSwitcher(): React.JSX.Element {
             <DropdownMenuLabel variant="muted" className="text-xs">
               Organizations
             </DropdownMenuLabel>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 fade-block overflow-y-auto">
               {orgs === undefined ? (
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">
                   Loading...
