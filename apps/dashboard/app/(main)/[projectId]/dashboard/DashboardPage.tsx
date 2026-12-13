@@ -263,7 +263,7 @@ export function DashboardPage(): React.JSX.Element {
       case "resources":
         return <ResourcesPanel projectId={projectId} />;
       case "billing":
-        return <BillingPanel projectId={projectId} />;
+        return <BillingPanel basePath={`/${projectId}/dashboard`} />;
       case "api-key":
         return copyableKey ? (
           <RuntimeKeyView
