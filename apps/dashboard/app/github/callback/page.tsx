@@ -1,7 +1,6 @@
 /**
- * Where GitHub returns after installing the Broods App or signing in: trades
- * the code through Convex (which keeps the installations and, when asked,
- * creates and links the repo), then goes back to where the round trip began.
+ * Where GitHub returns after a sign-in or an App install: trades the code through Convex, then
+ * goes back to where the round trip began, or on to the install page when no account was new.
  * A failure renders here with a way back.
  */
 
@@ -42,9 +41,11 @@ export default async function GitHubCallbackPage({
         ? installationId
         : undefined,
     });
-    target = result.projectId
-      ? `/${result.projectId}/settings?tab=git`
-      : (result.returnTo ?? "/");
+    target =
+      result.installUrl ??
+      (result.projectId
+        ? `/${result.projectId}/settings?tab=git`
+        : (result.returnTo ?? "/"));
   } catch (error) {
     console.error("[github] callback failed", error);
 
