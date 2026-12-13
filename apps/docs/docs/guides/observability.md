@@ -67,7 +67,7 @@ Beside each hash the trace keeps an encrypted copy, which only Broods core can o
 - Owners and admins always can. A custom role can grant it, for the whole organization, one project or one stage (Settings → Organization → Roles).
 - In the dashboard's Tracing tab, click a hidden section to reveal that whole step. Closing the step hides it again. Without the permission the section stays hidden and says whom to ask. Your browser never receives the text until you reveal it.
 - `broods trace <trace-id> --json --reveal` prints the text in place of each hash. The `read-trace` tool of `broods mcp` takes `reveal: true`. Both go through the same check.
-- Every reveal, and every refused one, writes a row to the audit log (`trace.revealed`, `trace.reveal_refused`): who, which trace and step, which project and stage. One row per step.
+- Every reveal by a signed-in person, and every refused one, writes a row to the audit log (`trace.revealed`, `trace.reveal_refused`): who, which trace and step, which project and stage. One row per step. Only a person signed in to the dashboard or `broods login` can reveal: a runtime key, role token or agent token is refused without a row.
 - Traces are kept 30 days, so content stays revealable that long. A step whose copy no longer opens, because it was too large for trace storage or because the stage ticket secret was rotated since, shows why instead.
 
 Use `sensitive: "hash-only"` for a server whose content nobody should ever read back, not even owners. Its runs keep only the hash, as every sensitive run did before reveal existed. Once a run calls a hash-only tool, the rest of its conversation is hash-only too, even when it later calls a revealable one.

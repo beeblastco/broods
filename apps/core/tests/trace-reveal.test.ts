@@ -186,7 +186,7 @@ describe("handleTraceRevealRequest", (): void => {
     expect(await response.text()).not.toContain("balance 42");
   });
 
-  test("refuses and logs credentials that name no person", async (): Promise<void> => {
+  test("refuses credentials that name no person before the audit log", async (): Promise<void> => {
     const account = ACCOUNT as unknown as Account;
     const contexts: Context[] = [
       { ...TICKET, stageTicket: undefined },
@@ -229,20 +229,7 @@ describe("handleTraceRevealRequest", (): void => {
       expect(response.status).toBe(403);
     }
 
-    expect(audits.map((audit) => audit.actor)).toEqual([
-      { kind: "deployKey", id: "stage-0000abcd" },
-      { kind: "deployKey", id: "stage-0000abcd" },
-      { kind: "role", id: "role_1" },
-      { kind: "apiAccountSecret" },
-      { kind: "agent", id: "agent_1" },
-    ]);
-    expect(audits.map((audit) => audit.viewerAuthId)).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    expect(audits).toEqual([]);
   });
 
   test("refuses the admin key with no audit row, a missing credential, a bad body and a GET", async (): Promise<void> => {

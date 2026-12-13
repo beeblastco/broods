@@ -35,18 +35,18 @@ interface RevealScope {
   endpointId: string;
   project: string;
   stage: string;
-  projectId?: string;
-  stageId?: string;
+  projectId: string;
+  stageId: string;
   actor: TraceRevealInput["actor"];
-  viewerAuthId?: string;
+  viewerAuthId: string;
 }
 
 export function routesToTraceReveal(path: string): boolean {
   return REVEAL_PATH.test(path);
 }
 
-// One step per call, one audit row per call; a refusal is written too. Nothing is answered
-// unlogged: core opens the fields first only to log which ones opened.
+// One step per call, one audit row per call for a signed-in person, refusals included. Nothing
+// is answered unlogged: core opens the fields first only to log which ones opened.
 export async function handleTraceRevealRequest(
   request: CoreRequest,
 ): Promise<Response> {
@@ -67,7 +67,12 @@ export async function handleTraceRevealRequest(
     );
   }
   const scope = revealScope(auth);
-  if (!scope) return errorResponse(403, "This credential has no account");
+  if (!scope) {
+    return errorResponse(
+      403,
+      "Only a person signed in to the dashboard or `broods login` can reveal trace content",
+    );
+  }
   const { sealed, spanId } = parsed.data;
   const sealScope = {
     accountId: scope.accountId,
@@ -85,14 +90,14 @@ export async function handleTraceRevealRequest(
   try {
     allowed = await getStorage().auditLedger.recordTraceReveal({
       accountId: scope.accountId,
-      ...(scope.projectId ? { projectId: scope.projectId } : {}),
-      ...(scope.stageId ? { stageId: scope.stageId } : {}),
+      projectId: scope.projectId,
+      stageId: scope.stageId,
       traceId: traceId,
       spanId: spanId,
       fields: Object.keys(sealed),
       opened: Object.keys(revealed).filter((key) => revealed[key] !== null),
       actor: scope.actor,
-      ...(scope.viewerAuthId ? { viewerAuthId: scope.viewerAuthId } : {}),
+      viewerAuthId: scope.viewerAuthId,
     });
   } catch (error) {
     logError("Trace reveal could not be audited", {
@@ -121,57 +126,22 @@ export async function handleTraceRevealRequest(
   return jsonResponse(200, body);
 }
 
-// Only a signed-in person's ticket can be allowed; any other account credential is refused and
-// logged. The operator admin key belongs to no account, so it is refused with no audit row.
+// Only a signed-in person's ticket reaches the audit log. Any other credential is refused
+// first, so a looping deploy key or agent token cannot fill the log with refusals.
 function revealScope(auth: AuthContext): RevealScope | null {
-  switch (auth.kind) {
-    case "admin":
-      return null;
-    case "deployment": {
-      const viewer = auth.stageTicket?.viewer;
+  if (auth.kind !== "deployment") return null;
+  const ticket = auth.stageTicket;
+  const viewer = ticket?.viewer;
+  if (!ticket || !viewer) return null;
 
-      return {
-        accountId: auth.account.accountId,
-        endpointId: auth.endpointId,
-        project: auth.projectSlug,
-        stage: auth.stageSlug,
-        ...(auth.stageTicket
-          ? {
-              projectId: auth.stageTicket.projectId,
-              stageId: auth.stageTicket.stageId,
-            }
-          : {}),
-        actor: viewer
-          ? { kind: viewer.kind, id: viewer.authId }
-          : { kind: "deployKey", id: auth.endpointId },
-        ...(viewer ? { viewerAuthId: viewer.authId } : {}),
-      };
-    }
-    case "role":
-      return {
-        accountId: auth.account.accountId,
-        endpointId: "",
-        project: "",
-        stage: "",
-        ...(auth.role.projectId ? { projectId: auth.role.projectId } : {}),
-        ...(auth.role.stageId ? { stageId: auth.role.stageId } : {}),
-        actor: { kind: "role", id: auth.role.roleId },
-      };
-    case "account":
-      return {
-        accountId: auth.account.accountId,
-        endpointId: "",
-        project: "",
-        stage: "",
-        actor: { kind: "apiAccountSecret" },
-      };
-    case "agent":
-      return {
-        accountId: auth.account.accountId,
-        endpointId: "",
-        project: "",
-        stage: "",
-        actor: { kind: "agent", id: auth.agentId },
-      };
-  }
+  return {
+    accountId: auth.account.accountId,
+    endpointId: auth.endpointId,
+    project: auth.projectSlug,
+    stage: auth.stageSlug,
+    projectId: ticket.projectId,
+    stageId: ticket.stageId,
+    actor: { kind: viewer.kind, id: viewer.authId },
+    viewerAuthId: viewer.authId,
+  };
 }

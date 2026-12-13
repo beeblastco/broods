@@ -3936,8 +3936,9 @@ paths:
         "401": { description: Missing or invalid credential }
         "403":
           description: >-
-            `trace_reveal_forbidden`: the caller may not see sensitive trace
-            content in this stage. The refusal is in the audit log.
+            `trace_reveal_forbidden`: the signed-in person may not see sensitive
+            trace content in this stage, and the refusal is in the audit log.
+            A credential that names no person is refused with no audit row.
           content:
             application/json:
               schema:

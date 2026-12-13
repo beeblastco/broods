@@ -181,7 +181,7 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
     );
     const anonymous = await reveal(await ticket());
     assertStep(
-      "a stage ticket that names nobody is refused",
+      "a stage ticket that names nobody is refused before the audit log",
       anonymous.startsWith("refused: "),
       anonymous,
     );
@@ -189,13 +189,9 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
     const { events } = await account.audit.list({ limit: 500 });
     const rows = events.filter((event) => event.traceId === traceId);
     assertStep(
-      "the reveal and both refusals each wrote one audit row, the reveal naming what opened",
+      "the reveal and the member's refusal each wrote one audit row, the reveal naming what opened",
       JSON.stringify(rows.map((row) => row.action)) ===
-        JSON.stringify([
-          "trace.revealed",
-          "trace.reveal_refused",
-          "trace.reveal_refused",
-        ]) &&
+        JSON.stringify(["trace.revealed", "trace.reveal_refused"]) &&
         rows[0]?.actor.kind === "cli" &&
         rows[1]?.actor.id === memberAuthId &&
         rows.every((row) => row.detailsJson?.includes(spanId)) &&

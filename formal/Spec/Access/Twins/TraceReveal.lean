@@ -20,9 +20,6 @@ private def field (value : Json) (key : String) : Json :=
 
 private def text (value : Json) : String := value.getStr?.toOption.getD ""
 
-/-- `...(value ? { key: value } : {})`: a falsy value is left out like an undefined one. -/
-private def ifTruthy (value : Json) : Json := if Access.Js.truthy value then value else undef
-
 /-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
 private def obj (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
@@ -55,39 +52,21 @@ def revealTraceId (path : String) : Option String :=
 def routesToTraceReveal (call : Json) : Prog Json :=
   pure (toJson (revealTraceId (text (Twin.callArg call 0))).isSome)
 
-/-- `revealScope`: who asks and where. Only a ticket that names its viewer carries `viewerAuthId`,
-the one thing Convex can grant on; the admin key has no account and gets `null`. -/
+/-- `revealScope`: who asks and where. Only a stage ticket that names its viewer gets a scope;
+every other credential, the admin key included, gets `null` and never reaches the audit log. -/
 def revealScope (call : Json) : Prog Json := do
   let auth := Twin.callArg call 0
-  let accountId := field (field auth "account") "accountId"
-  match text (field auth "kind") with
-  | "admin" => return Json.null
-  | "deployment" =>
-    let ticket := field auth "stageTicket"
-    let viewer := field ticket "viewer"
-    let named := !isUndef viewer
-    return obj
-      [("accountId", accountId), ("endpointId", field auth "endpointId"),
-       ("project", field auth "projectSlug"), ("stage", field auth "stageSlug"),
-       ("projectId", field ticket "projectId"), ("stageId", field ticket "stageId"),
-       ("actor", if named then obj [("kind", field viewer "kind"), ("id", field viewer "authId")]
-         else obj [("kind", toJson "deployKey"), ("id", field auth "endpointId")]),
-       ("viewerAuthId", if named then field viewer "authId" else undef)]
-  | "role" =>
-    let role := field auth "role"
-    return obj
-      [("accountId", accountId), ("endpointId", toJson ""), ("project", toJson ""),
-       ("stage", toJson ""), ("projectId", field role "projectId"), ("stageId", field role "stageId"),
-       ("actor", obj [("kind", toJson "role"), ("id", field role "roleId")])]
-  | "account" =>
-    return obj
-      [("accountId", accountId), ("endpointId", toJson ""), ("project", toJson ""),
-       ("stage", toJson ""), ("actor", obj [("kind", toJson "apiAccountSecret")])]
-  | "agent" =>
-    return obj
-      [("accountId", accountId), ("endpointId", toJson ""), ("project", toJson ""),
-       ("stage", toJson ""), ("actor", obj [("kind", toJson "agent"), ("id", field auth "agentId")])]
-  | _ => Prog.unsupported "an auth context of another kind"
+  if text (field auth "kind") != "deployment" then return Json.null
+  let ticket := field auth "stageTicket"
+  let viewer := field ticket "viewer"
+  if isUndef ticket || isUndef viewer || viewer == Json.null then return Json.null
+  return obj
+    [("accountId", field (field auth "account") "accountId"),
+     ("endpointId", field auth "endpointId"),
+     ("project", field auth "projectSlug"), ("stage", field auth "stageSlug"),
+     ("projectId", field ticket "projectId"), ("stageId", field ticket "stageId"),
+     ("actor", obj [("kind", field viewer "kind"), ("id", field viewer "authId")]),
+     ("viewerAuthId", field viewer "authId")]
 
 /-- `String(error)` for the error the recorder wrote: `name: message`. -/
 private def errorString (error : Json) : String :=
@@ -120,7 +99,9 @@ def handleTraceRevealRequest (call : Json) : Prog Json := do
     return ← Prog.unsupported "zod's issue message is not recorded"
   let scope ← Prog.effect "revealScope" [auth]
   if scope == Json.null then
-    return ← Prog.effect "errorResponse" [toJson 403, toJson "This credential has no account"]
+    return ← Prog.effect "errorResponse"
+      [toJson 403,
+       toJson "Only a person signed in to the dashboard or `broods login` can reveal trace content"]
   let data := field parsed "data"
   let spanId := field data "spanId"
   let sealScope := obj
@@ -131,11 +112,11 @@ def handleTraceRevealRequest (call : Json) : Prog Json := do
     revealed := revealed ++ [(key, ← Prog.effect "openTraceContent" [sealScope, toJson key, value])]
   let _ ← Prog.effect "getStorage"
   let input := obj
-    [("accountId", field scope "accountId"), ("projectId", ifTruthy (field scope "projectId")),
-     ("stageId", ifTruthy (field scope "stageId")), ("traceId", traceId), ("spanId", spanId),
+    [("accountId", field scope "accountId"), ("projectId", field scope "projectId"),
+     ("stageId", field scope "stageId"), ("traceId", traceId), ("spanId", spanId),
      ("fields", toJson (revealed.map (·.1))),
      ("opened", toJson ((revealed.filter (·.2 != Json.null)).map (·.1))),
-     ("actor", field scope "actor"), ("viewerAuthId", ifTruthy (field scope "viewerAuthId"))]
+     ("actor", field scope "actor"), ("viewerAuthId", field scope "viewerAuthId")]
   let allowed ← match ← Prog.attempt "getStorage().auditLedger.recordTraceReveal" [input] with
     | .ok value => pure value
     | .threw _ _ =>
