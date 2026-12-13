@@ -1,6 +1,7 @@
 // The dashboard's Apply: `broods deploy` on approved files, in a compile sandbox, never in core.
 // Convex calls it in-cluster; the gateway marks proxied calls, which never pass.
 
+import { APPLY_SANDBOX_NAME } from "@broods/convex/model/platformSandboxes";
 import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { normalizeSandboxConfig } from "@broods/convex/model/sandboxRules";
 import { z } from "zod";
@@ -90,7 +91,7 @@ export async function handleApplyRunRequest(
       accountId: run.accountId,
       projectId: run.projectId,
       stageId: run.stageId,
-      name: "apply",
+      name: APPLY_SANDBOX_NAME,
       specs: resolveSandboxSpecs({
         provider: sandbox.provider,
         size: sandbox.size,
