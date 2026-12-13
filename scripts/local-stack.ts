@@ -892,7 +892,8 @@ function spawnDetached(options: {
   return child.pid;
 }
 
-// The admin API binds every interface: Convex calls it from inside its container.
+// The admin API binds every interface: Convex calls it from inside its container. Byeol wants
+// TLS off loopback; this dev stack takes plain HTTP with `--insecure` instead.
 function startByeol(state: InstanceState): void {
   if (!state.byeolBin || isProcessAlive(state.pids.byeol)) return;
   const dir = join(instanceDir(state.instanceId), "byeol");
@@ -908,6 +909,7 @@ function startByeol(state: InstanceState): void {
       join(dir, "data"),
       "--store",
       `file://${join(dir, "store")}`,
+      "--insecure",
     ],
     command: state.byeolBin,
     cwd: dir,
