@@ -28,7 +28,7 @@ const TICKET: Context = {
   kind: "deployment",
   account: ACCOUNT as unknown as Account,
   endpointId: "stage-0000abcd",
-  projectSlug: "tracy",
+  projectSlug: "demo",
   stageSlug: "development",
   stageTicket: {
     projectId: "proj_1",
@@ -71,7 +71,7 @@ async function ticket(viewer?: typeof VIEWER): Promise<void> {
       accountId: "acct_1",
       endpointId: "stage-0000abcd",
       projectId: "proj_1",
-      projectSlug: "tracy",
+      projectSlug: "demo",
       stageId: "stage_1",
       stageSlug: "development",
       ...(viewer ? { viewer: viewer } : {}),
@@ -164,7 +164,7 @@ describe("handleTraceRevealRequest", (): void => {
     expect(response.status).toBe(403);
     const body = (await response.json()) as { error: { message: string } };
     expect(body.error.message).toContain(
-      "You can't see sensitive trace content in project tracy (stage development)",
+      "You can't see sensitive trace content in project demo (stage development)",
     );
     expect(JSON.stringify(body)).not.toContain("card declined");
     expect(audits.map((audit) => audit.opened)).toEqual([["error"]]);

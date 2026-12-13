@@ -61,8 +61,8 @@ test("owners and admins reveal, members only where a role grants it, everything 
     const projectId = await ctx.db.insert("projects", {
       authId: "auth_owner",
       orgId: orgId,
-      name: "tracy",
-      slug: "tracy",
+      name: "demo",
+      slug: "demo",
       updatedAt: now,
     });
     const stage = (name: string): Promise<Id<"stages">> =>
