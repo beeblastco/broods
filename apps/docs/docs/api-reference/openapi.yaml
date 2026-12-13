@@ -4746,7 +4746,7 @@ components:
             properties:
               agent:
                 type: [object, "null"]
-                description: Null with `shared` false when no agent is known.
+                description: Null when no agent is known.
                 required: [id, name, deleted]
                 properties:
                   id: { type: string }
@@ -4754,7 +4754,9 @@ components:
                   deleted: { type: boolean }
               shared:
                 type: boolean
-                description: A sandbox that more than one agent used.
+                description: >-
+                  More than one agent used this service in the range; each
+                  has its own row.
               service:
                 type: [object, "null"]
                 required: [kind, id, name, deleted]

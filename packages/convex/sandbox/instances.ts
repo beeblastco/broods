@@ -276,21 +276,15 @@ export const upsert = internalMutation({
         replaced ||
         existing.status === "suspended" ||
         now > existing.lastUsedAt + sandboxIdleMs(existing);
-      const shared =
-        existing.sharedAcrossAgents === true ||
-        (existing.agentId !== undefined &&
-          args.agentId !== undefined &&
-          existing.agentId !== args.agentId);
       const refreshed = {
         ...fields,
         ...keptVerifiedSize(existing, args.specsVerified, replaced),
-        ...(shared ? { sharedAcrossAgents: true } : {}),
       };
       const meteredUntil = await billRefresh(ctx, {
         existing: existing,
         refreshed: refreshed,
         launch: relaunched ? sandboxLaunchUsage(args) : undefined,
-        launchOrigin: sandboxOrigin(ctx, { ...args, ...refreshed }),
+        launchOrigin: sandboxOrigin(ctx, args),
         now: now,
       });
       const patch = {
@@ -525,17 +519,12 @@ async function billRefresh(
 
 function sandboxOrigin(
   ctx: MutationCtx,
-  instance: Pick<
-    Doc<"sandboxInstances">,
-    "agentId" | "sandboxConfigId" | "sharedAcrossAgents"
-  >,
+  instance: Pick<Doc<"sandboxInstances">, "agentId" | "sandboxConfigId">,
 ): UsageOrigin {
   const agent =
-    instance.sharedAcrossAgents === true
-      ? "shared"
-      : instance.agentId === undefined
-        ? null
-        : ctx.db.normalizeId("agents", instance.agentId);
+    instance.agentId === undefined
+      ? null
+      : ctx.db.normalizeId("agents", instance.agentId);
 
   return {
     ...(agent ? { agent: agent } : {}),

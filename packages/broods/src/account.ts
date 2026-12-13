@@ -443,9 +443,9 @@ export interface ResourceAmounts {
 }
 
 export interface ResourceUsageRow {
-  /** Null with `shared` false: the meter knew no agent. */
+  /** Null: the meter knew no agent. */
   agent: { id: string; name: string; deleted: boolean } | null;
-  /** A sandbox more than one agent used. */
+  /** More than one agent used this service in the range; each has its own row. */
   shared: boolean;
   service: {
     kind: "sandbox" | "mcp" | "workspace";

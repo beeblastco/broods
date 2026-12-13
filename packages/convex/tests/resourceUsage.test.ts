@@ -54,13 +54,14 @@ describe("a project's usage splits by agent and service", () => {
         mcpServerId: seeded.mcpId,
       },
     );
-    await record(
-      t,
-      seeded,
-      { egressGb: 2 },
-      { workspaceId: seeded.workspaceId },
-    );
-    await record(t, seeded, { egressGb: 1 }, { projectId: seeded.projectId });
+    await t.mutation(internal.account.budget.record, {
+      accountId: seeded.accountId,
+      usage: { egressGb: 2 },
+      source: { workspaceId: seeded.workspaceId },
+      others: [
+        { usage: { egressGb: 1 }, source: { projectId: seeded.projectId } },
+      ],
+    });
     await t.mutation(internal.account.budget.record, {
       accountId: seeded.accountId,
       usage: { storageGbMonths: 5 / 30 },
@@ -122,7 +123,7 @@ describe("a project's usage splits by agent and service", () => {
     expect(usage.trackedFrom).toBe(DAY);
   });
 
-  test("a sandbox a second agent uses bills to neither from then on", async () => {
+  test("a sandbox two agents use bills each for its own stretch", async () => {
     vi.useFakeTimers({ now: NOW - 1000 });
     const t = meterTest();
     const seeded = await seed(t);
@@ -130,16 +131,26 @@ describe("a project's usage splits by agent and service", () => {
     await useSandbox(t, seeded, "box-shared", first);
     vi.setSystemTime(NOW + 10 * MINUTE_MS);
     await useSandbox(t, seeded, "box-shared", second);
-    vi.setSystemTime(NOW + 20 * MINUTE_MS);
+    vi.setSystemTime(NOW + 40 * MINUTE_MS);
     await t.mutation(internal.sandbox.instances.remove, {
       accountId: seeded.accountId,
       reservationKey: "box-shared",
     });
 
     const usage = await read(t, seeded);
+    const hoursOf = (agent: string): number =>
+      usage.rows.find((entry) => entry.agent?.id === agent)?.totals
+        .sandboxHours ?? 0;
 
-    expect(usage.rows.map(label)).toEqual(["shared / box", "research / box"]);
-    expect(row(usage, "shared / box").totals.sandboxHours).toBeGreaterThan(0);
+    expect(usage.rows).toHaveLength(2);
+    expect(usage.rows.map((entry) => entry.shared)).toEqual([true, true]);
+    expect(hoursOf(first)).toBeGreaterThan(0);
+    expect(hoursOf(second)).toBeGreaterThan(hoursOf(first));
+    expect(
+      (await read(t, seeded, { agent: second })).rows.map(
+        (entry) => entry.agent?.id,
+      ),
+    ).toEqual([second]);
   });
 
   test("a deleted server keeps its name, and filters narrow the rows", async () => {
@@ -218,15 +229,13 @@ describe("a project's usage splits by agent and service", () => {
 });
 
 function label(entry: ResourceUsage["rows"][number]): string {
-  const agent = entry.shared ? "shared" : (entry.agent?.name ?? "-");
-
-  return `${agent} / ${entry.service?.name ?? "-"}`;
+  return `${entry.agent?.name ?? "-"} / ${entry.service?.name ?? "-"}`;
 }
 
 async function read(
   t: T,
   seeded: Seeded,
-  filter: { resource?: "mcp"; service?: string } = {},
+  filter: { resource?: "mcp"; service?: string; agent?: string } = {},
 ): Promise<ResourceUsage> {
   const usage = await t.query(internal.account.resourceUsage.forProject, {
     accountId: seeded.accountId,

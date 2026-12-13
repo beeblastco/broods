@@ -37,9 +37,9 @@ export interface ResourceAmounts extends UsageAmounts {
 }
 
 export interface ResourceUsageRow {
-  /** Null with `shared` false: the meter knew no agent. */
+  /** Null: the meter knew no agent. */
   agent: { id: string; name: string; deleted: boolean } | null;
-  /** A sandbox more than one agent used: its time belongs to none of them alone. */
+  /** More than one agent used this service in the range; each has its own row. */
   shared: boolean;
   service: {
     kind: UsageServiceKind;
@@ -132,6 +132,13 @@ export async function resourceUsage(
       ),
     );
   }
+  const users = Map.groupBy(
+    rows.filter((row) => row.agent !== null && row.service !== null),
+    (row) => `${row.service?.kind}\n${row.service?.id}`,
+  );
+  for (const sharing of users.values()) {
+    for (const row of sharing) row.shared = sharing.length > 1;
+  }
   rows.sort((a, b) => rowLabel(a).localeCompare(rowLabel(b)));
   const unclaimed = unclaimedDays(projectDays, sourceDays);
   if (unclaimed.length > 0) {
@@ -215,7 +222,7 @@ async function sourceRow(
   latest: Doc<"usageSourceDays">,
   lastSnapshot: string | null,
 ): Promise<ResourceUsageRow> {
-  const agentId = latest.agent === "shared" ? undefined : latest.agent;
+  const agentId = latest.agent;
   const named = (name: "agentName" | "serviceName"): string | undefined =>
     rows.findLast((row) => row[name] !== undefined)?.[name];
   const agent = agentId ? await ctx.db.get(agentId) : null;
@@ -233,7 +240,7 @@ async function sourceRow(
           deleted: agent === null,
         }
       : null,
-    shared: latest.agent === "shared",
+    shared: false,
     service: service
       ? {
           ...service,

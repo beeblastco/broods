@@ -12,15 +12,16 @@ import { waitUntil } from "../shared/in-flight.ts";
 import { logWarn } from "../shared/log.ts";
 import {
   getStorage,
-  type Storage,
+  type MeterUsage,
+  type SourcedUsage,
   type UsageSource,
 } from "../shared/storage.ts";
 
 const WINDOW_MS = 60_000;
 // Usage landing inside this TTL can take an account a little past its budget, never far.
 const BUDGET_TTL_MS = 30_000;
-// One write per account and source every few seconds: a Convex write costs the same CPU
-// whatever it adds, and parallel writes on one account collide on its usage rows.
+// One write per account every few seconds: a Convex write costs the same CPU whatever it
+// adds, and parallel writes on one account collide on its usage rows.
 const USAGE_FLUSH_MS = 5_000;
 
 export interface PlanRefusal {
@@ -48,13 +49,6 @@ interface CachedBudget {
   expiresAt: number;
 }
 
-type MeterUsage = Parameters<Storage["budgets"]["record"]>[1];
-
-interface PendingUsage {
-  usage: MeterUsage;
-  source: UsageSource | undefined;
-}
-
 interface ScheduledFlush {
   timer: ReturnType<typeof setTimeout>;
   settle: (flush: Promise<void>) => void;
@@ -64,7 +58,7 @@ interface ScheduledFlush {
 const windows = new Map<string, AccountWindow>();
 const budgets = new Map<string, CachedBudget>();
 // Per account, then per source.
-const pendingUsage = new Map<string, Map<string, PendingUsage>>();
+const pendingUsage = new Map<string, Map<string, SourcedUsage>>();
 let scheduledFlush: ScheduledFlush | null = null;
 // Each account's last queued write: its next one waits for it, other accounts do not.
 const accountWrites = new Map<string, Promise<void>>();
@@ -156,7 +150,7 @@ export function recordUsage(
   source?: UsageSource,
 ): void {
   const sources =
-    pendingUsage.get(accountId) ?? new Map<string, PendingUsage>();
+    pendingUsage.get(accountId) ?? new Map<string, SourcedUsage>();
   pendingUsage.set(accountId, sources);
   const key = JSON.stringify([
     source?.projectId,
@@ -171,7 +165,10 @@ export function recordUsage(
       pending.usage[field] = (pending.usage[field] ?? 0) + (usage[field] ?? 0);
     }
   } else {
-    sources.set(key, { usage: { ...usage }, source: source });
+    sources.set(key, {
+      usage: { ...usage },
+      ...(source ? { source: source } : {}),
+    });
   }
   if (scheduledFlush) return;
   const flushed = Promise.withResolvers<void>();
@@ -275,20 +272,21 @@ function currentWindow(
   return fresh;
 }
 
-// One account's sources share its usage rows in Convex, so its writes go one after another. A
-// write takes what is waiting when its turn comes, so a slow Convex gets bigger writes, not more.
+// One account's sources share its usage rows in Convex, so they go in one write and its writes
+// go one after another. A write takes what is waiting when its turn comes, so a slow Convex
+// gets bigger writes, not more.
 function queueAccountWrite(accountId: string): Promise<void> {
   const written = (accountWrites.get(accountId) ?? Promise.resolve())
     .then(async (): Promise<void> => {
-      const sources = pendingUsage.get(accountId);
+      const [first, ...others] = pendingUsage.get(accountId)?.values() ?? [];
       pendingUsage.delete(accountId);
-      for (const pending of sources?.values() ?? []) {
-        await getStorage().budgets.record(
-          accountId,
-          pending.usage,
-          pending.source,
-        );
-      }
+      if (!first) return;
+      await getStorage().budgets.record(
+        accountId,
+        first.usage,
+        first.source,
+        others,
+      );
     })
     .catch((err: unknown): void => {
       logWarn("Usage flush failed", {

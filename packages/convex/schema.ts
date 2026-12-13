@@ -610,7 +610,6 @@ export const sandboxInstancesFields = {
   ),
   ownCredentials: v.optional(v.boolean()),
   // Set for good once a second agent uses the machine: its time then bills to no single agent.
-  sharedAcrossAgents: v.optional(v.boolean()),
   meteredUntil: v.optional(v.number()),
   logStream: v.optional(v.string()),
   // Lives for one call and broods drops the row itself, so nothing may suspend or terminate it.
@@ -1444,7 +1443,7 @@ export const usageSourceDaysFields = {
   accountId: v.id("accounts"),
   projectId: v.id("projects"),
   day: v.string(),
-  agent: v.optional(v.union(v.id("agents"), v.literal("shared"))),
+  agent: v.optional(v.id("agents")),
   agentName: v.optional(v.string()),
   serviceKind: v.optional(usageServiceKindValidator),
   serviceId: v.optional(v.string()),

@@ -111,7 +111,7 @@ export type UsageServiceKind = NonNullable<
 
 /** Who used it, as far as the meter knows: either part may be unknown. */
 export interface UsageOrigin {
-  agent?: Id<"agents"> | "shared";
+  agent?: Id<"agents">;
   service?: { kind: UsageServiceKind; id: string };
 }
 
@@ -245,10 +245,7 @@ export async function addSourceUsage(
 
     return;
   }
-  const agent =
-    origin.agent && origin.agent !== "shared"
-      ? await ctx.db.get(origin.agent)
-      : null;
+  const agent = origin.agent ? await ctx.db.get(origin.agent) : null;
   const serviceName = origin.service
     ? await serviceNameOf(ctx, origin.service)
     : null;

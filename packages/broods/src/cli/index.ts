@@ -3291,10 +3291,10 @@ async function resourceUsage(args: string[]): Promise<void> {
       "ingress",
     ],
     ...result.rows.map((row): string[] => [
-      row.shared ? "shared" : (row.agent?.name ?? "-"),
+      row.agent?.name ?? "-",
       row.service
-        ? `${row.service.kind} ${row.service.name}${row.service.deleted ? " (deleted)" : ""}`
-        : row.agent || row.shared
+        ? `${row.service.kind} ${row.service.name}${row.service.deleted ? " (deleted)" : ""}${row.shared ? " (shared)" : ""}`
+        : row.agent
           ? "-"
           : "unattributed",
       ...resourceCells(row.totals),

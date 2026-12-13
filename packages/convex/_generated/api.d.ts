@@ -2012,7 +2012,6 @@ export declare const api: {
             | "custom";
           reservationKey: string;
           sandboxConfigId?: Id<"sandboxConfigs">;
-          sharedAcrossAgents?: boolean;
           snapshotId?: string;
           specs: { memoryMb: number; storageGb?: number; vcpu: number };
           specsVerified?: boolean;
@@ -2788,6 +2787,24 @@ export declare const internal: {
         {
           accountId: string;
           at?: number;
+          others?: Array<{
+            source?: {
+              agentId?: string;
+              mcpServerId?: string;
+              projectId?: string;
+              sandboxConfigId?: string;
+              workspaceId?: string;
+            };
+            usage: {
+              egressGb?: number;
+              hostedMcpGbSeconds?: number;
+              hostedMcpRequests?: number;
+              ingressGb?: number;
+              storageGbMonths?: number;
+              workerMs?: number;
+              workerRequests?: number;
+            };
+          }>;
           projectStorage?: Array<{
             projectId: Id<"projects">;
             storageGbMonths: number;
@@ -8921,7 +8938,6 @@ export declare const internal: {
             | "custom";
           reservationKey: string;
           sandboxConfigId?: Id<"sandboxConfigs">;
-          sharedAcrossAgents?: boolean;
           snapshotId?: string;
           specs: { memoryMb: number; storageGb?: number; vcpu: number };
           specsVerified?: boolean;

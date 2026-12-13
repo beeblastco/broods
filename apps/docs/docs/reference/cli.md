@@ -376,7 +376,7 @@ broods usage resources [--from <day>] [--to <day>] [--resource <sandbox|mcp|stor
 
 - Days are UTC, like `2026-01-31`. The default is the 30 days ending today, and a range holds at most 366 days.
 - With no filter the rows add up to what the project was billed. The `unattributed` row is the usage no agent or service claims, and all of it for days before the split was recorded.
-- A sandbox that more than one agent used shows `shared` as its agent.
+- A sandbox's time goes to the agent that last used it. When more than one agent used a service in the range, each agent has its own row, marked `(shared)`.
 - Storage is a size, measured once a day, so its figure is the last measurement in the range, not a sum.
 - Egress and ingress count the media and files that pass through channels, not a sandbox's own network traffic.
 - The split is kept for a year. There is no per-tool split.

@@ -89,6 +89,16 @@ const budgetUsageValidator = v.object({
   pool: v.optional(poolUsageValidator),
 });
 
+const recordedUsageValidator = v.object({
+  hostedMcpGbSeconds: v.optional(usageQuantityFields.hostedMcpGbSeconds),
+  hostedMcpRequests: v.optional(usageQuantityFields.hostedMcpRequests),
+  workerMs: v.optional(usageQuantityFields.workerMs),
+  workerRequests: v.optional(usageQuantityFields.workerRequests),
+  storageGbMonths: v.optional(usageQuantityFields.storageGbMonths),
+  egressGb: v.optional(usageQuantityFields.egressGb),
+  ingressGb: v.optional(usageQuantityFields.ingressGb),
+});
+
 const usageSourceValidator = v.object({
   projectId: v.optional(v.string()),
   agentId: v.optional(v.string()),
@@ -217,18 +227,19 @@ export const listWorkspaces = internalQuery({
 export const record = internalMutation({
   args: {
     accountId: v.string(),
-    usage: v.object({
-      hostedMcpGbSeconds: v.optional(usageQuantityFields.hostedMcpGbSeconds),
-      hostedMcpRequests: v.optional(usageQuantityFields.hostedMcpRequests),
-      workerMs: v.optional(usageQuantityFields.workerMs),
-      workerRequests: v.optional(usageQuantityFields.workerRequests),
-      storageGbMonths: v.optional(usageQuantityFields.storageGbMonths),
-      egressGb: v.optional(usageQuantityFields.egressGb),
-      ingressGb: v.optional(usageQuantityFields.ingressGb),
-    }),
+    usage: recordedUsageValidator,
     at: v.optional(v.number()),
     writeId: v.optional(v.string()),
     source: v.optional(usageSourceValidator),
+    // More usage of the same account in the same write, each from its own source.
+    others: v.optional(
+      v.array(
+        v.object({
+          usage: recordedUsageValidator,
+          source: v.optional(usageSourceValidator),
+        }),
+      ),
+    ),
     projectStorage: v.optional(
       v.array(
         v.object({
@@ -263,17 +274,20 @@ export const record = internalMutation({
       await ctx.db.insert("usageWrites", { writeId: writeId, createdAt: now });
     }
     const at = args.at ?? now;
-    const projectId = args.source
-      ? await usageProject(ctx, account, args.source)
-      : undefined;
-    await addUsage(
-      ctx,
-      account._id,
-      args.usage,
-      at,
-      projectId,
-      args.source ? await usageOrigin(ctx, account, args.source) : undefined,
-    );
+    const entries = [
+      { usage: args.usage, source: args.source },
+      ...(args.others ?? []),
+    ];
+    for (const { usage, source } of entries) {
+      await addUsage(
+        ctx,
+        account._id,
+        usage,
+        at,
+        source ? await usageProject(ctx, account, source) : undefined,
+        source ? await usageOrigin(ctx, account, source) : undefined,
+      );
+    }
     for (const share of args.projectStorage ?? []) {
       await addProjectUsage(
         ctx,
