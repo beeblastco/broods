@@ -393,11 +393,13 @@ export async function runAgentLoop(
   // Once the run holds a sensitive tool's content, conversation content is traced as a hash,
   // and a revealable run keeps the text until its span seals it beside the hash.
   const pendingContent = new Map<string, string>();
-  const contentAttribute = (value: unknown): string => {
-    if (!session.holdsSensitiveContent) return traceAttribute(value);
+  const contentAttribute = (value: unknown, maxChars?: number): string => {
+    if (!session.holdsSensitiveContent) {
+      return traceAttribute(value).slice(0, maxChars);
+    }
     const hash = hashTraceContent(session.accountId, value);
     if (session.holdsSensitiveContent === true) {
-      pendingContent.set(hash, traceAttribute(value));
+      pendingContent.set(hash, traceAttribute(value).slice(0, maxChars));
     }
 
     return hash;
@@ -467,7 +469,8 @@ export async function runAgentLoop(
   );
   const taskInput = contentAttribute(
     latestUserText(turnContext.messages),
-  ).slice(0, MAX_TASK_INPUT_CHARS);
+    MAX_TASK_INPUT_CHARS,
+  );
   const principalChain =
     session.principal && principalChainLabel(session.principal);
   let rootRunningAttributes: Record<string, string | number | boolean> =
