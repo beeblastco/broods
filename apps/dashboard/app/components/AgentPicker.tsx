@@ -12,16 +12,19 @@ import { cn } from "@/app/lib/utils";
 
 const ALL_AGENTS = "all";
 
-/** One agent or all of them; `toneOf` adds the colour a chart drew that agent in. */
+/** One agent or all of them; `toneOf` adds the colour a chart drew that agent in, and
+ * `onOpen` lets the owner load the agents only once the list is opened. */
 export function AgentPicker({
   agents,
   agentId,
   toneOf,
+  onOpen,
   onPick,
 }: {
   agents: readonly AgentName[];
   agentId: string | null;
   toneOf?: (agentId: string) => string;
+  onOpen?: () => void;
   onPick: (agentId: string | null) => void;
 }): React.JSX.Element {
   const items = [
@@ -34,6 +37,9 @@ export function AgentPicker({
       items={items}
       value={agentId ?? ALL_AGENTS}
       onValueChange={(value) => onPick(value === ALL_AGENTS ? null : value)}
+      onOpenChange={(open) => {
+        if (open) onOpen?.();
+      }}
     >
       <SelectTrigger size="sm" aria-label="Agent" className="cursor-pointer">
         <SelectValue />

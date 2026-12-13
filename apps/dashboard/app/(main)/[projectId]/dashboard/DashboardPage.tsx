@@ -59,6 +59,7 @@ function TracingTab({
   apiKey: string;
   revealKey: string | undefined;
   agents: readonly AgentName[] | undefined;
+  onAgentsWanted: () => void;
   projectId: Id<"projects">;
   stageId: Id<"stages"> | undefined;
 }): React.JSX.Element {
@@ -87,9 +88,14 @@ export function DashboardPage(): React.JSX.Element {
     activeStageId ? { projectId: projectId, stageId: activeStageId } : "skip",
   );
 
+  // Not on a cold load: only once the picker opens or the link names an agent.
+  const [agentsOpened, setAgentsOpened] = useState(false);
+  const wantAgents = useCallback((): void => setAgentsOpened(true), []);
   const agentRows = useQuery(
     api.agent.agents.listForProject,
-    activeStageId && (activeTab === "monitoring" || activeTab === "tracing")
+    activeStageId &&
+      (activeTab === "monitoring" || activeTab === "tracing") &&
+      (agentsOpened || /(^|\s)agent:/i.test(searchParams.get("q") ?? ""))
       ? { projectId: projectId, stageId: activeStageId }
       : "skip",
   );
@@ -224,6 +230,7 @@ export function DashboardPage(): React.JSX.Element {
             stageSlug={stageSlug}
             apiKey={observabilityApiKey}
             agents={stageAgents}
+            onAgentsWanted={wantAgents}
           />
         ) : (
           observabilityFallback
@@ -236,6 +243,7 @@ export function DashboardPage(): React.JSX.Element {
             apiKey={observabilityApiKey}
             revealKey={stageSession ?? undefined}
             agents={stageAgents}
+            onAgentsWanted={wantAgents}
             projectId={projectId}
             stageId={activeStageId ?? undefined}
           />
@@ -283,6 +291,7 @@ export function DashboardPage(): React.JSX.Element {
             stageSlug={stageSlug}
             apiKey={observabilityApiKey}
             agents={stageAgents}
+            onAgentsWanted={wantAgents}
           />
         ) : (
           observabilityFallback

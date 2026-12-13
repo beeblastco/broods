@@ -96,6 +96,7 @@ interface Props {
   stageSlug: string | undefined;
   apiKey: string | undefined;
   agents?: readonly AgentName[];
+  onAgentsWanted?: () => void;
 }
 
 export function MonitoringPanel({
@@ -103,6 +104,7 @@ export function MonitoringPanel({
   stageSlug,
   apiKey,
   agents = NO_AGENTS,
+  onAgentsWanted,
 }: Props): React.JSX.Element {
   const { navigate } = useRouteIntent();
   const pathname = usePathname();
@@ -238,6 +240,7 @@ export function MonitoringPanel({
         searchPlaceholder="Search logs · level: source: agent: trace: event:"
         searchFields={LOG_QUERY_FIELDS}
         agents={agents}
+        onAgentsWanted={onAgentsWanted}
         range={range}
         onRangeChange={setRange}
         window={timeWindow}

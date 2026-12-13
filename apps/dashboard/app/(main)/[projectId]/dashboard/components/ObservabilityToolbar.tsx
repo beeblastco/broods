@@ -29,8 +29,10 @@ interface Props {
   onSearchChange: (value: string) => void;
   searchPlaceholder: string;
   searchFields: readonly string[];
-  /** The stage's agents; with two or more, a picker writes the search's `agent:` token. */
+  /** The stage's agents: a picker writes the search's `agent:` token. */
   agents: readonly AgentName[];
+  /** Given when the agents load on demand: the picker then shows before they are known. */
+  onAgentsWanted?: () => void;
   range: RangePreset;
   onRangeChange: (range: RangePreset) => void;
   window: TimeWindow | null;
@@ -64,6 +66,7 @@ export function ObservabilityToolbar({
   searchPlaceholder,
   searchFields,
   agents,
+  onAgentsWanted,
   range,
   onRangeChange,
   window,
@@ -115,9 +118,10 @@ export function ObservabilityToolbar({
           fields={searchFields}
           placeholder={searchPlaceholder}
         />
-        {agents.length > 1 && (
+        {(agents.length > 1 || onAgentsWanted) && (
           <AgentPicker
             agents={agents}
+            onOpen={onAgentsWanted}
             agentId={namedAgent(search, agents)?.id ?? null}
             onPick={(id) => {
               const picked = agents.find((agent) => agent.id === id);

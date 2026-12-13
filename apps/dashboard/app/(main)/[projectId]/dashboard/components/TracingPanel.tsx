@@ -130,6 +130,7 @@ interface Props {
   // The viewer holds "See sensitive trace content" in this stage.
   canReveal?: boolean;
   agents?: readonly AgentName[];
+  onAgentsWanted?: () => void;
 }
 
 // What a sensitive section needs to ask core for its text.
@@ -615,6 +616,7 @@ export function TracingPanel({
   revealKey,
   canReveal = false,
   agents: stageAgents,
+  onAgentsWanted,
 }: Props): React.JSX.Element {
   const [focusTraceId, setFocusTraceId] = useQueryState(
     "trace",
@@ -1089,6 +1091,7 @@ export function TracingPanel({
         searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv: task:"
         searchFields={TASK_QUERY_FIELDS}
         agents={agents}
+        onAgentsWanted={onAgentsWanted}
         range={range}
         onRangeChange={narrowRange}
         window={timeWindow}
