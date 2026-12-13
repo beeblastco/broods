@@ -705,7 +705,7 @@ export class BroodsSyncClient {
       },
       body: JSON.stringify({ name: name }),
     });
-    assertRouteMounted(response, "/v1/account/projects", "broods project");
+    assertRouteMounted(response, "/v1/account/projects", "create-project");
     await assertOk(response, "Create project failed");
 
     return (await response.json()) as CliCreatedProject;

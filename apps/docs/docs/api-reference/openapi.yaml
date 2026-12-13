@@ -1312,7 +1312,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "403":
-          description: Account inactive, or a lent login whose conversation read logs (`read_only_after_logs`)
+          description: A lent login whose conversation read logs (`read_only_after_logs`)
           content:
             application/json:
               schema:
