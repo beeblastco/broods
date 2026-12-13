@@ -26,6 +26,7 @@ const USER = { login: "octo", code: "octo-code" };
 const USER_INSTALLATION = 101;
 const ORG_INSTALLATION = 202;
 const MEMBER_INSTALLATION = 303;
+const NEW_INSTALLATION = 404;
 const ORG_REPO = 9001;
 
 interface Status {
@@ -156,7 +157,7 @@ async function importRepo(run: Run): Promise<Imported> {
   return await link(run, projectId, slug);
 }
 
-// GitHub returns to the callback with the code and the installation.
+// Connect signs in and keeps the accounts that have the App, then installs it on a new one.
 async function connect(run: Run, projectId: string): Promise<void> {
   const { context, github, asAdmin } = run;
   github.addRepo({
@@ -180,39 +181,65 @@ async function connect(run: Run, projectId: string): Promise<void> {
   );
 
   // A return path a URL parser resolves to another origin is dropped.
-  const install = (await asAdmin("github:begin", {
+  const signIn = (await asAdmin("github:begin", {
     returnTo: "/\\evil.example/x",
   })) as { url: string };
-  const state = new URL(install.url).searchParams.get("state") ?? "";
+  const state = new URL(signIn.url).searchParams.get("state") ?? "";
   assertStep(
-    "connect opens the App's install page",
-    new URL(install.url).pathname ===
-      `/apps/${context.github.slug}/installations/new` && state.length > 0,
-    install.url,
+    "connect signs the user in to GitHub",
+    new URL(signIn.url).pathname === "/login/oauth/authorize" &&
+      state.length > 0,
+    signIn.url,
   );
   const finished = (await context.measure(
-    "finish the GitHub install",
-    async () =>
-      asAdmin("github:finish", {
-        state: state,
-        code: USER.code,
-        installationId: ORG_INSTALLATION,
-      }),
-  )) as { returnTo?: string };
+    "finish the GitHub sign-in",
+    async () => asAdmin("github:finish", { state: state, code: USER.code }),
+  )) as { returnTo?: string; installUrl?: string };
   assertStep(
     "a return path to another origin is not kept",
-    finished.returnTo === undefined,
+    finished.returnTo === undefined && finished.installUrl === undefined,
     JSON.stringify(finished),
   );
   // The user only belongs to partner, whose App token would reach every partner repo.
   const connected = (await run.status(projectId)).installations;
   assertStep(
-    "only the accounts the user administers are connected",
+    "the accounts that already have the App and the user administers are connected",
     connected.length === 2 &&
       !connected.some((i) => i.installationId === MEMBER_INSTALLATION),
     JSON.stringify(connected),
   );
   await run.refused("github:finish", { state: state, code: USER.code });
+
+  // Nothing new to connect: the sign-in goes on to the App's install page, which never loops.
+  const again = (await asAdmin("github:begin", {})) as { url: string };
+  const more = (await asAdmin("github:finish", {
+    state: new URL(again.url).searchParams.get("state") ?? "",
+    code: USER.code,
+  })) as { installUrl?: string };
+  const install = new URL(more.installUrl ?? "https://invalid");
+  assertStep(
+    "a sign-in with no new account opens the App's install page",
+    install.pathname === `/apps/${context.github.slug}/installations/new` &&
+      (install.searchParams.get("state") ?? "").length > 0,
+    JSON.stringify(more),
+  );
+  github.installations.set(NEW_INSTALLATION, {
+    id: NEW_INSTALLATION,
+    login: "newco",
+    type: "Organization",
+  });
+  const installed = (await asAdmin("github:finish", {
+    state: install.searchParams.get("state") ?? "",
+    code: USER.code,
+    installationId: NEW_INSTALLATION,
+  })) as { installUrl?: string };
+  const all = (await run.status(projectId)).installations;
+  assertStep(
+    "an install connects the new account and returns to the dashboard",
+    installed.installUrl === undefined &&
+      all.some((i) => i.installationId === NEW_INSTALLATION),
+    JSON.stringify({ installed: installed, all: all }),
+  );
 }
 
 // The import list, then where broods/ sits in the picked repo.
@@ -659,8 +686,10 @@ async function uninstall(run: Run, projectId: string): Promise<void> {
   assertStep(
     "uninstalling the App unlinks its repos and forgets the account",
     after.repo === undefined &&
-      after.installations.length === 1 &&
-      after.installations[0]?.installationId === ORG_INSTALLATION,
+      !after.installations.some(
+        (i) => i.installationId === USER_INSTALLATION,
+      ) &&
+      after.installations.some((i) => i.installationId === ORG_INSTALLATION),
     JSON.stringify(after),
   );
 }

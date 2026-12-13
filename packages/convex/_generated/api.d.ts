@@ -1476,7 +1476,7 @@ export declare const api: {
       "action",
       "public",
       { code: string; installationId?: number; state: string },
-      { projectId?: Id<"projects">; returnTo?: string }
+      { installUrl?: string; projectId?: Id<"projects">; returnTo?: string }
     >;
     inspectRepo: FunctionReference<
       "action",
@@ -6504,7 +6504,12 @@ export declare const internal: {
     beginFor: FunctionReference<
       "mutation",
       "internal",
-      { authId: string; orgId: Id<"orgs"> },
+      {
+        authId: string;
+        install?: boolean;
+        orgId: Id<"orgs">;
+        returnTo?: string;
+      },
       { url: string }
     >;
     cliProject: FunctionReference<
@@ -6650,7 +6655,7 @@ export declare const internal: {
         }>;
         orgId: Id<"orgs">;
       },
-      null
+      number | null
     >;
     takeSignIn: FunctionReference<
       "mutation",
@@ -6664,6 +6669,7 @@ export declare const internal: {
           private: boolean;
           projectId: Id<"projects">;
         };
+        install?: boolean;
         orgId: Id<"orgs">;
         returnTo?: string;
       }
