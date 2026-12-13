@@ -15,6 +15,7 @@ import { EmptyState } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusWord } from "@/app/components/StatusDot";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -129,6 +130,10 @@ export function OrgPoliciesPanel(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="Policies"
+        description="Rules that allow or deny actions, attached to roles, agents and channels."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}

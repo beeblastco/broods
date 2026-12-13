@@ -15,6 +15,7 @@ import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusWord } from "@/app/components/StatusDot";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -105,6 +106,10 @@ export function RolesPanel(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="Roles"
+        description="Bundles of policies you give members."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}

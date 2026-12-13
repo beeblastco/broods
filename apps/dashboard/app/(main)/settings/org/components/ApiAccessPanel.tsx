@@ -22,6 +22,7 @@ import { EmptyState, NoPermission } from "@/app/components/EmptyState";
 import { RevealSecretDialog } from "@/app/components/RevealSecretDialog";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -225,6 +226,10 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="API access"
+        description="Keys that call the Broods API for this organization."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}

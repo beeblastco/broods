@@ -42,7 +42,7 @@ export function SandboxPage(): React.JSX.Element {
     machines === undefined ||
     snapshots === undefined ||
     account === undefined;
-  const flush = view === "instances" && !loading && Boolean(account);
+  const flush = !loading && Boolean(account);
 
   return (
     <div

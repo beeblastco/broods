@@ -4,7 +4,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -14,6 +13,7 @@ import { EmptyState } from "@/app/components/EmptyState";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -123,14 +123,12 @@ export function PoliciesPanel({
   const total = policies?.length ?? 0;
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-sm font-semibold">Policies</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Reusable runtime authorization policies for agents.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Policies"
+        description="Reusable runtime authorization policies for agents."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -231,11 +229,6 @@ export function PoliciesPanel({
             />
           )
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={total}
-          noun={["policy", "policies"]}
-        />
       </div>
 
       {editing && stageId && (

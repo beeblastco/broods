@@ -291,36 +291,6 @@ export function DataTableSub({
   );
 }
 
-export function DataTableFooter({
-  shown,
-  total,
-  noun,
-  detail,
-  children,
-}: {
-  shown?: number;
-  total: number;
-  noun: [string, string];
-  detail?: string;
-  children?: ReactNode;
-}): React.JSX.Element {
-  const count =
-    shown !== undefined && shown !== total
-      ? `${shown.toLocaleString()} of ${total.toLocaleString()}`
-      : total.toLocaleString();
-
-  return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-3 py-1.5 text-2xs text-muted-foreground tabular-nums">
-      <span>
-        {count} {total === 1 ? noun[0] : noun[1]}
-        {detail}
-        {typeof children === "string" && children}
-      </span>
-      {typeof children !== "string" && children}
-    </div>
-  );
-}
-
 export function FilterItems({
   filter,
   label,

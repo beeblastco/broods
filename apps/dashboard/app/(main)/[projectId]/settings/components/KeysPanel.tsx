@@ -8,7 +8,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -21,6 +20,7 @@ import {
 } from "@/app/components/EmptyState";
 import { RevealSecretDialog } from "@/app/components/RevealSecretDialog";
 import { SearchInput } from "@/app/components/SearchInput";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -163,14 +163,12 @@ function RuntimeKeysTable({
   }
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-sm font-semibold">Runtime keys</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          One per stage. Agents and the SDK run with these.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Runtime keys"
+        description="One per stage. Agents and the SDK run with these."
+      />
+      <div className="overflow-x-auto">
         <DataTable>
           <DataTableHeader>
             <tr>
@@ -239,7 +237,6 @@ function RuntimeKeysTable({
             detail="A stage mints its key on the first deploy, or from the Runtime key tab."
           />
         )}
-        <DataTableFooter total={keys.length} noun={["stage", "stages"]} />
       </div>
 
       {rotating && (
@@ -307,14 +304,12 @@ function ApiKeysTable({
   }
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-sm font-semibold">API keys</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Made by people, for deploys and integrations. Each reaches one stage.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="mt-6 flex flex-col border-t border-border">
+      <ListTitle
+        title="API keys"
+        description="Made by people, for deploys and integrations. Each reaches one stage."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -416,11 +411,6 @@ function ApiKeysTable({
             }
           />
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={keys.length}
-          noun={["key", "keys"]}
-        />
       </div>
 
       {creating && (

@@ -4,7 +4,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -15,6 +14,7 @@ import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SecretInput } from "@/app/components/SecretInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -174,14 +174,12 @@ export function EnvironmentVariablesPanel({
   const total = variables?.length ?? 0;
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-sm font-semibold">Environment variables</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Set per stage. Values stay masked until revealed.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Environment variables"
+        description="Set per stage. Values stay masked until revealed."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -355,11 +353,6 @@ export function EnvironmentVariablesPanel({
             />
           )
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={total}
-          noun={["variable", "variables"]}
-        />
       </div>
       {error && (
         <p role="alert" className="text-xs text-destructive">
