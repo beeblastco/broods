@@ -180,6 +180,16 @@ http.route({
   handler: configHttp,
 });
 http.route({
+  path: "/v1/account/keys",
+  method: "GET",
+  handler: configHttp,
+});
+http.route({
+  pathPrefix: "/v1/account/keys/",
+  method: "DELETE",
+  handler: configHttp,
+});
+http.route({
   path: "/v1/account/storage-trust",
   method: "GET",
   handler: configHttp,

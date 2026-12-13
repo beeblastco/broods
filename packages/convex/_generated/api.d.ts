@@ -4114,7 +4114,156 @@ export declare const internal: {
     };
   };
   accountApiKeys: {
-    createStageKey: FunctionReference<
+    createFromApi: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        accountId: Id<"accounts">;
+        actions?: Array<
+          | "account:read"
+          | "account:write"
+          | "agents:read"
+          | "agents:write"
+          | "audit:read"
+          | "audit:write"
+          | "channels:read"
+          | "channels:write"
+          | "crons:read"
+          | "crons:write"
+          | "env:read"
+          | "env:write"
+          | "hooks:read"
+          | "hooks:write"
+          | "mcp:read"
+          | "mcp:write"
+          | "policies:read"
+          | "policies:write"
+          | "runs:read"
+          | "runs:write"
+          | "sandboxes:read"
+          | "sandboxes:write"
+          | "skills:read"
+          | "skills:write"
+          | "workspaces:read"
+          | "workspaces:write"
+        >;
+        actor: {
+          agentId?: string;
+          chain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
+          email?: string;
+          id?: string;
+          kind:
+            | "dashboardUser"
+            | "apiAccountSecret"
+            | "accountApiKey"
+            | "admin"
+            | "service"
+            | "cli"
+            | "deployKey"
+            | "role"
+            | "agent";
+          name?: string;
+        };
+        createdByAuthId?: string;
+        description?: string;
+        expiresAt: number;
+        name?: string;
+        project?: string;
+        stage?: string;
+      },
+      {
+        actions: Array<
+          | "account:read"
+          | "account:write"
+          | "agents:read"
+          | "agents:write"
+          | "audit:read"
+          | "audit:write"
+          | "channels:read"
+          | "channels:write"
+          | "crons:read"
+          | "crons:write"
+          | "env:read"
+          | "env:write"
+          | "hooks:read"
+          | "hooks:write"
+          | "mcp:read"
+          | "mcp:write"
+          | "policies:read"
+          | "policies:write"
+          | "runs:read"
+          | "runs:write"
+          | "sandboxes:read"
+          | "sandboxes:write"
+          | "skills:read"
+          | "skills:write"
+          | "workspaces:read"
+          | "workspaces:write"
+        >;
+        createdAt: number;
+        description?: string;
+        expiresAt?: number;
+        keyHint: string;
+        keyId: Id<"accountApiKeys">;
+        lastUsedAt?: number;
+        name: string;
+        project?: string;
+        stage?: string;
+        token: string;
+      } | null
+    >;
+    listForApi: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts"> },
+      Array<{
+        actions: Array<
+          | "account:read"
+          | "account:write"
+          | "agents:read"
+          | "agents:write"
+          | "audit:read"
+          | "audit:write"
+          | "channels:read"
+          | "channels:write"
+          | "crons:read"
+          | "crons:write"
+          | "env:read"
+          | "env:write"
+          | "hooks:read"
+          | "hooks:write"
+          | "mcp:read"
+          | "mcp:write"
+          | "policies:read"
+          | "policies:write"
+          | "runs:read"
+          | "runs:write"
+          | "sandboxes:read"
+          | "sandboxes:write"
+          | "skills:read"
+          | "skills:write"
+          | "workspaces:read"
+          | "workspaces:write"
+        >;
+        createdAt: number;
+        description?: string;
+        expiresAt?: number;
+        keyHint: string;
+        keyId: Id<"accountApiKeys">;
+        lastUsedAt?: number;
+        name: string;
+        project?: string;
+        stage?: string;
+      }>
+    >;
+    revokeFromApi: FunctionReference<
       "mutation",
       "internal",
       {
@@ -4143,20 +4292,9 @@ export declare const internal: {
             | "agent";
           name?: string;
         };
-        createdByAuthId?: string;
-        expiresAt: number;
-        name?: string;
-        project: string;
-        stage: string;
+        keyId: string;
       },
-      {
-        keyHint: string;
-        keyId: Id<"accountApiKeys">;
-        name: string;
-        project: string;
-        stage: string;
-        token: string;
-      } | null
+      boolean
     >;
   };
   agent: {

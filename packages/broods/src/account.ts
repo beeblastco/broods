@@ -37,8 +37,10 @@ import type {
   ConnectionStartResult,
   ConnectionType,
 } from "../../convex/model/connections.ts";
+import type { ApiPolicyAction } from "../../convex/model/policyDocument.ts";
 
 export { BroodsApiError };
+export type { ApiPolicyAction };
 
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
@@ -392,6 +394,30 @@ export interface SkillUploadInput {
   content?: string;
   files?: Array<{ path: string; contentBase64: string; contentType?: string }>;
   url?: string;
+}
+
+/** A scoped `bask_` key as listed: `keyHint` is its last characters, never the secret. */
+export interface AccountKey {
+  keyId: string;
+  name: string;
+  description?: string;
+  keyHint: string;
+  actions: ApiPolicyAction[];
+  project?: string;
+  stage?: string;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreateKeyInput {
+  actions: ApiPolicyAction[];
+  /** At most a year: every key minted over the API expires. */
+  expiresInSeconds: number;
+  name?: string;
+  description?: string;
+  /** Pins the key to one stage; omit both for an account-wide key. */
+  scope?: StageScope;
 }
 
 /** `token` is shown only once. The key reaches this stage's `/mcp` and `/v1/runs`, no more. */
@@ -782,6 +808,51 @@ export class BroodsAccountClient {
       );
 
     return result;
+  }
+
+  /** Scoped keys only; the account key itself is not listed. */
+  async listKeys(): Promise<AccountKey[]> {
+    const result = await this.request<{ keys: AccountKey[] }>(
+      "GET",
+      "/v1/account/keys",
+    );
+
+    return result?.keys ?? [];
+  }
+
+  /**
+   * Mints a key allowed only `actions`, optionally pinned to one stage. Needs the account key or
+   * a CLI login: a scoped key cannot mint keys. `token` is shown only once.
+   */
+  async createKey(
+    input: CreateKeyInput,
+  ): Promise<AccountKey & { token: string }> {
+    const path = "/v1/account/keys";
+    const { scope, ...body } = input;
+    const result = await this.request<AccountKey & { token: string }>(
+      "POST",
+      path,
+      { ...body, ...scope },
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        path,
+        404,
+        `No stage ${scope?.project}/${scope?.stage}`,
+      );
+
+    return result;
+  }
+
+  /** The key stops authenticating at once. */
+  async revokeKey(keyId: string): Promise<boolean> {
+    const result = await this.request<{ deleted: boolean }>(
+      "DELETE",
+      `/v1/account/keys/${encodeURIComponent(keyId)}`,
+    );
+
+    return result?.deleted ?? false;
   }
 
   /** The old key dies at once and `secret` is shown only once: persist it before exiting. */

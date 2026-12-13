@@ -4,6 +4,7 @@ import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   BroodsAccountClient,
+  type ApiPolicyAction,
   type CreateMcpInput,
   type SkillUploadInput,
   type StageScope,
@@ -573,6 +574,49 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
               ),
             };
         }
+      }),
+  );
+
+  server.registerTool(
+    "account-key",
+    {
+      description:
+        "Scoped API keys. list shows each key's hint, actions, stage and last use (never the secret). create mints a key allowed only `actions`, pinned to project+stage when both are given, expiring after expiresInSeconds (max a year); its token is shown once. revoke stops a key at once and requires confirm:true. Needs the account key or a CLI login.",
+      inputSchema: {
+        action: z.enum(["list", "create", "revoke"]),
+        keyId: z.string().min(1).optional(),
+        actions: z.array(z.string().min(1)).optional(),
+        expiresInSeconds: z.number().int().positive().optional(),
+        name: z.string().min(1).optional(),
+        confirm: CONFIRM_FIELD.optional(),
+        ...SCOPE_FIELDS,
+      },
+    },
+    async (input): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        if (input.action === "list") return await client.listKeys();
+        if (input.action === "revoke") {
+          if (!input.keyId) throw new Error("revoke needs keyId");
+          assertConfirmed(
+            input.confirm,
+            "Whatever holds this key stops working at once.",
+          );
+
+          return { deleted: await client.revokeKey(input.keyId) };
+        }
+        if (!input.actions || !input.expiresInSeconds)
+          throw new Error("create needs actions and expiresInSeconds");
+        if (Boolean(input.project) !== Boolean(input.stage))
+          throw new Error("Pin a key with both project and stage, or neither");
+
+        return await client.createKey({
+          actions: input.actions as ApiPolicyAction[],
+          expiresInSeconds: input.expiresInSeconds,
+          ...(input.name ? { name: input.name } : {}),
+          ...(input.project && input.stage
+            ? { scope: { project: input.project, stage: input.stage } }
+            : {}),
+        });
       }),
   );
 

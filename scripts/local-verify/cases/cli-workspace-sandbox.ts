@@ -1,30 +1,14 @@
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
-
+import { broodsCli, type CliResult } from "../cli.ts";
 import { assertStep, type VerifyContext } from "../harness.ts";
 
-const REPO_ROOT = join(import.meta.dir, "..", "..", "..");
-const CLI = join(REPO_ROOT, "packages", "broods", "src", "cli", "index.ts");
 const TEXT = "written by the cli\n";
 
 // The `broods workspace` and `sandbox` verbs against the stack: create, put, cat, link, delete.
 export async function cliWorkspaceSandbox(
   context: VerifyContext,
 ): Promise<void> {
-  const broods = (
-    args: string[],
-    input?: string,
-  ): { status: number | null; stdout: string; stderr: string } =>
-    spawnSync("bun", [CLI, ...args], {
-      encoding: "utf8",
-      input: input,
-      env: {
-        ...process.env,
-        BROODS_BASE_URL: context.edgeUrl,
-        BROODS_TOKEN: context.accountSecret,
-        NO_COLOR: "1",
-      },
-    });
+  const broods = (args: string[], input?: string): CliResult =>
+    broodsCli(context, args, input);
   const name = `cli-${context.runId}`;
 
   const created = broods(["workspace", "create", name]);

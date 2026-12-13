@@ -31,6 +31,7 @@ export const GLOBAL_OPTIONS = `Global options:
   -h, --help            Show this help`;
 
 const VALUE_OPTIONS = new Set([
+  "--actions",
   "--agents",
   "--base-url",
   "--cwd",

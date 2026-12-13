@@ -1290,17 +1290,45 @@ paths:
                     secret: bask_new...
 
   /v1/account/keys:
+    get:
+      tags:
+        - Accounts
+      summary: List scoped keys
+      description: >-
+        The account's scoped `bask_` keys with their hint, actions, stage pin
+        and last use. Never the secret, and not the account key itself. Needs
+        the account key or an owner or admin CLI login; scoped keys and role
+        sessions get 403.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The scoped keys
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AccountKey"
+        "403":
+          description: The caller may not manage keys
     post:
       tags:
         - Accounts
-      summary: Mint a stage run key
+      summary: Mint a scoped key
       description: >-
-        Mints a scoped key pinned to one stage with `runs:read` and
-        `runs:write`, for an MCP client or script that runs without a person.
-        It starts and reads only its own runs on `/mcp` and `/v1/runs`. It
-        always expires, after at most 365 days. Needs the account key or an
-        owner or admin CLI login; scoped keys, role sessions and a login lent
-        to the dashboard agent get 403. `token` is returned only here.
+        With `actions`, mints a key allowed only those API actions,
+        account-wide or pinned to `project` and `stage` (both or neither).
+        Without `actions`, mints a stage run key: pinned to the stage with
+        `runs:read` and `runs:write`, which starts and reads only its own runs
+        on `/mcp` and `/v1/runs`. Every key minted here expires, after at most
+        365 days. Needs the account key or an owner or admin CLI login; scoped
+        keys, role sessions and a login lent to the dashboard agent get 403, so
+        no key can mint a wider one. `token` is returned only here.
       security:
         - BearerAuth: []
       requestBody:
@@ -1309,8 +1337,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [project, stage, expiresInSeconds]
+              required: [expiresInSeconds]
               properties:
+                actions:
+                  type: array
+                  items:
+                    type: string
+                    example: agents:read
+                  description: API actions; omit for a stage run key.
                 project:
                   type: string
                 stage:
@@ -1321,38 +1355,55 @@ paths:
                   maximum: 31536000
                 name:
                   type: string
-                  description: Defaults to `<project>/<stage> runs`.
+                  description: Defaults to `<project>/<stage> runs`, or `API key`.
+                description:
+                  type: string
       responses:
         "201":
           description: Key minted
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  [keyId, token, keyHint, name, project, stage, expiresAt]
-                properties:
-                  keyId:
-                    type: string
-                  token:
-                    type: string
-                  keyHint:
-                    type: string
-                  name:
-                    type: string
-                  project:
-                    type: string
-                  stage:
-                    type: string
-                  expiresAt:
-                    type: string
-                    format: date-time
+                allOf:
+                  - $ref: "#/components/schemas/AccountKey"
+                  - type: object
+                    required: [token]
+                    properties:
+                      token:
+                        type: string
         "400":
-          description: Missing or out-of-range field
+          description: Missing or out-of-range field, an unknown action, or half a stage pin
         "403":
           description: The caller may not mint keys
         "404":
           description: No such project and stage in this account
+
+  /v1/account/keys/{keyId}:
+    delete:
+      tags:
+        - Accounts
+      summary: Revoke a scoped key
+      description: >-
+        The key stops authenticating at once. Same callers as the list.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "403":
+          description: The caller may not manage keys
+        "404":
+          description: No such key in this account
 
   /v1/account/storage-trust:
     get:
@@ -5501,6 +5552,40 @@ components:
                 type: integer
                 description: Size in bytes.
 
+    AccountKey:
+      type: object
+      required:
+        [keyId, name, keyHint, actions, expiresAt, lastUsedAt, createdAt]
+      properties:
+        keyId:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        keyHint:
+          type: string
+          description: The key's last characters, to tell keys apart.
+        actions:
+          type: array
+          items:
+            type: string
+        project:
+          type: string
+          description: Set with `stage` when the key is pinned to one stage.
+        stage:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
     WorkspaceCheckpoint:
       type: object
       required: [name, createdAt]
