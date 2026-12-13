@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
+import Spec.Sandbox.Twins.Wavesandbox8a
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign4/sandbox4b.tsv`.
@@ -106,17 +107,6 @@ private def e2bSnapshot (call : Json) : Prog Json := do
 
 private def workdirState (sandbox : Json) : Json := field (Twin.field sandbox "data") "state"
 
-/-- `#reconnect`. -/
-private def workdirReconnect (externalId : Json) : Prog Json := do
-  let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
-  let state := workdirState sandbox
-  let mapped ← Prog.effect "mapWorkdirState" [state]
-  if mapped == jsStr "error" || mapped == jsStr "terminating" then
-    return ← Prog.unsupported "workdirRecordError on a dead sandbox"
-  if state == jsStr "stopped" || state == jsStr "standby" then
-    let _ ← Prog.effect "resumeWithClock" [sandbox]
-  return sandbox
-
 /-- `#workDir`. -/
 private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
   let root ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
@@ -159,7 +149,7 @@ private def workdirResume (call : Json) : Prog Json := do
     let error ← Prog.effect "new SandboxGoneError"
       [jsStr "no reserved workdir sandbox for this Harness session"]
     return ← Prog.fail error
-  let sandbox ← workdirReconnect externalId
+  let sandbox ← Wavesandbox8a.reconnect call externalId
   runLifecycle cfg (← workDir cfg key)
   let plane := field cfg "controlPlane"
   ignoring "saveSandboxInstance"
