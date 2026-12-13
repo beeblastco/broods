@@ -609,7 +609,6 @@ export const sandboxInstancesFields = {
     v.object({ vcpuSeconds: v.number(), gbSeconds: v.number() }),
   ),
   ownCredentials: v.optional(v.boolean()),
-  // Set for good once a second agent uses the machine: its time then bills to no single agent.
   meteredUntil: v.optional(v.number()),
   logStream: v.optional(v.string()),
   // Lives for one call and broods drops the row itself, so nothing may suspend or terminate it.
