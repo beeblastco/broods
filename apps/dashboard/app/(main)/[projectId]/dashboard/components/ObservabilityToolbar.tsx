@@ -8,6 +8,7 @@ import { VolumeStrip } from "@/app/components/VolumeStrip";
 import type { ObservabilityHistoryStatus } from "@/app/hooks/useObservabilityStream";
 import {
   type AgentName,
+  agentTokenValue,
   namedAgent,
   RANGE_PRESETS,
   rangeMs,
@@ -118,15 +119,16 @@ export function ObservabilityToolbar({
           <AgentPicker
             agents={agents}
             agentId={namedAgent(search, agents)?.id ?? null}
-            onPick={(id) =>
+            onPick={(id) => {
+              const picked = agents.find((agent) => agent.id === id);
               onSearchChange(
                 withField(
                   search,
                   "agent",
-                  agents.find((agent) => agent.id === id)?.name ?? null,
+                  picked ? agentTokenValue(picked, agents) : null,
                 ),
-              )
-            }
+              );
+            }}
           />
         )}
         <SegmentedControl

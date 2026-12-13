@@ -74,6 +74,17 @@ export function agentIdsFor<F extends string>(
   };
 }
 
+/** What an `agent:` token says to pick this agent: its name, or its id when the name would
+ * not read back as this agent (another agent shares it but for case, or it holds a quote). */
+export function agentTokenValue(
+  agent: AgentName,
+  agents: readonly AgentName[],
+): string {
+  return namedAgent(chipFor("agent", agent.name), agents)?.id === agent.id
+    ? agent.name
+    : agent.id;
+}
+
 /** The agent a search's one `agent:` token names in full, by name or by id. */
 export function namedAgent(
   filter: string,

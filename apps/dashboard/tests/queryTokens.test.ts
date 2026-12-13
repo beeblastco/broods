@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   agentIdsFor,
+  agentTokenValue,
   effectiveWindow,
   namedAgent,
   parseQuery,
@@ -124,6 +125,22 @@ describe("agent tokens", () => {
       { field: "agent", value: "k17asupport" },
       { field: "agent", value: "k17b" },
       { field: "level", value: "error" },
+    ]);
+  });
+
+  test("a picked agent is named by id when its name would read back as another agent", () => {
+    const twins = [
+      { id: "k17a", name: "Support" },
+      { id: "k17b", name: "support" },
+      { id: "k17c", name: 'Sales "EU" Team' },
+      { id: "k17d", name: "Order Desk" },
+    ];
+
+    expect(twins.map((agent) => agentTokenValue(agent, twins))).toEqual([
+      "Support",
+      "k17b",
+      "k17c",
+      "Order Desk",
     ]);
   });
 
