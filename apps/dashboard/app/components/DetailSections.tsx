@@ -18,6 +18,8 @@ export interface DetailRow {
   value: string;
   words?: true;
   tone?: "error";
+  // A person's detail: streamer mode blurs it. The row still copies on click.
+  private?: true;
 }
 
 export interface ControlRow {
@@ -63,7 +65,12 @@ export function DetailRows({
             {row.control}
           </div>
         ) : (
-          <CopyRow key={row.key} value={row.value} className={ROW_GRID}>
+          <CopyRow
+            key={row.key}
+            value={row.value}
+            hideValue={row.private}
+            className={ROW_GRID}
+          >
             {label}
             <span
               className={cn(
@@ -73,6 +80,7 @@ export function DetailRows({
                   : "text-foreground/80",
                 !row.words && "font-mono",
               )}
+              data-private={row.private ? "" : undefined}
             >
               {row.value}
             </span>

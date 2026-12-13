@@ -1,5 +1,6 @@
 "use client";
 
+import { Private } from "@/app/components/Private";
 import {
   DataTable,
   DataTableBody,
@@ -240,7 +241,9 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
                 <DataTableCell>
                   <Who actor={member} />
                 </DataTableCell>
-                <DataTableCell muted>{member.email}</DataTableCell>
+                <DataTableCell muted>
+                  <Private>{member.email}</Private>
+                </DataTableCell>
                 <DataTableCell>{roleName(member)}</DataTableCell>
                 <DataTableCell>
                   <StatusWord tone="ok">active</StatusWord>
@@ -301,7 +304,7 @@ function MemberPanel({
   const { pending, error, run } = useSubmit();
   const editable = canChange && !member.isOwner;
   const facts: Array<DetailRow | ControlRow> = [
-    { key: "email", label: "Email", value: member.email },
+    { key: "email", label: "Email", value: member.email, private: true },
     {
       key: "role",
       label: "Role",
@@ -336,6 +339,7 @@ function MemberPanel({
       label: "Invited by",
       value: member.invitedBy ? actorName(member.invitedBy) : "—",
       words: true,
+      private: true,
     },
   ];
 
@@ -355,7 +359,12 @@ function MemberPanel({
 
   return (
     <DetailPanel
-      title={self ? `${member.name} (you)` : member.name}
+      title={
+        <>
+          <Private>{member.name}</Private>
+          {self && " (you)"}
+        </>
+      }
       onClose={onClose}
     >
       <DetailRows rows={facts} />
@@ -401,6 +410,7 @@ function MemberPanel({
           description="Remove the member from the organization. They keep their account and can be invited again."
           verb="Remove"
           resourceName={member.name}
+          privateName
           resourceType="member"
           onDelete={() => remove({ membershipId: member.membershipId })}
           onDeleted={onClose}
@@ -450,7 +460,9 @@ function PendingInvitations({
         <DataTableBody>
           {invitations.map((invitation) => (
             <DataTableRow key={invitation.invitationId}>
-              <DataTableCell>{invitation.email}</DataTableCell>
+              <DataTableCell>
+                <Private>{invitation.email}</Private>
+              </DataTableCell>
               <DataTableCell>{roleName(invitation)}</DataTableCell>
               <DataTableCell>
                 {invitation.hasAccount ? (
@@ -497,7 +509,12 @@ function PendingInvitations({
       {revoking && (
         <ConfirmDialog
           title="Revoke invitation"
-          description={`${revoking.email} can no longer join ${org.name} with it. You can invite them again.`}
+          description={
+            <>
+              <Private>{revoking.email}</Private> can no longer join {org.name}{" "}
+              with it. You can invite them again.
+            </>
+          }
           verb="Revoke"
           pending={pending}
           error={error}
@@ -556,7 +573,7 @@ function RolePicker({
       <DropdownMenuContent align="start" className="w-72">
         <DropdownMenuGroup>
           <DropdownMenuLabel variant="muted">
-            Role for {member.name}
+            Role for <Private>{member.name}</Private>
           </DropdownMenuLabel>
           {tiers.map(item)}
         </DropdownMenuGroup>

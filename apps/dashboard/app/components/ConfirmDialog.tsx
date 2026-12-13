@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/app/components/ui/dialog";
+import { type ReactNode, useRef } from "react";
 
 export function ConfirmDialog({
   title,
@@ -21,7 +22,7 @@ export function ConfirmDialog({
   onClose,
 }: {
   title: string;
-  description: string;
+  description: ReactNode;
   verb: string;
   variant?: "default" | "destructive";
   pending: boolean;
@@ -29,9 +30,12 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onClose: () => void;
 }): React.JSX.Element {
+  // Not the first tabbable: that can be a blurred name in the description.
+  const cancel = useRef<HTMLButtonElement>(null);
+
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" initialFocus={cancel}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -48,6 +52,7 @@ export function ConfirmDialog({
             className="cursor-pointer"
             disabled={pending}
             onClick={onClose}
+            ref={cancel}
           >
             Cancel
           </Button>
