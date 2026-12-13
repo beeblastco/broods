@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 20705,
+    "statements": 20831,
     "excluded": 620,
-    "verifiable": 20085,
-    "verified": 10730,
-    "byTwin": 9983,
-    "byReplay": 747,
-    "arms": 15059,
-    "armsVerified": 7711
+    "verifiable": 20211,
+    "verified": 10671,
+    "byTwin": 9923,
+    "byReplay": 748,
+    "arms": 15170,
+    "armsVerified": 7685
   },
-  "twins": 1966,
+  "twins": 1962,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -25,14 +25,10 @@
     "apps/cloudflare-sandbox/src/terminal-token.ts#signTerminalToken",
     "apps/cloudflare-sandbox/src/terminal-token.ts#timingSafeEqual",
     "apps/cloudflare-sandbox/src/terminal-token.ts#verifyTerminalToken",
-    "apps/cloudflare-worker/src/runtime.ts#Runtime.exec",
     "apps/cloudflare-worker/src/runtime.ts#capped",
     "apps/cloudflare-worker/src/runtime.ts#execResult",
     "apps/cloudflare-worker/src/runtime.ts#withPositionals",
     "apps/cloudflare-worker/src/vfs-state.ts#compressState",
-    "apps/cloudflare-worker/src/vfs-state.ts#decodeState",
-    "apps/cloudflare-worker/src/vfs-state.ts#emptyFs",
-    "apps/cloudflare-worker/src/vfs-state.ts#packState",
     "apps/cloudflare-worker/src/vfs-state.ts#samePacked",
     "apps/core/src/accounts/cleanup.ts#deleteAccountAttachments",
     "apps/core/src/accounts/cleanup.ts#deleteAccountBundles",
@@ -1997,15 +1993,15 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "2258", "143", "2115", "56.9%", "1188", "16", "897/1579"],
+    ["access", "2382", "143", "2239", "53.8%", "1188", "17", "897/1686"],
     ["agent", "4153", "147", "4006", "48.0%", "1815", "108", "1400/2955"],
     ["channels", "3796", "2", "3794", "68.5%", "2436", "162", "1946/3154"],
     ["config", "626", "0", "626", "86.4%", "485", "56", "375/519"],
     ["hosted", "2331", "320", "2011", "44.8%", "758", "142", "587/1345"],
     ["runs", "1780", "8", "1772", "39.2%", "635", "59", "478/1243"],
-    ["sandbox", "5669", "0", "5669", "49.2%", "2611", "178", "2010/4232"],
+    ["sandbox", "5671", "0", "5671", "48.1%", "2551", "178", "1984/4236"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "20705", "620", "20085", "53.4%", "9983", "747", "7711/15059"]
+    ["all", "20831", "620", "20211", "52.8%", "9923", "748", "7685/15170"]
   ],
   "largestUnverified": [
     {
@@ -2085,16 +2081,16 @@
       "count": 46
     },
     {
+      "source": "apps/core/src/accounts/handler.ts#handleAccountRequest",
+      "count": 45
+    },
+    {
       "source": "apps/core/src/harness/tools/index.ts#registerMcpTools",
       "count": 44
     },
     {
       "source": "apps/core/src/byeol-files.ts#handleByeolFilesRequest",
       "count": 43
-    },
-    {
-      "source": "apps/core/src/accounts/handler.ts#handleAccountRequest",
-      "count": 42
     },
     {
       "source": "apps/core/src/accounts/handler.ts#openSandboxTerminal",
@@ -2209,11 +2205,19 @@
       "count": 30
     },
     {
+      "source": "apps/core/src/server.ts#readBody",
+      "count": 29
+    },
+    {
       "source": "apps/core/src/harness/subagents.ts#resumeLostSubagentResult",
       "count": 29
     },
     {
       "source": "apps/core/src/accounts/mcp-service.ts#handleMcpServiceRpc",
+      "count": 29
+    },
+    {
+      "source": "apps/cloudflare-worker/src/vfs-state.ts#packState",
       "count": 29
     },
     {
@@ -2229,7 +2233,11 @@
       "count": 28
     },
     {
-      "source": "apps/core/src/server.ts#readBody",
+      "source": "apps/core/src/server.ts#createRoute",
+      "count": 27
+    },
+    {
+      "source": "apps/core/src/workspace-files.ts#fileRequest",
       "count": 27
     },
     {
@@ -2287,10 +2295,6 @@
     {
       "source": "apps/core/src/harness/tools/memory.tool.ts#memoryTool",
       "count": 26
-    },
-    {
-      "source": "apps/core/src/server.ts#createRoute",
-      "count": 25
     },
     {
       "source": "apps/core/src/harness/harness.ts#watchModelStream",
@@ -2358,6 +2362,10 @@
     },
     {
       "source": "apps/gateway/src/observability.ts#handleObservabilitySubscribe",
+      "count": 23
+    },
+    {
+      "source": "apps/core/src/workspace-files.ts#linkRequest",
       "count": 23
     },
     {
@@ -2521,6 +2529,10 @@
       "count": 18
     },
     {
+      "source": "apps/core/src/workspace-files.ts#byeolFile",
+      "count": 18
+    },
+    {
       "source": "apps/core/src/harness/ai-sdk-harness/session.ts#startHarnessLeaseMonitor",
       "count": 18
     },
@@ -2598,6 +2610,10 @@
     },
     {
       "source": "apps/cloudflare-sandbox/src/index.ts#Sandbox.exec",
+      "count": 17
+    },
+    {
+      "source": "apps/cloudflare-worker/src/runtime.ts#Runtime.exec",
       "count": 17
     },
     {
@@ -2781,31 +2797,11 @@
       "count": 14
     },
     {
+      "source": "apps/cloudflare-worker/src/vfs-state.ts#decodeState",
+      "count": 14
+    },
+    {
       "source": "apps/core/src/harness/sandbox/byeol-mount.ts#withDrain",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/byeol-mount.ts#workspaceDisk",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#HarnessShellProcess.start",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#raceWithAbort",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/machine-executor.ts#MachineSandboxExecutor.run",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.runBackground",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/tools/filesystem-utils.ts#diskGlob",
       "count": 14
     }
   ]
