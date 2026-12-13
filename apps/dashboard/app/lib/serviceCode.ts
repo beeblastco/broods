@@ -69,16 +69,6 @@ export function servicePrompt(
   return [...steps, "", "```ts", serviceCode(service), "```"].join("\n");
 }
 
-/** The name a service saves under: a letter, then lowercase letters, digits and hyphens. */
-export function serviceName(label: string): string {
-  return label
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^[^a-z]+|-+$/g, "")
-    .slice(0, 32);
-}
-
 export function tokenEnvName(name: string): string {
   return `${name.replaceAll("-", "_").toUpperCase()}_TOKEN`;
 }

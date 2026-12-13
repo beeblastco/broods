@@ -31,7 +31,6 @@ import { NOT_BLANK } from "@/app/lib/notBlank";
 import { SANDBOX_PROVIDER_OPTIONS } from "@/app/lib/sandboxProviderOptions";
 import {
   serviceCode,
-  serviceName,
   servicePrompt,
   type CodeService,
   type McpSource,
@@ -42,7 +41,8 @@ import { useRef, useState, type RefObject } from "react";
 
 const NO_AGENT = "none";
 
-const MCP_NAME = "[a-z][a-z0-9-]{0,31}";
+// The form a deploy matches on, so the code and the dashboard name the same service.
+const CODE_NAME = "[a-z]([a-z0-9-]{0,30}[a-z0-9])?";
 
 const COPY: Record<
   ServiceKind,
@@ -52,13 +52,13 @@ const COPY: Record<
   sandbox: {
     title: "Add sandbox",
     submit: "Add sandbox",
-    placeholder: "My sandbox",
+    placeholder: "sandbox",
   },
   skill: { title: "Add skill", submit: "Add skill", placeholder: "My skill" },
   workspace: {
     title: "Add workspace",
     submit: "Add workspace",
-    placeholder: "My workspace",
+    placeholder: "workspace",
   },
 };
 
@@ -101,6 +101,7 @@ interface BodyProps {
   kind: ServiceKind;
   agents: readonly AgentOption[];
   defaultAgentId: string | null;
+  isNameTaken: (kind: ServiceKind, name: string) => boolean;
   onAdd: (draft: ServiceDraft) => Promise<AddedService>;
   onClose: () => void;
   onOpenNode: (nodeId: string) => void;
@@ -144,6 +145,7 @@ function AddServiceBody({
   kind,
   agents,
   defaultAgentId,
+  isNameTaken,
   onAdd,
   onClose,
   onOpenNode,
@@ -158,6 +160,7 @@ function AddServiceBody({
   const [agentId, setAgentId] = useState(defaultAgentId ?? NO_AGENT);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nameTaken, setNameTaken] = useState(false);
   const [quickstart, setQuickstart] = useState<Quickstart | null>(null);
   const copy = COPY[kind];
   const isUrlServer = kind === "mcp" && mcpSource === "http";
@@ -169,6 +172,11 @@ function AddServiceBody({
   async function handleAdd(): Promise<void> {
     const trimmed = name.trim();
     const agent = agents.find((item) => item.id === agentId);
+    if (isNameTaken(kind, trimmed)) {
+      setNameTaken(true);
+
+      return;
+    }
     setPending(true);
     setError(null);
     try {
@@ -258,19 +266,33 @@ function AddServiceBody({
               id="service-name"
               ref={nameInput}
               required={true}
-              pattern={kind === "mcp" ? MCP_NAME : NOT_BLANK}
+              pattern={kind === "skill" ? NOT_BLANK : CODE_NAME}
               title={
-                kind === "mcp"
-                  ? "Lowercase letters, digits and hyphens, starting with a letter"
-                  : undefined
+                kind === "skill"
+                  ? undefined
+                  : "Lowercase letters, digits and hyphens, starting with a letter"
               }
+              aria-invalid={nameTaken ? true : undefined}
+              aria-describedby={nameTaken ? "service-name-error" : undefined}
               spellCheck={false}
               autoCapitalize="none"
               autoCorrect="off"
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                setNameTaken(false);
+              }}
               placeholder={copy.placeholder}
             />
+            {nameTaken ? (
+              <p
+                id="service-name-error"
+                role="alert"
+                className="text-xs text-destructive"
+              >
+                That name is already on the canvas.
+              </p>
+            ) : null}
           </div>
           {isUrlServer && (
             <>
@@ -525,9 +547,8 @@ function codeService(
         };
   }
   if (kind === "skill") return null;
-  const name = serviceName(draft.name) || kind;
 
   return kind === "sandbox"
-    ? { kind: kind, name: name, provider: draft.provider }
-    : { kind: kind, name: name };
+    ? { kind: kind, name: draft.name, provider: draft.provider }
+    : { kind: kind, name: draft.name };
 }

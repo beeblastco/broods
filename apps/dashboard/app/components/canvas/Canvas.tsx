@@ -1472,6 +1472,14 @@ function CanvasInner({
     setAddService((current) => (current ? { ...current, open: open } : null));
   }, []);
 
+  const isServiceNameTaken = useCallback(
+    (kind: ServiceKind, name: string): boolean =>
+      nodesRef.current.some(
+        (node) => node.type === kind && node.data.label === name,
+      ),
+    [],
+  );
+
   // A URL server is saved first: the save connects to it, and a refusal adds no node.
   const onAddService = useCallback(
     async (draft: ServiceDraft): Promise<AddedService> => {
@@ -1951,6 +1959,7 @@ function CanvasInner({
             onOpenChange={onAddServiceOpenChange}
             agents={agentOptions}
             defaultAgentId={addService.agentId}
+            isNameTaken={isServiceNameTaken}
             onAdd={onAddService}
             onOpenNode={openNode}
           />

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { serviceCode, serviceName, servicePrompt } from "@/app/lib/serviceCode";
+import { serviceCode, servicePrompt } from "@/app/lib/serviceCode";
 
 test("a server's code names the token variable and never holds a value", () => {
   const code = serviceCode({
@@ -24,9 +24,4 @@ test("the prompt names the agent and the code it asks for", () => {
   expect(prompt).toContain('the agent "support"');
   expect(prompt).toContain('provider: "lambda",');
   expect(prompt).toContain("sandboxes: [box],");
-});
-
-test("a typed label becomes a name a deploy accepts", () => {
-  expect(serviceName("  My Sandbox 2 ")).toBe("my-sandbox-2");
-  expect(serviceName("9 lives")).toBe("lives");
 });

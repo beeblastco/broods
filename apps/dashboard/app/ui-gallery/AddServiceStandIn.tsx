@@ -57,6 +57,7 @@ export function AddServiceStandIn(): React.JSX.Element {
         onOpenChange={setOpen}
         agents={AGENTS}
         defaultAgentId="1"
+        isNameTaken={(_kind, name) => name === "taken"}
         onAdd={add}
         onOpenNode={setOpened}
       />
