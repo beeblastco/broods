@@ -1266,31 +1266,30 @@ function ShareAction({
   uploading: boolean;
   onShare?: (file: FileRecord) => Promise<string>;
 }): React.JSX.Element | null {
-  const [state, setState] = useState<"idle" | "copied" | string>("idle");
+  const [copied, setCopied] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
   if (!onShare || node.isFolder || uploading) return null;
 
   return (
     <RowAction
       label={
-        state === "idle"
-          ? `Copy a share link to ${node.name} (1 day)`
-          : state === "copied"
-            ? "Link copied"
-            : state
+        failure ??
+        (copied ? "Link copied" : `Copy a share link to ${node.name} (1 day)`)
       }
       onClick={() => {
         void onShare(node)
           .then((url) => navigator.clipboard.writeText(url))
-          .then(() => setState("copied"))
-          .catch((err: unknown) => setState(toErrorMessage(err)))
-          .finally(() => setTimeout(() => setState("idle"), 2000));
+          .then(() => setCopied(true))
+          .catch((err: unknown) => setFailure(toErrorMessage(err)))
+          .finally(() =>
+            setTimeout(() => {
+              setCopied(false);
+              setFailure(null);
+            }, 2000),
+          );
       }}
     >
-      {state === "copied" ? (
-        <Check className="size-3.5" />
-      ) : (
-        <Link2 className="size-3.5" />
-      )}
+      {copied ? <Check className="size-3.5" /> : <Link2 className="size-3.5" />}
     </RowAction>
   );
 }
