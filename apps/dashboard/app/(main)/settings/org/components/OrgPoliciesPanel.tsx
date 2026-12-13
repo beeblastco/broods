@@ -316,7 +316,7 @@ function PolicyPanel({
           {policy.rules.map((rule) => (
             <li
               key={rule.id}
-              className="grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-start gap-2 border-b border-border/60 py-1.5"
+              className="grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-baseline gap-2 border-b border-border/60 py-1.5"
             >
               <StatusWord tone={rule.effect === "allow" ? "ok" : "error"}>
                 {rule.effect}
