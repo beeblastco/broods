@@ -193,7 +193,8 @@ export function startFakeGitHub(options: FakeOptions): FakeGitHub {
         const installation = installations.get(
           installationTokens.get(call.auth) ?? -1,
         );
-        if (installation?.login !== call.match[1]) return notFound();
+        if (!installation || installation.login !== call.match[1])
+          return notFound();
         const runner: FakeRunner = {
           id: runners.minted.length + 1,
           org: installation.login,

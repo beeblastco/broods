@@ -189,26 +189,27 @@ async function actionsRunner(run: Run): Promise<void> {
   try {
     await cli.githubAddRunner("broods-linux", sandboxId);
     const hook = `${context.configPlaneUrl}/github/webhook`;
-    const job = (action: string): Record<string, unknown> => ({
+    const job = (
+      action: string,
+      id = 5001,
+      labels = ["self-hosted", "broods-linux"],
+    ): Record<string, unknown> => ({
       action: action,
       installation: { id: ORG_INSTALLATION },
       repository: { name: "web", private: true, owner: { login: "acme" } },
       workflow_job: {
-        id: 5001,
+        id: id,
         run_id: 500,
         name: "build",
-        labels: ["self-hosted", "broods-linux"],
+        labels: labels,
         conclusion: action === "completed" ? "success" : null,
       },
     });
-    await github.deliver(hook, "workflow_job", {
-      ...job("queued"),
-      workflow_job: {
-        ...job("queued").workflow_job,
-        id: 5000,
-        labels: ["ubuntu-latest"],
-      },
-    });
+    await github.deliver(
+      hook,
+      "workflow_job",
+      job("queued", 5000, ["ubuntu-latest"]),
+    );
     await github.deliver(hook, "workflow_job", job("queued"));
     const deleted = await pollUntil(
       { initialIntervalMs: 250, maxIntervalMs: 1_000, timeoutMs: 60_000 },
