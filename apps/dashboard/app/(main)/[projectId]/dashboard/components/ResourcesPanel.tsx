@@ -1,9 +1,7 @@
 "use client";
 
-import { BarStrip } from "@/app/components/BarStrip";
 import { HelpMark } from "@/app/components/HelpMark";
 import { SegmentedControl } from "@/app/components/SegmentedControl";
-import { Button } from "@/app/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -29,7 +27,6 @@ import {
   limitUse,
   type MonthDays,
   monthDays,
-  NO_SERVICE,
   percentBox,
   ranked,
   type Resource,
@@ -52,7 +49,6 @@ import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { budgetLevel } from "@broods/convex/model/planLimits";
 import { useQuery } from "convex/react";
-import { X } from "lucide-react";
 import { useQueryStates } from "nuqs";
 import { useMemo, useState } from "react";
 
@@ -71,12 +67,6 @@ const REGIONS: Record<Resource, RegionLayout> = {
   storage: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
   egress: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
   ingress: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
-};
-
-const KIND_LABEL: Record<NonNullable<SourceRow["service"]>["kind"], string> = {
-  sandbox: "Sandbox",
-  mcp: "Hosted MCP server",
-  workspace: "Workspace",
 };
 
 type Period = "month" | "7d" | "1d" | "day";
@@ -173,8 +163,6 @@ export function ResourcesView({
   onPins: (next: Partial<ResourcePins>) => void;
 }): React.JSX.Element {
   const [hovered, setHovered] = useState<string | null>(null);
-  // A rail row lights its tile and keeps the rail: swapping it would pull the row away.
-  const [railHover, setRailHover] = useState<string | null>(null);
   const [period, setPeriod] = useState<Exclude<Period, "day">>("month");
   const all = useMemo(
     () => sourceRows(usage, days.dayCount),
@@ -208,13 +196,11 @@ export function ResourcesView({
     rows: agent ? all.filter((row) => row.agent?.id === agent.id) : all,
     days: days,
     span: periodSpan(pickedDay === null ? period : "day", pickedDay, days),
-    focus: hovered ?? railHover ?? pinned,
+    focus: hovered ?? pinned,
     pinned: pinned,
     budget: budget,
     toneOf: agentTones(all),
   };
-
-  const shownService = hovered ?? pinned;
 
   function pickDay(index: number): void {
     onPins({
@@ -226,7 +212,6 @@ export function ResourcesView({
   }
 
   function pin(serviceKey: string, from: Resource): void {
-    setRailHover(null);
     onPins({
       resource: from,
       service: pinned === serviceKey ? null : serviceKey,
@@ -234,8 +219,8 @@ export function ResourcesView({
   }
 
   return (
-    <div className="flex h-full min-h-0">
-      <main className="grid min-w-0 flex-1 content-start gap-4 overflow-auto px-6 pt-5 pb-8">
+    <div className="h-full min-h-0 overflow-auto">
+      <main className="grid min-w-0 content-start gap-4 px-6 pt-5 pb-8">
         <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div className="flex items-baseline gap-2">
             <h2 className="text-sm font-semibold">Resources</h2>
@@ -264,6 +249,19 @@ export function ResourcesView({
             />
           </div>
         </header>
+        <ul aria-label="Agents" className="flex flex-wrap gap-x-4 gap-y-1">
+          {agents.map((item) => (
+            <li
+              key={item.id}
+              className="flex items-center gap-1.5 text-2xs text-muted-foreground"
+            >
+              <span
+                className={cn("size-2 rounded-sm", view.toneOf(item.id).tone)}
+              />
+              {item.name}
+            </li>
+          ))}
+        </ul>
         <DayStrip view={view} picked={pickedDay} onPick={pickDay} />
         <div className="grid grid-cols-12 gap-3">
           {RESOURCES.map((info) => (
@@ -279,25 +277,6 @@ export function ResourcesView({
           ))}
         </div>
       </main>
-      <aside className="w-72 shrink-0 overflow-auto border-l border-border">
-        {shownService ? (
-          <ServiceRail
-            serviceKey={shownService}
-            view={view}
-            onUnpin={
-              shownService === pinned
-                ? (): void => onPins({ service: null })
-                : null
-            }
-          />
-        ) : (
-          <ResourceRail
-            view={view}
-            onHover={setRailHover}
-            onPin={(serviceKey) => pin(serviceKey, view.resource)}
-          />
-        )}
-      </aside>
     </div>
   );
 }
@@ -592,6 +571,10 @@ function RegionFact({
   const total = usedIn(rows, info.id, view.span);
   const calls = callsIn(rows, view.span);
   const services = ranked(rows, info.id, view.span, (row) => row.serviceKey);
+  const focused = rows.filter((row) => row.serviceKey === view.focus);
+  if (focused.length > 0) {
+    return <ServiceFact info={info} rows={focused} view={view} />;
+  }
   const fact =
     info.id === "mcp"
       ? `${calls.toLocaleString()} calls · ${secondsPerCall(total, calls)} per call`
@@ -611,6 +594,47 @@ function RegionFact({
         </span>
       )}
     </>
+  );
+}
+
+// The same line for the pinned service: its share, and for a server how its calls changed.
+function ServiceFact({
+  info,
+  rows,
+  view,
+}: {
+  info: ResourceInfo;
+  rows: SourceRow[];
+  view: View;
+}): React.JSX.Element {
+  const { today } = view.days;
+  const amount = usedIn(rows, info.id, view.span);
+  const all = usedIn(view.all, info.id, view.span);
+  const calls = callsIn(rows, view.span);
+  const week = { from: Math.max(0, today - 6), to: today };
+  const before = { from: 0, to: today - 7 };
+  const callsBefore = today >= 7 ? callsIn(rows, before) : 0;
+  const agents = [
+    ...new Set(rows.flatMap((row) => (row.agent ? [row.agent.name] : []))),
+  ];
+  const parts = [
+    serviceLabel(rows[0]),
+    rows[0].service?.deleted ? "deleted" : null,
+    formatAmount(amount, info.unit),
+    `${all > 0 ? Math.round((amount / all) * 100) : 0}%`,
+    calls > 0
+      ? `${calls.toLocaleString()} calls · ${secondsPerCall(amount, calls)} per call`
+      : null,
+    callsBefore > 0
+      ? `${secondsPerCall(usedIn(rows, info.id, week), callsIn(rows, week))} last 7 days, ${secondsPerCall(usedIn(rows, info.id, before), callsBefore)} before`
+      : null,
+    agents.length > 1 ? `shared by ${agents.join(", ")}` : null,
+  ];
+
+  return (
+    <span className="text-foreground">
+      {parts.filter((part) => part !== null).join(" · ")}
+    </span>
   );
 }
 
@@ -721,285 +745,6 @@ function ServiceTile({
   );
 }
 
-// Nothing pinned: the selected resource, ranked by service and by agent.
-function ResourceRail({
-  view,
-  onHover,
-  onPin,
-}: {
-  view: View;
-  onHover: (serviceKey: string | null) => void;
-  onPin: (serviceKey: string) => void;
-}): React.JSX.Element {
-  const info = resourceInfo(view.resource);
-  const rows = view.rows.filter((row) => row.resource === info.id);
-  const total = usedIn(rows, info.id, view.span);
-  const limit = view.budget ? limitUse(info, view.budget, view.days) : null;
-  const calls = callsIn(rows, view.span);
-  const services = ranked(rows, info.id, view.span, (row) => row.serviceKey);
-  const agents = ranked(rows, info.id, view.span, (row) => row.agent?.id);
-
-  return (
-    <div className="grid gap-5 p-4">
-      <div className="grid gap-1">
-        <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <span className={cn("size-2 rounded-sm", info.tone)} />
-          {info.label} · {spanLabel(view.span, view.days)}
-        </span>
-        <span className="text-2xl font-semibold tabular-nums">
-          {formatAmount(total, info.unit)}
-        </span>
-        {limit && (
-          <span className="text-2xs text-muted-foreground tabular-nums">
-            {view.budget?.pool?.shared ? "All organizations" : "Organization"}:{" "}
-            {formatAmount(limit.used, info.unit)} of{" "}
-            {formatAmount(limit.limit, info.unit)} this month.
-          </span>
-        )}
-        {info.share === null && (
-          <span className="text-2xs text-muted-foreground">
-            Free, not counted against a limit.
-          </span>
-        )}
-        {limit?.reachedOn && (
-          <span className="text-2xs text-warning">
-            At this rate the limit is reached {limit.reachedOn}.
-          </span>
-        )}
-      </div>
-      {info.id === "mcp" && (
-        <div className="grid grid-cols-2 gap-3">
-          <Stat label="Calls" value={calls.toLocaleString()} />
-          <Stat label="Per call" value={secondsPerCall(total, calls)} />
-        </div>
-      )}
-      <div className="grid gap-1">
-        <span className="text-xs font-medium text-muted-foreground">
-          By service
-        </span>
-        {services.map((row) => (
-          <button
-            key={row.key}
-            type="button"
-            aria-label={serviceLabel(row.rows[0])}
-            onPointerEnter={() => onHover(row.key)}
-            onPointerLeave={() => onHover(null)}
-            onFocus={() => onHover(row.key)}
-            onBlur={() => onHover(null)}
-            onClick={() => onPin(row.key)}
-            className="-mx-2 grid cursor-pointer gap-1 rounded px-2 py-1.5 text-left transition-colors duration-fast ease-snappy hover:bg-accent"
-          >
-            <span className="flex items-baseline gap-2 text-xs">
-              <span className="flex-1 truncate font-medium">
-                {serviceLabel(row.rows[0])}
-              </span>
-              <span className="text-2xs text-muted-foreground tabular-nums">
-                {Math.round((row.amount / total) * 100)}%
-              </span>
-              <span className="w-16 text-right tabular-nums">
-                {formatAmount(row.amount, info.unit)}
-              </span>
-            </span>
-            <span className="flex h-1 overflow-hidden rounded-full bg-foreground/10">
-              <span
-                style={{ "--bar-width": `${(row.amount / total) * 100}%` }}
-                className={cn("h-full w-(--bar-width) rounded-full", info.tone)}
-              />
-            </span>
-          </button>
-        ))}
-        {services.length === 0 && (
-          <span className="text-xs text-muted-foreground">
-            Nothing metered in this period.
-          </span>
-        )}
-      </div>
-      {agents.length > 0 && (
-        <div className="grid gap-1.5">
-          <span className="text-xs font-medium text-muted-foreground">
-            By agent
-          </span>
-          {agents.map((row) => (
-            <AgentLine
-              key={row.key ?? UNATTRIBUTED}
-              name={row.rows[0].agent?.name ?? "No agent"}
-              tone={view.toneOf(row.key ?? null)}
-              amount={formatAmount(row.amount, info.unit)}
-              share={row.amount / total}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// A hovered or pinned service: every resource it used, its days, and who used it.
-function ServiceRail({
-  serviceKey,
-  view,
-  onUnpin,
-}: {
-  serviceKey: string;
-  view: View;
-  onUnpin: (() => void) | null;
-}): React.JSX.Element {
-  const mine = view.rows.filter((row) => row.serviceKey === serviceKey);
-  const first = mine.at(0);
-  const service = first?.service;
-  const used = RESOURCES.filter((info) =>
-    mine.some((row) => row.resource === info.id),
-  );
-  const sharing = [
-    ...new Set(mine.flatMap((row) => (row.agent ? [row.agent.name] : []))),
-  ];
-  const { today } = view.days;
-  const week = { from: Math.max(0, today - 6), to: today };
-  const before = { from: 0, to: today - 7 };
-
-  return (
-    <div className="grid gap-5 p-4">
-      <div className="flex items-start justify-between gap-2">
-        <div className="grid gap-0.5">
-          <span className="text-sm font-semibold">
-            {first ? serviceLabel(first) : "Nothing here for this agent"}
-          </span>
-          <span className="text-2xs text-muted-foreground">
-            {service
-              ? `${KIND_LABEL[service.kind]}${service.deleted ? " · deleted" : ""}`
-              : serviceKey === NO_SERVICE
-                ? "Used by an agent with no sandbox, server or workspace named."
-                : "What the meter could not tie to an agent or a service."}
-            {sharing.length > 1 && ` · shared by ${sharing.join(", ")}`}
-          </span>
-        </div>
-        {onUnpin && (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Unpin"
-            className="cursor-pointer"
-            onClick={onUnpin}
-          >
-            <X />
-          </Button>
-        )}
-      </div>
-      {used.map((info) => {
-        const rows = mine.filter((row) => row.resource === info.id);
-        const amount = usedIn(rows, info.id, view.span);
-        const all = usedIn(view.all, info.id, view.span);
-        const daily = Array.from({ length: today + 1 }, (_, day) =>
-          rows.reduce((sum, row) => sum + row.days[day], 0),
-        );
-        const peak = Math.max(...daily);
-        const calls = callsIn(rows, view.span);
-        const callsBefore = today >= 7 ? callsIn(rows, before) : 0;
-
-        return (
-          <div key={info.id} className="grid gap-2">
-            <div className="grid gap-1">
-              <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                <span className={cn("size-2 rounded-sm", info.tone)} />
-                {info.label} · {spanLabel(view.span, view.days)}
-              </span>
-              <span className="text-2xl font-semibold tabular-nums">
-                {formatAmount(amount, info.unit)}
-              </span>
-              <span className="text-2xs text-muted-foreground tabular-nums">
-                {all > 0 ? Math.round((amount / all) * 100) : 0}% of this
-                project&apos;s {info.label}
-              </span>
-            </div>
-            <BarStrip
-              label={`peak ${formatAmount(peak, info.unit)}`}
-              bars={daily.map((value, day) => ({
-                key: day,
-                height: peak > 0 ? value / peak : 0,
-                tone: info.tone,
-                dimmed: day < view.span.from || day > view.span.to,
-              }))}
-            />
-            {info.id === "mcp" && (
-              <>
-                <div className="grid grid-cols-2 gap-3">
-                  <Stat label="Calls" value={calls.toLocaleString()} />
-                  <Stat
-                    label="Per call"
-                    value={secondsPerCall(amount, calls)}
-                  />
-                </div>
-                {callsBefore > 0 && (
-                  <span className="text-2xs text-muted-foreground tabular-nums">
-                    {secondsPerCall(
-                      usedIn(rows, info.id, week),
-                      callsIn(rows, week),
-                    )}{" "}
-                    per call in the last 7 days,{" "}
-                    {secondsPerCall(usedIn(rows, info.id, before), callsBefore)}{" "}
-                    before.
-                  </span>
-                )}
-              </>
-            )}
-            <div className="grid gap-1.5">
-              {ranked(rows, info.id, view.span, (row) => row.agent?.id).map(
-                (row) => (
-                  <AgentLine
-                    key={row.key ?? UNATTRIBUTED}
-                    name={row.rows[0].agent?.name ?? "No agent"}
-                    tone={view.toneOf(row.key ?? null)}
-                    amount={formatAmount(row.amount, info.unit)}
-                    share={row.amount / amount}
-                  />
-                ),
-              )}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function AgentLine({
-  name,
-  tone,
-  amount,
-  share,
-}: {
-  name: string;
-  tone: AgentTone;
-  amount: string;
-  share: number;
-}): React.JSX.Element {
-  return (
-    <span className="flex items-center gap-2 text-xs tabular-nums">
-      <span className={cn("size-2 shrink-0 rounded-sm", tone.tone)} />
-      <span className="flex-1 truncate">{name}</span>
-      <span className="text-2xs text-muted-foreground">
-        {Math.round(share * 100)}%
-      </span>
-      <span className="w-16 text-right">{amount}</span>
-    </span>
-  );
-}
-
-function Stat({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}): React.JSX.Element {
-  return (
-    <span className="grid gap-0.5">
-      <span className="text-2xs text-muted-foreground">{label}</span>
-      <span className="text-xs font-medium tabular-nums">{value}</span>
-    </span>
-  );
-}
-
 function barWidth(part: number, whole: number): string {
   return `${Math.min(100, Math.max(0, (part / whole) * 100))}%`;
 }
@@ -1052,13 +797,4 @@ function periodSpan(
     case "day":
       return { from: pickedDay ?? days.today, to: pickedDay ?? days.today };
   }
-}
-
-function spanLabel(span: Span, days: MonthDays): string {
-  if (span.from === 0 && span.to === days.today) return "this month";
-  if (span.from === span.to) {
-    return span.to === days.today ? "today" : dayLabel(days.month, span.to);
-  }
-
-  return `last ${span.to - span.from + 1} days`;
 }
