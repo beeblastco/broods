@@ -72,7 +72,7 @@ export function McpToolsTab({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-3 fade-block overflow-y-auto p-4">
       <div className="flex items-center justify-between">
         <SectionHeader>
           {tools ? `Tools (${tools.length})` : "Tools"}

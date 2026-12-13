@@ -64,7 +64,9 @@ export function DetailPanel({
         </div>
         {meta}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-3">{children}</div>
+      <div className="fade-block min-h-0 flex-1 overflow-auto p-3">
+        {children}
+      </div>
     </>
   );
 }
@@ -116,7 +118,7 @@ export function DetailSplit({
       <div
         data-slot="resizable-panel"
         className={cn(
-          "min-h-0 min-w-0 flex-1 overflow-auto",
+          "fade-block min-h-0 min-w-0 flex-1 overflow-auto",
           // Too narrow for both, the table stays laid out under the open detail, so closing keeps
           // its scroll; styled from an attribute, so nothing remounts across widths.
           detail &&
@@ -154,7 +156,7 @@ export function DetailSplit({
             onLostPointerCapture={() => {
               drag.current = null;
             }}
-            className="relative w-px shrink-0 cursor-col-resize bg-border after:absolute after:inset-y-0 after:left-1/2 after:w-2.5 after:-translate-x-1/2 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:outline-hidden group-data-stacked/split:hidden"
+            className="relative z-10 w-px shrink-0 cursor-col-resize bg-border after:absolute after:inset-y-0 after:left-1/2 after:w-2.5 after:-translate-x-1/2 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:outline-hidden group-data-stacked/split:hidden"
           />
           <div
             data-slot="resizable-panel"
