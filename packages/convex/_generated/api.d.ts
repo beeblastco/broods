@@ -5472,6 +5472,26 @@ export declare const internal: {
         { confirm?: Array<string> },
         number
       >;
+      undelete: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          storage?: {
+            auth?:
+              | { type: "managed" }
+              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { roleArn: string; type: "assumeRole" };
+            bucket?: string;
+            endpoint?: string;
+            prefix?: string;
+            provider: "s3";
+            region?: string;
+          };
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        number
+      >;
       upload: FunctionReference<
         "action",
         "internal",
@@ -9283,16 +9303,23 @@ export declare const internal: {
         },
         Id<"workspaceConfigs">
       >;
+      expireTrashed: FunctionReference<
+        "mutation",
+        "internal",
+        { deletedAt: number; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
       getById: FunctionReference<
         "query",
         "internal",
-        { accountId: Id<"accounts">; workspaceId: string },
+        { accountId: Id<"accounts">; deleted?: boolean; workspaceId: string },
         {
           _creationTime: number;
           _id: Id<"workspaceConfigs">;
           accountId: Id<"accounts">;
           config: any;
           createdAt: number;
+          deletedAt?: number;
           description?: string;
           managedBy?: "cli" | "dashboard" | "api";
           name: string;
@@ -9306,13 +9333,14 @@ export declare const internal: {
       list: FunctionReference<
         "query",
         "internal",
-        { accountId: Id<"accounts"> },
+        { accountId: Id<"accounts">; deleted?: boolean },
         Array<{
           _creationTime: number;
           _id: Id<"workspaceConfigs">;
           accountId: Id<"accounts">;
           config: any;
           createdAt: number;
+          deletedAt?: number;
           description?: string;
           managedBy?: "cli" | "dashboard" | "api";
           name: string;
@@ -9350,6 +9378,7 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
+          deleted?: boolean;
           paginationOpts: {
             cursor: string | null;
             endCursor?: string | null;
@@ -9368,6 +9397,7 @@ export declare const internal: {
             accountId: Id<"accounts">;
             config: any;
             createdAt: number;
+            deletedAt?: number;
             description?: string;
             managedBy?: "cli" | "dashboard" | "api";
             name: string;
@@ -9421,6 +9451,18 @@ export declare const internal: {
         "mutation",
         "internal",
         { accountId: Id<"accounts">; workspaceId: string },
+        null
+      >;
+      trash: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+      untrash: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
         null
       >;
       update: FunctionReference<

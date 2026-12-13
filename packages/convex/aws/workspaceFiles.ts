@@ -17,6 +17,7 @@ import {
   listWorkspaceFiles,
   purgeWorkspaceFilesystem,
   renameWorkspacePath,
+  undeleteWorkspaceFilesystem,
   uploadWorkspaceFile,
   withStorageAccess,
   workspaceDisk,
@@ -99,6 +100,14 @@ export const purge = internalAction({
   returns: v.number(),
   handler: async (ctx, { purge, ...ref }): Promise<number> => {
     return await purgeWorkspaceFilesystem(ref, { purge: purge });
+  },
+});
+
+export const undelete = internalAction({
+  args: workspaceRef,
+  returns: v.number(),
+  handler: async (ctx, args): Promise<number> => {
+    return await undeleteWorkspaceFilesystem(args);
   },
 });
 

@@ -715,6 +715,8 @@ export const workspaceConfigsFields = {
   r2AccessKeyEnv: v.optional(v.string()),
   r2SecretAccessKeyEnv: v.optional(v.string()),
   managedBy: managedByValidator,
+  // Set while the workspace is in the trash: its disks are in Byeol's and it reads as gone.
+  deletedAt: v.optional(v.number()),
   createdAt: v.number(),
   updatedAt: v.number(),
 };

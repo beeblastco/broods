@@ -296,6 +296,23 @@ Gotchas:
 - A workspace in your own bucket has no checkpoints: its files are plain objects in that bucket, and every checkpoint call answers 409.
 - A fork shares the stored data of the workspace it came from, so that workspace's files stay stored until its forks are deleted too. A fork made over the API or CLI belongs to the account, not to a project's canvas.
 
+## Deleted workspaces
+
+Deleting a workspace moves it to the trash for 7 days. It reads as not found and no sandbox mounts it, but its files are kept, and restoring it brings back the same workspace id, config and files, so agents that list it mount it again. After 7 days the workspace and its files are gone for good. Delete with purge to skip the trash.
+
+| Where | How                                                                                                       |
+| ----- | --------------------------------------------------------------------------------------------------------- |
+| CLI   | `broods workspace trash`, `broods workspace undelete <id>`                                                |
+| SDK   | `listDeletedWorkspaces`, `undeleteWorkspace`, `deleteWorkspace(id, { purge: true })`                      |
+| MCP   | the `workspace-trash` tool of `broods mcp` (list, restore)                                                |
+| HTTP  | `GET /v1/workspaces?deleted=1`, `POST /v1/workspaces/{id}/undelete`, `DELETE /v1/workspaces/{id}?purge=1` |
+
+Gotchas:
+
+- A restore answers 409 when a live workspace in the same stage took the name meanwhile: rename that one first.
+- Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
+- A purge works on a workspace in the trash too. Files in your own bucket are never deleted: Broods forgets the disk, the objects stay yours.
+
 ## Freshness
 
 Everyone sees the same files: the agent's mount, the dashboard, the API, `memory/MEMORY.md` loaded at the start of a turn and another sandbox all read one copy, and a write shows up everywhere within seconds. Details are in [Storage internals](../internals/storage.md).

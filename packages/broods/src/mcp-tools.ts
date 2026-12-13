@@ -577,6 +577,25 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
+    "workspace-trash",
+    {
+      description:
+        "Deleted workspaces, kept with their files for 7 days. list, or restore workspaceId: back with its files and agent attachments (409 when a live workspace took its name).",
+      inputSchema: {
+        action: z.enum(["list", "restore"]),
+        workspaceId: z.string().min(1).optional(),
+      },
+    },
+    async ({ action, workspaceId }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        if (action === "list") return await client.listDeletedWorkspaces();
+        if (!workspaceId) throw new Error("restore needs the workspaceId");
+
+        return await client.undeleteWorkspace(workspaceId);
+      }),
+  );
+
+  server.registerTool(
     "upload-skill",
     {
       description:

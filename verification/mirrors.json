@@ -49,7 +49,7 @@
   },
   "Gateway": {
     "apps/edge/src/routes.ts": {
-      "ROUTERS": "5ac8ef77880c4921",
+      "ROUTERS": "c6f33f1ad6750c7b",
       "resolveRouter": "3ee948aef0561a03"
     },
     "apps/core/src/shared/paths.ts": {
@@ -110,7 +110,7 @@
       "snapshotResource": "b0dd40b1a87b6ddd"
     },
     "packages/convex/model/cliSyncManifest.ts": {
-      "resourcesForStage": "af0734711e05bf83"
+      "resourcesForStage": "b0d0b96164465fd7"
     },
     "packages/convex/aws/skills.ts": {
       "unheld": "859948a54c97799a"

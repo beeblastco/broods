@@ -43,6 +43,8 @@ const R2_HOSTNAME_PATTERN =
 
 export const DOWNLOAD_ROUTE_PREFIX = "/v1/downloads/";
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
+// Byeol's default `--trash-days`: a deleted workspace can come back for this long.
+export const WORKSPACE_TRASH_MS = 7 * 24 * 60 * 60 * 1000;
 export const WORKSPACE_STORAGE_PROVIDERS = ["s3"] as const;
 
 const optionalString = z.optional(z.string());

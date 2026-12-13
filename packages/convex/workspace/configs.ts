@@ -2,6 +2,7 @@
 
 import { v, type Infer } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
+import { internal } from "../_generated/api";
 import { internalMutation, internalQuery } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { loadValuesForAccount } from "../account/envVars";
@@ -12,6 +13,7 @@ import {
   type R2Credentials,
 } from "../model/r2Credentials";
 import {
+  WORKSPACE_TRASH_MS,
   normalizeWorkspaceConfig,
   normalizeWorkspacePrefix,
   workspaceEnvRefFields,
@@ -35,11 +37,13 @@ const storageRuleViolation = v.object({
   reason: v.string(),
 });
 
-// v.string(), not v.id, so an unknown id resolves to null instead of throwing.
+// v.string(), not v.id, so an unknown id resolves to null instead of throwing. A workspace in
+// the trash reads as gone unless `deleted` asks for the trash.
 export const getById = internalQuery({
   args: {
     accountId: v.id("accounts"),
     workspaceId: v.string(),
+    deleted: v.optional(v.boolean()),
   },
   returns: v.union(workspaceConfigDoc, v.null()),
   handler: async (ctx, args): Promise<Doc<"workspaceConfigs"> | null> => {
@@ -48,18 +52,26 @@ export const getById = internalQuery({
     const doc = await ctx.db.get(normalized);
     if (!doc || doc.accountId !== args.accountId) return null;
 
-    return doc;
+    return (doc.deletedAt !== undefined) === (args.deleted ?? false)
+      ? doc
+      : null;
   },
 });
 
+// Live workspaces, or with `deleted` the ones in the trash.
 export const list = internalQuery({
-  args: { accountId: v.id("accounts") },
+  args: { accountId: v.id("accounts"), deleted: v.optional(v.boolean()) },
   returns: v.array(workspaceConfigDoc),
   handler: async (ctx, args): Promise<Doc<"workspaceConfigs">[]> => {
     return await ctx.db
       .query("workspaceConfigs")
       .withIndex("by_accountId_and_name", (q) =>
         q.eq("accountId", args.accountId),
+      )
+      .filter((q) =>
+        args.deleted
+          ? q.neq(q.field("deletedAt"), undefined)
+          : q.eq(q.field("deletedAt"), undefined),
       )
       .collect();
   },
@@ -68,6 +80,7 @@ export const list = internalQuery({
 export const listPage = internalQuery({
   args: {
     accountId: v.id("accounts"),
+    deleted: v.optional(v.boolean()),
     paginationOpts: paginationOptsValidator,
   },
   returns: v.object({
@@ -82,6 +95,11 @@ export const listPage = internalQuery({
       .query("workspaceConfigs")
       .withIndex("by_accountId_and_name", (q) =>
         q.eq("accountId", args.accountId),
+      )
+      .filter((q) =>
+        args.deleted
+          ? q.neq(q.field("deletedAt"), undefined)
+          : q.eq(q.field("deletedAt"), undefined),
       )
       .paginate(args.paginationOpts);
   },
@@ -217,7 +235,7 @@ export const update = internalMutation({
       );
     }
     const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== accountId) {
+    if (!doc || doc.accountId !== accountId || doc.deletedAt !== undefined) {
       throw new ClientError(
         "Workspace config does not belong to the supplied accountId",
       );
@@ -260,6 +278,68 @@ export const remove = internalMutation({
     }
 
     await ctx.db.delete(normalized);
+
+    return null;
+  },
+});
+
+// Into the trash for as long as Byeol keeps its disks; the row goes for good after that.
+export const trash = internalMutation({
+  args: { accountId: v.id("accounts"), workspaceId: v.id("workspaceConfigs") },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const doc = await ctx.db.get(args.workspaceId);
+    if (!doc || doc.accountId !== args.accountId || doc.deletedAt !== undefined)
+      throw new ClientError("Workspace not found", "not_found");
+    const now = Date.now();
+    await ctx.db.patch(args.workspaceId, { deletedAt: now, updatedAt: now });
+    await ctx.scheduler.runAfter(
+      WORKSPACE_TRASH_MS,
+      internal.workspace.configs.expireTrashed,
+      { workspaceId: args.workspaceId, deletedAt: now },
+    );
+
+    return null;
+  },
+});
+
+// Back from the trash, unless a live workspace in its stage took the name meanwhile.
+export const untrash = internalMutation({
+  args: { accountId: v.id("accounts"), workspaceId: v.id("workspaceConfigs") },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const doc = await ctx.db.get(args.workspaceId);
+    if (!doc || doc.accountId !== args.accountId || doc.deletedAt === undefined)
+      throw new ClientError("Workspace is not in the trash", "not_found");
+    const taken = await ctx.db
+      .query("workspaceConfigs")
+      .withIndex("by_stageId_and_name", (q) =>
+        q.eq("stageId", doc.stageId).eq("name", doc.name),
+      )
+      .filter((q) => q.eq(q.field("deletedAt"), undefined))
+      .first();
+    if (taken && taken.accountId === doc.accountId)
+      throw new ClientError(
+        `A workspace named ${doc.name} exists: rename it, then restore this one`,
+        "conflict",
+      );
+    await ctx.db.patch(args.workspaceId, {
+      deletedAt: undefined,
+      updatedAt: Date.now(),
+    });
+
+    return null;
+  },
+});
+
+// `deletedAt` pins the delete it was scheduled for, so a restore and a second delete keep it.
+export const expireTrashed = internalMutation({
+  args: { workspaceId: v.id("workspaceConfigs"), deletedAt: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const doc = await ctx.db.get(args.workspaceId);
+    if (doc?.deletedAt === args.deletedAt)
+      await ctx.db.delete(args.workspaceId);
 
     return null;
   },

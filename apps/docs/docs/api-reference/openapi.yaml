@@ -2876,6 +2876,10 @@ paths:
       parameters:
         - $ref: "#/components/parameters/PageLimit"
         - $ref: "#/components/parameters/PageCursor"
+        - name: deleted
+          in: query
+          description: "`1` lists the workspaces in the trash instead, each with its `deletedAt`"
+          schema: { type: string, enum: ["1"] }
       responses:
         "200":
           description: List of workspaces
@@ -2940,7 +2944,7 @@ paths:
     delete:
       tags: [Workspaces]
       summary: Delete workspace
-      description: Stops the sandboxes holding the workspace and deletes it. Its files move to Byeol's trash, where an operator can bring them back for 7 days; `purge=1` deletes them now. Files in your own bucket stay yours either way.
+      description: Stops the sandboxes holding the workspace and moves it to the trash. For 7 days it reads as not found, lists under `GET /v1/workspaces?deleted=1`, and `POST /v1/workspaces/{workspaceId}/undelete` brings it back with its files. `purge=1` deletes it and its files now, one already in the trash too. Files in your own bucket stay yours either way.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -2951,10 +2955,32 @@ paths:
           }
         - name: purge
           in: query
-          description: "`1` deletes the files now instead of keeping them in the trash for 7 days"
+          description: "`1` deletes the workspace and its files now instead of keeping them in the trash for 7 days"
           schema: { type: string, enum: ["1"] }
       responses:
         "200": { description: Deleted }
+        "404": { description: Not found, or in the trash without `purge=1` }
+
+  /v1/workspaces/{workspaceId}/undelete:
+    post:
+      tags: [Workspaces]
+      summary: Restore a deleted workspace
+      description: Brings a workspace back from the trash with its id, config and files, so agents that list it mount it again. Mount tokens issued before the delete stay revoked; new mounts get new ones.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: workspaceId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      responses:
+        "200": { description: The restored workspace }
+        "404": { description: Not in the trash, or kept past its 7 days }
+        "409":
+          {
+            description: A live workspace in its stage has its name; rename that one first,
+          }
 
   /v1/workspaces/{workspaceId}/files:
     get:

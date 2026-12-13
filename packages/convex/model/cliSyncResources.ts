@@ -738,6 +738,7 @@ export async function syncWorkspaceResources(
   const existing = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .collect();
   const workspaceResources = resources.filter(
     (entry) => entry.kind === "workspace",
@@ -844,6 +845,7 @@ export async function undeclaredWorkspaceConfigs(
   const existing = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .collect();
 
   return existing.filter(
@@ -864,6 +866,7 @@ export async function workspaceConfigByName(
     .withIndex("by_stageId_and_name", (q) =>
       q.eq("stageId", stageId).eq("name", name),
     )
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .unique();
 }
 

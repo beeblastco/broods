@@ -134,6 +134,48 @@ test("workspace-checkpoint restores through the checkpoint route and needs a nam
   expect(seen).toEqual(["POST /v1/workspaces/ws_1/checkpoints/v1/restore"]);
 });
 
+test("workspace-trash lists the trash and restores through the undelete route", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> => {
+    const parsed = new URL(url);
+    seen.push(`${init.method} ${parsed.pathname}${parsed.search}`);
+
+    return parsed.pathname.endsWith("/undelete")
+      ? Response.json({ workspaceId: "ws_1", name: "notes" })
+      : Response.json({ workspaces: [{ workspaceId: "ws_1" }] });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const listed = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "list" },
+    });
+    const restored = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "restore", workspaceId: "ws_1" },
+    });
+    const unnamed = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "restore" },
+    });
+
+    expect(resultText(listed)).toContain("ws_1");
+    expect(resultText(restored)).toContain("notes");
+    expect(unnamed.isError).toBe(true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual([
+    "GET /v1/workspaces?deleted=1",
+    "POST /v1/workspaces/ws_1/undelete",
+  ]);
+});
+
 test("allowDestructive registers rotate-secret, delete-project and delete-stage", async (): Promise<void> => {
   const client = await connectWithSecret({
     allowDestructive: true,

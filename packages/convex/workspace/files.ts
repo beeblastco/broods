@@ -445,7 +445,12 @@ export const resolveRuntimeWorkspaceInternal = internalQuery({
     );
     if (!workspaceId) return null;
     const workspace = await ctx.db.get(workspaceId);
-    if (!workspace || workspace.projectId !== args.projectId) return null;
+    if (
+      !workspace ||
+      workspace.projectId !== args.projectId ||
+      workspace.deletedAt !== undefined
+    )
+      return null;
     // Only a change passes requiredRole, and a disabled account may not make one.
     if (args.requiredRole) await requireActiveAccount(ctx, workspace.accountId);
 

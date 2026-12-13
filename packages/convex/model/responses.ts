@@ -164,6 +164,9 @@ export function toPublicWorkspaceConfigResponse(
     config: doc.config ?? { storage: { provider: "s3" } },
     createdAt: new Date(doc.createdAt).toISOString(),
     updatedAt: new Date(doc.updatedAt).toISOString(),
+    ...(doc.deletedAt === undefined
+      ? {}
+      : { deletedAt: new Date(doc.deletedAt).toISOString() }),
   };
 }
 

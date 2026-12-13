@@ -114,6 +114,8 @@ export interface AccountWorkspace {
   config: WorkspaceConfig;
   createdAt: string;
   updatedAt: string;
+  /** Set on a workspace in the trash. */
+  deletedAt?: string;
 }
 
 export interface WorkspaceFileEntry {
@@ -1018,6 +1020,16 @@ export class BroodsAccountClient {
     return result?.workspaces ?? [];
   }
 
+  /** Workspaces in the trash, which `undeleteWorkspace` brings back within 7 days. */
+  async listDeletedWorkspaces(): Promise<AccountWorkspace[]> {
+    const result = await this.request<{ workspaces: AccountWorkspace[] }>(
+      "GET",
+      "/v1/workspaces?deleted=1",
+    );
+
+    return result?.workspaces ?? [];
+  }
+
   async createWorkspace(input: {
     name: string;
     description?: string;
@@ -1062,8 +1074,8 @@ export class BroodsAccountClient {
   }
 
   /**
-   * Deletes a workspace. Its files stay in Byeol's trash for 7 days, where an operator can
-   * bring them back; `purge` deletes them now.
+   * Moves a workspace to the trash, where `undeleteWorkspace` brings it back with its files for
+   * 7 days. `purge` deletes it and its files now, one already in the trash too.
    */
   async deleteWorkspace(
     workspaceId: string,
@@ -1075,6 +1087,21 @@ export class BroodsAccountClient {
     );
 
     return result?.deleted ?? false;
+  }
+
+  /** Brings a workspace back from the trash with its files; 409 when its name is taken. */
+  async undeleteWorkspace(workspaceId: string): Promise<AccountWorkspace> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/undelete`;
+    const result = await this.request<AccountWorkspace>("POST", path);
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        path,
+        404,
+        "Workspace is not in the trash",
+      );
+
+    return result;
   }
 
   async listWorkspaceFiles(workspaceId: string): Promise<WorkspaceFileEntry[]> {

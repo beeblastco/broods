@@ -622,10 +622,17 @@ const workspaceConfigs: Storage["workspaceConfigs"] = {
       { skipQueue: true },
     );
   },
+  // The trash too: its disks are already in Byeol's, which empties itself.
   removeAllForAccount: async function (accountId) {
-    const docs = await adminQuery(internal.workspace.configs.list, {
-      accountId: accountId,
-    });
+    const lists = await Promise.all(
+      [false, true].map((deleted) =>
+        adminQuery(internal.workspace.configs.list, {
+          accountId: accountId,
+          deleted: deleted,
+        }),
+      ),
+    );
+    const docs = lists.flat();
     await removeInBatches(docs, (doc) =>
       adminMutation(internal.workspace.configs.remove, {
         accountId: accountId,
