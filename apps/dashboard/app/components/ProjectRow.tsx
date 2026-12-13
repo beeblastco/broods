@@ -1,7 +1,7 @@
 "use client";
 
 import { DataTableCell, DataTableSub } from "@/app/components/DataTable";
-import { StageDot } from "@/app/components/StageSelector";
+import { StageDot } from "@/app/components/StageDot";
 import { Button } from "@/app/components/ui/button";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";

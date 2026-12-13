@@ -2,13 +2,18 @@
 export function ListTitle({
   title,
   description,
+  page = false,
 }: {
   title: string;
   description: string;
+  /** The list is the whole page, so its title is the page heading. */
+  page?: boolean;
 }): React.JSX.Element {
+  const Heading = page ? "h1" : "h2";
+
   return (
     <div className="flex shrink-0 items-baseline gap-3 border-b border-border px-3 py-2.5">
-      <h2 className="shrink-0 text-sm font-semibold">{title}</h2>
+      <Heading className="shrink-0 text-sm font-semibold">{title}</Heading>
       <p className="truncate text-xs text-muted-foreground">{description}</p>
     </div>
   );

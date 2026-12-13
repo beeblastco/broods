@@ -71,6 +71,7 @@ export default function ProjectsPage(): React.JSX.Element {
   return (
     <section className="flex h-full flex-col overflow-y-auto">
       <ListTitle
+        page
         title="Projects"
         description="Every project in this organization."
       />
