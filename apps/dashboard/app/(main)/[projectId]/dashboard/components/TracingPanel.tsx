@@ -103,6 +103,7 @@ import {
   ObservabilityToolbar,
   type VolumePoint,
 } from "./ObservabilityToolbar";
+import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
@@ -1189,6 +1190,15 @@ export function TracingPanel({
               }}
             />
           )}
+          {!selectedGroup &&
+            entries.length === 0 &&
+            end.shownHistory === "loaded" && (
+              <EmptyState
+                title="Run an agent to see its trace here."
+                detail="Replace AGENT with your agent's name."
+                command={`broods run AGENT "hello"${stageSlug ? ` --stage ${stageSlug}` : ""}`}
+              />
+            )}
         </div>
       </div>
     </div>

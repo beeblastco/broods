@@ -364,19 +364,6 @@ export function EnvironmentVariablesPanel({
                 "Add one here, or push the ones your code reads from .env.local."
               }
               command={total === 0 ? "broods env sync" : undefined}
-              action={
-                total === 0 &&
-                canWrite && (
-                  <Button
-                    size="sm"
-                    className="cursor-pointer"
-                    onClick={() => setAdding(true)}
-                  >
-                    <Plus className="size-4" />
-                    New variable
-                  </Button>
-                )
-              }
             />
           )
         )}

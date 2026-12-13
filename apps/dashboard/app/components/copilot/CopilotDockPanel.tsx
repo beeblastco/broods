@@ -58,13 +58,13 @@ export function CopilotDockPanel({
               Ask about this project, or tell me what to change. I move around
               on my own and show you the diff before I write anything.
             </p>
-            <div className="-ml-2 flex flex-col items-start gap-1">
+            <div className="flex flex-col items-start gap-1">
               {EXAMPLES.map((example) => (
                 <Button
                   key={example}
                   size="xs"
-                  variant="ghost"
-                  tone="muted"
+                  variant="outline"
+                  className="cursor-pointer"
                   onClick={() => ask(example)}
                 >
                   {example}

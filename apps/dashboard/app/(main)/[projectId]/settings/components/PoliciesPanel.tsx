@@ -230,19 +230,6 @@ export function PoliciesPanel({
                 total === 0 &&
                 "A policy names what an agent may do. Attach it in the agent's Policies tab."
               }
-              action={
-                total === 0 &&
-                canWrite && (
-                  <Button
-                    size="sm"
-                    className="cursor-pointer"
-                    onClick={() => setEditing("new")}
-                  >
-                    <Plus className="size-4" />
-                    New policy
-                  </Button>
-                )
-              }
             />
           )
         )}

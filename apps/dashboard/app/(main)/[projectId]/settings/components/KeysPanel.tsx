@@ -213,9 +213,8 @@ function RuntimeKeysTable({
                 <DataTableCell align="right">
                   {writable.some((stage) => stage._id === key.stageId) ? (
                     <Button
-                      variant="ghost"
+                      variant="outline"
                       size="xs"
-                      tone="muted"
                       className="cursor-pointer"
                       onClick={() => setRotating(key)}
                     >
@@ -414,19 +413,6 @@ function ApiKeysTable({
               "Make one here, or from a signed-in terminal."
             }
             command={keys.length === 0 ? "broods keys create" : undefined}
-            action={
-              keys.length === 0 &&
-              canWrite && (
-                <Button
-                  size="sm"
-                  className="cursor-pointer"
-                  onClick={() => setCreating(true)}
-                >
-                  <Plus className="size-4" />
-                  New key
-                </Button>
-              )
-            }
           />
         )}
       </div>

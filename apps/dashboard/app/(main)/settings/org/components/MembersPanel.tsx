@@ -178,7 +178,7 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
           fields={QUERY_FIELDS}
           placeholder="Search members · role:"
         />
-        {seats?.enforced && seats.isOwner && (
+        {seats?.enforced && seats.isOwner && seats.seats > 0 && (
           <span className="text-2xs whitespace-nowrap text-muted-foreground">
             {seats.billing && !seats.paid
               ? "Seats on hold until Stripe has the payment"
