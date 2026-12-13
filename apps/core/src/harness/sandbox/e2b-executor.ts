@@ -68,6 +68,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
           timeoutMs: request.timeoutSeconds * 1000,
           envs: mergeSandboxEnv(this.#config.envVars, {
             principal: request.principal,
+            ...(request.env ? { requestEnv: request.env } : {}),
           }),
         })
         .catch((error: unknown): CommandResult => {

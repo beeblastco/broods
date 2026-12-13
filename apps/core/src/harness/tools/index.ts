@@ -72,6 +72,7 @@ import loadSkillTool from "./load-skill.tool.ts";
 import memoryDeleteTool from "./memory-delete.tool.ts";
 import memoryTool from "./memory.tool.ts";
 import workspaceCheckpointToolSet from "./workspace-checkpoint.tool.ts";
+import gitRemoteTool from "./git-remote.tool.ts";
 import { providerToolBuild } from "./provider-tool.ts";
 import readTool from "./read.tool.ts";
 import {
@@ -234,6 +235,25 @@ export async function createTools(
   }
   if (workspaces.some((workspace) => workspaceCheckpointTool(workspace.config)))
     Object.assign(sandboxTools, workspaceCheckpointToolSet(workspaces));
+  const githubApp = agentConfig.channels?.github;
+  if (
+    sandboxTools.bash &&
+    githubApp?.appId &&
+    githubApp.privateKey &&
+    context.session
+  )
+    Object.assign(
+      sandboxTools,
+      gitRemoteTool(
+        sandboxContext,
+        {
+          appId: githubApp.appId,
+          privateKey: githubApp.privateKey,
+          ...(githubApp.apiUrl ? { apiUrl: githubApp.apiUrl } : {}),
+        },
+        context.session.eventId,
+      ),
+    );
   Object.assign(tools, sandboxTools);
 
   if (context.channel) {

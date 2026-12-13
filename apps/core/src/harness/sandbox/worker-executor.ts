@@ -151,6 +151,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
           cwd: cwd,
           env: mergeSandboxEnv(this.#config.envVars, {
             principal: request.principal,
+            ...(request.env ? { requestEnv: request.env } : {}),
           }),
           timeoutMs: timeoutMs,
           outputLimitBytes: Math.min(

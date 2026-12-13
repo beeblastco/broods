@@ -224,6 +224,7 @@ export async function runSandbox(
     onSandboxCpu?: (sample: SandboxCpuSample) => void;
     metadata?: SandboxRunMetadata;
     principal?: SandboxRunPrincipal;
+    env?: Record<string, string>;
   },
 ): Promise<SandboxRunResult> {
   let result: SandboxRunResult;
@@ -759,7 +760,11 @@ async function runSandboxOn(
   namespace: string | undefined,
   code: string,
   options:
-    | { metadata?: SandboxRunMetadata; principal?: SandboxRunPrincipal }
+    | {
+        metadata?: SandboxRunMetadata;
+        principal?: SandboxRunPrincipal;
+        env?: Record<string, string>;
+      }
     | undefined,
 ): Promise<SandboxRunResult> {
   const executor = createSandboxExecutor(config);
@@ -784,6 +789,7 @@ async function runSandboxOn(
         : {}),
       ...(options?.metadata ? { metadata: options.metadata } : {}),
       ...(options?.principal ? { principal: options.principal } : {}),
+      ...(options?.env ? { env: options.env } : {}),
       timeoutSeconds: sandboxTimeoutSeconds(config),
       outputLimitBytes: boundedInteger(
         config.outputLimitBytes,

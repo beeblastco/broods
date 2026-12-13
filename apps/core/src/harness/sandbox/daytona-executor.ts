@@ -450,6 +450,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   #execEnvVars(request: SandboxRunRequest): Record<string, string> | undefined {
     const env = mergeSandboxEnv(this.#config.envVars, {
       principal: request.principal,
+      ...(request.env ? { requestEnv: request.env } : {}),
     });
 
     return Object.keys(env).length > 0 ? env : undefined;

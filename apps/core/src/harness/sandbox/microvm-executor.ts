@@ -1233,7 +1233,10 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         : {}),
       timeout_ms: request.timeoutSeconds * 1000,
       env: {
-        ...this.#sandboxEnvVars({ principal: request.principal }),
+        ...this.#sandboxEnvVars({
+          principal: request.principal,
+          ...(request.env ? { requestEnv: request.env } : {}),
+        }),
         ...homeEnv(home),
       },
     };

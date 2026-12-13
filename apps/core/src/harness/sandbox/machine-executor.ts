@@ -149,6 +149,7 @@ export class MachineSandboxExecutor implements SandboxExecutor {
       cwd: configString(this.#config.options?.cwd),
       env: mergeSandboxEnv(this.#config.envVars, {
         principal: request.principal,
+        ...(request.env ? { requestEnv: request.env } : {}),
       }),
       timeoutSeconds: request.timeoutSeconds,
       outputLimitBytes: request.outputLimitBytes,

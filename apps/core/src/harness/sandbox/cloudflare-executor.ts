@@ -162,7 +162,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
     argv: string[],
     request: Pick<
       SandboxRunRequest,
-      "outputLimitBytes" | "principal" | "timeoutSeconds"
+      "env" | "outputLimitBytes" | "principal" | "timeoutSeconds"
     >,
     reserved: boolean,
   ): Promise<SandboxExecResponse> {
@@ -176,6 +176,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
         argv: argv,
         env: mergeSandboxEnv(this.#config.envVars, {
           principal: request.principal,
+          ...(request.env ? { requestEnv: request.env } : {}),
         }),
         timeoutMs: timeoutMs,
         outputLimitBytes: Math.min(request.outputLimitBytes, MAX_OUTPUT_BYTES),

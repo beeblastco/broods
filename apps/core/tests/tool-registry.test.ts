@@ -450,6 +450,19 @@ describe("createTools", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("git_remote asks for approval as bash does in that workspace", async () => {
+    const workspaces = [
+      { name: "notes", workspaceId: "ws_a", namespace: "fs-a" },
+    ];
+
+    await expect(
+      approvalStatus("git_remote", {}, sandboxContext(workspaces, "ask")),
+    ).resolves.toBe("user-approval");
+    await expect(
+      approvalStatus("git_remote", {}, sandboxContext(workspaces, "bypass")),
+    ).resolves.toBeUndefined();
+  });
+
   it("drops memory_save and memory_delete when the workspace harness memory opts out", async () => {
     const { createTools } = await import("../src/harness/tools/index.ts");
 
