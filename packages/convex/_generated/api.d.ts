@@ -6010,6 +6010,27 @@ export declare const internal: {
       >;
     };
     projects: {
+      createByAccount: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; name: string },
+        null | {
+          created: boolean;
+          project: {
+            agentCount: number;
+            deploymentCount: number;
+            empty: boolean;
+            fileCount: number;
+            id: Id<"projects">;
+            name: string;
+            slug: string;
+            stageCount: number;
+            updatedAt: number;
+            variableCount: number;
+          };
+          stageId: null | Id<"stages">;
+        }
+      >;
       listByAccount: FunctionReference<
         "query",
         "internal",

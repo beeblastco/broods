@@ -43,6 +43,7 @@ import { scopedAccountKey } from "./scoped-account-key.ts";
 import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
 import { stageDelete } from "./stage-delete.ts";
+import { projectCreate } from "./project-create.ts";
 import { statusReadHandback } from "./status-read-handback.ts";
 import { steerAtBoundary } from "./steer-at-boundary.ts";
 import { streamedBurst } from "./streamed-burst.ts";
@@ -108,6 +109,7 @@ export const verifyCases: readonly VerifyCase[] = [
   largeSkillSync,
   stageSource,
   stageDelete,
+  projectCreate,
   applyTicket,
   observabilityTicket,
   devWatch,

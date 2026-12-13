@@ -149,11 +149,14 @@
     }
   },
   "LentObservability": {
+    "packages/convex/cli/projects.ts": {
+      "listOrCreate": "64d5b4ccff01c66b"
+    },
     "packages/convex/cli/stages.ts": {
       "mintObservabilityByLogin": "5540f23ba1c62d0f"
     },
     "packages/convex/config/routes/shared.ts": {
-      "observedLoginRefusal": "cd96343e15a1056b"
+      "observedLoginRefusal": "6f42af687cf5a249"
     },
     "packages/convex/cli/auth.ts": {
       "conversationObserved": "df40dbc1c695f914",

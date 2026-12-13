@@ -26,6 +26,7 @@ import type {
   BroodsSyncClient,
   CliOnboardingContext,
   CliOnboardingOrg,
+  CliCreatedProject,
   CliProject,
   CliStage,
   CliStageDeploy,
@@ -352,6 +353,19 @@ export function registerCliScope(
   );
 
   server.registerTool(
+    "create-project",
+    {
+      description:
+        "Create a project in the current org, with its Development stage. A name already in use returns that project with created:false, the one `broods dev` with that name deploys to.",
+      inputSchema: { name: z.string().min(1) },
+    },
+    async ({ name }): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<CliCreatedProject> => await cli.createProject(name),
+      ),
+  );
+
+  server.registerTool(
     "list-stages",
     {
       description: "Every stage of one project, by project name.",
@@ -383,7 +397,7 @@ export function registerCliScope(
     "create-stage",
     {
       description:
-        "Create a stage in a project, optionally cloning another stage's architecture and env vars. A project name that does not exist yet is created with it, which is the only way to make a project without deploying a manifest.",
+        "Create a stage in an existing project, optionally cloning another stage's architecture and env vars. Make the project first with create-project.",
       inputSchema: {
         project: z.string().min(1),
         name: z.string().min(1),

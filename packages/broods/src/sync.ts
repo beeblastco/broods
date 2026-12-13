@@ -119,6 +119,14 @@ export interface CliProject {
   updatedAt: number;
 }
 
+/** `created` is false when a project of that name already existed: the call returns it. */
+export interface CliCreatedProject {
+  created: boolean;
+  project: CliProject;
+  /** The default stage; null only for an older project that has none. */
+  stageId: string | null;
+}
+
 /** A project's link to a GitHub repo; each stage with a branch deploys on push to it. */
 export interface CliGitHubLink {
   fullName: string;
@@ -725,6 +733,21 @@ export class BroodsSyncClient {
     const payload = (await response.json()) as { projects?: CliProject[] };
 
     return payload.projects ?? [];
+  }
+
+  async createProject(name: string): Promise<CliCreatedProject> {
+    const response = await this.send(`${this.baseUrl}/v1/account/projects`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: name }),
+    });
+    assertRouteMounted(response, "/v1/account/projects", "create-project");
+    await assertOk(response, "Create project failed");
+
+    return (await response.json()) as CliCreatedProject;
   }
 
   async deleteProject(projectId: string): Promise<CliProject | null> {
