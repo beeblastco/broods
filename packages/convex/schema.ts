@@ -909,6 +909,7 @@ export const auditResourceKindValidator = v.union(
   v.literal("tool"),
   v.literal("auditSink"),
   v.literal("sso"),
+  v.literal("repo"),
   v.literal("unknown"),
 );
 
@@ -1026,6 +1027,58 @@ export const workspaceMountTokensFields = {
   expiresAt: v.number(),
   createdAt: v.number(),
   revokedAt: v.optional(v.number()),
+};
+
+export const gitReposFields = {
+  accountId: v.id("accounts"),
+  name: v.string(),
+  diskId: v.string(),
+  defaultBranch: v.string(),
+  forkOf: v.optional(v.id("gitRepos")),
+  createdAt: v.number(),
+};
+
+export const gitRepoTokensFields = {
+  accountId: v.id("accounts"),
+  repoId: v.id("gitRepos"),
+  name: v.string(),
+  sub: v.string(),
+  write: v.boolean(),
+  expiresAt: v.number(),
+  createdAt: v.number(),
+  revokedAt: v.optional(v.number()),
+};
+
+export const gitWebhooksFields = {
+  accountId: v.id("accounts"),
+  url: v.string(),
+  // Unset: every repo of the account.
+  repoIds: v.optional(v.array(v.id("gitRepos"))),
+  encryptedSecret: v.string(),
+  secretIv: v.string(),
+  secretTag: v.string(),
+  createdAt: v.number(),
+  lastError: v.optional(v.string()),
+  lastDeliveredAt: v.optional(v.number()),
+};
+
+export const gitRefUpdateValidator = v.object({
+  ref: v.string(),
+  before: v.string(),
+  after: v.string(),
+});
+
+// A row lives until every webhook it names took it or it aged out.
+export const gitPushEventsFields = {
+  accountId: v.id("accounts"),
+  repoId: v.id("gitRepos"),
+  repoName: v.string(),
+  updates: v.array(gitRefUpdateValidator),
+  pushedAt: v.number(),
+  pending: v.array(v.id("gitWebhooks")),
+  attempts: v.number(),
+  nextAttemptAt: v.number(),
+  leaseUntil: v.number(),
 };
 
 export const runtimeConversationEventsFields = {
@@ -1786,6 +1839,20 @@ export default defineSchema({
     "by_accountId_and_workspaceId",
     ["accountId", "workspaceId"],
   ),
+  gitRepos: defineTable(gitReposFields)
+    .index("by_accountId_and_name", ["accountId", "name"])
+    .index("by_forkOf", ["forkOf"]),
+  gitRepoTokens: defineTable(gitRepoTokensFields)
+    .index("by_repoId", ["repoId"])
+    .index("by_sub", ["sub"])
+    .index("by_accountId", ["accountId"]),
+  gitWebhooks: defineTable(gitWebhooksFields).index("by_accountId", [
+    "accountId",
+  ]),
+  gitPushEvents: defineTable(gitPushEventsFields)
+    .index("by_repoId", ["repoId"])
+    .index("by_nextAttemptAt", ["nextAttemptAt"])
+    .index("by_accountId", ["accountId"]),
   uploadGrants: defineTable(uploadGrantsFields)
     .index("by_accountId_and_expiresAt", ["accountId", "expiresAt"])
     .index("by_expiresAt", ["expiresAt"]),

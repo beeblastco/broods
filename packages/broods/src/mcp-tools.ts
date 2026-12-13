@@ -94,6 +94,68 @@ const CONFIRM_FIELD = z
   .boolean()
   .describe("Must be true, after the owner has agreed to this delete.");
 
+const REPO_TOOL_INPUT = {
+  action: z.enum([
+    "list",
+    "get",
+    "create",
+    "delete",
+    "fork",
+    "token-create",
+    "token-list",
+    "token-revoke",
+    "refs",
+    "tree",
+    "read",
+    "log",
+    "compare",
+    "commit",
+    "webhook-list",
+    "webhook-create",
+    "webhook-delete",
+  ]),
+  repo: z.string().min(1).optional(),
+  name: z.string().min(1).optional(),
+  defaultBranch: z.string().min(1).optional(),
+  cascade: z.boolean().optional(),
+  ref: z.string().min(1).optional(),
+  write: z.boolean().optional(),
+  expiresInSeconds: z.number().int().positive().optional(),
+  tokenId: z.string().min(1).optional(),
+  path: z.string().min(1).optional(),
+  lfs: z.boolean().optional(),
+  limit: z.number().int().positive().max(500).optional(),
+  cursor: z.string().optional(),
+  base: z.string().min(1).optional(),
+  head: z.string().min(1).optional(),
+  patch: z.boolean().optional(),
+  branch: z.string().min(1).optional(),
+  message: z.string().min(1).optional(),
+  author: z
+    .object({ name: z.string().min(1), email: z.string().min(1) })
+    .optional(),
+  files: z
+    .array(
+      z.union([
+        z.object({
+          path: z.string().min(1),
+          content: z.string(),
+          encoding: z.enum(["utf-8", "base64"]).optional(),
+          mode: z.enum(["100644", "100755", "120000"]).optional(),
+        }),
+        z.object({ path: z.string().min(1), delete: z.literal(true) }),
+      ]),
+    )
+    .max(10_000)
+    .optional(),
+  baseRef: z.string().min(1).optional(),
+  expectedHead: z.string().optional(),
+  url: z.string().min(1).optional(),
+  repos: z.array(z.string().min(1)).optional(),
+  webhookId: z.string().min(1).optional(),
+  confirm: CONFIRM_FIELD.optional(),
+};
+
 const SECRET_MERGE_HINT =
   "'********' keeps a stored secret and null deletes a field: never send a placeholder you did not read from a get.";
 
@@ -871,6 +933,19 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
+    "repos",
+    {
+      description:
+        "Git repos Broods hosts, each on its own disk; git and Git LFS reach one at its remoteUrl with a repo token, never an account key. list, get (repo: id or name), create (name, defaultBranch), delete (requires confirm:true; cascade deletes forks first, else 409 has_forks), fork (name, ref: a copy of every branch, tag and LFS object, ready at once). token-create (write, name, expiresInSeconds up to 86400, default 3600) answers the token once; token-list; token-revoke (tokenId). Read without a clone: refs, tree (ref, path), read (path, ref; UTF-8 text up to 256 KiB, lfs resolves an LFS pointer), log (ref, path, limit, cursor), compare (base, head, patch). commit (branch, message, author {name,email}, files [{path, content, encoding utf-8|base64, mode} or {path, delete:true}], baseRef, expectedHead: 409 head_mismatch when the branch moved). webhook-list, webhook-create (url, repos) answers its signing secret once, webhook-delete (webhookId).",
+      inputSchema: REPO_TOOL_INPUT,
+    },
+    async (input): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<unknown> => await repoAction(client, input),
+      ),
+  );
+
+  server.registerTool(
     "upload-skill",
     {
       description:
@@ -1441,6 +1516,118 @@ function registerResources(
 }
 
 // The workspace-files tool's exec: one workspace as the working directory, or a map of them.
+async function repoAction(
+  client: BroodsAccountClient,
+  input: z.infer<z.ZodObject<typeof REPO_TOOL_INPUT>>,
+): Promise<unknown> {
+  switch (input.action) {
+    case "list":
+      return await client.listRepos();
+    case "create":
+      if (!input.name) throw new Error("create needs name");
+
+      return await client.createRepo({
+        name: input.name,
+        ...(input.defaultBranch ? { defaultBranch: input.defaultBranch } : {}),
+      });
+    case "webhook-list":
+      return await client.listGitWebhooks();
+    case "webhook-create":
+      if (!input.url) throw new Error("webhook-create needs url");
+
+      return await client.createGitWebhook({
+        url: input.url,
+        ...(input.repos ? { repos: input.repos } : {}),
+      });
+    case "webhook-delete":
+      if (!input.webhookId) throw new Error("webhook-delete needs webhookId");
+
+      return { deleted: await client.deleteGitWebhook(input.webhookId) };
+  }
+  const repo = input.repo;
+  if (!repo) throw new Error(`${input.action} needs repo`);
+  const ref = input.ref ? { ref: input.ref } : {};
+  switch (input.action) {
+    case "get":
+      return await client.getRepo(repo);
+    case "delete":
+      assertConfirmed(
+        input.confirm,
+        "The repo, its branches and its LFS objects are deleted now.",
+      );
+
+      return await client.deleteRepo(repo, { cascade: input.cascade === true });
+    case "fork":
+      if (!input.name) throw new Error("fork needs name");
+
+      return await client.forkRepo(repo, { name: input.name, ...ref });
+    case "token-create":
+      return await client.createRepoToken(repo, {
+        write: input.write === true,
+        ...(input.name ? { name: input.name } : {}),
+        ...(input.expiresInSeconds
+          ? { ttlSeconds: input.expiresInSeconds }
+          : {}),
+      });
+    case "token-list":
+      return await client.listRepoTokens(repo);
+    case "token-revoke":
+      if (!input.tokenId) throw new Error("token-revoke needs tokenId");
+
+      return await client.revokeRepoToken(repo, input.tokenId);
+    case "refs":
+      return await client.repoRefs(repo);
+    case "tree":
+      return await client.repoTree(repo, {
+        ...ref,
+        ...(input.path ? { path: input.path } : {}),
+      });
+    case "read": {
+      if (!input.path) throw new Error("read needs path");
+      const file = await client.readRepoFile(repo, input.path, {
+        ...ref,
+        ...(input.lfs ? { lfs: "resolve" as const } : {}),
+      });
+      if (!file) return null;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+
+      return {
+        text: new TextDecoder().decode(bytes.slice(0, MAX_READ_BYTES)),
+        bytes: bytes.byteLength,
+        truncated: bytes.byteLength > MAX_READ_BYTES,
+      };
+    }
+    case "log":
+      return await client.repoLog(repo, {
+        ...ref,
+        ...(input.path ? { path: input.path } : {}),
+        ...(input.limit ? { limit: input.limit } : {}),
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+      });
+    case "compare":
+      if (!input.base || !input.head)
+        throw new Error("compare needs base and head");
+
+      return await client.compareRepo(repo, input.base, input.head, {
+        patch: input.patch === true,
+      });
+    case "commit":
+      if (!input.branch || !input.message || !input.author || !input.files)
+        throw new Error("commit needs branch, message, author and files");
+
+      return await client.commitRepo(repo, {
+        branch: input.branch,
+        message: input.message,
+        author: input.author,
+        files: input.files,
+        ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+        ...(input.expectedHead !== undefined
+          ? { expectedHead: input.expectedHead }
+          : {}),
+      });
+  }
+}
+
 async function workspaceExec(
   client: BroodsAccountClient,
   input: {

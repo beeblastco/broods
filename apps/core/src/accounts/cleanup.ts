@@ -3,6 +3,7 @@ import {
   revokeByeolWorkspaces,
 } from "@broods/convex/model/byeol";
 import { ClientError } from "@broods/convex/model/clientError";
+import { destroyAccountRepoDisks } from "../git/api.ts";
 import type { ReservedSandbox } from "../harness/sandbox/types.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";
@@ -171,7 +172,7 @@ async function deleteWorkspaceFilesystems(
   workspaces: Array<{ workspaceId: string }>,
 ): Promise<number> {
   // Byeol forgets an own bucket's disk; its files stay the customer's, as on a workspace delete.
-  let deleted = 0;
+  let deleted = await destroyAccountRepoDisks(accountId);
   for (const workspace of workspaces)
     deleted += await destroyByeolWorkspace(
       workspaceNamespace(accountId, workspace.workspaceId),

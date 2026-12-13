@@ -58,6 +58,7 @@ type BufferedBody =
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
   handleByeolFilesRequest: (request: Request) => Promise<Response>;
+  handleGitRequest: (request: Request) => Promise<Response>;
   handleWorkspaceExecRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
@@ -68,6 +69,7 @@ export interface CoreRouteHandlers {
   ) => Promise<Response>;
   readiness: () => Promise<Checks>;
   routesToByeolFiles: (pathname: string) => boolean;
+  routesToGit: (pathname: string) => boolean;
   routesToWorkspaceExec: (pathname: string) => boolean;
   routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
@@ -108,6 +110,13 @@ export function createRoute(
 
       return withRequestId(
         response,
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    // Before the body is read as text: a push and an LFS upload are bytes, streamed through.
+    if (handlers.routesToGit(url.pathname)) {
+      return withRequestId(
+        await handlers.handleGitRequest(request),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -291,6 +300,7 @@ if (import.meta.main) {
     await import("./workspace-exec.ts");
   const { handleMountTokensRequest, routesToMountTokens } =
     await import("./workspace-mount-tokens.ts");
+  const { handleGitRequest, routesToGit } = await import("./git/api.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
   const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
@@ -299,6 +309,8 @@ if (import.meta.main) {
     await import("./harness/ingress-recovery.ts");
   const { prewarmIsolatePool, shutdownIsolatePool } =
     await import("./harness/isolate/executor.ts");
+  const { startGitWebhookSweeper, stopGitWebhookSweeper } =
+    await import("./git/webhooks.ts");
   const { startSandboxSweeper, stopSandboxSweeper } =
     await import("./shared/sandbox-sweeper.ts");
   const { startSnapshotBuildWatcher, stopSnapshotBuildWatcher } =
@@ -316,6 +328,7 @@ if (import.meta.main) {
   initOtel();
   void prewarmIsolatePool().catch(() => undefined);
   startSandboxSweeper();
+  startGitWebhookSweeper();
   startSnapshotBuildWatcher();
   startIngressRecovery();
   startLegacyImport();
@@ -324,6 +337,7 @@ if (import.meta.main) {
     {
       accountHandler: accountHandler,
       handleByeolFilesRequest: handleByeolFilesRequest,
+      handleGitRequest: handleGitRequest,
       handleMediaRequest: handleMediaRequest,
       handleMountTokensRequest: handleMountTokensRequest,
       handleWorkspaceExecRequest: handleWorkspaceExecRequest,
@@ -331,6 +345,7 @@ if (import.meta.main) {
       harnessHandler: harnessHandler,
       readiness: coreReadiness,
       routesToByeolFiles: routesToByeolFiles,
+      routesToGit: routesToGit,
       routesToMedia: routesToMedia,
       routesToMountTokens: routesToMountTokens,
       routesToWorkspaceExec: routesToWorkspaceExec,
@@ -366,6 +381,7 @@ if (import.meta.main) {
       lifecycle: "shutdown_started",
     });
     stopIngressRecovery();
+    stopGitWebhookSweeper();
     let drained = false;
     const deadline = new Promise<void>((resolve) =>
       setTimeout(resolve, SHUTDOWN_DEADLINE_MS),

@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "bun:test";
+import { afterEach, expect, it, mock } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { deleteAccountRuntimeData } from "../src/accounts/cleanup.ts";
@@ -13,6 +13,11 @@ import {
   setStorageForTests,
 } from "../src/shared/storage.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
+
+// These accounts hold no repos; the repo listing is a Convex call these tests do not serve.
+await mock.module("../src/git/api.ts", () => ({
+  destroyAccountRepoDisks: async (): Promise<number> => 0,
+}));
 
 const originalRuntimeMutate = runtime.mutate.bind(runtime);
 const originalRuntimeQuery = runtime.query.bind(runtime);

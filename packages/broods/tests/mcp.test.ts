@@ -93,7 +93,7 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).toContain("list-resources");
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
-  expect(names.length).toBeLessThanOrEqual(25);
+  expect(names.length).toBeLessThanOrEqual(26);
   expect(names).toContain("upload-skill");
   expect(names).toContain("assume-role");
   expect(names).toContain("get-account");

@@ -74,6 +74,10 @@ tags:
       The account's hash-chained, append-only audit ledger: config mutations,
       run lifecycle and enforced tool denials. Read it by `seq`, verify the
       chain, and export it to one signed webhook sink.
+  - name: Git
+    description: >-
+      Git repos Broods hosts, each on its own disk: smart HTTP and Git LFS for
+      repo tokens, reads and commits without a clone, forks, and push webhooks.
 
 paths:
   # checkov:skip=CKV_OPENAPI_21:Request arrays are bounded by core's and the config plane's body caps. Lists page with limit or cursor; with neither they return the whole collection, by design.
@@ -5736,8 +5740,489 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+  /v1/repos:
+    get:
+      tags: [Git]
+      summary: List repos
+      description: Up to 500, by name. Needs `workspaces:read`.
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: The repos
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  repos:
+                    type: array
+                    items: { $ref: "#/components/schemas/Repo" }
+    post:
+      tags: [Git]
+      summary: Create a repo
+      description: An empty repo on a disk of its own, with HEAD on `defaultBranch`. The account's storage cap applies to the disk. Needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  pattern: "^[A-Za-z0-9._-]{1,100}$"
+                  description: Unique in the account
+                defaultBranch: { type: string, default: main }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Repo" }
+        "400": { description: Invalid name or branch }
+        "409": { description: A repo with that name exists }
+
+  /v1/repos/{repo}:
+    parameters:
+      - {
+          name: repo,
+          in: path,
+          required: true,
+          schema: { type: string },
+          description: Repo id or name,
+        }
+    get:
+      tags: [Git]
+      summary: Get a repo
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: The repo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Repo" }
+        "404": { description: Not found }
+    delete:
+      tags: [Git]
+      summary: Delete a repo
+      description: Deletes the repo, its disk, its LFS objects and its tokens now; there is no trash. A repo with forks answers 409 `has_forks` naming them unless `cascade=1`, which deletes the forks first.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: cascade, in: query, schema: { type: string, enum: ["1"] } }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: array, items: { type: string } }
+        "404": { description: Not found }
+        "409":
+          description: The repo has forks
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitError" }
+
+  /v1/repos/{repo}/fork:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Git]
+      summary: Fork a repo
+      description: A new repo whose disk is a Byeol branch of this one, taken while no push is half applied. It holds every branch, tag and LFS object, is ready at once whatever the size, and has its own id, remote, tokens and webhooks. Writes stay on their own side. `ref` points the fork's default branch at that ref. Needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                ref: { type: string }
+      responses:
+        "201":
+          description: The fork
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Repo" }
+        "404": { description: Repo or ref not found }
+        "409": { description: A repo with that name exists }
+
+  /v1/repos/{repo}/tokens:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Git]
+      summary: Mint a repo token
+      description: |
+        A token for git and Git LFS on this repo only. git sends it as the password of HTTP basic auth, with any username, or as a bearer token. Read (clone, fetch, LFS download) unless `write`, which also pushes and uploads LFS objects. It lives `ttlSeconds`, default 3600, at most 86400. Broods keeps its session, never the token; a revoke reaches git within 5 seconds. git never takes an account key. Needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                write: { type: boolean, default: false }
+                ttlSeconds: { type: integer, minimum: 1, maximum: 86400 }
+      responses:
+        "201":
+          description: The token, shown once
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/RepoToken" }
+                  - type: object
+                    properties:
+                      token: { type: string }
+                      username: { type: string }
+                      remoteUrl: { type: string }
+        "404": { description: Repo not found }
+        "409": { description: The repo has 100 live tokens }
+    get:
+      tags: [Git]
+      summary: List a repo's tokens
+      description: Newest first, up to 500, each `active`, `expired` or `revoked`.
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: The tokens, without their secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens:
+                    type: array
+                    items: { $ref: "#/components/schemas/RepoToken" }
+
+  /v1/repos/{repo}/tokens/{tokenId}:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+      - { name: tokenId, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Git]
+      summary: Revoke a repo token
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RepoToken" }
+        "404": { description: Repo or token not found }
+
+  /v1/repos/{repo}/refs:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Git]
+      summary: List refs
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: HEAD and every branch and tag
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  head: { type: [string, "null"] }
+                  refs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        sha: { type: string }
+
+  /v1/repos/{repo}/tree:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Git]
+      summary: List a folder at a ref
+      description: Without a clone. `ref` is a branch, tag or commit, default the default branch.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: ref, in: query, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: The folder's entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  commit: { type: string }
+                  path: { type: string }
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        path: { type: string }
+                        type: { type: string, enum: [blob, tree, commit] }
+                        mode: { type: string }
+                        sha: { type: string }
+                        size: { type: integer }
+        "404": { description: No such ref or folder }
+
+  /v1/repos/{repo}/blob:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Git]
+      summary: Read a file at a ref
+      description: The file's bytes, streamed. `lfs=resolve` answers an LFS file's content from the repo's disk instead of its pointer.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: ref, in: query, schema: { type: string } }
+        - { name: lfs, in: query, schema: { type: string, enum: [resolve] } }
+      responses:
+        "200":
+          description: The bytes
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404": { description: No such ref or file }
+
+  /v1/repos/{repo}/log:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Git]
+      summary: List commits
+      description: Newest first from `ref`, optionally only those touching `path`. Pass `nextCursor` back as `cursor` for the next page.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: ref, in: query, schema: { type: string } }
+        - { name: path, in: query, schema: { type: string } }
+        - {
+            name: limit,
+            in: query,
+            schema: { type: integer, minimum: 1, maximum: 500, default: 50 },
+          }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: A page of commits
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  commits:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sha: { type: string }
+                        parents: { type: array, items: { type: string } }
+                        author: { $ref: "#/components/schemas/GitSignature" }
+                        committer: { $ref: "#/components/schemas/GitSignature" }
+                        message: { type: string }
+                  nextCursor: { type: [string, "null"] }
+
+  /v1/repos/{repo}/compare:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Git]
+      summary: Compare two refs
+      description: How `head` differs from `base` since their merge base, the way a pull request reads. `patch=1` adds the unified diff, cut at 1 MiB.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: base, in: query, required: true, schema: { type: string } }
+        - { name: head, in: query, required: true, schema: { type: string } }
+        - { name: patch, in: query, schema: { type: string, enum: ["1"] } }
+      responses:
+        "200":
+          description: The comparison
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  base: { type: string }
+                  head: { type: string }
+                  mergeBase: { type: [string, "null"] }
+                  ahead: { type: integer }
+                  behind: { type: integer }
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        status: { type: string, description: "A, M, D or T" }
+                  patch: { type: string }
+                  patchTruncated: { type: boolean }
+
+  /v1/repos/{repo}/commits:
+    parameters:
+      - { name: repo, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Git]
+      summary: Commit file changes without git
+      description: |
+        One commit from file writes and deletes, with no clone. Deletes apply before writes and name files only; each path appears once. The parent is the branch head; a branch that does not exist starts at `baseRef`, and only an empty repo takes a root commit with neither. Commits and pushes to a repo are applied one at a time. `expectedHead` makes it conditional: 409 `head_mismatch` with `currentHead` when the branch moved, 40 zeros when it must not exist yet. Up to 10,000 files and 64 MiB of content. It sends a `git.push` event like a push. Needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [branch, message, author, files]
+              properties:
+                branch: { type: string }
+                message: { type: string }
+                author: { $ref: "#/components/schemas/GitPerson" }
+                committer: { $ref: "#/components/schemas/GitPerson" }
+                baseRef: { type: string }
+                expectedHead: { type: string }
+                files:
+                  type: array
+                  maxItems: 10000
+                  items:
+                    type: object
+                    required: [path]
+                    properties:
+                      path: { type: string }
+                      content: { type: string }
+                      encoding:
+                        { type: string, enum: [utf-8, base64], default: utf-8 }
+                      mode:
+                        {
+                          type: string,
+                          enum: ["100644", "100755", "120000"],
+                          default: "100644",
+                        }
+                      delete: { type: boolean }
+      responses:
+        "201":
+          description: Committed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  commit: { type: string }
+                  parent: { type: [string, "null"] }
+                  branch: { type: string }
+        "400":
+          {
+            description: "`bad_request`: a path outside the repo, a path named twice, or a bad name",
+          }
+        "409":
+          description: "`head_mismatch`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitError" }
+        "413":
+          { description: "`payload_too_large`: over 10,000 files or 64 MiB" }
+        "422":
+          {
+            description: "`branch_not_found`, `base_ref_not_found`, `path_conflict` (a file where a folder is, or the reverse) or `path_not_found` (a delete of no file)",
+          }
+
+  /v1/git/webhooks:
+    get:
+      tags: [Git]
+      summary: List git webhooks
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: The account's git webhooks, without their secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhooks:
+                    type: array
+                    items: { $ref: "#/components/schemas/GitWebhook" }
+    post:
+      tags: [Git]
+      summary: Add a git webhook
+      description: |
+        POSTs one `git.push` event per push or commit to `url`, for the repos in `repos` (ids or names) or every repo. Up to 20 per account. The body carries `type`, `timestamp`, `accountId`, `eventId` and `payload` (`repoId`, `repoName`, `updates` of `{ref, before, after}` with 40 zeros for a created or deleted ref, `pushedAt`). `X-Webhook-Signature: sha256=<hex>` is the HMAC-SHA256 of the raw body with the secret, the same as lifecycle webhooks; `X-Broods-Event-Id` repeats `eventId` for de-duplication. Delivery is at least once and in order per repo: an event waits for the one before it, retried with backoff for 24 hours; a 2xx within 10 seconds takes it. The url must be public https; it is checked when added and again at delivery. Needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string }
+                repos: { type: array, items: { type: string } }
+      responses:
+        "201":
+          description: The webhook with its signing secret, shown once
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/GitWebhook" }
+                  - type: object
+                    properties:
+                      secret: { type: string }
+
+  /v1/git/webhooks/{webhookId}:
+    parameters:
+      - { name: webhookId, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Git]
+      summary: Delete a git webhook
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: Deleted }
+        "404": { description: Not found }
+
+  /v1/git/{accountId}/{repoName}.git/{gitPath}:
+    parameters:
+      - { name: accountId, in: path, required: true, schema: { type: string } }
+      - { name: repoName, in: path, required: true, schema: { type: string } }
+      - {
+          name: gitPath,
+          in: path,
+          required: true,
+          schema: { type: string },
+          description: "`info/refs`, `git-upload-pack`, `git-receive-pack`, `info/lfs/objects/batch` or `info/lfs/objects/{oid}`",
+        }
+    get:
+      tags: [Git]
+      summary: Git smart HTTP and Git LFS
+      description: |
+        The repo's `remoteUrl`: what `git clone`, `fetch` and `push` and `git lfs` speak, protocol v2 and partial clone (`--filter=blob:none`) included. Basic auth with a repo token as the password (any username), or a bearer repo token; an account key is refused. A push is capped at the operator's `GIT_MAX_PUSH_BYTES` (default 2 GiB), as is one LFS object. Not for hand-written clients: use a git client.
+      security: [{ GitTokenAuth: [] }]
+      responses:
+        "200": { description: The git protocol answer }
+        "401":
+          { description: No token, or one expired, revoked or for another repo }
+        "403": { description: A read token asked to push or upload }
+        "413": { description: Over the push size limit }
+
 components:
   securitySchemes:
+    GitTokenAuth:
+      type: http
+      scheme: basic
+      description: A repo token (`bgt_...`) as the password, any username. A bearer repo token works too.
     BearerAuth:
       type: http
       scheme: bearer
@@ -5858,6 +6343,91 @@ components:
         maxLength: 64
 
   schemas:
+    Repo:
+      type: object
+      properties:
+        repoId: { type: string }
+        name: { type: string }
+        defaultBranch: { type: string }
+        diskId: { type: string }
+        createdAt: { type: number, description: "Unix ms" }
+        forkOf: { type: string, description: The repo this one was forked from }
+        remoteUrl:
+          {
+            type: string,
+            description: "`https://<host>/v1/git/<accountId>/<name>.git`",
+          }
+    RepoToken:
+      type: object
+      properties:
+        tokenId: { type: string }
+        name: { type: string }
+        write: { type: boolean }
+        status: { type: string, enum: [active, expired, revoked] }
+        expiresAt: { type: number, description: "Unix ms" }
+        createdAt: { type: number }
+        revokedAt: { type: number }
+    GitWebhook:
+      type: object
+      properties:
+        webhookId: { type: string }
+        url: { type: string }
+        repoIds:
+          {
+            type: array,
+            items: { type: string },
+            description: Unset for every repo,
+          }
+        createdAt: { type: number }
+        lastError: { type: string }
+        lastDeliveredAt: { type: number }
+    GitPerson:
+      type: object
+      required: [name, email]
+      properties:
+        name: { type: string }
+        email: { type: string }
+    GitSignature:
+      type: object
+      properties:
+        name: { type: string }
+        email: { type: string }
+        date: { type: string, format: date-time }
+    GitError:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            message: { type: string }
+            type: { type: string }
+            code:
+              type: string
+              enum:
+                [
+                  head_mismatch,
+                  has_forks,
+                  branch_not_found,
+                  base_ref_not_found,
+                  path_conflict,
+                  path_not_found,
+                  payload_too_large,
+                  bad_request,
+                  not_found,
+                ]
+            currentHead:
+              {
+                type: string,
+                description: "With `head_mismatch`: the branch head now",
+              }
+            forks:
+              type: array
+              description: "With `has_forks`"
+              items:
+                type: object
+                properties:
+                  repoId: { type: string }
+                  name: { type: string }
     Readiness:
       type: object
       required: [status, checks]

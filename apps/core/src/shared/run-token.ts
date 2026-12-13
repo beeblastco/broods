@@ -67,7 +67,7 @@ export function sealRunToken(
   return `${RUN_TOKEN_PREFIX}${payload}.${sign(payload).toString("base64url")}`;
 }
 
-function derivedKey(info: string): Buffer {
+export function derivedKey(info: string): Buffer {
   const secret = requireEnv("STAGE_TICKET_SECRET");
   const cached = derivedKeys.get(info);
   if (cached?.secret === secret) return cached.key;

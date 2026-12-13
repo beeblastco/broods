@@ -157,6 +157,7 @@ import {
   updateCommand,
   warnOnOutdatedCli,
 } from "./update.ts";
+import { REPO_HELP, REPO_VERBS, repoCommand } from "./repo.ts";
 import {
   WORKSPACE_HELP,
   WORKSPACE_VERBS,
@@ -182,7 +183,7 @@ const SERVICE_REGIONS: ReadonlyArray<{
 const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
   Ship      deploy  env  stage  github
-  Resources workspace  sandbox
+  Resources workspace  sandbox  repo
   Inspect   agent  runs  trace  audit  usage  whoami
   Account   login  logout  signup  connect  disconnect  org  project  keys  billing  sso
   Tools     init  machine  mcp  update  completion`;
@@ -196,6 +197,7 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   machine: ["setup", "status", "start", "stop", "uninstall", "agents"],
   org: ["list", "use", "create"],
   project: ["list", "delete"],
+  repo: REPO_VERBS,
   sandbox: SANDBOX_VERBS,
   signup: ["claim"],
   sso: SSO_VERBS,
@@ -561,6 +563,7 @@ rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
 bounds these calls, and the agent asserts confirm:true itself. A value from
 .env or .env.local is ignored, since the agent can write those files.`,
+  repo: REPO_HELP,
   update: UPDATE_HELP,
   workspace: WORKSPACE_HELP,
   whoami: `Usage: broods whoami [options]
@@ -735,6 +738,10 @@ async function main(): Promise<void> {
       return;
     case "sandbox":
       await sandboxCommand(args);
+
+      return;
+    case "repo":
+      await repoCommand(args);
 
       return;
     case "update":

@@ -15,6 +15,11 @@ import * as sandboxInstances from "../src/shared/convex/sandbox-instances.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
 import { workspaceNamespace } from "../src/shared/workspaces.ts";
 
+// These accounts hold no repos; the repo listing is a Convex call these tests do not serve.
+await mock.module("../src/git/api.ts", () => ({
+  destroyAccountRepoDisks: async (): Promise<number> => 0,
+}));
+
 const originalAdminSecret = process.env.ADMIN_ACCOUNT_SECRET;
 const originalServiceSecret = process.env.SERVICE_AUTH_SECRET;
 const originalSkillsBucketName = process.env.SKILLS_BUCKET_NAME;

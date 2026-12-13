@@ -60,6 +60,7 @@ const sidebars: SidebarsConfig = {
           label: "Other agent frameworks",
         },
         { type: "doc", id: "guides/databases", label: "Databases" },
+        { type: "doc", id: "guides/git", label: "Git repos" },
         {
           type: "doc",
           id: "guides/memory-and-sessions",

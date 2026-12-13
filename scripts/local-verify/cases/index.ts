@@ -72,6 +72,9 @@ import { workspaceDurability } from "./workspace-durability.ts";
 import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
 import { agentSignup } from "./agent-signup.ts";
 import { workspaceExec } from "./workspace-exec.ts";
+import { gitCommitApi } from "./git-commit-api.ts";
+import { gitFork } from "./git-fork.ts";
+import { gitHosting } from "./git-hosting.ts";
 import { workspaceMountToken } from "./workspace-mount-token.ts";
 import { workspaceSqliteCase } from "./workspace-sqlite.ts";
 import { workspaceToolsCase } from "./workspace-tools.ts";
@@ -163,6 +166,9 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceSqliteCase,
   workspaceExec,
   workspaceMountToken,
+  gitHosting,
+  gitCommitApi,
+  gitFork,
   workspaceSharedLogs,
   workspaceRevoke,
   workspaceFull,

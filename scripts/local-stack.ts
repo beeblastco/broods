@@ -979,6 +979,8 @@ function startCore(state: InstanceState): void {
         : {}),
       ACCOUNT_CONFIG_ENCRYPTION_SECRET: state.secrets.accountConfigEncryption,
       ADMIN_ACCOUNT_SECRET: state.secrets.adminAccount,
+      // Git webhooks reach a receiver the verify cases run on this host.
+      ALLOW_PRIVATE_WEBHOOK_URLS: "true",
       // Pinned over the shell's: the perf fake answers only this host; a gateway would bill.
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
       ...storageEnv(state),
@@ -990,6 +992,9 @@ function startCore(state: InstanceState): void {
       BYEOL_URL: byeolUrl(state, "127.0.0.1"),
       CONVEX_DEPLOY_KEY: state.adminKey ?? "",
       CONVEX_URL: `http://127.0.0.1:${ports(state).convexApi}`,
+      GIT_CACHE_DIR: join(instanceDir(state.instanceId), "git-cache"),
+      // Small, so the git-hosting case can push past it.
+      GIT_MAX_PUSH_BYTES: String(8 * 1024 * 1024),
       MEDIA_TICKET_SECRET: state.secrets.mediaTicket,
       PORT: String(ports(state).core),
       PUBLIC_BASE_URL: `http://127.0.0.1:${ports(state).edge}`,

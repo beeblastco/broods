@@ -3333,7 +3333,8 @@ export declare const internal: {
             | "connections"
             | "mcp"
             | "auditSinks"
-            | "ssoSecrets";
+            | "ssoSecrets"
+            | "gitWebhooks";
           target?: string;
         },
         { isDone: boolean; patched: number }
@@ -5280,6 +5281,7 @@ export declare const internal: {
               | "tool"
               | "auditSink"
               | "sso"
+              | "repo"
               | "unknown";
             name?: string;
           };
@@ -5352,6 +5354,7 @@ export declare const internal: {
               | "tool"
               | "auditSink"
               | "sso"
+              | "repo"
               | "unknown";
             name?: string;
           };
@@ -6894,6 +6897,241 @@ export declare const internal: {
       { keyId: Id<"deployKeys">; usedAt: number },
       null
     >;
+  };
+  git: {
+    repos: {
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          now: number;
+        },
+        {
+          createdAt: number;
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          repoId: Id<"gitRepos">;
+        }
+      >;
+      createToken: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          expiresAt: number;
+          name: string;
+          now: number;
+          repoId: Id<"gitRepos">;
+          sub: string;
+          write: boolean;
+        },
+        {
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"gitRepoTokens">;
+          write: boolean;
+        }
+      >;
+      forks: FunctionReference<
+        "query",
+        "internal",
+        { repoId: Id<"gitRepos"> },
+        Array<{
+          createdAt: number;
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          repoId: Id<"gitRepos">;
+        }>
+      >;
+      get: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; repo: string },
+        {
+          createdAt: number;
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          repoId: Id<"gitRepos">;
+        } | null
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<{
+          createdAt: number;
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          repoId: Id<"gitRepos">;
+        }>
+      >;
+      listTokens: FunctionReference<
+        "query",
+        "internal",
+        { now: number; repoId: Id<"gitRepos"> },
+        Array<{
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"gitRepoTokens">;
+          write: boolean;
+        }>
+      >;
+      remove: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          repoId: Id<"gitRepos">;
+        },
+        boolean
+      >;
+      revokeToken: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          now: number;
+          repoId: Id<"gitRepos">;
+          tokenId: string;
+        },
+        {
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"gitRepoTokens">;
+          write: boolean;
+        } | null
+      >;
+      tokenSession: FunctionReference<
+        "query",
+        "internal",
+        { now: number; sub: string },
+        null | { repoId: Id<"gitRepos">; write: boolean }
+      >;
+    };
+    webhooks: {
+      claimNext: FunctionReference<
+        "mutation",
+        "internal",
+        { now: number; repoId: Id<"gitRepos"> },
+        {
+          accountId: Id<"accounts">;
+          eventId: Id<"gitPushEvents">;
+          hooks: Array<{
+            encryptedSecret: string;
+            secretIv: string;
+            secretTag: string;
+            url: string;
+            webhookId: Id<"gitWebhooks">;
+          }>;
+          pushedAt: number;
+          repoId: Id<"gitRepos">;
+          repoName: string;
+          updates: Array<{ after: string; before: string; ref: string }>;
+        } | null
+      >;
+      createWebhook: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          encryptedSecret: string;
+          now: number;
+          repoIds?: Array<Id<"gitRepos">>;
+          secretIv: string;
+          secretTag: string;
+          url: string;
+        },
+        {
+          createdAt: number;
+          lastDeliveredAt?: number;
+          lastError?: string;
+          repoIds?: Array<Id<"gitRepos">>;
+          url: string;
+          webhookId: Id<"gitWebhooks">;
+        }
+      >;
+      dueRepos: FunctionReference<
+        "query",
+        "internal",
+        { now: number },
+        Array<Id<"gitRepos">>
+      >;
+      listWebhooks: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<{
+          createdAt: number;
+          lastDeliveredAt?: number;
+          lastError?: string;
+          repoIds?: Array<Id<"gitRepos">>;
+          url: string;
+          webhookId: Id<"gitWebhooks">;
+        }>
+      >;
+      recordPush: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          pushedAt: number;
+          repoId: Id<"gitRepos">;
+          repoName: string;
+          updates: Array<{ after: string; before: string; ref: string }>;
+        },
+        Id<"gitPushEvents"> | null
+      >;
+      removeWebhook: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          webhookId: string;
+        },
+        boolean
+      >;
+      settle: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          eventId: Id<"gitPushEvents">;
+          now: number;
+          outcomes: Array<{
+            error: string | null;
+            webhookId: Id<"gitWebhooks">;
+          }>;
+        },
+        number | null
+      >;
+    };
   };
   github: {
     beginFor: FunctionReference<

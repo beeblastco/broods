@@ -167,6 +167,11 @@ describe("createRoute", () => {
 
           return new Response("byeol");
         },
+        handleGitRequest: async () => {
+          calls.push("git");
+
+          return new Response("git");
+        },
         handleMediaRequest: async () => {
           calls.push("media");
 
@@ -195,6 +200,7 @@ describe("createRoute", () => {
         },
         readiness: async () => ({ convex: "ok" }),
         routesToByeolFiles: () => false,
+        routesToGit: () => false,
         routesToMedia: () => false,
         routesToMountTokens: () => false,
         routesToWorkspaceExec: () => false,

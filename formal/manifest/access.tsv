@@ -39,3 +39,9 @@ apps/core/src/workspace-files.ts	decision	open			Raw workspace file routes and l
 apps/core/src/shared/cli-login.ts	decision	open			A broods login resolved for core sandbox and raw file routes, read-only once observed; no model yet, covered by local-verify billing.
 apps/core/src/workspace-exec.ts	decision	open			One command on a fresh sandbox with workspaces mounted, all or none, read-only by token; no model yet, covered by local-verify workspaceExec.
 apps/core/src/workspace-mount-tokens.ts	decision	open			Mount tokens for one workspace minted, listed and revoked by session; no model yet, covered by local-verify workspaceMountToken and convex workspaceMountTokens tests.
+apps/core/src/git/api.ts	decision	open			Repos API: create, fork, delete with forks, tokens, read and commit without a clone; no model yet, covered by local-verify gitHosting, gitCommitApi and gitFork.
+apps/core/src/git/protocol.ts	decision	open			Git smart HTTP and LFS for one repo token: read or write, the push cap; no model yet, covered by local-verify gitHosting and apps/core/tests/git-tokens.test.ts.
+apps/core/src/git/store.ts	adapter	open			A repo's local copy synced with its Byeol disk under a per-repo lock; no model yet, covered by local-verify gitHosting and gitFork.
+apps/core/src/git/tokens.ts	decision	open			Repo tokens: signature, expiry and a live session for the same repo; no model yet, covered by apps/core/tests/git-tokens.test.ts.
+apps/core/src/git/webhooks.ts	decision	open			Push events delivered oldest first per repo with backoff; no model yet, covered by convex tests/gitRepos.test.ts and local-verify gitFork.
+packages/convex/model/gitRepos.ts	decision	open			Repo and branch name rules core and the config plane share; no model yet, covered by local-verify gitHosting and gitCommitApi.
