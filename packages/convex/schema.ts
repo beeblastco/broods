@@ -476,6 +476,16 @@ export const orgSsoFields = {
   updatedAt: v.number(),
 };
 
+// An OIDC client secret, sealed under the org's account key; only the SSO action opens it.
+export const ssoSecretsFields = {
+  accountId: v.id("accounts"),
+  providerId: v.string(),
+  encryptedSecret: v.string(),
+  secretIv: v.string(),
+  secretTag: v.string(),
+  updatedAt: v.number(),
+};
+
 // `userId` is set once the email has an account; until then the invitation waits on `email`.
 export const orgInvitationsFields = {
   orgId: v.id("orgs"),
@@ -883,6 +893,7 @@ export const auditResourceKindValidator = v.union(
   v.literal("run"),
   v.literal("tool"),
   v.literal("auditSink"),
+  v.literal("sso"),
   v.literal("unknown"),
 );
 
@@ -1592,6 +1603,9 @@ export default defineSchema({
   orgSso: defineTable(orgSsoFields)
     .index("by_orgId", ["orgId"])
     .index("by_workosOrganizationId", ["workosOrganizationId"]),
+  ssoSecrets: defineTable(ssoSecretsFields)
+    .index("by_providerId", ["providerId"])
+    .index("by_accountId", ["accountId"]),
   orgInvitations: defineTable(orgInvitationsFields)
     .index("by_orgId_and_email", ["orgId", "email"])
     .index("by_email_and_userId", ["email", "userId"])

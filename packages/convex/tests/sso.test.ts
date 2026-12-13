@@ -1,11 +1,15 @@
 /// <reference types="vite/client" />
 import workosTest from "@convex-dev/workos-authkit/test";
+import type { BetterAuthOptions } from "better-auth";
+import type { AdapterFactory } from "better-auth/adapters";
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
-import { internal } from "../_generated/api";
+import { components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import betterAuthSchema from "../betterAuth/schema";
+import type { SsoProviderRow } from "../model/ssoRules";
 import schema from "../schema";
+import { withClientSecrets } from "../sso/clientSecrets";
 
 const modules = import.meta.glob("../**/*.ts");
 const betterAuthModules = import.meta.glob("../betterAuth/**/*.ts");
@@ -85,6 +89,93 @@ test("first SSO sign-in lands by domain and by group rule", async (): Promise<vo
   );
 });
 
+// The client secret is sealed outside Better Auth's row and opened only through the action's
+// adapter; adding, changing and removing a connection land in the account's audit ledger.
+test("an OIDC client secret is sealed at rest and SSO changes are audited", async (): Promise<void> => {
+  vi.stubEnv("BROODS_AUTH_PROVIDER", "self-host");
+  vi.stubEnv("DASHBOARD_ORIGIN", "http://dashboard.test");
+  const t = setup();
+  const { orgId, otherOrgId } = await twoOrgs(t);
+
+  await t.mutation(internal.sso.settings.addConnectionFor, {
+    authId: OWNER,
+    orgId: orgId,
+    connection: {
+      type: "oidc",
+      domain: "sso.test",
+      issuer: "https://idp.sso.test",
+      clientId: "broods",
+      clientSecret: "plain-client-secret",
+    },
+  });
+  await t.mutation(internal.sso.settings.updateFor, {
+    authId: OWNER,
+    orgId: orgId,
+    defaultRole: "admin",
+    groupRules: [{ group: "research", orgId: otherOrgId, role: "member" }],
+  });
+
+  const stored = await t.run(
+    async (ctx): Promise<{ row: SsoProviderRow | null; sealed: string }> => ({
+      row: await ctx.runQuery(components.betterAuth.adapter.findOne, {
+        model: "ssoProvider",
+        where: [{ field: "providerId", value: "sso.test" }],
+      }),
+      sealed: JSON.stringify(await ctx.db.query("ssoSecrets").collect()),
+    }),
+  );
+  expect(stored.row?.oidcConfig).not.toContain("plain-client-secret");
+  expect(stored.sealed).not.toContain("plain-client-secret");
+  expect(stored.sealed).toContain("v2:");
+
+  const factory = ((): unknown => ({
+    findOne: async (): Promise<SsoProviderRow | null> => stored.row,
+    findMany: async (): Promise<SsoProviderRow[]> =>
+      stored.row ? [stored.row] : [],
+  })) as unknown as AdapterFactory<BetterAuthOptions>;
+  const adapter = withClientSecrets({ runQuery: t.query }, factory)({});
+  const opened = await adapter.findOne<SsoProviderRow>({
+    model: "ssoProvider",
+    where: [{ field: "providerId", value: "sso.test" }],
+  });
+  expect(JSON.parse(opened?.oidcConfig ?? "{}").clientSecret).toBe(
+    "plain-client-secret",
+  );
+
+  await t.mutation(internal.sso.settings.removeConnectionFor, {
+    authId: OWNER,
+    orgId: orgId,
+    connectionId: "sso.test",
+  });
+  const after = await t.run(
+    async (
+      ctx,
+    ): Promise<{ secrets: number; ledger: string[]; details: string[] }> => {
+      const events = await ctx.db.query("auditEvents").collect();
+
+      return {
+        secrets: (await ctx.db.query("ssoSecrets").collect()).length,
+        ledger: events.map(
+          (event) =>
+            `${event.resource.kind} ${event.action} ${event.resource.name ?? ""}`,
+        ),
+        details: events.map((event) => event.detailsJson ?? ""),
+      };
+    },
+  );
+  expect(after.secrets).toBe(0);
+  expect(after.ledger).toEqual([
+    "sso connection-added sso.test",
+    "sso updated ",
+    "sso connection-removed sso.test",
+  ]);
+  expect(after.details.join("")).not.toContain("plain-client-secret");
+  expect(JSON.parse(after.details[1])).toEqual({
+    defaultRole: "admin",
+    groupRules: [{ group: "research", orgId: otherOrgId, role: "member" }],
+  });
+});
+
 // Managed: a WorkOS directory deleting someone removes them from the linked org, not its owner.
 test("a WorkOS directory deletion removes the member", async (): Promise<void> => {
   const t = setup();
@@ -133,6 +224,7 @@ test("a WorkOS directory deletion removes the member", async (): Promise<void> =
 type Test = TestConvex<typeof schema>;
 
 function setup(): Test {
+  vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
   const t = convexTest(schema, modules);
   workosTest.register(t);
   t.registerComponent("betterAuth", betterAuthSchema, betterAuthModules);
@@ -204,6 +296,14 @@ async function twoOrgs(
           userId: ownerId,
           role: "owner",
           createdAt: 1,
+        });
+        await ctx.db.insert("accounts", {
+          orgId: orgId,
+          username: slug,
+          secretHash: `hash-${slug}`,
+          status: "active",
+          createdAt: 1,
+          updatedAt: 1,
         });
         ids.push(orgId);
       }

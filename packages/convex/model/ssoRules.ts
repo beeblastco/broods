@@ -223,7 +223,7 @@ export function parseSettingsInput(value: unknown): {
 }
 
 // The provider id is the domain: one connection per domain, so a connection made again for it
-// keeps the accounts its people already have.
+// keeps the accounts its people already have. An OIDC client secret is sealed in `ssoSecrets`.
 export function providerRow(
   input: SsoConnectionInput,
   orgId: string,
@@ -240,7 +240,6 @@ export function providerRow(
         issuer: input.issuer,
         pkce: true,
         clientId: input.clientId,
-        clientSecret: input.clientSecret,
         discoveryEndpoint:
           input.discoveryUrl ??
           `${input.issuer}/.well-known/openid-configuration`,

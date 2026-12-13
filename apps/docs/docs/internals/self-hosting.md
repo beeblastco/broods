@@ -326,6 +326,7 @@ People sign in with their work account through Better Auth's SSO plugin, SAML 2.
 
 - One connection per email domain, its subdomains included, unique across the whole stack.
 - A person's first SSO sign-in creates their user and lands them in the connection's org with its default role, plus every org a group rule names. Later sign-ins change no membership.
+- An OIDC client secret is sealed under the org's account key (`ACCOUNT_CONFIG_ENCRYPTION_SECRET`) in Broods' own `ssoSecrets` table, not in Better Auth's, and only the SSO action opens it. Key rotation rewrites it with the other account secrets.
 - Better Auth refuses to fetch an identity provider on a private network. List its origin in `BROODS_SSO_TRUSTED_ORIGINS` on Convex.
 - `ADMIN_ACCOUNT_SECRET` stays a break-glass sign-in on the dashboard.
 - SCIM directory sync is not shipped. Better Auth's SCIM plugin needs a database adapter with interactive transactions, and the Convex adapter has none, so every `/scim/v2` call would answer 501.

@@ -29,6 +29,8 @@ Both print what to register at the identity provider:
 
 `broods sso` lists the connections with these URLs again. `broods sso remove acme.com` removes one; people it brought in keep their memberships.
 
+An OIDC client secret is encrypted at rest with the organization's account key, like every other account secret, and is decrypted only while Broods talks to the identity provider. Adding or removing a connection and changing the default role or group rules each land in the audit log (`broods audit`).
+
 People then sign in on the dashboard's sign-in page with their work email.
 
 ## Who lands where

@@ -10,9 +10,17 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
+import { wrappedKeyValidator } from "../account/keys";
 import { authKit } from "../auth";
 import { requireDashboardPermission } from "../model/access";
+import { accountCipherForWrite, listWrappedKeys } from "../model/accountKeys";
+import {
+  appendAuditEvent,
+  auditDetailsJson,
+  dashboardAuditActor,
+} from "../model/auditEvents";
 import { ClientError } from "../model/clientError";
+import type { EncryptedBlob, WrappedAccountKey } from "../model/envelope";
 import {
   getOrgMembership,
   orgRoleMeets,
@@ -45,6 +53,13 @@ const MAX_CONNECTIONS = 100;
 const MAX_LANDING_ATTEMPTS = 5;
 const LANDING_RETRY_MS = 5_000;
 
+const sealedSecret = v.object({
+  providerId: v.string(),
+  accountId: v.id("accounts"),
+  keys: v.array(wrappedKeyValidator),
+  blob: v.object({ ciphertext: v.string(), iv: v.string(), tag: v.string() }),
+});
+
 const settingsPatch = {
   defaultRole: v.optional(ssoRoleValidator),
   groupRules: v.optional(v.array(ssoGroupRuleInput)),
@@ -76,9 +91,9 @@ export const addConnection = mutation({
   args: { orgId: v.id("orgs"), connection: ssoConnectionInput },
   returns: ssoConnectionView,
   handler: async (ctx, args): Promise<SsoConnectionView> => {
-    await editor(ctx, args.orgId, await signedInAuthId(ctx));
+    const caller = await editor(ctx, args.orgId, await signedInAuthId(ctx));
 
-    return await insertConnection(ctx, args.orgId, args.connection);
+    return await insertConnection(ctx, caller, args.orgId, args.connection);
   },
 });
 
@@ -86,8 +101,8 @@ export const removeConnection = mutation({
   args: { orgId: v.id("orgs"), connectionId: v.string() },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    await editor(ctx, args.orgId, await signedInAuthId(ctx));
-    await deleteConnection(ctx, args.orgId, args.connectionId);
+    const caller = await editor(ctx, args.orgId, await signedInAuthId(ctx));
+    await deleteConnection(ctx, caller, args.orgId, args.connectionId);
 
     return null;
   },
@@ -125,9 +140,9 @@ export const addConnectionFor = internalMutation({
   returns: ssoConnectionView,
   handler: async (ctx, args): Promise<SsoConnectionView> => {
     const orgId = accountOrg(ctx, args.orgId);
-    await editor(ctx, orgId, args.authId);
+    const caller = await editor(ctx, orgId, args.authId);
 
-    return await insertConnection(ctx, orgId, args.connection);
+    return await insertConnection(ctx, caller, orgId, args.connection);
   },
 });
 
@@ -136,10 +151,45 @@ export const removeConnectionFor = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const orgId = accountOrg(ctx, args.orgId);
-    await editor(ctx, orgId, args.authId);
-    await deleteConnection(ctx, orgId, args.connectionId);
+    const caller = await editor(ctx, orgId, args.authId);
+    await deleteConnection(ctx, caller, orgId, args.connectionId);
 
     return null;
+  },
+});
+
+// Sealed, with the account's wrapped keys: the SSO action opens them, so no query returns a secret.
+export const sealedSecrets = internalQuery({
+  args: { providerIds: v.array(v.string()) },
+  returns: v.array(sealedSecret),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<
+    Array<{
+      providerId: string;
+      accountId: Id<"accounts">;
+      keys: WrappedAccountKey[];
+      blob: EncryptedBlob;
+    }>
+  > => {
+    const sealed = [];
+    for (const providerId of args.providerIds) {
+      const row = await secretRow(ctx, providerId);
+      if (!row) continue;
+      sealed.push({
+        providerId: providerId,
+        accountId: row.accountId,
+        keys: await listWrappedKeys(ctx, row.accountId),
+        blob: {
+          ciphertext: row.encryptedSecret,
+          iv: row.secretIv,
+          tag: row.secretTag,
+        },
+      });
+    }
+
+    return sealed;
   },
 });
 
@@ -390,6 +440,15 @@ async function applyUpdate(
       updatedAt: Date.now(),
     });
   }
+  await recordSsoAudit(
+    ctx,
+    caller,
+    orgId,
+    "updated",
+    { kind: "sso", id: orgId },
+    "SSO settings updated",
+    { defaultRole: patch.defaultRole, groupRules: groupRules },
+  );
 
   return await readSettings(ctx, orgId);
 }
@@ -420,6 +479,7 @@ async function checkedRules(
 
 async function deleteConnection(
   ctx: MutationCtx,
+  caller: Doc<"users">,
   orgId: Id<"orgs">,
   connectionId: string,
 ): Promise<void> {
@@ -433,6 +493,16 @@ async function deleteConnection(
       where: [{ field: "providerId", value: connectionId }],
     },
   });
+  const secret = await secretRow(ctx, connectionId);
+  if (secret) await ctx.db.delete(secret._id);
+  await recordSsoAudit(
+    ctx,
+    caller,
+    orgId,
+    "connection-removed",
+    { kind: "sso", id: connectionId, name: provider.domain },
+    "SSO connection removed",
+  );
 }
 
 async function editor(
@@ -460,6 +530,7 @@ async function findProvider(
 
 async function insertConnection(
   ctx: MutationCtx,
+  caller: Doc<"users">,
   orgId: Id<"orgs">,
   input: SsoConnectionInput,
 ): Promise<SsoConnectionView> {
@@ -494,9 +565,21 @@ async function insertConnection(
       updatedAt: Date.now(),
     });
   }
+  if (connection.type === "oidc") {
+    await sealSecret(ctx, orgId, row.providerId, connection.clientSecret);
+  }
   await ctx.runMutation(components.betterAuth.adapter.create, {
     input: { model: "ssoProvider", data: row },
   });
+  await recordSsoAudit(
+    ctx,
+    caller,
+    orgId,
+    "connection-added",
+    { kind: "sso", id: row.providerId, name: row.domain },
+    "SSO connection added",
+    { type: connection.type, domain: row.domain, issuer: row.issuer },
+  );
 
   return connectionView(row);
 }
@@ -547,6 +630,18 @@ async function listProviders(
   return result.page;
 }
 
+async function orgAccountId(
+  ctx: QueryCtx | MutationCtx,
+  orgId: Id<"orgs">,
+): Promise<Id<"accounts"> | null> {
+  const account = await ctx.db
+    .query("accounts")
+    .withIndex("by_orgId", (q) => q.eq("orgId", orgId))
+    .unique();
+
+  return account?._id ?? null;
+}
+
 async function readSettings(
   ctx: QueryCtx | MutationCtx,
   orgId: Id<"orgs">,
@@ -568,6 +663,71 @@ async function readSettings(
       : [],
     workosOrganizationId: settings?.workosOrganizationId ?? null,
   };
+}
+
+async function recordSsoAudit(
+  ctx: MutationCtx,
+  caller: Doc<"users">,
+  orgId: Id<"orgs">,
+  action: string,
+  resource: { kind: "sso"; id: string; name?: string },
+  summary: string,
+  details?: Record<string, unknown>,
+): Promise<void> {
+  const accountId = await orgAccountId(ctx, orgId);
+  if (!accountId) return;
+  await appendAuditEvent(ctx.db, {
+    accountId: accountId,
+    actor: dashboardAuditActor({
+      id: caller.authId,
+      email: caller.email,
+      name: caller.name,
+    }),
+    action: action,
+    resource: resource,
+    summary: summary,
+    ...(details ? { detailsJson: auditDetailsJson(details) } : {}),
+  });
+}
+
+async function sealSecret(
+  ctx: MutationCtx,
+  orgId: Id<"orgs">,
+  providerId: string,
+  clientSecret: string,
+): Promise<void> {
+  const accountId = await orgAccountId(ctx, orgId);
+  if (!accountId) {
+    throw new ClientError(
+      "Account is still being provisioned; retry in a moment",
+      "conflict",
+    );
+  }
+  const cipher = await accountCipherForWrite(ctx, accountId);
+  const blob = await cipher.encrypt("ssoSecrets:encryptedSecret", {
+    clientSecret: clientSecret,
+  });
+  const fields = {
+    accountId: accountId,
+    providerId: providerId,
+    encryptedSecret: blob.ciphertext,
+    secretIv: blob.iv,
+    secretTag: blob.tag,
+    updatedAt: Date.now(),
+  };
+  const existing = await secretRow(ctx, providerId);
+  if (existing) await ctx.db.replace(existing._id, fields);
+  else await ctx.db.insert("ssoSecrets", fields);
+}
+
+async function secretRow(
+  ctx: QueryCtx | MutationCtx,
+  providerId: string,
+): Promise<Doc<"ssoSecrets"> | null> {
+  return await ctx.db
+    .query("ssoSecrets")
+    .withIndex("by_providerId", (q) => q.eq("providerId", providerId))
+    .unique();
 }
 
 async function signedInAuthId(ctx: QueryCtx | MutationCtx): Promise<string> {

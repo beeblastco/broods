@@ -3332,7 +3332,8 @@ export declare const internal: {
             | "channelEndpoints"
             | "connections"
             | "mcp"
-            | "auditSinks";
+            | "auditSinks"
+            | "ssoSecrets";
           target?: string;
         },
         { isDone: boolean; patched: number }
@@ -5252,6 +5253,7 @@ export declare const internal: {
               | "run"
               | "tool"
               | "auditSink"
+              | "sso"
               | "unknown";
             name?: string;
           };
@@ -5323,6 +5325,7 @@ export declare const internal: {
               | "run"
               | "tool"
               | "auditSink"
+              | "sso"
               | "unknown";
             name?: string;
           };
@@ -9517,6 +9520,22 @@ export declare const internal: {
         "internal",
         { authId: string; connectionId: string; orgId: string },
         null
+      >;
+      sealedSecrets: FunctionReference<
+        "query",
+        "internal",
+        { providerIds: Array<string> },
+        Array<{
+          accountId: Id<"accounts">;
+          blob: { ciphertext: string; iv: string; tag: string };
+          keys: Array<{
+            kekId: string;
+            keyId: string;
+            retiredAt?: number;
+            wrappedKey: string;
+          }>;
+          providerId: string;
+        }>
       >;
       updateFor: FunctionReference<
         "mutation",

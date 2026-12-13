@@ -10,6 +10,7 @@ import type { DataModel } from "../_generated/dataModel";
 import { internalAction, type ActionCtx } from "../_generated/server";
 import schema from "../betterAuth/schema";
 import { dashboardOrigin, domainServes } from "../model/ssoRules";
+import { withClientSecrets } from "./clientSecrets";
 
 const headerList = v.array(v.object({ name: v.string(), value: v.string() }));
 
@@ -61,9 +62,12 @@ function authOptions(ctx: ActionCtx): BetterAuthOptions {
     baseURL: dashboardOrigin(),
     basePath: "/api/auth",
     secret: authSecret(),
-    database: createClient<DataModel, typeof schema>(components.betterAuth, {
-      local: { schema: schema },
-    }).adapter(ctx),
+    database: withClientSecrets(
+      ctx,
+      createClient<DataModel, typeof schema>(components.betterAuth, {
+        local: { schema: schema },
+      }).adapter(ctx),
+    ),
     trustedOrigins: trustedIdentityProviders(),
     emailAndPassword: { enabled: false },
     databaseHooks: {

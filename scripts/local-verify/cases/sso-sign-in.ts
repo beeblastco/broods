@@ -84,6 +84,9 @@ export async function ssoSignIn(context: VerifyContext): Promise<void> {
       orgIds.push(String(asAdmin("org/orgs:create", { name: name })));
     }
     const [orgId, researchOrgId] = orgIds;
+    // The connection's client secret is sealed under the org's account key.
+    asAdmin("org/orgs:setActive", { orgId: orgId });
+    context.convex(adminRun("org/lifecycle:provision", { orgId: orgId }));
     const connection = asAdmin<{ callbackUrl: string }>(
       "sso/settings:addConnection",
       {
@@ -110,14 +113,24 @@ export async function ssoSignIn(context: VerifyContext): Promise<void> {
     });
 
     // The agent interfaces answer what the dashboard shows, to the owner's own login only.
-    asAdmin("org/orgs:setActive", { orgId: orgId });
-    context.convex(adminRun("org/lifecycle:provision", { orgId: orgId }));
     const login = await cliLogin(context);
     const dashboard = asAdmin("sso/settings:get", { orgId: orgId });
-    const sdk = await new BroodsAccountClient({
+    const owner = new BroodsAccountClient({
       baseUrl: context.edgeUrl,
       sessionToken: login,
-    }).getSso();
+    });
+    const sdk = await owner.getSso();
+    const audit = await owner.readAudit({ limit: 50 });
+    const ssoEvents = new Set(
+      audit.events
+        .filter((event) => event.summary?.startsWith("SSO") === true)
+        .map((event) => event.action),
+    );
+    assertStep(
+      "adding the connection and setting its rules land in the audit ledger",
+      ssoEvents.has("connection-added") && ssoEvents.has("updated"),
+      JSON.stringify(audit.events),
+    );
     const cli = await broodsCli({ ...context, accountSecret: login }, [
       "sso",
       "get",
