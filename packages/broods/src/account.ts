@@ -124,6 +124,12 @@ export interface WorkspaceFileEntry {
   updatedAt?: string;
 }
 
+export interface WorkspaceDownloadLink {
+  url: string;
+  path: string;
+  expiresInSeconds: number;
+}
+
 export interface WorkspaceCheckpoint {
   name: string;
   createdAt: string;
@@ -1097,6 +1103,34 @@ export class BroodsAccountClient {
     );
 
     return result?.url ?? null;
+  }
+
+  /**
+   * A link to one file, up to 20 MiB, that anyone holding it can download until it expires
+   * (default a day, at most 30). Null when the workspace or file does not exist.
+   */
+  async createWorkspaceDownloadLink(
+    workspaceId: string,
+    path: string,
+    options: { expiresInSeconds?: number } = {},
+  ): Promise<WorkspaceDownloadLink | null> {
+    const result = await this.request<{
+      downloadPath: string;
+      path: string;
+      expiresInSeconds: number;
+    }>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/download-links`,
+      { path: path, ...options },
+    );
+
+    return result
+      ? {
+          url: `${this.baseUrl}${result.downloadPath}`,
+          path: result.path,
+          expiresInSeconds: result.expiresInSeconds,
+        }
+      : null;
   }
 
   async uploadWorkspaceFile(

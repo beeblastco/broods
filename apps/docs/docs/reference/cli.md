@@ -31,9 +31,10 @@ Next
 Commands
   Develop   dev  diff  run  logs  stream
   Ship      deploy  env  stage  github
+  Resources workspace  sandbox
   Inspect   agent  runs  trace  audit  usage  whoami
-  Account   login  connect  disconnect  org  project
-  Tools     init  machine  mcp  update
+  Account   login  logout  connect  disconnect  org  project  keys
+  Tools     init  machine  mcp  update  completion
 
 Usage: broods <command> [options]    -h, --help    -v, --version
 Run `broods <command> --help` for a command's flags.
@@ -46,6 +47,8 @@ Pages of commands that act on a stage start with a target line. It appears on `-
 Options take their value as the next argument or inline, so `--stage staging` and `--stage=staging` are the same.
 
 Every command marks its output the same way. `✔` marks a completed change, `!` a warning and `✖` an error. Errors go to stderr and exit with code 1.
+
+The `workspace` and `sandbox` verbs print JSON when stdout is not a terminal, so `broods workspace list | jq` works without a flag. `--output text` or `--output json` forces one or the other. Every other command prints text unless you pass `--json`, so scripts that read its text keep working.
 
 ## Where a command acts
 
@@ -68,7 +71,7 @@ Four settings decide what a command touches.
 
 ## Global options
 
-Every command except `mcp` and `update` accepts these:
+Every command except `mcp`, `update` and `completion` accepts these:
 
 | Flag                    | Description                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------- |
@@ -76,11 +79,15 @@ Every command except `mcp` and `update` accepts these:
 | `--stage <name>`        | Stage override. Default: `BROODS_STAGE`                                         |
 | `--base-url <url>`      | Broods API base URL for sync and env calls. Default: set at login               |
 | `--dashboard-url <url>` | Dashboard URL for login and deep links. Default: `https://dashboard.broods.app` |
+| `--quiet`               | Print only results on stdout and errors. Notices and warnings are dropped       |
+| `--verbose`             | Also print each HTTP request's method, path, status and time on stderr          |
 | `-h`, `--help`          | Show the command's help                                                         |
 
 `broods -v` prints the CLI version. `org`, `stage`, `env`, `agent`, `project` and `machine` print their help page when run without a subcommand.
 
-Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `delete`, and `remove` means `env rm`.
+Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `delete`, and `remove` means `env rm`. In `workspace`, `ls`, `put`, `cat`, `mv` and `rm` act on the workspace's files instead.
+
+`--quiet` and `--verbose` work before or after the command. `--verbose` never prints query strings or download tokens.
 
 ## init
 
@@ -353,9 +360,19 @@ broods runs [--limit <n>] [--agent <id>] [--status <status>] [--json]
 
 ## workspace
 
-Lists, creates, compares, restores and deletes a workspace's checkpoints. `<workspace>` is its id or its name. See [Checkpoints](../guides/workspaces.md#checkpoints).
+Creates, reads and deletes workspaces and their files, and lists, compares, restores and deletes checkpoints. `<workspace>` is its id or its name. See [Workspaces](../guides/workspaces.md).
 
 ```bash
+broods workspace list
+broods workspace get <workspace>
+broods workspace create <name> [--description <text>]
+broods workspace delete <workspace> [--purge] [--yes]
+broods workspace ls <workspace> [prefix]
+broods workspace put <workspace> <path> [file]
+broods workspace cat <workspace> <path>
+broods workspace link <workspace> <path> [--expires <n>d|<n>h]
+broods workspace mv <workspace> <path> <new-path>
+broods workspace rm <workspace> <path>
 broods workspace checkpoint list <workspace> [--json]
 broods workspace checkpoint create <workspace> [name] [--json]
 broods workspace checkpoint changes <workspace> <name> [--to <name>] [--json]
@@ -364,7 +381,43 @@ broods workspace checkpoint delete <workspace> <name> [--yes] [--json]
 broods workspace fork <workspace> <checkpoint> [name] [--json]
 ```
 
-Without a name, `create` names the checkpoint `checkpoint-<UTC time>`. `restore` and `delete` ask first; without a terminal they need `--yes`. `fork` makes a new workspace with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it.
+```bash
+broods workspace create notes
+echo "hello" | broods workspace put notes docs/hello.txt
+broods workspace cat notes docs/hello.txt
+curl "$(broods workspace link notes docs/hello.txt --output text)"
+```
+
+| Verb     | What it does                                                                                                                       |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `delete` | Deletes the workspace. Its files stay in the trash for 7 days, where an operator can bring them back. `--purge` deletes them now   |
+| `put`    | Uploads a local file, or stdin when the file is `-` or left out. A path ending in `/` keeps the file's own name                    |
+| `cat`    | Writes the file's bytes to stdout                                                                                                  |
+| `link`   | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days |
+| `ls`     | Lists files and folders with their size, optionally only those under `prefix`                                                      |
+
+- `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
+- `put`, `cat` and `link` handle files up to 20 MiB.
+- Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `fork` makes a new workspace with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
+
+## sandbox
+
+Reads and deletes the sandboxes your agent code declares, and suspends, resumes, terminates or snapshots one reservation of a persistent sandbox. `<sandbox>` is its id or its name. See [Sandboxes](../guides/sandboxes/index.md).
+
+```bash
+broods sandbox list
+broods sandbox get <sandbox>
+broods sandbox delete <sandbox> [--yes]
+broods sandbox suspend <sandbox> --key <reservation-key>
+broods sandbox resume <sandbox> --key <reservation-key>
+broods sandbox terminate <sandbox> --key <reservation-key> [--yes]
+broods sandbox snapshot <sandbox> <name> --key <reservation-key>
+```
+
+- `--key` names the reservation, the key a persistent sandbox keeps one machine under, such as a conversation.
+- `get` shows the config with secrets redacted.
+- `snapshot` makes an image that this provider's sandboxes can pin. On `lambda` it builds for a few minutes.
+- `delete` and `terminate` ask first; without a terminal they need `--yes`.
 
 ## audit
 
@@ -534,9 +587,22 @@ Installs the newest release of the major you run, with the package manager that 
 
 ```bash
 broods update
+broods update auto [on|off]
 ```
 
 A global bun or npm install is replaced in place. Inside a project, the dependency is upgraded with the manager its lockfile names: bun, pnpm, yarn, or npm when there is none. A new major is only announced. Install it yourself, for example `npm install -g broods@1`.
+
+`broods update auto on` makes a global install update itself. Once a day a command checks npm, and a newer patch of the minor you run installs in the background after that command ends. The install's output goes to `~/.broods/update.log`. New minors and majors still wait for `broods update`, and a project dependency stays where its lockfile has it. Auto-update is off until you turn it on. `broods update auto` prints the setting.
+
+## completion
+
+Prints a shell completion script for commands, their verbs and the global flags.
+
+```bash
+echo 'source <(broods completion bash)' >> ~/.bashrc
+echo 'source <(broods completion zsh)' >> ~/.zshrc      # after compinit
+broods completion fish > ~/.config/fish/completions/broods.fish
+```
 
 ## Upgrading from older versions
 

@@ -109,6 +109,26 @@ test("the install stays on the running major", (): void => {
   expect(target.args).toEqual(["install", "-g", "broods@0"]);
 });
 
+test("auto-update installs only patches of the running minor", (): void => {
+  const target = updateTarget(
+    join(sep, "somewhere", "else"),
+    join(
+      sep,
+      "usr",
+      "lib",
+      "node_modules",
+      "broods",
+      "dist",
+      "cli",
+      "index.js",
+    ),
+    "0.26.3",
+    "minor",
+  );
+
+  expect(target.args).toEqual(["install", "-g", "broods@~0.26"]);
+});
+
 test.each([
   ["pnpm-lock.yaml", "pnpm", ["add", "broods@1"]],
   ["yarn.lock", "yarn", ["add", "broods@1"]],
