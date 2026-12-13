@@ -13,6 +13,9 @@ import {
 
 export const SIDEBAR_COOKIE = "sidebar_state";
 
+/** `?tab=usage&focus=cost` scrolls to and rings the Usage tab's "Cost this month". */
+export const COST_FOCUS = "cost";
+
 export interface NavTab {
   danger?: boolean;
   id: string;

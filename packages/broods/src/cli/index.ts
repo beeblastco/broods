@@ -501,10 +501,13 @@ Options:
 
 ${GLOBAL_OPTIONS}`,
   usage: `Usage: broods usage [--range <range>] [--json]
+       broods usage bill [--json]
        broods usage resources [--from <day>] [--to <day>] [--resource <name>]
                               [--agent <id|name>] [--service <id|name>] [--json]
 
 Prints the stage's tokens, invocations, model calls, run time and sandbox CPU.
+"bill" prints what this month costs: the plan, the stage's model tokens so far and
+forecast at public rates, and the day each plan limit runs out at this pace.
 "resources" prints the project's sandbox, hosted MCP, storage and transfer usage by agent
 and service instead. Its rows add up to what the project was billed.
 
@@ -3231,8 +3234,14 @@ function expirySeconds(value: string): number {
 }
 
 async function usage(args: string[]): Promise<void> {
-  if (positionalArgs(args)[0] === "resources") {
+  const view = positionalArgs(args)[0];
+  if (view === "resources") {
     await resourceUsage(args);
+
+    return;
+  }
+  if (view === "bill") {
+    await bill(args);
 
     return;
   }
@@ -3262,6 +3271,43 @@ async function usage(args: string[]): Promise<void> {
   console.log(
     `  sandbox CPU   ${formatDuration((totals.agentSandboxCpuUsec + totals.toolSandboxCpuUsec) / 1000)}`,
   );
+}
+
+async function bill(args: string[]): Promise<void> {
+  const configured = await resolveProjectStage(args);
+  const result = await (await accountClient(args)).readBill(configured);
+  if (!result)
+    throw new Error(
+      `No deployed stage ${configured.project}/${configured.stage}.`,
+    );
+  if (hasFlag(args, "--json")) {
+    console.log(JSON.stringify(result, null, 2));
+
+    return;
+  }
+  const { modelCost } = result;
+  const unpriced =
+    modelCost.unpricedModels.length > 0
+      ? ` (not counted: ${modelCost.unpricedModels.join(", ")})`
+      : "";
+  console.log(`${result.month} for ${configured.project}/${configured.stage}`);
+  if (result.enforced)
+    console.log(
+      `  Broods plan     ${result.plan === "pro" ? "Pro" : "Hobby"}, €${result.planEur}/month`,
+    );
+  console.log(
+    `  model tokens    $${modelCost.soFarUsd.toFixed(2)} so far, $${modelCost.forecastUsd.toFixed(2)} forecast${unpriced}`,
+  );
+  for (const limit of result.limits) {
+    if (limit.used === null) continue;
+    const cap = limit.cap === null ? "" : ` of ${limit.cap}`;
+    const forecast =
+      limit.forecast === null ? "" : `, ${limit.forecast.toFixed(2)} forecast`;
+    const out = limit.runsOut ? `, runs out ${limit.runsOut}` : "";
+    console.log(
+      `  ${limit.resource.padEnd(16)}${limit.used.toFixed(2)}${cap}${forecast}${out}`,
+    );
+  }
 }
 
 async function resourceUsage(args: string[]): Promise<void> {

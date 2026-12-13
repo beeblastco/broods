@@ -482,6 +482,37 @@ export interface ResourceUsageOptions {
   service?: string;
 }
 
+/**
+ * What this month costs so far and at its daily pace to the month's end. Broods charges a
+ * flat plan; usage past a cap stops runs and is never billed. Model tokens are billed by the
+ * provider and estimated here at public rates; models with no public rate are left out.
+ */
+export interface StageBill {
+  /** The current UTC month, like 2026-12. */
+  month: string;
+  /** False on a self-hosted install: no plan, no caps. */
+  enforced: boolean;
+  plan: "free" | "pro";
+  /** The plan's own monthly price; extra developer seats are billed on top. */
+  planEur: number;
+  modelCost: {
+    month: string;
+    days: Array<{ day: string; usd: number }>;
+    soFarUsd: number;
+    forecastUsd: number;
+    unpricedModels: string[];
+  };
+  /** The plan's caps, shared by the stage's organization; storage has no forecast. */
+  limits: Array<{
+    resource: "sandboxHours" | "hostedMcpHours" | "storageGb" | "egressGb";
+    used: number | null;
+    cap: number | null;
+    forecast: number | null;
+    /** The UTC day the cap is reached at this pace, when that is within the month. */
+    runsOut: string | null;
+  }>;
+}
+
 export interface StageUsage {
   range: string;
   startTimeMs: number;
@@ -724,6 +755,13 @@ export class BroodsAccountClient {
       scanned: `newest ${events.length} of ${newest} events${since > 0 ? "; older ones not checked" : ""}`,
       ...auditSummaries(events, { ...options, limit: options.limit ?? 30 }),
     };
+  }
+
+  async readBill(scope: StageScope): Promise<StageBill | null> {
+    return await this.request<StageBill>(
+      "GET",
+      `/v1/usage${stageScopeQuery(scope)}&view=bill`,
+    );
   }
 
   async readUsage(scope: StageScope, range = "7d"): Promise<StageUsage | null> {

@@ -8,14 +8,16 @@ export interface ModelRef {
 
 export interface ModelUsage extends ModelRef, ModelTokenUsage {}
 
-export function formatUsd(value: number): string {
-  if (value > 0 && value < 0.0001) return "<$0.0001";
+// Four digits by default: a single run can cost a fraction of a cent.
+export function formatUsd(value: number, digits = 4): string {
+  const smallest = 10 ** -digits;
+  if (value > 0 && value < smallest) return `<$${smallest.toFixed(digits)}`;
 
   return value.toLocaleString("en-US", {
     style: "currency",
     currency: "USD",
-    minimumFractionDigits: 4,
-    maximumFractionDigits: 4,
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
   });
 }
 

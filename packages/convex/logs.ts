@@ -3,10 +3,14 @@ import type { Doc } from "./_generated/dataModel";
 import { internalQuery, query, type QueryCtx } from "./_generated/server";
 import { activeDeployment } from "./agent/deployments";
 import { authKit } from "./auth";
-import { priceLookupIds } from "./model/modelPricing";
+import { estimateModelTokenCost, priceLookupIds } from "./model/modelPricing";
+import { forecastAmount, monthPace, runsOutDay } from "./model/monthForecast";
+import { UNIT_PRICE_EUR } from "./model/orgBilling";
+import type { ResourceCaps } from "./model/planLimits";
 import { resolveProjectStage } from "./model/projectScope";
 import { projectEndpoints, type UsageEndpoint } from "./model/usageEndpoints";
-import { modelPricesFields } from "./schema";
+import { budgetUsage } from "./model/usageMeter";
+import { modelPricesFields, planValidator } from "./schema";
 import { taskIdParts, type UsageGrain } from "./usage";
 
 const usageRange = v.union(
@@ -63,6 +67,45 @@ const usageStats = v.object({
     toolSandboxCpuUsec: v.number(),
   }),
 });
+
+const monthCost = v.object({
+  month: v.string(),
+  days: v.array(v.object({ day: v.string(), usd: v.number() })),
+  soFarUsd: v.number(),
+  forecastUsd: v.number(),
+  unpricedModels: v.array(v.string()),
+});
+
+const bill = v.object({
+  month: v.string(),
+  enforced: v.boolean(),
+  plan: planValidator,
+  planEur: v.number(),
+  modelCost: monthCost,
+  limits: v.array(
+    v.object({
+      resource: v.union(
+        v.literal("sandboxHours"),
+        v.literal("hostedMcpHours"),
+        v.literal("storageGb"),
+        v.literal("egressGb"),
+      ),
+      used: v.union(v.number(), v.null()),
+      cap: v.union(v.number(), v.null()),
+      forecast: v.union(v.number(), v.null()),
+      runsOut: v.union(v.string(), v.null()),
+    }),
+  ),
+});
+
+const DAY_SECONDS = 24 * 60 * 60;
+
+// Storage is a size, not a sum over the month: it has no pace to carry forward.
+const PACED_LIMITS: ReadonlySet<keyof ResourceCaps> = new Set([
+  "sandboxHours",
+  "hostedMcpHours",
+  "egressGb",
+]);
 
 const RANGE_CONFIG: Record<
   "1h" | "3h" | "1d" | "7d" | "30d" | "1y",
@@ -180,6 +223,77 @@ export const usageForAccountStage = internalQuery({
   },
 });
 
+// The Usage tab's "Cost this month": model tokens at public rates, carried to the month's end.
+export const fetchMonthCost = query({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.optional(v.id("stages")),
+  },
+  returns: monthCost,
+  handler: async (ctx, args) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    return await monthCostForEndpoints(
+      ctx,
+      await projectEndpoints(ctx, authUser.id, args.projectId, args.stageId),
+      Date.now(),
+    );
+  },
+});
+
+/** `GET /v1/usage?view=bill`: the route has already checked the caller against this account. */
+export const billForAccountStage = internalQuery({
+  args: {
+    accountId: v.id("accounts"),
+    project: v.string(),
+    stage: v.string(),
+  },
+  returns: v.union(bill, v.null()),
+  handler: async (ctx, { accountId, project, stage }) => {
+    const account = await ctx.db.get(accountId);
+    const scope = account
+      ? await resolveProjectStage(ctx, account, project, stage)
+      : null;
+    const deployment = scope
+      ? await activeDeployment(ctx, scope.projectDoc._id, scope.stageDoc._id)
+      : null;
+    if (!deployment) return null;
+    const nowMs = Date.now();
+    const pace = monthPace(nowMs);
+    const [budget, cost] = await Promise.all([
+      budgetUsage(ctx, accountId, nowMs),
+      monthCostForEndpoints(ctx, [deployment], nowMs),
+    ]);
+    const used = budget.pool?.shared ? budget.pool.totals : budget.totals;
+
+    return {
+      month: pace.month,
+      enforced: budget.enforced,
+      plan: budget.plan,
+      planEur: budget.plan === "pro" ? UNIT_PRICE_EUR : 0,
+      modelCost: cost,
+      limits: (
+        ["sandboxHours", "hostedMcpHours", "storageGb", "egressGb"] as const
+      ).map((resource) => {
+        const amount = used[resource];
+        const cap = budget.caps?.[resource] ?? null;
+        const paced = amount !== null && PACED_LIMITS.has(resource);
+
+        return {
+          resource: resource,
+          used: amount,
+          cap: cap,
+          forecast: paced ? forecastAmount(amount, pace) : null,
+          runsOut: paced && cap !== null ? runsOutDay(amount, cap, pace) : null,
+        };
+      }),
+    };
+  },
+});
+
 async function usageForEndpoints(
   ctx: QueryCtx,
   endpoints: UsageEndpoint[],
@@ -226,6 +340,49 @@ async function usageForEndpoints(
   const rates = await modelRates(ctx, buckets);
 
   return { ...base, buckets: buckets, rates: rates, totals: totals };
+}
+
+async function monthCostForEndpoints(
+  ctx: QueryCtx,
+  endpoints: UsageEndpoint[],
+  nowMs: number,
+): Promise<Infer<typeof monthCost>> {
+  const pace = monthPace(nowMs);
+  const batches = await Promise.all(
+    endpoints.map((endpoint) =>
+      collectUsageRollups(ctx, endpoint, "day", pace.startMs),
+    ),
+  );
+  const { buckets } = aggregateUsage(batches.flat(), DAY_SECONDS);
+  const rates = new Map(
+    (await modelRates(ctx, buckets)).map((row) => [
+      `${row.modelProvider}::${row.modelId}`,
+      row,
+    ]),
+  );
+  const byDay = new Map<string, number>();
+  const unpriced = new Set<string>();
+  for (const bucket of buckets) {
+    const cost = estimateModelTokenCost(
+      rates.get(`${bucket.modelProvider}::${bucket.modelId}`),
+      bucket,
+    );
+    if (cost === null) {
+      unpriced.add(bucket.modelId);
+      continue;
+    }
+    const day = new Date(bucket.bucketStart).toISOString().slice(0, 10);
+    byDay.set(day, (byDay.get(day) ?? 0) + cost.total);
+  }
+  const soFarUsd = [...byDay.values()].reduce((sum, usd) => sum + usd, 0);
+
+  return {
+    month: pace.month,
+    days: [...byDay].map(([day, usd]) => ({ day: day, usd: usd })),
+    soFarUsd: soFarUsd,
+    forecastUsd: forecastAmount(soFarUsd, pace),
+    unpricedModels: [...unpriced],
+  };
 }
 
 // `taskUsage` is pruned after 90 days, so older bins list no tasks.

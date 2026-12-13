@@ -27,6 +27,7 @@ import {
   type BudgetUsage,
   dailySeries,
   formatAmount,
+  formatDay,
   formatPercent,
   monthLabel,
   otherOrgsSlice,
@@ -38,6 +39,12 @@ import {
 import { tabHref } from "@/app/lib/navigation";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
+import {
+  forecastAmount,
+  type MonthPace,
+  monthPace,
+  runsOutDay,
+} from "@broods/convex/model/monthForecast";
 import { budgetLevel } from "@broods/convex/model/planLimits";
 import { useQuery } from "convex/react";
 import { ArrowRight } from "lucide-react";
@@ -183,6 +190,12 @@ function ResourcesTable({
     [slices, pool],
   );
   const own = view.scope === "project" ? slices[0] : null;
+  // Only the month still running has a pace to carry forward.
+  const pace = useMemo(() => {
+    const now = monthPace(Date.now());
+
+    return now.month === budget.month ? now : null;
+  }, [budget.month]);
   const legend = useMemo(
     () =>
       bars.map((slice) => ({
@@ -229,6 +242,7 @@ function ResourcesTable({
                   className={cn("min-w-24", own ? "w-1/4" : "w-2/5")}
                 />
                 <TableHead className="w-16" />
+                {pace && <TableHead className="text-right">Forecast</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -240,6 +254,7 @@ function ResourcesTable({
                   bars={bars}
                   pool={pool}
                   own={own}
+                  pace={pace}
                   active={row.key === picked.key}
                   onPick={() => setPicked(row)}
                 />
@@ -264,6 +279,7 @@ function AllowanceTableRow({
   bars,
   pool,
   own,
+  pace,
   active,
   onPick,
 }: {
@@ -272,6 +288,7 @@ function AllowanceTableRow({
   bars: UsageSlice[];
   pool: UsageSlice | null;
   own: UsageSlice | null;
+  pace: MonthPace | null;
   active: boolean;
   onPick: () => void;
 }): React.JSX.Element {
@@ -282,6 +299,12 @@ function AllowanceTableRow({
   const pooled = budget.pool?.shared
     ? budget.pool.totals[row.key]
     : budget.totals[row.key];
+  const { forecast, forecastShare, runsOut } = rowForecast(
+    row,
+    pooled,
+    cap,
+    pace,
+  );
 
   return (
     <TableRow
@@ -334,6 +357,7 @@ function AllowanceTableRow({
         {share !== null && (
           <SplitBar
             share={share}
+            forecastShare={forecastShare}
             total={pooled}
             parts={bars.map((slice) => ({
               key: slice.projectId ?? slice.name,
@@ -352,6 +376,21 @@ function AllowanceTableRow({
           </span>
         )}
       </TableCell>
+      {pace && (
+        <TableCell className="text-right">
+          {runsOut ? (
+            <span className="whitespace-nowrap text-warning">
+              Out {formatDay(Date.parse(runsOut))}
+            </span>
+          ) : (
+            forecast !== null && (
+              <span className="tabular-nums text-muted-foreground">
+                {formatAmount(forecast, row.unit)}
+              </span>
+            )
+          )}
+        </TableCell>
+      )}
     </TableRow>
   );
 }
@@ -377,16 +416,23 @@ export function ResourceLabel({
 
 function SplitBar({
   share,
+  forecastShare,
   total,
   parts,
 }: {
   share: number;
+  /** Where this month's pace ends; the stretch past `share` draws faint, or warning past 100. */
+  forecastShare: number | null;
   total: number | null;
   parts: Array<{ key: string; amount: number | null; color: string }>;
 }): React.JSX.Element {
   // One unknown part (a storage day no snapshot measured) leaves the split unknown.
   const known =
     total !== null && total > 0 && parts.every((part) => part.amount !== null);
+  const ahead =
+    forecastShare === null
+      ? 0
+      : Math.min(forecastShare, 100) - Math.min(share, 100);
 
   return (
     <div className="flex h-1.5 overflow-hidden rounded-full bg-foreground/10">
@@ -411,6 +457,15 @@ function SplitBar({
           <div className="h-full w-full bg-foreground" />
         )}
       </div>
+      {ahead > 0 && (
+        <div
+          className={cn(
+            "h-full w-(--bar-width)",
+            (forecastShare ?? 0) > 100 ? "bg-warning/60" : "bg-foreground/25",
+          )}
+          style={{ "--bar-width": `${ahead}%` }}
+        />
+      )}
     </div>
   );
 }
@@ -584,4 +639,26 @@ function resetLabel(budget: BudgetUsage): string {
   return budget.month === budget.months[0]
     ? `Resets ${billingReset(budget.month)}`
     : "";
+}
+
+// Storage is a size, not a sum over the month, and ingress has no cap: neither has a pace.
+function rowForecast(
+  row: AllowanceRow,
+  used: number | null,
+  cap: number | null,
+  pace: MonthPace | null,
+): {
+  forecast: number | null;
+  forecastShare: number | null;
+  runsOut: string | null;
+} {
+  if (!pace || used === null || row.share === null || row.key === "storageGb")
+    return { forecast: null, forecastShare: null, runsOut: null };
+  const forecast = forecastAmount(used, pace);
+
+  return {
+    forecast: forecast,
+    forecastShare: cap ? (forecast / cap) * 100 : null,
+    runsOut: cap === null ? null : runsOutDay(used, cap, pace),
+  };
 }

@@ -52,6 +52,7 @@ test("a stored login alone still reads logs, traces, runs, audit and usage", asy
     "read-trace",
     "list-runs",
     "read-audit",
+    "read-bill",
     "read-usage",
     "read-resource-usage",
   ])

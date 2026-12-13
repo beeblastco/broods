@@ -1,5 +1,6 @@
 "use client";
 
+import { CopilotBillCard } from "@/app/components/copilot/CopilotBillCard";
 import { CopilotPlanCard } from "@/app/components/copilot/CopilotPlanCard";
 import { useCopilot } from "@/app/components/copilot/CopilotProvider";
 import { CopilotTrace } from "@/app/components/copilot/CopilotTrace";
@@ -107,6 +108,7 @@ export function CopilotDockPanel({
                       </p>
                     )
                   )}
+                  {message.trace && <CopilotBillCard trace={message.trace} />}
                   {message.plan && (
                     <CopilotPlanCard
                       completed={completed}

@@ -1,5 +1,7 @@
 import { formatNumber } from "./formatNumber";
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export const SERIES_COLORS = [
   "var(--color-usage-model-1)",
   "var(--color-usage-model-2)",
@@ -62,6 +64,43 @@ export function perTaskAverages(
 
 export function formatAxisNumber(n: number): string {
   return formatNumber(n).replace(".0", "");
+}
+
+/** A bin per day of the month: the cost so far up to today, then a line to the forecast. */
+export function monthCostRows(
+  cost: {
+    month: string;
+    days: Array<{ day: string; usd: number }>;
+    forecastUsd: number;
+  },
+  now: number,
+): { bucketStarts: number[]; rows: Array<Array<number | null>> } {
+  const [year, month] = cost.month.split("-").map(Number);
+  const dayCount = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const bucketStarts = Array.from({ length: dayCount }, (_, i) =>
+    Date.UTC(year, month - 1, i + 1),
+  );
+  const today = Math.min(
+    dayCount - 1,
+    Math.max(0, Math.floor((now - bucketStarts[0]) / DAY_MS)),
+  );
+  const byDay = new Map(cost.days.map((entry) => [entry.day, entry.usd]));
+  let soFar = 0;
+  const cumulative = bucketStarts.map((start) => {
+    soFar += byDay.get(new Date(start).toISOString().slice(0, 10)) ?? 0;
+
+    return soFar;
+  });
+  const reached = cumulative[today];
+  const step = (cost.forecastUsd - reached) / Math.max(1, dayCount - 1 - today);
+
+  return {
+    bucketStarts: bucketStarts,
+    rows: cumulative.map((value, i) => [
+      i <= today ? value : null,
+      i >= today ? reached + step * (i - today) : null,
+    ]),
+  };
 }
 
 export function knownRuns(

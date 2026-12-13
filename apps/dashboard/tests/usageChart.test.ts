@@ -3,6 +3,7 @@ import {
   bucketStartsAcrossRange,
   formatAxisNumber,
   knownRuns,
+  monthCostRows,
   niceTicks,
   perTaskAverages,
   resampleRows,
@@ -75,6 +76,29 @@ test("range bins line up with the server's bins, even when the range is not whol
 
   expect(starts.every((t) => t % weekMs === 0)).toBe(true);
   expect(starts).toHaveLength(53);
+});
+
+test("the month's cost adds up to today, then runs straight to the forecast", () => {
+  const { bucketStarts, rows } = monthCostRows(
+    {
+      month: "2026-02",
+      days: [
+        { day: "2026-02-01", usd: 2 },
+        { day: "2026-02-03", usd: 1 },
+      ],
+      forecastUsd: 28,
+    },
+    Date.UTC(2026, 1, 3, 12),
+  );
+
+  expect(bucketStarts).toHaveLength(28);
+  expect(rows.slice(0, 4)).toEqual([
+    [2, null],
+    [2, null],
+    [3, 3],
+    [null, 4],
+  ]);
+  expect(rows[27]).toEqual([null, 28]);
 });
 
 test("resampling keeps the endpoints and interpolates between them", () => {

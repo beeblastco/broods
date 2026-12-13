@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TextStreamPart, ToolSet } from "ai";
+import { traceBill } from "@/app/components/copilot/CopilotBillCard";
 import { sameOriginPath } from "@/app/lib/navigation";
 import {
   answerStep,
@@ -212,5 +213,72 @@ describe("sameOriginPath", () => {
     ]) {
       expect(sameOriginPath(href, base), href).toBeNull();
     }
+  });
+});
+
+describe("the bill card", () => {
+  const bill = {
+    month: "2026-12",
+    enforced: true,
+    plan: "free",
+    planEur: 0,
+    modelCost: {
+      month: "2026-12",
+      days: [],
+      soFarUsd: 38.2,
+      forecastUsd: 91.1,
+      unpricedModels: [],
+    },
+    limits: [
+      {
+        resource: "sandboxHours",
+        used: 4.74,
+        cap: 9,
+        forecast: 11.3,
+        runsOut: "2026-12-25",
+      },
+    ],
+  };
+  const step = (
+    name: string,
+    title: string,
+    output: string,
+  ): DockTracePart => ({
+    id: name,
+    kind: "tool",
+    name: name,
+    output: output,
+    startedAt: 0,
+    title: title,
+  });
+
+  test("reads the bill from the MCP tool and from the account API", () => {
+    const body = JSON.stringify(bill);
+
+    expect(
+      traceBill([step("broods__read-bill", "broods__read-bill", body)]),
+    ).toMatchObject({ planEur: 0, modelCost: { forecastUsd: 91.1 } });
+    expect(
+      traceBill([
+        step(
+          "dock__broods_api",
+          "GET /v1/usage?project=tracy&stage=development&view=bill",
+          `200\n${body}`,
+        ),
+      ])?.limits[0].runsOut,
+    ).toBe("2026-12-25");
+  });
+
+  test("shows nothing for another tool or a body that is not a bill", () => {
+    expect(
+      traceBill([
+        step("dock__broods_api", "GET /v1/usage?project=tracy&range=30d", "{}"),
+        step(
+          "broods__read-bill",
+          "broods__read-bill",
+          "404\nNo deployed stage",
+        ),
+      ]),
+    ).toBeNull();
   });
 });

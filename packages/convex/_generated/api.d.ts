@@ -1595,6 +1595,18 @@ export declare const api: {
         output: number;
       }>
     >;
+    fetchMonthCost: FunctionReference<
+      "query",
+      "public",
+      { projectId: Id<"projects">; stageId?: Id<"stages"> },
+      {
+        days: Array<{ day: string; usd: number }>;
+        forecastUsd: number;
+        month: string;
+        soFarUsd: number;
+        unpricedModels: Array<string>;
+      }
+    >;
     fetchUsageStats: FunctionReference<
       "query",
       "public",
@@ -6662,6 +6674,35 @@ export declare const internal: {
     >;
   };
   logs: {
+    billForAccountStage: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; project: string; stage: string },
+      {
+        enforced: boolean;
+        limits: Array<{
+          cap: number | null;
+          forecast: number | null;
+          resource:
+            | "sandboxHours"
+            | "hostedMcpHours"
+            | "storageGb"
+            | "egressGb";
+          runsOut: string | null;
+          used: number | null;
+        }>;
+        modelCost: {
+          days: Array<{ day: string; usd: number }>;
+          forecastUsd: number;
+          month: string;
+          soFarUsd: number;
+          unpricedModels: Array<string>;
+        };
+        month: string;
+        plan: "free" | "pro";
+        planEur: number;
+      } | null
+    >;
     usageForAccountStage: FunctionReference<
       "query",
       "internal",
