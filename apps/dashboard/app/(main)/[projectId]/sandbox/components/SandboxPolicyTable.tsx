@@ -150,9 +150,6 @@ export function SandboxPolicyTable({
           )}
         </div>
       </div>
-      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
-        {note}
-      </p>
     </div>
   );
 }
