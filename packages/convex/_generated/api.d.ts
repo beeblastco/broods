@@ -8705,6 +8705,7 @@ export declare const internal: {
         encryptedSourceConfig?: string;
         encryptionIv?: string;
         encryptionTag?: string;
+        labels?: Record<string, string>;
         managedBy?: "cli" | "dashboard" | "api";
         name: string;
         projectId?: Id<"projects">;
@@ -8772,6 +8773,7 @@ export declare const internal: {
           encryptedConfig?: string;
           encryptionIv?: string;
           encryptionTag?: string;
+          labels?: Record<string, string>;
           name: string;
         },
         Id<"sandboxConfigs">
@@ -8779,7 +8781,12 @@ export declare const internal: {
       list: FunctionReference<
         "query",
         "internal",
-        { accountId: Id<"accounts"> },
+        {
+          accountId: Id<"accounts">;
+          labels?: Record<string, string>;
+          name?: string;
+          namePrefix?: string;
+        },
         Array<{
           _creationTime: number;
           _id: Id<"sandboxConfigs">;
@@ -8790,6 +8797,7 @@ export declare const internal: {
           encryptedSourceConfig?: string;
           encryptionIv?: string;
           encryptionTag?: string;
+          labels?: Record<string, string>;
           managedBy?: "cli" | "dashboard" | "api";
           name: string;
           projectId?: Id<"projects">;
@@ -8801,11 +8809,20 @@ export declare const internal: {
           updatedAt: number;
         }>
       >;
+      listNameDuplicates: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<{ name: string; sandboxIds: Array<Id<"sandboxConfigs">> }>
+      >;
       listPage: FunctionReference<
         "query",
         "internal",
         {
           accountId: Id<"accounts">;
+          labels?: Record<string, string>;
+          name?: string;
+          namePrefix?: string;
           paginationOpts: {
             cursor: string | null;
             endCursor?: string | null;
@@ -8828,6 +8845,7 @@ export declare const internal: {
             encryptedSourceConfig?: string;
             encryptionIv?: string;
             encryptionTag?: string;
+            labels?: Record<string, string>;
             managedBy?: "cli" | "dashboard" | "api";
             name: string;
             projectId?: Id<"projects">;
@@ -8857,6 +8875,7 @@ export declare const internal: {
           encryptedConfig?: string;
           encryptionIv?: string;
           encryptionTag?: string;
+          labels?: Record<string, string> | null;
           name?: string;
           sandboxId: string;
         },

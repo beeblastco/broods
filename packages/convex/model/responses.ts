@@ -147,6 +147,7 @@ export function toPublicSandboxConfigResponse(
     ...(doc.stageId ? { stageId: doc.stageId } : {}),
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
+    ...(doc.labels ? { labels: doc.labels } : {}),
     config: redactSandboxConfigSecrets(config),
     createdAt: new Date(doc.createdAt).toISOString(),
     updatedAt: new Date(doc.updatedAt).toISOString(),

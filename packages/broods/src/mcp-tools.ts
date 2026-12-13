@@ -69,6 +69,7 @@ const SUMMARY_FIELDS: ReadonlySet<string> = new Set([
   "agentId",
   "description",
   "disabled",
+  "labels",
   "name",
   "scheduleExpression",
   "status",
@@ -918,17 +919,36 @@ function registerResources(
   server.registerTool(
     "list-resources",
     {
-      description: `List one kind of record, with only the fields that pick one. Use get-resource for the rest. ${scopeNote}`,
+      description: `List one kind of record, with only the fields that pick one. Use get-resource for the rest. Sandboxes filter by namePrefix and labels (every one must match). ${scopeNote}`,
       annotations: READ_ONLY,
-      inputSchema: { resource: RESOURCE_FIELD, ...SCOPE_FIELDS },
+      inputSchema: {
+        resource: RESOURCE_FIELD,
+        ...SCOPE_FIELDS,
+        namePrefix: z.string().min(1).optional(),
+        labels: z.record(z.string(), z.string()).optional(),
+      },
     },
-    async ({ project, resource, stage }): Promise<CallToolResult> =>
+    async ({
+      labels,
+      namePrefix,
+      project,
+      resource,
+      stage,
+    }): Promise<CallToolResult> =>
       await attempt(async (): Promise<object[]> => {
         const spec = RESOURCES[resource];
-        const items = await spec.list(
-          client,
-          requireScope(resource, defaults, project, stage),
-        );
+        const filtered = namePrefix !== undefined || labels !== undefined;
+        if (filtered && resource !== "sandbox")
+          throw new Error("namePrefix and labels filter sandboxes only");
+        const items = filtered
+          ? await client.listSandboxes({
+              ...(namePrefix ? { namePrefix: namePrefix } : {}),
+              ...(labels ? { labels: labels } : {}),
+            })
+          : await spec.list(
+              client,
+              requireScope(resource, defaults, project, stage),
+            );
 
         return items.map((item): object =>
           Object.fromEntries(

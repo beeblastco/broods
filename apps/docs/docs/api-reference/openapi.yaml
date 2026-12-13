@@ -2188,10 +2188,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name]
               properties:
-                name: { type: string }
+                name:
+                  type: string
+                  pattern: "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$"
+                  description: 1 to 63 lowercase letters, digits or hyphens, unique in the account (409 when taken). Omitted, the sandbox gets `sandbox-<8 letters>`. Names stored before this rule stay as they are.
                 description: { type: string }
+                labels:
+                  type: object
+                  additionalProperties: { type: string, maxLength: 256 }
+                  maxProperties: 32
+                  description: Up to 32 labels to find the sandbox by. Keys are 1 to 63 of A-Z, a-z, 0-9, `_` and `-`; values at most 256 bytes.
                 config:
                   type: object
                   properties:
@@ -2345,16 +2352,26 @@ paths:
         "201": { description: Sandbox created }
         "400":
           {
-            description: "Invalid config, including a `snapshot` taken on a staged sandbox or on another account",
+            description: "Invalid config, name or labels, including a `snapshot` taken on a staged sandbox or on another account",
           }
+        "409": { description: Another sandbox of the account has the name }
     get:
       tags: [Sandboxes]
       summary: List sandboxes
+      description: Sorted by name. Every filter given must match.
       security:
         - BearerAuth: []
       parameters:
         - $ref: "#/components/parameters/PageLimit"
         - $ref: "#/components/parameters/PageCursor"
+        - { name: name, in: query, schema: { type: string } }
+        - { name: namePrefix, in: query, schema: { type: string } }
+        - name: label
+          in: query
+          description: "`key=value`; repeat it to match several labels"
+          schema: { type: array, items: { type: string } }
+          style: form
+          explode: true
       responses:
         "200":
           description: List of sandboxes
@@ -2405,8 +2422,14 @@ paths:
             schema:
               type: object
               properties:
-                name: { type: string }
+                name:
+                  type: string
+                  description: A new name follows the create rule and must be free in the account.
                 description: { type: string }
+                labels:
+                  type: [object, "null"]
+                  additionalProperties: { type: string }
+                  description: Replaces every label; `null` clears them.
                 config:
                   type: object
                   description: Deep-merged into the stored config, same shape as create. Set a field to `null` to delete it; arrays are replaced whole.
@@ -2414,11 +2437,11 @@ paths:
         "200": { description: Updated }
         "400":
           {
-            description: "Invalid config, including a `snapshot` taken on another stage, on another account, or before snapshots recorded their stage. Refused for every caller, an account key included.",
+            description: "Invalid config, name or labels, including a `snapshot` taken on another stage, on another account, or before snapshots recorded their stage. Refused for every caller, an account key included.",
           }
         "409":
           {
-            description: "The sandbox is a registered computer and the patch moves it off the `machine` provider. Revoke it with `DELETE /v1/machines/{sandboxId}` first.",
+            description: "The new name is taken in the account, or the sandbox is a registered computer and the patch moves it off the `machine` provider. Revoke it with `DELETE /v1/machines/{sandboxId}` first.",
           }
     delete:
       tags: [Sandboxes]

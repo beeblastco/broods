@@ -544,6 +544,7 @@ export const sandboxConfigsFields = {
     v.array(v.object({ key: v.string(), value: v.string() })),
   ),
   snapshotId: v.optional(v.string()),
+  labels: v.optional(v.record(v.string(), v.string())),
   managedBy: managedByValidator,
   createdAt: v.number(),
   updatedAt: v.number(),

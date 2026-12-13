@@ -179,6 +179,7 @@ export interface AccountSandbox {
   sandboxId: string;
   name: string;
   description?: string;
+  labels?: Record<string, string>;
   config: SandboxConfig;
   createdAt: string;
   updatedAt: string;
@@ -1276,18 +1277,36 @@ export class BroodsAccountClient {
     return result;
   }
 
-  async listSandboxes(): Promise<AccountSandbox[]> {
+  /** Sandboxes matching every filter given: an exact name, a name prefix, and each label. */
+  async listSandboxes(
+    filter: {
+      name?: string;
+      namePrefix?: string;
+      labels?: Record<string, string>;
+    } = {},
+  ): Promise<AccountSandbox[]> {
+    const query = new URLSearchParams();
+    if (filter.name) query.set("name", filter.name);
+    if (filter.namePrefix) query.set("namePrefix", filter.namePrefix);
+    for (const [key, value] of Object.entries(filter.labels ?? {}))
+      query.append("label", `${key}=${value}`);
+    const search = query.size > 0 ? `?${query}` : "";
     const result = await this.request<{ sandboxes: AccountSandbox[] }>(
       "GET",
-      "/v1/sandboxes",
+      `/v1/sandboxes${search}`,
     );
 
     return result?.sandboxes ?? [];
   }
 
+  /**
+   * A new name is 1 to 63 lowercase letters, digits or hyphens and unique in the account (409
+   * when taken); without one the sandbox gets `sandbox-<8 letters>`. Up to 32 labels.
+   */
   async createSandbox(input: {
-    name: string;
+    name?: string;
     description?: string;
+    labels?: Record<string, string>;
     config?: SandboxConfig;
   }): Promise<AccountSandbox> {
     const result = await this.request<AccountSandbox>(
@@ -1318,6 +1337,8 @@ export class BroodsAccountClient {
     patch: {
       name?: string;
       description?: string | null;
+      /** Replaces every label; `null` clears them. */
+      labels?: Record<string, string> | null;
       config?: ConfigPatch<SandboxConfig>;
     },
   ): Promise<AccountSandbox | null> {

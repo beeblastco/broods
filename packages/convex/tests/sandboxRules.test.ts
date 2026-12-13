@@ -1,13 +1,22 @@
+/// <reference types="vite/client" />
+
+import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
+import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
+import { clientErrorData } from "../model/clientError";
 import { toPublicSandboxConfigResponse } from "../model/responses";
 import {
   browserSandboxRefusal,
   normalizeCreateSandboxConfigInput,
   normalizeSandboxConfig,
   normalizeUpdateSandboxConfigInput,
+  parseSandboxListFilter,
   type SandboxConfig,
 } from "../model/sandboxRules";
+import schema from "../schema";
+
+const modules = import.meta.glob("../**/*.ts");
 
 describe("sandbox config", () => {
   it("accepts a predefined size and rejects an unknown one", () => {
@@ -915,5 +924,133 @@ describe("browser sandbox", () => {
       browserSandboxRefusal({ ...obscura, network: { mode: "deny-all" } }),
     ).toContain("network.mode to allow-all");
     expect(browserSandboxRefusal(undefined)).toContain('image: "obscura"');
+  });
+});
+
+describe("sandbox names and labels", () => {
+  it("holds a new name to the slug rule and generates one when none is given", () => {
+    expect(normalizeCreateSandboxConfigInput({ name: "build-01" }).name).toBe(
+      "build-01",
+    );
+    for (const name of ["Build", "-build", "build-", "a_b", "x".repeat(64)])
+      expect(() => normalizeCreateSandboxConfigInput({ name: name })).toThrow(
+        "lowercase letters, digits or hyphens",
+      );
+    expect(normalizeCreateSandboxConfigInput({}).name).toMatch(
+      /^sandbox-[a-z0-9]{8}$/,
+    );
+  });
+
+  it("caps labels at 32, keys at 63 safe characters and values at 256 bytes", () => {
+    const many = Object.fromEntries(
+      Array.from({ length: 33 }, (_, index) => [`k${index}`, "v"]),
+    );
+    expect(
+      normalizeCreateSandboxConfigInput({ name: "a", labels: { team: "ml" } })
+        .labels,
+    ).toEqual({ team: "ml" });
+    expect(() =>
+      normalizeCreateSandboxConfigInput({ name: "a", labels: many }),
+    ).toThrow("at most 32 labels");
+    expect(() =>
+      normalizeCreateSandboxConfigInput({ name: "a", labels: { "a.b": "v" } }),
+    ).toThrow('Label key "a.b"');
+    expect(() =>
+      normalizeCreateSandboxConfigInput({
+        name: "a",
+        labels: { big: "é".repeat(129) },
+      }),
+    ).toThrow("over 256 bytes");
+    expect(
+      normalizeUpdateSandboxConfigInput(
+        { provider: "sandbox", permissionMode: "ask" },
+        { labels: null },
+      ).labels,
+    ).toBeNull();
+  });
+
+  it("reads name, prefix and every label of a list request", () => {
+    expect(
+      parseSandboxListFilter(
+        new URLSearchParams("namePrefix=ci-&label=team=ml&label=env=a=b"),
+      ),
+    ).toEqual({ namePrefix: "ci-", labels: { team: "ml", env: "a=b" } });
+    expect(() =>
+      parseSandboxListFilter(new URLSearchParams("label=team")),
+    ).toThrow("key=value");
+  });
+
+  it("answers 409 for a taken name and lists by name, prefix and labels", async () => {
+    const t = convexTest(schema, modules);
+    const accountId = await t.run(async (ctx) => {
+      const now = Date.now();
+      const orgId = await ctx.db.insert("orgs", {
+        name: "org",
+        slug: "org",
+        ownerAuthId: "user_sandbox_names",
+        plan: "free" as const,
+        createdAt: now,
+      });
+
+      return await ctx.db.insert("accounts", {
+        orgId: orgId,
+        username: "sandbox-names",
+        secretHash: "hash-sandbox-names",
+        status: "active" as const,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+    const create = (
+      name: string,
+      labels?: Record<string, string>,
+    ): Promise<unknown> =>
+      t.mutation(internal.sandbox.configs.create, {
+        accountId: accountId,
+        name: name,
+        ...(labels ? { labels: labels } : {}),
+      });
+    await create("ci-one", { team: "ml", env: "prod" });
+    await create("ci-two", { team: "ml" });
+    await create("web", { team: "web" });
+    const conflict = await create("web").catch((error: unknown) => error);
+    const names = async (filter: {
+      name?: string;
+      namePrefix?: string;
+      labels?: Record<string, string>;
+    }): Promise<string[]> =>
+      (
+        await t.query(internal.sandbox.configs.list, {
+          accountId: accountId,
+          ...filter,
+        })
+      ).map((row) => row.name);
+
+    expect(clientErrorData(conflict)?.code).toBe("conflict");
+    expect(await names({ namePrefix: "ci-" })).toEqual(["ci-one", "ci-two"]);
+    expect(await names({ labels: { team: "ml" } })).toEqual([
+      "ci-one",
+      "ci-two",
+    ]);
+    expect(
+      await names({ namePrefix: "ci-", labels: { team: "ml", env: "prod" } }),
+    ).toEqual(["ci-one"]);
+    expect(await names({ name: "web", namePrefix: "ci-" })).toEqual([]);
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.insert("sandboxConfigs", {
+        accountId: accountId,
+        name: "web",
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+    expect(
+      (
+        await t.query(internal.sandbox.configs.listNameDuplicates, {
+          accountId: accountId,
+        })
+      ).map((entry) => [entry.name, entry.sandboxIds.length]),
+    ).toEqual([["web", 2]]);
   });
 });

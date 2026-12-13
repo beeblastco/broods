@@ -176,6 +176,44 @@ test("workspace-trash lists the trash and restores through the undelete route", 
   ]);
 });
 
+test("list-resources filters sandboxes by name prefix and labels and keeps their labels", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string): Promise<Response> => {
+    const parsed = new URL(url);
+    seen.push(`${parsed.pathname}${parsed.search}`);
+
+    return Response.json({
+      sandboxes: [
+        { sandboxId: "sb_1", name: "ci-1", labels: { team: "ml" }, config: {} },
+      ],
+    });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const listed = await client.callTool({
+      name: "list-resources",
+      arguments: {
+        resource: "sandbox",
+        namePrefix: "ci-",
+        labels: { team: "ml" },
+      },
+    });
+    const refused = await client.callTool({
+      name: "list-resources",
+      arguments: { resource: "workspace", labels: { team: "ml" } },
+    });
+
+    expect(resultText(listed)).toContain('"team":"ml"');
+    expect(resultText(listed)).not.toContain("config");
+    expect(refused.isError).toBe(true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual(["/v1/sandboxes?namePrefix=ci-&label=team%3Dml"]);
+});
+
 test("allowDestructive registers rotate-secret, delete-project and delete-stage", async (): Promise<void> => {
   const client = await connectWithSecret({
     allowDestructive: true,
