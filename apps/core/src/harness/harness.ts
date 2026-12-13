@@ -281,7 +281,7 @@ export type AgentLoopStream = ReturnType<typeof streamText> & {
 export async function* readAgentFullStream(
   stream: Pick<AgentLoopStream, "stream" | "ensureFinalized">,
   abortOnEarlyExit = true,
-): AsyncIterable<unknown> {
+): AsyncIterable<TextStreamPart<ToolSet>> {
   const reader = stream.stream.getReader();
   let drained = false;
   try {
