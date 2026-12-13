@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 22253,
+    "statements": 22284,
     "excluded": 620,
-    "verifiable": 21633,
-    "verified": 10583,
-    "byTwin": 9810,
+    "verifiable": 21664,
+    "verified": 10564,
+    "byTwin": 9791,
     "byReplay": 773,
-    "arms": 16172,
-    "armsVerified": 7575
+    "arms": 16216,
+    "armsVerified": 7547
   },
-  "twins": 1956,
+  "twins": 1953,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -1953,10 +1953,7 @@
     "packages/convex/model/workspaceRules.ts#disabledFeature",
     "packages/convex/model/workspaceRules.ts#envReference",
     "packages/convex/model/workspaceRules.ts#isClusterEndpoint",
-    "packages/convex/model/workspaceRules.ts#normalizeCreateWorkspaceConfigInput",
     "packages/convex/model/workspaceRules.ts#normalizeFilePath",
-    "packages/convex/model/workspaceRules.ts#normalizeUpdateWorkspaceConfigInput",
-    "packages/convex/model/workspaceRules.ts#normalizeWorkspaceConfig",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspacePrefix",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspaceStorage",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspaceStorageAuth",
@@ -1993,9 +1990,9 @@
     ["config", "626", "0", "626", "86.4%", "469", "72", "364/519"],
     ["hosted", "2331", "320", "2011", "44.7%", "756", "142", "583/1345"],
     ["runs", "1814", "8", "1806", "38.4%", "635", "59", "478/1266"],
-    ["sandbox", "5950", "0", "5950", "44.4%", "2456", "187", "1887/4529"],
+    ["sandbox", "5981", "0", "5981", "43.9%", "2437", "187", "1859/4573"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "22253", "620", "21633", "48.9%", "9810", "773", "7575/16172"]
+    ["all", "22284", "620", "21664", "48.8%", "9791", "773", "7547/16216"]
   ],
   "largestUnverified": [
     {
@@ -2467,6 +2464,10 @@
       "count": 23
     },
     {
+      "source": "packages/convex/model/workspaceRules.ts#workspaceSources",
+      "count": 23
+    },
+    {
       "source": "apps/core/src/git/api.ts#commitFiles",
       "count": 22
     },
@@ -2792,10 +2793,6 @@
     },
     {
       "source": "apps/core/src/harness/handler.ts#resumeConversation",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/http-executor.ts#HttpSandboxExecutor.run",
       "count": 16
     }
   ]
