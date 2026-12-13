@@ -461,7 +461,7 @@ export declare const api: {
       listForProject: FunctionReference<
         "query",
         "public",
-        { projectId: Id<"projects"> },
+        { projectId: Id<"projects">; stageId?: Id<"stages"> },
         Array<{ _id: Id<"agents">; name: string }>
       >;
     };
