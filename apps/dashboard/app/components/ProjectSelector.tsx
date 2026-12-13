@@ -113,7 +113,7 @@ export function ProjectSelector(): React.JSX.Element | null {
             <DropdownMenuLabel>{projectsLabel}</DropdownMenuLabel>
             <DropdownMenuSeparator />
 
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 fade-block overflow-y-auto">
               {projects.map((project: Doc<"projects">) => (
                 <DropdownMenuItem
                   key={project._id}

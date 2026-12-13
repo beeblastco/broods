@@ -110,7 +110,7 @@ export function SkillDetailsTab({
 
   if (!skillSource) {
     return (
-      <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
         <div className="flex flex-col gap-1">
           <SectionHeader>How do you want to add this skill?</SectionHeader>
           <p className="text-sm text-muted-foreground">
@@ -143,7 +143,7 @@ export function SkillDetailsTab({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       {skillSource === "files" && (
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">

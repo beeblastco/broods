@@ -222,7 +222,7 @@ export function McpTab({
 
   if (awaitingFile) {
     return (
-      <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
         {fileInput}
         {transportField}
         <div className="flex flex-col items-start gap-2">
@@ -246,7 +246,7 @@ export function McpTab({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
       {fileInput}
       {transportField}
 
@@ -353,7 +353,7 @@ function CodeSetServer({
   headersJson: string;
 }): React.JSX.Element {
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
       <CodeSetRow locked className="flex flex-col gap-1.5">
         <SectionHeader locked>Server URL</SectionHeader>
         <Input
