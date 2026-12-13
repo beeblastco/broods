@@ -231,6 +231,23 @@ export function OrgPoliciesPanel(): React.JSX.Element {
                 ? "No policies yet."
                 : "No policies match the current filters."
             }
+            detail={
+              policies.length === 0 &&
+              "A policy is a named set of rules. Roles, agents and channels attach it."
+            }
+            action={
+              policies.length === 0 &&
+              canChange && (
+                <Button
+                  size="sm"
+                  className="cursor-pointer"
+                  onClick={() => setCreating(true)}
+                >
+                  <Plus className="size-4" />
+                  New policy
+                </Button>
+              )
+            }
           />
         )}
       </DetailSplit>

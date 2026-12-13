@@ -351,6 +351,22 @@ export function WebhooksPanel({
                   ? "No webhooks configured."
                   : "No webhooks match the search."
               }
+              detail={
+                rows.length === 0 && "Send an agent's events to a URL you run."
+              }
+              action={
+                rows.length === 0 &&
+                canAdd && (
+                  <Button
+                    size="sm"
+                    className="cursor-pointer"
+                    onClick={() => setAdding(true)}
+                  >
+                    <Plus className="size-4" />
+                    New webhook
+                  </Button>
+                )
+              }
             />
           )
         )}

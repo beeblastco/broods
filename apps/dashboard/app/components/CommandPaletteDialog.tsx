@@ -18,9 +18,29 @@ import {
 } from "@/app/lib/paletteSearch";
 import { formatCombo, SHORTCUTS } from "@/app/lib/shortcuts";
 import { useCommandState } from "cmdk";
+import {
+  Boxes,
+  CalendarClock,
+  Command as CommandIcon,
+  CornerDownRight,
+  Folder,
+  Layers,
+  SlidersHorizontal,
+  type LucideIcon,
+} from "lucide-react";
 import { useEffect, useMemo } from "react";
 
 const HIGHLIGHT_SETTLE_MS = 120;
+
+const GROUP_ICONS: Record<SearchGroup, LucideIcon> = {
+  "Go to": CornerDownRight,
+  Nodes: Boxes,
+  Crons: CalendarClock,
+  Config: SlidersHorizontal,
+  Projects: Folder,
+  Stages: Layers,
+  Actions: CommandIcon,
+};
 
 export interface CommandPaletteDialogProps {
   items: readonly SearchItem[];
@@ -106,24 +126,29 @@ export function CommandPaletteDialog({
         {groups.length === 0 && (
           <CommandEmpty>Nothing here matches.</CommandEmpty>
         )}
-        {groups.map((group) => (
-          <CommandGroup key={group.group} heading={group.group}>
-            {group.items.map((item) => (
-              <CommandItem
-                key={item.id}
-                value={item.id}
-                onSelect={() => select(item)}
-              >
-                <span className="truncate">{item.title}</span>
-                {item.detail && (
-                  <span className="ml-auto pl-2 text-2xs text-muted-foreground">
-                    {item.detail}
-                  </span>
-                )}
-              </CommandItem>
-            ))}
-          </CommandGroup>
-        ))}
+        {groups.map((group) => {
+          const Icon = GROUP_ICONS[group.group];
+
+          return (
+            <CommandGroup key={group.group} heading={group.group}>
+              {group.items.map((item) => (
+                <CommandItem
+                  key={item.id}
+                  value={item.id}
+                  onSelect={() => select(item)}
+                >
+                  <Icon className="size-3.5 text-muted-foreground" />
+                  <span className="truncate">{item.title}</span>
+                  {item.detail && (
+                    <span className="ml-auto pl-2 text-2xs text-muted-foreground">
+                      {item.detail}
+                    </span>
+                  )}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          );
+        })}
         {query.trim() && !only && (
           <CommandGroup heading="Ask">
             <CommandItem value="ask-broods" onSelect={handOff}>
@@ -133,6 +158,11 @@ export function CommandPaletteDialog({
           </CommandGroup>
         )}
       </CommandList>
+      <div className="flex items-center gap-3 border-t px-3 py-2 text-2xs text-muted-foreground">
+        <span>↑↓ Move</span>
+        <span>↵ Open</span>
+        <span className="ml-auto">Esc Close</span>
+      </div>
     </CommandDialog>
   );
 }

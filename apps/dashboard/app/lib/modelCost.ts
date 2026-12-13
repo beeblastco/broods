@@ -9,6 +9,7 @@ export interface ModelRef {
 export interface ModelUsage extends ModelRef, ModelTokenUsage {}
 
 export function formatUsd(value: number): string {
+  if (value === 0) return "$0.00";
   if (value > 0 && value < 0.0001) return "<$0.0001";
 
   return value.toLocaleString("en-US", {

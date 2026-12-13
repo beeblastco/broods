@@ -122,7 +122,7 @@ export function CopilotDockPanel({
       </div>
 
       <div className="px-3 pb-3">
-        <InputGroup variant="plain" className="rounded-lg">
+        <InputGroup variant="plain" className="rounded-2xl">
           <InputGroupTextarea
             // oxlint-disable-next-line jsx-a11y/no-autofocus -- the user just opened the dock
             autoFocus

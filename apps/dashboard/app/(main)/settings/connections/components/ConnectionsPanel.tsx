@@ -100,7 +100,7 @@ export function ConnectionsView({
       title="Connections"
       description="External accounts your agents act through."
     >
-      <div className="grid divide-y rounded-md border">
+      <div className="grid divide-y rounded-2xl border">
         {CONNECTION_TYPE_NAMES.map((type): React.JSX.Element => {
           const meta = CONNECTION_TYPES[type];
           const Logo = LOGOS[type];

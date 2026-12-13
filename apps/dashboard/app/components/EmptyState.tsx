@@ -5,6 +5,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/app/components/ui/tooltip";
+import { CopyButton } from "@/app/components/CopyButton";
 import { Lock } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { useParams, useSearchParams } from "next/navigation";
@@ -13,11 +14,13 @@ import type { ReactNode } from "react";
 export function EmptyState({
   title,
   detail,
+  command,
   action,
   icon,
 }: {
   title: string;
   detail?: ReactNode;
+  command?: string;
   action?: ReactNode;
   icon?: ReactNode;
 }): React.JSX.Element {
@@ -26,6 +29,12 @@ export function EmptyState({
       {icon && <div className="text-muted-foreground">{icon}</div>}
       <p className="text-xs text-foreground">{title}</p>
       {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+      {command && (
+        <div className="flex items-center gap-1 text-xs">
+          <code className="font-mono text-foreground">{command}</code>
+          <CopyButton value={command} label="command" />
+        </div>
+      )}
       {action && <div className="mt-2">{action}</div>}
     </div>
   );

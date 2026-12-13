@@ -247,12 +247,12 @@ function PlanCard({
 }): React.JSX.Element | null {
   // Wait for both, so the current plan is never marked on a guess.
   if (budget === undefined || status === undefined) {
-    return <Skeleton className="h-164 rounded-lg sm:h-88" />;
+    return <Skeleton className="h-164 rounded-2xl sm:h-88" />;
   }
   if (budget?.enforced === false) return null;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card">
+    <div className="overflow-hidden rounded-2xl border border-border bg-card">
       <PlanTable current={current} status={status ?? null} />
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-3 py-2.5">
         <ClosestCap budget={budget} usageHref={usageHref} />
@@ -427,7 +427,7 @@ function SeatsSection({
     <>
       <Section title="Developer seats" description={seatsDescription(seats)}>
         {(rows.length > 0 || canAdd) && (
-          <div className="overflow-hidden rounded-lg border border-border bg-card">
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
             {rows.length > 0 && (
               <Table>
                 <TableHeader>
@@ -474,7 +474,7 @@ function YourSeat({ seats }: { seats: OrgSeats }): React.JSX.Element {
 
   return (
     <Section title="Your seat">
-      <div className="grid gap-0.5 rounded-lg border border-border bg-card px-4 py-3">
+      <div className="grid gap-0.5 rounded-2xl border border-border bg-card px-4 py-3">
         <span className="text-sm font-semibold text-foreground">
           Developer seat in {seats.org.name}
         </span>
@@ -493,7 +493,7 @@ function MonthlyBill({
 }): React.JSX.Element {
   return (
     <Section title="What you pay each month">
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <div className="overflow-hidden rounded-2xl border border-border bg-card">
         <Table>
           <TableBody>
             <TableRow>
@@ -606,7 +606,7 @@ function NoticeBar({
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-4 rounded-lg border px-4 py-2.5",
+        "flex items-center justify-between gap-4 rounded-2xl border px-4 py-2.5",
         notice.tone === "warning" && "border-warning/40 bg-warning/5",
         notice.tone === "destructive" &&
           "border-destructive/40 bg-destructive/5",

@@ -247,7 +247,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     setSyncedNameSource(nameSource);
     if (isAgent && agentConfig) {
       setEditName(agentConfig.name);
-    } else if (!isAgent && nodeData) {
+    } else if (nodeData) {
       setEditName(nodeData.label);
     }
   }
@@ -596,7 +596,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   return (
     <div className="flex h-full w-full flex-col border-l border-border bg-card">
       <div className="flex items-center justify-between px-4 py-3">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <Button
             variant="ghost"
             size="icon-xs"
@@ -607,9 +607,14 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           >
             <ArrowLeft className="size-4" />
           </Button>
-          <h2 className="text-sm font-semibold text-foreground">
-            {PANEL_TITLES[nodeType] ?? "Node"}
+          <h2 className="truncate text-sm font-semibold text-foreground">
+            {nodeData?.label || (PANEL_TITLES[nodeType] ?? "Node")}
           </h2>
+          {nodeData?.label && (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {PANEL_TITLES[nodeType]}
+            </span>
+          )}
           {codeOwner && <CodeManagedLock owner={codeOwner} />}
           {isMachine && nodeData ? (
             <MachineStatus

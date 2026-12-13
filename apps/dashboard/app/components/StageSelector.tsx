@@ -179,6 +179,7 @@ export function StageSelector(): React.JSX.Element | null {
             />
           }
         >
+          {selectedStage && <StageDot kind={selectedStage.kind} />}
           {selectedStage?.name ?? "Stage"}
           <ChevronDown className="size-3.5 text-muted-foreground" />
         </DropdownMenuTrigger>
@@ -200,6 +201,7 @@ export function StageSelector(): React.JSX.Element | null {
                   className="cursor-pointer"
                   onClick={() => setStageId(stage._id)}
                 >
+                  <StageDot kind={stage.kind} />
                   {stage.name}
                 </DropdownMenuItem>
               ))}
@@ -436,5 +438,24 @@ export function StageSelector(): React.JSX.Element | null {
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+// Stage colour cue: production must never read like development.
+function StageDot({
+  kind,
+}: {
+  kind: Doc<"stages">["kind"];
+}): React.JSX.Element {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "size-1.5 shrink-0 rounded-full",
+        kind === "production" && "bg-stage-production",
+        kind === "development" && "bg-stage-development",
+        kind !== "production" && kind !== "development" && "bg-stage-custom",
+      )}
+    />
   );
 }
