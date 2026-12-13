@@ -12,7 +12,7 @@ The `broods` package ships three clients:
 | `WebSocketClient`     | `broods`         | Runtime key                 | Run and steer agents over one socket         |
 | `BroodsAccountClient` | `broods/account` | Account key or role session | Create and change config while your app runs |
 
-There is no Python SDK yet. Call the [HTTP API](http-api.md) directly.
+For Python, use the [Python SDK](python-sdk.md).
 
 ## Install
 

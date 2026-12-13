@@ -124,6 +124,7 @@ const sidebars: SidebarsConfig = {
       items: [
         { type: "doc", id: "reference/cli", label: "CLI" },
         { type: "doc", id: "reference/sdk", label: "TypeScript SDK" },
+        { type: "doc", id: "reference/python-sdk", label: "Python SDK" },
         { type: "doc", id: "reference/http-api", label: "HTTP and WebSocket" },
         { type: "doc", id: "reference/configuration", label: "Configuration" },
         { type: "link", label: "API reference", href: "/api-reference" },
