@@ -24,14 +24,14 @@ type Scope = {
   stageId: Id<"stages">;
 };
 
-beforeEach(() => {
+beforeEach((): void => {
   vi.useFakeTimers({ now: T0 });
 });
-afterEach(() => {
+afterEach((): void => {
   vi.useRealTimers();
 });
 
-test("a stage that never synced has nothing to compare", async () => {
+test("a stage that never synced has nothing to compare", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   const scope = await seed(t);
   await sandbox(t, scope, "builder", "dashboard");
@@ -39,7 +39,7 @@ test("a stage that never synced has nothing to compare", async () => {
   expect(await handChanges(t)).toBeNull();
 });
 
-test("only what people changed after the last sync is listed", async () => {
+test("only what people changed after the last sync is listed", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   const scope = await seed(t);
   await sandbox(t, scope, "old-manual", "dashboard");
@@ -162,7 +162,31 @@ test("only what people changed after the last sync is listed", async () => {
   ]);
 });
 
-test("GET .../hand-changes answers an empty list for a stage that never synced", async () => {
+test("something code owns that was removed, made again and removed is still removed", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("stageSyncs", {
+      stageId: scope.stageId,
+      revision: 1,
+      syncedAt: T0,
+    });
+  });
+  vi.setSystemTime(T0 + 10);
+  await audit(t, scope, API, "deleted", "sandbox", "scratch");
+  await audit(t, scope, API, "created", "sandbox", "scratch");
+  await audit(t, scope, API, "deleted", "sandbox", "kept");
+  await audit(t, scope, API, "created", "sandbox", "kept");
+  await audit(t, scope, API, "deleted", "sandbox", "scratch");
+
+  expect(
+    (await handChanges(t))?.changes.map(
+      (change) => `${String(change.change)} ${String(change.name)}`,
+    ),
+  ).toEqual(["removed scratch", "changed kept"]);
+});
+
+test("GET .../hand-changes answers an empty list for a stage that never synced", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   await seed(t);
   vi.useRealTimers();

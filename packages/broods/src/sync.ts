@@ -176,7 +176,6 @@ export interface CliGitHubLinkInput {
   developmentBranch?: string | null;
 }
 
-/** A stored environment variable as listed by the CLI (name only; value is write-only). */
 export interface CliHandChange {
   change: "added" | "changed" | "removed";
   kind: "agent" | "sandbox" | "workspace";
@@ -192,6 +191,7 @@ export interface CliHandChanges {
   changes: CliHandChange[];
 }
 
+/** A stored environment variable as listed by the CLI (name only; value is write-only). */
 export interface CliEnvVar {
   name: string;
   updatedAt: number;

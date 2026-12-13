@@ -634,6 +634,7 @@ export const handChangesBySecretHash = internalQuery({
     if (syncedAt === undefined) return null;
 
     const changes = new Map<string, HandChange>();
+    const madeSince = new Set<string>();
     const recent = (
       await Promise.all(
         HAND_CHANGE_KINDS.map((kind) =>
@@ -676,22 +677,23 @@ export const handChangesBySecretHash = internalQuery({
       // An agent the API made sits in the account's first stage by default, not by choice.
       if (config?.managedBy === "api") continue;
       if ((event.stageId ?? config?.stageId) !== stageDoc._id) continue;
-      const earlier = changes.get(`${kind}:${name}`);
-      changes.set(`${kind}:${name}`, {
-        // Added then edited is still new to the code; added then removed never mattered.
-        change:
-          earlier?.change === "added" && change === "changed"
-            ? "added"
-            : change,
+      const key = `${kind}:${name}`;
+      // Made after the sync: edits keep it new to the code, removing it means it never mattered.
+      const made = change === "added" ? !changes.has(key) : madeSince.has(key);
+      if (made && change === "removed") {
+        madeSince.delete(key);
+        changes.delete(key);
+        continue;
+      }
+      if (made) madeSince.add(key);
+      changes.set(key, {
+        change: made ? "added" : change === "added" ? "changed" : change,
         kind: kind,
         name: name,
         by:
           event.actor.name ?? event.actor.email ?? HAND_ACTOR[event.actor.kind],
         at: event.at,
       });
-      if (earlier?.change === "added" && change === "removed") {
-        changes.delete(`${kind}:${name}`);
-      }
     }
 
     // The canvas writes no audit event for a sandbox or workspace it makes.
@@ -1484,11 +1486,11 @@ async function touchProject(
 function onlySecretsChanged(event: Doc<"auditEvents">): boolean {
   if (!event.detailsJson) return false;
   const { changedFields } = JSON.parse(event.detailsJson) as {
-    changedFields?: unknown;
+    changedFields?: string[];
   };
 
   return (
-    Array.isArray(changedFields) &&
+    changedFields !== undefined &&
     changedFields.length > 0 &&
     changedFields.every((field) => field === "runtimeVariables")
   );
