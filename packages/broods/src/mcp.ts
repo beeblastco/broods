@@ -13,6 +13,7 @@ import {
   registerCliScope,
   registerDestructive,
   registerObservability,
+  registerSso,
 } from "./mcp-tools.ts";
 import type { BroodsSyncClient } from "./sync.ts";
 
@@ -53,6 +54,7 @@ export function createBroodsMcpServer(
       options.login,
       options.scope ?? {},
     );
+  if (options.login) registerSso(server, options.login);
   if (options.cli) registerCliScope(server, options.cli);
   if (options.allowDestructive) {
     registerDestructive(server, client, options.cli ?? null);

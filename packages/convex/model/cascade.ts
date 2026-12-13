@@ -2,7 +2,7 @@
 
 import type { Doc, Id, TableNames } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { internal } from "../_generated/api";
+import { components, internal } from "../_generated/api";
 import { deleteStageContents } from "../stage";
 import { deleteRunWaits, unregisterSchedule } from "./cronSchedules";
 import { takeHarnessEntryBatch } from "./harnessSessionEntries";
@@ -144,6 +144,23 @@ const accountScopedReads: ReadonlyArray<
   (ctx, accountId) =>
     ctx.db
       .query("auditSinks")
+      .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("workspaceMountTokens")
+      .withIndex("by_accountId_and_workspaceId", (q) =>
+        q.eq("accountId", accountId),
+      )
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("agentSignups")
+      .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("ssoSecrets")
       .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
       .take(ACCOUNT_DELETE_BATCH_SIZE),
   (ctx, accountId) =>
@@ -385,6 +402,22 @@ export async function purgeOrg(
     .collect();
   for (const installation of installations) {
     await ctx.db.delete(installation._id);
+  }
+
+  // An org gets its settings row with its first connection, so only then is there more to drop.
+  const sso = await ctx.db
+    .query("orgSso")
+    .withIndex("by_orgId", (q) => q.eq("orgId", orgId))
+    .unique();
+  if (sso) {
+    await ctx.db.delete(sso._id);
+    await ctx.runMutation(components.betterAuth.adapter.deleteMany, {
+      input: {
+        model: "ssoProvider",
+        where: [{ field: "organizationId", value: orgId }],
+      },
+      paginationOpts: { numItems: 100, cursor: null },
+    });
   }
 
   await ctx.db.delete(orgId);

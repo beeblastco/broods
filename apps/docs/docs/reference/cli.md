@@ -358,6 +358,20 @@ Prints the stage's recent runs, newest first, with the trace id `broods trace` t
 broods runs [--limit <n>] [--agent <id>] [--status <status>] [--json]
 ```
 
+## signup
+
+An agent signs itself up, with no person and no browser, and a person claims the account later.
+
+```bash
+broods signup --agent [--name <name>] [--base-url <url>]
+broods signup claim <code>
+```
+
+- `--agent` answers an account key and a claim code. With no login saved for that server it saves the key as this machine's login; otherwise it prints the key.
+- Until claimed the account holds at most two workspaces and one running sandbox, and it is disabled after 7 days.
+- `claim` runs under a person's own `broods login`: they become the owner of the agent's organization and the caps lift.
+- Off unless the deployment allows agent signups.
+
 ## workspace
 
 Creates, reads and deletes workspaces and their files, and lists, compares, restores and deletes checkpoints. `<workspace>` is its id or its name. See [Workspaces](../guides/workspaces.md).
@@ -368,6 +382,9 @@ broods workspace get <workspace>
 broods workspace usage <workspace> [--range 7d|30d|1y]
 broods workspace create <name> [--description <text>]
 broods workspace delete <workspace> [--purge] [--yes]
+broods workspace trash
+broods workspace undelete <workspace-id>
+broods workspace relist <workspace>
 broods workspace ls <workspace> [prefix]
 broods workspace put <workspace> <path> [file]
 broods workspace append <workspace> <path> [file]
@@ -376,6 +393,12 @@ broods workspace link <workspace> <path> [--expires <n>d|<n>h] [--inline]
 broods workspace upload-link <workspace> <path> [--expires <n>d|<n>h]
 broods workspace mv <workspace> <path> <new-path>
 broods workspace rm <workspace> <path>...
+broods workspace exec <workspace> [--read-only] [--sandbox <id>] [--timeout <s>] [--changes] -- <command>
+broods workspace exec --mount <path>=<workspace>[:ro]... [--sandbox <id>] -- <command>
+broods workspace mount <workspace> <dir> [--read-only] [--expires <n>h] [--byeol <path>]
+broods workspace token create <workspace> [--name <name>] [--read-only] [--expires <n>h]
+broods workspace token list <workspace>
+broods workspace token revoke <workspace> <token-id>
 broods workspace checkpoint list <workspace> [--json]
 broods workspace checkpoint create <workspace> [name] [--json]
 broods workspace checkpoint changes <workspace> <name> [--to <name>] [--json]
@@ -391,16 +414,18 @@ broods workspace cat notes docs/hello.txt
 curl "$(broods workspace link notes docs/hello.txt --output text)"
 ```
 
-| Verb          | What it does                                                                                                                                                                 |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, where an operator can bring them back. `--purge` deletes them now                                             |
-| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                 |
-| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                  |
-| `cat`         | Writes the file's bytes to stdout                                                                                                                                            |
-| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file |
-| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                |
-| `rm`          | Deletes each path given and says which were missing                                                                                                                          |
-| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                |
+| Verb          | What it does                                                                                                                                                                  |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now        |
+| `relist`      | Lists a workspace's own bucket now instead of at its next 5-minute listing, and prints its status with the names that stay on one side                                        |
+| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                  |
+| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                   |
+| `cat`         | Writes the file's bytes to stdout                                                                                                                                             |
+| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file  |
+| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                 |
+| `rm`          | Deletes each path given and says which were missing                                                                                                                           |
+| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                 |
+| `exec`        | Runs a bash command on a fresh sandbox with the workspace as its working directory, or with each `--mount` at its path, and exits with its code. Quote a pipeline as one word |
 
 - `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
 - `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.
@@ -411,7 +436,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 Reads and deletes the sandboxes your agent code declares, lists their live reservations, and runs a command on, refreshes, suspends, resumes, terminates or snapshots one reservation of a persistent sandbox. `<sandbox>` is its id or its name. See [Sandboxes](../guides/sandboxes/index.md).
 
 ```bash
-broods sandbox list
+broods sandbox list [--name-prefix <prefix>] [--label <key>=<value>]...
 broods sandbox get <sandbox>
 broods sandbox delete <sandbox> [--yes]
 broods sandbox instances [sandbox]
@@ -424,6 +449,7 @@ broods sandbox snapshot <sandbox> <name> --key <reservation-key>
 ```
 
 - `--key` names the reservation, the key a persistent sandbox keeps one machine under, such as a conversation.
+- `list` with `--name-prefix` keeps sandboxes whose name starts with it, and each `--label key=value` keeps those carrying that label.
 - `get` shows the config with secrets redacted.
 - `instances` lists live reservations with their state and key, as the dashboard's Sandboxes tab does.
 - `exec` runs bash on the reservation, reading the code from stdin when it is left out. It prints stdout and stderr and exits with the command's exit code.
@@ -465,6 +491,25 @@ Shows the organization's plan status, as the dashboard's Billing tab does. Only 
 ```bash
 broods billing [--output json|text]
 ```
+
+## sso
+
+Who joins the organization through single sign-on. See [single sign-on](../guides/sso.md). Needs your own `broods login` with `members:write`; keys and roles are refused.
+
+```bash
+broods sso [get]
+broods sso set [--default-role admin|member] [--group-rule <group>=<orgId>:<role> ...] [--clear-group-rules]
+broods sso add-oidc --domain <domain> --issuer <url> --client-id <id> [--discovery-url <url>] [--groups-claim <claim>]
+broods sso add-saml --domain <domain> --entity-id <id> --sso-url <url> --certificate-file <pem> [--groups-attribute <name>]
+broods sso remove <domain>
+broods sso portal [sso|dsync|domain_verification]
+```
+
+`set` changes only what you pass. `--group-rule` repeats, and the rules you pass replace every rule; `--clear-group-rules` removes them all. A group may hold `=` and `:`, since the rule splits at the last of each.
+
+`add-oidc` reads the client secret from the prompt, or from stdin when piped, never from the command line: `printf %s "$SECRET" | broods sso add-oidc ...`. `add-oidc` and `add-saml` are self-hosted only and print the URL to register at the identity provider.
+
+`portal` prints a WorkOS Admin Portal link on the managed service, where your IT admin sets up SSO, directory sync or domain verification. Every verb takes `--output json|text`.
 
 ## stream
 
@@ -581,7 +626,7 @@ claude mcp add broods -- broods mcp
 
 Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `list-sandbox-instances` lists live reservations, and `sandbox-action` runs a command on one, refreshes, suspends, resumes, terminates, snapshots it or opens a terminal. `workspace-files` lists, reads, writes, appends, deletes and links a workspace's files. `account-key` lists, mints and revokes scoped keys, and `get-billing` reads the plan status. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
-With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project.
+With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project. The same login also brings the single sign-on tools `get-sso`, `update-sso`, `add-sso-connection`, `remove-sso-connection` (with `confirm: true`) and `get-sso-portal-link`, which answer only a member's own login.
 
 The server reads credentials from the environment once, at startup.
 

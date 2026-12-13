@@ -640,6 +640,20 @@ sequenceDiagram
 - Validation rejects `persistent`, `size`, `snapshot` and any network mode but `allow-all`.
 - With a workspace, `run` first sends the mount script from `byeol-mount.ts` as an exec frame of its own, with the mount token in that frame's env only: the daemon's shell mounts the disk under `~/.broods/workspaces/` if it is not mounted, in its own session so the daemon's kill of a command's process group spares it. The command's frame then starts in that folder and never holds the token, which a shell's `/proc/<pid>/environ` would keep after `unset`. The mount outlives the command and the daemon. See [storage](storage.md#two-doors-to-the-same-bytes).
 
+## Workspace storage per provider
+
+`bun run local:perf` ends with a table per sandbox provider the local stack runs, from `scripts/local-verify/storage-bench.ts`. Only `machine` runs locally; every other provider needs its cloud account, so it is not in the table. Each row runs `workspace exec` on a fresh workspace:
+
+| Column                | What runs                                                                                                 |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| exec mount p50        | `timing.mountMs` of 10 `true` execs; a machine keeps its mount between commands, so it is near 0          |
+| cold byeol mount      | the mount script every provider runs, on the host, until the folder is mounted                            |
+| 4 KiB create+fsync    | 100 files, each `dd conv=fsync`, timed in the sandbox                                                     |
+| npm ci                | a pinned `typescript`, `kleur` and `ms` lockfile, `--prefer-offline`; `n/a` without npm or the registry   |
+| seen on another mount | ms from an fsync returning in the sandbox until a second mount reads the bytes; 0 when it read them first |
+
+Timings only warn, like the rest of the report. `workspace-durability` in `local:verify` kills a mount the instant its `fsync` returns, 20 times across 4 workspaces, and reads each file back through the API: every byte must be there, since Byeol answers an fsync once its own log is synced.
+
 ## Harness adapters
 
 An agent with `harness` set runs its adapter (Claude Code, Codex, Deep Agents, OpenCode or Pi) inside its first sandbox through `@broods/ai-sdk-sandbox`. Only a persistent `lambda` or `sandbox` qualifies; `src/harness/ai-sdk-harness/sandbox.ts` picks `microvm-harness-driver.ts` or `workdir-harness-driver.ts`. The bridge listens on port 4321.

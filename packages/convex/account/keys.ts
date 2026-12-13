@@ -17,7 +17,7 @@ import {
 } from "../model/accountKeys";
 import { rewrapAccountKey, type WrappedAccountKey } from "../model/envelope";
 
-const wrappedKeyValidator = v.object({
+export const wrappedKeyValidator = v.object({
   keyId: v.string(),
   kekId: v.string(),
   wrappedKey: v.string(),

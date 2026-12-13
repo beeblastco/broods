@@ -214,6 +214,47 @@ test("list-resources filters sandboxes by name prefix and labels and keeps their
   expect(seen).toEqual(["/v1/sandboxes?namePrefix=ci-&label=team%3Dml"]);
 });
 
+test("workspace-files exec posts one call to /v1/exec with every workspace in it", async (): Promise<void> => {
+  const bodies: unknown[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> => {
+    bodies.push({
+      path: `${init.method} ${new URL(url).pathname}`,
+      body: JSON.parse(typeof init.body === "string" ? init.body : "null"),
+    });
+
+    return Response.json({ ok: true, exitCode: 0, stdout: "hi\n" });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const result = await client.callTool({
+      name: "workspace-files",
+      arguments: {
+        action: "exec",
+        command: "cat ref/a > out/b",
+        workspaces: { out: "ws_1", ref: { workspace: "ws_2", readOnly: true } },
+      },
+    });
+
+    expect(resultText(result)).toContain("hi");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(bodies).toEqual([
+    {
+      path: "POST /v1/exec",
+      body: {
+        command: "cat ref/a > out/b",
+        workspaces: { out: "ws_1", ref: { workspace: "ws_2", readOnly: true } },
+      },
+    },
+  ]);
+});
+
 test("allowDestructive registers rotate-secret, delete-project and delete-stage", async (): Promise<void> => {
   const client = await connectWithSecret({
     allowDestructive: true,

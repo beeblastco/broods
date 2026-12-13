@@ -19,6 +19,8 @@ import {
 } from "../model/projectScope";
 import { resolveRequestId, withRequestId } from "../model/requestId";
 import { handleAccountRoute, parseAccountRoute } from "./routes/accounts";
+import { handleSignupRoute, parseSignupRoute } from "./routes/signup";
+import { handleSsoRoute, parseSsoRoute } from "./routes/sso";
 import {
   handleAuditRoute,
   parseAuditRoute,
@@ -64,7 +66,10 @@ import {
   handleWorkspaceCheckpointsRoute,
   type CheckpointRoute,
 } from "./routes/workspaceCheckpoints";
-import { handleWorkspaceConfigRoute } from "./routes/workspaces";
+import {
+  handleWorkspaceConfigRoute,
+  type WorkspaceAction,
+} from "./routes/workspaces";
 
 type ConfigRoute =
   | { kind: "skills"; skillName?: string }
@@ -79,7 +84,11 @@ type ConfigRoute =
     }
   | ({ kind: "workspaceCheckpoints" } & CheckpointRoute)
   | { kind: "crons"; cronId?: string; runs: boolean }
-  | { kind: "workspaces"; workspaceId?: string; undelete?: true }
+  | {
+      kind: "workspaces";
+      workspaceId?: string;
+      action?: WorkspaceAction;
+    }
   | { kind: "sandboxes"; sandboxId?: string }
   | { kind: "sandboxInstances" }
   | { kind: "policies"; policyId?: string }
@@ -128,8 +137,14 @@ async function handleConfigRequest(
       return await handleConnectionsRoute(ctx, req, connectionsPath);
     }
 
+    const signupRoute = parseSignupRoute(pathname);
+    if (signupRoute) return await handleSignupRoute(ctx, req, signupRoute);
+
     const accountRoute = parseAccountRoute(pathname);
     if (accountRoute) return await handleAccountRoute(ctx, req, accountRoute);
+
+    const ssoRoute = parseSsoRoute(pathname);
+    if (ssoRoute) return await handleSsoRoute(ctx, req, ssoRoute);
 
     // No Authorization header: the token in the path is the whole credential.
     const downloadToken = parseDownloadRoute(pathname);
@@ -366,7 +381,7 @@ async function dispatchResourceRoute(
         actor,
         role,
         route.workspaceId,
-        route.undelete,
+        route.action,
       );
     case "sandboxes":
       return await handleSandboxConfigRoute(
@@ -436,6 +451,9 @@ function managesCredentials(method: string, pathname: string): boolean {
       pathname.startsWith("/v1/machines/") ||
       pathname === "/v1/account/assume-role" ||
       pathname.startsWith("/v1/account/connections/") ||
+      pathname === "/v1/account/sso" ||
+      pathname === "/v1/account/claim" ||
+      pathname.startsWith("/v1/account/sso/") ||
       pathname === "/v1/account" ||
       pathname === "/v1/account/keys" ||
       pathname.startsWith("/v1/account/keys/") ||
@@ -604,12 +622,14 @@ function parseWorkspaceRoute(pathname: string): ConfigRoute | null {
       link: links[2],
     };
 
-  const undelete = pathname.match(/^\/v1\/workspaces\/([^/]+)\/undelete$/);
-  if (undelete?.[1])
+  const action = pathname.match(
+    /^\/v1\/workspaces\/([^/]+)\/(undelete|relist)$/,
+  );
+  if (action?.[1] && (action[2] === "undelete" || action[2] === "relist"))
     return {
       kind: "workspaces",
-      workspaceId: decodeURIComponent(undelete[1]),
-      undelete: true,
+      workspaceId: decodeURIComponent(action[1]),
+      action: action[2],
     };
 
   const workspaces = pathname.match(/^\/v1\/workspaces(?:\/([^/]+))?$/);

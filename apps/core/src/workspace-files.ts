@@ -249,7 +249,7 @@ async function byeolFile(
 }
 
 // The account key, a CLI login, or a role allowed `workspaces:*` on this workspace.
-async function callerAuth(
+export async function callerAuth(
   request: Request,
 ): Promise<Extract<AuthContext, { kind: "account" | "role" }> | Response> {
   const headers: Record<string, string> = {};
@@ -299,7 +299,7 @@ async function fileTarget(
 }
 
 // Judged before any 404, so the status never reveals workspaces a role may not touch.
-async function roleRefusal(
+export async function roleRefusal(
   auth: Extract<AuthContext, { kind: "account" | "role" }>,
   method: string,
   workspaceId: string,

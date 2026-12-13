@@ -172,6 +172,66 @@ test("getStorageTrust reads the account's external id and principal", async (): 
   );
 });
 
+test("sso: settings, connections and the portal link hit the account sso paths", async (): Promise<void> => {
+  const sso = {
+    provider: "self-host",
+    defaultRole: "member",
+    groupRules: [],
+    connections: [],
+    workosOrganizationId: null,
+  };
+  const connection = {
+    id: "acme.com",
+    type: "oidc",
+    domain: "acme.com",
+    issuer: "https://idp.acme.com",
+    callbackUrl: "https://dash.acme.com/api/auth/sso/callback/acme.com",
+  };
+  const { client, calls } = mockClient([
+    { status: 200, body: { sso: sso } },
+    { status: 200, body: { sso: sso } },
+    { status: 201, body: { connection: connection } },
+    { status: 404, body: { error: "SSO connection not found" } },
+    { status: 200, body: { url: "https://portal.example.com/x" } },
+  ]);
+  const input = {
+    type: "oidc",
+    domain: "acme.com",
+    issuer: "https://idp.acme.com",
+    clientId: "id",
+    clientSecret: "secret",
+  } as const;
+
+  expect(await client.getSso()).toEqual(sso);
+  expect(await client.updateSso({ groupRules: [] })).toEqual(sso);
+  expect(await client.addSsoConnection(input)).toEqual(connection);
+  expect(await client.removeSsoConnection("acme.com")).toBe(false);
+  expect(await client.ssoPortalLink("dsync")).toBe(
+    "https://portal.example.com/x",
+  );
+  expect(
+    calls.map((call): string => `${call.method} ${new URL(call.url).pathname}`),
+  ).toEqual([
+    "GET /v1/account/sso",
+    "PATCH /v1/account/sso",
+    "POST /v1/account/sso/connections",
+    "DELETE /v1/account/sso/connections/acme.com",
+    "POST /v1/account/sso/portal",
+  ]);
+  expect(calls[1]?.body).toBe(JSON.stringify({ groupRules: [] }));
+  expect(calls[4]?.body).toBe(JSON.stringify({ intent: "dsync" }));
+});
+
+test("removeSsoConnection is true on the 204 a removed connection answers", async (): Promise<void> => {
+  const client = new BroodsAccountClient({
+    baseUrl: "https://gateway.example.com",
+    accountSecret: "secret-1",
+    fetch: async (): Promise<Response> => new Response(null, { status: 204 }),
+  });
+
+  expect(await client.removeSsoConnection("acme.com")).toBe(true);
+});
+
 test("webhookUrl builds the per-account channel path", (): void => {
   const { client } = mockClient([]);
 

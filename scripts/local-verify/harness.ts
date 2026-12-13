@@ -79,6 +79,8 @@ export interface SubagentStartedLog {
 export interface VerifyContext {
   account: BroodsAccountClient;
   accountSecret: string;
+  /** ADMIN_ACCOUNT_SECRET, the stack's break-glass key. */
+  adminSecret: string;
   /** The stack's Byeol server, which holds every workspace. */
   byeol: {
     adminSecret: string;
@@ -88,6 +90,13 @@ export interface VerifyContext {
     url: string;
   };
   client: BroodsClient;
+  /** The stack's MinIO: own buckets, and `legacyBucket` that the cutover import reads. */
+  s3: {
+    endpoint: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    legacyBucket: string;
+  };
   configPlaneUrl: string;
   convex: (args: readonly string[]) => { ok: boolean; output: string };
   /** `convex` without blocking, for a case that serves a fake the backend calls. */
@@ -95,6 +104,8 @@ export interface VerifyContext {
     args: readonly string[],
   ) => Promise<{ ok: boolean; output: string }>;
   coreLogPath: string;
+  /** Where Better Auth sends SSO redirects; the dashboard may not be running. */
+  dashboardUrl: string;
   edgeUrl: string;
   /** The fake GitHub's port and the App credentials Convex holds for it. */
   github: typeof LOCAL_GITHUB_APP & {
@@ -104,6 +115,8 @@ export interface VerifyContext {
     webhookSecret: string;
   };
   hasModelKey: boolean;
+  /** The port the `sso-sign-in` case serves its OIDC identity provider on. */
+  identityProviderPort: number;
   measure: <T>(step: string, fn: () => Promise<T>) => Promise<T>;
   model: SmokeModel;
   runId: string;
@@ -480,6 +493,14 @@ export function startedChildLog(
       record.parentEventId.endsWith(`:${eventKey}`) &&
       matches(record),
   );
+}
+
+/** FUSE and other mounts under `root`, as `mount` lists them. */
+export function mountsUnder(root: string): string[] {
+  return spawnSync("mount", [], { encoding: "utf8" })
+    .stdout.split("\n")
+    .map((line) => line.split(" on ")[1]?.split(" type ")[0] ?? "")
+    .filter((mount) => mount.startsWith(`${root}/`));
 }
 
 // Waits for the mount's daemon to exit before deleting its folder and files, so a late cache

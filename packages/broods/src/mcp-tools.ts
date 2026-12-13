@@ -24,6 +24,11 @@ import {
   type CreateAgentResult,
   type RotateSecretResult,
   type SandboxInstance,
+  type SsoConnection,
+  type SsoSettings,
+  type WorkspaceExecMount,
+  type WorkspaceExecOptions,
+  type WorkspaceExecResult,
   type WorkspaceGrepResult,
 } from "./account.ts";
 import type { CreateCronInput } from "./contracts.ts";
@@ -83,6 +88,8 @@ const SUMMARY_FIELDS: ReadonlySet<string> = new Set([
 
 const READ_ONLY = { readOnlyHint: true };
 const MAX_READ_BYTES = 256 * 1024;
+
+const SSO_ROLE = z.enum(["admin", "member"]);
 
 const CONFIRM_FIELD = z
   .boolean()
@@ -753,7 +760,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "workspace-files",
     {
       description:
-        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to), grep (pattern, a ripgrep regex, on the file server so read-only workspaces too; path is the directory, default the root; globs as rg -g, ignoreCase, contextLines up to 10). Links expire after expiresInSeconds, default a day.",
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to), grep (pattern, a ripgrep regex, on the file server so read-only workspaces too; path is the directory, default the root; globs as rg -g, ignoreCase, contextLines up to 10). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too. exec runs one bash command on a fresh sandbox with this workspace as the working directory (readOnly refuses writes), or with workspaces (a relative path to a workspace id or {workspace, readOnly}) mounted instead, all or none; only workspace writes last, saved before it answers. sandbox picks a sandbox config (default: the deployment's own, no network), network only narrows its egress, listChanges returns the files it changed.",
       inputSchema: {
         action: z.enum([
           "list",
@@ -764,13 +771,44 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "delete",
           "link",
           "upload-link",
+          "mount-token-create",
+          "mount-token-list",
+          "mount-token-revoke",
+          "exec",
+          "relist",
           "grep",
         ]),
-        workspaceId: z.string().min(1),
         pattern: z.string().min(1).optional(),
         globs: z.array(z.string()).max(32).optional(),
         ignoreCase: z.boolean().optional(),
         contextLines: z.number().int().min(0).max(10).optional(),
+        workspaceId: z.string().min(1).optional(),
+        command: z.string().min(1).max(20_000).optional(),
+        workspaces: z
+          .record(
+            z.string(),
+            z.union([
+              z.string().min(1),
+              z.object({
+                workspace: z.string().min(1),
+                readOnly: z.boolean().optional(),
+              }),
+            ]),
+          )
+          .optional(),
+        sandbox: z.string().min(1).optional(),
+        timeoutSeconds: z.number().int().positive().optional(),
+        network: z
+          .object({
+            mode: z.enum(["allow-all", "deny-all", "restricted"]),
+            allowDomains: z.array(z.string()).optional(),
+            allowCidrs: z.array(z.string()).optional(),
+          })
+          .optional(),
+        listChanges: z.boolean().optional(),
+        tokenId: z.string().min(1).optional(),
+        name: z.string().min(1).optional(),
+        readOnly: z.boolean().optional(),
         path: z.string().min(1).optional(),
         paths: z.array(z.string().min(1)).max(2000).optional(),
         content: z.string().optional(),
@@ -791,7 +829,11 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     },
     async (input): Promise<CallToolResult> =>
       await attempt(async (): Promise<unknown> => {
+        if (input.action === "exec") return await workspaceExec(client, input);
         const { workspaceId } = input;
+        if (!workspaceId) throw new Error(`${input.action} needs workspaceId`);
+        if (input.action === "relist")
+          return await client.relistWorkspace(workspaceId);
         if (input.action === "list")
           return await client.listWorkspaceFilesPage(workspaceId, {
             ...(input.prefix ? { prefix: input.prefix } : {}),
@@ -799,6 +841,25 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
             ...(input.limit ? { limit: input.limit } : {}),
             ...(input.cursor ? { cursor: input.cursor } : {}),
           });
+        if (input.action === "mount-token-create")
+          return await client.createWorkspaceMountToken(workspaceId, {
+            ...(input.name ? { name: input.name } : {}),
+            ...(input.readOnly ? { readOnly: true } : {}),
+            ...(input.expiresInSeconds
+              ? { ttlSeconds: input.expiresInSeconds }
+              : {}),
+          });
+        if (input.action === "mount-token-list")
+          return await client.listWorkspaceMountTokens(workspaceId);
+        if (input.action === "mount-token-revoke") {
+          if (!input.tokenId)
+            throw new Error("mount-token-revoke needs tokenId");
+
+          return await client.revokeWorkspaceMountToken(
+            workspaceId,
+            input.tokenId,
+          );
+        }
         if (input.action === "delete") {
           if (!input.paths) throw new Error("delete needs paths");
           assertConfirmed(input.confirm, "Deleted files go to the trash.");
@@ -1176,6 +1237,116 @@ export function registerObservability(
   );
 }
 
+// SSO settings answer only a member's own login, so they are served only beside a stored one.
+export function registerSso(
+  server: McpServer,
+  login: BroodsAccountClient,
+): void {
+  server.registerTool(
+    "get-sso",
+    {
+      description:
+        "The organization's single sign-on: provider (self-host or workos), the default role, group rules and connections with the URL to register at each identity provider.",
+      annotations: READ_ONLY,
+      inputSchema: {},
+    },
+    async (): Promise<CallToolResult> =>
+      await attempt(async (): Promise<SsoSettings> => await login.getSso()),
+  );
+
+  server.registerTool(
+    "update-sso",
+    {
+      description:
+        "Set the role a person gets at their first SSO sign-in, and group rules that also add them to other orgs. groupRules replaces the whole list; pass [] to clear it.",
+      inputSchema: {
+        defaultRole: SSO_ROLE.optional(),
+        groupRules: z
+          .array(
+            z.object({
+              group: z.string().min(1),
+              orgId: z.string().min(1),
+              role: SSO_ROLE,
+            }),
+          )
+          .max(100)
+          .optional(),
+      },
+    },
+    async (patch): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<SsoSettings> => await login.updateSso(patch),
+      ),
+  );
+
+  server.registerTool(
+    "add-sso-connection",
+    {
+      description:
+        "Self-hosted only: connect an OIDC or SAML 2.0 identity provider for one email domain and its subdomains. Returns callbackUrl to register at the provider. The managed service uses get-sso-portal-link instead.",
+      inputSchema: {
+        connection: z.discriminatedUnion("type", [
+          z.object({
+            type: z.literal("oidc"),
+            domain: z.string().min(1),
+            issuer: z.string().min(1),
+            clientId: z.string().min(1),
+            clientSecret: z.string().min(1),
+            discoveryUrl: z.string().min(1).optional(),
+            groupsClaim: z.string().min(1).optional(),
+          }),
+          z.object({
+            type: z.literal("saml"),
+            domain: z.string().min(1),
+            entityId: z.string().min(1),
+            ssoUrl: z.string().min(1),
+            certificate: z.string().min(1).describe("PEM"),
+            groupsAttribute: z.string().min(1).optional(),
+          }),
+        ]),
+      },
+    },
+    async ({ connection }): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<SsoConnection> =>
+          await login.addSsoConnection(connection),
+      ),
+  );
+
+  server.registerTool(
+    "remove-sso-connection",
+    {
+      description:
+        "Remove the SSO connection for a domain (its id). People on that domain can no longer sign in through it. Requires confirm:true.",
+      inputSchema: { id: z.string().min(1), confirm: CONFIRM_FIELD },
+    },
+    async ({ confirm, id }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<{ deleted: boolean }> => {
+        assertConfirmed(
+          confirm,
+          `People on ${id} can no longer sign in through SSO.`,
+        );
+
+        return { deleted: await login.removeSsoConnection(id) };
+      }),
+  );
+
+  server.registerTool(
+    "get-sso-portal-link",
+    {
+      description:
+        "Managed service only: a WorkOS Admin Portal link where an IT admin sets up SSO (sso), directory sync (dsync) or domain verification for the org.",
+      inputSchema: {
+        intent: z.enum(["sso", "dsync", "domain_verification"]).optional(),
+      },
+    },
+    async ({ intent }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<{ url: string }> => ({
+        url: await login.ssoPortalLink(intent ?? "sso"),
+      })),
+  );
+}
+
 function registerResources(
   server: McpServer,
   client: BroodsAccountClient,
@@ -1390,4 +1561,32 @@ function downloadedFile(
       ),
     };
   }
+}
+
+// The workspace-files tool's exec: one workspace as the working directory, or a map of them.
+async function workspaceExec(
+  client: BroodsAccountClient,
+  input: {
+    command?: string;
+    workspaceId?: string;
+    readOnly?: boolean;
+    workspaces?: Record<string, string | WorkspaceExecMount>;
+  } & WorkspaceExecOptions,
+): Promise<WorkspaceExecResult> {
+  const { command, workspaceId, readOnly, workspaces } = input;
+  if (!command) throw new Error("exec needs command");
+  const options = {
+    ...(input.sandbox ? { sandbox: input.sandbox } : {}),
+    ...(input.timeoutSeconds ? { timeoutSeconds: input.timeoutSeconds } : {}),
+    ...(input.network ? { network: input.network } : {}),
+    ...(input.listChanges ? { listChanges: true } : {}),
+  };
+  if (workspaces)
+    return await client.execWorkspaces(command, workspaces, options);
+  if (!workspaceId) throw new Error("exec needs workspaceId or workspaces");
+
+  return await client.execWorkspace(workspaceId, command, {
+    ...options,
+    ...(readOnly ? { readOnly: true } : {}),
+  });
 }

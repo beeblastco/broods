@@ -8,6 +8,7 @@ import type { OrgDangerPanel } from "./components/OrgDangerPanel";
 import type { OrgPoliciesPanel } from "./components/OrgPoliciesPanel";
 import type { PermissionsPanel } from "./components/PermissionsPanel";
 import type { RolesPanel } from "./components/RolesPanel";
+import type { SsoPanel } from "./components/SsoPanel";
 
 export const loadAllowanceUsage = chunk((): Promise<typeof AllowanceUsage> =>
   import("@/app/(main)/[projectId]/dashboard/components/AllowanceUsage").then(
@@ -37,6 +38,10 @@ export const loadApiAccessPanel = chunk((): Promise<typeof ApiAccessPanel> =>
   import("./components/ApiAccessPanel").then((mod) => mod.ApiAccessPanel),
 );
 
+export const loadSsoPanel = chunk((): Promise<typeof SsoPanel> =>
+  import("./components/SsoPanel").then((mod) => mod.SsoPanel),
+);
+
 export const loadOrgDangerPanel = chunk((): Promise<typeof OrgDangerPanel> =>
   import("./components/OrgDangerPanel").then((mod) => mod.OrgDangerPanel),
 );
@@ -50,5 +55,6 @@ export const ORG_PANELS: Partial<
   policies: loadOrgPoliciesPanel,
   permissions: loadPermissionsPanel,
   "api-access": loadApiAccessPanel,
+  sso: loadSsoPanel,
   danger: loadOrgDangerPanel,
 };

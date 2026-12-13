@@ -1,7 +1,7 @@
 import { processEvent } from "@convex-dev/stripe";
 import { httpRouter } from "convex/server";
 import Stripe from "stripe";
-import { components } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { authKit } from "./auth";
 import {
@@ -21,12 +21,23 @@ import {
 import { handle as configHttp } from "./config/http";
 import { cli as githubCli, webhook as githubWebhook } from "./github";
 import { authProvider } from "./model/selfHostAuth";
+import { isSsoAuthPath } from "./model/ssoRules";
 import { reconcileSubscription } from "./stripe";
 
 const http = httpRouter();
 
 // Self-hosted AuthKit holds a placeholder webhook secret anyone could sign with.
 if (authProvider() === "workos") authKit.registerRoutes(http);
+// Self-hosted SSO: the dashboard forwards Better Auth's routes here (`sso/auth.ts`).
+if (authProvider() === "self-host") {
+  for (const method of ["GET", "POST"] as const) {
+    http.route({
+      pathPrefix: "/api/auth/",
+      method: method,
+      handler: httpAction(handleSsoAuth),
+    });
+  }
+}
 
 http.route({
   path: "/stripe/webhook",
@@ -197,6 +208,20 @@ http.route({
 http.route({
   path: "/v1/account/billing",
   method: "GET",
+  handler: configHttp,
+});
+http.route({ path: "/v1/account/signup", method: "POST", handler: configHttp });
+http.route({ path: "/v1/account/claim", method: "POST", handler: configHttp });
+http.route({ path: "/v1/account/sso", method: "GET", handler: configHttp });
+http.route({ path: "/v1/account/sso", method: "PATCH", handler: configHttp });
+http.route({
+  pathPrefix: "/v1/account/sso/",
+  method: "POST",
+  handler: configHttp,
+});
+http.route({
+  pathPrefix: "/v1/account/sso/",
+  method: "DELETE",
   handler: configHttp,
 });
 http.route({
@@ -377,6 +402,29 @@ http.route({ pathPrefix: "/v1/audit/", method: "PUT", handler: configHttp });
 http.route({ pathPrefix: "/v1/audit/", method: "DELETE", handler: configHttp });
 
 export default http;
+
+async function handleSsoAuth(ctx: ActionCtx, req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  if (!isSsoAuthPath(url.pathname)) return new Response(null, { status: 404 });
+  const body = req.method === "GET" ? undefined : await req.text();
+  const result = await ctx.runAction(internal.sso.auth.handle, {
+    method: req.method,
+    path: url.pathname + url.search,
+    headers: [...req.headers].map(([name, value]) => ({
+      name: name,
+      value: value,
+    })),
+    body: body,
+  });
+  const headers = new Headers();
+  for (const header of result.headers)
+    headers.append(header.name, header.value);
+
+  return new Response(result.status === 204 ? null : result.body, {
+    status: result.status,
+    headers: headers,
+  });
+}
 
 async function handleStripeWebhook(
   ctx: ActionCtx,

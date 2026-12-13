@@ -151,7 +151,10 @@ def byeolDiskId (call : Json) : Prog Json := do
 def byeolDisk (call : Json) : Prog Json := do
   let server ← Prog.effect "byeolServer"
   let id ← Prog.effect "byeolDiskId" [Twin.callArg call 0]
-  Prog.effect "new ByeolDisk" [server, id, Twin.callArg call 1]
+  let reattach := Twin.callArg call 1
+  -- A managed disk carries its namespace, for the cutover import at its first create.
+  Prog.effect "new ByeolDisk"
+    [server, id, reattach, if truthy reattach then undef else Twin.callArg call 0]
 
 /-- `settled`: a 2xx passes; a conflict with a message, a busy disk and a file over the API's cap
 are client errors; anything else names the action and status. -/
@@ -496,24 +499,33 @@ def plainKeys (call : Json) : Prog Json := do
   let keys := field (field state "plain") "credentials"
   return if isUndef keys || keys == .null then .null else keys
 
-/-- `plainCredentials`: the store's keys as Byeol's admin API spells them. -/
+/-- `plainCredentials`: one bucket's keys as Byeol's admin API spells them, whichever kind. -/
 def plainCredentials (call : Json) : Prog Json := do
-  let credentials := field (Twin.callArg call 0) "credentials"
+  let credentials := Twin.callArg call 0
+  let spelled (pairs : List (String × Json)) : Json :=
+    Json.mkObj (pairs ++ [("$keys", toJson (pairs.map (·.1)))])
+  if !isUndef (field credentials "serviceAccountKey") then
+    return spelled [("service_account_key", field credentials "serviceAccountKey")]
+  if !isUndef (field credentials "accountKey") then
+    return spelled [("account_key", field credentials "accountKey")]
+  if !isUndef (field credentials "tenantId") then
+    return spelled [("tenant_id", field credentials "tenantId"),
+      ("client_id", field credentials "clientId"), ("client_secret", field credentials "clientSecret")]
   let session := field credentials "sessionToken"
   let expiresAt := field credentials "expiresAt"
   let expires ← if !truthy expiresAt then pure [] else
     match (field expiresAt "$date").getInt? with
     | .ok ms => pure [("expires_at", toJson (ms / 1000))]
     | .error _ => Prog.unsupported "an expiry that is not a whole millisecond"
-  let pairs := [("access_key_id", field credentials "accessKeyId"),
+  return spelled ([("access_key_id", field credentials "accessKeyId"),
     ("secret_access_key", field credentials "secretAccessKey")] ++
-    (if truthy session then [("session_token", session)] else []) ++ expires
-  return Json.mkObj (pairs ++ [("$keys", toJson (pairs.map (·.1)))])
+    (if truthy session then [("session_token", session)] else []) ++ expires)
 
 /-- `plainLocation`: the store a plain disk's keys are for, as Byeol's admin API spells it. -/
 def plainLocation (call : Json) : Prog Json := do
   let store := Twin.callArg call 0
-  let location := Access.Js.stripTrailingSlashes s!"s3://{str (field store "bucket")}/{str (field store "prefix")}"
+  let scheme := if isUndef (field store "scheme") then "s3" else str (field store "scheme")
+  let location := Access.Js.stripTrailingSlashes s!"{scheme}://{str (field store "bucket")}/{str (field store "prefix")}"
   let pairs := [("store", Json.str location)] ++
     (if truthy (field store "region") then [("region", field store "region")] else []) ++
     (if truthy (field store "endpoint") then [("endpoint", field store "endpoint")] else [])
@@ -539,11 +551,16 @@ def attachPlain (call : Json) : Prog Json := do
   let store := Twin.callArg call 0
   let create := !same (Twin.callArg call 1) (.bool false)
   let location ← Prog.effect "plainLocation" [store]
-  let keys ← Prog.effect "plainCredentials" [store]
-  let refresh := stringifyIn (orderedPairs location ++ orderedPairs keys)
-  let refreshed ← send self "PUT" "/credentials" jsonHeaders (some (.str refresh))
+  let credentials := field store "credentials"
+  -- A public bucket has no keys: its status is read instead, so its exclude list stays.
+  let refreshed ← if truthy credentials then do
+      let keys ← Prog.effect "plainCredentials" [credentials]
+      send self "PUT" "/credentials" jsonHeaders
+        (some (.str (stringifyIn (orderedPairs location ++ orderedPairs keys))))
+    else send self "GET" "" [] none
   if status refreshed != 404 then
     settledEffect refreshed "refresh keys"
+    let _ ← Prog.effect "refreshed.body?.cancel"
     return .bool true
   let _ ← Prog.effect "refreshed.body?.cancel"
   if !create then return .bool false
@@ -554,9 +571,12 @@ def attachPlain (call : Json) : Prog Json := do
   let folders ← if base == id then Prog.effect "isolatedFolders" [server, base]
     else pure (toJson ([] : List Json))
   let exclude := if (items folders).isEmpty then [] else [("exclude", folders)]
-  let again ← Prog.effect "plainCredentials" [store]
+  let access ← if truthy credentials then do
+      let again ← Prog.effect "plainCredentials" [credentials]
+      pure [("credentials", again)]
+    else pure [("anonymous", Json.bool true)]
   let body := "{\"plain\":" ++
-    stringifyIn (orderedPairs location ++ exclude ++ [("credentials", again)]) ++
+    stringifyIn (orderedPairs location ++ exclude ++ access) ++
     (if truthy label then s!",\"label\":{label.compress}" else "") ++ "}"
   let created ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
   settledEffect created "create plain disk"

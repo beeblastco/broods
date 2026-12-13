@@ -58,18 +58,22 @@ type BufferedBody =
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
   handleByeolFilesRequest: (request: Request) => Promise<Response>;
+  handleWorkspaceExecRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleSandboxFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
+  handleMountTokensRequest: (request: Request) => Promise<Response>;
   harnessHandler: (
     request: CoreRequest,
     ctx: RequestContext,
   ) => Promise<Response>;
   readiness: () => Promise<Checks>;
   routesToByeolFiles: (pathname: string) => boolean;
+  routesToWorkspaceExec: (pathname: string) => boolean;
   routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToSandboxFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
+  routesToMountTokens: (pathname: string) => boolean;
 }
 
 // Routes by path, never Host: Traefik does not pass the client's Host.
@@ -112,6 +116,18 @@ export function createRoute(
     if (handlers.routesToSandboxFiles(url.pathname)) {
       return withRequestId(
         await handlers.handleSandboxFilesRequest(request),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToMountTokens(url.pathname)) {
+      return withRequestId(
+        await handlers.handleMountTokensRequest(request),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToWorkspaceExec(url.pathname)) {
+      return withRequestId(
+        await handlers.handleWorkspaceExecRequest(request),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -283,6 +299,10 @@ if (import.meta.main) {
     await import("./byeol-files.ts");
   const { handleWorkspaceFilesRequest, routesToWorkspaceFiles } =
     await import("./workspace-files.ts");
+  const { handleWorkspaceExecRequest, routesToWorkspaceExec } =
+    await import("./workspace-exec.ts");
+  const { handleMountTokensRequest, routesToMountTokens } =
+    await import("./workspace-mount-tokens.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
   const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
@@ -297,6 +317,7 @@ if (import.meta.main) {
     await import("./shared/sandbox-snapshot-builds.ts");
   const { isMachineUpgrade, machineWebSocketHandler, upgradeMachineSocket } =
     await import("./harness/sandbox/machine-executor.ts");
+  const { startLegacyImport } = await import("./shared/legacy-import.ts");
 
   requireEnv("SERVICE_AUTH_SECRET");
   requireEnv("STAGE_TICKET_SECRET");
@@ -309,19 +330,24 @@ if (import.meta.main) {
   startSandboxSweeper();
   startSnapshotBuildWatcher();
   startIngressRecovery();
+  startLegacyImport();
 
   const route = createRoute(
     {
       accountHandler: accountHandler,
       handleByeolFilesRequest: handleByeolFilesRequest,
       handleMediaRequest: handleMediaRequest,
+      handleMountTokensRequest: handleMountTokensRequest,
       handleSandboxFilesRequest: handleSandboxFilesRequest,
+      handleWorkspaceExecRequest: handleWorkspaceExecRequest,
       handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
       readiness: coreReadiness,
       routesToByeolFiles: routesToByeolFiles,
       routesToMedia: routesToMedia,
+      routesToMountTokens: routesToMountTokens,
       routesToSandboxFiles: routesToSandboxFiles,
+      routesToWorkspaceExec: routesToWorkspaceExec,
       routesToWorkspaceFiles: routesToWorkspaceFiles,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),

@@ -119,6 +119,26 @@ export const { authKitEvent } = authKit.events({
       },
     );
   },
+  "organization_membership.created": async (ctx, event): Promise<void> => {
+    await ctx.scheduler.runAfter(0, internal.sso.settings.workosMemberAdded, {
+      workosOrganizationId: event.data.organizationId,
+      authId: event.data.userId,
+      attempt: 0,
+    });
+  },
+  "organization_membership.deleted": async (ctx, event): Promise<void> => {
+    await ctx.scheduler.runAfter(0, internal.sso.settings.workosMemberRemoved, {
+      workosOrganizationId: event.data.organizationId,
+      authId: event.data.userId,
+    });
+  },
+  "dsync.user.deleted": async (ctx, event): Promise<void> => {
+    if (!event.data.organizationId || !event.data.email) return;
+    await ctx.scheduler.runAfter(0, internal.sso.settings.workosMemberRemoved, {
+      workosOrganizationId: event.data.organizationId,
+      email: event.data.email,
+    });
+  },
   "session.created": async (): Promise<void> => {},
   "session.revoked": async (): Promise<void> => {},
 });

@@ -32,6 +32,12 @@ export type Plan = Infer<typeof planValidator>;
 // Operator settings on the Convex deployment, unset by default: unset or 0 means uncapped.
 type CountCap = "BROODS_MAX_WORKSPACES" | "BROODS_MAX_RUNNING_SANDBOXES";
 
+// What an account an agent signed up for may hold until a person claims it.
+const UNCLAIMED_CAPS: Record<CountCap, number> = {
+  BROODS_MAX_WORKSPACES: 2,
+  BROODS_MAX_RUNNING_SANDBOXES: 1,
+};
+
 // Hours are at the default size, so a bigger sandbox uses them faster; free ingress is uncapped.
 export interface ResourceCaps {
   sandboxHours: number;
@@ -114,7 +120,11 @@ export async function runningSandboxCapRefusal(
   accountId: Id<"accounts">,
   reservationKey: string | undefined,
 ): Promise<string | null> {
-  const cap = runningSandboxCap();
+  const cap = await accountCountCap(
+    ctx,
+    accountId,
+    "BROODS_MAX_RUNNING_SANDBOXES",
+  );
   if (cap === undefined) return null;
   const nowSeconds = Date.now() / 1000;
   const counted = new Set<string>();
@@ -159,15 +169,25 @@ export async function runningSandboxCapRefusal(
   return null;
 }
 
+// Core asks before each launch only when this is set; agent signups need the per-account check.
 export function runningSandboxCap(): number | undefined {
-  return countCap("BROODS_MAX_RUNNING_SANDBOXES");
+  return (
+    countCap("BROODS_MAX_RUNNING_SANDBOXES") ??
+    (agentSignupEnabled()
+      ? UNCLAIMED_CAPS.BROODS_MAX_RUNNING_SANDBOXES
+      : undefined)
+  );
+}
+
+export function agentSignupEnabled(): boolean {
+  return process.env.BROODS_AGENT_SIGNUP === "true";
 }
 
 export async function assertWorkspaceCap(
   ctx: QueryCtx,
   accountId: Id<"accounts">,
 ): Promise<void> {
-  const cap = countCap("BROODS_MAX_WORKSPACES");
+  const cap = await accountCountCap(ctx, accountId, "BROODS_MAX_WORKSPACES");
   if (cap === undefined) return;
   const existing = await ctx.db
     .query("workspaceConfigs")
@@ -180,6 +200,22 @@ export async function assertWorkspaceCap(
       "plan_limit_exceeded",
     );
   }
+}
+
+// The operator's cap, or the tighter one an unclaimed agent signup lives under.
+async function accountCountCap(
+  ctx: QueryCtx,
+  accountId: Id<"accounts">,
+  name: CountCap,
+): Promise<number | undefined> {
+  const cap = countCap(name);
+  const signup = await ctx.db
+    .query("agentSignups")
+    .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+    .unique();
+  if (!signup || signup.claimedAt !== undefined) return cap;
+
+  return Math.min(cap ?? Infinity, UNCLAIMED_CAPS[name]);
 }
 
 function countCap(name: CountCap): number | undefined {

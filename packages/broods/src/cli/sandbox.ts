@@ -4,6 +4,7 @@ import { accountClient } from "./account.ts";
 import {
   GLOBAL_OPTIONS,
   optionValue,
+  optionValues,
   pickId,
   confirmed,
   printResult,
@@ -30,7 +31,9 @@ agent code declares them and \`broods deploy\` syncs them; these verbs read and
 act on what is deployed.
 
 Sandboxes:
-  list                                   Sandboxes in the account
+  list [--name-prefix <p>] [--label k=v]...
+                                         Sandboxes in the account, those whose name starts with <p>
+                                         and that carry every label given
   get <sandbox>                          One sandbox with its config (secrets redacted)
   delete <sandbox>                       Delete the sandbox record
 
@@ -194,7 +197,17 @@ async function listSandboxes(
   args: string[],
   client: BroodsAccountClient,
 ): Promise<void> {
-  const sandboxes = await client.listSandboxes();
+  const labels: Record<string, string> = {};
+  for (const label of optionValues(args, "--label")) {
+    const at = label.indexOf("=");
+    if (at < 1) throw new Error(`--label takes key=value, not ${label}`);
+    labels[label.slice(0, at)] = label.slice(at + 1);
+  }
+  const namePrefix = optionValue(args, "--name-prefix");
+  const sandboxes = await client.listSandboxes({
+    ...(namePrefix ? { namePrefix: namePrefix } : {}),
+    ...(Object.keys(labels).length > 0 ? { labels: labels } : {}),
+  });
   printResult(
     args,
     { sandboxes: sandboxes },

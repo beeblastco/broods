@@ -31,6 +31,8 @@ import { modelPrices } from "./model-prices.ts";
 import { modelTimeout } from "./model-timeout.ts";
 import { orgSeatBilling } from "./org-seat-billing.ts";
 import { ownBucketSandbox } from "./own-bucket-sandbox.ts";
+import { ownBucketKeys } from "./own-bucket-keys.ts";
+import { legacyImport } from "./legacy-import.ts";
 import { productionRegion } from "./production-region.ts";
 import { projectUsage } from "./project-usage.ts";
 import { providerTools } from "./provider-tools.ts";
@@ -63,9 +65,14 @@ import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
 import { accountKeys } from "./account-keys.ts";
 import { billing } from "./billing.ts";
+import { ssoSignIn } from "./sso-sign-in.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { workspaceStatus } from "./workspace-status.ts";
+import { workspaceDurability } from "./workspace-durability.ts";
 import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
+import { agentSignup } from "./agent-signup.ts";
+import { workspaceExec } from "./workspace-exec.ts";
+import { workspaceMountToken } from "./workspace-mount-token.ts";
 import { workspaceSqliteCase } from "./workspace-sqlite.ts";
 import { workspaceToolsCase } from "./workspace-tools.ts";
 import { sandboxEgress } from "./sandbox-egress.ts";
@@ -105,6 +112,8 @@ export const verifyCases: readonly VerifyCase[] = [
   bashTimeout,
   providerTools,
   ownBucketSandbox,
+  ownBucketKeys,
+  legacyImport,
   snapshotStage,
   browserSandbox,
   mcpCommand,
@@ -147,12 +156,17 @@ export const verifyCases: readonly VerifyCase[] = [
   sandboxInstances,
   sandboxEgress,
   billing,
+  ssoSignIn,
+  agentSignup,
   workspaceFilesApi,
   workspaceGrep,
   workspaceStatus,
+  workspaceDurability,
   countCaps,
   workspaceToolsCase,
   workspaceSqliteCase,
+  workspaceExec,
+  workspaceMountToken,
   workspaceSharedLogs,
   workspaceRevoke,
   workspaceFull,

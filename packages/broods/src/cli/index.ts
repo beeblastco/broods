@@ -135,9 +135,14 @@ import {
   BILLING_HELP,
   KEYS_HELP,
   KEYS_VERBS,
+  SIGNUP_HELP,
+  SSO_HELP,
+  SSO_VERBS,
   accountClient,
   billingCommand,
   keysCommand,
+  signupCommand,
+  ssoCommand,
 } from "./account.ts";
 import {
   COMPLETION_HELP,
@@ -179,7 +184,7 @@ const COMMAND_GROUPS = `Commands
   Ship      deploy  env  stage  github
   Resources workspace  sandbox
   Inspect   agent  runs  trace  audit  usage  whoami
-  Account   login  logout  connect  disconnect  org  project  keys  billing
+  Account   login  logout  signup  connect  disconnect  org  project  keys  billing  sso
   Tools     init  machine  mcp  update  completion`;
 // Verbs shell completion offers after each command; the rest take free arguments.
 const COMMAND_VERBS: Record<string, readonly string[]> = {
@@ -192,6 +197,8 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   org: ["list", "use", "create"],
   project: ["list", "delete"],
   sandbox: SANDBOX_VERBS,
+  signup: ["claim"],
+  sso: SSO_VERBS,
   stage: ["list", "use", "create", "delete"],
   update: UPDATE_VERBS,
   workspace: WORKSPACE_VERBS,
@@ -413,6 +420,8 @@ Only orgs where you are owner or admin can be selected from the CLI.
 
 ${GLOBAL_OPTIONS}`,
   sandbox: SANDBOX_HELP,
+  signup: SIGNUP_HELP,
+  sso: SSO_HELP,
   run: `Usage: broods run <agent> [prompt]
 
 Chats with an agent in a terminal UI (reasoning, tool cards, y/n approvals).
@@ -563,12 +572,16 @@ ${GLOBAL_OPTIONS}`,
 
 async function main(): Promise<void> {
   assertSupportedRuntime();
-  const argv = process.argv.slice(2);
+  const all = process.argv.slice(2);
+  // After `--` comes a command to run elsewhere (`workspace exec`); none of it is ours.
+  const end = all.includes("--") ? all.indexOf("--") : all.length;
+  const argv = all.slice(0, end);
   if (argv.includes("--quiet")) silenceNotices();
   if (argv.includes("--verbose")) traceRequests();
-  const [command, ...args] = argv.filter(
-    (arg): boolean => !GLOBAL_FLAGS.has(arg),
-  );
+  const [command, ...args] = [
+    ...argv.filter((arg): boolean => !GLOBAL_FLAGS.has(arg)),
+    ...all.slice(end),
+  ];
 
   switch (command) {
     case undefined:
@@ -587,7 +600,8 @@ async function main(): Promise<void> {
   assertNoPreRenameConfig(command, args);
 
   const help = COMMAND_HELP[command];
-  if (help && (hasFlag(args, "--help") || hasFlag(args, "-h"))) {
+  const own = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+  if (help && (hasFlag(own, "--help") || hasFlag(own, "-h"))) {
     console.log(renderCommandHelp(command, args));
 
     return;
@@ -689,6 +703,14 @@ async function main(): Promise<void> {
       return;
     case "billing":
       await billingCommand(args);
+
+      return;
+    case "signup":
+      await signupCommand(args);
+
+      return;
+    case "sso":
+      await ssoCommand(args);
 
       return;
     case "machine":

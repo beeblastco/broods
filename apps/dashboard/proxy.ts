@@ -24,6 +24,7 @@ const UNAUTHENTICATED_PATHS = [
   "/auth/key",
   "/auth/sign-in",
   "/auth/session",
+  "/auth/sso/done",
   "/cli-auth/config",
   ...(process.env.NODE_ENV === "development" ? ["/ui-gallery"] : []),
 ];
@@ -62,6 +63,7 @@ async function selfHostProxy(request: NextRequest): Promise<NextResponse> {
   const { pathname, search } = request.nextUrl;
   if (
     UNAUTHENTICATED_PATHS.includes(pathname) ||
+    pathname.startsWith("/api/auth/") ||
     (await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value))
   ) {
     return NextResponse.next({ request: { headers: request.headers } });

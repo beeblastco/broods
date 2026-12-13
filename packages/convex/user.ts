@@ -34,11 +34,19 @@ export const ensureSynced = action({
     if (await authKit.getAuthUser(ctx)) {
       return null;
     }
+    // An SSO sign-in makes its person's row when it lands them; only the admin is seeded here.
+    const selfHosted = identity.issuer === SELF_HOST_ISSUER;
+    if (selfHosted && identity.subject !== SELF_HOST_ADMIN.subject) {
+      return null;
+    }
 
-    const workosUser =
-      identity.issuer === SELF_HOST_ISSUER
-        ? selfHostAdminUser()
-        : await authKit.workos.userManagement.getUser(identity.subject);
+    const workosUser = selfHosted
+      ? selfHostUser({
+          id: SELF_HOST_ADMIN.subject,
+          email: SELF_HOST_ADMIN.email,
+          firstName: SELF_HOST_ADMIN.firstName,
+        })
+      : await authKit.workos.userManagement.getUser(identity.subject);
     await ctx.runMutation(components.workOSAuthKit.lib.onWebhookEvent, {
       event: {
         id: `sync:${workosUser.id}`,
@@ -210,19 +218,22 @@ export const cancelAccountDeletion = internalMutation({
   },
 });
 
-function selfHostAdminUser(): Awaited<
-  ReturnType<typeof authKit.workos.userManagement.getUser>
-> {
+// A self-hosted person in the AuthKit user shape, so `authKit.getAuthUser` reads them as on WorkOS.
+export function selfHostUser(person: {
+  id: string;
+  email: string;
+  firstName: string;
+}): Awaited<ReturnType<typeof authKit.workos.userManagement.getUser>> {
   const now = new Date().toISOString();
 
   return {
     object: "user",
-    id: SELF_HOST_ADMIN.subject,
-    email: SELF_HOST_ADMIN.email,
+    id: person.id,
+    email: person.email,
     emailVerified: true,
     profilePictureUrl: null,
-    name: SELF_HOST_ADMIN.firstName,
-    firstName: SELF_HOST_ADMIN.firstName,
+    name: person.firstName,
+    firstName: person.firstName,
     lastName: null,
     lastSignInAt: null,
     locale: null,

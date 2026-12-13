@@ -21,6 +21,10 @@ const WORKSPACE_DISK_ID = /^(fs-[0-9a-f]{40})(?:-[0-9a-f]{20})?$/;
 // An isolated namespace's suffix is pairs of `<folder>/fs-<hash>`: `agent/…`, `users/…`, an alias.
 const NAMESPACE_SEGMENT = /^fs-[0-9a-f]{40}$/;
 
+// Disks this process found need no import: made without one, or done copying.
+const settledImports = new Set<string>();
+let legacyKeys: LegacyKeys | undefined;
+
 /** Byeol's refusal to delete a folder with entries, as `ByeolDisk.unlink` throws it. */
 export const DIRECTORY_NOT_EMPTY = "directory not empty";
 /** How every refused file call starts, so a shell can answer EACCES. */
@@ -69,6 +73,45 @@ export interface ByeolDiskSummary {
   inStore: boolean;
   /** An own-bucket disk only: changes its bucket does not hold yet. */
   pendingUploads?: number;
+  /** An own-bucket disk only: names that cannot be object keys stay on the disk, at most 1,000. */
+  notMirrored?: ByeolSkipped[];
+  notMirroredCount?: number;
+  /** An own-bucket disk only: keys the files cannot hold stay in the bucket, at most 1,000. */
+  notImported?: ByeolSkipped[];
+  notImportedCount?: number;
+  /** Files copying in from where the workspace kept them before Byeol; unset once none were. */
+  import?: ByeolImportProgress;
+}
+
+/** A key that stays on one side of an own bucket, and why. */
+export interface ByeolSkipped {
+  key: string;
+  reason: string;
+}
+
+/** A disk made over files that lived elsewhere: they show at once and copy in behind. */
+export interface ByeolImportProgress {
+  state: "listing" | "copying" | "complete";
+  files: number;
+  bytes: number;
+  filesDone: number;
+  bytesDone: number;
+  /** Files that cannot be copied, because their object changed or went away since the listing. */
+  errorCount: number;
+  /** RFC 3339, once an operator verified every copy. */
+  verifiedAt?: string;
+  /** Objects an operator deleted from the old place, once that ran. */
+  sourceDeleted?: number;
+}
+
+/** What a verify of a complete import found; `mismatched` lists at most 1,000. */
+export interface ByeolImportReport {
+  verified: boolean;
+  files: number;
+  bytes: number;
+  matched: number;
+  mismatched: ByeolSkipped[];
+  mismatched_count: number;
 }
 
 export interface ByeolDiskListing {
@@ -106,20 +149,30 @@ export interface ByeolWriteOptions {
   ifVersion?: string;
 }
 
-/** Where a plain disk keeps its files, and the short-lived keys Byeol reaches them with. */
+/** Where a plain disk keeps its files, and the keys Byeol reaches them with. */
 export interface ByeolPlainStore {
+  /** `s3` when unset. */
+  scheme?: "s3" | "gs" | "az";
+  /** On `az` the storage account and the container: `account/container`. */
   bucket: string;
   /** Ends in "/", or is empty for the whole bucket. */
   prefix: string;
   region?: string;
   endpoint?: string;
-  credentials: {
-    accessKeyId: string;
-    secretAccessKey: string;
-    sessionToken?: string;
-    expiresAt?: Date;
-  };
+  /** Unset for a public bucket read with none: the disk is then read-only. */
+  credentials?: ByeolPlainCredentials;
 }
+
+export type ByeolPlainCredentials =
+  | {
+      accessKeyId: string;
+      secretAccessKey: string;
+      sessionToken?: string;
+      expiresAt?: Date;
+    }
+  | { serviceAccountKey: string }
+  | { accountKey: string }
+  | { tenantId: string; clientId: string; clientSecret: string };
 
 interface ByeolAppended {
   /** The file's size after the append. */
@@ -135,14 +188,40 @@ interface ByeolDiskStatus {
   revoked?: ByeolRevocation;
   /** Mounts holding a lease on the disk. */
   writers: number;
-  plain?: { credentials: ByeolPlainKeysState; pending: number };
+  plain?: {
+    credentials: ByeolPlainKeysState;
+    pending: number;
+    not_mirrored?: ByeolSkipped[];
+    not_mirrored_count?: number;
+    not_imported?: ByeolSkipped[];
+    not_imported_count?: number;
+  };
+  import?: {
+    store: string;
+    region: string | null;
+    endpoint: string | null;
+    credentials: ByeolPlainKeysState;
+    state: ByeolImportProgress["state"];
+    files: number;
+    bytes: number;
+    files_done: number;
+    bytes_done: number;
+    error_count: number;
+    verified_at?: number;
+    source_deleted?: number;
+  };
 }
 
 interface ByeolPlainKeys {
-  access_key_id: string;
-  secret_access_key: string;
+  access_key_id?: string;
+  secret_access_key?: string;
   session_token?: string;
   expires_at?: number;
+  service_account_key?: string;
+  account_key?: string;
+  tenant_id?: string;
+  client_id?: string;
+  client_secret?: string;
 }
 
 interface ByeolListing {
@@ -238,21 +317,30 @@ export function byeolGrepRequest(
   };
 }
 
+/** Platform keys that read and delete one prefix of the platform bucket, for Byeol alone. */
+export type LegacyKeys = (prefix: string) => Promise<ByeolPlainCredentials>;
+
 /** One disk, reached over the admin API. Paths are relative to its root, no leading slash. */
 export class ByeolDisk {
   readonly id: string;
   readonly #server: ByeolServer;
   readonly #reattach: ((disk: ByeolDisk) => Promise<void>) | undefined;
+  readonly #namespace: string | undefined;
 
-  /** `reattach` hands a plain disk its keys again: Byeol holds them in memory only. */
+  /**
+   * `reattach` hands a plain disk its keys again: Byeol holds them in memory only. A managed
+   * disk with its `namespace` imports that namespace's pre-Byeol files when first made.
+   */
   constructor(
     server: ByeolServer,
     id: string,
     reattach?: (disk: ByeolDisk) => Promise<void>,
+    namespace?: string,
   ) {
     this.id = id;
     this.#server = server;
     this.#reattach = reattach;
+    this.#namespace = namespace;
   }
 
   /** Adds bytes at the file's end under Byeol's commit lock; `create` makes a missing file. */
@@ -471,9 +559,11 @@ export class ByeolDisk {
    * `limits` caps what it holds. Sent again, both replace what the disk had.
    */
   async create(label?: string, limits?: ByeolDiskLimits): Promise<void> {
+    const legacy = await this.#legacyImport();
     const body = {
       ...(label ? { label: label } : {}),
       ...(limits ? { limits: limits } : {}),
+      ...(legacy ? { import: legacy } : {}),
     };
     await settled(
       await this.#call(
@@ -487,6 +577,77 @@ export class ByeolDisk {
     );
   }
 
+  /** Checks every copy of a complete import against its old object; 409 until complete. */
+  async verifyImport(): Promise<ByeolImportReport> {
+    const response = await this.#call("POST", "/import/verify");
+    await settled(response, "verify import");
+
+    return (await response.json()) as ByeolImportReport;
+  }
+
+  /** Deletes an import's old objects once every copy verifies; Byeol refuses it otherwise. */
+  async deleteImportSource(): Promise<number> {
+    const response = await this.#call("POST", "/import/delete-source");
+    if (response.status === 409) {
+      const refusal = (await response.json()) as {
+        error?: string;
+        report?: ByeolImportReport;
+      };
+      throw new ClientError(
+        `${refusal.error ?? "the import does not verify"}: ${refusal.report?.mismatched_count ?? 0} files differ`,
+        "conflict",
+      );
+    }
+    await settled(response, "delete import source");
+
+    return ((await response.json()) as { deleted: number }).deleted;
+  }
+
+  /** Sends an unfinished import fresh platform keys; false when the disk imports nothing. */
+  async refreshImport(): Promise<boolean> {
+    const status = await this.#status();
+    if (!legacyKeys || !status?.import || status.import.state === "complete")
+      return false;
+    const source = status.import;
+    const prefix = new URL(source.store).pathname.replace(/^\//, "");
+    await settled(
+      await this.#send("PUT", "/credentials", {
+        body: JSON.stringify({
+          store: source.store,
+          ...(source.region ? { region: source.region } : {}),
+          ...(source.endpoint ? { endpoint: source.endpoint } : {}),
+          ...plainCredentials(await legacyKeys(`${prefix}/`)),
+        }),
+        headers: JSON_HEADERS,
+      }),
+      "refresh import keys",
+    );
+
+    return true;
+  }
+
+  // A managed workspace kept its files under `<namespace>/` of the platform bucket before Byeol.
+  // Its disk is made over them once; an unfinished copy gets fresh keys whenever Byeol lacks them.
+  async #legacyImport(): Promise<
+    (ReturnType<typeof plainLocation> & { credentials: ByeolPlainKeys }) | null
+  > {
+    if (!legacyKeys || !this.#namespace || settledImports.has(this.id))
+      return null;
+    const status = await this.#status();
+    if (status && (!status.import || status.import.state === "complete")) {
+      settledImports.add(this.id);
+
+      return null;
+    }
+    if (status?.import?.credentials === "valid") return null;
+    const store = legacyStore(this.#namespace);
+
+    return {
+      ...plainLocation(store),
+      credentials: plainCredentials(await legacyKeys(store.prefix)),
+    };
+  }
+
   /**
    * Hands a plain disk fresh keys, naming the store they are for so Byeol refuses keys for
    * another one. A missing disk is made only when `create`; otherwise this answers false.
@@ -498,12 +659,20 @@ export class ByeolDisk {
     label?: string,
   ): Promise<boolean> {
     const location = plainLocation(store);
-    const refreshed = await this.#send("PUT", "/credentials", {
-      body: JSON.stringify({ ...location, ...plainCredentials(store) }),
-      headers: JSON_HEADERS,
-    });
+    const credentials = store.credentials;
+    // A public bucket has no keys to refresh; a PUT on the disk there would reset its exclude.
+    const refreshed = credentials
+      ? await this.#send("PUT", "/credentials", {
+          body: JSON.stringify({
+            ...location,
+            ...plainCredentials(credentials),
+          }),
+          headers: JSON_HEADERS,
+        })
+      : await this.#send("GET", "");
     if (refreshed.status !== 404) {
       await settled(refreshed, "refresh keys");
+      await refreshed.body?.cancel();
 
       return true;
     }
@@ -519,7 +688,9 @@ export class ByeolDisk {
           plain: {
             ...location,
             ...(exclude.length > 0 ? { exclude: exclude } : {}),
-            credentials: plainCredentials(store),
+            ...(credentials
+              ? { credentials: plainCredentials(credentials) }
+              : { anonymous: true }),
           },
           ...(label ? { label: label } : {}),
         }),
@@ -716,16 +887,27 @@ export class ByeolDisk {
   async summary(): Promise<ByeolDiskSummary | null> {
     const status = await this.#status();
 
-    return status
-      ? {
-          bytes: status.bytes,
-          inodes: status.inodes,
-          writers: status.writers,
-          exclusiveWriter: status.lease_holder !== null,
-          inStore: status.in_store,
-          ...(status.plain ? { pendingUploads: status.plain.pending } : {}),
-        }
-      : null;
+    return status ? diskSummary(status) : null;
+  }
+
+  /** Lists an own bucket now and brings in what changed there; null for a missing disk. */
+  async relist(): Promise<ByeolDiskSummary | null> {
+    const response = await this.#call("POST", "/relist");
+    if (response.status === 404) {
+      await response.body?.cancel();
+
+      return null;
+    }
+    if (response.status === 409) {
+      await response.body?.cancel();
+      throw new ClientError(
+        "Only a workspace in your own bucket is listed again: the managed one holds every change already",
+        "conflict",
+      );
+    }
+    await settled(response, "relist");
+
+    return diskSummary((await response.json()) as ByeolDiskStatus);
   }
 
   async writers(): Promise<number> {
@@ -795,7 +977,43 @@ export async function byeolDisk(
   namespace: string,
   reattach?: (disk: ByeolDisk) => Promise<void>,
 ): Promise<ByeolDisk> {
-  return new ByeolDisk(byeolServer(), await byeolDiskId(namespace), reattach);
+  return new ByeolDisk(
+    byeolServer(),
+    await byeolDiskId(namespace),
+    reattach,
+    reattach ? undefined : namespace,
+  );
+}
+
+/**
+ * Turns the cutover import on in this process, which must mint platform keys: on while
+ * `LEGACY_WORKSPACE_BUCKET` names the bucket managed workspaces kept their files in.
+ */
+export function importLegacyFilesWith(keys: LegacyKeys): void {
+  legacyKeys = process.env.LEGACY_WORKSPACE_BUCKET ? keys : undefined;
+}
+
+/** The old bucket's static keys, which a self-hosted deployment gives instead of a role. */
+export function staticPlatformKeys(): ByeolPlainCredentials | undefined {
+  const accessKeyId = process.env.LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY;
+
+  return accessKeyId && secretAccessKey
+    ? { accessKeyId: accessKeyId, secretAccessKey: secretAccessKey }
+    : undefined;
+}
+
+/** Where a managed namespace's files lived before Byeol, in the platform bucket. */
+export function legacyStore(namespace: string): ByeolPlainStore {
+  const region = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
+  const endpoint = process.env.LEGACY_WORKSPACE_BUCKET_ENDPOINT;
+
+  return {
+    bucket: process.env.LEGACY_WORKSPACE_BUCKET ?? "",
+    prefix: `${namespace}/`,
+    ...(region ? { region: region } : {}),
+    ...(endpoint ? { endpoint: endpoint } : {}),
+  };
 }
 
 // Disk ids are 1 to 64 of a-z, 0-9 and "-": the `fs-<hash>` base fits, a suffix is hashed.
@@ -952,9 +1170,59 @@ export function workspaceDiskIds(
   );
 }
 
-function plainCredentials(store: ByeolPlainStore): ByeolPlainKeys {
-  const { accessKeyId, secretAccessKey, sessionToken, expiresAt } =
-    store.credentials;
+function diskSummary(status: ByeolDiskStatus): ByeolDiskSummary {
+  const plain = status.plain;
+  const copy = status.import;
+
+  return {
+    bytes: status.bytes,
+    inodes: status.inodes,
+    writers: status.writers,
+    exclusiveWriter: status.lease_holder !== null,
+    inStore: status.in_store,
+    ...(plain
+      ? {
+          pendingUploads: plain.pending,
+          notMirrored: plain.not_mirrored ?? [],
+          notMirroredCount: plain.not_mirrored_count ?? 0,
+          notImported: plain.not_imported ?? [],
+          notImportedCount: plain.not_imported_count ?? 0,
+        }
+      : {}),
+    // An import of an empty prefix is every disk made while the cutover runs: not news.
+    ...(copy && (copy.files > 0 || copy.state !== "complete")
+      ? {
+          import: {
+            state: copy.state,
+            files: copy.files,
+            bytes: copy.bytes,
+            filesDone: copy.files_done,
+            bytesDone: copy.bytes_done,
+            errorCount: copy.error_count,
+            ...(copy.verified_at
+              ? { verifiedAt: new Date(copy.verified_at * 1000).toISOString() }
+              : {}),
+            ...(copy.source_deleted !== undefined
+              ? { sourceDeleted: copy.source_deleted }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+function plainCredentials(credentials: ByeolPlainCredentials): ByeolPlainKeys {
+  if ("serviceAccountKey" in credentials)
+    return { service_account_key: credentials.serviceAccountKey };
+  if ("accountKey" in credentials)
+    return { account_key: credentials.accountKey };
+  if ("tenantId" in credentials)
+    return {
+      tenant_id: credentials.tenantId,
+      client_id: credentials.clientId,
+      client_secret: credentials.clientSecret,
+    };
+  const { accessKeyId, secretAccessKey, sessionToken, expiresAt } = credentials;
 
   return {
     access_key_id: accessKeyId,
@@ -972,7 +1240,10 @@ function plainLocation(store: ByeolPlainStore): {
   endpoint?: string;
 } {
   return {
-    store: `s3://${store.bucket}/${store.prefix}`.replace(/\/+$/, ""),
+    store: `${store.scheme ?? "s3"}://${store.bucket}/${store.prefix}`.replace(
+      /\/+$/,
+      "",
+    ),
     ...(store.region ? { region: store.region } : {}),
     ...(store.endpoint ? { endpoint: store.endpoint } : {}),
   };

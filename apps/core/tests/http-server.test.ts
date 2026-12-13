@@ -177,6 +177,16 @@ describe("createRoute", () => {
 
           return new Response("sandbox files");
         },
+        handleMountTokensRequest: async () => {
+          calls.push("mount-tokens");
+
+          return new Response("mount-tokens");
+        },
+        handleWorkspaceExecRequest: async () => {
+          calls.push("exec");
+
+          return new Response("exec");
+        },
         handleWorkspaceFilesRequest: async (request) => {
           calls.push(`files ${await request.text()}`);
 
@@ -192,6 +202,8 @@ describe("createRoute", () => {
         routesToByeolFiles: () => false,
         routesToMedia: () => false,
         routesToSandboxFiles: () => false,
+        routesToMountTokens: () => false,
+        routesToWorkspaceExec: () => false,
         routesToWorkspaceFiles: () => false,
         ...overrides,
       },

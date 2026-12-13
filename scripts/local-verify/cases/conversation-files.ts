@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -9,6 +8,7 @@ import {
   OK_AGENT,
   assertStep,
   connectMachine,
+  mountsUnder,
   unmountWorkspace,
   type VerifyContext,
 } from "../harness.ts";
@@ -127,11 +127,4 @@ export async function conversationFiles(context: VerifyContext): Promise<void> {
       anonymous: anonymous,
     }),
   );
-}
-
-function mountsUnder(root: string): string[] {
-  return spawnSync("mount", [], { encoding: "utf8" })
-    .stdout.split("\n")
-    .map((line) => line.split(" on ")[1]?.split(" type ")[0] ?? "")
-    .filter((mount) => mount.startsWith(`${root}/`));
 }

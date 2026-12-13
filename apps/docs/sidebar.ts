@@ -116,6 +116,7 @@ const sidebars: SidebarsConfig = {
         { type: "doc", id: "guides/deploying", label: "Deploying" },
         { type: "doc", id: "guides/github", label: "GitHub" },
         { type: "doc", id: "guides/security", label: "Security and access" },
+        { type: "doc", id: "guides/sso", label: "Single sign-on" },
       ],
     },
     {

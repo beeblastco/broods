@@ -53,6 +53,8 @@ export type { ApiPolicyAction };
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
 const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+// The longest default command timeout of any provider; the server answers for a shorter one.
+const EXEC_DEFAULT_SECONDS = 300;
 
 type FileBody = NonNullable<RequestInit["body"]>;
 
@@ -171,6 +173,67 @@ export interface WorkspaceDeleteResult {
   path: string;
   deleted: boolean;
   error?: string;
+}
+
+export interface WorkspaceExecMount {
+  workspace: string;
+  /** Mounted read-only: a write fails with EROFS. */
+  readOnly?: boolean;
+}
+
+export interface WorkspaceExecOptions {
+  /** A sandbox config id to run on; by default the deployment's own provider, egress denied. */
+  sandbox?: string;
+  timeoutSeconds?: number;
+  outputLimitBytes?: number;
+  /** Narrows the sandbox's egress for this call; it can never open more than the config. */
+  network?: {
+    mode: "allow-all" | "deny-all" | "restricted";
+    allowDomains?: string[];
+    allowCidrs?: string[];
+  };
+  /** Lists the files the command created or changed, up to 200. */
+  listChanges?: boolean;
+}
+
+export interface WorkspaceExecResult {
+  ok: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  truncated: boolean;
+  provider: string;
+  changedPaths?: string[];
+  timing: { totalMs: number; mountMs?: number; commandMs?: number };
+}
+
+export interface WorkspaceMountToken {
+  tokenId: string;
+  name: string;
+  readOnly: boolean;
+  status: "active" | "expired" | "revoked";
+  expiresAt: number;
+  createdAt: number;
+  revokedAt?: number;
+}
+
+/** The token is shown once; `server` and `tls` are what `byeol mount` dials. */
+export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
+  token: string;
+  server: string;
+  tls: boolean;
+}
+
+export interface AgentSignup {
+  accountId: string;
+  /** The account key, shown once. */
+  secret: string;
+  /** For a person to run `broods signup claim <code>` under their own login. */
+  claimCode: string;
+  /** Unix ms; the account is disabled then unless claimed. */
+  expiresAt: number;
+  claim: string;
 }
 
 export interface WorkspaceCheckpoint {
@@ -478,10 +541,6 @@ export interface RotateSecretResult {
   secret: string;
 }
 
-/**
- * `externalId` is per account and sent on every AssumeRole; it is never set in config.
- * `principalArn` and `trustPolicy` are absent on a deployment with no AWS.
- */
 /** The owner's own login sees the seat pool; any other caller sees only the plan's status. */
 export type AccountBilling =
   | {
@@ -497,11 +556,79 @@ export type AccountBilling =
     }
   | { kind: "member"; status: string | null };
 
+/**
+ * `externalId` is per account and sent on every AssumeRole; it is never set in config.
+ * `principalArn` and `trustPolicy` are absent on a deployment with no AWS.
+ */
 export interface StorageTrust {
   externalId: string;
   principalArn?: string;
   trustPolicy?: string;
 }
+
+export type SsoRole = "admin" | "member";
+
+/** A person in `group` at their first SSO sign-in also joins `orgId` with `role`. */
+export interface SsoGroupRule {
+  group: string;
+  orgId: string;
+  role: SsoRole;
+}
+
+/**
+ * One identity provider for one email domain and its subdomains. Register `callbackUrl` at the
+ * provider: the OIDC redirect URI or the SAML ACS URL. `metadataUrl` is the SAML SP metadata
+ * and entity id. The client secret is never returned.
+ */
+export interface SsoConnection {
+  id: string;
+  type: "oidc" | "saml";
+  domain: string;
+  issuer: string;
+  callbackUrl: string;
+  metadataUrl?: string;
+}
+
+/** Self-hosted only. `groupsClaim` and `groupsAttribute` default to `groups`. */
+export type SsoConnectionInput =
+  | {
+      type: "oidc";
+      domain: string;
+      issuer: string;
+      clientId: string;
+      clientSecret: string;
+      discoveryUrl?: string;
+      groupsClaim?: string;
+    }
+  | {
+      type: "saml";
+      domain: string;
+      entityId: string;
+      ssoUrl: string;
+      /** PEM. */
+      certificate: string;
+      groupsAttribute?: string;
+    };
+
+/**
+ * Who joins the org through SSO. `self-host` signs in through the org's own connections;
+ * `workos` is the managed service, set up through the WorkOS Admin Portal.
+ */
+export interface SsoSettings {
+  provider: "self-host" | "workos";
+  defaultRole: SsoRole;
+  groupRules: Array<SsoGroupRule & { orgName: string }>;
+  connections: SsoConnection[];
+  workosOrganizationId: string | null;
+}
+
+/** `groupRules` replaces the whole list. */
+export interface SsoSettingsPatch {
+  defaultRole?: SsoRole;
+  groupRules?: SsoGroupRule[];
+}
+
+export type SsoPortalIntent = "sso" | "dsync" | "domain_verification";
 
 export interface DeleteAccountResult {
   deleted: boolean;
@@ -871,6 +998,72 @@ export class BroodsAccountClient {
       throw new BroodsAccountApiError("GET", path, 404, "No organization");
 
     return result.billing;
+  }
+
+  /** Needs a member's own `broods login` with members:write, never a key or a role. */
+  async getSso(): Promise<SsoSettings> {
+    const path = "/v1/account/sso";
+    const result = await this.request<{ sso: SsoSettings }>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "No organization");
+
+    return result.sso;
+  }
+
+  /** `groupRules` replaces the whole list. */
+  async updateSso(patch: SsoSettingsPatch): Promise<SsoSettings> {
+    const path = "/v1/account/sso";
+    const result = await this.request<{ sso: SsoSettings }>(
+      "PATCH",
+      path,
+      patch,
+    );
+    if (!result)
+      throw new BroodsAccountApiError("PATCH", path, 404, "No organization");
+
+    return result.sso;
+  }
+
+  /** Self-hosted only; the managed service answers 400 and sets SSO up through `ssoPortalLink`. */
+  async addSsoConnection(input: SsoConnectionInput): Promise<SsoConnection> {
+    const path = "/v1/account/sso/connections";
+    const result = await this.request<{ connection: SsoConnection }>(
+      "POST",
+      path,
+      input,
+    );
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "No organization");
+
+    return result.connection;
+  }
+
+  /** `id` is the connection's domain. False when there was no such connection. */
+  async removeSsoConnection(id: string): Promise<boolean> {
+    const path = `/v1/account/sso/connections/${encodeURIComponent(id)}`;
+    const response = await this.send("DELETE", path);
+    if (response.status === 404) return false;
+    if (!response.ok)
+      throw new BroodsAccountApiError(
+        "DELETE",
+        path,
+        response.status,
+        await response.text(),
+      );
+
+    return true;
+  }
+
+  /** A WorkOS Admin Portal link for the org, on the managed service only. */
+  async ssoPortalLink(intent: SsoPortalIntent): Promise<string> {
+    const path = "/v1/account/sso/portal";
+    const result = await this.request<{ url: string }>("POST", path, {
+      intent: intent,
+    });
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "No organization");
+
+    return result.url;
   }
 
   async getStorageTrust(): Promise<StorageTrust> {
@@ -1311,6 +1504,19 @@ export class BroodsAccountClient {
     return result?.deleted ?? false;
   }
 
+  /**
+   * Lists an own-bucket workspace's bucket now, instead of at its next 5-minute listing, and
+   * answers it with its disk status. 409 for a managed workspace, which holds every change.
+   */
+  async relistWorkspace(workspaceId: string): Promise<AccountWorkspace> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/relist`;
+    const result = await this.request<AccountWorkspace>("POST", path);
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return result;
+  }
+
   /** Brings a workspace back from the trash with its files; 409 when its name is taken. */
   async undeleteWorkspace(workspaceId: string): Promise<AccountWorkspace> {
     const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/undelete`;
@@ -1491,6 +1697,104 @@ export class BroodsAccountClient {
     );
 
     return result?.url ?? null;
+  }
+
+  /**
+   * Runs one command on a fresh sandbox with the workspace mounted as its working directory.
+   * Its writes are saved before this returns, so the next call reads them.
+   */
+  async execWorkspace(
+    workspaceId: string,
+    command: string,
+    options: WorkspaceExecOptions & { readOnly?: boolean } = {},
+  ): Promise<WorkspaceExecResult> {
+    const { readOnly, ...rest } = options;
+
+    return await this.postExec({
+      command: command,
+      workspace: workspaceId,
+      ...(readOnly ? { readOnly: true } : {}),
+      ...rest,
+    });
+  }
+
+  /**
+   * `execWorkspace` with several workspaces, each mounted at its key under the working
+   * directory. Every one mounts or none do.
+   */
+  async execWorkspaces(
+    command: string,
+    workspaces: Record<string, string | WorkspaceExecMount>,
+    options: WorkspaceExecOptions = {},
+  ): Promise<WorkspaceExecResult> {
+    return await this.postExec({
+      command: command,
+      workspaces: workspaces,
+      ...options,
+    });
+  }
+
+  /** Makes the agent's own org this login's; it then lives on without the signup caps. */
+  async claimAgentSignup(
+    code: string,
+  ): Promise<{ orgId: string; name: string }> {
+    const result = await this.request<{ orgId: string; name: string }>(
+      "POST",
+      "/v1/account/claim",
+      { code: code },
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        "/v1/account/claim",
+        404,
+        "Claim code not found",
+      );
+
+    return result;
+  }
+
+  /**
+   * A token that mounts the workspace from any machine with `byeol mount`, read-write or
+   * read-only, for up to 24 hours (the default). Off unless the deployment opens its mount
+   * address to outside clients.
+   */
+  async createWorkspaceMountToken(
+    workspaceId: string,
+    options: { name?: string; readOnly?: boolean; ttlSeconds?: number } = {},
+  ): Promise<CreatedWorkspaceMountToken> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens`;
+    const created = await this.request<CreatedWorkspaceMountToken>(
+      "POST",
+      path,
+      options,
+    );
+    if (!created)
+      throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return created;
+  }
+
+  async listWorkspaceMountTokens(
+    workspaceId: string,
+  ): Promise<WorkspaceMountToken[]> {
+    const result = await this.request<{ tokens: WorkspaceMountToken[] }>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens`,
+    );
+
+    return result?.tokens ?? [];
+  }
+
+  /** Ends the token's mounts within seconds and refuses it from then on. Null when unknown. */
+  async revokeWorkspaceMountToken(
+    workspaceId: string,
+    tokenId: string,
+  ): Promise<WorkspaceMountToken | null> {
+    return await this.request<WorkspaceMountToken>(
+      "DELETE",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens/${encodeURIComponent(tokenId)}`,
+    );
   }
 
   /**
@@ -2410,6 +2714,42 @@ export class BroodsAccountClient {
     return result;
   }
 
+  // Waits past the command's own timeout: the default request timeout would cut a long command.
+  private async postExec(
+    body: WorkspaceExecOptions & {
+      command: string;
+      workspace?: string;
+      readOnly?: boolean;
+      workspaces?: Record<string, string | WorkspaceExecMount>;
+    },
+  ): Promise<WorkspaceExecResult> {
+    const response = await sendWithRetry(
+      this.fetchImpl,
+      `${this.baseUrl}/v1/exec`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.bearerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      },
+      {
+        ...this.transport,
+        timeoutMs: ((body.timeoutSeconds ?? EXEC_DEFAULT_SECONDS) + 120) * 1000,
+      },
+    );
+    if (!response.ok)
+      throw new BroodsAccountApiError(
+        "POST",
+        "/v1/exec",
+        response.status,
+        await response.text(),
+      );
+
+    return (await response.json()) as WorkspaceExecResult;
+  }
+
   private async request<T>(
     method: string,
     path: string,
@@ -2453,6 +2793,38 @@ export class BroodsAccountClient {
       this.transport,
     );
   }
+}
+
+/**
+ * An agent signs itself up, with no credential: it gets an account key for a capped account
+ * (two workspaces, one running sandbox) and a claim code. A person claims it with
+ * `broods signup claim <code>` before `expiresAt`, or the account is disabled.
+ */
+export async function signupAgent(
+  options: { baseUrl?: string; name?: string; fetch?: typeof fetch } = {},
+): Promise<AgentSignup> {
+  const baseUrl = (
+    options.baseUrl ??
+    envVar("BROODS_BASE_URL") ??
+    DEFAULT_ACCOUNT_BASE_URL
+  ).replace(/\/+$/, "");
+  const response = await (options.fetch ?? fetch)(
+    `${baseUrl}/v1/account/signup`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options.name ? { name: options.name } : {}),
+    },
+  );
+  if (!response.ok)
+    throw new BroodsAccountApiError(
+      "POST",
+      "/v1/account/signup",
+      response.status,
+      await response.text(),
+    );
+
+  return (await response.json()) as AgentSignup;
 }
 
 // Lazy: the socket client reaches Node-only config, and this entry also loads on edge runtimes.

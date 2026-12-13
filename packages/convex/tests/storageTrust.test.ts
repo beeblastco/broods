@@ -20,6 +20,7 @@ vi.mock("../model/aws", () => ({
     sessionToken: "token",
   })),
   s3Client: vi.fn(),
+  platformBucketKeys: vi.fn(),
 }));
 // The own bucket is a plain Byeol disk: every call to the server answers empty.
 vi.stubGlobal(

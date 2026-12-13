@@ -8,16 +8,15 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { loadValuesForAccount } from "../account/envVars";
 import { ACCOUNT_ENV_REF_PATTERN } from "../model/envRefs";
 import { loadEnvironmentVariableValues } from "../model/environmentValues";
-import {
-  createR2Credentials,
-  type R2Credentials,
-} from "../model/r2Credentials";
+import { createR2Credentials } from "../model/r2Credentials";
 import {
   WORKSPACE_TRASH_MS,
   normalizeWorkspaceConfig,
   normalizeWorkspacePrefix,
   workspaceEnvRefFields,
   workspaceStorageOwnAuth,
+  workspaceStorageSecretRefs,
+  type WorkspaceBucketKeys,
   type WorkspaceConfig,
 } from "../model/workspaceRules";
 import { workspaceConfigsFields, paginationCursorFields } from "../schema";
@@ -115,6 +114,7 @@ export const listIdsPage = internalQuery({
       v.object({
         accountId: v.id("accounts"),
         workspaceId: v.id("workspaceConfigs"),
+        managed: v.boolean(),
       }),
     ),
     isDone: v.boolean(),
@@ -124,7 +124,11 @@ export const listIdsPage = internalQuery({
     ctx,
     args,
   ): Promise<{
-    page: { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> }[];
+    page: {
+      accountId: Id<"accounts">;
+      workspaceId: Id<"workspaceConfigs">;
+      managed: boolean;
+    }[];
     isDone: boolean;
     continueCursor: string;
   }> => {
@@ -136,6 +140,7 @@ export const listIdsPage = internalQuery({
       page: result.page.map((doc) => ({
         accountId: doc.accountId,
         workspaceId: doc._id,
+        managed: managedStorage(doc.config),
       })),
       isDone: result.isDone,
       continueCursor: result.continueCursor,
@@ -357,63 +362,102 @@ export const expireTrashed = internalMutation({
   },
 });
 
-// Minted here because only Convex can decrypt the env vars the R2 keys reference.
-// A mutation, not a query: a cached query result would hand back expired credentials.
-export const r2Credentials = internalMutation({
+// Here because only Convex can decrypt the env vars an own bucket's keys reference. R2 keys
+// become temporary ones for `prefix`. A mutation: a cached query would hand back expired keys.
+export const bucketCredentials = internalMutation({
   args: {
     accountId: v.string(),
     workspaceId: v.string(),
     prefix: v.string(),
   },
-  returns: v.object({
-    accessKeyId: v.string(),
-    secretAccessKey: v.string(),
-    sessionToken: v.string(),
-    expiration: v.string(),
-  }),
-  handler: async (ctx, args): Promise<R2Credentials> => {
+  returns: v.union(
+    v.object({
+      accessKeyId: v.string(),
+      secretAccessKey: v.string(),
+      sessionToken: v.optional(v.string()),
+      expiration: v.optional(v.string()),
+    }),
+    v.object({ serviceAccountKey: v.string() }),
+    v.object({ accountKey: v.string() }),
+    v.object({
+      tenantId: v.string(),
+      clientId: v.string(),
+      clientSecret: v.string(),
+    }),
+  ),
+  handler: async (ctx, args): Promise<WorkspaceBucketKeys> => {
     const id = ctx.db.normalizeId("workspaceConfigs", args.workspaceId);
     const workspace = id ? await ctx.db.get(id) : null;
     if (!workspace || workspace.accountId !== args.accountId)
       throw new Error("Workspace not found");
     const storage = normalizeWorkspaceConfig(workspace.config).storage;
     const auth = workspaceStorageOwnAuth(storage);
-    if (auth?.type !== "r2" || !storage.bucket || !storage.endpoint)
-      throw new Error("Workspace storage is not an R2 bucket");
+    const references = workspaceStorageSecretRefs(auth);
+    if (!auth || !storage.bucket || references.length === 0)
+      throw new Error("Workspace storage has no keys of its own");
     const base = normalizeWorkspacePrefix(storage.prefix);
     if (!args.prefix.startsWith(base))
-      throw new Error("R2 credential prefix is outside the workspace prefix");
-    // Normalization keeps both keys one `${NAME}` ref each.
-    const refName = (reference: string): string => {
+      throw new Error("Credential prefix is outside the workspace prefix");
+    // Normalization keeps each key one `${NAME}` ref.
+    const names = references.map((reference): string => {
       const name = ACCOUNT_ENV_REF_PATTERN.exec(reference)?.[1];
-      if (!name) throw new Error("R2 workspace key is not an env reference");
+      if (!name) throw new Error("Workspace key is not an env reference");
 
       return name;
-    };
-    const accessKeyName = refName(auth.accessKeyId);
-    const secretName = refName(auth.secretAccessKey);
-    const names = [...new Set([accessKeyName, secretName])];
+    });
     const { projectId, stageId } = workspace;
     const values =
       projectId && stageId
-        ? await loadEnvironmentVariableValues(ctx, projectId, stageId, names)
-        : await loadValuesForAccount(ctx, workspace.accountId, names);
-    const resolve = (name: string): string => {
+        ? await loadEnvironmentVariableValues(ctx, projectId, stageId, [
+            ...new Set(names),
+          ])
+        : await loadValuesForAccount(ctx, workspace.accountId, [
+            ...new Set(names),
+          ]);
+    const [first, second] = names.map((name): string => {
       const value = values[name];
       if (!value)
         throw new ClientError(
-          `R2 workspace credential \${${name}} has no value; set it with ${projectId && stageId ? "broods env set" : "PUT /v1/env"}`,
+          `Workspace storage credential \${${name}} has no value; set it with ${projectId && stageId ? "broods env set" : "PUT /v1/env"}`,
         );
 
       return value;
-    };
-
-    return await createR2Credentials({
-      endpoint: storage.endpoint,
-      bucket: storage.bucket,
-      prefix: args.prefix,
-      accessKeyId: resolve(accessKeyName),
-      secretAccessKey: resolve(secretName),
     });
+    switch (auth.type) {
+      case "r2":
+        if (!storage.endpoint)
+          throw new Error("Workspace storage is not an R2 bucket");
+
+        return await createR2Credentials({
+          endpoint: storage.endpoint,
+          bucket: storage.bucket,
+          prefix: args.prefix,
+          accessKeyId: first!,
+          secretAccessKey: second!,
+        });
+      case "keys":
+        return { accessKeyId: first!, secretAccessKey: second! };
+      case "gcs":
+        return { serviceAccountKey: first! };
+      case "azure":
+        return "accountKey" in auth
+          ? { accountKey: first! }
+          : {
+              tenantId: auth.tenantId,
+              clientId: auth.clientId,
+              clientSecret: first!,
+            };
+      default:
+        throw new Error("Workspace storage has no keys of its own");
+    }
   },
 });
+
+// A row that breaks the storage rule reads as not managed, so nothing makes it a managed disk.
+function managedStorage(config: unknown): boolean {
+  try {
+    return !normalizeWorkspaceConfig(config).storage.bucket;
+  } catch {
+    return false;
+  }
+}

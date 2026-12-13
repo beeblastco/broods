@@ -37,3 +37,5 @@ packages/convex/model/userToken.ts	protocol	open	Spec.Access.userOwns; embeddabl
 packages/convex/model/observabilityTicket.ts	protocol	open			Signed ticket for read-only agent logs. Not modelled yet.
 apps/core/src/workspace-files.ts	decision	open			Raw workspace file routes and link redemption streamed to Byeol; no model yet, covered by local-verify workspaceFilesApi and http-server routing tests.
 apps/core/src/shared/cli-login.ts	decision	open			A broods login resolved for core sandbox and raw file routes, read-only once observed; no model yet, covered by local-verify billing.
+apps/core/src/workspace-exec.ts	decision	open			One command on a fresh sandbox with workspaces mounted, all or none, read-only by token; no model yet, covered by local-verify workspaceExec.
+apps/core/src/workspace-mount-tokens.ts	decision	open			Mount tokens for one workspace minted, listed and revoked by session; no model yet, covered by local-verify workspaceMountToken and convex workspaceMountTokens tests.

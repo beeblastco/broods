@@ -1,4 +1,3 @@
-import type { ToolExecutionOptions } from "ai";
 import {
   aiSdkTools,
   workspaceTools,
@@ -22,9 +21,11 @@ export async function workspaceToolsCase(
     ): Promise<unknown> => {
       const execute = tools[name]?.execute;
       if (!execute) throw new Error(`no ${name} tool`);
-      const options: ToolExecutionOptions = {
+      // Typed off the tool itself: `ai` resolves only from packages/broods.
+      const options: Parameters<typeof execute>[1] = {
         toolCallId: `${name}-${context.runId}`,
         messages: [],
+        context: {},
       };
 
       return await execute(input, options);

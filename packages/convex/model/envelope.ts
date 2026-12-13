@@ -103,6 +103,13 @@ export const ENVELOPE_COLUMNS = [
     iv: "secretIv",
     tag: "secretTag",
   },
+  {
+    table: "ssoSecrets",
+    scope: "ssoSecrets:encryptedSecret",
+    ciphertext: "encryptedSecret",
+    iv: "secretIv",
+    tag: "secretTag",
+  },
 ] as const;
 
 export const ENVELOPE_TABLES = [

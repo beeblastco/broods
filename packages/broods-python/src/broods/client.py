@@ -125,6 +125,10 @@ class Broods:
         """One workspace with its disk status, or None."""
         return self._call(ops.get_workspace(workspace_id=workspace_id))
 
+    def relist_workspace(self, workspace_id: str) -> AccountWorkspace:
+        """List an own-bucket workspace's bucket now and answer it with its disk status."""
+        return self._call(ops.relist_workspace(workspace_id=workspace_id))
+
     def update_workspace(self, workspace_id: str, patch: UpdateWorkspaceInput) -> AccountWorkspace | None:
         """Change a workspace's name, description or config."""
         return self._call(ops.update_workspace(workspace_id=workspace_id, patch=patch))
@@ -606,6 +610,10 @@ class AsyncBroods:
     async def get_workspace(self, workspace_id: str) -> AccountWorkspace | None:
         """One workspace with its disk status, or None."""
         return await self._call(ops.get_workspace(workspace_id=workspace_id))
+
+    async def relist_workspace(self, workspace_id: str) -> AccountWorkspace:
+        """List an own-bucket workspace's bucket now and answer it with its disk status."""
+        return await self._call(ops.relist_workspace(workspace_id=workspace_id))
 
     async def update_workspace(self, workspace_id: str, patch: UpdateWorkspaceInput) -> AccountWorkspace | None:
         """Change a workspace's name, description or config."""

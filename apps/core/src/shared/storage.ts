@@ -6,6 +6,7 @@ import type { ConnectionType } from "@broods/convex/model/connections";
 import type { EncryptedBlob } from "@broods/convex/model/envelope";
 import type { UsageQuantities } from "@broods/convex/model/pricing";
 import type { R2Credentials } from "@broods/convex/model/r2Credentials";
+import type { WorkspaceBucketKeys } from "@broods/convex/model/workspaceRules";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import type { AccountRecord, CreateAccountInput } from "./domain/accounts.ts";
 import type { PolicyRecord } from "./domain/policy.ts";
@@ -214,6 +215,12 @@ interface WorkspaceConfigStore {
     workspaceId: string,
     prefix: string,
   ): Promise<R2Credentials>;
+  /** An own bucket's keys for `prefix`: R2's minted, the other kinds as the account stored them. */
+  mintBucketCredentials(
+    accountId: string,
+    workspaceId: string,
+    prefix: string,
+  ): Promise<WorkspaceBucketKeys>;
   removeAllForAccount(accountId: string): Promise<number>;
 }
 

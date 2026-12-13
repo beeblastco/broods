@@ -615,9 +615,29 @@ const workspaceConfigs: Storage["workspaceConfigs"] = {
     return externalId;
   },
   mintR2Credentials: async function (accountId, workspaceId, prefix) {
+    const minted = await workspaceConfigs.mintBucketCredentials(
+      accountId,
+      workspaceId,
+      prefix,
+    );
+    if (
+      !("sessionToken" in minted) ||
+      !minted.sessionToken ||
+      !minted.expiration
+    )
+      throw new Error("Workspace storage is not an R2 bucket");
+
+    return {
+      accessKeyId: minted.accessKeyId,
+      secretAccessKey: minted.secretAccessKey,
+      sessionToken: minted.sessionToken,
+      expiration: minted.expiration,
+    };
+  },
+  mintBucketCredentials: async function (accountId, workspaceId, prefix) {
     // Off the FIFO too: a mint writes nothing shared.
     return await adminMutation(
-      internal.workspace.configs.r2Credentials,
+      internal.workspace.configs.bucketCredentials,
       { accountId: accountId, workspaceId: workspaceId, prefix: prefix },
       { skipQueue: true },
     );

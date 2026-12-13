@@ -455,6 +455,49 @@ export const orgMembersFields = {
   createdAt: v.number(),
 };
 
+export const ssoRoleValidator = v.union(
+  v.literal("admin"),
+  v.literal("member"),
+);
+
+// One row per org that set SSO up. `groupRules` land a person in `orgId` when the identity
+// provider puts them in `group`; the managed service links a WorkOS organization instead.
+export const orgSsoFields = {
+  orgId: v.id("orgs"),
+  defaultRole: ssoRoleValidator,
+  groupRules: v.array(
+    v.object({
+      group: v.string(),
+      orgId: v.id("orgs"),
+      role: ssoRoleValidator,
+    }),
+  ),
+  workosOrganizationId: v.optional(v.string()),
+  updatedAt: v.number(),
+};
+
+// An OIDC client secret, sealed under the org's account key; only the SSO action opens it.
+export const ssoSecretsFields = {
+  accountId: v.id("accounts"),
+  providerId: v.string(),
+  encryptedSecret: v.string(),
+  secretIv: v.string(),
+  secretTag: v.string(),
+  updatedAt: v.number(),
+};
+
+// An account an agent signed up for itself, until a person claims it. Only the claim code's
+// hash is kept; `sourceKey` buckets the caller's address for the signup rate limit.
+export const agentSignupsFields = {
+  accountId: v.id("accounts"),
+  orgId: v.id("orgs"),
+  claimHash: v.string(),
+  sourceKey: v.string(),
+  createdAt: v.number(),
+  expiresAt: v.number(),
+  claimedAt: v.optional(v.number()),
+};
+
 // `userId` is set once the email has an account; until then the invitation waits on `email`.
 export const orgInvitationsFields = {
   orgId: v.id("orgs"),
@@ -872,6 +915,7 @@ export const auditResourceKindValidator = v.union(
   v.literal("run"),
   v.literal("tool"),
   v.literal("auditSink"),
+  v.literal("sso"),
   v.literal("unknown"),
 );
 
@@ -976,6 +1020,19 @@ export const workspaceDownloadTokensFields = {
   tokenHash: v.string(),
   expiresAt: v.number(),
   createdAt: v.number(),
+};
+
+// A token to mount a workspace from outside Broods. Only its session (`sub`) is kept, never the
+// token: revoking ends that session's mounts on Byeol.
+export const workspaceMountTokensFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  name: v.string(),
+  sub: v.string(),
+  readOnly: v.boolean(),
+  expiresAt: v.number(),
+  createdAt: v.number(),
+  revokedAt: v.optional(v.number()),
 };
 
 export const runtimeConversationEventsFields = {
@@ -1578,6 +1635,17 @@ export default defineSchema({
   orgMembers: defineTable(orgMembersFields)
     .index("by_userId", ["userId"])
     .index("by_orgId_and_userId", ["orgId", "userId"]),
+  orgSso: defineTable(orgSsoFields)
+    .index("by_orgId", ["orgId"])
+    .index("by_workosOrganizationId", ["workosOrganizationId"]),
+  agentSignups: defineTable(agentSignupsFields)
+    .index("by_claimHash", ["claimHash"])
+    .index("by_accountId", ["accountId"])
+    .index("by_sourceKey_and_createdAt", ["sourceKey", "createdAt"])
+    .index("by_createdAt", ["createdAt"]),
+  ssoSecrets: defineTable(ssoSecretsFields)
+    .index("by_providerId", ["providerId"])
+    .index("by_accountId", ["accountId"]),
   orgInvitations: defineTable(orgInvitationsFields)
     .index("by_orgId_and_email", ["orgId", "email"])
     .index("by_email_and_userId", ["email", "userId"])
@@ -1721,6 +1789,10 @@ export default defineSchema({
     .index("by_tokenHash", ["tokenHash"])
     .index("by_accountId", ["accountId"])
     .index("by_expiresAt", ["expiresAt"]),
+  workspaceMountTokens: defineTable(workspaceMountTokensFields).index(
+    "by_accountId_and_workspaceId",
+    ["accountId", "workspaceId"],
+  ),
   uploadGrants: defineTable(uploadGrantsFields)
     .index("by_accountId_and_expiresAt", ["accountId", "expiresAt"])
     .index("by_expiresAt", ["expiresAt"]),

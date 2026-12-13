@@ -8,7 +8,7 @@ import {
 } from "@broods/convex/model/selfHostAuth";
 import { SignJWT, importJWK, jwtVerify, type JWK } from "jose";
 import { cookies } from "next/headers";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { SessionUser } from "@/app/lib/session";
 
@@ -31,6 +31,9 @@ const ADMIN: SessionUser = {
 };
 
 const ADMIN_SECRET = process.env.ADMIN_ACCOUNT_SECRET?.trim() ?? "";
+// Better Auth's SSO routes live on the Convex deployment (`packages/convex/sso/auth.ts`).
+const CONVEX_SITE_URL = process.env.CONVEX_SITE_URL?.replace(/\/$/, "") ?? "";
+const SSO_COOKIE_PREFIXES = ["better-auth.", "__Secure-better-auth."];
 
 // Checked at startup, so a bad key or a guessable secret fails the server, not each sign-in.
 const SIGNING_JWK: JWK | null = selfHosted
@@ -58,18 +61,107 @@ export async function currentSession(): Promise<{
   token: string;
   user: SessionUser;
 } | null> {
-  const session = (await cookies()).get(SESSION_COOKIE)?.value;
-  if (!(await verifySessionToken(session))) return null;
+  const user = await verifySessionToken(
+    (await cookies()).get(SESSION_COOKIE)?.value,
+  );
+  if (!user) return null;
 
   return {
-    token: await signToken(SELF_HOST_AUDIENCE, CONVEX_TOKEN_TTL_SECONDS),
-    user: ADMIN,
+    token: await signToken(user, SELF_HOST_AUDIENCE, CONVEX_TOKEN_TTL_SECONDS),
+    user: user,
   };
 }
 
-export function keyPagePath(returnTo: string, rejected = false): string {
+// Sets the dashboard session on `response`: the admin's after the key, a person's after SSO.
+export async function setSessionCookie(
+  request: NextRequest,
+  response: NextResponse,
+  user: SessionUser = ADMIN,
+): Promise<void> {
+  response.cookies.set({
+    httpOnly: true,
+    maxAge: SESSION_TTL_SECONDS,
+    name: SESSION_COOKIE,
+    path: "/",
+    sameSite: "lax",
+    // Behind a TLS-terminating proxy the request itself arrives over http.
+    secure:
+      request.nextUrl.protocol === "https:" ||
+      request.headers.get("x-forwarded-proto") === "https",
+    value: await signToken(user, SESSION_AUDIENCE, SESSION_TTL_SECONDS),
+  });
+}
+
+export function ssoConfigured(): boolean {
+  return CONVEX_SITE_URL.length > 0;
+}
+
+// Forwards a Better Auth request to the Convex deployment, as the browser sent it.
+export async function ssoFetch(
+  path: string,
+  init: { method: string; headers: Headers; body?: ArrayBuffer },
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  for (const name of ["host", "connection", "content-length"]) {
+    headers.delete(name);
+  }
+  // Only Better Auth's own cookies go along; the dashboard session stays here.
+  const cookie = (headers.get("cookie") ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) =>
+      SSO_COOKIE_PREFIXES.some((prefix) => part.startsWith(prefix)),
+    )
+    .join("; ");
+  headers.set("cookie", cookie);
+
+  return await fetch(`${CONVEX_SITE_URL}${path}`, {
+    method: init.method,
+    headers: headers,
+    body: init.body,
+    redirect: "manual",
+  });
+}
+
+// The person Better Auth signed in through SSO, read once to start the dashboard session.
+export async function ssoSessionUser(
+  request: NextRequest,
+): Promise<SessionUser | null> {
+  const response = await ssoFetch("/api/auth/get-session", {
+    method: "GET",
+    headers: new Headers({ cookie: request.headers.get("cookie") ?? "" }),
+  });
+  if (!response.ok) return null;
+  const session: { user?: { id: string; email: string; name: string } } | null =
+    await response.json();
+  if (!session?.user) return null;
+
+  return {
+    email: session.user.email,
+    firstName: session.user.name || null,
+    id: session.user.id,
+    lastName: null,
+    profilePictureUrl: null,
+  };
+}
+
+// The dashboard cookie carries the session from here on; Better Auth's own cookies go.
+export function dropSsoCookies(
+  request: NextRequest,
+  response: NextResponse,
+): void {
+  for (const cookie of request.cookies.getAll()) {
+    if (SSO_COOKIE_PREFIXES.some((prefix) => cookie.name.startsWith(prefix))) {
+      response.cookies.delete(cookie.name);
+    }
+  }
+}
+
+export function keyPagePath(returnTo: string, error?: "key" | "sso"): string {
   const query = new URLSearchParams({ returnTo: returnTo });
-  if (rejected) query.set("error", "1");
+  // Better Auth appends its own `error` to a failed SSO return, so SSO keeps a separate flag.
+  if (error === "key") query.set("error", "1");
+  if (error === "sso") query.set("sso", "failed");
 
   return `/auth/key?${query}`;
 }
@@ -82,23 +174,27 @@ export function redirectToPath(path: string, status = 307): NextResponse {
   });
 }
 
-export async function signSessionToken(): Promise<string> {
-  return signToken(SESSION_AUDIENCE, SESSION_TTL_SECONDS);
-}
-
 export async function verifySessionToken(
   token: string | undefined,
-): Promise<boolean> {
-  if (!token) return false;
+): Promise<SessionUser | null> {
+  if (!token) return null;
   try {
-    await jwtVerify(token, (await keys()).publicKey, {
+    const { payload } = await jwtVerify(token, (await keys()).publicKey, {
       audience: SESSION_AUDIENCE,
       issuer: SELF_HOST_ISSUER,
     });
+    if (!payload.sub || typeof payload.email !== "string") return null;
 
-    return true;
+    return {
+      email: payload.email,
+      firstName:
+        typeof payload.given_name === "string" ? payload.given_name : null,
+      id: payload.sub,
+      lastName: null,
+      profilePictureUrl: null,
+    };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -121,17 +217,18 @@ function keys(): Promise<{ privateKey: SigningKey; publicKey: SigningKey }> {
 }
 
 async function signToken(
+  user: SessionUser,
   audience: string,
   ttlSeconds: number,
 ): Promise<string> {
   return new SignJWT({
-    email: SELF_HOST_ADMIN.email,
-    given_name: SELF_HOST_ADMIN.firstName,
+    email: user.email,
+    ...(user.firstName ? { given_name: user.firstName } : {}),
   })
     .setProtectedHeader({ alg: SELF_HOST_ALGORITHM, kid: SELF_HOST_KEY_ID })
     .setIssuer(SELF_HOST_ISSUER)
     .setAudience(audience)
-    .setSubject(SELF_HOST_ADMIN.subject)
+    .setSubject(user.id)
     .setIssuedAt()
     .setExpirationTime(`${ttlSeconds}s`)
     .sign((await keys()).privateKey);
