@@ -4,7 +4,12 @@ import {
   type TelegramUpdate,
 } from "@chat-adapter/telegram";
 import type { TextStreamPart, ToolSet } from "ai";
-import { ConsoleLogger, type Attachment, type Message } from "chat";
+import {
+  ConsoleLogger,
+  markdownToPlainText,
+  type Attachment,
+  type Message,
+} from "chat";
 import { timingSafeStringEqual } from "./auth.ts";
 import { channelApiFetch, publicHostFetch, readCappedBody } from "./http.ts";
 import type {
@@ -79,7 +84,7 @@ class BroodsTelegramAdapter extends TelegramAdapter {
     return this.apiBaseUrl !== TELEGRAM_API_URL;
   }
 
-  /** One draft bubble in a private chat: each call replaces the text it shows. */
+  /** One plain-text draft bubble in a private chat: each call replaces the text it shows. */
   draftWriter(threadId: string): (text: string) => Promise<void> {
     const target = this.buildChatTargetParams(this.resolveThreadId(threadId));
     const draftId = this.createDraftId();
@@ -88,7 +93,7 @@ class BroodsTelegramAdapter extends TelegramAdapter {
       await this.telegramFetch("sendMessageDraft", {
         ...target,
         draft_id: draftId,
-        text: text,
+        text: markdownToPlainText(text),
       });
     };
   }
@@ -411,12 +416,13 @@ export function createTelegramChannel(
           ),
         ...(source.chatId > 0
           ? {
-              // A run that fails early leaves no text: null hands the reply back as plain text.
+              // Nothing is posted before the stream ends, so on a failed or empty run null hands
+              // the reply back to the handler.
               stream: async (events) => {
                 const answer = await telegramDraftSteps(
                   events,
                   transport.draftWriter(source.threadId),
-                );
+                ).catch((): string => "");
 
                 return answer ? postChunks(answer) : null;
               },

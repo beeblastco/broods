@@ -6,7 +6,7 @@ import {
   telegramDraftSteps,
 } from "../src/shared/telegram-channel.ts";
 import { stubPublicDns } from "./helpers/http.ts";
-import { streamParts } from "./helpers/stream.ts";
+import { finishStep, streamParts, textDelta } from "./helpers/stream.ts";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 
@@ -17,10 +17,10 @@ describe("telegram draft steps", () => {
     const drafts: string[] = [];
     const reply = await telegramDraftSteps(
       streamParts([
-        { type: "text-delta", id: "t1", text: "Opening Edge." },
-        { type: "finish-step", finishReason: "tool-calls" },
-        { type: "text-delta", id: "t2", text: "The first post is from jason." },
-        { type: "finish-step", finishReason: "stop" },
+        textDelta("Opening Edge."),
+        finishStep("tool-calls"),
+        textDelta("The first post is from jason."),
+        finishStep("stop"),
       ]),
       async (text): Promise<void> => {
         drafts.push(text);
@@ -40,9 +40,9 @@ describe("telegram draft steps", () => {
     const drafts: string[] = [];
     await telegramDraftSteps(
       streamParts([
-        { type: "text-delta", id: "t1", text: "a".repeat(4096) },
-        { type: "text-delta", id: "t1", text: "more" },
-        { type: "finish-step", finishReason: "tool-calls" },
+        textDelta("a".repeat(4096)),
+        textDelta("more"),
+        finishStep("tool-calls"),
       ]),
       async (text): Promise<void> => {
         drafts.push(text);
@@ -55,8 +55,8 @@ describe("telegram draft steps", () => {
   it("replies with the last tool step's text when no step answers alone", async (): Promise<void> => {
     const reply = await telegramDraftSteps(
       streamParts([
-        { type: "text-delta", id: "t1", text: "Waiting for your approval." },
-        { type: "finish-step", finishReason: "tool-calls" },
+        textDelta("Waiting for your approval."),
+        finishStep("tool-calls"),
       ]),
       async (): Promise<void> => {},
     );
@@ -66,10 +66,7 @@ describe("telegram draft steps", () => {
 
   it("still replies when Telegram refuses the draft", async (): Promise<void> => {
     const reply = await telegramDraftSteps(
-      streamParts([
-        { type: "text-delta", id: "t1", text: "Done." },
-        { type: "finish-step", finishReason: "stop" },
-      ]),
+      streamParts([textDelta("Done."), finishStep("stop")]),
       async (): Promise<void> => {
         throw new Error("Bad Request: method not found");
       },
