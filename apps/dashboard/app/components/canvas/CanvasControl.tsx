@@ -7,7 +7,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/app/components/ui/tooltip";
+import { cn } from "@/app/lib/utils";
 import { useReactFlow } from "@xyflow/react";
+import { History } from "lucide-react";
 import type { ReactNode } from "react";
 
 // A bare `padding` is a fraction of the viewport; `maxZoom` stops a one-node stage blowing up.
@@ -89,6 +91,48 @@ export function CanvasControls({
             ))}
           </svg>
         </ControlButton>
+      </div>
+    </TooltipProvider>
+  );
+}
+
+/** Its own box under the controls; the dot says the list holds a deploy not seen yet. */
+export function CanvasDeploysButton({
+  active,
+  news,
+  onClick,
+}: {
+  active: boolean;
+  news: "failed" | "new" | null;
+  onClick: () => void;
+}): React.JSX.Element {
+  return (
+    <TooltipProvider>
+      <div
+        data-active={active ? "" : undefined}
+        className="relative flex flex-col rounded-lg border border-border bg-card p-0.5 data-active:border-foreground/40"
+      >
+        <ControlButton
+          label={
+            news === "failed"
+              ? "Deploys: the last one failed"
+              : news === "new"
+                ? "Deploys: a new one"
+                : "Deploys"
+          }
+          onClick={onClick}
+        >
+          <History className="size-3.5" />
+        </ControlButton>
+        {news && (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute top-1 right-1 size-1.5 rounded-full",
+              news === "failed" ? "bg-destructive" : "bg-success",
+            )}
+          />
+        )}
       </div>
     </TooltipProvider>
   );

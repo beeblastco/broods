@@ -2,6 +2,7 @@
 
 import {
   CanvasControls,
+  CanvasDeploysButton,
   FIT_VIEW_OPTIONS,
 } from "@/app/components/canvas/CanvasControl";
 import {
@@ -30,6 +31,9 @@ import {
   isCodeManagedOwner,
 } from "@/app/components/canvas/edgeOwnership";
 import { EmptyCanvasGuide } from "@/app/components/canvas/EmptyCanvasGuide";
+import { DeployCanvasView } from "@/app/components/canvas/deploys/DeployCanvasView";
+import { DeploysPanel } from "@/app/components/canvas/deploys/DeploysPanel";
+import { useDeploys } from "@/app/components/canvas/deploys/useDeploys";
 import { SidePanelSlot } from "@/app/components/canvas/SidePanelSlot";
 import { useProposedNodes } from "@/app/components/copilot/CopilotProvider";
 import { DockApplyBar } from "@/app/components/copilot/DockApplyBar";
@@ -70,6 +74,11 @@ import {
 import { ShortcutKeys } from "@/app/components/ShortcutKeys";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { useStage } from "@/app/hooks/useStage";
+import {
+  lastDeployOf,
+  type DeployResource,
+  type StageDeploy,
+} from "@/app/lib/deploys";
 import {
   acceptsNewMember,
   autoWiredAgentIds,
@@ -537,6 +546,9 @@ function CanvasInner({
   const [nodeMenu, setNodeMenu] = useState<CanvasNodeMenuEntries | null>(null);
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [selectedAt, setSelectedAt] = useState(0);
+  const deploys = useDeploys(stageId);
+  const closeDeploys = deploys.close;
+  const showDeploys = deploys.show;
   const [saveState, setSaveState] = useState<CanvasSaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [resyncToken, setResyncToken] = useState(0);
@@ -553,7 +565,10 @@ function CanvasInner({
   const { screenToFlowPosition, setCenter, getZoom, fitView, zoomIn, zoomOut } =
     useReactFlow();
   const searchParams = useSearchParams();
-  const { canWrite } = useOrgRole();
+  // The live canvas sits under a past deploy's view: nothing edits what is not on screen.
+  const pastShown =
+    deploys.picked !== null && deploys.picked.status !== "failed";
+  const canWrite = useOrgRole().canWrite && !pastShown;
   const nextId = useRef(1);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const lastRightClick = useRef<FlowPosition | null>(null);
@@ -1257,14 +1272,31 @@ function CanvasInner({
     scheduleSave();
   }, [scheduleSave]);
 
-  const openNode = useCallback((nodeId: string): void => {
-    // The flat node, so the panel and the re-centre read absolute positions.
-    const node = nodesRef.current.find((item) => item.id === nodeId);
-    if (!node) return;
-    setFocusedFrameId(null);
-    setSelectedAt(performance.now());
-    setSelectedNode(node);
-  }, []);
+  const openNode = useCallback(
+    (nodeId: string): void => {
+      // The flat node, so the panel and the re-centre read absolute positions.
+      const node = nodesRef.current.find((item) => item.id === nodeId);
+      if (!node) return;
+      setFocusedFrameId(null);
+      setSelectedAt(performance.now());
+      setSelectedNode(node);
+      closeDeploys();
+    },
+    [closeDeploys],
+  );
+  const openDeploys = useCallback(
+    (resource?: DeployResource): void => {
+      setSelectedNode(null);
+      showDeploys(resource);
+    },
+    [showDeploys],
+  );
+  const stageDeploys = deploys.deploys;
+  const lastDeploy = useCallback(
+    (kind: string, name: string): StageDeploy | undefined =>
+      lastDeployOf(stageDeploys, { kind: kind, name: name }),
+    [stageDeploys],
+  );
 
   const requestNodeDelete = useCallback((nodeId: string): void => {
     const node = nodesRef.current.find((item) => item.id === nodeId);
@@ -1421,6 +1453,9 @@ function CanvasInner({
   });
   useShortcut("canvas.fitView", () => fitView(FIT_VIEW_OPTIONS));
   useShortcut("canvas.tidy", () => canWrite && tidyLayout());
+  useShortcut("canvas.deploys", () =>
+    deploys.open ? closeDeploys() : openDeploys(),
+  );
   useShortcut("canvas.zoomIn", () => zoomIn());
   useShortcut("canvas.zoomOut", () => zoomOut());
 
@@ -1560,10 +1595,12 @@ function CanvasInner({
     () => ({
       agentBadges: agentBadges,
       canWrite: canWrite,
+      lastDeployOf: lastDeploy,
       expandedMemberId: expandedMemberId,
       machineConnections: machineConnections,
       mcpServers: mcpServersByNode,
       mountTargetsOf: mountTargetsOf,
+      onOpenDeploys: openDeploys,
       onRenameNode: updateNodeLabel,
       onRenaming: setRenamingNodeId,
       onSetWorkspaceMount: setWorkspaceMountTarget,
@@ -1575,6 +1612,8 @@ function CanvasInner({
     [
       agentBadges,
       canWrite,
+      lastDeploy,
+      openDeploys,
       expandedMemberId,
       machineConnections,
       mcpServersByNode,
@@ -1718,7 +1757,14 @@ function CanvasInner({
         size={2}
       />
       <Panel position="top-left">
-        <CanvasControls onTidy={tidyLayout} />
+        <div className="flex flex-col gap-1">
+          <CanvasControls onTidy={tidyLayout} />
+          <CanvasDeploysButton
+            active={deploys.open}
+            news={deploys.news}
+            onClick={() => (deploys.open ? closeDeploys() : openDeploys())}
+          />
+        </div>
       </Panel>
       <CanvasNoticeStrip>
         <DockApplyBar />
@@ -1823,13 +1869,22 @@ function CanvasInner({
             )}
           </ContextMenu>
 
+          {deploys.picked && pastShown && (
+            <DeployCanvasView
+              deploy={deploys.picked}
+              edgeTypes={CANVAS_EDGE_TYPES}
+              frames={framesContext}
+              nodeTypes={CANVAS_NODE_TYPES}
+              onBack={() => deploys.pick(null)}
+            />
+          )}
           {isEmpty && canWrite && (
             <EmptyCanvasGuide
               ref={emptyGuideRef}
               onCreateConfig={() => onOpenCreateConfig()}
             />
           )}
-          {isEmpty && !canWrite && (
+          {isEmpty && !canWrite && !pastShown && (
             <p className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-xs text-muted-foreground">
               No services yet. An organization admin can add one.
             </p>
@@ -1856,6 +1911,20 @@ function CanvasInner({
                 onUpdateNodeData={updateNodeData}
               />
             )}
+          </SidePanelSlot>
+        )}
+
+        {stageId && (
+          <SidePanelSlot node={deploys.open ? deploys : null}>
+            {(state) =>
+              state && (
+                <DeploysPanel
+                  projectId={projectId}
+                  stageId={stageId}
+                  state={state}
+                />
+              )
+            }
           </SidePanelSlot>
         )}
 
