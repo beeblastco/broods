@@ -293,7 +293,7 @@ test("a failed run is re-sent, not silently dropped from the conversation", asyn
       bodies.push(
         JSON.parse(typeof init?.body === "string" ? init.body : "") as RunBody,
       );
-      if (bodies.length === 1) return new Response("nope", { status: 503 });
+      if (bodies.length === 1) return new Response("nope", { status: 500 });
 
       return sse({ type: "finish", finishReason: "stop" });
     },

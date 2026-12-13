@@ -3,6 +3,7 @@ import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { RolePrincipal } from "../../model/apiAuthorization";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
+import { byeolDisk } from "../../model/byeol";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
 import {
   normalizeCreateWorkspaceConfigInput,
@@ -100,9 +101,15 @@ export async function handleWorkspaceConfigRoute(
       },
     );
 
-    return record
-      ? json(toPublicWorkspaceConfigResponse(record))
-      : jsonError(404, "Workspace not found");
+    if (!record) return jsonError(404, "Workspace not found");
+    const disk = await byeolDisk(
+      await workspaceNamespace(accountId, record._id),
+    );
+
+    return json({
+      ...toPublicWorkspaceConfigResponse(record),
+      status: await disk.summary(),
+    });
   }
   if (req.method === "PATCH") {
     const existing: Doc<"workspaceConfigs"> | null = await ctx.runQuery(

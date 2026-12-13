@@ -12,13 +12,15 @@ The `broods` package ships three clients:
 | `WebSocketClient`     | `broods`         | Runtime key                 | Run and steer agents over one socket         |
 | `BroodsAccountClient` | `broods/account` | Account key or role session | Create and change config while your app runs |
 
-There is no Python SDK yet. Call the [HTTP API](http-api.md) directly.
+For Python, use the [Python SDK](python-sdk.md). `broods/tools` gives an agent built with another framework file tools on a workspace, see [other agent frameworks](../guides/agent-frameworks.md), and `workspaceSqlite` queries a SQLite file on a workspace, see [databases](../guides/databases.md).
 
 ## Install
 
 ```bash
 bun add broods     # or: npm install broods
 ```
+
+The package ships ESM and CommonJS, so `require("broods")` works as well as `import`.
 
 `ai` is the Vercel AI SDK and a peer dependency. npm and bun install it for you. On a package manager that skips peers, add it yourself, or valid agent configs fail to compile.
 
@@ -54,6 +56,10 @@ const client = new BroodsClient({
 | `host`      | Hostname form of `baseUrl`. `gateway.broods.app` becomes `https://gateway.broods.app` |
 | `userToken` | None. The signed-in user's token, or a function that returns a fresh one per call     |
 | `fetch`     | Global `fetch`                                                                        |
+| `retries`   | `2`. Further tries, with backoff and jitter, see below                                |
+| `timeoutMs` | `60000`. How long to wait for the response's headers; a stream may then run longer    |
+
+Both clients retry a 429 or a 503 on any method, honouring `Retry-After`, because the server refused before doing anything. A lost answer (502, 504 or a network failure) is retried only for `GET`, `HEAD`, `PUT` and `DELETE`, which repeat safely; a run's `POST` is not, so reuse its `eventId` if you retry it yourself. A request with no answer in `timeoutMs` throws `BroodsTimeoutError`.
 
 The runtime key, `bsk_...`, is scoped to one project and stage. It reaches only agents with `publicAccess: true` in that stage.
 
@@ -323,26 +329,29 @@ const account = new BroodsAccountClient({
 | `sessionToken`  | `BROODS_SESSION_TOKEN`, a `bsts_...` value. Wins over the account key |
 | `baseUrl`       | `BROODS_BASE_URL`, then `https://gateway.broods.app`                  |
 | `fetch`         | Global `fetch`                                                        |
+| `retries`       | `2`, as for `BroodsClient`                                            |
+| `timeoutMs`     | `60000`, as for `BroodsClient`                                        |
 
 The entry point has no dependencies and uses plain `fetch`, so it runs in Convex actions, Cloudflare Workers and other edge runtimes where the main `broods` entry cannot load.
 
-| Resource    | Methods                                                                                                                                                                           |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Account     | `getAccount`, `updateAccount`, `rotateSecret`, `deleteAccount`, `assumeRole`, `getStorageTrust`, `webhookUrl`                                                                     |
-| Agents      | `listAgents`, `createAgent`, `getAgent`, `updateAgent`, `deleteAgent`                                                                                                             |
-| Env         | `listEnvVars`, `setEnvVar`, `deleteEnvVar`                                                                                                                                        |
-| Crons       | `listCrons`, `createCron`, `getCron`, `updateCron`, `deleteCron`, `listCronRuns`                                                                                                  |
-| Workspaces  | `listWorkspaces`, `createWorkspace`, `getWorkspace`, `updateWorkspace`, `deleteWorkspace`                                                                                         |
-| Files       | `listWorkspaceFiles`, `getWorkspaceFileUrl`, `uploadWorkspaceFile`, `renameWorkspaceFile`, `deleteWorkspaceFile`                                                                  |
-| Checkpoints | `listWorkspaceCheckpoints`, `createWorkspaceCheckpoint`, `listWorkspaceChanges`, `restoreWorkspaceCheckpoint`, `forkWorkspaceCheckpoint`, `deleteWorkspaceCheckpoint`             |
-| Sandboxes   | `listSandboxes`, `createSandbox`, `getSandbox`, `updateSandbox`, `deleteSandbox`, `suspendSandbox`, `resumeSandbox`, `terminateSandbox`, `snapshotSandbox`, `openSandboxTerminal` |
-| MCP         | `listMcp(scope)`, `createMcp`, `uploadMcpBundle`, `getMcp`, `updateMcp`, `deleteMcp`                                                                                              |
-| Policies    | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                       |
-| Machines    | `listMachines`, `registerMachine`, `setMachineAgents`, `revokeMachine`                                                                                                            |
-| Roles       | `listRoles`, `createRole`, `getRole`, `updateRole`, `deleteRole`                                                                                                                  |
-| Audit       | `audit.list`, `audit.verify`, `audit.getSink`, `audit.setSink`, `audit.deleteSink`                                                                                                |
-| Channels    | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                   |
-| Skills      | `listSkills`, `createSkill`, `getSkill`, `uploadSkill`, `deleteSkill`                                                                                                             |
+| Resource    | Methods                                                                                                                                                                                                                                                                                                               |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Account     | `getAccount`, `updateAccount`, `rotateSecret`, `deleteAccount`, `assumeRole`, `getStorageTrust`, `getBilling`, `webhookUrl`                                                                                                                                                                                           |
+| Keys        | `listKeys`, `createKey`, `revokeKey`, `createStageKey`                                                                                                                                                                                                                                                                |
+| Agents      | `listAgents`, `createAgent`, `getAgent`, `updateAgent`, `deleteAgent`                                                                                                                                                                                                                                                 |
+| Env         | `listEnvVars`, `setEnvVar`, `deleteEnvVar`                                                                                                                                                                                                                                                                            |
+| Crons       | `listCrons`, `createCron`, `getCron`, `updateCron`, `deleteCron`, `listCronRuns`                                                                                                                                                                                                                                      |
+| Workspaces  | `listWorkspaces`, `createWorkspace`, `getWorkspace` (with its disk's `status`), `readWorkspaceUsage`, `updateWorkspace`, `deleteWorkspace`                                                                                                                                                                            |
+| Files       | `listWorkspaceFiles`, `listWorkspaceFilesPage`, `readWorkspaceFile`, `statWorkspaceFile`, `writeWorkspaceFile`, `appendWorkspaceFile`, `getWorkspaceFileUrl`, `createWorkspaceDownloadLink`, `createWorkspaceUploadLink`, `uploadWorkspaceFile`, `renameWorkspaceFile`, `deleteWorkspaceFile`, `deleteWorkspaceFiles` |
+| Checkpoints | `listWorkspaceCheckpoints`, `createWorkspaceCheckpoint`, `listWorkspaceChanges`, `restoreWorkspaceCheckpoint`, `forkWorkspaceCheckpoint`, `deleteWorkspaceCheckpoint`                                                                                                                                                 |
+| Sandboxes   | `listSandboxes`, `createSandbox`, `getSandbox`, `updateSandbox`, `deleteSandbox`, `listSandboxInstances`, `execSandbox`, `refreshSandbox`, `suspendSandbox`, `resumeSandbox`, `terminateSandbox`, `snapshotSandbox`, `openSandboxTerminal`                                                                            |
+| MCP         | `listMcp(scope)`, `createMcp`, `uploadMcpBundle`, `getMcp`, `updateMcp`, `deleteMcp`                                                                                                                                                                                                                                  |
+| Policies    | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                                                                                                                                                           |
+| Machines    | `listMachines`, `registerMachine`, `setMachineAgents`, `revokeMachine`                                                                                                                                                                                                                                                |
+| Roles       | `listRoles`, `createRole`, `getRole`, `updateRole`, `deleteRole`                                                                                                                                                                                                                                                      |
+| Audit       | `audit.list`, `audit.verify`, `audit.getSink`, `audit.setSink`, `audit.deleteSink`                                                                                                                                                                                                                                    |
+| Channels    | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                                                                                                                                                       |
+| Skills      | `listSkills`, `createSkill`, `getSkill`, `uploadSkill`, `deleteSkill`                                                                                                                                                                                                                                                 |
 
 Behavior shared by every method:
 

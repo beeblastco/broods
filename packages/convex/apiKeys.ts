@@ -3,13 +3,8 @@
 import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
-import { keyActionsValidator } from "./accountApiKeys";
+import { grantedActions, keyActionsValidator } from "./accountApiKeys";
 import { authKit } from "./auth";
-import {
-  API_POLICY_ACTIONS,
-  type ApiPolicyAction,
-  type PolicyDocument,
-} from "./model/policyDocument";
 import {
   hasDashboardPermission,
   memberAccess,
@@ -213,16 +208,6 @@ export const listForProject = query({
     return { runtime: runtime, api: api, writable: writable };
   },
 });
-
-function grantedActions(policy: PolicyDocument): ApiPolicyAction[] {
-  const granted = new Set(
-    policy.rules
-      .filter((rule) => rule.effect === "allow")
-      .flatMap((rule) => rule.actions),
-  );
-
-  return API_POLICY_ACTIONS.filter((action) => granted.has(action));
-}
 
 async function orgStages(
   ctx: QueryCtx,

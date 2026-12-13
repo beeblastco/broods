@@ -12,6 +12,21 @@ Every provider runs the same tools, but setup, storage and network support diffe
 | `machine`                  | Your own computer            | [Your computer](machine.md)                               |
 | `custom`                   | Your server over HTTP        | [Your own server](custom.md)                              |
 
+## What runs inside
+
+Whether a program in the sandbox can run Docker, mount a FUSE filesystem, or start its own VM with KVM. The cells come from each provider's documentation and from how Broods starts the machine; they were not measured on every provider.
+
+| Provider            | Docker                                                             | FUSE                                                             | Nested virtualization                                                                             |
+| ------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `sandbox`           | Yes, with `options.docker: true`. `dockerd` runs in the guest      | Yes. Workspaces mount through it                                 | Not documented                                                                                    |
+| `lambda`            | Not documented                                                     | Yes. Workspaces mount through it                                 | Not documented                                                                                    |
+| `daytona`           | Yes, on an image that has Docker                                   | Yes, on an image with a FUSE tool. Workspaces mount through it   | Daytona offers KVM on Linux VM sandboxes for organizations it enabled. Broods does not ask for it |
+| `e2b`               | Yes, on a template that installs Docker                            | Yes, on a template that installs a FUSE tool. No workspace mount | Not documented                                                                                    |
+| `vercel`            | Yes, on an image that has Docker                                   | Yes. Workspaces mount through it once the image has `byeol`      | Not documented                                                                                    |
+| `cloudflare`        | No. The Broods image has no Docker and the provider takes no image | No. The Broods image has no FUSE tool, so no workspace mount     | Not documented                                                                                    |
+| `worker`            | No. It is a bash written in TypeScript, with no operating system   | No                                                               | No                                                                                                |
+| `machine`, `custom` | What your computer or server has                                   | What your computer or server has                                 | What your computer or server has                                                                  |
+
 ## `sandbox`
 
 Runs Firecracker VMs on a workdir node. The hosted service does not offer it yet, so use `lambda` there; a self-hosted deployment points it at its own node. It supports workspace mounts, persistence with pause and resume, background jobs with logs and stop, the live dashboard terminal, and the Create snapshot action.

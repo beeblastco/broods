@@ -25,6 +25,7 @@ import {
   MAX_WORKSPACE_FILE_BYTES,
   normalizeWorkspaceConfig,
 } from "../model/workspaceRules";
+import { workspaceDownloadTokensFields } from "../schema";
 
 export const DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS = 24 * 60 * 60;
 // Redeeming re-checks expiresAt; this per-mint sweep only keeps the table from growing.
@@ -36,6 +37,7 @@ const resolvedToken = v.object({
   workspaceId: v.id("workspaceConfigs"),
   path: v.string(),
   filename: v.string(),
+  kind: workspaceDownloadTokensFields.kind,
   expiresAt: v.number(),
 });
 
@@ -155,6 +157,7 @@ export const createDownloadToken = internalMutation({
     workspaceId: v.id("workspaceConfigs"),
     path: v.string(),
     filename: v.string(),
+    kind: workspaceDownloadTokensFields.kind,
     tokenHash: v.string(),
     expiresAt: v.number(),
     now: v.number(),
@@ -166,6 +169,7 @@ export const createDownloadToken = internalMutation({
       workspaceId: args.workspaceId,
       path: args.path,
       filename: args.filename,
+      ...(args.kind ? { kind: args.kind } : {}),
       tokenHash: args.tokenHash,
       expiresAt: args.expiresAt,
       createdAt: args.now,
@@ -409,6 +413,7 @@ export const resolveByHash = internalQuery({
       workspaceId: record.workspaceId,
       path: record.path,
       filename: record.filename,
+      ...(record.kind ? { kind: record.kind } : {}),
       expiresAt: record.expiresAt,
     };
   },

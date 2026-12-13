@@ -107,11 +107,16 @@ export const snapshotAccount = internalAction({
       bytes += await prefixBytes(bucket, prefix);
     }
     const projectBytes = new Map<Id<"projects">, number>();
-    for (const { projectId, diskIds } of args.workspaces) {
+    const workspaceBytes: {
+      workspaceId: Id<"workspaceConfigs">;
+      bytes: number;
+    }[] = [];
+    for (const { projectId, workspaceId, diskIds } of args.workspaces) {
       let held = 0;
       for (const id of diskIds)
         held += (await new ByeolDisk(byeolServer(), id).bytes()) ?? 0;
       bytes += held;
+      workspaceBytes.push({ workspaceId: workspaceId, bytes: held });
       if (projectId) {
         projectBytes.set(projectId, (projectBytes.get(projectId) ?? 0) + held);
       }
@@ -125,6 +130,12 @@ export const snapshotAccount = internalAction({
         storageGbMonths: toGbMonths(held),
       })),
     });
+    if (workspaceBytes.length > 0)
+      await ctx.runMutation(internal.workspace.usage.recordSnapshots, {
+        accountId: args.accountId,
+        at: args.snapshotAt,
+        workspaces: workspaceBytes,
+      });
 
     return null;
   },

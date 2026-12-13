@@ -56,6 +56,12 @@ const sidebars: SidebarsConfig = {
         { type: "doc", id: "guides/workspaces", label: "Workspaces" },
         {
           type: "doc",
+          id: "guides/agent-frameworks",
+          label: "Other agent frameworks",
+        },
+        { type: "doc", id: "guides/databases", label: "Databases" },
+        {
+          type: "doc",
           id: "guides/memory-and-sessions",
           label: "Memory and sessions",
         },
@@ -119,6 +125,7 @@ const sidebars: SidebarsConfig = {
       items: [
         { type: "doc", id: "reference/cli", label: "CLI" },
         { type: "doc", id: "reference/sdk", label: "TypeScript SDK" },
+        { type: "doc", id: "reference/python-sdk", label: "Python SDK" },
         { type: "doc", id: "reference/http-api", label: "HTTP and WebSocket" },
         { type: "doc", id: "reference/configuration", label: "Configuration" },
         { type: "link", label: "API reference", href: "/api-reference" },

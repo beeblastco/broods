@@ -17,16 +17,19 @@ import {
   ResizablePanelGroup,
 } from "@/app/components/ui/resizable";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Folder,
   FolderOpen,
   FolderUp,
+  Link2,
   Pencil,
   RefreshCw,
   Trash2,
@@ -106,6 +109,7 @@ export function WorkspaceFilesTab({
   const renameRuntimePath = useAction(api.workspace.filesPublic.rename);
   const readRuntimeFile = useAction(api.workspace.filesPublic.read);
   const runtimeFileUrl = useAction(api.workspace.filesPublic.downloadUrl);
+  const runtimeShareLink = useAction(api.workspace.filesPublic.shareLink);
   const convex = useConvex();
 
   const cacheKey = runtimeFileCacheKey(projectId, workspaceId);
@@ -435,6 +439,23 @@ export function WorkspaceFilesTab({
     [convex, nodeId, projectId, runtimeFileUrl, workspaceId],
   );
 
+  // A day-long link on the gateway, which core serves at any size.
+  const shareLink = useCallback(
+    async (file: FileRecord): Promise<string> => {
+      const endpoint = resolveCoreEndpoint();
+      if (!projectId || !workspaceId || !endpoint.ok)
+        throw new Error("Sharing needs a runtime workspace and a gateway URL");
+      const link = await runtimeShareLink({
+        projectId: projectId,
+        workspaceId: workspaceId,
+        path: file.path,
+      });
+
+      return `${endpoint.httpBaseUrl}${link.downloadPath}`;
+    },
+    [projectId, runtimeShareLink, workspaceId],
+  );
+
   // Runtime files are read through Convex, so their bucket needs no CORS rule.
   const loadFile = useCallback(
     async (file: FileRecord): Promise<FileContent> => {
@@ -480,6 +501,7 @@ export function WorkspaceFilesTab({
       onRename={handleRename}
       loadFile={loadFile}
       fileUrl={fileUrl}
+      onShare={workspaceId ? shareLink : undefined}
       openRequest={openRequest}
     />
   );
@@ -499,6 +521,7 @@ export function WorkspaceFilesView({
   onRename,
   loadFile,
   fileUrl,
+  onShare,
   openRequest,
 }: {
   files: FileRecord[] | undefined;
@@ -514,6 +537,8 @@ export function WorkspaceFilesView({
   /** Keep it stable: a new function reloads the open file. */
   loadFile: (file: FileRecord) => Promise<FileContent>;
   fileUrl: (file: FileRecord) => Promise<string>;
+  /** Answers a link anyone holding it can download the file from. */
+  onShare?: (file: FileRecord) => Promise<string>;
   openRequest?: OpenFileRequest;
 }): React.JSX.Element {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -887,6 +912,7 @@ export function WorkspaceFilesView({
                     tabStop={tabStop}
                     renamingPath={renamingPath}
                     onDelete={setPendingDeleteNode}
+                    onShare={onShare}
                     onRenameStart={setRenamingPath}
                     onRenameCommit={handleRenameCommit}
                     onRenameCancel={endRename}
@@ -1230,6 +1256,44 @@ export function ExtIcon({ name }: { name: string }): React.JSX.Element {
 }
 
 // A row button of the Files tree; History's rows use it too, so both lists keep one size.
+// Copies the link and shows a check where the click happened; a failure shows in the tooltip.
+function ShareAction({
+  node,
+  uploading,
+  onShare,
+}: {
+  node: FileNode;
+  uploading: boolean;
+  onShare?: (file: FileRecord) => Promise<string>;
+}): React.JSX.Element | null {
+  const [copied, setCopied] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  if (!onShare || node.isFolder || uploading) return null;
+
+  return (
+    <RowAction
+      label={
+        failure ??
+        (copied ? "Link copied" : `Copy a share link to ${node.name} (1 day)`)
+      }
+      onClick={() => {
+        void onShare(node)
+          .then((url) => navigator.clipboard.writeText(url))
+          .then(() => setCopied(true))
+          .catch((err: unknown) => setFailure(toErrorMessage(err)))
+          .finally(() =>
+            setTimeout(() => {
+              setCopied(false);
+              setFailure(null);
+            }, 2000),
+          );
+      }}
+    >
+      {copied ? <Check className="size-3.5" /> : <Link2 className="size-3.5" />}
+    </RowAction>
+  );
+}
+
 export function RowAction({
   label,
   tone,
@@ -1291,6 +1355,7 @@ function TreeRow({
   tabStop,
   renamingPath,
   onDelete,
+  onShare,
   onRenameStart,
   onRenameCommit,
   onRenameCancel,
@@ -1306,6 +1371,7 @@ function TreeRow({
   tabStop: string | null;
   renamingPath: string | null;
   onDelete: (node: FileNode) => void;
+  onShare?: (file: FileRecord) => Promise<string>;
   onRenameStart: (path: string) => void;
   onRenameCommit: (node: FileNode, newName: string) => void;
   onRenameCancel: (path: string) => void;
@@ -1382,6 +1448,11 @@ function TreeRow({
 
             {/* Out of the tab order: the tree has one tab stop and F2 / Delete do the same. */}
             <span className={rowActionsClassName(isSelected)}>
+              <ShareAction
+                node={node}
+                uploading={isUploading}
+                onShare={onShare}
+              />
               {isUploading ? (
                 <Upload className="size-3.5 text-muted-foreground" />
               ) : canWrite ? (
@@ -1422,6 +1493,7 @@ function TreeRow({
             tabStop={tabStop}
             renamingPath={renamingPath}
             onDelete={onDelete}
+            onShare={onShare}
             onRenameStart={onRenameStart}
             onRenameCommit={onRenameCommit}
             onRenameCancel={onRenameCancel}

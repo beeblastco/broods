@@ -148,13 +148,18 @@ The list API takes `name`, `namePrefix` and repeated `label=key=value`, and a sa
 
 ## Sizes
 
-| Size     | vCPU | Memory | Disk  | Tier          |
-| -------- | ---- | ------ | ----- | ------------- |
-| `tiny`   | 0.25 | 0.5 GB | 8 GB  | free          |
-| `xsmall` | 0.5  | 1 GB   | 8 GB  | free, default |
-| `small`  | 1    | 2 GB   | 8 GB  | paid          |
-| `medium` | 2    | 4 GB   | 16 GB | paid          |
-| `large`  | 4    | 8 GB   | 32 GB | paid          |
+| Size      | vCPU | Memory | Disk  | Tier             |
+| --------- | ---- | ------ | ----- | ---------------- |
+| `tiny`    | 0.25 | 0.5 GB | 8 GB  | free             |
+| `xsmall`  | 0.5  | 1 GB   | 8 GB  | free, default    |
+| `small`   | 1    | 2 GB   | 8 GB  | paid             |
+| `medium`  | 2    | 4 GB   | 16 GB | paid             |
+| `large`   | 4    | 8 GB   | 32 GB | paid             |
+| `xlarge`  | 8    | 16 GB  | 64 GB | operator setting |
+| `2xlarge` | 16   | 32 GB  | 64 GB | operator setting |
+| `4xlarge` | 32   | 64 GB  | 64 GB | operator setting |
+
+The sizes above `large` run on the `sandbox` provider only, and only when the deployment's operator sets `BROODS_MAX_SANDBOX_SIZE` (see [self-hosting](../../internals/self-hosting.md)). Every other provider refuses them, naming its largest size.
 
 `size` sizes the machine on `sandbox` and `cloudflare` only. Every other provider sizes its machines its own way. The dashboard shows a size only when it is known to be true: the provider reported it, or Broods set it itself. Anything else shows as `?`, never a guess; hover it to see why.
 

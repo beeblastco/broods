@@ -96,6 +96,8 @@ import {
 import { connectInBrowser } from "./connect.ts";
 import { collectSourceFiles, watchSource } from "./dev-watch.ts";
 import {
+  DEFAULT_DASHBOARD_URL,
+  GLOBAL_OPTIONS,
   hasFlag,
   loginWithBrowser,
   optionValue,
@@ -107,6 +109,8 @@ import {
   promptText,
   openBrowser,
   requireAuth,
+  requireAuthOrLogin,
+  resolveProjectStage,
 } from "./utils.ts";
 import {
   formatChoiceRow,
@@ -122,23 +126,43 @@ import {
   printReadyLine,
   printSuccess,
   printWarning,
+  silenceNotices,
+  traceRequests,
   type FormatOptions,
   type HelpContext,
 } from "./output.ts";
 import {
-  isNewerVersion,
-  isInstalledPackage,
-  latestPublishedVersion,
-  majorVersion,
-  updateTarget,
+  BILLING_HELP,
+  KEYS_HELP,
+  KEYS_VERBS,
+  accountClient,
+  billingCommand,
+  keysCommand,
+} from "./account.ts";
+import {
+  COMPLETION_HELP,
+  COMPLETION_SHELLS,
+  completionScript,
+} from "./completion.ts";
+import { SANDBOX_HELP, SANDBOX_VERBS, sandboxCommand } from "./sandbox.ts";
+import {
+  UPDATE_HELP,
+  UPDATE_VERBS,
+  scheduleAutoUpdate,
+  updateCommand,
+  warnOnOutdatedCli,
 } from "./update.ts";
+import {
+  WORKSPACE_HELP,
+  WORKSPACE_VERBS,
+  workspaceCommand,
+} from "./workspace.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import agentSkillText from "../../skills/broods/SKILL.md" with { type: "text" };
 import agentSkillOnboardText from "../../skills/broods/scripts/onboard.sh" with { type: "text" };
 
 const VERSION = packageJson.version;
 const AGENT_SKILL_DIR = join(".agents", "skills", "broods");
-const DEFAULT_DASHBOARD_URL = "https://dashboard.broods.app";
 const DEV_SYNC_ATTEMPTS = 3;
 const DEFAULT_SERVICE_REGION = "eu-west-1";
 const SERVICE_REGIONS: ReadonlyArray<{
@@ -150,19 +174,29 @@ const SERVICE_REGIONS: ReadonlyArray<{
   { region: "ap-southeast-1", label: "ap-southeast-1 (Singapore)" },
 ];
 
-const GLOBAL_OPTIONS = `Global options:
-  --project <name>      Project name override (default: package name or folder)
-  --stage <name>        Target stage override (BROODS_STAGE otherwise)
-  --base-url <url>      broods API base URL for sync/env calls (default: discovered at login)
-  --dashboard-url <url> Dashboard base URL for login and deep links (default: ${DEFAULT_DASHBOARD_URL})
-  -h, --help            Show this help`;
-
 const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
-  Ship      deploy  env  stage  github  workspace
+  Ship      deploy  env  stage  github
+  Resources workspace  sandbox
   Inspect   agent  runs  trace  audit  usage  whoami
-  Account   login  logout  connect  disconnect  org  project  keys
-  Tools     init  machine  mcp  update`;
+  Account   login  logout  connect  disconnect  org  project  keys  billing
+  Tools     init  machine  mcp  update  completion`;
+// Verbs shell completion offers after each command; the rest take free arguments.
+const COMMAND_VERBS: Record<string, readonly string[]> = {
+  agent: ["list", "get"],
+  completion: COMPLETION_SHELLS,
+  env: ["set", "get", "list", "rm", "sync"],
+  github: ["status", "repos", "link", "unlink", "connect"],
+  keys: KEYS_VERBS,
+  machine: ["setup", "status", "start", "stop", "uninstall", "agents"],
+  org: ["list", "use", "create"],
+  project: ["list", "delete"],
+  sandbox: SANDBOX_VERBS,
+  stage: ["list", "use", "create", "delete"],
+  update: UPDATE_VERBS,
+  workspace: WORKSPACE_VERBS,
+};
+const GLOBAL_FLAGS = new Set(["--quiet", "--verbose"]);
 
 // Help inside an error goes to stderr, so it stays plain rather than guess that stream's TTY.
 const HELP_STDOUT: FormatOptions = { stream: "stdout" };
@@ -193,6 +227,8 @@ Subcommands:
   get <name>           Show an agent's model, sandboxes, workspaces, tools and channels
 
 ${GLOBAL_OPTIONS}`,
+  billing: BILLING_HELP,
+  completion: COMPLETION_HELP,
   connect: `Usage: broods connect [type]
 
 Signs an external account in through the browser and keeps it on your
@@ -268,18 +304,7 @@ Options:
   --force               Overwrite existing starter files
 
 ${GLOBAL_OPTIONS}`,
-  keys: `Usage: broods keys create [--expires <n>d|<n>h] [--name <name>] [--json]
-
-Mints a key that starts and reads its own runs on this stage, over /mcp and
-/v1/runs, and nothing else. Give it to an MCP client or script that runs
-without you. The key prints once; revoke it in the dashboard.
-
-Options:
-  --expires <time>      How long it lives, up to 365d. Default 30d
-  --name <name>         Label in the dashboard. Default <project>/<stage> runs
-  --json                Print the key and its details as JSON
-
-${GLOBAL_OPTIONS}`,
+  keys: KEYS_HELP,
   login: `Usage: broods login [options]
 
 Prints a link and a short code, then waits. Open the link on any
@@ -387,6 +412,7 @@ Subcommands:
 Only orgs where you are owner or admin can be selected from the CLI.
 
 ${GLOBAL_OPTIONS}`,
+  sandbox: SANDBOX_HELP,
   run: `Usage: broods run <agent> [prompt]
 
 Chats with an agent in a terminal UI (reasoning, tool cards, y/n approvals).
@@ -526,34 +552,8 @@ rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
 bounds these calls, and the agent asserts confirm:true itself. A value from
 .env or .env.local is ignored, since the agent can write those files.`,
-  update: `Usage: broods update
-
-Installs the newest published broods of the major you are running, with the
-package manager that installed it (bun or npm, or the one a project's lockfile
-names: bun, pnpm or yarn). Global installs are replaced in place; inside a
-project the dependency is upgraded instead. A new major is only announced.`,
-  workspace: `Usage: broods workspace checkpoint <list|create|delete|restore|changes> <workspace> [name]
-       broods workspace fork <workspace> <checkpoint> [name]
-
-A checkpoint keeps a workspace's files as they were, so you can see what
-changed since and put them back. <workspace> is a workspace id or name. A
-workspace in your own bucket has no checkpoints.
-
-Subcommands:
-  checkpoint list <workspace>            Checkpoints, newest first, and how many mounts write now
-  checkpoint create <workspace> [name]   Checkpoint the files now (default name checkpoint-<UTC time>)
-  checkpoint changes <workspace> <name>  Paths added (A), changed (M) or deleted (D) since <name>
-  checkpoint restore <workspace> <name>  Checkpoint the files now, then put them back as <name> holds them
-  checkpoint delete <workspace> <name>   Delete a checkpoint
-  fork <workspace> <checkpoint> [name]   A new workspace with the same config, its files as <checkpoint> holds them
-                                         (default name <workspace>-<checkpoint>)
-
-Options:
-  --to <name>           With changes: up to this checkpoint instead of now
-  --yes                 Skip the restore and delete confirmation
-  --json                Print the result as JSON
-
-${GLOBAL_OPTIONS}`,
+  update: UPDATE_HELP,
+  workspace: WORKSPACE_HELP,
   whoami: `Usage: broods whoami [options]
 
 Shows the login, server, org, plan, project and stage the next command uses.
@@ -563,7 +563,12 @@ ${GLOBAL_OPTIONS}`,
 
 async function main(): Promise<void> {
   assertSupportedRuntime();
-  const [, , command, ...args] = process.argv;
+  const argv = process.argv.slice(2);
+  if (argv.includes("--quiet")) silenceNotices();
+  if (argv.includes("--verbose")) traceRequests();
+  const [command, ...args] = argv.filter(
+    (arg): boolean => !GLOBAL_FLAGS.has(arg),
+  );
 
   switch (command) {
     case undefined:
@@ -588,7 +593,16 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command !== "update" && command !== "completion" && command !== "mcp")
+    await scheduleAutoUpdate();
+
   switch (command) {
+    case "completion":
+      process.stdout.write(
+        completionScript(args[0], Object.keys(COMMAND_HELP), COMMAND_VERBS),
+      );
+
+      return;
     case "init":
       await init(args);
 
@@ -673,6 +687,10 @@ async function main(): Promise<void> {
       await keysCommand(args);
 
       return;
+    case "billing":
+      await billingCommand(args);
+
+      return;
     case "machine":
       await machine(args);
 
@@ -693,8 +711,12 @@ async function main(): Promise<void> {
       await workspaceCommand(args);
 
       return;
+    case "sandbox":
+      await sandboxCommand(args);
+
+      return;
     case "update":
-      await update();
+      await updateCommand(args);
 
       return;
     default:
@@ -1637,64 +1659,6 @@ function printSyncWarnings(result: RemoteManifestResponse): void {
   }
 }
 
-async function update(): Promise<void> {
-  const latest = await latestPublishedVersion({ maxAgeMs: 0 });
-  if (latest === null) {
-    throw new Error(
-      "Could not reach the npm registry to check for a newer broods.",
-    );
-  }
-  if (!isNewerVersion(latest, VERSION)) {
-    console.log(`broods v${VERSION} is already the newest release.`);
-
-    return;
-  }
-
-  const target = updateTarget();
-  const major = majorVersion(VERSION);
-  const sameMajor = majorVersion(latest) === major;
-  const next = sameMajor ? latest : `the newest ${major}.x`;
-  console.log(
-    `Updating broods ${VERSION} → ${next} ${target.global ? "globally" : "in this project"}`,
-  );
-  console.log(`$ ${[target.command, ...target.args].join(" ")}`);
-  await new Promise<void>((resolveInstall, reject): void => {
-    // Every manager is a `.cmd` shim on Windows, which only a shell can run.
-    const child = spawn(target.command, target.args, {
-      cwd: target.cwd,
-      stdio: "inherit",
-      shell: process.platform === "win32",
-    });
-    child.on("error", reject);
-    child.on("exit", (code): void => {
-      if (code === 0) {
-        resolveInstall();
-
-        return;
-      }
-      reject(
-        new Error(`${target.command} exited with code ${code ?? "unknown"}`),
-      );
-    });
-  });
-  console.log(`broods ${sameMajor ? latest : `${major}.x`} installed.`);
-  if (!sameMajor) {
-    printWarning(
-      `broods ${latest} is a new major version. Install broods@${majorVersion(latest)} yourself to move to it.`,
-    );
-  }
-}
-
-async function warnOnOutdatedCli(): Promise<void> {
-  // A monorepo build's workspace version is never the released one, so it would always nag.
-  if (!isInstalledPackage()) return;
-  const latest = await latestPublishedVersion();
-  if (latest === null || !isNewerVersion(latest, VERSION)) return;
-  printWarning(
-    `broods ${latest} is out, you are on ${VERSION}. Run \`broods update\`.`,
-  );
-}
-
 async function dev(args: string[]): Promise<void> {
   await ensureDevOnboarding(args);
 
@@ -1951,20 +1915,6 @@ async function ensureLocalDevDefaults(args: string[]): Promise<void> {
     region: region,
     force: false,
   });
-}
-
-async function requireAuthOrLogin(
-  dashboardUrl: string,
-  baseUrl?: string,
-): Promise<StoredAuthConfig> {
-  try {
-    return await requireAuth(baseUrl);
-  } catch (error) {
-    if (!process.stdin.isTTY) throw error;
-    console.log("Not signed in yet. Opening your browser to sign in.");
-
-    return await loginWithBrowser(dashboardUrl);
-  }
 }
 
 async function getOnboardingContextOrFallback(
@@ -2783,33 +2733,13 @@ function resolveMinLevel(args: string[]): LogLevel {
   );
 }
 
-async function resolveProjectStage(
-  args: string[],
-): Promise<{ project: string; stage: string }> {
-  loadBroodsRuntimeConfig();
-  const project = optionValue(args, "--project") ?? process.env.BROODS_PROJECT;
-  const stage = optionValue(args, "--stage") ?? process.env.BROODS_STAGE;
-  if (!project) {
-    throw new Error(
-      "Project name is required. Pass --project <name> or set BROODS_PROJECT in .env.local.",
-    );
-  }
-  if (!stage) {
-    throw new Error(
-      "Stage name is required. Pass --stage <name> or set BROODS_STAGE in .env.local.",
-    );
-  }
-
-  return { project: project, stage: stage };
-}
-
 // A stage ticket from the `broods login` token, never the runtime key: that one sits in
 // frontends. Project and stage come back as slugs, which the gateway paths match on.
 async function openStageSession(
   args: string[],
   target?: { project: string; stage: string },
 ): Promise<ObservabilityClientOptions> {
-  const configured = target ?? (await resolveProjectStage(args));
+  const configured = target ?? resolveProjectStage(args);
   const runtime = loadBroodsRuntimeConfig();
   const auth = await requireAuthOrLogin(
     optionValue(args, "--dashboard-url") ??
@@ -3095,21 +3025,6 @@ async function logs(args: string[]): Promise<void> {
   }
 }
 
-async function accountClient(args: string[]): Promise<BroodsAccountClient> {
-  const runtime = loadBroodsRuntimeConfig();
-  const auth = await requireAuthOrLogin(
-    optionValue(args, "--dashboard-url") ??
-      runtime.dashboardUrl ??
-      DEFAULT_DASHBOARD_URL,
-    optionValue(args, "--base-url"),
-  );
-
-  return new BroodsAccountClient({
-    baseUrl: auth.baseUrl,
-    sessionToken: auth.token,
-  });
-}
-
 function limitOption(args: string[]): { limit?: number } {
   const limit = Number(optionValue(args, "--limit"));
 
@@ -3141,7 +3056,7 @@ async function audit(args: string[]): Promise<void> {
 }
 
 async function runs(args: string[]): Promise<void> {
-  const configured = await resolveProjectStage(args);
+  const configured = resolveProjectStage(args);
   const agent = optionValue(args, "--agent");
   const status = optionValue(args, "--status");
   const { incomplete, runs: found } = await (
@@ -3169,180 +3084,8 @@ async function runs(args: string[]): Promise<void> {
     );
 }
 
-async function keysCommand(args: string[]): Promise<void> {
-  const [subcommand] = positionalArgs(args);
-  if (subcommand !== "create") {
-    throw new Error(
-      `Unknown keys subcommand: ${subcommand ?? "(none)"}\n\n${commandHelp("keys")}`,
-    );
-  }
-  const expiresInSeconds = expirySeconds(
-    optionValue(args, "--expires") ?? "30d",
-  );
-  const name = optionValue(args, "--name");
-  const scope = await resolveProjectStage(args);
-  const key = await (
-    await accountClient(args)
-  ).createStageKey(scope, {
-    expiresInSeconds: expiresInSeconds,
-    ...(name ? { name: name } : {}),
-  });
-  if (hasFlag(args, "--json")) {
-    console.log(JSON.stringify(key, null, 2));
-
-    return;
-  }
-  console.error(
-    `Key ${key.name} for ${key.project}/${key.stage}, expires ${key.expiresAt}. Shown once:`,
-  );
-  console.log(key.token);
-}
-
-async function workspaceCommand(args: string[]): Promise<void> {
-  if (positionalArgs(args)[0] === "fork")
-    return await workspaceForkCommand(args);
-  const [group, subcommand, needle, name] = positionalArgs(args);
-  if (group !== "checkpoint" || !subcommand) {
-    console.log(renderCommandHelp("workspace", args));
-
-    return;
-  }
-  if (!needle)
-    throw new Error(`Missing workspace.\n\n${commandHelp("workspace")}`);
-  const client = await accountClient(args);
-  const workspaceId = await findWorkspaceId(client, needle);
-  const json = hasFlag(args, "--json");
-  const print = (value: unknown, line: string): void =>
-    console.log(json ? JSON.stringify(value, null, 2) : line);
-
-  if (subcommand === "list" || subcommand === "ls") {
-    const listed = await client.listWorkspaceCheckpoints(workspaceId);
-    const lines = listed.checkpoints.map(
-      (checkpoint): string => `${checkpoint.createdAt}  ${checkpoint.name}`,
-    );
-    print(
-      listed,
-      [
-        `${listed.writers} writer(s) on live`,
-        ...(lines.length > 0 ? lines : ["No checkpoints yet."]),
-      ].join("\n"),
-    );
-
-    return;
-  }
-  if (subcommand === "create") {
-    const checkpoint = await client.createWorkspaceCheckpoint(
-      workspaceId,
-      name,
-    );
-    print(checkpoint, `Created checkpoint ${checkpoint.name}`);
-
-    return;
-  }
-  if (!name)
-    throw new Error(`Missing checkpoint name.\n\n${commandHelp("workspace")}`);
-  if (subcommand === "changes") {
-    const to = optionValue(args, "--to");
-    const diff = await client.listWorkspaceChanges(
-      workspaceId,
-      name,
-      to ? { to: to } : {},
-    );
-    const letter = { added: "A", changed: "M", removed: "D" } as const;
-    const lines = diff.changes
-      .filter((entry): boolean => entry.kind !== "dir")
-      .map((entry): string => `${letter[entry.change]} ${entry.path}`);
-    print(
-      diff,
-      [
-        ...(lines.length > 0 ? lines : [`No changes since ${name}.`]),
-        ...(diff.truncated ? ["(the list stopped at 100,000 paths)"] : []),
-      ].join("\n"),
-    );
-
-    return;
-  }
-  if (subcommand !== "restore" && subcommand !== "delete")
-    throw new Error(
-      `Unknown workspace checkpoint subcommand: ${subcommand}\n\n${commandHelp("workspace")}`,
-    );
-  const question =
-    subcommand === "restore"
-      ? `Put the workspace back as ${name} holds it? The files now are checkpointed first.`
-      : `Delete checkpoint ${name}?`;
-  if (!hasFlag(args, "--yes") && !(await promptConfirm(question))) {
-    console.log("Left it alone. Pass --yes to skip this prompt.");
-
-    return;
-  }
-  if (subcommand === "restore") {
-    const restored = await client.restoreWorkspaceCheckpoint(workspaceId, name);
-    print(
-      restored,
-      `Restored ${restored.restored}. The files before it are checkpoint ${restored.savedAs}.`,
-    );
-
-    return;
-  }
-  const deleted = await client.deleteWorkspaceCheckpoint(workspaceId, name);
-  if (!deleted) throw new Error(`No checkpoint named ${name}.`);
-  print({ deleted: deleted }, `Deleted checkpoint ${name}`);
-}
-
-async function workspaceForkCommand(args: string[]): Promise<void> {
-  const [, needle, checkpoint, name] = positionalArgs(args);
-  if (!needle || !checkpoint)
-    throw new Error(
-      `Missing workspace or checkpoint.\n\n${commandHelp("workspace")}`,
-    );
-  const client = await accountClient(args);
-  const fork = await client.forkWorkspaceCheckpoint(
-    await findWorkspaceId(client, needle),
-    checkpoint,
-    name ? { name: name } : {},
-  );
-  console.log(
-    hasFlag(args, "--json")
-      ? JSON.stringify(fork, null, 2)
-      : `Forked ${needle} at ${checkpoint} as ${fork.workspace.name} (${fork.workspace.workspaceId})`,
-  );
-}
-
-// An id, or a name only one of the account's workspaces has.
-async function findWorkspaceId(
-  client: BroodsAccountClient,
-  needle: string,
-): Promise<string> {
-  const workspaces = await client.listWorkspaces();
-  if (workspaces.some((workspace): boolean => workspace.workspaceId === needle))
-    return needle;
-  const named = workspaces.filter(
-    (workspace): boolean => workspace.name === needle,
-  );
-  if (named.length === 1 && named[0]) return named[0].workspaceId;
-  if (named.length > 1)
-    throw new Error(
-      `${named.length} workspaces are named ${needle}. Pass one id: ${named.map((workspace): string => workspace.workspaceId).join(", ")}.`,
-    );
-
-  throw new Error(
-    `No workspace ${needle}. Existing: ${workspaces.map((workspace): string => `${workspace.name} (${workspace.workspaceId})`).join(", ") || "none"}.`,
-  );
-}
-
-function expirySeconds(value: string): number {
-  const match = value.match(/^(\d+)([dh])$/);
-  if (!match?.[1]) {
-    throw new Error(
-      `--expires takes a number of days or hours, like 30d or 12h`,
-    );
-  }
-
-  return Number(match[1]) * (match[2] === "d" ? 86_400 : 3_600);
-}
-
 async function usage(args: string[]): Promise<void> {
-  const configured = await resolveProjectStage(args);
+  const configured = resolveProjectStage(args);
   const result = await (
     await accountClient(args)
   ).readUsage(configured, optionValue(args, "--range") ?? "7d");

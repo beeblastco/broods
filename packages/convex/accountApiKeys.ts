@@ -7,6 +7,7 @@ import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   internalMutation,
+  internalQuery,
   mutation,
   type MutationCtx,
 } from "./_generated/server";
@@ -34,20 +35,32 @@ import { userByAuthId } from "./model/ownership/org";
 import { resolveProjectStage } from "./model/projectScope";
 import { auditEventsFields } from "./schema";
 
+const RUN_ACTIONS: ApiPolicyAction[] = ["runs:read", "runs:write"];
+
 export const keyActionsValidator = v.array(
   v.union(...API_POLICY_ACTIONS.map((action) => v.literal(action))),
 );
 
-const stageKeyValidator = v.object({
+const apiKeyValidator = v.object({
   keyId: v.id("accountApiKeys"),
-  token: v.string(),
-  keyHint: v.string(),
   name: v.string(),
-  project: v.string(),
-  stage: v.string(),
+  description: v.optional(v.string()),
+  keyHint: v.string(),
+  actions: keyActionsValidator,
+  project: v.optional(v.string()),
+  stage: v.optional(v.string()),
+  expiresAt: v.optional(v.number()),
+  lastUsedAt: v.optional(v.number()),
+  createdAt: v.number(),
 });
 
-type StageKey = Infer<typeof stageKeyValidator>;
+const mintedKeyValidator = v.object({
+  ...apiKeyValidator.fields,
+  token: v.string(),
+});
+
+export type ApiKey = Infer<typeof apiKeyValidator>;
+type MintedKey = Infer<typeof mintedKeyValidator>;
 
 type KeyWriter = {
   account: Doc<"accounts">;
@@ -178,73 +191,166 @@ export const update = mutation({
   },
 });
 
-/** The key `broods keys create` hands out: runs only, pinned to one stage, always expiring. */
-export const createStageKey = internalMutation({
+/** Keys minted over the API: `actions` defaults to a stage's runs, and every one expires. */
+export const createFromApi = internalMutation({
   args: {
     accountId: v.id("accounts"),
-    project: v.string(),
-    stage: v.string(),
+    project: v.optional(v.string()),
+    stage: v.optional(v.string()),
+    actions: v.optional(keyActionsValidator),
     name: v.optional(v.string()),
+    description: v.optional(v.string()),
     expiresAt: v.number(),
     createdByAuthId: v.optional(v.string()),
     actor: auditEventsFields.actor,
   },
-  returns: v.union(stageKeyValidator, v.null()),
-  handler: async (ctx, args): Promise<StageKey | null> => {
+  returns: v.union(mintedKeyValidator, v.null()),
+  handler: async (ctx, args): Promise<MintedKey | null> => {
     const account = await ctx.db.get(args.accountId);
     if (!account) return null;
-    const scope = await resolveProjectStage(
-      ctx,
-      account,
-      args.project,
-      args.stage,
-    );
-    if (!scope) return null;
-    const { projectDoc, stageDoc } = scope;
-    const name = args.name ?? `${projectDoc.name}/${stageDoc.name} runs`;
+    // Half a scope would widen the key to the whole account.
+    if ((args.project === undefined) !== (args.stage === undefined))
+      throw new ClientError("project and stage must be given together");
+    const scope =
+      args.project !== undefined && args.stage !== undefined
+        ? await resolveProjectStage(ctx, account, args.project, args.stage)
+        : undefined;
+    if (scope === null) return null;
+    const actions = args.actions ?? RUN_ACTIONS;
+    if (!scope && !args.actions)
+      throw new ClientError("A key without actions needs project and stage");
+    const name = args.name
+      ? requiredName(args.name)
+      : scope
+        ? `${scope.projectDoc.name}/${scope.stageDoc.name} runs`
+        : "API key";
     const creator = args.createdByAuthId
       ? await userByAuthId(ctx, args.createdByAuthId)
       : null;
     const token = randomToken(ACCOUNT_KEY_PREFIX);
-    const hint = keyHint(ACCOUNT_KEY_PREFIX, token);
     const now = Date.now();
-    const keyId = await ctx.db.insert("accountApiKeys", {
+    requireFutureExpiry(args.expiresAt, now);
+    const row = {
       accountId: account._id,
-      projectId: projectDoc._id,
-      stageId: stageDoc._id,
+      projectId: scope?.projectDoc._id,
+      stageId: scope?.stageDoc._id,
       name: name,
+      description: args.description?.trim() || undefined,
       keyHash: await sha256Hex(token),
-      keyHint: hint,
-      policy: keyPolicy(["runs:read", "runs:write"]),
+      keyHint: keyHint(ACCOUNT_KEY_PREFIX, token),
+      policy: keyPolicy(actions),
       expiresAt: args.expiresAt,
       createdBy: creator?._id,
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    const keyId = await ctx.db.insert("accountApiKeys", row);
     await appendAuditEvent(ctx.db, {
       accountId: account._id,
-      projectId: projectDoc._id,
-      stageId: stageDoc._id,
+      projectId: row.projectId,
+      stageId: row.stageId,
       actor: args.actor,
       action: "account-key-created",
       resource: { kind: "accountApiKey", id: keyId, name: name },
       summary: `account key created: ${name}`,
       detailsJson: auditDetailsJson({
-        actions: ["runs:read", "runs:write"],
+        actions: actions,
         expiresAt: args.expiresAt,
       }),
     });
 
     return {
-      keyId: keyId,
+      ...apiKey({ ...row, _id: keyId }, scope),
       token: token,
-      keyHint: hint,
-      name: name,
-      project: projectDoc.name,
-      stage: stageDoc.name,
     };
   },
 });
+
+export const listForApi = internalQuery({
+  args: { accountId: v.id("accounts") },
+  returns: v.array(apiKeyValidator),
+  handler: async (ctx, args): Promise<ApiKey[]> => {
+    const keys = await ctx.db
+      .query("accountApiKeys")
+      .withIndex("by_accountId", (q) => q.eq("accountId", args.accountId))
+      .take(1000);
+    const projects = new Map<Id<"projects">, Doc<"projects"> | null>();
+    const stages = new Map<Id<"stages">, Doc<"stages"> | null>();
+    for (const key of keys) {
+      if (key.projectId && !projects.has(key.projectId))
+        projects.set(key.projectId, await ctx.db.get(key.projectId));
+      if (key.stageId && !stages.has(key.stageId))
+        stages.set(key.stageId, await ctx.db.get(key.stageId));
+    }
+
+    return keys.map((key): ApiKey => {
+      const projectDoc = key.projectId ? projects.get(key.projectId) : null;
+      const stageDoc = key.stageId ? stages.get(key.stageId) : null;
+
+      return apiKey(
+        key,
+        projectDoc && stageDoc
+          ? { projectDoc: projectDoc, stageDoc: stageDoc }
+          : undefined,
+      );
+    });
+  },
+});
+
+export const revokeFromApi = internalMutation({
+  args: {
+    accountId: v.id("accounts"),
+    keyId: v.string(),
+    actor: auditEventsFields.actor,
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args): Promise<boolean> => {
+    const keyId = ctx.db.normalizeId("accountApiKeys", args.keyId);
+    const key = keyId ? await ctx.db.get(keyId) : null;
+    if (!key || key.accountId !== args.accountId) return false;
+    await ctx.db.delete(key._id);
+    await appendAuditEvent(ctx.db, {
+      accountId: key.accountId,
+      projectId: key.projectId,
+      stageId: key.stageId,
+      actor: args.actor,
+      action: "account-key-revoked",
+      resource: { kind: "accountApiKey", id: key._id, name: key.name },
+      summary: `account key revoked: ${key.name}`,
+    });
+
+    return true;
+  },
+});
+
+export function grantedActions(policy: PolicyDocument): ApiPolicyAction[] {
+  const granted = new Set(
+    policy.rules
+      .filter((rule) => rule.effect === "allow")
+      .flatMap((rule) => rule.actions),
+  );
+
+  return API_POLICY_ACTIONS.filter((action) => granted.has(action));
+}
+
+function apiKey(
+  key: Omit<Doc<"accountApiKeys">, "_creationTime">,
+  scope: { projectDoc: Doc<"projects">; stageDoc: Doc<"stages"> } | undefined,
+): ApiKey {
+  return {
+    keyId: key._id,
+    name: key.name,
+    ...(key.description ? { description: key.description } : {}),
+    keyHint: key.keyHint,
+    actions: grantedActions(key.policy),
+    ...(scope
+      ? { project: scope.projectDoc.name, stage: scope.stageDoc.name }
+      : {}),
+    ...(key.expiresAt !== undefined ? { expiresAt: key.expiresAt } : {}),
+    ...(key.lastUsedAt !== undefined ? { lastUsedAt: key.lastUsedAt } : {}),
+    createdAt: key.createdAt,
+  };
+}
 
 function keyPolicy(actions: ApiPolicyAction[]): PolicyDocument {
   if (actions.length === 0) {

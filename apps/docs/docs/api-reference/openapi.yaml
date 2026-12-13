@@ -1290,17 +1290,45 @@ paths:
                     secret: bask_new...
 
   /v1/account/keys:
+    get:
+      tags:
+        - Accounts
+      summary: List scoped keys
+      description: >-
+        The account's scoped `bask_` keys with their hint, actions, stage pin
+        and last use. Never the secret, and not the account key itself. Needs
+        the account key or an owner or admin CLI login; scoped keys and role
+        sessions get 403.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The scoped keys
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AccountKey"
+        "403":
+          description: The caller may not manage keys
     post:
       tags:
         - Accounts
-      summary: Mint a stage run key
+      summary: Mint a scoped key
       description: >-
-        Mints a scoped key pinned to one stage with `runs:read` and
-        `runs:write`, for an MCP client or script that runs without a person.
-        It starts and reads only its own runs on `/mcp` and `/v1/runs`. It
-        always expires, after at most 365 days. Needs the account key or an
-        owner or admin CLI login; scoped keys, role sessions and a login lent
-        to the dashboard agent get 403. `token` is returned only here.
+        With `actions`, mints a key allowed only those API actions,
+        account-wide or pinned to `project` and `stage` (both or neither).
+        Without `actions`, mints a stage run key: pinned to the stage with
+        `runs:read` and `runs:write`, which starts and reads only its own runs
+        on `/mcp` and `/v1/runs`. Every key minted here expires, after at most
+        365 days. Needs the account key or an owner or admin CLI login; scoped
+        keys, role sessions and a login lent to the dashboard agent get 403, so
+        no key can mint a wider one. `token` is returned only here.
       security:
         - BearerAuth: []
       requestBody:
@@ -1309,8 +1337,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [project, stage, expiresInSeconds]
+              required: [expiresInSeconds]
               properties:
+                actions:
+                  type: array
+                  items:
+                    type: string
+                    example: agents:read
+                  description: API actions; omit for a stage run key.
                 project:
                   type: string
                 stage:
@@ -1321,38 +1355,105 @@ paths:
                   maximum: 31536000
                 name:
                   type: string
-                  description: Defaults to `<project>/<stage> runs`.
+                  description: Defaults to `<project>/<stage> runs`, or `API key`.
+                description:
+                  type: string
       responses:
         "201":
           description: Key minted
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  [keyId, token, keyHint, name, project, stage, expiresAt]
-                properties:
-                  keyId:
-                    type: string
-                  token:
-                    type: string
-                  keyHint:
-                    type: string
-                  name:
-                    type: string
-                  project:
-                    type: string
-                  stage:
-                    type: string
-                  expiresAt:
-                    type: string
-                    format: date-time
+                allOf:
+                  - $ref: "#/components/schemas/AccountKey"
+                  - type: object
+                    required: [token]
+                    properties:
+                      token:
+                        type: string
         "400":
-          description: Missing or out-of-range field
+          description: Missing or out-of-range field, an unknown action, or half a stage pin
         "403":
           description: The caller may not mint keys
         "404":
           description: No such project and stage in this account
+
+  /v1/account/keys/{keyId}:
+    delete:
+      tags:
+        - Accounts
+      summary: Revoke a scoped key
+      description: >-
+        The key stops authenticating at once. Same callers as the list.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "403":
+          description: The caller may not manage keys
+        "404":
+          description: No such key in this account
+
+  /v1/account/billing:
+    get:
+      tags:
+        - Accounts
+      summary: Read billing
+      description: >-
+        The organization's plan status, as the dashboard's Billing tab shows
+        it. Only the organization owner's own CLI login sees the seat pool,
+        developers and billing period (`kind: owner`); the account key, other
+        members' logins, scoped keys and role sessions see only the status
+        (`kind: member`). Scoped keys and role sessions need read access to the
+        account. Plan and card changes stay in the dashboard.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The billing view
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [billing]
+                properties:
+                  billing:
+                    oneOf:
+                      - type: object
+                        required: [kind, seats, developers, subscription]
+                        properties:
+                          kind: { type: string, enum: [owner] }
+                          seats: { type: integer }
+                          developers: { type: integer }
+                          subscription:
+                            type: object
+                            nullable: true
+                            required:
+                              [status, currentPeriodEnd, cancelAtPeriodEnd]
+                            properties:
+                              status: { type: string }
+                              currentPeriodEnd:
+                                type: integer
+                                description: Unix seconds.
+                              cancelAtPeriodEnd: { type: boolean }
+                      - type: object
+                        required: [kind, status]
+                        properties:
+                          kind: { type: string, enum: [member] }
+                          status: { type: string, nullable: true }
+        "404":
+          description: The account belongs to no organization
 
   /v1/account/storage-trust:
     get:
@@ -2241,8 +2342,18 @@ paths:
                     size:
                       {
                         type: string,
-                        enum: [tiny, xsmall, small, medium, large],
-                        description: "Predefined compute size (vcpu/memory/disk). Sizes the machine on sandbox (workdir create-time resources) and cloudflare (nearest instance type, standard-1 to standard-4). Ignored on lambda, where every MicroVM is 4 vCPU, 8 GB and an 8 GB disk, and on daytona/e2b/vercel, which size themselves; the dashboard shows the size those providers report, and `?` when they report none (a size is shown only when known to be true). Ignored on worker too, where every command gets the same 128 MB. Rejected on machine and custom. Defaults to the provider's own default when unset. tiny and xsmall are the free-tier size names; usage counts at the machine a name starts, so on cloudflare both start a 0.5 vCPU / 4 GB instance.",
+                        enum:
+                          [
+                            tiny,
+                            xsmall,
+                            small,
+                            medium,
+                            large,
+                            xlarge,
+                            2xlarge,
+                            4xlarge,
+                          ],
+                        description: "Predefined compute size (vcpu/memory/disk). xlarge (8 vCPU, 16 GB), 2xlarge (16, 32 GB) and 4xlarge (32, 64 GB) run on sandbox only, up to the deployment's BROODS_MAX_SANDBOX_SIZE (default large); every other provider refuses them. Sizes the machine on sandbox (workdir create-time resources) and cloudflare (nearest instance type, standard-1 to standard-4). Ignored on lambda, where every MicroVM is 4 vCPU, 8 GB and an 8 GB disk, and on daytona/e2b/vercel, which size themselves; the dashboard shows the size those providers report, and `?` when they report none (a size is shown only when known to be true). Ignored on worker too, where every command gets the same 128 MB. Rejected on machine and custom. Defaults to the provider's own default when unset. tiny and xsmall are the free-tier size names; usage counts at the machine a name starts, so on cloudflare both start a 0.5 vCPU / 4 GB instance.",
                       }
                     image:
                       {
@@ -2456,6 +2567,38 @@ paths:
           }
       responses:
         "200": { description: Deleted }
+
+  /v1/sandbox-instances:
+    get:
+      tags: [Sandboxes]
+      summary: List live sandbox instances
+      description: >-
+        The account's live persistent reservations, as the dashboard lists
+        them: state, reservation key, provider and size. Pass `sandboxId`, or
+        `project` and `stage` together, to narrow it. Act on one with
+        `POST /v1/sandboxes/{sandboxId}/{exec,refresh,suspend,resume,terminate}`;
+        an `ephemeral` instance lives for one call and refuses them. A scoped
+        key or role session needs `sandboxes:read` on the whole account.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: sandboxId, in: query, schema: { type: string } }
+        - { name: project, in: query, schema: { type: string } }
+        - { name: stage, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: The instances
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [instances]
+                properties:
+                  instances:
+                    type: array
+                    items: { $ref: "#/components/schemas/SandboxInstance" }
+        "400": { description: "`project` without `stage`, or the reverse" }
+        "403": { description: The caller may not read sandboxes account-wide }
+        "404": { description: No such project and stage in this account }
 
   /v1/sandboxes/{sandboxId}/suspend:
     post:
@@ -2901,6 +3044,10 @@ paths:
           {
             description: "Invalid config, including a named bucket without its own credentials, or a role session naming an env var (`${NAME}`) it may not read with `env:read`",
           }
+        "403":
+          {
+            description: "`plan_limit_exceeded`: the account already has the most workspaces the deployment allows (`BROODS_MAX_WORKSPACES`, unset by default)",
+          }
     get:
       tags: [Workspaces]
       summary: List workspaces
@@ -2934,6 +3081,7 @@ paths:
     get:
       tags: [Workspaces]
       summary: Get workspace
+      description: The workspace's config and its disk now, read live from the file server. `status` is null before anything wrote the workspace. Folders split off as their own disks (`isolation`) are not counted.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -2943,7 +3091,32 @@ paths:
             schema: { type: string },
           }
       responses:
-        "200": { description: Workspace }
+        "200":
+          description: Workspace
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: object
+                    nullable: true
+                    required: [bytes, inodes, writers, exclusiveWriter, inStore]
+                    properties:
+                      bytes: { type: integer }
+                      inodes: { type: integer }
+                      writers:
+                        type: integer
+                        description: Mounts writing it now
+                      exclusiveWriter:
+                        type: boolean
+                        description: One mount holds the whole disk
+                      inStore:
+                        type: boolean
+                        description: Every change is in the store
+                      pendingUploads:
+                        type: integer
+                        description: Own bucket only, changes the bucket does not hold yet
         "404": { description: Not found }
     patch:
       tags: [Workspaces]
@@ -3019,7 +3192,7 @@ paths:
     get:
       tags: [Workspaces]
       summary: List workspace files or create a download URL
-      description: Lists the workspace's files, the same ones every sandbox mount sees. When you supply `path`, returns a download URL for that file that lasts 5 minutes, a one-file link on the config plane that serves files up to 20 MiB. While a sandbox has the workspace mounted, an upload, rename or delete waits for the mount to share the disk and then applies, and the mount sees it within seconds; it answers 503 `service_unavailable` when the mount has not shared within 45 seconds, so retry.
+      description: Lists the workspace's files, the same ones every sandbox mount sees. With no paging parameter it answers every file; with `limit` it answers one page sorted by path and a `nextCursor` while more remain. `prefix` keeps the paths under it and `delimiter=/` keeps one level, folders included. When you supply `path`, returns a download URL for that file that lasts 5 minutes, a one-file link on the config plane that serves files up to 20 MiB; use `GET .../file` or a download link for larger ones. While a sandbox has the workspace mounted, an upload, rename or delete waits for the mount to share the disk and then applies, and the mount sees it within seconds; it answers 503 `service_unavailable` when the mount has not shared within 45 seconds, so retry.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -3029,8 +3202,53 @@ paths:
             schema: { type: string },
           }
         - { name: path, in: query, required: false, schema: { type: string } }
+        - { name: prefix, in: query, required: false, schema: { type: string } }
+        - {
+            name: delimiter,
+            in: query,
+            required: false,
+            schema: { type: string, enum: ["/"] },
+          }
+        - {
+            name: limit,
+            in: query,
+            required: false,
+            schema: { type: integer, minimum: 1, maximum: 1000 },
+          }
+        - {
+            name: cursor,
+            in: query,
+            required: false,
+            schema: { type: string },
+            description: "`nextCursor` from the page before",
+          }
       responses:
-        "200": { description: Workspace file list or download URL }
+        "200":
+          description: Workspace file list or download URL
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [files]
+                    properties:
+                      files:
+                        type: array
+                        items:
+                          type: object
+                          required: [path, name, isFolder]
+                          properties:
+                            path: { type: string }
+                            name: { type: string }
+                            isFolder: { type: boolean }
+                            sizeBytes: { type: integer }
+                            updatedAt: { type: string, format: date-time }
+                      nextCursor: { type: string }
+                  - type: object
+                    required: [url]
+                    properties:
+                      url: { type: string }
+        "400": { description: "An invalid `delimiter` or `limit`" }
         "404": { description: Workspace or file not found }
     post:
       tags: [Workspaces]
@@ -3082,7 +3300,8 @@ paths:
         "200": { description: File or folder renamed }
     delete:
       tags: [Workspaces]
-      summary: Delete a workspace file or folder
+      summary: Delete workspace files or folders
+      description: "`path` deletes one file or folder and answers how many entries went. `paths` deletes up to 2,000 in one call and answers one row per path: a missing or invalid path is its own row with `error`, never the call's failure."
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -3097,11 +3316,98 @@ paths:
           application/json:
             schema:
               type: object
-              required: [path]
               properties:
                 path: { type: string }
+                paths:
+                  type: array
+                  maxItems: 2000
+                  items: { type: string }
       responses:
-        "200": { description: File or folder deleted }
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      deleted: { type: integer }
+                  - type: object
+                    required: [results]
+                    properties:
+                      results:
+                        type: array
+                        items:
+                          type: object
+                          required: [path, deleted]
+                          properties:
+                            path: { type: string }
+                            deleted: { type: boolean }
+                            error: { type: string }
+        "400":
+          {
+            description: "Neither `path` nor `paths`, or more than 2,000 paths",
+          }
+
+  /v1/workspaces/{workspaceId}/file:
+    parameters:
+      - {
+          name: workspaceId,
+          in: path,
+          required: true,
+          schema: { type: string },
+        }
+      - { name: path, in: query, required: true, schema: { type: string } }
+    get:
+      tags: [Workspaces]
+      summary: Read a workspace file
+      description: Streams the file's bytes. A `Range` header answers 206 with that byte range. `ETag` is the file's version. A scoped key or role session needs `workspaces:read` on the workspace; a `broods login` works too.
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: The bytes }
+        "206": { description: The requested range }
+        "404": { description: Workspace or file not found }
+        "416": { description: The range lies past the end of the file }
+    head:
+      tags: [Workspaces]
+      summary: Read a workspace file's size and version
+      description: "`Content-Length` is the size, `ETag` the version."
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: The file exists }
+        "404": { description: Workspace or file not found }
+    put:
+      tags: [Workspaces]
+      summary: Write a workspace file
+      description: Replaces the whole file with the request body, streamed, up to 64 MiB a call. `mode` (permission bits, decimal, at most 4095), `uid` and `gid` set what a mount's `stat` shows. With `If-Match` set to an `ETag`, the write is refused unless the file is still at that version. A scoped key or role session needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: mode, in: query, schema: { type: integer } }
+        - { name: uid, in: query, schema: { type: integer } }
+        - { name: gid, in: query, schema: { type: integer } }
+        - { name: If-Match, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200": { description: "Written; `HEAD` reads the new `ETag`" }
+        "409": { description: "`If-Match` no longer names the file's version" }
+        "413": { description: The body is over 64 MiB }
+    post:
+      tags: [Workspaces]
+      summary: Append to a workspace file
+      description: Appends the request body at the end, creating the file when missing. Concurrent appends land one after another and never overwrite each other.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200": { description: Appended }
+        "413": { description: The body is over 64 MiB }
 
   /v1/workspaces/{workspaceId}/checkpoints:
     get:
@@ -3324,7 +3630,9 @@ paths:
         Mints a capability token for one file and returns the path to redeem it.
         Prefer this over the URL from `GET .../files?path=`, which expires in five
         minutes. A download link is short, URL-safe and lives as long as you ask for.
-        It serves files up to 20 MiB.
+        It serves a file of any size and honours `Range`. With `inline: true` the
+        browser shows the file instead of saving it, under a sandboxing
+        `Content-Security-Policy`.
 
         Join `downloadPath` to the same base URL you called here. The service sits
         behind Traefik, which does not pass the client's Host, so it cannot know its public origin.
@@ -3350,6 +3658,7 @@ paths:
                   minimum: 1
                   maximum: 2592000
                   default: 86400
+                inline: { type: boolean, default: false }
       responses:
         "200":
           description: Download link created
@@ -3365,23 +3674,91 @@ paths:
         "400": { description: Invalid path or expiresInSeconds }
         "404": { description: Workspace or file not found }
 
+  /v1/workspaces/{workspaceId}/upload-links:
+    post:
+      tags: [Workspaces]
+      summary: Create an upload link for a workspace file
+      description: |
+        Mints a capability token anyone holding it may `PUT` one file's bytes
+        to, up to 64 MiB a call, until it expires. The file need not exist yet.
+        Join `uploadPath` to the same base URL you called here.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: workspaceId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+                expiresInSeconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 2592000
+                  default: 86400
+      responses:
+        "200":
+          description: Upload link created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  uploadPath: { type: string, example: /v1/uploads/abc123 }
+                  path: { type: string }
+                  expiresInSeconds: { type: integer }
+        "400": { description: Invalid path or expiresInSeconds }
+        "404": { description: Workspace not found }
+
   /v1/downloads/{token}:
     get:
       tags: [Workspaces]
       summary: Redeem a download link
       description: |
-        Streams the file from the deployment's file server, up to 20 MiB. The route is
-        unauthenticated by design, because the token is the whole credential.
-        Treat the link as a secret. Unknown, expired and revoked tokens all
-        answer 404, so the route gives nothing away to anyone probing for files.
+        Streams the file from the deployment's file server, any size, honouring
+        `Range`. The route is unauthenticated by design, because the token is
+        the whole credential. Treat the link as a secret. Unknown, expired and
+        revoked tokens all answer 404, so the route gives nothing away to anyone
+        probing for files. An inline link answers `Content-Disposition: inline`
+        with `Content-Security-Policy: sandbox`.
       # checkov:skip=CKV_OPENAPI_5:The download token in the path is the credential, so the route has no auth header.
       security: []
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: The file, as an attachment }
-        "413": { description: The file is over 20 MiB }
+        "200": { description: "The file, as an attachment or inline" }
+        "206": { description: The requested range }
         "404": { description: "Unknown, expired or revoked token" }
+
+  /v1/uploads/{token}:
+    put:
+      tags: [Workspaces]
+      summary: Redeem an upload link
+      description: |
+        Writes the request body as the link's file, up to 64 MiB. Unauthenticated
+        by design: the token is the credential. Unknown and expired tokens answer 404.
+      # checkov:skip=CKV_OPENAPI_5:The upload token in the path is the credential, so the route has no auth header.
+      security: []
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "204": { description: Written }
+        "404": { description: "Unknown or expired token" }
+        "413": { description: The body is over 64 MiB }
 
   /v1/mcp:
     post:
@@ -4103,20 +4480,26 @@ paths:
   /v1/usage:
     get:
       tags: [Accounts]
-      summary: Read one stage's usage
+      summary: Read one stage's or one workspace's usage
       description: >-
         The numbers the dashboard's Usage tab shows: tokens, invocations, model
-        calls, run time and sandbox CPU over a range. Account secret, a CLI
-        login, or a role with `account:read`.
+        calls, run time and sandbox CPU over a range. With `workspaceId`
+        instead of `project` and `stage`, the workspace's size at each daily
+        storage snapshot in the range, oldest first (`storage`). Account
+        secret, a CLI login, or a role with `account:read`.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: project
           in: query
-          required: true
+          required: false
           schema: { type: string }
         - name: stage
           in: query
-          required: true
+          required: false
+          schema: { type: string }
+        - name: workspaceId
+          in: query
+          required: false
           schema: { type: string }
         - name: range
           in: query
@@ -4137,9 +4520,19 @@ paths:
                   totals:
                     type: object
                     additionalProperties: { type: number }
+                  workspaceId: { type: string }
+                  storage:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at: { type: string, format: date-time }
+                        bytes: { type: integer }
         "400":
-          { description: A missing `project` or `stage`, or an unknown `range` }
-        "404": { description: No deployed stage by that name }
+          {
+            description: "Neither `workspaceId` nor both `project` and `stage`, or an unknown `range`",
+          }
+        "404": { description: No deployed stage or no workspace by that name }
   /v1/audit:
     get:
       tags: [Audit]
@@ -5437,6 +5830,7 @@ components:
                 | `payload_too_large` | 413 | Default for a 413: the body is over the size limit. |
                 | `payment_required` | 402 | The plan does not cover this: creating another organization needs Pro, or every developer seat of the organization's owner is taken. The owner upgrades or adds a seat. |
                 | `plan_limit_exceeded` | 429 | Runs per minute are over the plan's limit. Retry after `Retry-After`. |
+                | `plan_limit_exceeded` | 403 | A count cap the operator set: workspaces per account (`BROODS_MAX_WORKSPACES`). Delete one first. |
                 | `public_access_disabled` | 403 | The agent does not allow runtime-key access (`publicAccess` is off). |
                 | `question_already_answered` | 409 | An `ask_questions` question was already answered. |
                 | `question_not_found` | 404 | No open question with this `statusId` on the conversation. |
@@ -5560,6 +5954,81 @@ components:
                 type: integer
                 description: Size in bytes.
 
+    AccountKey:
+      type: object
+      required:
+        [keyId, name, keyHint, actions, expiresAt, lastUsedAt, createdAt]
+      properties:
+        keyId:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        keyHint:
+          type: string
+          description: The key's last characters, to tell keys apart.
+        actions:
+          type: array
+          items:
+            type: string
+        project:
+          type: string
+          description: Set with `stage` when the key is pinned to one stage.
+        stage:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+    SandboxInstance:
+      type: object
+      required:
+        [
+          reservationKey,
+          name,
+          provider,
+          status,
+          externalId,
+          specs,
+          ephemeral,
+          createdAt,
+          lastUsedAt,
+        ]
+      properties:
+        sandboxId:
+          type: string
+          description: Unset on an instance Broods made for itself.
+        reservationKey: { type: string }
+        name: { type: string }
+        provider: { type: string }
+        status:
+          type: string
+          enum: [running, suspending, suspended, terminating, error]
+        errorMessage: { type: string }
+        externalId: { type: string }
+        snapshotId: { type: string }
+        specs:
+          type: object
+          required: [vcpu, memoryMb]
+          properties:
+            vcpu: { type: number }
+            memoryMb: { type: number }
+            storageGb: { type: number }
+        project: { type: string }
+        stage: { type: string }
+        agentId: { type: string }
+        workspaceId: { type: string }
+        ephemeral: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
     WorkspaceCheckpoint:
       type: object
       required: [name, createdAt]

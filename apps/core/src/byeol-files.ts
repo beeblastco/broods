@@ -28,7 +28,7 @@ const accountChecks = new Map<
   { active: Promise<boolean>; at: number }
 >();
 // Byeol's own cap on one call's body; past it nothing is forwarded.
-const MAX_BODY_BYTES = 64 * 1024 * 1024;
+export const BYEOL_BODY_LIMIT_BYTES = 64 * 1024 * 1024;
 // A revoke reaches the files route within this, far inside a files token's one command.
 const REVOCATION_CHECK_TTL_MS = 5_000;
 const revocations = new Map<
@@ -75,7 +75,7 @@ export async function handleByeolFilesRequest(
     (claims.sub !== undefined && (revoked.subs ?? []).includes(claims.sub))
   )
     return errorResponse(401, "the disk token was revoked");
-  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES)
+  if (Number(request.headers.get("content-length")) > BYEOL_BODY_LIMIT_BYTES)
     return errorResponse(413, "Byeol takes files up to 64 MiB through its API");
   const query = new URLSearchParams();
   const path = url.searchParams.get("path");
@@ -99,7 +99,7 @@ export async function handleByeolFilesRequest(
         ...(contentType ? { "Content-Type": contentType } : {}),
       },
       ...(request.body
-        ? { body: request.body.pipeThrough(byteCap(MAX_BODY_BYTES)) }
+        ? { body: request.body.pipeThrough(byteCap(BYEOL_BODY_LIMIT_BYTES)) }
         : {}),
     },
   );
@@ -134,7 +134,7 @@ function accountActive(accountId: string): Promise<boolean> {
 }
 
 // A body with no length is counted as it streams, and cut off past the cap.
-function byteCap(max: number): TransformStream<Uint8Array, Uint8Array> {
+export function byteCap(max: number): TransformStream<Uint8Array, Uint8Array> {
   let seen = 0;
 
   return new TransformStream({

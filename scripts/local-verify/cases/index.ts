@@ -10,6 +10,7 @@ import { bodyBudget } from "./body-budget.ts";
 import { browserSandbox } from "./browser-sandbox.ts";
 import { cloudflareSandbox } from "./cloudflare-sandbox.ts";
 import { connections } from "./connections.ts";
+import { countCaps } from "./count-caps.ts";
 import { conversationFiles } from "./conversation-files.ts";
 import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
@@ -60,6 +61,15 @@ import { webhookHandshake } from "./webhook-handshake.ts";
 import { websocketAttachAbort } from "./websocket-attach-abort.ts";
 import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
+import { accountKeys } from "./account-keys.ts";
+import { billing } from "./billing.ts";
+import { workspaceFilesApi } from "./workspace-files-api.ts";
+import { workspaceStatus } from "./workspace-status.ts";
+import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
+import { workspaceSqliteCase } from "./workspace-sqlite.ts";
+import { workspaceToolsCase } from "./workspace-tools.ts";
+import { sandboxInstances } from "./sandbox-instances.ts";
+import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
 import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
@@ -130,6 +140,16 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceCheckpoints,
   workspaceTrash,
   workspaceTurnCheckpoints,
+  cliWorkspaceSandbox,
+  accountKeys,
+  sandboxInstances,
+  billing,
+  workspaceFilesApi,
+  workspaceStatus,
+  countCaps,
+  workspaceToolsCase,
+  workspaceSqliteCase,
+  workspaceSharedLogs,
   workspaceRevoke,
   workspaceFull,
   orgSeatBilling,

@@ -9,6 +9,7 @@ import type {
   PolicyDocument,
   CreateCronInput,
   SandboxConfig,
+  SandboxProvider,
   UpdateCronInput,
   WorkspaceConfig,
 } from "./contracts.ts";
@@ -29,6 +30,7 @@ import {
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
+import { sendWithRetry, type TransportOptions } from "./transport.ts";
 import type { Cron, CronRun, Skill } from "./types.ts";
 import type {
   Connection,
@@ -37,12 +39,19 @@ import type {
   ConnectionStartResult,
   ConnectionType,
 } from "../../convex/model/connections.ts";
+import type { ByeolDiskSummary } from "../../convex/model/byeol.ts";
+import type { ApiPolicyAction } from "../../convex/model/policyDocument.ts";
 
 export { BroodsApiError };
+export { BroodsTimeoutError } from "./transport.ts";
+export type { TransportOptions } from "./transport.ts";
+export type { ApiPolicyAction };
 
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
 const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+
+type FileBody = NonNullable<RequestInit["body"]>;
 
 /** Objects merge key by key, `null` deletes a key, arrays and scalars replace. */
 export type ConfigPatch<T> = T extends readonly unknown[]
@@ -51,7 +60,7 @@ export type ConfigPatch<T> = T extends readonly unknown[]
     ? { [K in keyof T]?: ConfigPatch<T[K]> | null }
     : T;
 
-export interface BroodsAccountClientOptions {
+export interface BroodsAccountClientOptions extends TransportOptions {
   baseUrl?: string;
   accountSecret?: string;
   /** From {@link BroodsAccountClient.assumeRole}; wins over `accountSecret`. */
@@ -116,6 +125,17 @@ export interface AccountWorkspace {
   updatedAt: string;
   /** Set on a workspace in the trash. */
   deletedAt?: string;
+  /** On `getWorkspace` only: the disk now, or null before anything wrote it. */
+  status?: WorkspaceStatus | null;
+}
+
+export type WorkspaceStatus = ByeolDiskSummary;
+
+/** The bytes the workspace held at each daily storage snapshot in the range, oldest first. */
+export interface WorkspaceUsage {
+  workspaceId: string;
+  range: string;
+  storage: { at: string; bytes: number }[];
 }
 
 export interface WorkspaceFileEntry {
@@ -124,6 +144,30 @@ export interface WorkspaceFileEntry {
   isFolder: boolean;
   sizeBytes?: number;
   updatedAt?: string;
+}
+
+export interface WorkspaceDownloadLink {
+  url: string;
+  path: string;
+  expiresInSeconds: number;
+}
+
+export interface WorkspaceFilesPage {
+  files: WorkspaceFileEntry[];
+  /** Pass back as `cursor` for the next page; unset on the last one. */
+  nextCursor?: string;
+}
+
+/** A file's size and version; send `etag` as `ifMatch` to write only over that version. */
+export interface WorkspaceFileStat {
+  size: number;
+  etag: string | null;
+}
+
+export interface WorkspaceDeleteResult {
+  path: string;
+  deleted: boolean;
+  error?: string;
 }
 
 export interface WorkspaceCheckpoint {
@@ -391,6 +435,30 @@ export interface SkillUploadInput {
   url?: string;
 }
 
+/** A scoped `bask_` key as listed: `keyHint` is its last characters, never the secret. */
+export interface AccountKey {
+  keyId: string;
+  name: string;
+  description?: string;
+  keyHint: string;
+  actions: ApiPolicyAction[];
+  project?: string;
+  stage?: string;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreateKeyInput {
+  actions: ApiPolicyAction[];
+  /** At most a year: every key minted over the API expires. */
+  expiresInSeconds: number;
+  name?: string;
+  description?: string;
+  /** Pins the key to one stage; omit both for an account-wide key. */
+  scope?: StageScope;
+}
+
 /** `token` is shown only once. The key reaches this stage's `/mcp` and `/v1/runs`, no more. */
 export interface StageKey {
   keyId: string;
@@ -411,6 +479,21 @@ export interface RotateSecretResult {
  * `externalId` is per account and sent on every AssumeRole; it is never set in config.
  * `principalArn` and `trustPolicy` are absent on a deployment with no AWS.
  */
+/** The owner's own login sees the seat pool; any other caller sees only the plan's status. */
+export type AccountBilling =
+  | {
+      kind: "owner";
+      seats: number;
+      developers: number;
+      subscription: {
+        status: string;
+        /** Unix seconds, as Stripe sends it. */
+        currentPeriodEnd: number;
+        cancelAtPeriodEnd: boolean;
+      } | null;
+    }
+  | { kind: "member"; status: string | null };
+
 export interface StorageTrust {
   externalId: string;
   principalArn?: string;
@@ -424,6 +507,43 @@ export interface DeleteAccountResult {
 
 export interface SandboxLifecycleResult {
   status: string;
+}
+
+/** A live reservation of a sandbox config; `sandboxId` is unset on one Broods made for itself. */
+export interface SandboxInstance {
+  sandboxId?: string;
+  reservationKey: string;
+  name: string;
+  provider: SandboxProvider;
+  status: "running" | "suspending" | "suspended" | "terminating" | "error";
+  errorMessage?: string;
+  externalId: string;
+  snapshotId?: string;
+  specs: { vcpu: number; memoryMb: number; storageGb?: number };
+  project?: string;
+  stage?: string;
+  agentId?: string;
+  workspaceId?: string;
+  /** Lives for one call: no outside action may reach it. */
+  ephemeral: boolean;
+  createdAt: string;
+  lastUsedAt: string;
+}
+
+export interface SandboxExecResult {
+  ok: boolean;
+  runtime: string;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  truncated: boolean;
+  provider: string;
+}
+
+export interface SandboxRefreshResult {
+  status: SandboxInstance["status"] | "terminated";
+  externalId?: string;
 }
 
 export interface SandboxSnapshotResult {
@@ -491,6 +611,7 @@ export class BroodsAccountClient {
   private readonly baseUrl: string;
   private readonly bearerToken: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly transport: TransportOptions;
 
   constructor(options: BroodsAccountClientOptions = {}) {
     const baseUrl =
@@ -507,6 +628,12 @@ export class BroodsAccountClient {
     this.baseUrl = baseUrl.slice(0, baseUrlEnd);
     this.bearerToken = bearerToken;
     this.fetchImpl = options.fetch ?? fetch;
+    this.transport = {
+      ...(options.retries === undefined ? {} : { retries: options.retries }),
+      ...(options.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: options.timeoutMs }),
+    };
   }
 
   /** A read-only ticket for one stage's logs and traces. Needs a `broods login` credential. */
@@ -674,6 +801,21 @@ export class BroodsAccountClient {
     };
   }
 
+  async readWorkspaceUsage(
+    workspaceId: string,
+    range = "30d",
+  ): Promise<WorkspaceUsage | null> {
+    const query = new URLSearchParams({
+      workspaceId: workspaceId,
+      range: range,
+    });
+
+    return await this.request<WorkspaceUsage>(
+      "GET",
+      `/v1/usage?${query.toString()}`,
+    );
+  }
+
   async readUsage(scope: StageScope, range = "7d"): Promise<StageUsage | null> {
     return await this.request<StageUsage>(
       "GET",
@@ -695,6 +837,15 @@ export class BroodsAccountClient {
       );
 
     return result.account;
+  }
+
+  async getBilling(): Promise<AccountBilling> {
+    const path = "/v1/account/billing";
+    const result = await this.request<{ billing: AccountBilling }>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "No organization");
+
+    return result.billing;
   }
 
   async getStorageTrust(): Promise<StorageTrust> {
@@ -779,6 +930,51 @@ export class BroodsAccountClient {
       );
 
     return result;
+  }
+
+  /** Scoped keys only; the account key itself is not listed. */
+  async listKeys(): Promise<AccountKey[]> {
+    const result = await this.request<{ keys: AccountKey[] }>(
+      "GET",
+      "/v1/account/keys",
+    );
+
+    return result?.keys ?? [];
+  }
+
+  /**
+   * Mints a key allowed only `actions`, optionally pinned to one stage. Needs the account key or
+   * a CLI login: a scoped key cannot mint keys. `token` is shown only once.
+   */
+  async createKey(
+    input: CreateKeyInput,
+  ): Promise<AccountKey & { token: string }> {
+    const path = "/v1/account/keys";
+    const { scope, ...body } = input;
+    const result = await this.request<AccountKey & { token: string }>(
+      "POST",
+      path,
+      { ...body, ...scope },
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        path,
+        404,
+        `No stage ${scope?.project}/${scope?.stage}`,
+      );
+
+    return result;
+  }
+
+  /** The key stops authenticating at once. */
+  async revokeKey(keyId: string): Promise<boolean> {
+    const result = await this.request<{ deleted: boolean }>(
+      "DELETE",
+      `/v1/account/keys/${encodeURIComponent(keyId)}`,
+    );
+
+    return result?.deleted ?? false;
   }
 
   /** The old key dies at once and `secret` is shown only once: persist it before exiting. */
@@ -1114,6 +1310,135 @@ export class BroodsAccountClient {
     return result?.files ?? [];
   }
 
+  /**
+   * One page of files under `prefix`, sorted by path. `delimiter: "/"` lists one level, with its
+   * folders as entries. At most 1000 a page.
+   */
+  async listWorkspaceFilesPage(
+    workspaceId: string,
+    options: {
+      prefix?: string;
+      delimiter?: "/";
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ): Promise<WorkspaceFilesPage> {
+    const query = new URLSearchParams({
+      limit: String(options.limit ?? 1000),
+      ...(options.prefix ? { prefix: options.prefix } : {}),
+      ...(options.delimiter ? { delimiter: options.delimiter } : {}),
+      ...(options.cursor ? { cursor: options.cursor } : {}),
+    });
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/files?${query.toString()}`;
+    const result = await this.request<WorkspaceFilesPage>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Workspace not found");
+
+    return result;
+  }
+
+  /** The file's bytes as a stream, or one byte range of them (206). Null when missing. */
+  async readWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    options: { range?: { start: number; end?: number } } = {},
+  ): Promise<Response | null> {
+    const range = options.range;
+    const response = await this.send(
+      "GET",
+      workspaceFilePath(workspaceId, path),
+      range ? { Range: `bytes=${range.start}-${range.end ?? ""}` } : {},
+    );
+
+    return await rawFileResponse("GET", path, response);
+  }
+
+  async statWorkspaceFile(
+    workspaceId: string,
+    path: string,
+  ): Promise<WorkspaceFileStat | null> {
+    const response = await rawFileResponse(
+      "HEAD",
+      path,
+      await this.send("HEAD", workspaceFilePath(workspaceId, path)),
+    );
+
+    return response
+      ? {
+          size: Number(response.headers.get("content-length")),
+          etag: response.headers.get("etag"),
+        }
+      : null;
+  }
+
+  /**
+   * Writes the whole file, up to 64 MiB a call, streamed through. `mode`, `uid` and `gid` set its
+   * owner and permission bits as a mount sees them; `ifMatch` refuses the write if it changed.
+   */
+  async writeWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    body: FileBody,
+    options: {
+      mode?: number;
+      uid?: number;
+      gid?: number;
+      ifMatch?: string;
+    } = {},
+  ): Promise<void> {
+    const query = new URLSearchParams();
+    for (const field of ["mode", "uid", "gid"] as const) {
+      const value = options[field];
+      if (value !== undefined) query.set(field, String(value));
+    }
+    const response = await this.send(
+      "PUT",
+      workspaceFilePath(workspaceId, path, query),
+      options.ifMatch ? { "If-Match": options.ifMatch } : {},
+      body,
+    );
+
+    await fileWrite("PUT", path, response);
+  }
+
+  /** Appends at the end, creating the file; concurrent appends never overwrite each other. */
+  async appendWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    body: FileBody,
+  ): Promise<void> {
+    const response = await this.send(
+      "POST",
+      workspaceFilePath(workspaceId, path),
+      {},
+      body,
+    );
+
+    await fileWrite("POST", path, response);
+  }
+
+  /** Up to 2000 paths; a missing or invalid path is its own row, never the call's error. */
+  async deleteWorkspaceFiles(
+    workspaceId: string,
+    paths: string[],
+  ): Promise<WorkspaceDeleteResult[]> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/files`;
+    const result = await this.request<{ results: WorkspaceDeleteResult[] }>(
+      "DELETE",
+      path,
+      { paths: paths },
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "DELETE",
+        path,
+        404,
+        "Workspace not found",
+      );
+
+    return result.results;
+  }
+
   async getWorkspaceFileUrl(
     workspaceId: string,
     path: string,
@@ -1125,6 +1450,60 @@ export class BroodsAccountClient {
     );
 
     return result?.url ?? null;
+  }
+
+  /**
+   * A link to one file that anyone holding it can download, Range included, until it expires
+   * (default a day, at most 30). `inline` shows it in the browser, sandboxed. Null when the
+   * workspace or file does not exist.
+   */
+  async createWorkspaceDownloadLink(
+    workspaceId: string,
+    path: string,
+    options: { expiresInSeconds?: number; inline?: boolean } = {},
+  ): Promise<WorkspaceDownloadLink | null> {
+    const result = await this.request<{
+      downloadPath: string;
+      path: string;
+      expiresInSeconds: number;
+    }>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/download-links`,
+      { path: path, ...options },
+    );
+
+    return result
+      ? {
+          url: `${this.baseUrl}${result.downloadPath}`,
+          path: result.path,
+          expiresInSeconds: result.expiresInSeconds,
+        }
+      : null;
+  }
+
+  /** A link anyone holding it can PUT one file's bytes to, up to 64 MiB, until it expires. */
+  async createWorkspaceUploadLink(
+    workspaceId: string,
+    path: string,
+    options: { expiresInSeconds?: number } = {},
+  ): Promise<WorkspaceDownloadLink | null> {
+    const result = await this.request<{
+      uploadPath: string;
+      path: string;
+      expiresInSeconds: number;
+    }>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/upload-links`,
+      { path: path, ...options },
+    );
+
+    return result
+      ? {
+          url: `${this.baseUrl}${result.uploadPath}`,
+          path: result.path,
+          expiresInSeconds: result.expiresInSeconds,
+        }
+      : null;
   }
 
   async uploadWorkspaceFile(
@@ -1407,6 +1786,48 @@ export class BroodsAccountClient {
     );
 
     return result?.revoked ?? false;
+  }
+
+  /** Live reservations, newest rows the dashboard shows; narrow by sandbox or stage. */
+  async listSandboxInstances(
+    filter: { sandboxId?: string; scope?: StageScope } = {},
+  ): Promise<SandboxInstance[]> {
+    const query = new URLSearchParams({
+      ...(filter.sandboxId ? { sandboxId: filter.sandboxId } : {}),
+      ...filter.scope,
+    });
+    const result = await this.request<{ instances: SandboxInstance[] }>(
+      "GET",
+      `/v1/sandbox-instances${query.size > 0 ? `?${query.toString()}` : ""}`,
+    );
+
+    return result?.instances ?? [];
+  }
+
+  /** Runs bash on a persistent reservation; a non-zero exit is `ok: false`, not a throw. */
+  async execSandbox(
+    sandboxId: string,
+    reservationKey: string,
+    code: string,
+    options: { timeoutSeconds?: number; outputLimitBytes?: number } = {},
+  ): Promise<SandboxExecResult> {
+    return await this.sandboxAction<SandboxExecResult>(sandboxId, "exec", {
+      reservationKey: reservationKey,
+      code: code,
+      ...options,
+    });
+  }
+
+  /** Asks the provider for the reservation's state and records it. */
+  async refreshSandbox(
+    sandboxId: string,
+    reservationKey: string,
+  ): Promise<SandboxRefreshResult> {
+    return await this.sandboxAction<SandboxRefreshResult>(
+      sandboxId,
+      "refresh",
+      { reservationKey: reservationKey },
+    );
   }
 
   async suspendSandbox(
@@ -1862,14 +2283,12 @@ export class BroodsAccountClient {
     path: string,
     body?: unknown,
   ): Promise<T | null> {
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: method,
-      headers: {
-        Authorization: `Bearer ${this.bearerToken}`,
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+    const response = await this.send(
+      method,
+      path,
+      body !== undefined ? { "Content-Type": "application/json" } : {},
+      body !== undefined ? JSON.stringify(body) : undefined,
+    );
     if (response.status === 404) return null;
     if (!response.ok) {
       throw new BroodsAccountApiError(
@@ -1881,6 +2300,26 @@ export class BroodsAccountClient {
     }
 
     return (await response.json()) as T;
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    headers: Record<string, string> = {},
+    body?: FileBody,
+  ): Promise<Response> {
+    return await sendWithRetry(
+      this.fetchImpl,
+      `${this.baseUrl}${path}`,
+      {
+        method: method,
+        headers: { Authorization: `Bearer ${this.bearerToken}`, ...headers },
+        ...(body !== undefined ? { body: body } : {}),
+        // A streamed body must say so to Node's fetch.
+        ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+      },
+      this.transport,
+    );
   }
 }
 
@@ -1922,4 +2361,50 @@ function stageScopeQuery(scope: StageScope): string {
   });
 
   return `?${query.toString()}`;
+}
+
+async function fileWrite(
+  method: string,
+  path: string,
+  response: Response,
+): Promise<void> {
+  if (!response.ok)
+    throw new BroodsAccountApiError(
+      method,
+      path,
+      response.status,
+      await response.text(),
+    );
+  await response.body?.cancel();
+}
+
+async function rawFileResponse(
+  method: string,
+  path: string,
+  response: Response,
+): Promise<Response | null> {
+  if (response.status === 404) {
+    await response.body?.cancel();
+
+    return null;
+  }
+  if (!response.ok)
+    throw new BroodsAccountApiError(
+      method,
+      path,
+      response.status,
+      await response.text(),
+    );
+
+  return response;
+}
+
+function workspaceFilePath(
+  workspaceId: string,
+  path: string,
+  query = new URLSearchParams(),
+): string {
+  query.set("path", path);
+
+  return `/v1/workspaces/${encodeURIComponent(workspaceId)}/file?${query.toString()}`;
 }

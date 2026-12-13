@@ -33,6 +33,12 @@ import {
   parseHandbackDedupeKey,
   sweptHandbackValidator,
 } from "./model/subagentResults";
+import {
+  assertRunningSandboxCap,
+  runningSandboxCap,
+  runningSandboxCapRefusal,
+} from "./model/planLimits";
+import { STATELESS_SANDBOX_PROVIDERS } from "./model/sandboxProviders";
 
 const CONVERSATION_CLEAR_BATCH_SIZE = 100;
 // The per-query read limit counts bytes, and one tool result can outweigh 1000 text rows.
@@ -1251,6 +1257,26 @@ export const listOrphanedSandboxInstances = internalQuery({
  * Claims a new persistent sandbox reservation if it is still unmapped.
  * @returns whether the reservation was created
  */
+// Null when the deployment sets no cap, so core skips the per-launch check.
+export const runningSandboxCapSetting = internalQuery({
+  args: {},
+  returns: v.union(v.number(), v.null()),
+  handler: async (): Promise<number | null> => runningSandboxCap() ?? null,
+});
+
+// Before core launches or reconnects a machine, on every provider.
+export const runningSandboxCapCheck = internalQuery({
+  args: { accountId: v.string(), reservationKey: v.optional(v.string()) },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, args): Promise<string | null> => {
+    const accountId = ctx.db.normalizeId("accounts", args.accountId);
+
+    return accountId
+      ? await runningSandboxCapRefusal(ctx, accountId, args.reservationKey)
+      : null;
+  },
+});
+
 export const claimSandboxReservation = internalMutation({
   args: {
     provider: sandboxProviderValidator,
@@ -1273,6 +1299,9 @@ export const claimSandboxReservation = internalMutation({
       .unique();
     if (row) {
       return false;
+    }
+    if (!STATELESS_SANDBOX_PROVIDERS.has(args.provider)) {
+      await assertRunningSandboxCap(ctx, args.accountId, args.reservationKey);
     }
     await ctx.db.insert("sandboxReservations", {
       accountId: args.accountId,

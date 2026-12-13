@@ -22,6 +22,8 @@ import {
 } from "../model/workspaceRules";
 import { workspaceConfigsFields, paginationCursorFields } from "../schema";
 import { ClientError } from "../model/clientError";
+import { assertWorkspaceCap } from "../model/planLimits";
+import { SNAPSHOT_RETENTION_DAYS } from "./usage";
 
 const workspaceConfigDoc = v.object({
   ...workspaceConfigsFields,
@@ -202,6 +204,7 @@ export const create = internalMutation({
     if (!account) {
       throw new Error(`Account not found: ${args.accountId}`);
     }
+    await assertWorkspaceCap(ctx, args.accountId);
 
     const now = Date.now();
 
@@ -278,6 +281,14 @@ export const remove = internalMutation({
     }
 
     await ctx.db.delete(normalized);
+    // A year of daily snapshots at most: they go with the workspace.
+    const snapshots = await ctx.db
+      .query("workspaceStorageSnapshots")
+      .withIndex("by_workspaceId_and_at", (q) =>
+        q.eq("workspaceId", normalized),
+      )
+      .take(SNAPSHOT_RETENTION_DAYS + 10);
+    for (const row of snapshots) await ctx.db.delete(row._id);
 
     return null;
   },
@@ -323,6 +334,7 @@ export const untrash = internalMutation({
         `A workspace named ${doc.name} exists: rename it, then restore this one`,
         "conflict",
       );
+    await assertWorkspaceCap(ctx, args.accountId);
     await ctx.db.patch(args.workspaceId, {
       deletedAt: undefined,
       updatedAt: Date.now(),

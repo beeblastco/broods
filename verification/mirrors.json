@@ -49,7 +49,7 @@
   },
   "Gateway": {
     "apps/edge/src/routes.ts": {
-      "ROUTERS": "c6f33f1ad6750c7b",
+      "ROUTERS": "2b1898a7d037a32c",
       "resolveRouter": "3ee948aef0561a03"
     },
     "apps/core/src/shared/paths.ts": {
@@ -168,7 +168,7 @@
       "observabilityTicketScope": "3eac80fc162f9f97"
     },
     "packages/convex/config/http.ts": {
-      "handleConfigRequest": "cf45c3df572dae75"
+      "handleConfigRequest": "2ad0ee7833af5b5c"
     },
     "apps/core/src/shared/auth.ts": {
       "resolveBearerAuth": "511e000d58faf2cc"

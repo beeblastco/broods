@@ -717,7 +717,8 @@ private def routers : List Json :=
     [rule "/v1/sandboxes/terminal/ws", rule "/v1/machines/ws",
      rule s!"/v1/projects/{segment}/stages/{segment}/observability/ws",
      rule s!"/v1/(?:projects/{segment}/stages/{segment}/)?agents/{segment}/ws"],
-   router "downloads" "config" "http" [rule s!"/v1/downloads/{segment}" ["GET", "HEAD"]] true,
+   router "downloads" "core" "http"
+    [rule s!"/v1/downloads/{segment}" ["GET", "HEAD"], rule s!"/v1/uploads/{segment}" ["PUT"]] true,
    router "config" "config" "http"
     [rule "/v1/account" ["GET", "PATCH"], rule "/v1/account/.*[^/]", rule "/v1/accounts" ["GET"],
      rule s!"/v1/accounts/{segment}" ["GET", "PATCH"],
@@ -725,9 +726,10 @@ private def routers : List Json :=
      rule "/v1/agents" ["GET", "POST"], rule s!"/v1/agents/{segment}" ["GET", "PATCH", "DELETE"],
      rule s!"/v1/agents/{segment}/channels/{segment}/directory" ["GET"],
      rule "/v1/env" ["GET"], rule s!"/v1/env/{segment}" ["PUT", "DELETE"],
-     rule s!"/v1/workspaces/{segment}/download-links" ["POST"],
+     rule s!"/v1/workspaces/{segment}/(?:download|upload)-links" ["POST"],
      rule s!"/v1/workspaces/{segment}/undelete" ["POST"],
      rule "/v1/audit(?:/verify)?" ["GET"], rule "/v1/usage" ["GET"],
+     rule "/v1/sandbox-instances" ["GET"],
      rule "/v1/audit/sink" ["GET", "PUT", "DELETE"],
      rule s!"/v1/(?:skills|mcp|hooks|workspaces|sandboxes|machines|policies|roles|channels|crons)(?:/{segment})?",
      rule s!"/v1/workspaces/{segment}/files",

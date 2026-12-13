@@ -2514,6 +2514,12 @@ export declare const api: {
         { name: string; projectId: Id<"projects">; workspaceId: string },
         { restored: string; savedAs: string }
       >;
+      shareLink: FunctionReference<
+        "action",
+        "public",
+        { path: string; projectId: Id<"projects">; workspaceId: string },
+        { downloadPath: string; expiresInSeconds: number }
+      >;
       upload: FunctionReference<
         "action",
         "public",
@@ -4114,7 +4120,156 @@ export declare const internal: {
     };
   };
   accountApiKeys: {
-    createStageKey: FunctionReference<
+    createFromApi: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        accountId: Id<"accounts">;
+        actions?: Array<
+          | "account:read"
+          | "account:write"
+          | "agents:read"
+          | "agents:write"
+          | "audit:read"
+          | "audit:write"
+          | "channels:read"
+          | "channels:write"
+          | "crons:read"
+          | "crons:write"
+          | "env:read"
+          | "env:write"
+          | "hooks:read"
+          | "hooks:write"
+          | "mcp:read"
+          | "mcp:write"
+          | "policies:read"
+          | "policies:write"
+          | "runs:read"
+          | "runs:write"
+          | "sandboxes:read"
+          | "sandboxes:write"
+          | "skills:read"
+          | "skills:write"
+          | "workspaces:read"
+          | "workspaces:write"
+        >;
+        actor: {
+          agentId?: string;
+          chain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
+          email?: string;
+          id?: string;
+          kind:
+            | "dashboardUser"
+            | "apiAccountSecret"
+            | "accountApiKey"
+            | "admin"
+            | "service"
+            | "cli"
+            | "deployKey"
+            | "role"
+            | "agent";
+          name?: string;
+        };
+        createdByAuthId?: string;
+        description?: string;
+        expiresAt: number;
+        name?: string;
+        project?: string;
+        stage?: string;
+      },
+      {
+        actions: Array<
+          | "account:read"
+          | "account:write"
+          | "agents:read"
+          | "agents:write"
+          | "audit:read"
+          | "audit:write"
+          | "channels:read"
+          | "channels:write"
+          | "crons:read"
+          | "crons:write"
+          | "env:read"
+          | "env:write"
+          | "hooks:read"
+          | "hooks:write"
+          | "mcp:read"
+          | "mcp:write"
+          | "policies:read"
+          | "policies:write"
+          | "runs:read"
+          | "runs:write"
+          | "sandboxes:read"
+          | "sandboxes:write"
+          | "skills:read"
+          | "skills:write"
+          | "workspaces:read"
+          | "workspaces:write"
+        >;
+        createdAt: number;
+        description?: string;
+        expiresAt?: number;
+        keyHint: string;
+        keyId: Id<"accountApiKeys">;
+        lastUsedAt?: number;
+        name: string;
+        project?: string;
+        stage?: string;
+        token: string;
+      } | null
+    >;
+    listForApi: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts"> },
+      Array<{
+        actions: Array<
+          | "account:read"
+          | "account:write"
+          | "agents:read"
+          | "agents:write"
+          | "audit:read"
+          | "audit:write"
+          | "channels:read"
+          | "channels:write"
+          | "crons:read"
+          | "crons:write"
+          | "env:read"
+          | "env:write"
+          | "hooks:read"
+          | "hooks:write"
+          | "mcp:read"
+          | "mcp:write"
+          | "policies:read"
+          | "policies:write"
+          | "runs:read"
+          | "runs:write"
+          | "sandboxes:read"
+          | "sandboxes:write"
+          | "skills:read"
+          | "skills:write"
+          | "workspaces:read"
+          | "workspaces:write"
+        >;
+        createdAt: number;
+        description?: string;
+        expiresAt?: number;
+        keyHint: string;
+        keyId: Id<"accountApiKeys">;
+        lastUsedAt?: number;
+        name: string;
+        project?: string;
+        stage?: string;
+      }>
+    >;
+    revokeFromApi: FunctionReference<
       "mutation",
       "internal",
       {
@@ -4143,20 +4298,9 @@ export declare const internal: {
             | "agent";
           name?: string;
         };
-        createdByAuthId?: string;
-        expiresAt: number;
-        name?: string;
-        project: string;
-        stage: string;
+        keyId: string;
       },
-      {
-        keyHint: string;
-        keyId: Id<"accountApiKeys">;
-        name: string;
-        project: string;
-        stage: string;
-        token: string;
-      } | null
+      boolean
     >;
   };
   agent: {
@@ -5443,6 +5587,27 @@ export declare const internal: {
           workspaceId: Id<"workspaceConfigs">;
         },
         number
+      >;
+      removePaths: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          paths: Array<string>;
+          storage?: {
+            auth?:
+              | { type: "managed" }
+              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { roleArn: string; type: "assumeRole" };
+            bucket?: string;
+            endpoint?: string;
+            prefix?: string;
+            provider: "s3";
+            region?: string;
+          };
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{ deleted: boolean; error?: string; path: string }>
       >;
       renamePath: FunctionReference<
         "action",
@@ -7590,6 +7755,18 @@ export declare const internal: {
       { accountId: Id<"accounts">; key: string },
       null
     >;
+    runningSandboxCapCheck: FunctionReference<
+      "query",
+      "internal",
+      { accountId: string; reservationKey?: string },
+      string | null
+    >;
+    runningSandboxCapSetting: FunctionReference<
+      "query",
+      "internal",
+      {},
+      number | null
+    >;
     saveSandboxReservation: FunctionReference<
       "mutation",
       "internal",
@@ -8950,6 +9127,44 @@ export declare const internal: {
           workspaceName?: string;
         }>
       >;
+      listForApi: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          project?: string;
+          sandboxId?: string;
+          stage?: string;
+        },
+        Array<{
+          agentId?: string;
+          createdAt: string;
+          ephemeral: boolean;
+          errorMessage?: string;
+          externalId: string;
+          lastUsedAt: string;
+          name: string;
+          project?: string;
+          provider:
+            | "sandbox"
+            | "lambda"
+            | "e2b"
+            | "daytona"
+            | "vercel"
+            | "cloudflare"
+            | "worker"
+            | "machine"
+            | "custom";
+          reservationKey: string;
+          sandboxId?: Id<"sandboxConfigs">;
+          snapshotId?: string;
+          specs: { memoryMb: number; storageGb?: number; vcpu: number };
+          stage?: string;
+          status:
+            "running" | "suspending" | "suspended" | "terminating" | "error";
+          workspaceId?: string;
+        }> | null
+      >;
       recordBurst: FunctionReference<
         "mutation",
         "internal",
@@ -9224,6 +9439,23 @@ export declare const internal: {
         ticket: number;
       },
       null
+    >;
+    billingForAccount: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; authId?: string },
+      | null
+      | {
+          developers: number;
+          kind: "owner";
+          seats: number;
+          subscription: null | {
+            cancelAtPeriodEnd: boolean;
+            currentPeriodEnd: number;
+            status: string;
+          };
+        }
+      | { kind: "member"; status: null | string }
     >;
     cancelUserSubscriptionsInternal: FunctionReference<
       "action",
@@ -9505,6 +9737,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           expiresAt: number;
           filename: string;
+          kind?: "inline" | "upload";
           now: number;
           path: string;
           tokenHash: string;
@@ -9520,6 +9753,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           expiresAt: number;
           filename: string;
+          kind?: "inline" | "upload";
           path: string;
           workspaceId: Id<"workspaceConfigs">;
         } | null
@@ -9548,6 +9782,27 @@ export declare const internal: {
           };
           workspaceId: Id<"workspaceConfigs">;
         } | null
+      >;
+    };
+    usage: {
+      forWorkspace: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; since: number; workspaceId: string },
+        null | Array<{ at: number; bytes: number }>
+      >;
+      recordSnapshots: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          at: number;
+          workspaces: Array<{
+            bytes: number;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
+        },
+        null
       >;
     };
   };

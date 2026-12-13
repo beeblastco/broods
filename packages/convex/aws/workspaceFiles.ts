@@ -94,6 +94,43 @@ export const removePath = internalAction({
   },
 });
 
+// One action for the whole batch: a bad or missing path is its own row, never the batch's error.
+export const removePaths = internalAction({
+  args: { ...workspaceRef, paths: v.array(v.string()) },
+  returns: v.array(
+    v.object({
+      path: v.string(),
+      deleted: v.boolean(),
+      error: v.optional(v.string()),
+    }),
+  ),
+  handler: async (
+    ctx,
+    { paths, ...ref },
+  ): Promise<{ path: string; deleted: boolean; error?: string }[]> => {
+    const access = await withStorageAccess(ctx, ref);
+    const results: { path: string; deleted: boolean; error?: string }[] = [];
+    for (const path of paths) {
+      try {
+        const removed = await deleteWorkspacePath(access, path);
+        results.push(
+          removed > 0
+            ? { path: path, deleted: true }
+            : { path: path, deleted: false, error: "not found" },
+        );
+      } catch (error) {
+        results.push({
+          path: path,
+          deleted: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    return results;
+  },
+});
+
 // To Byeol's trash, undoable for 7 days; `purge` deletes the disks now.
 export const purge = internalAction({
   args: { ...workspaceRef, purge: v.optional(v.boolean()) },

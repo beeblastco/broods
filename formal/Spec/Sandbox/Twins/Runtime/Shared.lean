@@ -24,6 +24,9 @@ def sandboxSize (size : String) : Option (JsonNumber × Nat × Nat) :=
   | "small" => some (⟨1, 0⟩, 2048, 8)
   | "medium" => some (⟨2, 0⟩, 4096, 16)
   | "large" => some (⟨4, 0⟩, 8192, 32)
+  | "xlarge" => some (⟨8, 0⟩, 16384, 64)
+  | "2xlarge" => some (⟨16, 0⟩, 32768, 64)
+  | "4xlarge" => some (⟨32, 0⟩, 65536, 64)
   | _ => none
 
 /-- `CLOUDFLARE_INSTANCE_TYPES[size].specs`. -/
@@ -32,7 +35,7 @@ def cloudflareSpecs (size : String) : Option Json :=
   | "tiny" | "xsmall" => some (specsJson ⟨5, 1⟩ 4096 8)
   | "small" => some (specsJson ⟨1, 0⟩ 6144 12)
   | "medium" => some (specsJson ⟨2, 0⟩ 8192 16)
-  | "large" => some (specsJson ⟨4, 0⟩ 12288 20)
+  | "large" | "xlarge" | "2xlarge" | "4xlarge" => some (specsJson ⟨4, 0⟩ 12288 20)
   | _ => none
 
 /-- `positiveNumber`. -/
@@ -46,8 +49,8 @@ def workdirSizeResources (size : String) : R Json :=
   match sandboxSize size with
   | none => unsup "an unknown size reads a property of undefined"
   | some (vcpu, memoryMb, storageGb) =>
-    let choices : List JsonNumber := [⟨5, 1⟩, ⟨1, 0⟩, ⟨2, 0⟩, ⟨4, 0⟩]
-    let cpu := (choices.find? (numLe vcpu ·)).getD ⟨4, 0⟩
+    let choices : List JsonNumber := [⟨5, 1⟩, ⟨1, 0⟩, ⟨2, 0⟩, ⟨4, 0⟩, ⟨8, 0⟩, ⟨16, 0⟩, ⟨32, 0⟩]
+    let cpu := (choices.find? (numLe vcpu ·)).getD ⟨32, 0⟩
     pure (Json.mkObj [("cpu", .num cpu), ("memoryMb", toJson memoryMb), ("diskGb", toJson storageGb)])
 
 /-- `workdirResources`, returning null for undefined. -/

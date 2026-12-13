@@ -276,6 +276,21 @@ export async function workspaceFileDownloadUrl(
   },
   rawPath: unknown,
 ): Promise<string> {
+  const token = await workspaceFileLink(ctx, ref, rawPath, DOWNLOAD_URL_TTL_MS);
+
+  return `${process.env.CONVEX_SITE_URL}${DOWNLOAD_ROUTE_PREFIX}${token}`;
+}
+
+/** A download token for an existing file; the caller joins it to the URL that redeems it. */
+export async function workspaceFileLink(
+  ctx: ActionCtx,
+  ref: WorkspaceFsRef & {
+    accountId: Id<"accounts">;
+    workspaceId: Id<"workspaceConfigs">;
+  },
+  rawPath: unknown,
+  ttlMs: number,
+): Promise<string> {
   const path = normalizeFilePath(rawPath);
   const at = await workspacePathDisk(ref, path);
   if ((await at.disk.size(at.path)) === null)
@@ -288,11 +303,11 @@ export async function workspaceFileDownloadUrl(
     path: path,
     filename: path.split("/").at(-1)!,
     tokenHash: await sha256Hex(token),
-    expiresAt: now + DOWNLOAD_URL_TTL_MS,
+    expiresAt: now + ttlMs,
     now: now,
   });
 
-  return `${process.env.CONVEX_SITE_URL}${DOWNLOAD_ROUTE_PREFIX}${token}`;
+  return token;
 }
 
 function fileEntry(file: ByeolFile): WorkspaceFileEntry {

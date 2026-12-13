@@ -44,6 +44,15 @@ describe("resolveSandboxSpecs", () => {
     expect(resolveSandboxSpecs({ size: "large" })).toEqual(SANDBOX_SIZES.large);
   });
 
+  it("gives workdir the larger sizes whole", () => {
+    expect(
+      resolveSandboxSpecs({ provider: "sandbox", size: "xlarge" }),
+    ).toEqual({ vcpu: 8, memoryMb: 16384, storageGb: 64 });
+    expect(
+      resolveSandboxSpecs({ provider: "sandbox", size: "4xlarge" }),
+    ).toEqual({ vcpu: 32, memoryMb: 65536, storageGb: 64 });
+  });
+
   it("derives specs from explicit options, defaulting missing dimensions from xsmall", () => {
     expect(resolveSandboxSpecs({ options: { cpu: 2, diskGb: 32 } })).toEqual({
       vcpu: 2,

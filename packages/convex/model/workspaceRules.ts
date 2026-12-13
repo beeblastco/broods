@@ -42,6 +42,7 @@ const R2_HOSTNAME_PATTERN =
   /^([a-f0-9]{32})(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com$/;
 
 export const DOWNLOAD_ROUTE_PREFIX = "/v1/downloads/";
+export const UPLOAD_ROUTE_PREFIX = "/v1/uploads/";
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
 // Byeol's default `--trash-days`: a deleted workspace can come back for this long.
 export const WORKSPACE_TRASH_MS = 7 * 24 * 60 * 60 * 1000;

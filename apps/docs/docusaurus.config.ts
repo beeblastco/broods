@@ -1,3 +1,4 @@
+import type { LoadedContent } from "@docusaurus/plugin-content-docs";
 import type * as Preset from "@docusaurus/preset-classic";
 import type { Config, LoadContext, Plugin } from "@docusaurus/types";
 import scalarDocusaurus, { type ScalarOptions } from "@scalar/docusaurus";
@@ -6,6 +7,14 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SITE_URL = "https://docs.broods.app";
+const OPENAPI_PATH = path.resolve(__dirname, "docs/api-reference/openapi.yaml");
+const LLMS_INTRO = `# Broods
+
+> Broods runs AI agents: you describe an agent in TypeScript and \`broods deploy\` puts it in the cloud.
+
+Every page below is plain Markdown at its URL plus \`.md\` (\`index.md\` when the URL ends in \`/\`). The HTTP API is [openapi.yaml](${SITE_URL}/openapi.yaml). The agent skill ships in the \`broods\` npm package at \`skills/broods/SKILL.md\`, and \`broods dev\` installs it into a project's \`.agents/skills/broods\`.
+`;
 
 const API_REFERENCE: ScalarOptions = {
   label: "API Reference",
@@ -14,10 +23,7 @@ const API_REFERENCE: ScalarOptions = {
   showNavLink: false,
   configuration: {
     spec: {
-      content: fs.readFileSync(
-        path.resolve(__dirname, "docs/api-reference/openapi.yaml"),
-        "utf8",
-      ),
+      content: fs.readFileSync(OPENAPI_PATH, "utf8"),
     },
   },
 };
@@ -45,6 +51,84 @@ function apiReferencePlugin(context: LoadContext): Plugin {
       });
     },
   };
+}
+
+type DocsVersion = LoadedContent["loadedVersions"][number];
+type SidebarItem = DocsVersion["sidebars"][string][number];
+
+// Agent-readable output: llms.txt indexes the pages by sidebar, each page also as .md.
+function llmsTextPlugin(): Plugin {
+  let version: DocsVersion | undefined;
+
+  return {
+    name: "llms-text",
+    allContentLoaded: function ({ allContent }) {
+      const docs = allContent["docusaurus-plugin-content-docs"]?.default as
+        | LoadedContent
+        | undefined;
+      version = docs?.loadedVersions[0];
+    },
+    postBuild: async function ({ outDir }) {
+      if (!version) throw new Error("llms.txt: the docs plugin loaded no docs");
+      const docs = new Map(version.docs.map((doc) => [doc.id, doc]));
+      const sections = Object.entries(version.sidebars).map(
+        ([sidebar, items]) => {
+          const lines = sidebarDocIds(items).flatMap((id) => {
+            const doc = docs.get(id);
+
+            return doc
+              ? [
+                  `- [${doc.title}](${SITE_URL}/${markdownPath(doc.permalink)})${doc.description ? `: ${doc.description.replace(/\s+/g, " ")}` : ""}`,
+                ]
+              : [];
+          });
+
+          return `## ${sidebar[0]?.toUpperCase()}${sidebar.slice(1)}\n\n${lines.join("\n")}\n`;
+        },
+      );
+      await fs.promises.writeFile(
+        path.join(outDir, "llms.txt"),
+        [LLMS_INTRO, ...sections].join("\n"),
+      );
+      await fs.promises.copyFile(
+        OPENAPI_PATH,
+        path.join(outDir, "openapi.yaml"),
+      );
+      for (const doc of version.docs) {
+        const source = await fs.promises.readFile(
+          path.resolve(__dirname, doc.source.replace(/^@site\//, "")),
+          "utf8",
+        );
+        const body = source.replace(/^---\n[\s\S]*?\n---\n+/, "");
+        const target = path.join(outDir, markdownPath(doc.permalink));
+        await fs.promises.mkdir(path.dirname(target), { recursive: true });
+        await fs.promises.writeFile(
+          target,
+          body.startsWith("# ") ? body : `# ${doc.title}\n\n${body}`,
+        );
+      }
+    },
+  };
+}
+
+function markdownPath(permalink: string): string {
+  const route = permalink.replace(/^\//, "");
+
+  return route === "" || route.endsWith("/")
+    ? `${route}index.md`
+    : `${route}.md`;
+}
+
+function sidebarDocIds(items: SidebarItem[]): string[] {
+  return items.flatMap((item) => {
+    if (item.type === "doc" || item.type === "ref") return [item.id];
+    if (item.type !== "category") return [];
+
+    return [
+      ...(item.link?.type === "doc" ? [item.link.id] : []),
+      ...sidebarDocIds(item.items),
+    ];
+  });
 }
 
 const LEGACY_REDIRECTS: { from: string; to: string }[] = [
@@ -168,6 +252,7 @@ const config: Config = {
       },
     ],
     apiReferencePlugin,
+    llmsTextPlugin,
     function generatedModulesWebpackMode() {
       return {
         name: "generated-modules-webpack-mode",

@@ -951,11 +951,21 @@ export const uploadGrantsFields = {
 };
 
 // Not a presigned S3 URL: chat clients mangle the `+` characters in its STS token.
+// One row per workspace per daily storage snapshot: the bytes its disks held then.
+export const workspaceStorageSnapshotsFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  at: v.number(),
+  bytes: v.number(),
+};
+
 export const workspaceDownloadTokensFields = {
   accountId: v.id("accounts"),
   workspaceId: v.id("workspaceConfigs"),
   path: v.string(),
   filename: v.string(),
+  // Unset is a download served as an attachment; an upload token never reads.
+  kind: v.optional(v.union(v.literal("inline"), v.literal("upload"))),
   tokenHash: v.string(),
   expiresAt: v.number(),
   createdAt: v.number(),
@@ -1696,6 +1706,10 @@ export default defineSchema({
   workspaceFiles: defineTable(workspaceFilesFields)
     .index("by_projectId_nodeId_and_path", ["projectId", "nodeId", "path"])
     .index("by_storageId", ["storageId"]),
+  workspaceStorageSnapshots: defineTable(workspaceStorageSnapshotsFields)
+    .index("by_workspaceId_and_at", ["workspaceId", "at"])
+    .index("by_accountId", ["accountId"])
+    .index("by_at", ["at"]),
   workspaceDownloadTokens: defineTable(workspaceDownloadTokensFields)
     .index("by_tokenHash", ["tokenHash"])
     .index("by_accountId", ["accountId"])

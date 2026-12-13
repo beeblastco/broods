@@ -18,6 +18,14 @@ export default [
     plugins: [dts({ tsconfig: "./tsconfig.dts.json" })],
   },
   {
+    input: "src/tools.ts",
+    output: {
+      file: "dist/tools.d.ts",
+      format: "es",
+    },
+    plugins: [dts({ tsconfig: "./tsconfig.dts.json" })],
+  },
+  {
     input: "src/account.ts",
     output: {
       file: "dist/account.d.ts",

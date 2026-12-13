@@ -6,6 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
 import type { ApiErrorBody } from "../model/apiError";
 import type { ApiPolicyAction } from "../model/policyRules";
+import { API_POLICY_ACTIONS as API_ACTIONS } from "../model/policyDocument";
 import schema from "../schema";
 import { deleteStageContents } from "../stage";
 
@@ -363,6 +364,89 @@ describe("minting a stage key over the config plane", () => {
   });
 });
 
+describe("managing account keys over the config plane", () => {
+  test("the account key mints a scoped key, lists it with hint and lastUsedAt, then revokes it", async () => {
+    vi.useFakeTimers();
+    const t = keyTest();
+    await seed(t);
+    const response = await mintStageKey(t, ACCOUNT_SECRET, {
+      name: "reader",
+      actions: ["agents:read"],
+      expiresInSeconds: 3600,
+    });
+    expect(response.status).toBe(201);
+    const minted = (await response.json()) as {
+      keyId: string;
+      token: string;
+      keyHint: string;
+      actions: string[];
+    };
+    expect(minted.actions).toEqual(["agents:read"]);
+    expect((await get(t, minted.token, "/v1/agents")).status).toBe(200);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    vi.useRealTimers();
+
+    const listed = (await (
+      await get(t, ACCOUNT_SECRET, "/v1/account/keys")
+    ).json()) as {
+      keys: { keyId: string; keyHint: string; lastUsedAt: string | null }[];
+    };
+    const row = listed.keys.find((key) => key.keyId === minted.keyId);
+    expect(row?.keyHint).toBe(minted.keyHint);
+    expect(row?.lastUsedAt).not.toBeNull();
+
+    const revoke = await t.fetch(`/v1/account/keys/${minted.keyId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${ACCOUNT_SECRET}` },
+    });
+    expect(revoke.status).toBe(200);
+    expect((await get(t, minted.token, "/v1/agents")).status).toBe(401);
+    const again = await t.fetch(`/v1/account/keys/${minted.keyId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${ACCOUNT_SECRET}` },
+    });
+    expect(again.status).toBe(404);
+  });
+
+  test("a scoped key cannot list, mint or revoke keys, so it never mints a wider one", async () => {
+    const t = keyTest();
+    const seeded = await seed(t);
+    const { _id, token } = await createKey(t, seeded, [...API_ACTIONS]);
+
+    expect((await get(t, token, "/v1/account/keys")).status).toBe(403);
+    const wider = await mintStageKey(t, token, {
+      actions: ["agents:read"],
+      expiresInSeconds: 60,
+    });
+    expect(wider.status).toBe(403);
+    const revoke = await t.fetch(`/v1/account/keys/${_id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(revoke.status).toBe(403);
+  });
+
+  test("half a scope, an unknown action or no actions without a stage is refused", async () => {
+    const t = keyTest();
+    await seed(t);
+    const halfScope = await mintStageKey(t, ACCOUNT_SECRET, {
+      project: "demo-app",
+      actions: ["agents:read"],
+      expiresInSeconds: 60,
+    });
+    expect(halfScope.status).toBe(400);
+    const unknown = await mintStageKey(t, ACCOUNT_SECRET, {
+      actions: ["keys:write"],
+      expiresInSeconds: 60,
+    });
+    expect(unknown.status).toBe(400);
+    const bare = await mintStageKey(t, ACCOUNT_SECRET, {
+      expiresInSeconds: 60,
+    });
+    expect(bare.status).toBe(400);
+  });
+});
+
 async function createKey(
   t: T,
   seeded: Seeded,
@@ -390,7 +474,7 @@ async function get(t: T, token: string, path: string): Promise<Response> {
 async function mintStageKey(
   t: T,
   token: string,
-  body: Record<string, string | number>,
+  body: Record<string, string | number | string[]>,
 ): Promise<Response> {
   return await t.fetch("/v1/account/keys", {
     method: "POST",

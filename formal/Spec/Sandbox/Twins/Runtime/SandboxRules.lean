@@ -134,13 +134,27 @@ def checkHookList (path : String) (value : Option Json) : R Unit :=
       else fail s!"{path} must be a non-empty array of non-empty strings"
     | none => fail s!"{path} must be a non-empty array of non-empty strings"
 
+/-- `SANDBOX_SIZE_NAMES`, smallest first. -/
+def sandboxSizeNames : List String :=
+  ["tiny", "xsmall", "small", "medium", "large", "xlarge", "2xlarge", "4xlarge"]
+
+/-- A size above `large`: only `sandbox` runs it, and only up to the operator's largest. -/
+def aboveLarge (size : String) : Bool :=
+  sandboxSizeNames.idxOf size > sandboxSizeNames.idxOf "large"
+
+/-- `assertOperatorSandboxSize`: the operator's `BROODS_MAX_SANDBOX_SIZE` is not modelled. -/
+def assertOperatorSize (config : Json) : R Unit :=
+  match get config "size" with
+  | .str size => if aboveLarge size then unsup "reads BROODS_MAX_SANDBOX_SIZE" else pure ()
+  | _ => pure ()
+
 /-- `SANDBOX_CONFIG_INPUT` in its declared field order, which decides the first issue. -/
 def checkConfigShape (config : Json) : R Unit := do
   if !isObj config then fail "config must be an object"
   checkEnum "config.provider" sandboxProviderNames (opt config "provider")
   checkEnum "config.fallbackProvider" sandboxProviderNames (opt config "fallbackProvider")
   checkEnum "config.permissionMode" ["edit", "ask", "bypass"] (opt config "permissionMode")
-  checkEnum "config.size" ["tiny", "xsmall", "small", "medium", "large"] (opt config "size")
+  checkEnum "config.size" sandboxSizeNames (opt config "size")
   checkBool "config.persistent" (opt config "persistent")
   checkString "config.snapshot" (opt config "snapshot")
   checkEnum "config.image" ["browser", "obscura"] (opt config "image")
@@ -218,6 +232,11 @@ def assertNetworkEnforceable (provider : String) (network : Json) : R Unit := do
 
 /-- `assertResourceLimits`, with the limits at their defaults. -/
 def assertResourceLimits (config : Json) (provider : String) : R Unit := do
+  match opt config "size" with
+  | some (.str size) =>
+    if provider != "sandbox" && aboveLarge size then
+      fail (α := Unit) s!"config.size {size} needs the sandbox provider; the largest size on {provider} is large"
+  | _ => pure ()
   let maxTimeout : Nat := if provider == "worker" then 60 else 600
   let check := fun (name : String) (max : Nat) => do
     match opt config name with
@@ -572,6 +591,7 @@ def normalizeCreateInput (normalize : Json → R Json) (value : Json) : R Json :
   checkCreateInput value
   let name := jsTrim ((strAt value "name").getD "")
   let config ← normalize (get value "config")
+  assertOperatorSize config
   pure (objOf [("name", some (.str name)), ("description", trimmedField (get value "description")),
     ("config", some config)])
 
@@ -585,6 +605,7 @@ def normalizeUpdateInput (normalize : Json → R Json) (existing value : Json) :
       if !isObj patch then fail "config must be an object"
       refuseProtoKey patch
       normalize (← mergeConfigObjects existing patch)
+  if get config "size" != get existing "size" then assertOperatorSize config
   let name := (strAt value "name").map fun text => Json.str (jsTrim text)
   let description := match opt value "description" with
     | some .null => some Json.null

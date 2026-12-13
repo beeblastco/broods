@@ -24,6 +24,7 @@
   },
   "files": [
     "dist",
+    "skills",
     "README.md",
     "LICENSE.md"
   ],
@@ -43,15 +44,23 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "require": "./dist/cjs/index.cjs"
     },
     "./account": {
       "types": "./dist/account.d.ts",
-      "import": "./dist/account.js"
+      "import": "./dist/account.js",
+      "require": "./dist/cjs/account.cjs"
     },
     "./mcp": {
       "types": "./dist/mcp-tools.d.ts",
-      "import": "./dist/mcp-tools.js"
+      "import": "./dist/mcp-tools.js",
+      "require": "./dist/cjs/mcp-tools.cjs"
+    },
+    "./tools": {
+      "types": "./dist/tools.d.ts",
+      "import": "./dist/tools.js",
+      "require": "./dist/cjs/tools.cjs"
     }
   },
   "scripts": {

@@ -180,7 +180,22 @@ http.route({
   handler: configHttp,
 });
 http.route({
+  path: "/v1/account/keys",
+  method: "GET",
+  handler: configHttp,
+});
+http.route({
+  pathPrefix: "/v1/account/keys/",
+  method: "DELETE",
+  handler: configHttp,
+});
+http.route({
   path: "/v1/account/storage-trust",
+  method: "GET",
+  handler: configHttp,
+});
+http.route({
+  path: "/v1/account/billing",
   method: "GET",
   handler: configHttp,
 });
@@ -300,6 +315,11 @@ http.route({
   handler: configHttp,
 });
 http.route({ path: "/v1/sandboxes", method: "GET", handler: configHttp });
+http.route({
+  path: "/v1/sandbox-instances",
+  method: "GET",
+  handler: configHttp,
+});
 http.route({ path: "/v1/sandboxes", method: "POST", handler: configHttp });
 http.route({
   pathPrefix: "/v1/sandboxes/",

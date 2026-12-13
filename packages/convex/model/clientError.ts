@@ -1,13 +1,14 @@
 import { ConvexError, type Value } from "convex/values";
 import { jsonError } from "./httpJson";
 
-// Codes match `model/apiError`, but for `manifest_conflict` (CLI re-reads and retries) and
-// `payment_required` (dashboard offers an upgrade or a seat).
+// Codes match `model/apiError`, but for `manifest_conflict` (CLI re-reads and retries),
+// `payment_required` (dashboard offers an upgrade or a seat) and `plan_limit_exceeded`.
 export const CLIENT_ERROR_STATUS = {
   invalid_request: 400,
   unauthorized: 401,
   payment_required: 402,
   forbidden: 403,
+  plan_limit_exceeded: 403,
   not_found: 404,
   conflict: 409,
   manifest_conflict: 409,

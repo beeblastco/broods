@@ -1,7 +1,7 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { internal } from "../_generated/api";
 import { pruneReleasedDashboardSandbox } from "../canvas";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
@@ -18,6 +18,7 @@ import {
 } from "../model/usageMeter";
 import { getActiveAccountForUser } from "../model/activeCaller";
 import { isProjectSandboxInstance } from "../model/platformSandboxes";
+import { resolveProjectStage } from "../model/projectScope";
 import {
   SANDBOX_RESERVATION_TTL_SECONDS,
   sandboxStillReserved,
@@ -77,6 +78,98 @@ export const listForAccount = internalQuery({
         q.eq("accountId", args.accountId),
       )
       .take(1000);
+  },
+});
+
+const publicInstance = v.object({
+  sandboxId: v.optional(v.id("sandboxConfigs")),
+  reservationKey: v.string(),
+  name: v.string(),
+  provider: sandboxInstancesFields.provider,
+  status: sandboxInstancesFields.status,
+  errorMessage: v.optional(v.string()),
+  externalId: v.string(),
+  snapshotId: v.optional(v.string()),
+  specs: sandboxInstancesFields.specs,
+  project: v.optional(v.string()),
+  stage: v.optional(v.string()),
+  agentId: v.optional(v.string()),
+  workspaceId: v.optional(v.string()),
+  ephemeral: v.boolean(),
+  createdAt: v.string(),
+  lastUsedAt: v.string(),
+});
+
+type PublicInstance = Infer<typeof publicInstance>;
+
+/** The API's list: the rows the dashboard shows, by sandbox or stage when asked. */
+export const listForApi = internalQuery({
+  args: {
+    accountId: v.id("accounts"),
+    sandboxId: v.optional(v.string()),
+    project: v.optional(v.string()),
+    stage: v.optional(v.string()),
+  },
+  returns: v.union(v.array(publicInstance), v.null()),
+  handler: async (ctx, args): Promise<PublicInstance[] | null> => {
+    const account = await ctx.db.get(args.accountId);
+    if (!account) return null;
+    const scope =
+      args.project !== undefined && args.stage !== undefined
+        ? await resolveProjectStage(ctx, account, args.project, args.stage)
+        : undefined;
+    if (scope === null) return null;
+    const rows = await ctx.db
+      .query("sandboxInstances")
+      .withIndex("by_accountId_projectId_and_stageId", (q) =>
+        scope
+          ? q
+              .eq("accountId", args.accountId)
+              .eq("projectId", scope.projectDoc._id)
+              .eq("stageId", scope.stageDoc._id)
+          : q.eq("accountId", args.accountId),
+      )
+      .take(1000);
+    const names = new Map<string, string | undefined>();
+    const nameOf = async (
+      id: Id<"projects"> | Id<"stages"> | undefined,
+    ): Promise<string | undefined> => {
+      if (!id) return undefined;
+      if (!names.has(id)) names.set(id, (await ctx.db.get(id))?.name);
+
+      return names.get(id);
+    };
+    const listed: PublicInstance[] = [];
+    for (const row of rows) {
+      if (!isProjectSandboxInstance(row)) continue;
+      if (
+        args.sandboxId !== undefined &&
+        row.sandboxConfigId !== args.sandboxId
+      )
+        continue;
+      const project = await nameOf(row.projectId);
+      const stage = await nameOf(row.stageId);
+      listed.push({
+        ...(row.sandboxConfigId ? { sandboxId: row.sandboxConfigId } : {}),
+        reservationKey: row.reservationKey,
+        name: row.name,
+        provider: row.provider,
+        status: row.status,
+        ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
+        externalId: row.externalId,
+        ...(row.snapshotId ? { snapshotId: row.snapshotId } : {}),
+        specs: row.specs,
+        ...(project ? { project: project } : {}),
+        ...(stage ? { stage: stage } : {}),
+        ...(row.agentId ? { agentId: row.agentId } : {}),
+        ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
+        ephemeral: row.ephemeral === true,
+        createdAt: new Date(row.createdAt).toISOString(),
+        lastUsedAt: new Date(row.lastUsedAt).toISOString(),
+      });
+    }
+
+    return listed;
   },
 });
 
