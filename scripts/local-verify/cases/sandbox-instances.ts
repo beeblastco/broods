@@ -248,7 +248,7 @@ async function expiredReservationTerminated(
       externalId: instance.externalId,
       ttlSeconds: 1,
     },
-    "a reservation that expires in a second is claimed",
+    "a reservation that expires as soon as Convex allows (60 s) is claimed",
   );
   convexResult(
     context,
@@ -268,7 +268,7 @@ async function expiredReservationTerminated(
     "sweep terminates an idle reservation",
     () =>
       pollUntil(
-        { initialIntervalMs: 500, maxIntervalMs: 2_000, timeoutMs: 60_000 },
+        { initialIntervalMs: 1_000, maxIntervalMs: 5_000, timeoutMs: 120_000 },
         async (): Promise<true | null> => {
           const listed = await context.account.listSandboxInstances({
             sandboxId: instance.sandboxConfigId,
