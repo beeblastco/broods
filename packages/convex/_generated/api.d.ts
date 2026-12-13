@@ -2514,6 +2514,12 @@ export declare const api: {
         { name: string; projectId: Id<"projects">; workspaceId: string },
         { restored: string; savedAs: string }
       >;
+      shareLink: FunctionReference<
+        "action",
+        "public",
+        { path: string; projectId: Id<"projects">; workspaceId: string },
+        { downloadPath: string; expiresInSeconds: number }
+      >;
       upload: FunctionReference<
         "action",
         "public",
@@ -5581,6 +5587,27 @@ export declare const internal: {
           workspaceId: Id<"workspaceConfigs">;
         },
         number
+      >;
+      removePaths: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          paths: Array<string>;
+          storage?: {
+            auth?:
+              | { type: "managed" }
+              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { roleArn: string; type: "assumeRole" };
+            bucket?: string;
+            endpoint?: string;
+            prefix?: string;
+            provider: "s3";
+            region?: string;
+          };
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{ deleted: boolean; error?: string; path: string }>
       >;
       renamePath: FunctionReference<
         "action",
@@ -9637,6 +9664,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           expiresAt: number;
           filename: string;
+          kind?: "inline" | "upload";
           now: number;
           path: string;
           tokenHash: string;
@@ -9652,6 +9680,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           expiresAt: number;
           filename: string;
+          kind?: "inline" | "upload";
           path: string;
           workspaceId: Id<"workspaceConfigs">;
         } | null

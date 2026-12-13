@@ -172,6 +172,11 @@ describe("createRoute", () => {
 
           return new Response("media");
         },
+        handleWorkspaceFilesRequest: async (request) => {
+          calls.push(`files ${await request.text()}`);
+
+          return new Response("files");
+        },
         harnessHandler: async (_request, ctx) => {
           calls.push("harness");
           contexts.push(ctx);
@@ -181,6 +186,7 @@ describe("createRoute", () => {
         readiness: async () => ({ convex: "ok" }),
         routesToByeolFiles: () => false,
         routesToMedia: () => false,
+        routesToWorkspaceFiles: () => false,
         ...overrides,
       },
       REQUEST_BUDGET_MS,
@@ -225,6 +231,30 @@ describe("createRoute", () => {
     );
 
     expect(calls).toEqual(["byeol bytes"]);
+  });
+
+  it("hands a workspace file call its unread body, and refuses a buffered body past 10 MiB", async () => {
+    const { route, calls } = routeWith({
+      routesToWorkspaceFiles: (path) => path.endsWith("/file"),
+    });
+
+    await route(
+      new Request("http://core/v1/workspaces/w/file?path=a", {
+        method: "PUT",
+        body: "bytes",
+      }),
+      undefined,
+    );
+    const large = await route(
+      new Request("http://core/v1/runs", {
+        method: "POST",
+        body: new Uint8Array(10 * 1024 * 1024 + 1),
+      }),
+      undefined,
+    );
+
+    expect(calls).toEqual(["files bytes"]);
+    expect(large.status).toBe(413);
   });
 
   it("sends a media path to the media handler", async () => {

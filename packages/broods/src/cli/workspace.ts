@@ -15,7 +15,6 @@ import {
   positionalArgs,
 } from "./utils.ts";
 
-const CAT_LINK_SECONDS = 60;
 const LINK_SECONDS = 86_400;
 
 export const WORKSPACE_VERBS = [
@@ -25,8 +24,10 @@ export const WORKSPACE_VERBS = [
   "delete",
   "ls",
   "put",
+  "append",
   "cat",
   "link",
+  "upload-link",
   "mv",
   "rm",
   "checkpoint",
@@ -45,11 +46,14 @@ Workspaces:
 
 Files:
   ls <workspace> [prefix]                Files and folders, optionally under a prefix
-  put <workspace> <path> [file]          Upload a local file, or stdin when the file is - or left out
+  put <workspace> <path> [file]          Write a local file, or stdin when the file is - or left out (up to 64 MiB)
+  append <workspace> <path> [file]       Append a local file or stdin to the end, creating the file
   cat <workspace> <path>                 Print a file to stdout
-  link <workspace> <path>                A download link anyone holding it can use (--expires, default 1d)
+  link <workspace> <path>                A download link anyone holding it can use (--expires, default 1d;
+                                         --inline to view it in a browser)
+  upload-link <workspace> <path>         A link anyone holding it can PUT the file's bytes to (--expires)
   mv <workspace> <path> <new-path>       Rename a file or folder
-  rm <workspace> <path>                  Delete a file or folder
+  rm <workspace> <path>...               Delete files or folders
 
 Checkpoints:
   checkpoint list <workspace>            Checkpoints, newest first, and how many mounts write now
@@ -66,7 +70,8 @@ print JSON when stdout is not a terminal; checkpoint and fork print JSON with --
 Options:
   --output <json|text>  Force JSON or text output
   --json                Print the result as JSON
-  --expires <time>      With link: how long it lives, like 12h or 7d, up to 30d
+  --expires <time>      With link and upload-link: how long it lives, like 12h or 7d, up to 30d
+  --inline              With link: the browser shows the file instead of saving it
   --to <name>           With checkpoint changes: up to this checkpoint instead of now
   --purge               With delete: delete the files now instead of the 7-day trash
   --yes                 Skip the delete, restore and checkpoint delete confirmation
@@ -106,15 +111,29 @@ export async function workspaceCommand(args: string[]): Promise<void> {
   if (!path) throw new Error(`Missing path.\n\n${WORKSPACE_HELP}`);
   switch (verb) {
     case "put":
-      return await putFile(args, client, workspaceId, path, target);
+    case "append":
+      return await putFile(args, client, workspaceId, path, target, verb);
     case "cat":
       return await catFile(client, workspaceId, path);
     case "link":
-      return await linkFile(args, client, workspaceId, path);
+    case "upload-link":
+      return await linkFile(args, client, workspaceId, path, verb);
     case "rm": {
-      const deleted = await client.deleteWorkspaceFile(workspaceId, path);
-      if (deleted === 0) throw new Error(`No file or folder ${path}.`);
-      printResult(args, { deleted: deleted }, `Deleted ${path}`);
+      const results = await client.deleteWorkspaceFiles(workspaceId, [
+        path,
+        ...rest.slice(1),
+      ]);
+      const failed = results.filter((row): boolean => !row.deleted);
+      printResult(
+        args,
+        { results: results },
+        results
+          .map((row): string =>
+            row.deleted ? `Deleted ${row.path}` : `${row.path}: ${row.error}`,
+          )
+          .join("\n"),
+      );
+      if (failed.length > 0) process.exitCode = 1;
 
       return;
     }
@@ -137,16 +156,10 @@ async function catFile(
   workspaceId: string,
   path: string,
 ): Promise<void> {
-  const link = await client.createWorkspaceDownloadLink(workspaceId, path, {
-    expiresInSeconds: CAT_LINK_SECONDS,
-  });
-  if (!link) throw new Error(`No file ${path}.`);
-  const response = await fetch(link.url);
-  if (!response.ok || !response.body)
-    throw new Error(
-      `Could not read ${path}: HTTP ${response.status} ${await response.text()}`,
-    );
-  await pipeline(Readable.fromWeb(response.body), process.stdout);
+  const response = await client.readWorkspaceFile(workspaceId, path);
+  if (!response) throw new Error(`No file ${path}.`);
+  if (response.body)
+    await pipeline(Readable.fromWeb(response.body), process.stdout);
 }
 
 async function checkpointCommand(args: string[]): Promise<void> {
@@ -329,11 +342,19 @@ async function linkFile(
   client: BroodsAccountClient,
   workspaceId: string,
   path: string,
+  verb: "link" | "upload-link",
 ): Promise<void> {
   const expires = optionValue(args, "--expires");
-  const link = await client.createWorkspaceDownloadLink(workspaceId, path, {
-    expiresInSeconds: expires ? expirySeconds(expires) : LINK_SECONDS,
-  });
+  const expiresInSeconds = expires ? expirySeconds(expires) : LINK_SECONDS;
+  const link =
+    verb === "upload-link"
+      ? await client.createWorkspaceUploadLink(workspaceId, path, {
+          expiresInSeconds: expiresInSeconds,
+        })
+      : await client.createWorkspaceDownloadLink(workspaceId, path, {
+          expiresInSeconds: expiresInSeconds,
+          ...(hasFlag(args, "--inline") ? { inline: true } : {}),
+        });
   if (!link) throw new Error(`No file ${path}.`);
   printResult(args, link, link.url);
 }
@@ -383,6 +404,7 @@ async function putFile(
   workspaceId: string,
   path: string,
   source: string | undefined,
+  verb: "put" | "append",
 ): Promise<void> {
   const content =
     source === undefined || source === "-"
@@ -390,9 +412,12 @@ async function putFile(
       : await readFile(source);
   const target =
     path.endsWith("/") && source ? `${path}${basename(source)}` : path;
-  const file = await client.uploadWorkspaceFile(workspaceId, {
-    path: target,
-    contentBase64: content.toString("base64"),
-  });
-  printResult(args, file, `Wrote ${file.path} (${content.length} bytes)`);
+  if (verb === "append")
+    await client.appendWorkspaceFile(workspaceId, target, content);
+  else await client.writeWorkspaceFile(workspaceId, target, content);
+  printResult(
+    args,
+    { path: target, bytes: content.length },
+    `${verb === "append" ? "Appended to" : "Wrote"} ${target} (${content.length} bytes)`,
+  );
 }

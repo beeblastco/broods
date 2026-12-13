@@ -263,9 +263,30 @@ curl -X POST "$BROODS_BASE_URL/v1/workspaces/$WORKSPACE_ID/download-links" \
   -d '{"path": "documents/report.docx", "expiresInSeconds": 86400}'
 ```
 
-It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to the base URL. It lasts as long as you asked, 24 hours by default and 30 days at most, and anyone holding it can download that one file, up to 20 MiB. Deleting the workspace or the account revokes it.
+It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to the base URL. It lasts as long as you asked, 24 hours by default and 30 days at most, and anyone holding it can download that one file, of any size, with `Range` for a part of it. Add `"inline": true` to have the browser show the file instead of saving it; it is served sandboxed, so it runs no script. Deleting the workspace or the account revokes it.
 
-`GET /v1/workspaces/{id}/files?path=…` returns a link of the same kind that expires in five minutes, for machine fetches you make right away.
+`POST /v1/workspaces/{id}/upload-links` mints the other way round: a `/v1/uploads/…` path anyone holding it can `PUT` one file's bytes to, up to 64 MiB, until it expires. Mounted sandboxes see the file at once.
+
+`GET /v1/workspaces/{id}/files?path=…` returns a link that expires in five minutes and serves up to 20 MiB, for machine fetches you make right away.
+
+### Files API
+
+`/v1/workspaces/{id}/file?path=…` reads and writes bytes directly, streamed, with the account key, a `broods login`, or a key or role allowed `workspaces:read` or `workspaces:write`:
+
+| Method | What it does                                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | The bytes; `Range` answers 206 with a part                                                                                        |
+| `HEAD` | `Content-Length` and `ETag`, the file's version                                                                                   |
+| `PUT`  | Replaces the file, up to 64 MiB a call. `mode`, `uid` and `gid` set what a mount's `stat` shows; `If-Match` refuses a stale write |
+| `POST` | Appends to the end, creating the file. Appends never overwrite each other                                                         |
+
+`GET /v1/workspaces/{id}/files` takes `prefix`, `delimiter=/` for one level, `limit` and `cursor` to page through a large workspace, and `DELETE` with `paths` deletes up to 2,000 in one call, one result per path.
+
+| Interface | Files                                                                                                                                                                                               |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SDK       | `readWorkspaceFile`, `statWorkspaceFile`, `writeWorkspaceFile`, `appendWorkspaceFile`, `listWorkspaceFilesPage`, `deleteWorkspaceFiles`, `createWorkspaceDownloadLink`, `createWorkspaceUploadLink` |
+| CLI       | `broods workspace ls`, `put`, `append`, `cat`, `link`, `upload-link`, `rm`                                                                                                                          |
+| MCP       | the `workspace-files` tool of `broods mcp`                                                                                                                                                          |
 
 ## Checkpoints
 

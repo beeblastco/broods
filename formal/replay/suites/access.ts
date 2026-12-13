@@ -69,8 +69,9 @@ export const suite: Suite = {
     {
       name: "download path logged",
       file: "apps/edge/src/routes.ts",
-      find: "secretPath: true,\n    rules: [{ path: `/v1/downloads/",
-      replace: "secretPath: undefined,\n    rules: [{ path: `/v1/downloads/",
+      find: "secretPath: true,\n    rules: [\n      { path: `/v1/downloads/",
+      replace:
+        "secretPath: undefined,\n    rules: [\n      { path: `/v1/downloads/",
     },
     {
       name: "service token accepted through gateway",

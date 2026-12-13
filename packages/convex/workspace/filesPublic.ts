@@ -26,9 +26,11 @@ import {
   uploadWorkspaceFile,
   withStorageAccess,
   workspaceFileDownloadUrl,
+  workspaceFileLink,
   type WorkspaceFileEntry,
   type WorkspaceFsRef,
 } from "../model/workspaceFs";
+import { DOWNLOAD_ROUTE_PREFIX } from "../model/workspaceRules";
 
 const fileEntry = v.object({
   path: v.string(),
@@ -37,6 +39,8 @@ const fileEntry = v.object({
   sizeBytes: v.optional(v.number()),
   updatedAt: v.optional(v.string()),
 });
+
+const SHARE_LINK_SECONDS = 24 * 60 * 60;
 
 const checkpointEntry = v.object({ name: v.string(), createdAt: v.string() });
 
@@ -120,6 +124,33 @@ export const downloadUrl = action({
     const workspace = await resolveWorkspace(ctx, args);
 
     return await workspaceFileDownloadUrl(ctx, workspace, args.path);
+  },
+});
+
+/** A day-long download link for the Files tab's share button; the dashboard adds the gateway. */
+export const shareLink = action({
+  args: {
+    projectId: v.id("projects"),
+    workspaceId: v.string(),
+    path: v.string(),
+  },
+  returns: v.object({ downloadPath: v.string(), expiresInSeconds: v.number() }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ downloadPath: string; expiresInSeconds: number }> => {
+    const workspace = await resolveWorkspace(ctx, args);
+    const token = await workspaceFileLink(
+      ctx,
+      workspace,
+      args.path,
+      SHARE_LINK_SECONDS * 1000,
+    );
+
+    return {
+      downloadPath: `${DOWNLOAD_ROUTE_PREFIX}${token}`,
+      expiresInSeconds: SHARE_LINK_SECONDS,
+    };
   },
 });
 

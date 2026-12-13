@@ -47,6 +47,8 @@ export type { ApiPolicyAction };
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
 const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 
+type FileBody = NonNullable<RequestInit["body"]>;
+
 /** Objects merge key by key, `null` deletes a key, arrays and scalars replace. */
 export type ConfigPatch<T> = T extends readonly unknown[]
   ? T
@@ -131,6 +133,24 @@ export interface WorkspaceDownloadLink {
   url: string;
   path: string;
   expiresInSeconds: number;
+}
+
+export interface WorkspaceFilesPage {
+  files: WorkspaceFileEntry[];
+  /** Pass back as `cursor` for the next page; unset on the last one. */
+  nextCursor?: string;
+}
+
+/** A file's size and version; send `etag` as `ifMatch` to write only over that version. */
+export interface WorkspaceFileStat {
+  size: number;
+  etag: string | null;
+}
+
+export interface WorkspaceDeleteResult {
+  path: string;
+  deleted: boolean;
+  error?: string;
 }
 
 export interface WorkspaceCheckpoint {
@@ -1225,6 +1245,135 @@ export class BroodsAccountClient {
     return result?.files ?? [];
   }
 
+  /**
+   * One page of files under `prefix`, sorted by path. `delimiter: "/"` lists one level, with its
+   * folders as entries. At most 1000 a page.
+   */
+  async listWorkspaceFilesPage(
+    workspaceId: string,
+    options: {
+      prefix?: string;
+      delimiter?: "/";
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ): Promise<WorkspaceFilesPage> {
+    const query = new URLSearchParams({
+      limit: String(options.limit ?? 1000),
+      ...(options.prefix ? { prefix: options.prefix } : {}),
+      ...(options.delimiter ? { delimiter: options.delimiter } : {}),
+      ...(options.cursor ? { cursor: options.cursor } : {}),
+    });
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/files?${query.toString()}`;
+    const result = await this.request<WorkspaceFilesPage>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Workspace not found");
+
+    return result;
+  }
+
+  /** The file's bytes as a stream, or one byte range of them (206). Null when missing. */
+  async readWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    options: { range?: { start: number; end?: number } } = {},
+  ): Promise<Response | null> {
+    const range = options.range;
+    const response = await this.send(
+      "GET",
+      workspaceFilePath(workspaceId, path),
+      range ? { Range: `bytes=${range.start}-${range.end ?? ""}` } : {},
+    );
+
+    return await rawFileResponse("GET", path, response);
+  }
+
+  async statWorkspaceFile(
+    workspaceId: string,
+    path: string,
+  ): Promise<WorkspaceFileStat | null> {
+    const response = await rawFileResponse(
+      "HEAD",
+      path,
+      await this.send("HEAD", workspaceFilePath(workspaceId, path)),
+    );
+
+    return response
+      ? {
+          size: Number(response.headers.get("content-length")),
+          etag: response.headers.get("etag"),
+        }
+      : null;
+  }
+
+  /**
+   * Writes the whole file, up to 64 MiB a call, streamed through. `mode`, `uid` and `gid` set its
+   * owner and permission bits as a mount sees them; `ifMatch` refuses the write if it changed.
+   */
+  async writeWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    body: FileBody,
+    options: {
+      mode?: number;
+      uid?: number;
+      gid?: number;
+      ifMatch?: string;
+    } = {},
+  ): Promise<void> {
+    const query = new URLSearchParams();
+    for (const field of ["mode", "uid", "gid"] as const) {
+      const value = options[field];
+      if (value !== undefined) query.set(field, String(value));
+    }
+    const response = await this.send(
+      "PUT",
+      workspaceFilePath(workspaceId, path, query),
+      options.ifMatch ? { "If-Match": options.ifMatch } : {},
+      body,
+    );
+
+    await fileWrite("PUT", path, response);
+  }
+
+  /** Appends at the end, creating the file; concurrent appends never overwrite each other. */
+  async appendWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    body: FileBody,
+  ): Promise<void> {
+    const response = await this.send(
+      "POST",
+      workspaceFilePath(workspaceId, path),
+      {},
+      body,
+    );
+
+    await fileWrite("POST", path, response);
+  }
+
+  /** Up to 2000 paths; a missing or invalid path is its own row, never the call's error. */
+  async deleteWorkspaceFiles(
+    workspaceId: string,
+    paths: string[],
+  ): Promise<WorkspaceDeleteResult[]> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/files`;
+    const result = await this.request<{ results: WorkspaceDeleteResult[] }>(
+      "DELETE",
+      path,
+      { paths: paths },
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "DELETE",
+        path,
+        404,
+        "Workspace not found",
+      );
+
+    return result.results;
+  }
+
   async getWorkspaceFileUrl(
     workspaceId: string,
     path: string,
@@ -1239,13 +1388,14 @@ export class BroodsAccountClient {
   }
 
   /**
-   * A link to one file, up to 20 MiB, that anyone holding it can download until it expires
-   * (default a day, at most 30). Null when the workspace or file does not exist.
+   * A link to one file that anyone holding it can download, Range included, until it expires
+   * (default a day, at most 30). `inline` shows it in the browser, sandboxed. Null when the
+   * workspace or file does not exist.
    */
   async createWorkspaceDownloadLink(
     workspaceId: string,
     path: string,
-    options: { expiresInSeconds?: number } = {},
+    options: { expiresInSeconds?: number; inline?: boolean } = {},
   ): Promise<WorkspaceDownloadLink | null> {
     const result = await this.request<{
       downloadPath: string;
@@ -1260,6 +1410,31 @@ export class BroodsAccountClient {
     return result
       ? {
           url: `${this.baseUrl}${result.downloadPath}`,
+          path: result.path,
+          expiresInSeconds: result.expiresInSeconds,
+        }
+      : null;
+  }
+
+  /** A link anyone holding it can PUT one file's bytes to, up to 64 MiB, until it expires. */
+  async createWorkspaceUploadLink(
+    workspaceId: string,
+    path: string,
+    options: { expiresInSeconds?: number } = {},
+  ): Promise<WorkspaceDownloadLink | null> {
+    const result = await this.request<{
+      uploadPath: string;
+      path: string;
+      expiresInSeconds: number;
+    }>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/upload-links`,
+      { path: path, ...options },
+    );
+
+    return result
+      ? {
+          url: `${this.baseUrl}${result.uploadPath}`,
           path: result.path,
           expiresInSeconds: result.expiresInSeconds,
         }
@@ -2023,14 +2198,12 @@ export class BroodsAccountClient {
     path: string,
     body?: unknown,
   ): Promise<T | null> {
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: method,
-      headers: {
-        Authorization: `Bearer ${this.bearerToken}`,
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+    const response = await this.send(
+      method,
+      path,
+      body !== undefined ? { "Content-Type": "application/json" } : {},
+      body !== undefined ? JSON.stringify(body) : undefined,
+    );
     if (response.status === 404) return null;
     if (!response.ok) {
       throw new BroodsAccountApiError(
@@ -2042,6 +2215,21 @@ export class BroodsAccountClient {
     }
 
     return (await response.json()) as T;
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    headers: Record<string, string> = {},
+    body?: FileBody,
+  ): Promise<Response> {
+    return await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: method,
+      headers: { Authorization: `Bearer ${this.bearerToken}`, ...headers },
+      ...(body !== undefined ? { body: body } : {}),
+      // A streamed body must say so to Node's fetch.
+      ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+    });
   }
 }
 
@@ -2083,4 +2271,50 @@ function stageScopeQuery(scope: StageScope): string {
   });
 
   return `?${query.toString()}`;
+}
+
+async function fileWrite(
+  method: string,
+  path: string,
+  response: Response,
+): Promise<void> {
+  if (!response.ok)
+    throw new BroodsAccountApiError(
+      method,
+      path,
+      response.status,
+      await response.text(),
+    );
+  await response.body?.cancel();
+}
+
+async function rawFileResponse(
+  method: string,
+  path: string,
+  response: Response,
+): Promise<Response | null> {
+  if (response.status === 404) {
+    await response.body?.cancel();
+
+    return null;
+  }
+  if (!response.ok)
+    throw new BroodsAccountApiError(
+      method,
+      path,
+      response.status,
+      await response.text(),
+    );
+
+  return response;
+}
+
+function workspaceFilePath(
+  workspaceId: string,
+  path: string,
+  query = new URLSearchParams(),
+): string {
+  query.set("path", path);
+
+  return `/v1/workspaces/${encodeURIComponent(workspaceId)}/file?${query.toString()}`;
 }

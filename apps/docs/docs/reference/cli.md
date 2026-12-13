@@ -369,10 +369,12 @@ broods workspace create <name> [--description <text>]
 broods workspace delete <workspace> [--purge] [--yes]
 broods workspace ls <workspace> [prefix]
 broods workspace put <workspace> <path> [file]
+broods workspace append <workspace> <path> [file]
 broods workspace cat <workspace> <path>
-broods workspace link <workspace> <path> [--expires <n>d|<n>h]
+broods workspace link <workspace> <path> [--expires <n>d|<n>h] [--inline]
+broods workspace upload-link <workspace> <path> [--expires <n>d|<n>h]
 broods workspace mv <workspace> <path> <new-path>
-broods workspace rm <workspace> <path>
+broods workspace rm <workspace> <path>...
 broods workspace checkpoint list <workspace> [--json]
 broods workspace checkpoint create <workspace> [name] [--json]
 broods workspace checkpoint changes <workspace> <name> [--to <name>] [--json]
@@ -388,16 +390,19 @@ broods workspace cat notes docs/hello.txt
 curl "$(broods workspace link notes docs/hello.txt --output text)"
 ```
 
-| Verb     | What it does                                                                                                                       |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `delete` | Deletes the workspace. Its files stay in the trash for 7 days, where an operator can bring them back. `--purge` deletes them now   |
-| `put`    | Uploads a local file, or stdin when the file is `-` or left out. A path ending in `/` keeps the file's own name                    |
-| `cat`    | Writes the file's bytes to stdout                                                                                                  |
-| `link`   | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days |
-| `ls`     | Lists files and folders with their size, optionally only those under `prefix`                                                      |
+| Verb          | What it does                                                                                                                                                                 |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, where an operator can bring them back. `--purge` deletes them now                                             |
+| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                 |
+| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                  |
+| `cat`         | Writes the file's bytes to stdout                                                                                                                                            |
+| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file |
+| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                |
+| `rm`          | Deletes each path given and says which were missing                                                                                                                          |
+| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                |
 
 - `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
-- `put`, `cat` and `link` handle files up to 20 MiB.
+- `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.
 - Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `fork` makes a new workspace with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
 
 ## sandbox
@@ -573,7 +578,7 @@ Serves the account config plane to a coding agent over MCP on stdio. Start it fr
 claude mcp add broods -- broods mcp
 ```
 
-Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `list-sandbox-instances` lists live reservations, and `sandbox-action` runs a command on one, refreshes, suspends, resumes, terminates, snapshots it or opens a terminal. `account-key` lists, mints and revokes scoped keys, and `get-billing` reads the plan status. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
+Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `list-sandbox-instances` lists live reservations, and `sandbox-action` runs a command on one, refreshes, suspends, resumes, terminates, snapshots it or opens a terminal. `workspace-files` lists, reads, writes, appends, deletes and links a workspace's files. `account-key` lists, mints and revokes scoped keys, and `get-billing` reads the plan status. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
 With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project.
 

@@ -2,6 +2,7 @@
 
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { BroodsApiError } from "./api-error.ts";
 import {
   BroodsAccountClient,
   type AccountBilling,
@@ -79,6 +80,7 @@ const SUMMARY_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 const READ_ONLY = { readOnlyHint: true };
+const MAX_READ_BYTES = 256 * 1024;
 
 const CONFIRM_FIELD = z
   .boolean()
@@ -254,6 +256,39 @@ async function attempt(run: () => Promise<unknown>): Promise<CallToolResult> {
   } catch (error) {
     return failure(error);
   }
+}
+
+// Text for an agent: a byte range, or the start of the file when it runs past the cap.
+async function readText(
+  client: BroodsAccountClient,
+  workspaceId: string,
+  path: string,
+  range: { start?: number; end?: number },
+): Promise<{ text: string; bytes: number; truncated: boolean } | null> {
+  const start = range.start ?? 0;
+  const end = Math.min(
+    range.end ?? Number.POSITIVE_INFINITY,
+    start + MAX_READ_BYTES - 1,
+  );
+  const response = await client
+    .readWorkspaceFile(workspaceId, path, {
+      range: { start: start, end: end },
+    })
+    .catch((error: unknown): null | Response => {
+      // An empty file, or a start past its end, has no bytes to range over.
+      if (error instanceof BroodsApiError && error.status === 416)
+        return new Response(new Uint8Array(0));
+      throw error;
+    });
+  if (!response) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const total = Number(response.headers.get("content-range")?.split("/")[1]);
+
+  return {
+    text: new TextDecoder().decode(bytes),
+    bytes: bytes.byteLength,
+    truncated: range.end === undefined && start + bytes.byteLength < total,
+  };
 }
 
 function failure(error: unknown): CallToolResult {
@@ -652,6 +687,105 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
             ? { scope: { project: input.project, stage: input.stage } }
             : {}),
         });
+      }),
+  );
+
+  server.registerTool(
+    "workspace-files",
+    {
+      description:
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day.",
+      inputSchema: {
+        action: z.enum([
+          "list",
+          "stat",
+          "read",
+          "write",
+          "append",
+          "delete",
+          "link",
+          "upload-link",
+        ]),
+        workspaceId: z.string().min(1),
+        path: z.string().min(1).optional(),
+        paths: z.array(z.string().min(1)).max(2000).optional(),
+        content: z.string().optional(),
+        prefix: z.string().optional(),
+        delimiter: z.literal("/").optional(),
+        limit: z.number().int().positive().max(1000).optional(),
+        cursor: z.string().optional(),
+        start: z.number().int().min(0).optional(),
+        end: z.number().int().min(0).optional(),
+        mode: z.number().int().min(0).max(4095).optional(),
+        uid: z.number().int().min(0).optional(),
+        gid: z.number().int().min(0).optional(),
+        ifMatch: z.string().optional(),
+        inline: z.boolean().optional(),
+        expiresInSeconds: z.number().int().positive().optional(),
+        confirm: CONFIRM_FIELD.optional(),
+      },
+    },
+    async (input): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        const { workspaceId } = input;
+        if (input.action === "list")
+          return await client.listWorkspaceFilesPage(workspaceId, {
+            ...(input.prefix ? { prefix: input.prefix } : {}),
+            ...(input.delimiter ? { delimiter: input.delimiter } : {}),
+            ...(input.limit ? { limit: input.limit } : {}),
+            ...(input.cursor ? { cursor: input.cursor } : {}),
+          });
+        if (input.action === "delete") {
+          if (!input.paths) throw new Error("delete needs paths");
+          assertConfirmed(input.confirm, "Deleted files go to the trash.");
+
+          return await client.deleteWorkspaceFiles(workspaceId, input.paths);
+        }
+        const path = input.path;
+        if (!path) throw new Error(`${input.action} needs path`);
+        const expiry =
+          input.expiresInSeconds === undefined
+            ? {}
+            : { expiresInSeconds: input.expiresInSeconds };
+        switch (input.action) {
+          case "stat":
+            return await client.statWorkspaceFile(workspaceId, path);
+          case "read":
+            return await readText(client, workspaceId, path, input);
+          case "write":
+            await client.writeWorkspaceFile(
+              workspaceId,
+              path,
+              input.content ?? "",
+              {
+                ...(input.mode === undefined ? {} : { mode: input.mode }),
+                ...(input.uid === undefined ? {} : { uid: input.uid }),
+                ...(input.gid === undefined ? {} : { gid: input.gid }),
+                ...(input.ifMatch ? { ifMatch: input.ifMatch } : {}),
+              },
+            );
+
+            return { written: path };
+          case "append":
+            await client.appendWorkspaceFile(
+              workspaceId,
+              path,
+              input.content ?? "",
+            );
+
+            return { appended: path };
+          case "link":
+            return await client.createWorkspaceDownloadLink(workspaceId, path, {
+              ...expiry,
+              ...(input.inline ? { inline: true } : {}),
+            });
+          case "upload-link":
+            return await client.createWorkspaceUploadLink(
+              workspaceId,
+              path,
+              expiry,
+            );
+        }
       }),
   );
 

@@ -56,7 +56,7 @@ import {
 import { handleSkillRoute } from "./routes/skills";
 import {
   handleDownloadRedeemRoute,
-  handleWorkspaceDownloadLinkRoute,
+  handleWorkspaceLinkRoute,
   handleWorkspaceFilesRoute,
   parseDownloadRoute,
 } from "./routes/workspaceFiles";
@@ -72,7 +72,11 @@ type ConfigRoute =
   | { kind: "mcp"; serverId?: string }
   | { kind: "mcpBundleUpload" }
   | { kind: "workspaceFiles"; workspaceId: string }
-  | { kind: "workspaceDownloadLinks"; workspaceId: string }
+  | {
+      kind: "workspaceLinks";
+      workspaceId: string;
+      link: "download" | "upload";
+    }
   | ({ kind: "workspaceCheckpoints" } & CheckpointRoute)
   | { kind: "crons"; cronId?: string; runs: boolean }
   | { kind: "workspaces"; workspaceId?: string }
@@ -233,7 +237,7 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
     case "mcpBundleUpload":
       return apiResource("mcp", undefined);
     case "workspaceFiles":
-    case "workspaceDownloadLinks":
+    case "workspaceLinks":
     case "workspaceCheckpoints":
     case "workspaces":
       return apiResource("workspaces", route.workspaceId);
@@ -325,13 +329,14 @@ async function dispatchResourceRoute(
         actor,
         route.workspaceId,
       );
-    case "workspaceDownloadLinks":
-      return await handleWorkspaceDownloadLinkRoute(
+    case "workspaceLinks":
+      return await handleWorkspaceLinkRoute(
         ctx,
         req,
         accountId,
         actor,
         route.workspaceId,
+        route.link,
       );
     case "workspaceCheckpoints":
       return await handleWorkspaceCheckpointsRoute(
@@ -586,13 +591,14 @@ function parseWorkspaceRoute(pathname: string): ConfigRoute | null {
         : {}),
     };
 
-  const downloadLinks = pathname.match(
-    /^\/v1\/workspaces\/([^/]+)\/download-links$/,
+  const links = pathname.match(
+    /^\/v1\/workspaces\/([^/]+)\/(download|upload)-links$/,
   );
-  if (downloadLinks?.[1])
+  if (links?.[1] && (links[2] === "download" || links[2] === "upload"))
     return {
-      kind: "workspaceDownloadLinks",
-      workspaceId: decodeURIComponent(downloadLinks[1]),
+      kind: "workspaceLinks",
+      workspaceId: decodeURIComponent(links[1]),
+      link: links[2],
     };
 
   const workspaces = pathname.match(/^\/v1\/workspaces(?:\/([^/]+))?$/);

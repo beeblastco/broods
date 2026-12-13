@@ -953,6 +953,8 @@ export const workspaceDownloadTokensFields = {
   workspaceId: v.id("workspaceConfigs"),
   path: v.string(),
   filename: v.string(),
+  // Unset is a download served as an attachment; an upload token never reads.
+  kind: v.optional(v.union(v.literal("inline"), v.literal("upload"))),
   tokenHash: v.string(),
   expiresAt: v.number(),
   createdAt: v.number(),

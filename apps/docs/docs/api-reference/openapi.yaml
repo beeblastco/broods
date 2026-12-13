@@ -3093,7 +3093,7 @@ paths:
     get:
       tags: [Workspaces]
       summary: List workspace files or create a download URL
-      description: Lists the workspace's files, the same ones every sandbox mount sees. When you supply `path`, returns a download URL for that file that lasts 5 minutes, a one-file link on the config plane that serves files up to 20 MiB. While a sandbox has the workspace mounted, an upload, rename or delete waits for the mount to share the disk and then applies, and the mount sees it within seconds; it answers 503 `service_unavailable` when the mount has not shared within 45 seconds, so retry.
+      description: Lists the workspace's files, the same ones every sandbox mount sees. With no paging parameter it answers every file; with `limit` it answers one page sorted by path and a `nextCursor` while more remain. `prefix` keeps the paths under it and `delimiter=/` keeps one level, folders included. When you supply `path`, returns a download URL for that file that lasts 5 minutes, a one-file link on the config plane that serves files up to 20 MiB; use `GET .../file` or a download link for larger ones. While a sandbox has the workspace mounted, an upload, rename or delete waits for the mount to share the disk and then applies, and the mount sees it within seconds; it answers 503 `service_unavailable` when the mount has not shared within 45 seconds, so retry.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -3103,8 +3103,53 @@ paths:
             schema: { type: string },
           }
         - { name: path, in: query, required: false, schema: { type: string } }
+        - { name: prefix, in: query, required: false, schema: { type: string } }
+        - {
+            name: delimiter,
+            in: query,
+            required: false,
+            schema: { type: string, enum: ["/"] },
+          }
+        - {
+            name: limit,
+            in: query,
+            required: false,
+            schema: { type: integer, minimum: 1, maximum: 1000 },
+          }
+        - {
+            name: cursor,
+            in: query,
+            required: false,
+            schema: { type: string },
+            description: "`nextCursor` from the page before",
+          }
       responses:
-        "200": { description: Workspace file list or download URL }
+        "200":
+          description: Workspace file list or download URL
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [files]
+                    properties:
+                      files:
+                        type: array
+                        items:
+                          type: object
+                          required: [path, name, isFolder]
+                          properties:
+                            path: { type: string }
+                            name: { type: string }
+                            isFolder: { type: boolean }
+                            sizeBytes: { type: integer }
+                            updatedAt: { type: string, format: date-time }
+                      nextCursor: { type: string }
+                  - type: object
+                    required: [url]
+                    properties:
+                      url: { type: string }
+        "400": { description: "An invalid `delimiter` or `limit`" }
         "404": { description: Workspace or file not found }
     post:
       tags: [Workspaces]
@@ -3156,7 +3201,8 @@ paths:
         "200": { description: File or folder renamed }
     delete:
       tags: [Workspaces]
-      summary: Delete a workspace file or folder
+      summary: Delete workspace files or folders
+      description: "`path` deletes one file or folder and answers how many entries went. `paths` deletes up to 2,000 in one call and answers one row per path: a missing or invalid path is its own row with `error`, never the call's failure."
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -3171,11 +3217,98 @@ paths:
           application/json:
             schema:
               type: object
-              required: [path]
               properties:
                 path: { type: string }
+                paths:
+                  type: array
+                  maxItems: 2000
+                  items: { type: string }
       responses:
-        "200": { description: File or folder deleted }
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    properties:
+                      deleted: { type: integer }
+                  - type: object
+                    required: [results]
+                    properties:
+                      results:
+                        type: array
+                        items:
+                          type: object
+                          required: [path, deleted]
+                          properties:
+                            path: { type: string }
+                            deleted: { type: boolean }
+                            error: { type: string }
+        "400":
+          {
+            description: "Neither `path` nor `paths`, or more than 2,000 paths",
+          }
+
+  /v1/workspaces/{workspaceId}/file:
+    parameters:
+      - {
+          name: workspaceId,
+          in: path,
+          required: true,
+          schema: { type: string },
+        }
+      - { name: path, in: query, required: true, schema: { type: string } }
+    get:
+      tags: [Workspaces]
+      summary: Read a workspace file
+      description: Streams the file's bytes. A `Range` header answers 206 with that byte range. `ETag` is the file's version. A scoped key or role session needs `workspaces:read` on the workspace; a `broods login` works too.
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: The bytes }
+        "206": { description: The requested range }
+        "404": { description: Workspace or file not found }
+        "416": { description: The range lies past the end of the file }
+    head:
+      tags: [Workspaces]
+      summary: Read a workspace file's size and version
+      description: "`Content-Length` is the size, `ETag` the version."
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: The file exists }
+        "404": { description: Workspace or file not found }
+    put:
+      tags: [Workspaces]
+      summary: Write a workspace file
+      description: Replaces the whole file with the request body, streamed, up to 64 MiB a call. `mode` (permission bits, decimal, at most 4095), `uid` and `gid` set what a mount's `stat` shows. With `If-Match` set to an `ETag`, the write is refused unless the file is still at that version. A scoped key or role session needs `workspaces:write`.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: mode, in: query, schema: { type: integer } }
+        - { name: uid, in: query, schema: { type: integer } }
+        - { name: gid, in: query, schema: { type: integer } }
+        - { name: If-Match, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200": { description: "Written; `HEAD` reads the new `ETag`" }
+        "409": { description: "`If-Match` no longer names the file's version" }
+        "413": { description: The body is over 64 MiB }
+    post:
+      tags: [Workspaces]
+      summary: Append to a workspace file
+      description: Appends the request body at the end, creating the file when missing. Concurrent appends land one after another and never overwrite each other.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200": { description: Appended }
+        "413": { description: The body is over 64 MiB }
 
   /v1/workspaces/{workspaceId}/checkpoints:
     get:
@@ -3398,7 +3531,9 @@ paths:
         Mints a capability token for one file and returns the path to redeem it.
         Prefer this over the URL from `GET .../files?path=`, which expires in five
         minutes. A download link is short, URL-safe and lives as long as you ask for.
-        It serves files up to 20 MiB.
+        It serves a file of any size and honours `Range`. With `inline: true` the
+        browser shows the file instead of saving it, under a sandboxing
+        `Content-Security-Policy`.
 
         Join `downloadPath` to the same base URL you called here. The service sits
         behind Traefik, which does not pass the client's Host, so it cannot know its public origin.
@@ -3424,6 +3559,7 @@ paths:
                   minimum: 1
                   maximum: 2592000
                   default: 86400
+                inline: { type: boolean, default: false }
       responses:
         "200":
           description: Download link created
@@ -3439,23 +3575,91 @@ paths:
         "400": { description: Invalid path or expiresInSeconds }
         "404": { description: Workspace or file not found }
 
+  /v1/workspaces/{workspaceId}/upload-links:
+    post:
+      tags: [Workspaces]
+      summary: Create an upload link for a workspace file
+      description: |
+        Mints a capability token anyone holding it may `PUT` one file's bytes
+        to, up to 64 MiB a call, until it expires. The file need not exist yet.
+        Join `uploadPath` to the same base URL you called here.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: workspaceId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+                expiresInSeconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 2592000
+                  default: 86400
+      responses:
+        "200":
+          description: Upload link created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  uploadPath: { type: string, example: /v1/uploads/abc123 }
+                  path: { type: string }
+                  expiresInSeconds: { type: integer }
+        "400": { description: Invalid path or expiresInSeconds }
+        "404": { description: Workspace not found }
+
   /v1/downloads/{token}:
     get:
       tags: [Workspaces]
       summary: Redeem a download link
       description: |
-        Streams the file from the deployment's file server, up to 20 MiB. The route is
-        unauthenticated by design, because the token is the whole credential.
-        Treat the link as a secret. Unknown, expired and revoked tokens all
-        answer 404, so the route gives nothing away to anyone probing for files.
+        Streams the file from the deployment's file server, any size, honouring
+        `Range`. The route is unauthenticated by design, because the token is
+        the whole credential. Treat the link as a secret. Unknown, expired and
+        revoked tokens all answer 404, so the route gives nothing away to anyone
+        probing for files. An inline link answers `Content-Disposition: inline`
+        with `Content-Security-Policy: sandbox`.
       # checkov:skip=CKV_OPENAPI_5:The download token in the path is the credential, so the route has no auth header.
       security: []
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: The file, as an attachment }
-        "413": { description: The file is over 20 MiB }
+        "200": { description: "The file, as an attachment or inline" }
+        "206": { description: The requested range }
         "404": { description: "Unknown, expired or revoked token" }
+
+  /v1/uploads/{token}:
+    put:
+      tags: [Workspaces]
+      summary: Redeem an upload link
+      description: |
+        Writes the request body as the link's file, up to 64 MiB. Unauthenticated
+        by design: the token is the credential. Unknown and expired tokens answer 404.
+      # checkov:skip=CKV_OPENAPI_5:The upload token in the path is the credential, so the route has no auth header.
+      security: []
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "204": { description: Written }
+        "404": { description: "Unknown or expired token" }
+        "413": { description: The body is over 64 MiB }
 
   /v1/mcp:
     post:

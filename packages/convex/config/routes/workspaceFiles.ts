@@ -10,6 +10,7 @@ import {
 } from "../../model/byeol";
 import {
   DOWNLOAD_ROUTE_PREFIX,
+  UPLOAD_ROUTE_PREFIX,
   normalizeFilePath,
   normalizeWorkspaceConfig,
   workspaceNamespace,
@@ -19,10 +20,14 @@ import {
   DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS,
   MAX_DOWNLOAD_TOKEN_TTL_SECONDS,
 } from "../../workspace/files";
+import { ClientError } from "../../model/clientError";
+import type { WorkspaceFileEntry } from "../../model/workspaceFs";
 import { json, jsonError, methodNotAllowed, writeAudit } from "./shared";
 
-// A Convex HTTP action answers at most 20 MiB.
+// A Convex HTTP action answers at most 20 MiB; core serves the public links without a cap.
 const MAX_PROXIED_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_BATCH_DELETE_PATHS = 2000;
+const MAX_PAGE_LIMIT = 1000;
 const LINK_HEADERS = {
   "Cache-Control": "no-store",
   // The link is a bearer credential; keep it out of referrers and indexes.
@@ -44,7 +49,8 @@ export async function handleDownloadRedeemRoute(
     tokenHash: await sha256Hex(token),
     now: now,
   });
-  if (!resolved) return jsonError(404, "Not found");
+  if (!resolved || resolved.kind === "upload")
+    return jsonError(404, "Not found");
 
   const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
     accountId: resolved.accountId,
@@ -79,12 +85,14 @@ export async function handleDownloadRedeemRoute(
 }
 
 // Answers a path, not a URL: behind the gateway, which strips Host, we cannot know our origin.
-export async function handleWorkspaceDownloadLinkRoute(
+// Core redeems both kinds of link and streams the bytes, Range and all.
+export async function handleWorkspaceLinkRoute(
   ctx: ActionCtx,
   req: Request,
   accountId: Id<"accounts">,
   actor: AuditActor,
   workspaceId: string,
+  link: "download" | "upload",
 ): Promise<Response> {
   if (req.method !== "POST") return methodNotAllowed(["POST"]);
   const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
@@ -96,26 +104,31 @@ export async function handleWorkspaceDownloadLinkRoute(
   const body = (await req.json()) as {
     path?: unknown;
     expiresInSeconds?: unknown;
+    inline?: unknown;
   };
   if (typeof body.path !== "string") return jsonError(400, "path is required");
   const ttl = parseDownloadTtlSeconds(body.expiresInSeconds);
   if (ttl instanceof Response) return ttl;
   const path = normalizeFilePath(body.path);
 
-  // Checked now so a link is never handed out for a file that would 404 when followed.
-  const size = await attachedDisk(
-    ctx,
-    {
-      accountId: accountId,
-      workspaceId: workspace._id,
-      storage: normalizeWorkspaceConfig(workspace.config).storage,
-    },
-    path,
-  )
-    .then((at) => at.disk.size(at.path))
-    .catch(() => null);
-  if (size === null) return jsonError(404, "Workspace file not found");
+  // Checked now so a download link is never handed out for a file that would 404 when followed.
+  if (link === "download") {
+    const size = await attachedDisk(
+      ctx,
+      {
+        accountId: accountId,
+        workspaceId: workspace._id,
+        storage: normalizeWorkspaceConfig(workspace.config).storage,
+      },
+      path,
+    )
+      .then((at) => at.disk.size(at.path))
+      .catch(() => null);
+    if (size === null) return jsonError(404, "Workspace file not found");
+  }
 
+  const kind =
+    link === "upload" ? "upload" : body.inline === true ? "inline" : undefined;
   const now = Date.now();
   const token = randomToken("");
   await ctx.runMutation(internal.workspace.files.createDownloadToken, {
@@ -123,6 +136,7 @@ export async function handleWorkspaceDownloadLinkRoute(
     workspaceId: workspace._id,
     path: path,
     filename: path.split("/").at(-1)!,
+    ...(kind ? { kind: kind } : {}),
     tokenHash: await sha256Hex(token),
     expiresAt: now + ttl * 1000,
     now: now,
@@ -132,19 +146,26 @@ export async function handleWorkspaceDownloadLinkRoute(
     projectId: workspace.projectId,
     stageId: workspace.stageId,
     actor: actor,
-    action: "file-link-created",
+    action:
+      link === "upload" ? "file-upload-link-created" : "file-link-created",
     resource: { kind: "workspaceFile", id: workspace._id, name: path },
-    summary: "Workspace download link created",
+    summary:
+      link === "upload"
+        ? "Workspace upload link created"
+        : "Workspace download link created",
     detailsJson: auditDetailsJson({
       workspaceId: workspace._id,
       path: path,
       expiresInSeconds: ttl,
+      ...(kind ? { kind: kind } : {}),
     }),
   });
 
   return json({
     token: token,
-    downloadPath: `${DOWNLOAD_ROUTE_PREFIX}${token}`,
+    ...(link === "upload"
+      ? { uploadPath: `${UPLOAD_ROUTE_PREFIX}${token}` }
+      : { downloadPath: `${DOWNLOAD_ROUTE_PREFIX}${token}` }),
     path: path,
     expiresInSeconds: ttl,
   });
@@ -179,9 +200,9 @@ export async function handleWorkspaceFilesRoute(
       });
     }
 
-    return json({
-      files: await ctx.runAction(internal.aws.workspaceFiles.list, target),
-    });
+    const files = await ctx.runAction(internal.aws.workspaceFiles.list, target);
+
+    return json(filesPage(files, new URL(req.url).searchParams));
   }
   if (req.method === "POST") {
     const body = (await req.json()) as {
@@ -254,9 +275,35 @@ export async function handleWorkspaceFilesRoute(
     return json({ renamed: renamed });
   }
   if (req.method === "DELETE") {
-    const body = (await req.json()) as { path?: unknown };
+    const body = (await req.json()) as { path?: unknown; paths?: unknown };
+    if (Array.isArray(body.paths)) {
+      if (body.paths.length > MAX_BATCH_DELETE_PATHS)
+        return jsonError(
+          400,
+          `paths takes at most ${MAX_BATCH_DELETE_PATHS} entries`,
+        );
+      const results = await ctx.runAction(
+        internal.aws.workspaceFiles.removePaths,
+        { ...target, paths: body.paths.map(String) },
+      );
+      await writeAudit(ctx, {
+        accountId: accountId,
+        projectId: workspace.projectId,
+        stageId: workspace.stageId,
+        actor: actor,
+        action: "file-deleted",
+        resource: { kind: "workspaceFile", id: workspace._id, name: "*" },
+        summary: `Workspace files deleted: ${results.filter((row) => row.deleted).length} of ${results.length}`,
+        detailsJson: auditDetailsJson({
+          workspaceId: workspace._id,
+          paths: results.filter((row) => row.deleted).map((row) => row.path),
+        }),
+      });
+
+      return json({ results: results });
+    }
     if (typeof body.path !== "string")
-      return jsonError(400, "path is required");
+      return jsonError(400, "path or paths is required");
     const deleted = await ctx.runAction(
       internal.aws.workspaceFiles.removePath,
       {
@@ -284,6 +331,46 @@ export async function handleWorkspaceFilesRoute(
   }
 
   return methodNotAllowed(["GET", "POST", "PATCH", "DELETE"]);
+}
+
+// No paging parameter answers every file, as before. `cursor` is the last path of the page before.
+function filesPage(
+  files: WorkspaceFileEntry[],
+  query: URLSearchParams,
+): { files: WorkspaceFileEntry[]; nextCursor?: string } {
+  const prefix = query.get("prefix") ?? "";
+  const delimiter = query.get("delimiter");
+  if (delimiter !== null && delimiter !== "/")
+    throw new ClientError("delimiter takes only /");
+  const limit = query.has("limit") ? Number(query.get("limit")) : undefined;
+  if (
+    limit !== undefined &&
+    (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_LIMIT)
+  )
+    throw new ClientError(
+      `limit must be an integer between 1 and ${MAX_PAGE_LIMIT}`,
+    );
+  const after = query.get("cursor");
+  const under = files
+    .filter(
+      (file) =>
+        file.path.startsWith(prefix) &&
+        file.path !== prefix.replace(/\/$/, "") &&
+        (delimiter === null || !file.path.slice(prefix.length).includes("/")),
+    )
+    .sort((left, right) =>
+      left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+    );
+  const start = after === null ? 0 : under.findIndex((f) => f.path > after);
+  const rest = start < 0 ? [] : under.slice(start);
+  const page = limit === undefined ? rest : rest.slice(0, limit);
+
+  return {
+    files: page,
+    ...(limit !== undefined && rest.length > limit
+      ? { nextCursor: page.at(-1)!.path }
+      : {}),
+  };
 }
 
 export function parseDownloadRoute(pathname: string): string | null {
