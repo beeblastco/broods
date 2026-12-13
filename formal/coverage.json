@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 20587,
+    "statements": 20705,
     "excluded": 620,
-    "verifiable": 19967,
-    "verified": 10872,
-    "byTwin": 10119,
-    "byReplay": 753,
-    "arms": 14964,
-    "armsVerified": 7797
+    "verifiable": 20085,
+    "verified": 10730,
+    "byTwin": 9974,
+    "byReplay": 756,
+    "arms": 15059,
+    "armsVerified": 7709
   },
-  "twins": 1969,
+  "twins": 1965,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -546,7 +546,9 @@
     "apps/core/src/harness/sandbox/byeol-mount.ts#byeolMountHost",
     "apps/core/src/harness/sandbox/byeol-mount.ts#byeolMountScript",
     "apps/core/src/harness/sandbox/byeol-mount.ts#mintByeolToken",
+    "apps/core/src/harness/sandbox/byeol-mount.ts#parseClaims",
     "apps/core/src/harness/sandbox/byeol-mount.ts#plainDiskKey",
+    "apps/core/src/harness/sandbox/byeol-mount.ts#tokenPrefix",
     "apps/core/src/harness/sandbox/byeol-mount.ts#verifyByeolToken",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.getInstanceInfo",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.run",
@@ -620,12 +622,10 @@
     "apps/core/src/harness/sandbox/machine-executor.ts#sendReady",
     "apps/core/src/harness/sandbox/machine-executor.ts#signedBy",
     "apps/core/src/harness/sandbox/machine-executor.ts#upgradeMachineSocket",
-    "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.acquireHarnessReservation",
     "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.createHarnessAuthToken",
     "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.getInstanceInfo",
     "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.jobLogs",
     "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.jobStatus",
-    "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.release",
     "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.resume",
     "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.resumeHarnessReservation",
     "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.runHarnessCommand",
@@ -707,11 +707,9 @@
     "apps/core/src/harness/sandbox/vercel-executor.ts#vercelNetworkPolicy",
     "apps/core/src/harness/sandbox/vercel-executor.ts#vercelSandboxName",
     "apps/core/src/harness/sandbox/vercel-executor.ts#vercelSpecs",
-    "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.acquireHarnessReservation",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.getInstanceInfo",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.jobLogs",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.jobStatus",
-    "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.release",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.snapshot",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.stopJob",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.suspend",
@@ -730,7 +728,6 @@
     "apps/core/src/harness/sandbox/workdir-harness-driver.ts#workdirError",
     "apps/core/src/harness/sandbox/workdir-harness-driver.ts#workdirPreviewKey",
     "apps/core/src/harness/sandbox/worker-executor.ts#WorkerSandboxExecutor.getInstanceInfo",
-    "apps/core/src/harness/sandbox/worker-executor.ts#WorkerSandboxExecutor.release",
     "apps/core/src/harness/sandbox/worker-executor.ts#workerConnection",
     "apps/core/src/harness/session.ts#Session.applySteeringIngress",
     "apps/core/src/harness/session.ts#Session.assertCurrentOwner",
@@ -1378,7 +1375,6 @@
     "apps/core/src/shared/s3.ts#writeS3Object",
     "apps/core/src/shared/sandbox-cleanup.ts#keepForSweep",
     "apps/core/src/shared/sandbox-cleanup.ts#releaseCandidates",
-    "apps/core/src/shared/sandbox-cleanup.ts#releaseOnProvider",
     "apps/core/src/shared/sandbox-cleanup.ts#sandboxConfigs",
     "apps/core/src/shared/sandbox-sizes.ts#positiveNumber",
     "apps/core/src/shared/sandbox-sizes.ts#resolveSandboxSpecs",
@@ -2000,15 +1996,15 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "2235", "143", "2092", "57.6%", "1188", "16", "897/1564"],
-    ["agent", "4147", "147", "4000", "48.1%", "1815", "108", "1400/2944"],
-    ["channels", "3767", "2", "3765", "69.0%", "2435", "162", "1946/3140"],
+    ["access", "2258", "143", "2115", "56.9%", "1188", "16", "897/1579"],
+    ["agent", "4153", "147", "4006", "48.0%", "1815", "108", "1400/2955"],
+    ["channels", "3796", "2", "3794", "68.5%", "2436", "162", "1946/3154"],
     ["config", "626", "0", "626", "86.4%", "485", "56", "375/519"],
     ["hosted", "2331", "320", "2011", "44.8%", "749", "151", "585/1345"],
     ["runs", "1780", "8", "1772", "39.2%", "635", "59", "478/1243"],
-    ["sandbox", "5609", "0", "5609", "52.3%", "2757", "175", "2098/4177"],
+    ["sandbox", "5669", "0", "5669", "49.2%", "2611", "178", "2010/4232"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "20587", "620", "19967", "54.4%", "10119", "753", "7797/14964"]
+    ["all", "20705", "620", "20085", "53.4%", "9974", "756", "7709/15059"]
   ],
   "largestUnverified": [
     {
@@ -2076,6 +2072,10 @@
       "count": 47
     },
     {
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#claimSandbox",
+      "count": 47
+    },
+    {
       "source": "apps/core/src/harness/continuation.ts#runParentPasses",
       "count": 46
     },
@@ -2084,12 +2084,12 @@
       "count": 46
     },
     {
-      "source": "apps/core/src/harness/sandbox/machine-executor.ts#claimSandbox",
-      "count": 46
-    },
-    {
       "source": "apps/core/src/harness/tools/index.ts#registerMcpTools",
       "count": 44
+    },
+    {
+      "source": "apps/core/src/byeol-files.ts#handleByeolFilesRequest",
+      "count": 43
     },
     {
       "source": "apps/core/src/accounts/handler.ts#handleAccountRequest",
@@ -2110,10 +2110,6 @@
     {
       "source": "apps/core/src/shared/otel.ts#initOtel",
       "count": 39
-    },
-    {
-      "source": "apps/core/src/byeol-files.ts#handleByeolFilesRequest",
-      "count": 38
     },
     {
       "source": "apps/core/src/harness/integrations.ts#parseDirectPayload",
@@ -2168,11 +2164,19 @@
       "count": 31
     },
     {
+      "source": "apps/core/src/shared/telegram-channel.ts#telegramDraftSteps",
+      "count": 31
+    },
+    {
       "source": "apps/core/src/harness/isolate/executor.ts#IsolateWorker.runCall",
       "count": 31
     },
     {
       "source": "apps/core/src/harness/mcp/connection.ts#finishSignIn",
+      "count": 31
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.run",
       "count": 31
     },
     {
@@ -2193,6 +2197,14 @@
     },
     {
       "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.snapshot",
+      "count": 30
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.#acquire",
+      "count": 30
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.#acquireWithState",
       "count": 30
     },
     {
@@ -2225,10 +2237,6 @@
     },
     {
       "source": "apps/core/src/harness/run-finalizer.ts#settleRun",
-      "count": 27
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.run",
       "count": 27
     },
     {
@@ -2269,6 +2277,10 @@
     },
     {
       "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.postReserved",
+      "count": 26
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.run",
       "count": 26
     },
     {
@@ -2316,10 +2328,6 @@
       "count": 25
     },
     {
-      "source": "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.run",
-      "count": 25
-    },
-    {
       "source": "apps/gateway/src/agent.ts#handleAgentMessage",
       "count": 24
     },
@@ -2329,6 +2337,14 @@
     },
     {
       "source": "apps/core/src/harness/handler.ts#settleChannelQuestion",
+      "count": 24
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.run",
+      "count": 24
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.run",
       "count": 24
     },
     {
@@ -2361,14 +2377,6 @@
     },
     {
       "source": "apps/core/src/harness/mcp-tasks.ts#createTaskServer",
-      "count": 23
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.run",
-      "count": 23
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.run",
       "count": 23
     },
     {
@@ -2472,10 +2480,6 @@
       "count": 20
     },
     {
-      "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.#acquire",
-      "count": 20
-    },
-    {
       "source": "apps/core/src/harness/session.ts#Session.constructor",
       "count": 19
     },
@@ -2540,10 +2544,6 @@
       "count": 18
     },
     {
-      "source": "apps/core/src/shared/telegram-channel.ts#createTelegramChannel",
-      "count": 18
-    },
-    {
       "source": "packages/convex/agent/crons.ts#deadRunOutcome",
       "count": 18
     },
@@ -2561,6 +2561,10 @@
     },
     {
       "source": "apps/cloudflare-worker/src/byeol-fs.ts#ByeolFs.rm",
+      "count": 18
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.release",
       "count": 18
     },
     {
@@ -2596,7 +2600,15 @@
       "count": 17
     },
     {
+      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.release",
+      "count": 17
+    },
+    {
       "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.#reconnect",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.release",
       "count": 17
     },
     {
@@ -2660,19 +2672,11 @@
       "count": 16
     },
     {
-      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.release",
-      "count": 16
-    },
-    {
       "source": "apps/core/src/harness/sandbox/http-executor.ts#HttpSandboxExecutor.run",
       "count": 16
     },
     {
-      "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.#refreshMountToken",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.release",
+      "source": "apps/core/src/shared/sandbox-cleanup.ts#releaseOnProvider",
       "count": 16
     },
     {
@@ -2801,14 +2805,6 @@
     },
     {
       "source": "apps/core/src/harness/tools/filesystem-utils.ts#diskGlob",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/tools/memory.tool.ts#rewriteMemoryIndex",
-      "count": 14
-    },
-    {
-      "source": "packages/convex/model/byeol.ts#ByeolDisk.attachPlain",
       "count": 14
     }
   ]
