@@ -1,4 +1,4 @@
-"""Python SDK for Broods: workspaces, files, checkpoints, sandboxes, agents, runs, keys and usage."""
+"""Python SDK for Broods: workspaces, sandboxes, agents, runs, git repos, logs, traces and account resources."""
 
 from broods._errors import BroodsApiError, BroodsTimeoutError
 from broods.agent_tools import AgentTools, ToolSpec

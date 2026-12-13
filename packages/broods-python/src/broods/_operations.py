@@ -1,6 +1,7 @@
 """Request building, response decoding and retry policy shared by the sync and async clients."""
 
 import base64
+import hashlib
 import json
 import random
 import uuid
@@ -16,14 +17,50 @@ import httpx
 from broods._errors import BroodsApiError
 from broods.types import (
     AccountAgent,
+    AccountChannel,
+    AccountEnvVar,
     AccountKey,
+    AccountMachine,
+    AccountMcp,
+    AccountPolicy,
+    AccountRole,
     AccountSandbox,
     AccountWorkspace,
+    AssumeRoleResult,
+    AuditPage,
+    AuditSink,
+    AuditVerification,
     BroodsAccount,
     ConfigInput,
+    Connection,
+    ConnectionCode,
+    ConnectionStart,
+    ConnectionStartResult,
     CreateAgentResult,
+    CreateMcpInput,
+    CreatedGitWebhook,
     CreatedKey,
+    CreatedRepoToken,
+    CreatedWorkspaceMountToken,
+    Cron,
+    CronRun,
+    DeleteAccountResult,
+    GitHubRunner,
+    GitHubRunners,
+    GitWebhook,
     JsonObject,
+    McpBundleUpload,
+    ObservabilitySession,
+    PolicyDocument,
+    Repo,
+    RepoCommitResult,
+    RepoComparison,
+    RepoDeleted,
+    RepoLog,
+    RepoRefs,
+    RepoToken,
+    RepoTree,
+    RotateSecretResult,
     RunAccepted,
     RunMode,
     RunResult,
@@ -33,20 +70,35 @@ from broods.types import (
     SandboxLifecycleResult,
     SandboxRefreshResult,
     SandboxSnapshotResult,
+    Skill,
+    SkillUploadInput,
+    SsoConnection,
+    SsoConnectionInput,
+    SsoSettings,
+    SsoSettingsPatch,
+    StageKey,
     StageUsage,
+    StorageTrust,
     StreamPart,
     UpdateAgentInput,
+    UpdateChannelInput,
+    UpdateCronInput,
+    UpdateMcpInput,
+    UpdatePolicyInput,
+    UpdateRoleInput,
     UpdateSandboxInput,
     UpdateWorkspaceInput,
     WorkspaceChanges,
     WorkspaceCheckpoint,
     WorkspaceCheckpoints,
     WorkspaceDeleteResult,
+    WorkspaceExecResult,
     WorkspaceFileEntry,
-    WorkspaceFilesPage,
     WorkspaceFileStat,
+    WorkspaceFilesPage,
     WorkspaceFork,
     WorkspaceLink,
+    WorkspaceMountToken,
     WorkspaceRestore,
     WorkspaceUsage,
 )
@@ -59,6 +111,7 @@ RUN_SETTLED = frozenset(
 )
 
 _BASE_DELAY = 0.25
+_EXEC_DEFAULT_SECONDS = 300
 _MAX_DELAY = 8.0
 _MAX_RETRY_AFTER = 30.0
 # The server refused before doing anything, so any method may go again.
@@ -81,6 +134,10 @@ class Call(Generic[T_co]):
     json: Mapping[str, object] | None = None
     content: bytes | None = None
     headers: Mapping[str, str] = field(default_factory=lambda: {})
+    # False for a URL outside Broods, such as an upload URL, so the key never goes there.
+    authorized: bool = True
+    # Seconds; None is the client's own timeout.
+    timeout: float | None = None
 
 
 # Both clients call this after each try to decide whether to send again.
@@ -558,6 +615,455 @@ def add_part(*, result: RunResult, part: StreamPart) -> None:
         result["output"] = part.get("output")
 
 
+def list_deleted_workspaces() -> Call[list[AccountWorkspace]]:
+    return _list(path="/v1/workspaces?deleted=1", key="workspaces")
+
+
+def undelete_workspace(*, workspace_id: str) -> Call[AccountWorkspace]:
+    return Call(method="POST", path=_workspace(workspace_id=workspace_id, leaf="undelete"), decode=_expect)
+
+
+def exec_workspaces(
+    *,
+    command: str,
+    mounts: Mapping[str, object],
+    sandbox: str | None,
+    timeout_seconds: int | None,
+    output_limit_bytes: int | None,
+    network: ConfigInput | None,
+    list_changes: bool,
+) -> Call[WorkspaceExecResult]:
+    body = _compact(
+        values={
+            "command": command,
+            **mounts,
+            "sandbox": sandbox,
+            "timeoutSeconds": timeout_seconds,
+            "outputLimitBytes": output_limit_bytes,
+            "network": network,
+            "listChanges": list_changes or None,
+        }
+    )
+    # Waits past the command's own timeout, which the client's default would cut.
+    wait = (timeout_seconds or _EXEC_DEFAULT_SECONDS) + 120
+
+    return Call(method="POST", path="/v1/exec", json=body, timeout=wait, decode=_expect)
+
+
+def create_workspace_mount_token(
+    *, workspace_id: str, name: str | None, read_only: bool, ttl_seconds: int | None
+) -> Call[CreatedWorkspaceMountToken]:
+    body = _compact(values={"name": name, "readOnly": read_only or None, "ttlSeconds": ttl_seconds})
+
+    return Call(method="POST", path=_workspace(workspace_id=workspace_id, leaf="mount-tokens"), json=body, decode=_expect)
+
+
+def list_workspace_mount_tokens(*, workspace_id: str) -> Call[list[WorkspaceMountToken]]:
+    return _list(path=_workspace(workspace_id=workspace_id, leaf="mount-tokens"), key="tokens")
+
+
+def revoke_workspace_mount_token(*, workspace_id: str, token_id: str) -> Call[WorkspaceMountToken | None]:
+    path = _workspace(workspace_id=workspace_id, leaf=f"mount-tokens/{_id(token_id)}")
+
+    return Call(method="DELETE", path=path, decode=_maybe)
+
+
+def update_account(*, patch: Mapping[str, object]) -> Call[BroodsAccount | None]:
+    return Call(method="PATCH", path="/v1/account", json=patch, decode=lambda r: _key_or(r, key="account", default=None))
+
+
+def get_billing() -> Call[JsonObject]:
+    return Call(method="GET", path="/v1/account/billing", decode=lambda r: _expect(r)["billing"])
+
+
+def get_storage_trust() -> Call[StorageTrust]:
+    return Call(method="GET", path="/v1/account/storage-trust", decode=lambda r: _expect(r)["storageTrust"])
+
+
+def assume_role(*, role_id: str, ttl_seconds: int | None) -> Call[AssumeRoleResult]:
+    body = _compact(values={"roleId": role_id, "ttlSeconds": ttl_seconds})
+
+    return Call(method="POST", path="/v1/account/assume-role", json=body, decode=_expect)
+
+
+def create_stage_key(*, project: str, stage: str, expires_in_seconds: int, name: str | None) -> Call[StageKey]:
+    body = _compact(values={"project": project, "stage": stage, "expiresInSeconds": expires_in_seconds, "name": name})
+
+    return Call(method="POST", path="/v1/account/keys", json=body, decode=_expect)
+
+
+def rotate_secret() -> Call[RotateSecretResult]:
+    return Call(method="POST", path="/v1/account/rotate-secret", decode=_expect)
+
+
+def delete_account() -> Call[DeleteAccountResult]:
+    return Call(method="DELETE", path="/v1/account", decode=lambda r: _maybe(r) or {"deleted": False})
+
+
+def claim_agent_signup(*, code: str) -> Call[JsonObject]:
+    return Call(method="POST", path="/v1/account/claim", json={"code": code}, decode=_expect)
+
+
+def get_sso() -> Call[SsoSettings]:
+    return Call(method="GET", path="/v1/account/sso", decode=lambda r: _expect(r)["sso"])
+
+
+def update_sso(*, patch: SsoSettingsPatch) -> Call[SsoSettings]:
+    return Call(method="PATCH", path="/v1/account/sso", json=patch, decode=lambda r: _expect(r)["sso"])
+
+
+def add_sso_connection(*, connection: SsoConnectionInput) -> Call[SsoConnection]:
+    path = "/v1/account/sso/connections"
+
+    return Call(method="POST", path=path, json=connection, decode=lambda r: _expect(r)["connection"])
+
+
+def remove_sso_connection(*, domain: str) -> Call[bool]:
+    path = f"/v1/account/sso/connections/{_id(domain)}"
+
+    return Call(method="DELETE", path=path, decode=lambda r: r.status_code != 404 and _ok(r).is_success)
+
+
+def sso_portal_link(*, intent: str) -> Call[str]:
+    return Call(method="POST", path="/v1/account/sso/portal", json={"intent": intent}, decode=lambda r: _expect(r)["url"])
+
+
+def list_env_vars() -> Call[list[AccountEnvVar]]:
+    return _list(path="/v1/env", key="env")
+
+
+def set_env_var(*, name: str, value: str) -> Call[None]:
+    return Call(method="PUT", path=f"/v1/env/{_id(name)}", json={"value": value}, decode=_done)
+
+
+def delete_env_var(*, name: str) -> Call[bool]:
+    return _delete(path=f"/v1/env/{_id(name)}")
+
+
+def list_connections() -> Call[list[Connection]]:
+    return _list(path="/v1/account/connections", key="connections")
+
+
+def get_connection(*, type: str) -> Call[Connection | None]:
+    return Call(method="GET", path=f"/v1/account/connections/{_id(type)}", decode=_maybe)
+
+
+def start_connection(*, type: str, start: ConnectionStart) -> Call[ConnectionStartResult]:
+    return Call(method="POST", path=f"/v1/account/connections/{_id(type)}/start", json=start, decode=_expect)
+
+
+def connect(*, type: str, code: ConnectionCode) -> Call[Connection]:
+    return Call(method="PUT", path=f"/v1/account/connections/{_id(type)}", json=code, decode=_expect)
+
+
+def disconnect(*, type: str) -> Call[bool]:
+    return _delete(path=f"/v1/account/connections/{_id(type)}")
+
+
+def list_crons() -> Call[list[Cron]]:
+    return _list(path="/v1/crons", key="crons")
+
+
+def create_cron(*, body: Mapping[str, object]) -> Call[Cron]:
+    return Call(method="POST", path="/v1/crons", json=_compact(values=body), decode=_expect)
+
+
+def get_cron(*, cron_id: str) -> Call[Cron | None]:
+    return Call(method="GET", path=f"/v1/crons/{_id(cron_id)}", decode=_maybe)
+
+
+def update_cron(*, cron_id: str, patch: UpdateCronInput) -> Call[Cron | None]:
+    return Call(method="PATCH", path=f"/v1/crons/{_id(cron_id)}", json=patch, decode=_maybe)
+
+
+def delete_cron(*, cron_id: str) -> Call[bool]:
+    return _delete(path=f"/v1/crons/{_id(cron_id)}")
+
+
+def list_cron_runs(*, cron_id: str, limit: int | None) -> Call[list[CronRun]]:
+    return _list(path=f"/v1/crons/{_id(cron_id)}/runs" + _query(values={"limit": limit}), key="runs")
+
+
+def list_repos() -> Call[list[Repo]]:
+    return _list(path="/v1/repos", key="repos")
+
+
+def create_repo(*, name: str, default_branch: str | None) -> Call[Repo]:
+    body = _compact(values={"name": name, "defaultBranch": default_branch})
+
+    return Call(method="POST", path="/v1/repos", json=body, decode=_expect)
+
+
+def get_repo(*, repo: str) -> Call[Repo | None]:
+    return Call(method="GET", path=_repo(repo=repo), decode=_maybe)
+
+
+def delete_repo(*, repo: str, cascade: bool) -> Call[RepoDeleted | None]:
+    return Call(method="DELETE", path=_repo(repo=repo) + ("?cascade=1" if cascade else ""), decode=_maybe)
+
+
+def fork_repo(*, repo: str, name: str, ref: str | None) -> Call[Repo]:
+    body = _compact(values={"name": name, "ref": ref})
+
+    return Call(method="POST", path=_repo(repo=repo, leaf="fork"), json=body, decode=_expect)
+
+
+def create_repo_token(*, repo: str, name: str | None, write: bool, ttl_seconds: int | None) -> Call[CreatedRepoToken]:
+    body = _compact(values={"name": name, "write": write or None, "ttlSeconds": ttl_seconds})
+
+    return Call(method="POST", path=_repo(repo=repo, leaf="tokens"), json=body, decode=_expect)
+
+
+def list_repo_tokens(*, repo: str) -> Call[list[RepoToken]]:
+    return _list(path=_repo(repo=repo, leaf="tokens"), key="tokens")
+
+
+def revoke_repo_token(*, repo: str, token_id: str) -> Call[RepoToken | None]:
+    return Call(method="DELETE", path=_repo(repo=repo, leaf=f"tokens/{_id(token_id)}"), decode=_maybe)
+
+
+def repo_refs(*, repo: str) -> Call[RepoRefs]:
+    return Call(method="GET", path=_repo(repo=repo, leaf="refs"), decode=_expect)
+
+
+def repo_tree(*, repo: str, ref: str | None, path: str | None) -> Call[RepoTree]:
+    query = _query(values={"ref": ref, "path": path})
+
+    return Call(method="GET", path=_repo(repo=repo, leaf="tree") + query, decode=_expect)
+
+
+def read_repo_file(*, repo: str, path: str, ref: str | None, lfs: bool) -> Call[bytes | None]:
+    query = _query(values={"ref": ref, "lfs": "resolve" if lfs else None, "path": path})
+
+    return Call(
+        method="GET",
+        path=_repo(repo=repo, leaf="blob") + query,
+        decode=lambda r: None if r.status_code == 404 else _ok(r).content,
+    )
+
+
+def repo_log(*, repo: str, ref: str | None, path: str | None, limit: int | None, cursor: str | None) -> Call[RepoLog]:
+    query = _query(values={"ref": ref, "path": path, "limit": limit, "cursor": cursor})
+
+    return Call(method="GET", path=_repo(repo=repo, leaf="log") + query, decode=_expect)
+
+
+def compare_repo(*, repo: str, base: str, head: str, patch: bool) -> Call[RepoComparison]:
+    query = _query(values={"base": base, "head": head, "patch": "1" if patch else None})
+
+    return Call(method="GET", path=_repo(repo=repo, leaf="compare") + query, decode=_expect)
+
+
+def commit_repo(*, repo: str, body: Mapping[str, object]) -> Call[RepoCommitResult]:
+    return Call(method="POST", path=_repo(repo=repo, leaf="commits"), json=_compact(values=body), decode=_expect)
+
+
+def list_git_webhooks() -> Call[list[GitWebhook]]:
+    return _list(path="/v1/git/webhooks", key="webhooks")
+
+
+def create_git_webhook(*, url: str, repos: Sequence[str] | None) -> Call[CreatedGitWebhook]:
+    body = _compact(values={"url": url, "repos": None if repos is None else list(repos)})
+
+    return Call(method="POST", path="/v1/git/webhooks", json=body, decode=_expect)
+
+
+def delete_git_webhook(*, webhook_id: str) -> Call[bool]:
+    path = f"/v1/git/webhooks/{_id(webhook_id)}"
+
+    return Call(method="DELETE", path=path, decode=lambda r: _maybe(r) is not None)
+
+
+def github_runners() -> Call[GitHubRunners]:
+    return Call(method="GET", path="/v1/account/github/runners", decode=_expect)
+
+
+def add_github_runner(*, label: str, sandbox_id: str) -> Call[GitHubRunner]:
+    body = {"label": label, "sandbox": sandbox_id}
+
+    return Call(method="POST", path="/v1/account/github/runners", json=body, decode=_expect)
+
+
+def remove_github_runner(*, label: str) -> Call[bool]:
+    path = "/v1/account/github/runners"
+
+    return Call(method="DELETE", path=path, json={"label": label}, decode=lambda r: _expect(r)["removed"])
+
+
+def list_mcp(*, project: str, stage: str) -> Call[list[AccountMcp]]:
+    return Call(method="GET", path=_mcp(project=project, stage=stage), decode=lambda r: _expect(r).get("servers", []))
+
+
+def create_mcp(*, project: str, stage: str, server: CreateMcpInput) -> Call[AccountMcp]:
+    return Call(method="POST", path=_mcp(project=project, stage=stage), json=server, decode=_expect)
+
+
+def mint_mcp_upload() -> Call[str]:
+    return Call(method="POST", path="/v1/mcp/uploads", decode=lambda r: _expect(r)["uploadUrl"])
+
+
+def store_mcp_bundle(*, upload_url: str, bundle: bytes | str) -> Call[McpBundleUpload]:
+    content = _bytes(content=bundle)
+
+    def decode(response: httpx.Response) -> McpBundleUpload:
+        return {"bundleStorageId": _expect(response)["storageId"], "sha256": hashlib.sha256(content).hexdigest()}
+
+    return Call(
+        method="POST",
+        path=upload_url,
+        content=content,
+        headers={"Content-Type": "application/javascript"},
+        authorized=False,
+        decode=decode,
+    )
+
+
+def get_mcp(*, server_id: str) -> Call[AccountMcp | None]:
+    return Call(method="GET", path=f"/v1/mcp/{_id(server_id)}", decode=_maybe)
+
+
+def update_mcp(*, server_id: str, patch: UpdateMcpInput) -> Call[AccountMcp | None]:
+    return Call(method="PATCH", path=f"/v1/mcp/{_id(server_id)}", json=patch, decode=_maybe)
+
+
+def delete_mcp(*, server_id: str) -> Call[bool]:
+    return _delete(path=f"/v1/mcp/{_id(server_id)}")
+
+
+def list_policies() -> Call[list[AccountPolicy]]:
+    return _list(path="/v1/policies", key="policies")
+
+
+def create_policy(*, name: str, document: PolicyDocument, description: str | None) -> Call[AccountPolicy]:
+    body = _compact(values={"name": name, "description": description, "document": document})
+
+    return Call(method="POST", path="/v1/policies", json=body, decode=_expect)
+
+
+def get_policy(*, policy_id: str) -> Call[AccountPolicy | None]:
+    return Call(method="GET", path=f"/v1/policies/{_id(policy_id)}", decode=_maybe)
+
+
+def update_policy(*, policy_id: str, patch: UpdatePolicyInput) -> Call[AccountPolicy | None]:
+    return Call(method="PATCH", path=f"/v1/policies/{_id(policy_id)}", json=patch, decode=_maybe)
+
+
+def delete_policy(*, policy_id: str) -> Call[bool]:
+    return _delete(path=f"/v1/policies/{_id(policy_id)}")
+
+
+def list_roles() -> Call[list[AccountRole]]:
+    return _list(path="/v1/roles", key="roles")
+
+
+def create_role(
+    *, name: str, policy: PolicyDocument, project_id: str | None, stage_id: str | None
+) -> Call[AccountRole]:
+    body = _compact(values={"name": name, "policy": policy, "projectId": project_id, "stageId": stage_id})
+
+    return Call(method="POST", path="/v1/roles", json=body, decode=_expect)
+
+
+def get_role(*, role_id: str) -> Call[AccountRole | None]:
+    return Call(method="GET", path=f"/v1/roles/{_id(role_id)}", decode=_maybe)
+
+
+def update_role(*, role_id: str, patch: UpdateRoleInput) -> Call[AccountRole | None]:
+    return Call(method="PATCH", path=f"/v1/roles/{_id(role_id)}", json=patch, decode=_maybe)
+
+
+def delete_role(*, role_id: str) -> Call[bool]:
+    return _delete(path=f"/v1/roles/{_id(role_id)}")
+
+
+def list_audit(*, since: int | None, limit: int | None) -> Call[AuditPage]:
+    return Call(method="GET", path="/v1/audit" + _query(values={"since": since, "limit": limit}), decode=_expect)
+
+
+def verify_audit(*, from_seq: int | None, to_seq: int | None) -> Call[AuditVerification]:
+    query = _query(values={"fromSeq": from_seq, "toSeq": to_seq})
+
+    return Call(method="GET", path="/v1/audit/verify" + query, decode=_expect)
+
+
+def get_audit_sink() -> Call[AuditSink | None]:
+    return Call(method="GET", path="/v1/audit/sink", decode=_maybe)
+
+
+def set_audit_sink(*, url: str, secret: str) -> Call[AuditSink]:
+    return Call(method="PUT", path="/v1/audit/sink", json={"url": url, "secret": secret}, decode=_expect)
+
+
+def delete_audit_sink() -> Call[bool]:
+    return _delete(path="/v1/audit/sink")
+
+
+def list_channels() -> Call[list[AccountChannel]]:
+    return _list(path="/v1/channels", key="channels")
+
+
+def create_channel(*, body: Mapping[str, object]) -> Call[AccountChannel]:
+    return Call(method="POST", path="/v1/channels", json=_compact(values=body), decode=_expect)
+
+
+def get_channel(*, channel_id: str) -> Call[AccountChannel | None]:
+    return Call(method="GET", path=f"/v1/channels/{_id(channel_id)}", decode=_maybe)
+
+
+def update_channel(*, channel_id: str, patch: UpdateChannelInput) -> Call[AccountChannel | None]:
+    return Call(method="PATCH", path=f"/v1/channels/{_id(channel_id)}", json=patch, decode=_maybe)
+
+
+def delete_channel(*, channel_id: str) -> Call[bool]:
+    return _delete(path=f"/v1/channels/{_id(channel_id)}")
+
+
+def list_skills() -> Call[list[Skill]]:
+    return _list(path="/v1/skills", key="skills")
+
+
+def create_skill(*, skill: SkillUploadInput) -> Call[Skill]:
+    return Call(method="POST", path="/v1/skills", json=skill, decode=_expect)
+
+
+def get_skill(*, name: str) -> Call[Skill | None]:
+    return Call(method="GET", path=f"/v1/skills/{_id(name)}", decode=_maybe)
+
+
+def upload_skill(*, name: str, skill: SkillUploadInput) -> Call[Skill]:
+    return Call(method="PUT", path=f"/v1/skills/{_id(name)}", json=skill, decode=_expect)
+
+
+def delete_skill(*, name: str) -> Call[bool]:
+    return _delete(path=f"/v1/skills/{_id(name)}")
+
+
+def list_machines() -> Call[list[AccountMachine]]:
+    return _list(path="/v1/machines", key="machines")
+
+
+def register_machine(*, sandbox_id: str, public_key: str, rotate: bool) -> Call[AccountMachine]:
+    body = _compact(values={"publicKey": public_key, "rotate": rotate or None})
+
+    return Call(method="PUT", path=f"/v1/machines/{_id(sandbox_id)}", json=body, decode=_expect)
+
+
+def set_machine_agents(*, sandbox_id: str, allowed_agents: Sequence[str]) -> Call[AccountMachine | None]:
+    body = {"allowedAgents": list(allowed_agents)}
+
+    return Call(method="PATCH", path=f"/v1/machines/{_id(sandbox_id)}", json=body, decode=_maybe)
+
+
+def revoke_machine(*, sandbox_id: str) -> Call[bool]:
+    return _delete(path=f"/v1/machines/{_id(sandbox_id)}", key="revoked")
+
+
+def open_observability_session(*, project: str, stage: str) -> Call[ObservabilitySession]:
+    body = {"project": project, "stage": stage}
+
+    return Call(method="POST", path="/v1/account/observability-session", json=body, decode=_expect)
+
+
 def _backoff(*, attempt: int) -> float:
     ceiling = min(_MAX_DELAY, _BASE_DELAY * 2**attempt)
 
@@ -578,6 +1084,10 @@ def _checkpoints(*, workspace_id: str, name: str | None = None, leaf: str | None
 
 def _compact(*, values: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value is not None}
+
+
+def _delete(*, path: str, key: str = "deleted") -> Call[Any]:
+    return Call(method="DELETE", path=path, decode=lambda r: _key_or(r, key=key, default=False))
 
 
 def _done(response: httpx.Response) -> None:
@@ -602,8 +1112,16 @@ def _key_or(response: httpx.Response, *, key: str, default: Any) -> Any:
     return default if found is None else found.get(key, default)
 
 
+def _list(*, path: str, key: str) -> Call[Any]:
+    return Call(method="GET", path=path, decode=lambda r: _key_or(r, key=key, default=[]))
+
+
 def _maybe(response: httpx.Response) -> Any:
     return None if response.status_code == 404 else _expect(response)
+
+
+def _mcp(*, project: str, stage: str) -> str:
+    return "/v1/mcp" + _query(values={"project": project, "stage": stage})
 
 
 def _ok(response: httpx.Response) -> httpx.Response:
@@ -617,6 +1135,10 @@ def _query(*, values: Mapping[str, str | int | None]) -> str:
     present = {key: str(value) for key, value in values.items() if value is not None}
 
     return f"?{urlencode(present)}" if present else ""
+
+
+def _repo(*, repo: str, leaf: str | None = None) -> str:
+    return f"/v1/repos/{_id(repo)}" + (f"/{leaf}" if leaf else "")
 
 
 def _retry_after(*, value: str | None) -> float | None:

@@ -4,7 +4,7 @@ title: Python SDK
 
 # Python SDK reference
 
-The `broods` Python package covers workspaces, files, checkpoints, sandboxes, agents, runs, keys and usage. It has the same methods as the TypeScript [`BroodsAccountClient`](sdk.md#broodsaccountclient), in snake_case, plus agent runs and file tools for OpenAI Agents and LangChain.
+The `broods` Python package has the same methods as the TypeScript [`BroodsAccountClient`](sdk.md#broodsaccountclient), in snake_case: workspaces, files, checkpoints, sandboxes, agents, runs, git repos, webhooks, logs, traces, MCP servers, policies, roles, channels, crons, skills, env vars, machines, audit, keys and usage. It adds agent runs and file tools for OpenAI Agents and LangChain.
 
 | Client        | Use it from                 |
 | ------------- | --------------------------- |
@@ -19,7 +19,7 @@ pip install "broods[openai-agents]"    # adds the OpenAI Agents SDK adapter
 pip install "broods[langchain]"        # adds the LangChain adapter
 ```
 
-It needs Python 3.10 or later. Its only dependencies are `httpx` and `typing-extensions`, and it ships type hints.
+It needs Python 3.10 or later. Its only dependencies are `httpx`, `typing-extensions` and `websockets` (for logs and traces), and it ships type hints.
 
 ## Client options
 
@@ -121,6 +121,78 @@ status["status"]  # completed, failed, expired, awaiting_approval or awaiting_in
 
 `run` and `stream` hold one HTTP stream open until the run ends. A failed run raises `BroodsApiError`. `run_async` starts the run in the background and returns at once; poll it with `get_async_status` by run id or with `wait_for_async_status`. Pass `conversation_key` to continue a conversation and `event_id` to make a retry start no second run.
 
+## Git repos
+
+```python
+repo = client.create_repo(name="app")
+author = {"name": "Release bot", "email": "bot@example.com"}
+client.commit_repo("app", branch="main", message="Add README", author=author, files=[{"path": "README.md", "content": "# App\n"}])
+client.read_repo_file("app", "README.md")  # b"# App\n", or None
+client.repo_tree("app", path="src")
+client.repo_log("app", limit=20)
+client.compare_repo("app", "main", "feature", patch=True)
+client.fork_repo("app", name="app-experiment")
+token = client.create_repo_token("app", write=True)  # git takes token["token"] as the password
+client.delete_repo("app", cascade=True)  # forks first
+```
+
+A repo is named by id or name. `commit_repo` commits without a clone: each file is a write (`content`, UTF-8 or `encoding: "base64"`) or a delete (`{"path": ..., "delete": True}`), and `expected_head` refuses the commit when the branch moved.
+
+`create_git_webhook(url=..., repos=[...])` sends a signed `git.push` event per push; its `secret` is shown once.
+
+## GitHub Actions runners
+
+```python
+client.add_github_runner("broods-large", sandbox_id=sandbox["sandboxId"])
+client.github_runners()  # labels and the latest jobs
+client.remove_github_runner("broods-large")
+```
+
+These need an org admin's `broods login` session token as `api_key`, not an account key.
+
+## Logs, traces and runs
+
+```python
+runs = client.list_runs(project="support", stage="production", status="error", limit=10)
+for run in runs["runs"]:
+    print(run["traceId"], run["error"])
+client.read_trace(project="support", stage="production", trace_id=runs["runs"][0]["traceId"])
+client.read_logs(project="support", stage="production", level="WARN", limit=100)
+client.read_log_page(project="support", stage="production", range={"from": start_ms, "to": end_ms})
+```
+
+They read the stage's history over the observability WebSocket and need a `broods login` session token: an account key is refused with 403. `read_logs` and `read_trace` raise when the history store fails; `read_log_page` and `list_runs` return what they got with the reason in `incomplete`.
+
+## Account resources
+
+Each area has `list_*`, `create_*`, `get_*`, `update_*` and `delete_*`, with the same 404 rules as workspaces:
+
+| Area        | Methods                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| MCP servers | `list_mcp(project=, stage=)`, `create_mcp`, `get_mcp`, `update_mcp`, `delete_mcp`, `upload_mcp_bundle`      |
+| Policies    | `list_policies`, `create_policy(name=, document=)`, `get_policy`, `update_policy`, `delete_policy`          |
+| Roles       | `list_roles`, `create_role(name=, policy=)`, `get_role`, `update_role`, `delete_role`, `assume_role`        |
+| Channels    | `list_channels`, `create_channel`, `get_channel`, `update_channel`, `delete_channel`, `webhook_url`         |
+| Crons       | `list_crons`, `create_cron`, `get_cron`, `update_cron`, `delete_cron`, `list_cron_runs`                     |
+| Skills      | `list_skills`, `create_skill`, `get_skill`, `upload_skill`, `delete_skill`                                  |
+| Env vars    | `list_env_vars`, `set_env_var`, `delete_env_var`                                                            |
+| Machines    | `list_machines`, `register_machine`, `set_machine_agents`, `revoke_machine`                                 |
+| Audit       | `read_audit`, `list_audit`, `verify_audit`, `get_audit_sink`, `set_audit_sink`, `delete_audit_sink`         |
+| Connections | `list_connections`, `get_connection`, `start_connection`, `connect`, `disconnect`                           |
+| Account     | `update_account`, `get_billing`, `get_storage_trust`, `rotate_secret`, `delete_account`, `create_stage_key` |
+| SSO         | `get_sso`, `update_sso`, `add_sso_connection`, `remove_sso_connection`, `sso_portal_link`                   |
+
+```python
+policy = client.create_policy(
+    name="no-shell",
+    document={"version": 1, "rules": [{"id": "deny-bash", "effect": "deny", "actions": ["tool.call"], "resources": {"toolNames": ["bash"]}}]},
+)
+client.create_cron(name="daily-report", agent_id=agent["agentId"], schedule_expression="cron(0 9 * * ? *)", input="Write the report.")
+client.read_audit(agent_id=agent["agentId"], limit=10)  # newest first, without the hash chain
+```
+
+Workspaces also have `list_deleted_workspaces`, `undelete_workspace`, `exec_workspace`, `exec_workspaces` and mount tokens (`create_workspace_mount_token`, `list_workspace_mount_tokens`, `revoke_workspace_mount_token`).
+
 ## Keys and usage
 
 ```python
@@ -201,6 +273,5 @@ asyncio.run(main())
 
 ## Not in the Python SDK yet
 
-- `list_runs`, logs and traces. They read over the observability WebSocket and need a `broods login` session; use `broods logs` or the TypeScript SDK.
-- MCP servers, policies, roles, channels, crons, skills, env vars, machines, audit and sandbox terminals. Use the TypeScript SDK or the [HTTP API](/api-reference).
+- Sandbox terminals (`openSandboxTerminal` in the TypeScript SDK), and the dashboard's live terminal.
 - User tokens for agents that require one.
