@@ -37,6 +37,7 @@ test("reasoning reads at the answer's size and renders its Markdown", async ({
   const size = (el: Element): string => getComputedStyle(el).fontSize;
 
   await expect(reasoning.locator("code")).toHaveText("broods");
+  await expect(answer).toContainText("DeepWiki's official server");
   expect(await reasoning.locator("p").first().evaluate(size)).toBe(
     await answer.evaluate(size),
   );
