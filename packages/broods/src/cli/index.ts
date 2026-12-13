@@ -114,6 +114,7 @@ import {
   formatNext,
   formatTarget,
   formatDuration,
+  formatHandChanges,
   formatWarning,
   printDeploymentTarget,
   printDiffEntries,
@@ -213,6 +214,9 @@ anywhere else.
 
 Options:
   --prune               Allow deploy to delete undeclared remote resources
+  --overwrite           Deploy even though the stage was changed by hand since
+                        the last deploy. Code wins for what code owns; things
+                        made by hand are left alone.
   --rotate-key          Mint a fresh runtime key and write it to .env.local
   --region <region>     Production's region, pinned by its first deploy
                         (default: ${DEFAULT_SERVICE_REGION})
@@ -1507,6 +1511,26 @@ async function deploy(args: string[]): Promise<void> {
     throw new Error(
       `Unknown region ${flag ?? "(empty)"}. Use one of: ${DEPLOYMENT_REGIONS.join(", ")}`,
     );
+  }
+  const hand = hasFlag(args, "--overwrite")
+    ? null
+    : await client.handChanges(manifest.project, manifest.stage);
+  if (hand && hand.changes.length > 0) {
+    printError(
+      formatHandChanges(
+        `${manifest.project}/${manifest.stage}`,
+        hand,
+        new Set(
+          manifest.resources.map(
+            (resource): string => `${resource.kind}:${resource.name}`,
+          ),
+        ),
+        Date.now(),
+      ),
+    );
+    process.exitCode = 1;
+
+    return;
   }
   const result = await client.putManifest(
     region ? { ...manifest, region: region } : manifest,

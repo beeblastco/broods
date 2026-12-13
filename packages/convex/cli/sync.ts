@@ -138,6 +138,43 @@ const cliAuditActorKindValidator = v.union(
   v.literal("deployKey"),
 );
 
+const handChangeValidator = v.object({
+  change: v.union(
+    v.literal("added"),
+    v.literal("changed"),
+    v.literal("removed"),
+  ),
+  kind: v.union(
+    v.literal("agent"),
+    v.literal("sandbox"),
+    v.literal("workspace"),
+  ),
+  name: v.string(),
+  by: v.string(),
+  at: v.number(),
+});
+
+type HandChange = Infer<typeof handChangeValidator>;
+
+// A sync's own writes carry these actors: only a person's or an API caller's change counts.
+const SYNC_ACTORS: ReadonlySet<string> = new Set(["cli", "deployKey"]);
+const HAND_CHANGE_SCAN = 1000;
+
+const HAND_CHANGE_BY_ACTION: Record<string, HandChange["change"] | undefined> =
+  { created: "added", updated: "changed", deleted: "removed" };
+
+const HAND_ACTOR: Record<Doc<"auditEvents">["actor"]["kind"], string> = {
+  dashboardUser: "dashboard",
+  apiAccountSecret: "API",
+  accountApiKey: "API",
+  admin: "admin",
+  service: "service",
+  cli: "CLI",
+  deployKey: "project key",
+  role: "API",
+  agent: "agent",
+};
+
 export const deleteResourceBySecretHash = internalMutation({
   args: {
     secretHash: v.string(),
@@ -559,6 +596,131 @@ export const getManifestBySecretHash = internalQuery({
       },
       ids: ids,
       revision: await manifestRevision(ctx, stageDoc._id),
+    };
+  },
+});
+
+/** What changed in a stage outside a sync since its last one; `null` when it never synced. */
+export const handChangesBySecretHash = internalQuery({
+  args: {
+    secretHash: v.string(),
+    project: v.string(),
+    stage: v.string(),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({ syncedAt: v.number(), changes: v.array(handChangeValidator) }),
+  ),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ syncedAt: number; changes: HandChange[] } | null> => {
+    const account = await accountFromSecretHash(ctx, args.secretHash);
+    if (!account) return null;
+    const resolved = await resolveProjectStage(
+      ctx,
+      account,
+      args.project,
+      args.stage,
+    );
+    if (!resolved) return null;
+    const { projectDoc, stageDoc } = resolved;
+    const sync = await ctx.db
+      .query("stageSyncs")
+      .withIndex("by_stageId", (q) => q.eq("stageId", stageDoc._id))
+      .unique();
+    const syncedAt = sync?.syncedAt;
+    if (syncedAt === undefined) return null;
+
+    const changes = new Map<string, HandChange>();
+    const recent = await ctx.db
+      .query("auditEvents")
+      .withIndex("by_accountId_and_seq", (q) => q.eq("accountId", account._id))
+      .order("desc")
+      .take(HAND_CHANGE_SCAN);
+    // Oldest first, so the newest event on a resource is the one reported.
+    for (const event of recent.reverse()) {
+      const change = HAND_CHANGE_BY_ACTION[event.action];
+      const { kind, name } = event.resource;
+      if (
+        event.at <= syncedAt ||
+        SYNC_ACTORS.has(event.actor.kind) ||
+        !change ||
+        !name ||
+        (kind !== "agent" && kind !== "sandbox" && kind !== "workspace")
+      ) {
+        continue;
+      }
+      // The agents API records no stage on its events: the agent's config names it.
+      const agentId = kind === "agent" ? event.resource.id : undefined;
+      const eventStageId =
+        event.stageId ??
+        (agentId
+          ? (
+              await ctx.db
+                .query("agentConfigs")
+                .withIndex("by_agentId", (q) => q.eq("agentId", agentId))
+                .first()
+            )?.stageId
+          : undefined);
+      if (eventStageId !== stageDoc._id) continue;
+      const earlier = changes.get(`${kind}:${name}`);
+      changes.set(`${kind}:${name}`, {
+        // Added then edited is still new to the code; added then removed never mattered.
+        change:
+          earlier?.change === "added" && change === "changed"
+            ? "added"
+            : change,
+        kind: kind,
+        name: name,
+        by:
+          event.actor.name ?? event.actor.email ?? HAND_ACTOR[event.actor.kind],
+        at: event.at,
+      });
+      if (earlier?.change === "added" && change === "removed") {
+        changes.delete(`${kind}:${name}`);
+      }
+    }
+
+    // The canvas writes no audit event for a sandbox or workspace it makes.
+    const rows = {
+      agent: await ctx.db
+        .query("agentConfigs")
+        .withIndex("by_projectId_and_stageId", (q) =>
+          q.eq("projectId", projectDoc._id).eq("stageId", stageDoc._id),
+        )
+        .collect(),
+      sandbox: await ctx.db
+        .query("sandboxConfigs")
+        .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageDoc._id))
+        .collect(),
+      workspace: await ctx.db
+        .query("workspaceConfigs")
+        .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageDoc._id))
+        .collect(),
+    };
+    for (const kind of ["agent", "sandbox", "workspace"] as const) {
+      for (const row of rows[kind]) {
+        if (
+          row.managedBy === "cli" ||
+          row._creationTime <= syncedAt ||
+          changes.has(`${kind}:${row.name}`)
+        ) {
+          continue;
+        }
+        changes.set(`${kind}:${row.name}`, {
+          change: "added",
+          kind: kind,
+          name: row.name,
+          by: row.managedBy === "api" ? "API" : "dashboard",
+          at: row._creationTime,
+        });
+      }
+    }
+
+    return {
+      syncedAt: syncedAt,
+      changes: [...changes.values()].sort((a, b) => a.at - b.at),
     };
   },
 });

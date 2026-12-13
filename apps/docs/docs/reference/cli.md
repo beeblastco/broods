@@ -220,14 +220,39 @@ Syncs the `production` stage once, or the `stages.deploy` stage set with `define
 It also stores the stage's source (`broods/` text files, `package.json`, `bun.lock`); see [Stored source](../guides/deploying.md#stored-source). In GitHub Actions it records `GITHUB_SHA` with it.
 
 ```bash
-broods deploy [--prune] [--rotate-key] [--region <region>] [--stage <name>]
+broods deploy [--prune] [--overwrite] [--rotate-key] [--region <region>] [--stage <name>]
 ```
 
 | Flag           | Description                                                                      |
 | -------------- | -------------------------------------------------------------------------------- |
 | `--prune`      | Delete remote resources the project no longer declares                           |
+| `--overwrite`  | Deploy even though the stage was changed by hand since the last deploy           |
 | `--rotate-key` | Mint a fresh runtime key and write it to `.env.local`. The old key stops working |
 | `--region`     | Production's region, pinned by its first deploy. Defaults to `eu-west-1`         |
+
+### Changes made by hand
+
+Before it sends anything, `deploy` asks the stage what people changed outside a sync since the last one. If there is anything, it prints the list, deploys nothing and exits with code 1, in CI too:
+
+```text
+✖ Deploy stopped: demo-app/production was changed by hand since the last deploy (3 days ago).
+
+  added     sandbox   builder   dashboard, 2 days ago
+  changed   agent     support   Ann, yesterday          code owns this: deploy puts the code's version back
+  removed   sandbox   scratch   API, yesterday          code owns this: deploy creates it again
+
+Nothing was deployed.
+  To keep a change to something code owns, copy it into broods/ first.
+  To go ahead, run: broods deploy --overwrite
+```
+
+- A change counts when an agent, sandbox or workspace was added, edited or removed through the dashboard or the API. Environment variables and moving cards on Architecture do not count.
+- `--overwrite` deploys anyway. Code wins for what `broods/` declares. Something made by hand that the code does not declare is left alone; only `--prune` removes resources, and only ones code created.
+- The list starts again after every sync, so the next deploy passes until someone changes the stage by hand again. A stage that was never synced has nothing to compare.
+- `dev` does not check. It syncs on every save.
+- Not listed: an edit made on the Architecture canvas to a sandbox or workspace that already existed, and an agent deleted through the API. Neither leaves a record that names the stage.
+
+The read is `GET /v1/account/projects/{project}/stages/{stage}/hand-changes`, and SDK callers use `BroodsSyncClient.handChanges`. The check lives in the CLI: `putManifest` itself never refuses for this.
 
 ### Production region
 

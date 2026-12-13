@@ -10,6 +10,7 @@ import {
 import {
   handleEnvListRoute,
   handleEnvRoute,
+  handleHandChangesRoute,
   handleLogsRoute,
   handleManifestRoute,
   handleUploadRoute,
@@ -60,6 +61,8 @@ export const handle = httpAction(async (ctx, req): Promise<Response> => {
         return await handleEnvRoute(ctx, req, route, authResult);
       case "resource":
         return await handleResourceDeleteRoute(ctx, req, route, authResult);
+      case "handChanges":
+        return await handleHandChangesRoute(ctx, req, route, authResult);
     }
   } catch (error) {
     // Mostly the caller's manifest failing validation: hand the reason back to `broods dev`.
@@ -114,6 +117,9 @@ function parseRoute(pathname: string): RouteParts | null {
   }
   if (rest.length === 1 && rest[0] === "env") {
     return { kind: "envList", project: project, stage: stage };
+  }
+  if (rest.length === 1 && rest[0] === "hand-changes") {
+    return { kind: "handChanges", project: project, stage: stage };
   }
   if (rest.length === 3 && rest[0] === "resources" && isResourceKind(rest[1])) {
     return {

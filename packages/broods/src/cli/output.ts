@@ -1,4 +1,4 @@
-import type { DiffEntry } from "../sync.ts";
+import type { CliHandChanges, DiffEntry } from "../sync.ts";
 
 const RESET = "\x1b[0m";
 const DIM = "\x1b[2m";
@@ -124,6 +124,43 @@ export function formatError(
   return `${paint("✖", RED, shouldUseColor(options))} ${message}`;
 }
 
+/** The refusal `deploy` prints; `declared` holds the `kind:name` of everything the code defines. */
+export function formatHandChanges(
+  target: string,
+  hand: CliHandChanges,
+  declared: ReadonlySet<string>,
+  now: number,
+): string {
+  const rows = hand.changes.map((entry): string[] => [
+    entry.change,
+    entry.kind,
+    entry.name,
+    `${entry.by}, ${formatAgo(now - entry.at)}`,
+    !declared.has(`${entry.kind}:${entry.name}`)
+      ? ""
+      : entry.change === "removed"
+        ? "code owns this: deploy creates it again"
+        : "code owns this: deploy puts the code's version back",
+  ]);
+  const widths = [0, 1, 2, 3].map((column): number =>
+    Math.max(...rows.map((row): number => row[column]!.length)),
+  );
+  const since =
+    hand.syncedAt === null ? "" : ` (${formatAgo(now - hand.syncedAt)})`;
+
+  return [
+    `Deploy stopped: ${target} was changed by hand since the last deploy${since}.`,
+    "",
+    ...rows.map((row): string =>
+      `  ${row.map((cell, column): string => cell.padEnd(widths[column] ?? 0)).join("   ")}`.trimEnd(),
+    ),
+    "",
+    "Nothing was deployed.",
+    "  To keep a change to something code owns, copy it into broods/ first.",
+    "  To go ahead, run: broods deploy --overwrite",
+  ].join("\n");
+}
+
 export function formatNext(
   entries: readonly (readonly [string, string])[],
   options: FormatOptions = {},
@@ -211,6 +248,17 @@ function formatDiffMarker(
   if (operation === "update") return `[${paint("*", CYAN, color)}]`;
 
   return `[${paint("-", RED, color)}]`;
+}
+
+function formatAgo(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+
+  return days === 1 ? "yesterday" : `${days} days ago`;
 }
 
 export function formatDuration(ms: number): string {

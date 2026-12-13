@@ -1,0 +1,242 @@
+/// <reference types="vite/client" />
+
+import { convexTest } from "convex-test";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { internal } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
+import { sha256Hex } from "../model/accountSecrets";
+import { appendAuditEvent, type AuditActor } from "../model/auditEvents";
+import schema from "../schema";
+
+const modules = import.meta.glob("../**/*.ts");
+
+const KEY_BODY = "aB3-_xYzaB3-_xYzaB3-_xYzaB3-_xYzaB3-_xYzabc";
+const ACCOUNT_KEY = `bask_${KEY_BODY}`;
+const T0 = 1_800_000_000_000;
+const ANN: AuditActor = { kind: "dashboardUser", id: "u_ann", name: "Ann" };
+const API: AuditActor = { kind: "apiAccountSecret" };
+const DEPLOY: AuditActor = { kind: "cli", id: "u_ann" };
+
+type T = ReturnType<typeof convexTest>;
+type Scope = {
+  accountId: Id<"accounts">;
+  projectId: Id<"projects">;
+  stageId: Id<"stages">;
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: T0 });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test("a stage that never synced has nothing to compare", async () => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await sandbox(t, scope, "builder", "dashboard");
+
+  expect(await handChanges(t)).toBeNull();
+});
+
+test("only what people changed after the last sync is listed", async () => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await sandbox(t, scope, "old-manual", "dashboard");
+  await audit(t, scope, ANN, "updated", "agent", "before-sync");
+  vi.setSystemTime(T0 + 10);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("stageSyncs", {
+      stageId: scope.stageId,
+      revision: 1,
+      syncedAt: T0 + 10,
+    });
+  });
+
+  vi.setSystemTime(T0 + 20);
+  await sandbox(t, scope, "builder", "dashboard");
+  await sandbox(t, scope, "from-code", "cli");
+  await t.run(async (ctx) => {
+    await ctx.db.insert("agentConfigs", {
+      authId: "auth_owner",
+      name: "support",
+      agentId: "agent_support",
+      projectId: scope.projectId,
+      stageId: scope.stageId,
+      managedBy: "cli",
+      updatedAt: Date.now(),
+    });
+    // The agents API writes its events without a stage.
+    await appendAuditEvent(ctx.db, {
+      accountId: scope.accountId,
+      actor: API,
+      action: "updated",
+      resource: { kind: "agent", id: "agent_support", name: "support" },
+      summary: "Agent updated",
+    });
+    await appendAuditEvent(ctx.db, {
+      accountId: scope.accountId,
+      actor: API,
+      action: "updated",
+      resource: { kind: "agent", id: "agent_other_stage", name: "stranger" },
+      summary: "Agent updated",
+    });
+  });
+  vi.setSystemTime(T0 + 30);
+  await audit(t, scope, API, "deleted", "sandbox", "scratch");
+  await audit(t, scope, DEPLOY, "deleted", "sandbox", "pruned-by-dev");
+  await audit(t, scope, ANN, "created", "agent", "helper");
+  await audit(t, scope, ANN, "updated", "agent", "helper");
+  await audit(t, scope, ANN, "created", "workspace", "gone-again");
+  await audit(t, scope, ANN, "deleted", "workspace", "gone-again");
+  await audit(t, scope, ANN, "set", "environmentVariable", "OPENAI_KEY");
+  await audit(
+    t,
+    { ...scope, stageId: await otherStage(t, scope) },
+    ANN,
+    "updated",
+    "agent",
+    "elsewhere",
+  );
+
+  const found = await handChanges(t);
+
+  expect(found?.syncedAt).toBe(T0 + 10);
+  expect(found?.changes.every((change) => change.at > T0 + 10)).toBe(true);
+  expect(found?.changes.map(({ at: _at, ...rest }) => rest)).toEqual([
+    {
+      change: "added",
+      kind: "sandbox",
+      name: "builder",
+      by: "dashboard",
+    },
+    {
+      change: "changed",
+      kind: "agent",
+      name: "support",
+      by: "API",
+    },
+    {
+      change: "removed",
+      kind: "sandbox",
+      name: "scratch",
+      by: "API",
+    },
+    { change: "added", kind: "agent", name: "helper", by: "Ann" },
+  ]);
+});
+
+test("GET .../hand-changes answers an empty list for a stage that never synced", async () => {
+  const t = convexTest(schema, modules);
+  await seed(t);
+  vi.useRealTimers();
+
+  const response = await t.fetch(
+    "/v1/account/projects/hand/stages/production/hand-changes",
+    { headers: { Authorization: `Bearer ${ACCOUNT_KEY}` } },
+  );
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ syncedAt: null, changes: [] });
+});
+
+async function audit(
+  t: T,
+  scope: Scope,
+  actor: AuditActor,
+  action: string,
+  kind: "agent" | "sandbox" | "workspace" | "environmentVariable",
+  name: string,
+): Promise<void> {
+  await t.run(async (ctx) => {
+    await appendAuditEvent(ctx.db, {
+      accountId: scope.accountId,
+      projectId: scope.projectId,
+      stageId: scope.stageId,
+      actor: actor,
+      action: action,
+      resource: { kind: kind, name: name },
+      summary: `${kind} ${action}`,
+    });
+  });
+}
+
+async function handChanges(t: T): Promise<{
+  syncedAt: number;
+  changes: Array<{ at: number; [key: string]: unknown }>;
+} | null> {
+  return await t.query(internal.cli.sync.handChangesBySecretHash, {
+    secretHash: await sha256Hex(ACCOUNT_KEY),
+    project: "hand",
+    stage: "production",
+  });
+}
+
+async function otherStage(t: T, scope: Scope): Promise<Id<"stages">> {
+  return await t.run(
+    async (ctx) =>
+      await ctx.db.insert("stages", {
+        authId: "auth_owner",
+        projectId: scope.projectId,
+        name: "development",
+        kind: "development",
+        isDefault: false,
+        updatedAt: Date.now(),
+      }),
+  );
+}
+
+async function sandbox(
+  t: T,
+  scope: Scope,
+  name: string,
+  managedBy: "cli" | "dashboard",
+): Promise<void> {
+  await t.run(async (ctx) => {
+    await ctx.db.insert("sandboxConfigs", {
+      ...scope,
+      name: name,
+      managedBy: managedBy,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+  });
+}
+
+async function seed(t: T): Promise<Scope> {
+  return await t.run(async (ctx): Promise<Scope> => {
+    const now = Date.now();
+    const orgId = await ctx.db.insert("orgs", {
+      name: "acme",
+      slug: "acme",
+      ownerAuthId: "auth_owner",
+      plan: "free",
+      createdAt: now,
+    });
+    const accountId = await ctx.db.insert("accounts", {
+      orgId: orgId,
+      username: "acme-hand",
+      secretHash: await sha256Hex(ACCOUNT_KEY),
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const projectId = await ctx.db.insert("projects", {
+      authId: "auth_owner",
+      orgId: orgId,
+      name: "Hand",
+      slug: "hand",
+      updatedAt: now,
+    });
+    const stageId = await ctx.db.insert("stages", {
+      authId: "auth_owner",
+      projectId: projectId,
+      name: "production",
+      kind: "production",
+      isDefault: true,
+      updatedAt: now,
+    });
+
+    return { accountId: accountId, projectId: projectId, stageId: stageId };
+  });
+}

@@ -73,6 +73,7 @@ export type RouteParts =
   | { kind: "userTokenSecret"; project: string; stage: string }
   | { kind: "envList"; project: string; stage: string }
   | { kind: "env"; project: string; stage: string; name: string }
+  | { kind: "handChanges"; project: string; stage: string }
   | {
       kind: "resource";
       project: string;
@@ -223,6 +224,22 @@ export async function handleEnvRoute(
   }
 
   return methodNotAllowed(["GET", "DELETE", "PUT"]);
+}
+
+export async function handleHandChangesRoute(
+  ctx: ActionCtx,
+  req: Request,
+  route: Extract<RouteParts, { kind: "handChanges" }>,
+  auth: CliAuth,
+): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed(["GET"]);
+  const result = await ctx.runQuery(internal.cli.sync.handChangesBySecretHash, {
+    secretHash: auth.secretHash,
+    project: route.project,
+    stage: route.stage,
+  });
+
+  return json(result ?? { syncedAt: null, changes: [] });
 }
 
 export function handleLogsRoute(req: Request): Response {

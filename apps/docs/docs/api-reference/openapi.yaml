@@ -1678,6 +1678,71 @@ paths:
         "404":
           description: The project or stage does not exist, or has no deployment yet
 
+  /v1/account/projects/{project}/stages/{stage}/hand-changes:
+    get:
+      tags:
+        - Accounts
+      summary: List what people changed in a stage since its last sync
+      description: >-
+        The agents, sandboxes and workspaces that were added, edited or removed
+        through the dashboard or the API, not by a manifest sync, since the
+        stage last took one. `broods deploy` reads this first and stops when
+        the list is not empty, unless it runs with `--overwrite`. Environment
+        variables and canvas layout moves are not listed. Authenticate with the
+        account key, a project key (`bpdk_...`) for this stage, or a
+        `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+        - name: stage
+          in: path
+          required: true
+          description: Stage name, e.g. `production`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The changes, oldest first. Empty for a stage that never synced
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [syncedAt, changes]
+                properties:
+                  syncedAt:
+                    type: integer
+                    nullable: true
+                    description: When the stage last took a sync, in milliseconds since the epoch
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      required: [change, kind, name, by, at]
+                      properties:
+                        change:
+                          type: string
+                          enum: [added, changed, removed]
+                        kind:
+                          type: string
+                          enum: [agent, sandbox, workspace]
+                        name:
+                          type: string
+                        by:
+                          type: string
+                          description: The person's name or email when recorded, else `dashboard` or `API`
+                        at:
+                          type: integer
+                          description: Milliseconds since the epoch
+        "401":
+          description: Missing token, an unknown key, or a project key for another project or stage
+        "405":
+          description: Any method but `GET`
   /v1/account/projects/{project}/stages/{stage}/user-token-secret:
     post:
       tags:

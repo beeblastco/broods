@@ -5999,6 +5999,21 @@ export declare const internal: {
           revision: number;
         }
       >;
+      handChangesBySecretHash: FunctionReference<
+        "query",
+        "internal",
+        { project: string; secretHash: string; stage: string },
+        null | {
+          changes: Array<{
+            at: number;
+            by: string;
+            change: "added" | "changed" | "removed";
+            kind: "agent" | "sandbox" | "workspace";
+            name: string;
+          }>;
+          syncedAt: number;
+        }
+      >;
       listEnvBySecretHash: FunctionReference<
         "query",
         "internal",
