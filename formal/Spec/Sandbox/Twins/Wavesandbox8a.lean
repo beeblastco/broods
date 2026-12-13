@@ -260,19 +260,21 @@ Answers the mount's drain script. -/
 private def ensureMount (call sandbox request : Json) : Prog (Option Json) := do
   if !truthy (field request "namespace") then return none
   let attribution ← Prog.effect "mountAttribution" [config call, request]
-  -- The recording shows only the callback's `shellQuote`, so the root is read off the config here.
-  let root ← match field request "workspaceRoot", field (options call) "workspaceRoot" with
-    | .str given, _ => pure given
+  -- The recording shows only the callback's `shellQuote`, so the path is read off the config here.
+  let mountPath := field (field request "mount") "path"
+  let path ← if truthy mountPath then pure (str mountPath) else
+    match field request "workspaceRoot", field (options call) "workspaceRoot" with
+    | .str given, _ => pure s!"{dropTrailingSlashes given}/{str (field request "namespace")}"
     | given, configured =>
-      if isUndef given && isUndef configured then pure "/mnt/workspaces"
+      if isUndef given && isUndef configured then pure s!"/mnt/workspaces/{str (field request "namespace")}"
       else Prog.unsupported "a mount root the recording does not show being read"
   let mountPathWord : String → Json → Prog Unit := fun label _ => do
     if label != "arg2" then Prog.unsupported s!"callback {label}"
-    let _ ← Prog.effect "shellQuote"
-      [toJson s!"{dropTrailingSlashes root}/{str (field request "namespace")}"]
+    let _ ← Prog.effect "shellQuote" [toJson path]
   Prog.drain mountPathWord 1
   let mount ← Prog.effect "byeolMount"
-    [field (config call) "storage", field request "namespace", fnRef, attribution, sandboxId sandbox]
+    [field (config call) "storage", field request "namespace", fnRef, attribution, sandboxId sandbox,
+     field (field request "mount") "root"]
   let result ← Prog.effect "sandbox.exec"
     [field mount "script", Json.mkObj [("env", field mount "env")]]
   if !same (field result "exit_code") (toJson (0 : Nat)) then

@@ -171,28 +171,24 @@ def byeolMountScript (call : Json) : Prog Json := do
     [.str (if tls then String.ofList (address.toList.drop tlsScheme.length) else address)]
   return .str (mountScript (str (Twin.callArg call 0)) (str server) tls (Twin.callArg call 2).compress)
 
-/-- `JSON.stringify({ aud, disk, exp, iat, write, account? })` of a token's claims, Byeol's own
-order, when the twin can spell it: `account` only when set. -/
+/-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, root?, account? })` of a token's claims,
+Byeol's own order, when the twin can spell it: each optional claim only when set. -/
 private def claimsJson (claims : Json) : Option String :=
-  let account : Option String :=
-    match field claims "account" with
+  let optional (key : String) : Option String :=
+    match field claims key with
     | .str "" => some ""
-    | .str _ => some s!",\"account\":{(field claims "account").compress}"
+    | .str _ => some s!",\"{key}\":{(field claims key).compress}"
     | value => if isUndef value then some "" else none
   let whole (value : Json) : Option Int :=
     match value with
     | .num n => if n.exponent == 0 then some n.mantissa else none
     | _ => none
-  let sub : Option String :=
-    match field claims "sub" with
-    | .str "" => some ""
-    | .str _ => some s!",\"sub\":{(field claims "sub").compress}"
-    | value => if isUndef value then some "" else none
   match field claims "aud", field claims "disk", whole (field claims "exp"),
-      whole (field claims "iat"), field claims "write", account, sub with
-  | .str _, .str _, some exp, some iat, .bool write, some account, some sub =>
-    some s!"\{\"aud\":{(field claims "aud").compress},\"disk\":{(field claims "disk").compress},\"exp\":{exp},\"iat\":{iat},\"write\":{write}{sub}{account}}"
-  | _, _, _, _, _, _, _ => none
+      whole (field claims "iat"), field claims "write", optional "sub", optional "root",
+      optional "account" with
+  | .str _, .str _, some exp, some iat, .bool write, some sub, some root, some account =>
+    some s!"\{\"aud\":{(field claims "aud").compress},\"disk\":{(field claims "disk").compress},\"exp\":{exp},\"iat\":{iat},\"write\":{write}{sub}{root}{account}}"
+  | _, _, _, _, _, _, _, _ => none
 
 private def hmacDigest (secret body : String) (encoding : List Json) : Prog Json := do
   let _ ← Prog.effect "createHmac" [.str "sha256", .str secret]
@@ -303,7 +299,8 @@ def byeolMount (call : Json) : Prog Json := do
   let minted ← Prog.effect "byeolDiskToken"
     [Twin.callArg call 0, Twin.callArg call 1, toJson tokenTtlSeconds,
      Json.mkObj ([("aud", .str "mount")] ++
-       (if truthy (Twin.callArg call 4) then [("sub", Twin.callArg call 4)] else [])),
+       (if truthy (Twin.callArg call 4) then [("sub", Twin.callArg call 4)] else []) ++
+       (if truthy (Twin.callArg call 5) then [("root", Twin.callArg call 5)] else [])),
      Twin.callArg call 3]
   let path ← Prog.effect "mountPath" [field minted "disk"]
   let script ← Prog.effect "byeolMountScript" [path, address, toJson (ms / 1000)]

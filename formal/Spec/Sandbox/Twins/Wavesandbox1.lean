@@ -68,12 +68,22 @@ private def readHarnessStream (_call : Json) : Prog Json := do
   | .ok value => pure value
   | .error err => .fail err
 
-/-- `workdirNetwork`: a workspace sandbox also reaches the Byeol host it mounts from. -/
+/-- `ALWAYS_DENIED_CIDRS`, `packages/convex/model/sandboxRules.ts:52`. -/
+private def alwaysDeniedCidrs : List String :=
+  ["10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]
+
+/-- `workdirNetwork`: a workspace sandbox also reaches the Byeol host it mounts from, and allow-all
+denies its lists plus metadata and private ranges, less the Byeol host's addresses. -/
 private def workdirNetwork (call : Json) : Prog Json := do
   let n := Twin.callArg call 0
   if nullish n then return Twin.undefinedJson
   let mode := text (get n "mode")
-  if mode == "allow-all" then return Json.mkObj [("egress", toJson "default")]
+  if mode == "allow-all" then
+    let cut ← if truthy (Twin.callArg call 1) then Prog.effect "byeolMountCidrs" [] else pure (toJson ([] : List Json))
+    let kept ← Prog.effect "cidrsWithout" [toJson (alwaysDeniedCidrs.map toJson), cut]
+    let deny := (items (get n "denyDomains")).map (fun v =>
+      Json.mkObj [("type", toJson "domain"), ("value", v)]) ++ items (get n "denyCidrs") ++ items kept
+    return Json.mkObj [("egress", toJson "denylist"), ("deny", toJson deny)]
   let listed := if mode == "deny-all" then Json.mkObj [] else n
   let byeol ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "byeolMountHost" []
     else pure none
@@ -226,6 +236,9 @@ private def truncateText (args : Json) : Json :=
 
 private def workspacePath (args : Json) : Json :=
   let req := Twin.arg args 0
+  if truthy (get req "namespace") && truthy (get (get req "mount") "path") then
+    get (get req "mount") "path"
+  else
   let root := text (fallback (get req "workspaceRoot") (Twin.arg args 1))
   let root := String.ofList ((root.toList.reverse.dropWhile (· == '/')).reverse)
   if root == "" || root == "null" || root == "undefined" then Json.null
@@ -1245,11 +1258,12 @@ private def whenTruthy (key : String) (value : Json) : List (String × Json) :=
 private def sandboxControlPlane (call : Json) : Prog Json := do
   let record := Twin.callArg call 1
   let config := get record "config"
+  let lifecycle ← Prog.effect "resolveSandboxLifecycle" [get config "lifecycle"]
+  let idle := get lifecycle "idleTimeoutSeconds"
   let specs ← Prog.effect "resolveSandboxSpecs"
     [Json.mkObj ([("provider", get config "provider")] ++ present "size" (get config "size") ++
       present "options" (get config "options"))]
   let own ← Prog.effect "runsOnOwnCredentials" [config]
-  let lifecycle ← Prog.effect "resolveSandboxLifecycle" [get config "lifecycle"]
   return Json.mkObj
     ([("accountId", Twin.callArg call 0)] ++ whenTruthy "projectId" (get record "projectId") ++
      whenTruthy "stageId" (get record "stageId") ++
@@ -1259,7 +1273,9 @@ private def sandboxControlPlane (call : Json) : Prog Json := do
      (if truthy (get config "network") then [("egress", get (get config "network") "mode")] else []) ++
      whenTruthy "permissionMode" (get config "permissionMode") ++
      (if truthy own then [("ownCredentials", toJson true)] else []) ++
-     [("idleTimeoutSeconds", get lifecycle "idleTimeoutSeconds")])
+     [("idleTimeoutSeconds", idle)] ++
+     (if get (get config "lifecycle") "onTimeout" == .str "terminate" then
+       [("releaseAfterIdleSeconds", idle)] else []))
 
 /-- `sandboxesNote`. `choice === context.sandboxes[0]` is compared by value. -/
 private def sandboxesNote (call : Json) : Prog Json := do
@@ -1351,19 +1367,20 @@ private def upsertSandboxInstance (call : Json) : Prog Json := do
 on Microvm and Workdir executors, in the order the wrapper binds them. -/
 private def executorMethods (className : String) : Option (List String) :=
   match className with
-  | "E2BSandboxExecutor" | "DaytonaSandboxExecutor" => some ["runBackground"]
-  | "VercelSandboxExecutor" => some ["runBackground"]
+  | "E2BSandboxExecutor" => some ["runBackground"]
+  | "DaytonaSandboxExecutor" => some ["runBackground", "start", "fork"]
+  | "VercelSandboxExecutor" => some ["runBackground", "start"]
   | "MicrovmSandboxExecutor" => some ["runBackground", "resume", "postReserved",
       "acquireHarnessReservation", "resumeHarnessReservation", "runHarnessCommand"]
   | "CloudflareSandboxExecutor" => some []
-  | "WorkdirSandboxExecutor" => some ["runBackground", "resume",
+  | "WorkdirSandboxExecutor" => some ["runBackground", "resume", "fork",
       "acquireHarnessReservation", "resumeHarnessReservation"]
   | "HttpSandboxExecutor" | "MachineSandboxExecutor" | "WorkerSandboxExecutor" => some []
   | _ => none
 
-/-- `createSandboxExecutor`: with an account, `run` and `runBackground` go through `capped` on
-every provider but machine and custom; on platform credentials every compute method then goes
-through `budgeted`. -/
+/-- `createSandboxExecutor`: with an account, `run`, `runBackground` and `start` go through `capped`
+and `fork` checks the cap on its fork key, on every provider but machine and custom; on platform
+credentials every compute method then goes through `budgeted`. -/
 private def createSandboxExecutor (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let executor ← Prog.effect "providerExecutor" [config]
@@ -1374,9 +1391,10 @@ private def createSandboxExecutor (call : Json) : Prog Json := do
   | none => Prog.unsupported "an executor class outside the model"
   | some methods =>
     if !["machine", "custom"].contains (text (get config "provider")) then
-      for method in "run" :: (methods.filter (· == "runBackground")) do
+      for method in "run" :: (methods.filter (["runBackground", "start", "fork"].contains ·)) do
         let bound ← Prog.effect s!"executor.{method}.bind" [executor]
-        let _ ← Prog.effect "capped" [accountId, bound]
+        if method != "fork" then
+          let _ ← Prog.effect "capped" [accountId, bound]
     if truthy (get plane "ownCredentials") then return executor
     for method in "run" :: methods do
       let bound ← Prog.effect s!"executor.{method}.bind" [executor]
@@ -1566,14 +1584,15 @@ private def mountWorkspace (call : Json) : Prog Json := do
   let ns := get request "namespace"
   if !truthy ns then return voidJson
   let root := Rt.dropTrailingSlashes (text (fallback (get request "workspaceRoot") (toJson "/mnt/workspaces")))
-  let path := s!"{root}/{text ns}"
-  let mountPath := text (← Prog.effect "shellQuote" [toJson path])
-  let parent := text (← Prog.effect "shellQuote" [← Prog.effect "posix.dirname" [toJson path]])
+  let path ← Prog.effect "requiredWorkspacePath" [request, toJson root]
+  let mountPath := text (← Prog.effect "shellQuote" [path])
+  let parent := text (← Prog.effect "shellQuote" [← Prog.effect "posix.dirname" [path]])
   let attribution ← Prog.effect "mountAttribution" [config, request]
   Prog.drain (fun label _ =>
     if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
   let mount ← Prog.effect "byeolMount"
-    [get config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, get sandbox "id"]
+    [get config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, get sandbox "id",
+     get (get request "mount") "root"]
   let _ ← Prog.effect "executeDaytonaSetupCommand"
     [sandbox, toJson s!"sudo mkdir -p {parent} {mountPath} && sudo chown \"$(id -u)\":\"$(id -g)\" {parent} {mountPath}"]
   let response ← Prog.effect "sandbox.process.run"

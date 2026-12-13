@@ -1081,23 +1081,34 @@ private def e2bCreateOptions (call : Json) : Prog Json := do
     else pure []
   return obj (optionalKey "apiKey" key ++ optionalKey "template" (field config "snapshot") ++ persistent)
 
-/-- `vercelNetworkPolicy`: a workspace sandbox also reaches the Byeol host it mounts from. -/
+/-- `vercelNetworkPolicy`: a workspace sandbox also reaches the Byeol host it mounts from, and
+`denyCidrs` become denied subnets. -/
 private def vercelNetworkPolicy (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
-  let request := Twin.callArg call 1
   let network := nullish (field config "network") (obj [("mode", toJson "deny-all")])
+  let deny := if (items (field network "denyCidrs")).isEmpty then Twin.undefinedJson
+    else field network "denyCidrs"
   let mode := field network "mode"
-  if mode == toJson "allow-all" then return toJson "allow-all"
-  let byeol ← if truthy (← Prog.effect "mountsWorkspace" [request]) then
-      some <$> Prog.effect "byeolMountHost" []
+  if mode == toJson "allow-all" then
+    return if undef deny then toJson "allow-all"
+      else obj [("allow", toJson ["*"]), ("subnets", obj [("deny", deny)])]
+  let byeol ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "byeolMountHost" []
     else pure none
   if mode == toJson "deny-all" && byeol.isNone then return toJson "deny-all"
   let listed := if mode == toJson "deny-all" then obj [] else network
   let (names, cidrs) := Tools.byeolAllow byeol
   let allow := items (field listed "allowDomains") ++ names
-  let subnets := items (field listed "allowCidrs") ++ cidrs
+  let subnets ← Prog.effect "vercelSubnets" [toJson (items (field listed "allowCidrs") ++ cidrs), deny]
   return obj ((if allow.isEmpty then [] else [("allow", toJson allow)]) ++
-    if subnets.isEmpty then [] else [("subnets", obj [("allow", toJson subnets)])])
+    if undef subnets then [] else [("subnets", subnets)])
+
+/-- `vercelSubnets`: the allowed and denied CIDRs, or nothing when both are empty. -/
+private def vercelSubnets (call : Json) : Prog Json := do
+  let allow := items (Twin.callArg call 0)
+  let deny := Twin.callArg call 1
+  if allow.isEmpty && undef deny then return Twin.undefinedJson
+  return obj ((if allow.isEmpty then [] else [("allow", toJson allow)]) ++
+    if undef deny then [] else [("deny", deny)])
 
 private def typedProp (kind description : String) : Json :=
   obj [("type", toJson kind), ("description", toJson description)]
@@ -1324,7 +1335,7 @@ private def vercelCreateOptions (call : Json) : Prog Json := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
   let seconds := if persistent then (field lifecycle "idleTimeoutSeconds").getInt?.toOption.getD 0
     else (field request "timeoutSeconds").getInt?.toOption.getD 0 + 300
-  let policy ← Prog.effect "vercelNetworkPolicy" [config, request]
+  let policy ← Prog.effect "vercelNetworkPolicy" [config, ← Prog.effect "mountsWorkspace" [request]]
   let env ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
   return merge auth (source ++ optionalKey "networkId" networkId ++
     [("persistent", toJson persistent), ("timeout", toJson (seconds * 1000)), ("networkPolicy", policy),
@@ -1505,6 +1516,7 @@ def twins : List Twin :=
    Twin.traced "apps/core/src/harness/sandbox/e2b-executor.ts#e2bApiOptions" e2bApiOptions,
    Twin.traced "apps/core/src/harness/sandbox/e2b-executor.ts#e2bCreateOptions" e2bCreateOptions,
    Twin.traced "apps/core/src/harness/sandbox/vercel-executor.ts#vercelNetworkPolicy" vercelNetworkPolicy,
+   Twin.traced "apps/core/src/harness/sandbox/vercel-executor.ts#vercelSubnets" vercelSubnets,
    Twin.traced "apps/core/src/harness/tools/edit.tool.ts#inputSchema" editInputSchema,
    Twin.traced "apps/core/src/harness/tools/sandbox-stand-in.ts#standInFor" standInFor,
    Twin.traced "apps/core/src/harness/tools/read.tool.ts#inputSchema" readInputSchema,
