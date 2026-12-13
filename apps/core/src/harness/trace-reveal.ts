@@ -58,7 +58,8 @@ export async function handleTraceRevealRequest(
   try {
     parsed = REVEAL_BODY.safeParse(parseJsonBody(request));
   } catch (error) {
-    return errorResponse(400, String(error));
+    logError("trace reveal request body parse failed", { error });
+    return errorResponse(400, "Invalid body");
   }
   if (!parsed.success) {
     return errorResponse(
