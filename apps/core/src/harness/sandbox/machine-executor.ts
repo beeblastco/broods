@@ -118,6 +118,7 @@ export class MachineSandboxExecutor implements SandboxExecutor {
           request.namespace,
           (disk): string => `"$HOME/.broods/workspaces/${disk}"`,
           mountAttribution(this.#config, request),
+          this.#config.controlPlane?.sandboxConfigId,
         )
       : undefined;
     // Its own exec: a token in the command's env stays readable in /proc after `unset`.

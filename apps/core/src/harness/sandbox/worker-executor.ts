@@ -9,7 +9,7 @@ import { getHarnessPublicUrl } from "../../shared/env.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
 import { BYEOL_FILES_PREFIX } from "../../byeol-files.ts";
 import { recordUsage } from "../plan-limits.ts";
-import { byeolDiskToken } from "./byeol-mount.ts";
+import { byeolDiskToken, revokeSandboxTokens } from "./byeol-mount.ts";
 import { getSandboxExternalId } from "./instance-store.ts";
 import {
   callPlatformWorker,
@@ -122,6 +122,10 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
           `/v1/sandboxes/${id}`,
           "DELETE",
         );
+        await revokeSandboxTokens(
+          request.namespace ?? sandboxReservationKey(request),
+          id,
+        );
       },
     );
   }
@@ -134,7 +138,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
     const timeoutMs = Math.min(request.timeoutSeconds * 1000, MAX_TIMEOUT_MS);
     const startedAt = Date.now();
     const cwd = requiredWorkspacePath(request, "/workspace");
-    const workspace = await this.#workspace(request, cwd, timeoutMs);
+    const workspace = await this.#workspace(id, request, cwd, timeoutMs);
     try {
       const response = await callPlatformWorker(
         workerConnection(),
@@ -194,8 +198,10 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
     );
   }
 
-  // The Worker reaches the disk through core's pass-through, with a token that dies with the call.
+  // The Worker reaches the disk through core's pass-through, with a token that dies with the call
+  // and names the sandbox, so a reserved one's release revokes it.
   async #workspace(
+    id: string,
     request: SandboxRunRequest,
     path: string,
     timeoutMs: number,
@@ -213,7 +219,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
       this.#config.storage,
       request.namespace,
       Math.ceil((timeoutMs + WORKER_OVERHEAD_MS) / 1000),
-      { aud: "files", account: account },
+      { aud: "files", account: account, sub: id },
       mountAttribution(this.#config, request),
     );
 

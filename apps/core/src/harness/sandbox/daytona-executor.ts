@@ -278,7 +278,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         // Only a gone sandbox is forgotten; wrong creds throw so the caller tries its next config.
         if (!isSandboxGoneError(err) && !isV0Gone(err)) throw err;
       }
-      await revokeSandboxTokens(key, externalId);
+      await revokeSandboxTokens(request.namespace ?? key, externalId);
     }
     await deleteSandboxInstance(
       "daytona",

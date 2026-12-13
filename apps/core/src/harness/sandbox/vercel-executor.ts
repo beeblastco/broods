@@ -246,7 +246,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
-    await revokeSandboxTokens(key, name);
+    await revokeSandboxTokens(request.namespace ?? key, name);
     await deleteSandboxInstance(
       "vercel",
       key,

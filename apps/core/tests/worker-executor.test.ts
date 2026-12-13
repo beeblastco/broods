@@ -360,6 +360,7 @@ it("mounts a workspace's disk through core with a token for that disk that dies 
     aud: "files",
     account: "acct",
   });
+  expect(claims?.sub).toBe(exec?.url.split("/").at(-2));
   expect((claims?.exp ?? 0) - Date.now() / 1000).toBeLessThanOrEqual(25);
 });
 

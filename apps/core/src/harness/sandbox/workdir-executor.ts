@@ -407,7 +407,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
-    await revokeSandboxTokens(key, externalId);
+    await revokeSandboxTokens(request.namespace ?? key, externalId);
     await deleteSandboxInstance(
       "sandbox",
       key,

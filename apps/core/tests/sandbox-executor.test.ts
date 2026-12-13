@@ -494,6 +494,9 @@ const MOUNT_TARGET = {
 let mountTargetSpy: ReturnType<
   typeof spyOn<typeof byeolMounts, "byeolMountTarget">
 >;
+let revokeSpy: ReturnType<
+  typeof spyOn<typeof byeolMounts, "revokeSandboxTokens">
+>;
 let findSnapshotSpy: ReturnType<
   typeof spyOn<typeof sandboxSnapshots, "findSandboxSnapshot">
 >;
@@ -504,6 +507,7 @@ beforeEach(() => {
   mountTargetSpy = spyOn(byeolMounts, "byeolMountTarget").mockResolvedValue(
     MOUNT_TARGET,
   );
+  revokeSpy = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
   findSnapshotSpy = spyOn(
     sandboxSnapshots,
     "findSandboxSnapshot",
@@ -592,6 +596,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   findSnapshotSpy.mockRestore();
   mountTargetSpy.mockRestore();
+  revokeSpy.mockRestore();
 });
 
 const NS = "fs-0123456789abcdef0123456789abcdef01234567";
@@ -735,6 +740,11 @@ describe("createSandboxExecutor", () => {
     ).toStartWith(
       `m='/mnt/workspaces/${NS}'\nif mountpoint -q "$m"; then\nsync -f`,
     );
+    // The boot token names a fresh session, revoked once the VM is gone.
+    const sub = mountTargetSpy.mock.calls[0]?.[3];
+    expect(sub).toMatch(/^[0-9a-f-]{36}$/);
+    await drainInFlight();
+    expect(revokeSpy.mock.calls).toEqual([[NS, sub!]]);
   });
 
   it("waits for an ephemeral workspace mount before executing user code", async () => {
@@ -2591,6 +2601,11 @@ describe("createSandboxExecutor", () => {
     expect(types).toContain("TerminateMicrovm");
     expect(deleteSandboxInstanceMock).toHaveBeenCalled();
     expect(storedSandboxExternalId).toBeNull();
+    // Both the VM's own session and the one its boot token named are revoked.
+    expect(revokeSpy.mock.calls.map((call) => call[1])).toEqual([
+      "microvm-1",
+      mountTargetSpy.mock.calls[0]?.[3] ?? "",
+    ]);
   });
 
   it("recreates the reserved MicroVM when its reservation points at a terminated one", async () => {
@@ -2730,6 +2745,32 @@ describe("createSandboxExecutor", () => {
       body: JSON.stringify({ token: MOUNT_TARGET.token }),
       signal: expect.any(AbortSignal),
     });
+    expect(mountTargetSpy.mock.calls.at(-1)?.[3]).toBe("microvm-1");
+  });
+
+  it("swaps a new reserved MicroVM's boot token for one naming the VM, then revokes the boot one", async () => {
+    const ns = microvmNamespace();
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await createSandboxExecutor({ provider: "lambda", persistent: true }).run({
+      code: "echo ok",
+      namespace: ns,
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    const [boot, pushed] = mountTargetSpy.mock.calls.map((call) => call[3]);
+    expect(boot).toMatch(/^[0-9a-f-]{36}$/);
+    expect(pushed).toBe("microvm-1");
+    expect(
+      microvmFetchMock.mock.calls.some((call) =>
+        String(call[0]).endsWith("/workspace/token"),
+      ),
+    ).toBe(true);
+    expect(revokeSpy.mock.calls).toEqual([[ns, boot!]]);
   });
 
   it("launches a detached background job in the persistent MicroVM and returns a jobId", async () => {
@@ -3616,7 +3657,7 @@ describe("createSandboxExecutor", () => {
     );
     expect(mount).toHaveProperty(
       "env",
-      expect.objectContaining({ BYEOL_TOKEN: expect.stringMatching(/^v1\./) }),
+      expect.objectContaining({ BYEOL_TOKEN: expect.stringMatching(/^v2\./) }),
     );
     expect(vercelRunCommandMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
       "env.BYEOL_TOKEN",
