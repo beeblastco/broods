@@ -13,7 +13,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("the sweep deletes the disks of a deleted workspace and keeps a live one's", async () => {
+test("the sweep deletes a deleted workspace's disks only when it sees them orphaned again a day later", async () => {
   vi.stubEnv("BYEOL_URL", "http://byeol.test");
   vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
   const t = convexTest(schema, modules);
@@ -65,23 +65,66 @@ test("the sweep deletes the disks of a deleted workspace and keeps a live one's"
     `${deleted}-0123456789abcdef0123`,
     "not-a-workspace",
   ]);
+  const deletes: string[] = [];
   vi.stubGlobal(
     "fetch",
     async (url: string, init?: RequestInit): Promise<Response> => {
-      const id = new URL(url).pathname.split("/")[3];
+      const parsed = new URL(url);
+      const id = parsed.pathname.split("/")[3];
       if (!id) return Response.json({ disks: [...disks] });
-      if (init?.method === "DELETE") disks.delete(id);
+      if (init?.method === "DELETE") {
+        deletes.push(`${id}${parsed.search}`);
+        disks.delete(id);
+      }
 
       return Response.json({});
     },
   );
+  const sweep = internal.aws.workspaceFiles.sweepOrphanDisks;
 
-  expect(await t.action(internal.aws.workspaceFiles.sweepOrphanDisks, {})).toBe(
-    2,
-  );
+  // The first sighting deletes nothing and asks again a day later.
+  expect(await t.action(sweep, {})).toBe(0);
+  expect(disks.size).toBe(5);
+  // A disk not seen orphaned the first time waits for its own second sighting.
+  expect(
+    await t.action(sweep, { confirm: [deleted, live, "not-a-workspace"] }),
+  ).toBe(1);
+  expect(deletes).toEqual([deleted]);
+  expect(
+    await t.action(sweep, { confirm: [`${deleted}-0123456789abcdef0123`] }),
+  ).toBe(1);
+  // Plain deletes, which Byeol keeps in its trash for 7 days.
+  expect(deletes).toEqual([deleted, `${deleted}-0123456789abcdef0123`]);
   expect([...disks]).toEqual([
     live,
     `${live}-0123456789abcdef0123`,
     "not-a-workspace",
   ]);
+});
+
+test("the first sighting schedules the confirming sweep a day out", async () => {
+  vi.useFakeTimers();
+  vi.stubEnv("BYEOL_URL", "http://byeol.test");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  const orphan = `fs-${"a".repeat(40)}`;
+  const deletes: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    async (url: string, init?: RequestInit): Promise<Response> => {
+      const id = new URL(url).pathname.split("/")[3];
+      if (!id) return Response.json({ disks: deletes.length ? [] : [orphan] });
+      if (init?.method === "DELETE") deletes.push(id);
+
+      return Response.json({});
+    },
+  );
+  const t = convexTest(schema, modules);
+
+  await t.action(internal.aws.workspaceFiles.sweepOrphanDisks, {});
+  vi.advanceTimersByTime(24 * 60 * 60 * 1000 - 1000);
+  await t.finishInProgressScheduledFunctions();
+  expect(deletes).toEqual([]);
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(deletes).toEqual([orphan]);
+  vi.useRealTimers();
 });

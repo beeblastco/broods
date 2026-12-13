@@ -30,7 +30,9 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const { pathname, searchParams } = new URL(url);
     const method = init?.method ?? "GET";
-    requests.push(`${method} ${pathname}`);
+    requests.push(
+      `${method} ${pathname}${searchParams.has("purge") ? `?purge=${searchParams.get("purge")}` : ""}`,
+    );
     if (failOnce.delete(`${method} ${pathname}`))
       return Response.json({ error: "bucket unreachable" }, { status: 502 });
     if (pathname === "/v1/disks")
@@ -149,6 +151,21 @@ test("purge deletes the workspace's disk and its isolated disks, never a neighbo
 
   expect(await purgeWorkspaceFilesystem(REF)).toBe(2);
   expect([...disks.keys()]).toEqual([neighbour]);
+  // To Byeol's trash: a plain DELETE, never `purge=1`.
+  expect(requests.filter((call) => call.startsWith("DELETE"))).toEqual([
+    `DELETE /v1/disks/${disk}`,
+    `DELETE /v1/disks/${disk}-0123456789abcdef0123`,
+  ]);
+});
+
+test("an explicit purge deletes the disks now", async () => {
+  const disk = await workspaceNamespace("account_a", "workspace_a");
+  disks.set(disk, new Map());
+
+  expect(await purgeWorkspaceFilesystem(REF, { purge: true })).toBe(1);
+  expect(requests.filter((call) => call.startsWith("DELETE"))).toEqual([
+    `DELETE /v1/disks/${disk}?purge=1`,
+  ]);
 });
 
 test("an own-bucket workspace is a plain disk made with the keys minted for its prefix", async () => {

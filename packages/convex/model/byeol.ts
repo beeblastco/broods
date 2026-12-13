@@ -179,7 +179,8 @@ export class ByeolDisk {
 
   // Its tokens go first, so a live mount stops writing; Byeol 409s until the mount's lease ends.
   // A failed revoke costs only that wait: the delete below still says if a mount holds the disk.
-  async destroy(): Promise<void> {
+  /** Moves the disk to Byeol's trash, undoable for 7 days; `purge` deletes it now. */
+  async destroy(options: { purge?: boolean } = {}): Promise<void> {
     await this.revoke(Math.floor(Date.now() / 1000) + 1).catch((): void => {});
     const base = workspaceDiskBase(this.id);
     // An isolated plain disk's folder goes back to its base disk once the disk is gone; without
@@ -190,7 +191,10 @@ export class ByeolDisk {
         : null;
     const deadline = Date.now() + WRITER_GRACE_MS;
     for (;;) {
-      const response = await this.#call("DELETE", "");
+      const response = await this.#call(
+        "DELETE",
+        options.purge ? "?purge=1" : "",
+      );
       if (response.status === 404) return;
       if (response.ok && status?.plain && status.label && base) {
         await response.body?.cancel();
@@ -666,16 +670,17 @@ export function byeolServer(): ByeolServer {
   return { url: url.replace(/\/+$/, ""), bearer: adminSecret };
 }
 
-/** Deletes a workspace's disk and the disk of each of its isolated namespaces. */
+/** Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash. */
 export async function destroyByeolWorkspace(
   baseNamespace: string,
+  options: { purge?: boolean } = {},
 ): Promise<number> {
   const server = byeolServer();
   const owned = workspaceDiskIds(
     baseNamespace,
     (await listByeolDisks(server)).disks,
   );
-  for (const id of owned) await new ByeolDisk(server, id).destroy();
+  for (const id of owned) await new ByeolDisk(server, id).destroy(options);
 
   return owned.length;
 }

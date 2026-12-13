@@ -159,10 +159,13 @@ export async function handleWorkspaceConfigRoute(
         instance.reservationKey.startsWith(`${namespace}/`),
     ).catch(() => undefined);
     // A failed purge fails the DELETE, so the record is never removed while its disks linger.
-    // An own bucket's files stay the customer's: Byeol only forgets that disk.
+    // The disks go to Byeol's trash for 7 days unless `?purge=1`; an own bucket's files stay
+    // the customer's either way.
+    const purge = new URL(req.url).searchParams.get("purge") === "1";
     await ctx.runAction(internal.aws.workspaceFiles.purge, {
       accountId: accountId,
       workspaceId: existing._id,
+      purge: purge,
     });
     await ctx.runMutation(internal.workspace.configs.remove, {
       accountId: accountId,
@@ -175,8 +178,13 @@ export async function handleWorkspaceConfigRoute(
       actor: actor,
       action: "deleted",
       resource: { kind: "workspace", id: existing._id, name: existing.name },
-      summary: "Workspace deleted",
-      detailsJson: auditDetailsJson({ workspaceId: existing._id }),
+      summary: purge
+        ? "Workspace deleted and its files purged"
+        : "Workspace deleted",
+      detailsJson: auditDetailsJson({
+        workspaceId: existing._id,
+        ...(purge ? { purged: true } : {}),
+      }),
     });
 
     return json({ deleted: true });

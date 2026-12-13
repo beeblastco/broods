@@ -2940,6 +2940,7 @@ paths:
     delete:
       tags: [Workspaces]
       summary: Delete workspace
+      description: Stops the sandboxes holding the workspace and deletes it. Its files move to Byeol's trash, where an operator can bring them back for 7 days; `purge=1` deletes them now. Files in your own bucket stay yours either way.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -2948,6 +2949,10 @@ paths:
             required: true,
             schema: { type: string },
           }
+        - name: purge
+          in: query
+          description: "`1` deletes the files now instead of keeping them in the trash for 7 days"
+          schema: { type: string, enum: ["1"] }
       responses:
         "200": { description: Deleted }
 

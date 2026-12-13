@@ -1061,10 +1061,17 @@ export class BroodsAccountClient {
     );
   }
 
-  async deleteWorkspace(workspaceId: string): Promise<boolean> {
+  /**
+   * Deletes a workspace. Its files stay in Byeol's trash for 7 days, where an operator can
+   * bring them back; `purge` deletes them now.
+   */
+  async deleteWorkspace(
+    workspaceId: string,
+    options: { purge?: boolean } = {},
+  ): Promise<boolean> {
     const result = await this.request<{ deleted: boolean }>(
       "DELETE",
-      `/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}${options.purge ? "?purge=1" : ""}`,
     );
 
     return result?.deleted ?? false;

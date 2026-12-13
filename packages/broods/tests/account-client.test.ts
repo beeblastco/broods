@@ -502,6 +502,37 @@ test("workspace checkpoints: list, create, changes, restore and delete hit the c
   expect(String((refused as Error).message)).toContain("your own bucket");
 });
 
+test("deleteWorkspace keeps the files in the trash unless asked to purge them", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    { status: 200, body: { deleted: true } },
+    { status: 200, body: { deleted: true } },
+  ]);
+
+  expect(await client.deleteWorkspace("ws_1")).toBe(true);
+  expect(await client.deleteWorkspace("ws 2", { purge: true })).toBe(true);
+  expect(calls.map((call): string => `${call.method} ${call.url}`)).toEqual([
+    "DELETE https://gateway.example.com/v1/workspaces/ws_1",
+    "DELETE https://gateway.example.com/v1/workspaces/ws%202?purge=1",
+  ]);
+});
+
+test("forkWorkspaceCheckpoint posts the name to the checkpoint's fork path", async (): Promise<void> => {
+  const fork = {
+    workspace: { workspaceId: "ws_2", name: "docs-fork" },
+    forkedFrom: { workspaceId: "ws_1", checkpoint: "v1" },
+  };
+  const { client, calls } = mockClient([{ status: 201, body: fork }]);
+
+  expect(
+    await client.forkWorkspaceCheckpoint("ws_1", "v1", { name: "docs-fork" }),
+  ).toEqual(fork);
+  expect(calls[0]).toMatchObject({
+    method: "POST",
+    url: "https://gateway.example.com/v1/workspaces/ws_1/checkpoints/v1/fork",
+    body: JSON.stringify({ name: "docs-fork" }),
+  });
+});
+
 test("baseUrl defaults to the managed gateway when option and env var are absent", (): void => {
   const savedBaseUrl = process.env.BROODS_BASE_URL;
   delete process.env.BROODS_BASE_URL;

@@ -25,6 +25,8 @@ import {
   type WorkspaceFileEntry,
 } from "../model/workspaceFs";
 
+// A disk is deleted as an orphan only when two sweeps this far apart both saw it orphaned.
+const ORPHAN_CONFIRM_MS = 24 * 60 * 60 * 1000;
 const PURGE_ATTEMPTS = 6;
 const PURGE_FIRST_RETRY_MS = 60_000;
 const WORKSPACE_PAGE_SIZE = 500;
@@ -91,11 +93,12 @@ export const removePath = internalAction({
   },
 });
 
+// To Byeol's trash, undoable for 7 days; `purge` deletes the disks now.
 export const purge = internalAction({
-  args: workspaceRef,
+  args: { ...workspaceRef, purge: v.optional(v.boolean()) },
   returns: v.number(),
-  handler: async (ctx, args): Promise<number> => {
-    return await purgeWorkspaceFilesystem(args);
+  handler: async (ctx, { purge, ...ref }): Promise<number> => {
+    return await purgeWorkspaceFilesystem(ref, { purge: purge });
   },
 });
 
@@ -130,11 +133,12 @@ export const purgeDeleted = internalAction({
 });
 
 // Disks are listed before workspaces: a disk is made only for a workspace that exists, so one
-// made during the sweep has its record in the second list.
+// made during the sweep has its record in the second list. A disk is deleted, to Byeol's trash,
+// only when the sweep `confirm` names it, scheduled a day after the sweep that first saw it.
 export const sweepOrphanDisks = internalAction({
-  args: {},
+  args: { confirm: v.optional(v.array(v.string())) },
   returns: v.number(),
-  handler: async (ctx): Promise<number> => {
+  handler: async (ctx, { confirm }): Promise<number> => {
     const server = byeolServer();
     const { disks: diskIds } = await listByeolDisks(server);
     const live = new Set<string>();
@@ -156,8 +160,20 @@ export const sweepOrphanDisks = internalAction({
       cursor = result.continueCursor;
       isDone = result.isDone;
     }
+    const orphans = orphanWorkspaceDisks(diskIds, live);
+    if (confirm === undefined) {
+      if (orphans.length > 0)
+        await ctx.scheduler.runAfter(
+          ORPHAN_CONFIRM_MS,
+          internal.aws.workspaceFiles.sweepOrphanDisks,
+          { confirm: orphans },
+        );
+
+      return 0;
+    }
+    const seen = new Set(confirm);
     let deleted = 0;
-    for (const id of orphanWorkspaceDisks(diskIds, live)) {
+    for (const id of orphans.filter((orphan): boolean => seen.has(orphan))) {
       try {
         await new ByeolDisk(server, id).destroy();
         deleted++;

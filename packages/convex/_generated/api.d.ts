@@ -5397,6 +5397,7 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
+          purge?: boolean;
           storage?: {
             auth?:
               | { type: "managed" }
@@ -5465,7 +5466,12 @@ export declare const internal: {
         },
         number
       >;
-      sweepOrphanDisks: FunctionReference<"action", "internal", {}, number>;
+      sweepOrphanDisks: FunctionReference<
+        "action",
+        "internal",
+        { confirm?: Array<string> },
+        number
+      >;
       upload: FunctionReference<
         "action",
         "internal",

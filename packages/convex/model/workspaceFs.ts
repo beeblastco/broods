@@ -93,12 +93,15 @@ export async function listWorkspaceFiles(
   return entries;
 }
 
-// Byeol forgets the disks; a plain disk's files stay in the customer's bucket.
+// Byeol keeps the disks in its trash for 7 days unless `purge`; a plain disk's files stay in the
+// customer's bucket.
 export async function purgeWorkspaceFilesystem(
   ref: WorkspaceFsRef,
+  options: { purge?: boolean } = {},
 ): Promise<number> {
   return await destroyByeolWorkspace(
     await workspaceNamespace(ref.accountId, ref.workspaceId),
+    options,
   );
 }
 
