@@ -183,6 +183,27 @@ describe("a project's usage splits by agent and service", () => {
     ).toEqual([second]);
   });
 
+  test("an agent taking a sandbox over within a minute still leaves the first its stretch", async () => {
+    vi.useFakeTimers({ now: NOW });
+    const t = meterTest();
+    const seeded = await seed(t);
+    const [first, second] = seeded.agents;
+    await useSandbox(t, seeded, "box-quick", first);
+    vi.setSystemTime(NOW + MINUTE_MS / 2);
+    await useSandbox(t, seeded, "box-quick", second);
+    vi.setSystemTime(NOW + 2 * MINUTE_MS);
+    await t.mutation(internal.sandbox.instances.remove, {
+      accountId: seeded.accountId,
+      reservationKey: "box-quick",
+    });
+
+    const usage = await read(t, seeded);
+    const taken = usage.rows.find((entry) => entry.agent?.id === second);
+
+    // 90 of the 120 seconds; the first 30 and the launch stay with the first agent.
+    expect(taken?.totals.sandboxHours).toBeCloseTo(90 / 3600, 4);
+  });
+
   test("a deleted server keeps its name, and filters narrow the rows", async () => {
     vi.useFakeTimers({ now: NOW });
     const t = meterTest();

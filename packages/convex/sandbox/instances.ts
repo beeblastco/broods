@@ -284,7 +284,7 @@ export const upsert = internalMutation({
         existing: existing,
         refreshed: refreshed,
         launch: relaunched ? sandboxLaunchUsage(args) : undefined,
-        launchOrigin: sandboxOrigin(ctx, args),
+        launchOrigin: sandboxOrigin(ctx, { ...existing, ...refreshed }),
         now: now,
       });
       const patch = {
@@ -471,7 +471,7 @@ async function accrue(
 }
 
 // Bills the stretch a refresh ends and returns the row's new `meteredUntil`. A machine still
-// running at the size, credentials and project it was last billed at leaves the stretch to a
+// running at the size, credentials, project and agent it was last billed at leaves the stretch to a
 // later bill for up to a minute; `meteredUntil` keeps saying where it starts. A relaunch also
 // bills its launch.
 async function billRefresh(
@@ -480,7 +480,7 @@ async function billRefresh(
     existing: Doc<"sandboxInstances">;
     refreshed: Pick<
       Doc<"sandboxInstances">,
-      "specs" | "ownCredentials" | "projectId"
+      "specs" | "ownCredentials" | "projectId" | "agentId" | "sandboxConfigId"
     >;
     launch: ReturnType<typeof sandboxLaunchUsage> | undefined;
     launchOrigin: UsageOrigin;
@@ -498,7 +498,10 @@ async function billRefresh(
     refreshed.specs.memoryMb === existing.specs.memoryMb &&
     (refreshed.ownCredentials === true) ===
       (existing.ownCredentials === true) &&
-    projectId === existing.projectId
+    projectId === existing.projectId &&
+    (refreshed.agentId ?? existing.agentId) === existing.agentId &&
+    (refreshed.sandboxConfigId ?? existing.sandboxConfigId) ===
+      existing.sandboxConfigId
   ) {
     return existing.meteredUntil;
   }
