@@ -132,10 +132,23 @@ export async function gitFork(context: VerifyContext): Promise<void> {
       JSON.stringify(events),
     );
 
+    const pinned = await context.account.forkRepo(name, {
+      name: `${forkName}-at-base`,
+      ref: base.commit,
+    });
+    const pinnedHead = (
+      await context.account.repoRefs(pinned.repoId)
+    ).refs.find((ref) => ref.name === "refs/heads/main")?.sha;
+    assertStep(
+      "a fork at a ref starts its default branch there",
+      pinnedHead === base.commit,
+      `${pinnedHead} != ${base.commit}`,
+    );
+
     const deleted = await context.account.deleteRepo(name, { cascade: true });
     assertStep(
-      "cascade deletes the fork, then the repo",
-      deleted?.deleted.length === 2 &&
+      "cascade deletes the forks, then the repo",
+      deleted?.deleted.length === 3 &&
         (await context.account.getRepo(forkName)) === null &&
         (await context.account.getRepo(name)) === null,
       JSON.stringify(deleted),
