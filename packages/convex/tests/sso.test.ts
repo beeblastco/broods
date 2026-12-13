@@ -133,7 +133,13 @@ test("an OIDC client secret is sealed at rest and SSO changes are audited", asyn
     findMany: async (): Promise<SsoProviderRow[]> =>
       stored.row ? [stored.row] : [],
   })) as unknown as AdapterFactory<BetterAuthOptions>;
-  const adapter = withClientSecrets({ runQuery: t.query }, factory)({});
+  const adapter = withClientSecrets(
+    (providerIds) =>
+      t.query(internal.sso.settings.sealedSecrets, {
+        providerIds: providerIds,
+      }),
+    factory,
+  )({});
   const opened = await adapter.findOne<SsoProviderRow>({
     model: "ssoProvider",
     where: [{ field: "providerId", value: "sso.test" }],

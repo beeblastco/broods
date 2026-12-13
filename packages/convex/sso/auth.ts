@@ -63,7 +63,10 @@ function authOptions(ctx: ActionCtx): BetterAuthOptions {
     basePath: "/api/auth",
     secret: authSecret(),
     database: withClientSecrets(
-      ctx,
+      (providerIds) =>
+        ctx.runQuery(internal.sso.settings.sealedSecrets, {
+          providerIds: providerIds,
+        }),
       createClient<DataModel, typeof schema>(components.betterAuth, {
         local: { schema: schema },
       }).adapter(ctx),
