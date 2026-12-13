@@ -100,73 +100,77 @@ export function SandboxSnapshotsTable({
           placeholder="Search snapshots"
         />
       </Toolbar>
-      <div className="fade-block min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-card">
-        <DataTable>
-          <DataTableHeader>
-            <tr>
-              <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
-              <DataTableHead sort={list.sortFor("status")}>
-                Status
-              </DataTableHead>
-              <DataTableHead sort={list.sortFor("stage")}>Stage</DataTableHead>
-              <DataTableHead sort={list.sortFor("provider")}>
-                Provider
-              </DataTableHead>
-              <DataTableHead sort={list.sortFor("baseImage")}>
-                Base image
-              </DataTableHead>
-              <DataTableHead align="right" sort={list.sortFor("pulled")}>
-                Pulled
-              </DataTableHead>
-              <DataTableHead sort={list.sortFor("created")}>
-                Created
-              </DataTableHead>
-              <DataTableHead sort={list.sortFor("lastUsed")}>
-                Last used
-              </DataTableHead>
-            </tr>
-          </DataTableHeader>
-          <DataTableBody>
-            {list.shown.map((snapshot) => (
-              <DataTableRow
-                key={snapshot._id}
-                selected={selectedId === snapshot._id}
-                onClick={() => void setSelectedId(snapshot._id)}
-              >
-                <DataTableCell className="max-w-64 truncate font-medium">
-                  {snapshot.name}
-                </DataTableCell>
-                <DataTableCell>
-                  <StatusWord tone={SNAPSHOT_TONE[snapshot.status]}>
-                    {snapshot.status.replace("_", " ")}
-                  </StatusWord>
-                </DataTableCell>
-                <DataTableCell muted>{snapshotStage(snapshot)}</DataTableCell>
-                <DataTableCell muted>
-                  {formatProvider(snapshot.provider)}
-                </DataTableCell>
-                <DataTableCell muted>{snapshot.baseImage}</DataTableCell>
-                <DataTableCell align="right" muted>
-                  {snapshot.pulledCount}
-                </DataTableCell>
-                <DataTableCell muted>
-                  {relativeTime(snapshot.createdAt, now)}
-                </DataTableCell>
-                <DataTableCell muted>
-                  {relativeTime(snapshot.lastUsedAt, now)}
-                </DataTableCell>
-              </DataTableRow>
-            ))}
-          </DataTableBody>
-        </DataTable>
-        {list.shown.length === 0 && (
-          <EmptyState title="No snapshots match the current filters." />
-        )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={snapshots.length}
-          noun={["snapshot", "snapshots"]}
-        />
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
+        <div className="fade-block min-h-0 flex-1 overflow-auto">
+          <DataTable>
+            <DataTableHeader>
+              <tr>
+                <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
+                <DataTableHead sort={list.sortFor("status")}>
+                  Status
+                </DataTableHead>
+                <DataTableHead sort={list.sortFor("stage")}>
+                  Stage
+                </DataTableHead>
+                <DataTableHead sort={list.sortFor("provider")}>
+                  Provider
+                </DataTableHead>
+                <DataTableHead sort={list.sortFor("baseImage")}>
+                  Base image
+                </DataTableHead>
+                <DataTableHead align="right" sort={list.sortFor("pulled")}>
+                  Pulled
+                </DataTableHead>
+                <DataTableHead sort={list.sortFor("created")}>
+                  Created
+                </DataTableHead>
+                <DataTableHead sort={list.sortFor("lastUsed")}>
+                  Last used
+                </DataTableHead>
+              </tr>
+            </DataTableHeader>
+            <DataTableBody>
+              {list.shown.map((snapshot) => (
+                <DataTableRow
+                  key={snapshot._id}
+                  selected={selectedId === snapshot._id}
+                  onClick={() => void setSelectedId(snapshot._id)}
+                >
+                  <DataTableCell className="max-w-64 truncate font-medium">
+                    {snapshot.name}
+                  </DataTableCell>
+                  <DataTableCell>
+                    <StatusWord tone={SNAPSHOT_TONE[snapshot.status]}>
+                      {snapshot.status.replace("_", " ")}
+                    </StatusWord>
+                  </DataTableCell>
+                  <DataTableCell muted>{snapshotStage(snapshot)}</DataTableCell>
+                  <DataTableCell muted>
+                    {formatProvider(snapshot.provider)}
+                  </DataTableCell>
+                  <DataTableCell muted>{snapshot.baseImage}</DataTableCell>
+                  <DataTableCell align="right" muted>
+                    {snapshot.pulledCount}
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    {relativeTime(snapshot.createdAt, now)}
+                  </DataTableCell>
+                  <DataTableCell muted>
+                    {relativeTime(snapshot.lastUsedAt, now)}
+                  </DataTableCell>
+                </DataTableRow>
+              ))}
+            </DataTableBody>
+          </DataTable>
+          {list.shown.length === 0 && (
+            <EmptyState title="No snapshots match the current filters." />
+          )}
+          <DataTableFooter
+            shown={list.shown.length}
+            total={snapshots.length}
+            noun={["snapshot", "snapshots"]}
+          />
+        </div>
       </div>
 
       {selected && (

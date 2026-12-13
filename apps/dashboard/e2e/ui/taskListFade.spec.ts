@@ -48,7 +48,7 @@ test("a table starts its top fade below its sticky header", async ({
   await expect(table.locator("tbody tr").nth(5)).toBeVisible();
   const head = await table
     .locator("thead")
-    .evaluate((thead) => Math.round(thead.getBoundingClientRect().height));
+    .evaluate((thead) => thead.getBoundingClientRect().height);
 
   await table.evaluate((pane) => pane.scrollTo(0, 200));
   await expect.poll(() => fades(table)).toEqual({ start: "24px", end: "24px" });
