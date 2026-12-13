@@ -524,7 +524,7 @@ describe("skill staging per workspace storage", () => {
     };
     const mint = spyOn(
       getStorage().workspaceConfigs,
-      "mintR2Credentials",
+      "mintBucketCredentials",
     ).mockImplementation(async () => ({
       accessKeyId: "key",
       secretAccessKey: "secret",

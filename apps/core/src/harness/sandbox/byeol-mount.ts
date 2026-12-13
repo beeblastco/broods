@@ -12,10 +12,15 @@ import {
   workspaceDiskBase,
   type ByeolDisk,
   type ByeolGrepAnswer,
-  type ByeolPlainStore,
   type WorkspaceGrepInput,
 } from "@broods/convex/model/byeol";
-import { workspaceStoreIdentity } from "@broods/convex/model/workspaceRules";
+import {
+  ownBucketStore,
+  workspaceStorageOwnAuth,
+  workspaceStoreIdentity,
+  type WorkspaceBucketKeys,
+} from "@broods/convex/model/workspaceRules";
+import { getStorage } from "../../shared/storage.ts";
 import type { WorkspaceStorageConfig } from "../../shared/domain/workspace-config.ts";
 import { optionalEnv } from "../../shared/env.ts";
 import { workspaceDiskLimits } from "../plan-limits.ts";
@@ -23,6 +28,7 @@ import { toErrorMessage } from "../../shared/errors.ts";
 import { logWarn } from "../../shared/log.ts";
 import {
   resolveS3Mount,
+  resolveS3MountIdentity,
   workspaceReadContext,
   type S3MountAttribution,
 } from "./s3-mount.ts";
@@ -518,7 +524,8 @@ export function refreshPlainDisks(): void {
   }
 }
 
-// Answers when the keys run out, or null when `create` is off and the disk is gone.
+// Answers when the keys run out, or null when `create` is off and the disk is gone. An AWS role
+// is assumed here; every other key is read by Convex; a public bucket has none.
 async function attachKeys(
   disk: ByeolDisk,
   storage: WorkspaceStorageConfig,
@@ -526,31 +533,39 @@ async function attachKeys(
   attribution: S3MountAttribution | undefined,
   create: boolean,
 ): Promise<number | null> {
-  const mount = await resolveS3Mount({
+  const context = {
     ...workspaceReadContext(storage, namespace),
     ...(attribution ? { attribution: attribution } : {}),
-  });
-  if (!mount.credentials)
-    throw new Error("an own-bucket workspace resolved no keys to its bucket");
-  const expiresAt = mount.credentials.AWS_CREDENTIAL_EXPIRATION
-    ? new Date(mount.credentials.AWS_CREDENTIAL_EXPIRATION)
-    : undefined;
-  const store: ByeolPlainStore = {
-    bucket: mount.bucket,
-    prefix: mount.prefix,
-    ...(mount.region ? { region: mount.region } : {}),
-    ...(mount.endpoint ? { endpoint: mount.endpoint } : {}),
-    credentials: {
-      accessKeyId: mount.credentials.AWS_ACCESS_KEY_ID,
-      secretAccessKey: mount.credentials.AWS_SECRET_ACCESS_KEY,
-      sessionToken: mount.credentials.AWS_SESSION_TOKEN,
-      ...(expiresAt ? { expiresAt: expiresAt } : {}),
-    },
   };
+  const { prefix } = resolveS3MountIdentity(context);
+  const auth = workspaceStorageOwnAuth(storage);
+  const owner = storage.owner;
+  let keys: WorkspaceBucketKeys | undefined;
+  if (auth?.type === "assumeRole") {
+    const minted = (await resolveS3Mount(context)).credentials;
+    if (!minted) throw new Error("an own-bucket workspace resolved no keys");
+    keys = {
+      accessKeyId: minted.AWS_ACCESS_KEY_ID,
+      secretAccessKey: minted.AWS_SECRET_ACCESS_KEY,
+      sessionToken: minted.AWS_SESSION_TOKEN,
+      ...(minted.AWS_CREDENTIAL_EXPIRATION
+        ? { expiration: minted.AWS_CREDENTIAL_EXPIRATION }
+        : {}),
+    };
+  } else if (auth && auth.type !== "anonymous") {
+    if (!owner) throw new Error("own-bucket workspace storage has no owner");
+    keys = await getStorage().workspaceConfigs.mintBucketCredentials(
+      owner.accountId,
+      owner.workspaceId,
+      prefix,
+    );
+  }
+  const store = ownBucketStore(storage, prefix, keys);
   if (!(await disk.attachPlain(store, create, isolatedFolder(namespace))))
     return null;
+  const expiration = keys && "expiration" in keys ? keys.expiration : undefined;
 
-  return expiresAt?.getTime() ?? Number.POSITIVE_INFINITY;
+  return expiration ? Date.parse(expiration) : Number.POSITIVE_INFINITY;
 }
 
 function plainDiskKey(diskId: string, storage: WorkspaceStorageConfig): string {

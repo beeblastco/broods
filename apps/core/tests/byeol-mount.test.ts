@@ -278,7 +278,7 @@ describe("workspaceDisk on an own bucket", () => {
     mints.length = 0;
     mint = spyOn(
       getStorage().workspaceConfigs,
-      "mintR2Credentials",
+      "mintBucketCredentials",
     ).mockImplementation(async (_accountId, _workspaceId, prefix) => {
       mints.push(prefix);
 
@@ -343,7 +343,7 @@ describe("workspaceDisk on an own bucket", () => {
     mint?.mockRestore();
     mint = spyOn(
       getStorage().workspaceConfigs,
-      "mintR2Credentials",
+      "mintBucketCredentials",
     ).mockImplementation(async () => ({
       accessKeyId: "key-id",
       secretAccessKey: "secret",
@@ -366,7 +366,7 @@ describe("plain disk keys Byeol lost", () => {
   beforeEach(() => {
     mint = spyOn(
       getStorage().workspaceConfigs,
-      "mintR2Credentials",
+      "mintBucketCredentials",
     ).mockImplementation(async () => ({
       accessKeyId: "key-id",
       secretAccessKey: "secret",

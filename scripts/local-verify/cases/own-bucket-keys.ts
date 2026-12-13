@@ -1,5 +1,12 @@
+import { dirname } from "node:path";
+
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
-import { assertStep, pollUntil, type VerifyContext } from "../harness.ts";
+import {
+  assertStep,
+  connectMachine,
+  pollUntil,
+  type VerifyContext,
+} from "../harness.ts";
 import { ensureBucket, listKeys, s3Request } from "../s3.ts";
 
 // An own bucket on the stack's MinIO, reached by static keys and by none: files go both
@@ -71,6 +78,8 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
       made.ok && files.includes("from-bucket.txt") && relisted.status !== null,
       JSON.stringify({ files: files, status: relisted.status }),
     );
+
+    await mountedOnSandbox(context, keys.workspaceId, bucket);
 
     // A control character cannot be an object key: the file stays on the disk alone.
     await account.uploadWorkspaceFile(keys.workspaceId, {
@@ -145,4 +154,48 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
     left.includes("agents/from-bucket.txt"),
     JSON.stringify(left),
   );
+}
+
+// A machine sandbox mounts the static-key workspace: it reads the bucket's file and its write
+// lands in the bucket as a plain object.
+async function mountedOnSandbox(
+  context: VerifyContext,
+  workspaceId: string,
+  bucket: string,
+): Promise<void> {
+  const path = process.env.PATH;
+  process.env.PATH = `${dirname(context.byeol.bin)}:${path}`;
+  const machine = await connectMachine(context, {
+    computer: false,
+    name: `keys-mount-${context.runId}`,
+  });
+  try {
+    const ran = await context.measure("exec on a static-key bucket", () =>
+      context.account.execWorkspace(
+        workspaceId,
+        "cat notes/hello.txt && echo from-sandbox > sandbox.txt",
+        { sandbox: machine.sandboxId },
+      ),
+    );
+    const landed = await pollUntil(
+      { initialIntervalMs: 500, maxIntervalMs: 2_000, timeoutMs: 60_000 },
+      async () => {
+        const object = await s3Request(
+          context.s3,
+          "GET",
+          `/${bucket}/agents/sandbox.txt`,
+        );
+
+        return object.ok ? await object.text() : null;
+      },
+    );
+    assertStep(
+      "a sandbox mounts a static-key bucket: it reads the bucket's file and its write lands there",
+      ran.ok && ran.stdout === "hello bucket" && landed === "from-sandbox\n",
+      JSON.stringify({ ran: ran, landed: landed }),
+    );
+  } finally {
+    await machine.stop();
+    process.env.PATH = path;
+  }
 }

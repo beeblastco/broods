@@ -5,7 +5,6 @@ import type { RolePrincipal } from "@broods/convex/model/apiAuthorization";
 import type { ConnectionType } from "@broods/convex/model/connections";
 import type { EncryptedBlob } from "@broods/convex/model/envelope";
 import type { UsageQuantities } from "@broods/convex/model/pricing";
-import type { R2Credentials } from "@broods/convex/model/r2Credentials";
 import type { WorkspaceBucketKeys } from "@broods/convex/model/workspaceRules";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import type { AccountRecord, CreateAccountInput } from "./domain/accounts.ts";
@@ -210,11 +209,6 @@ interface WorkspaceConfigStore {
   ): Promise<WorkspaceConfigRecord | null>;
   list(accountId: string): Promise<WorkspaceConfigRecord[]>;
   storageExternalId(accountId: string): Promise<string>;
-  mintR2Credentials(
-    accountId: string,
-    workspaceId: string,
-    prefix: string,
-  ): Promise<R2Credentials>;
   /** An own bucket's keys for `prefix`: R2's minted, the other kinds as the account stored them. */
   mintBucketCredentials(
     accountId: string,
