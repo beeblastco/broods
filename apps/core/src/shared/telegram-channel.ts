@@ -88,7 +88,7 @@ class BroodsTelegramAdapter extends TelegramAdapter {
       await this.telegramFetch("sendMessageDraft", {
         ...target,
         draft_id: draftId,
-        text: text.slice(0, TELEGRAM_TEXT_LIMIT),
+        text: text,
       });
     };
   }
@@ -329,6 +329,16 @@ export function createTelegramChannel(
           caption,
         );
       };
+      const postChunks = async function (text: string): Promise<string | null> {
+        let posted: string | null = null;
+        for (const chunk of splitTelegramRawText(text)) {
+          posted = (
+            await transport.postMessage(source.threadId, { markdown: chunk })
+          ).id;
+        }
+
+        return posted;
+      };
 
       return {
         sendFiles: sendAttachments,
@@ -389,9 +399,7 @@ export function createTelegramChannel(
           });
         },
         sendText: async function (text) {
-          for (const chunk of splitTelegramRawText(text)) {
-            await transport.postMessage(source.threadId, { markdown: chunk });
-          }
+          await postChunks(text);
         },
         sendTyping: () => transport.startTyping(source.threadId),
         supportsReactions: true,
@@ -409,17 +417,8 @@ export function createTelegramChannel(
                   events,
                   transport.draftWriter(source.threadId),
                 );
-                if (!answer.trim()) return null;
-                let posted: string | null = null;
-                for (const chunk of splitTelegramRawText(answer)) {
-                  posted = (
-                    await transport.postMessage(source.threadId, {
-                      markdown: chunk,
-                    })
-                  ).id;
-                }
 
-                return posted;
+                return answer ? postChunks(answer) : null;
               },
             }
           : {}),
@@ -434,7 +433,7 @@ export async function telegramDraftSteps(
   events: AsyncIterable<TextStreamPart<ToolSet>>,
   showDraft: (text: string) => Promise<void>,
 ): Promise<string> {
-  let answer = "";
+  const answer: string[] = [];
   let drafting = true;
   let lastDraftAt = 0;
   let lastToolStep = "";
@@ -442,11 +441,12 @@ export async function telegramDraftSteps(
   let step = "";
   const draft = async (force: boolean): Promise<void> => {
     const due = force || Date.now() - lastDraftAt >= TELEGRAM_DRAFT_INTERVAL_MS;
-    if (!drafting || !due || !step.trim() || step === shown) return;
+    const text = step.slice(0, TELEGRAM_TEXT_LIMIT);
+    if (!drafting || !due || !text.trim() || text === shown) return;
     lastDraftAt = Date.now();
-    shown = step;
+    shown = text;
     // A draft is only a preview: the reply still posts when Telegram refuses one.
-    await showDraft(step).catch((error: unknown): void => {
+    await showDraft(text).catch((error: unknown): void => {
       drafting = false;
       logWarn("Telegram draft failed", { error: String(error) });
     });
@@ -460,14 +460,14 @@ export async function telegramDraftSteps(
         await draft(true);
         if (step.trim()) lastToolStep = step;
       } else if (step.trim()) {
-        answer = answer ? `${answer}\n\n${step}` : step;
+        answer.push(step);
       }
       step = "";
     }
   }
-  const reply = step.trim() ? (answer ? `${answer}\n\n${step}` : step) : answer;
+  if (step.trim()) answer.push(step);
 
-  return reply.trim() ? reply : lastToolStep;
+  return answer.join("\n\n") || lastToolStep;
 }
 
 // Never another bot, so two bots in one group can not mention each other into a loop.

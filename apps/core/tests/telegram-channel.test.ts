@@ -36,6 +36,22 @@ describe("telegram draft steps", () => {
     ).toBe(false);
   });
 
+  it("sends a step past Telegram's limit once, not again for text it cannot show", async (): Promise<void> => {
+    const drafts: string[] = [];
+    await telegramDraftSteps(
+      streamParts([
+        { type: "text-delta", id: "t1", text: "a".repeat(4096) },
+        { type: "text-delta", id: "t1", text: "more" },
+        { type: "finish-step", finishReason: "tool-calls" },
+      ]),
+      async (text): Promise<void> => {
+        drafts.push(text);
+      },
+    );
+
+    expect(drafts).toEqual(["a".repeat(4096)]);
+  });
+
   it("replies with the last tool step's text when no step answers alone", async (): Promise<void> => {
     const reply = await telegramDraftSteps(
       streamParts([
