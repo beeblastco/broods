@@ -69,6 +69,8 @@ export interface ByeolDiskSummary {
   writers: number;
   /** One mount holds the whole disk; unset while it is shared or not mounted. */
   exclusiveWriter: boolean;
+  /** Read-only for everyone: mounts, the file API and S3 all refuse changes. */
+  immutable?: boolean;
   /** Every change is in the store, so a crash of the server loses nothing. */
   inStore: boolean;
   /** An own-bucket disk only: changes its bucket does not hold yet. */
@@ -183,6 +185,7 @@ interface ByeolDiskStatus {
   bytes: number;
   inodes: number;
   in_store: boolean;
+  immutable?: boolean;
   lease_holder: string | null;
   label?: string;
   revoked?: ByeolRevocation;
@@ -787,11 +790,7 @@ export class ByeolDisk {
           error?: string;
         } | null
       )?.error;
-      if (response.status === 405 || !message)
-        throw new ClientError(
-          "this deployment's workspace file server has no grep; update Byeol",
-          "service_unavailable",
-        );
+      if (response.status === 405 || !message) throw byeolTooOld("grep");
       throw new ClientError(message, "not_found");
     }
     if (response.status === 400)
@@ -888,6 +887,43 @@ export class ByeolDisk {
     const status = await this.#status();
 
     return status ? diskSummary(status) : null;
+  }
+
+  /** Makes the disk read-only for every writer, or lets changes in again; false when missing. */
+  async setImmutable(immutable: boolean): Promise<boolean> {
+    const response = await this.#call("PATCH", "", {
+      body: JSON.stringify({ immutable: immutable }),
+      headers: { "content-type": "application/json" },
+    });
+    if (response.status === 404) {
+      await response.body?.cancel();
+
+      return false;
+    }
+    if (response.status === 405) throw byeolTooOld("immutable workspaces");
+    await settled(response, "set immutable");
+    await response.body?.cancel();
+
+    return true;
+  }
+
+  /** The networks outside mounts may dial from; empty allows any. Sandbox tokens skip it. */
+  async setAllowedIps(allowedIps: string[]): Promise<void> {
+    const response = await this.#call("PUT", "/network", {
+      body: JSON.stringify({ allowed_ips: allowedIps }),
+      headers: { "content-type": "application/json" },
+    });
+    if (response.status === 404 || response.status === 405) {
+      const message = (
+        (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null
+      )?.error;
+      if (response.status === 405 || !message)
+        throw byeolTooOld("mount address allowlists");
+    }
+    await settled(response, "set allowed addresses");
+    await response.body?.cancel();
   }
 
   /** Lists an own bucket now and brings in what changed there; null for a missing disk. */
@@ -1180,6 +1216,7 @@ function diskSummary(status: ByeolDiskStatus): ByeolDiskSummary {
     writers: status.writers,
     exclusiveWriter: status.lease_holder !== null,
     inStore: status.in_store,
+    ...(status.immutable ? { immutable: true } : {}),
     ...(plain
       ? {
           pendingUploads: plain.pending,
@@ -1251,6 +1288,13 @@ function plainLocation(store: ByeolPlainStore): {
 
 function encode(path: string): string {
   return encodeURIComponent(path);
+}
+
+function byeolTooOld(feature: string): ClientError {
+  return new ClientError(
+    `this deployment's workspace file server has no ${feature}; update Byeol`,
+    "service_unavailable",
+  );
 }
 
 async function settled(response: Response, action: string): Promise<void> {

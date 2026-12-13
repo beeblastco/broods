@@ -159,7 +159,7 @@ function attempt(call: () => unknown): string | null {
   }
 }
 
-function mountWithToken(
+export function mountWithToken(
   bin: string,
   server: string,
   token: string,

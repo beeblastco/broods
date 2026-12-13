@@ -428,6 +428,12 @@ broods workspace token revoke notes <token-id>
 - A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
 - A read-only token mounts read-only: Byeol answers `EROFS` to a write.
 - Revoking ends its mounts within seconds and refuses it from then on. `broods workspace mount` revokes its own token when the mount stops.
+- `once` makes a token mount once: the first mount takes it, a second is refused.
+- `allowedIps` sets where outside mounts of the workspace may dial from (IPs or CIDRs, empty allows any). It belongs to the workspace, so it holds every outside token alike; a self-hosted operator sets the default with `BYEOL_MOUNT_ALLOWED_IPS` on core. Sandbox mounts are never held to it: their provider picks their address.
+
+### Read-only workspaces
+
+`PUT /v1/workspaces/{id}/immutable` with `{"immutable": true}` (SDK `setWorkspaceImmutable`, MCP `workspace-files` action `immutable`) makes a workspace read-only for every writer: mounts answer `EROFS`, the files API 409. Reads, grep and checkpoints go on, and `false` lets writes in again. The workspace's status shows `immutable`.
 
 ## Checkpoints
 

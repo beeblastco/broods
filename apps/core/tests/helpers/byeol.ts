@@ -7,6 +7,8 @@ export interface FakeByeol {
   plain: Map<string, unknown>;
   /** `METHOD /v1/disks/...` of every request in order, a ranged read ending in its range. */
   requests: string[];
+  /** Each disk's immutable flag and outside-mount address list, as last set. */
+  access: Map<string, { immutable?: boolean; allowedIps?: string[] }>;
   stop: () => void;
 }
 
@@ -18,11 +20,12 @@ export function startFakeByeol(): FakeByeol {
   const disks = new Map<string, Map<string, Uint8Array>>();
   const plain = new Map<string, unknown>();
   const requests: string[] = [];
+  const access: FakeByeol["access"] = new Map();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: (request: Request): Promise<Response> =>
-      answer(request, disks, plain, requests),
+      answer(request, disks, plain, requests, access),
   });
   process.env.BYEOL_URL = server.url.href.replace(/\/$/, "");
   process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
@@ -33,6 +36,7 @@ export function startFakeByeol(): FakeByeol {
     disks: disks,
     plain: plain,
     requests: requests,
+    access: access,
     stop: (): void => {
       void server.stop(true);
     },
@@ -44,6 +48,7 @@ async function answer(
   disks: Map<string, Map<string, Uint8Array>>,
   plain: Map<string, unknown>,
   requests: string[],
+  access: FakeByeol["access"],
 ): Promise<Response> {
   const url = new URL(request.url);
   const method = request.method;
@@ -60,7 +65,11 @@ async function answer(
       if (body) plain.set(id, JSON.parse(body));
     }
     if (method === "DELETE") disks.delete(id);
-    if (method === "GET" && !files) return missing();
+    if ((method === "GET" || method === "PATCH") && !files) return missing();
+    if (method === "PATCH") {
+      const { immutable } = (await request.json()) as { immutable: boolean };
+      access.set(id, { ...access.get(id), immutable: immutable });
+    }
 
     return Response.json({
       bytes: [...(files?.values() ?? [])].reduce(
@@ -82,6 +91,14 @@ async function answer(
     name.startsWith(`${path}/`),
   );
   switch (`${method} ${route}`) {
+    case "PUT network": {
+      const { allowed_ips } = (await request.json()) as {
+        allowed_ips: string[];
+      };
+      access.set(id, { ...access.get(id), allowedIps: allowed_ips });
+
+      return Response.json({ allowed_ips: allowed_ips });
+    }
     case "PUT credentials":
       return plain.has(id) ? Response.json({}) : missing();
     case "PUT file":

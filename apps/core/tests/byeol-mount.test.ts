@@ -211,6 +211,7 @@ describe("byeol mount", () => {
       aud: "mount",
       sub: "sbx_1",
       root: "/projects/alpha",
+      anywhere: true,
     });
     expect(mount.script).toStartWith("m='/code'");
   });

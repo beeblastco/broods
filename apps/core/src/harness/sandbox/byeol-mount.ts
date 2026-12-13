@@ -107,11 +107,21 @@ export interface ByeolTokenClaims {
   account?: string;
   /** A directory of the disk; the mount sees it as its root and reaches nothing above. */
   root?: string;
+  /** The first mount takes the session `sub`; no other mount gets in with the token. */
+  once?: boolean;
+  /** Mounts from any address, past the disk's allowlist: a sandbox's provider picks its address. */
+  anywhere?: boolean;
 }
 
 /** A mount token sits readable beside its mount for 24 h; a files token lives one command. */
 export type ByeolTokenGrant =
-  | { aud: "mount"; sub?: string; root?: string }
+  | {
+      aud: "mount";
+      sub?: string;
+      root?: string;
+      once?: boolean;
+      anywhere?: boolean;
+    }
   | { aud: "files"; account: string; sub?: string };
 
 type ByeolTokenAudience = ByeolTokenGrant["aud"];
@@ -248,6 +258,7 @@ export async function byeolMount(
       aud: "mount",
       ...(sub ? { sub: sub } : {}),
       ...(root ? { root: root } : {}),
+      anywhere: true,
     },
     attribution,
     write,
@@ -349,6 +360,7 @@ export async function byeolMountTarget(
       aud: "mount",
       ...(sub ? { sub: sub } : {}),
       ...(root ? { root: root } : {}),
+      anywhere: true,
     },
     attribution,
   );
@@ -399,6 +411,8 @@ export function mintByeolToken(
     write: claims.write,
     ...(claims.sub ? { sub: claims.sub } : {}),
     ...(claims.root ? { root: claims.root } : {}),
+    ...(claims.once ? { once: true } : {}),
+    ...(claims.anywhere ? { anywhere: true } : {}),
     ...(claims.account ? { account: claims.account } : {}),
   });
   const body = `${tokenPrefix(secret)}${Buffer.from(json).toString("base64url")}`;

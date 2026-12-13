@@ -223,6 +223,10 @@ export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
   token: string;
   server: string;
   tls: boolean;
+  /** Only the first mount that uses it gets in. */
+  once?: boolean;
+  /** The networks the workspace's outside mounts dial from, set with this token. */
+  allowedIps?: string[];
 }
 
 export interface AgentSignup {
@@ -1761,7 +1765,15 @@ export class BroodsAccountClient {
    */
   async createWorkspaceMountToken(
     workspaceId: string,
-    options: { name?: string; readOnly?: boolean; ttlSeconds?: number } = {},
+    options: {
+      name?: string;
+      readOnly?: boolean;
+      ttlSeconds?: number;
+      /** Only the first mount that uses the token gets in. */
+      once?: boolean;
+      /** Sets the workspace's outside-mount address list (CIDRs or IPs); empty allows any. */
+      allowedIps?: string[];
+    } = {},
   ): Promise<CreatedWorkspaceMountToken> {
     const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens`;
     const created = await this.request<CreatedWorkspaceMountToken>(
@@ -1773,6 +1785,21 @@ export class BroodsAccountClient {
       throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
 
     return created;
+  }
+
+  /** Read-only for every writer (mounts, the file API, S3) until set back to false. */
+  async setWorkspaceImmutable(
+    workspaceId: string,
+    immutable: boolean,
+  ): Promise<{ immutable: boolean }> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/immutable`;
+    const result = await this.request<{ immutable: boolean }>("PUT", path, {
+      immutable: immutable,
+    });
+    if (!result)
+      throw new BroodsAccountApiError("PUT", path, 404, "Workspace not found");
+
+    return result;
   }
 
   async listWorkspaceMountTokens(

@@ -380,7 +380,7 @@ async function shellMounts(
       mount.workspace.config.storage,
       workspaceNamespace(accountId, mount.workspace.workspaceId),
       timeoutSeconds + MOUNT_AND_SAVE_SECONDS * 2,
-      { aud: "mount" },
+      { aud: "mount", anywhere: true },
       { accountId: accountId },
       !mount.readOnly,
     );

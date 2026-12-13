@@ -4144,6 +4144,45 @@ paths:
             description: "A workspace or the sandbox config does not exist; nothing was mounted",
           }
 
+  /v1/workspaces/{workspaceId}/immutable:
+    put:
+      tags: [Workspaces]
+      summary: Make a workspace read-only for every writer
+      description: "With `immutable: true` every writer ships what it holds and turns read-only: mounts answer `EROFS`, the files API 409, S3 `AccessDenied`. Reads, grep and checkpoints go on. `false` lets changes in again for mounts made from then on. The flag lives on the workspace's disk; `GET /v1/workspaces/{workspaceId}` shows it as `status.immutable`. A scoped key or role session needs `workspaces:write`."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: workspaceId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [immutable]
+              properties:
+                immutable: { type: boolean }
+      responses:
+        "200":
+          description: The flag now set
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  immutable: { type: boolean }
+        "400": { description: "`immutable` is not a boolean" }
+        "403": { description: The caller may not write this workspace }
+        "404": { description: No such workspace }
+        "503":
+          {
+            description: "This deployment's file server has no immutable disks",
+          }
+
   /v1/workspaces/{workspaceId}/mount-tokens:
     parameters:
       - {
@@ -4169,6 +4208,18 @@ paths:
                 name: { type: string }
                 readOnly: { type: boolean }
                 ttlSeconds: { type: integer, minimum: 1, maximum: 86400 }
+                once:
+                  {
+                    type: boolean,
+                    description: "Only the first mount that uses the token gets in; its reconnects keep working.",
+                  }
+                allowedIps:
+                  {
+                    type: array,
+                    maxItems: 100,
+                    items: { type: string },
+                    description: "Sets the networks (IPs or CIDRs) every outside mount of this workspace dials from; empty allows any. Without it the operator's `BYEOL_MOUNT_ALLOWED_IPS` applies, when set. Sandbox mounts are never held to it.",
+                  }
       responses:
         "201":
           description: The token, shown once

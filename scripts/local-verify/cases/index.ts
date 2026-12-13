@@ -79,6 +79,7 @@ import { sandboxEgress } from "./sandbox-egress.ts";
 import { sandboxInstances } from "./sandbox-instances.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
+import { workspaceAccess } from "./workspace-access.ts";
 import { workspaceGrep } from "./workspace-grep.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
 import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
@@ -160,6 +161,7 @@ export const verifyCases: readonly VerifyCase[] = [
   agentSignup,
   workspaceFilesApi,
   workspaceGrep,
+  workspaceAccess,
   workspaceStatus,
   workspaceDurability,
   countCaps,
