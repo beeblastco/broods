@@ -109,6 +109,7 @@ import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { useRemembered } from "@/app/hooks/useRemembered";
 import { toErrorMessage } from "@/app/lib/errors";
 import { observeResize } from "@/app/lib/observeResize";
+import { fadeBelow } from "@/app/lib/fadeBelow";
 import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
 
 interface Props {
@@ -1135,7 +1136,7 @@ export function TracingPanel({
                 selectedSpan && (
                   <div
                     key={selectedKey}
-                    className="min-h-0 flex-1 overflow-auto p-3 motion-panel"
+                    className="fade-block min-h-0 flex-1 overflow-auto p-3 motion-panel"
                   >
                     <SpanDetails span={selectedSpan} />
                   </div>
@@ -2830,7 +2831,7 @@ function TaskListPane({
     <div
       data-scroll-pane
       className={cn(
-        "fade-block max-h-72 shrink-0 scroll-pt-9.5 overflow-x-hidden [--fade-offset:--spacing(9.5)] overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
+        "fade-block max-h-72 shrink-0 overflow-x-hidden [--fade-offset:--spacing(9.5)] overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
         rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
       )}
     >
@@ -3206,7 +3207,10 @@ function TaskWaterfall({
                 <col className="w-19" />
                 <col className="w-(--timeline-width)" />
               </colgroup>
-              <thead className="sticky top-0 z-10 border-b border-border/60 bg-card/95">
+              <thead
+                ref={fadeBelow}
+                className="sticky top-0 z-10 border-b border-border/60 bg-card/95"
+              >
                 <tr className="text-left text-muted-foreground">
                   <th className="h-7.5 px-3 font-medium">Started</th>
                   <th className="h-7.5 px-3 font-medium">Span</th>

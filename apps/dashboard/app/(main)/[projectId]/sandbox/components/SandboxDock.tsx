@@ -337,7 +337,7 @@ function SessionBody({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-card p-3">
+    <div className="flex min-h-0 flex-1 flex-col fade-block overflow-auto bg-card p-3">
       {session.kind === "logs" ? (
         logId ? (
           <SandboxLogTail

@@ -17,6 +17,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       list.getByText("mail-intake 1", { exact: true }),
     ).toBeVisible();
 
+    await expect(list).not.toHaveCSS("mask-image", "none");
     await expect.poll(() => fades(list)).toEqual({ start: "0px", end: "24px" });
 
     await list.evaluate((pane) => pane.scrollTo(0, 200));
@@ -28,6 +29,31 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect.poll(() => fades(list)).toEqual({ start: "24px", end: "0px" });
   });
 }
+
+test("a table starts its top fade below its sticky header", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await answerObservabilitySocket(page, {
+    logs: Array.from({ length: 80 }, (_, index) => ({
+      ts: NOW_MS - index * 1_000,
+      level: "INFO" as const,
+      eventType: "agent.run",
+      message: `run ${index + 1}`,
+      service: "core",
+    })),
+  });
+  await page.goto("/ui-gallery?tab=monitoring");
+  const table = page.locator('[data-slot="resizable-panel"]').first();
+  await expect(table.locator("tbody tr").nth(5)).toBeVisible();
+  const head = await table
+    .locator("thead")
+    .evaluate((thead) => thead.getBoundingClientRect().height);
+
+  await table.evaluate((pane) => pane.scrollTo(0, 200));
+  await expect.poll(() => fades(table)).toEqual({ start: "24px", end: "24px" });
+  await expect(table).toHaveCSS("--fade-offset", `${head}px`);
+});
 
 async function fades(list: Locator): Promise<{ start: string; end: string }> {
   return list.evaluate((pane) => {
