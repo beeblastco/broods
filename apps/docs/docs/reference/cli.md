@@ -221,6 +221,7 @@ It also stores the stage's source (`broods/` text files, `package.json`, `bun.lo
 
 ```bash
 broods deploy [--prune] [--overwrite] [--rotate-key] [--region <region>] [--stage <name>]
+broods deploys [--json] [--stage <name>]
 ```
 
 | Flag           | Description                                                                      |
@@ -254,6 +255,31 @@ Nothing was deployed.
 - Not listed, because nothing records them against the stage: an edit made on the Architecture canvas to a sandbox or workspace that already existed, a connection drawn or removed there, an agent deleted through the API, and an API call made with a `broods login` token or a project key.
 
 The read is `GET /v1/account/projects/{project}/stages/{stage}/hand-changes`, and SDK callers use `BroodsSyncClient.handChanges`. The check lives in the CLI: `putManifest` itself never refuses for this.
+
+### Deploy history
+
+Every `deploy` is recorded on the stage: when, who, from where (a laptop, CI or the dashboard's Apply), the commit that was checked out, and what the deploy changed. `broods deploys` lists the last 50, newest first:
+
+```bash
+broods deploys [--json] [--stage <name>]
+```
+
+```text
+#3  failed    1 h ago     Bob     laptop  -         Add weekly digest cron
+    Cron job weekly-digest references unknown deployed agent: digest
+#2  live      3 h ago     ci-key  CI      4f70d21   Tighten triage prompt
+    changed agent triage (agent)
+#1  replaced  2 days ago  Ann     laptop  9c1e4ab+  Give support a browser sandbox
+    added sandbox browser
+```
+
+- `live` is the newest deploy that worked. A `failed` one was refused by the server and is listed with its error.
+- The commit, branch and its subject line come from `git` in the folder you deploy from. A `+` after the commit means there were uncommitted changes. Outside a git checkout they are left out.
+- What changed is the stage before the deploy compared with the stage after it, so a deploy that puts back something edited by hand lists that too. For a changed resource the top-level config keys that differ are named.
+- `dev` syncs are not deploys and are not listed.
+- After a deploy the CLI prints a link that opens the list on the dashboard's Architecture page. There, the history icon under the zoom buttons opens it, and picking a deploy shows the canvas as that deploy left it.
+
+The read is `GET /v1/account/projects/{project}/stages/{stage}/deploys`, SDK callers use `BroodsSyncClient.listDeploys`, and the MCP server has `list-deploys`. A sync is a deploy when its body carries `deploy`: pass it as the last argument of `putManifest`.
 
 ### Production region
 
@@ -518,7 +544,7 @@ claude mcp add broods -- broods mcp
 
 Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
-With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project.
+With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages`, `list-deploys` and `create-stage`. Creating a stage under a new project name creates the project.
 
 The server reads credentials from the environment once, at startup.
 

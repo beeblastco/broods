@@ -12,6 +12,8 @@ export type CanvasFramesValue = {
     | Readonly<Record<Id<"agentConfigs">, AgentCanvasBadge>>
     | undefined;
   canWrite: boolean;
+  /** "12m ago by Ann" for the newest deploy that changed this card's resource. */
+  deployLineOf?: (kind: string, name: string) => string | undefined;
   expandedMemberId: string | null;
   machineConnections: readonly MachineConnection[] | undefined;
   mcpServers: ReadonlyMap<string, StageMcpServer>;
@@ -21,6 +23,8 @@ export type CanvasFramesValue = {
     workspaceId: string,
     target: WorkspaceMountTarget,
   ) => void;
+  /** Opens the deploy list on the deploys that changed one resource. */
+  onOpenDeploys?: (resource: { kind: string; name: string }) => void;
   onRenameNode?: (nodeId: string, label: string) => void;
   /** Opens (an id) or closes (null) the inline name field on one card. */
   onRenaming?: (nodeId: string | null) => void;

@@ -84,8 +84,15 @@ export function BaseNode({
   showSideHandles?: boolean;
 }): React.JSX.Element {
   const scale = useStore(scaleSelector);
-  const { canWrite, onRenameNode, onRenaming, renamingNodeId } =
-    useCanvasFrames();
+  const {
+    canWrite,
+    deployLineOf,
+    onOpenDeploys,
+    onRenameNode,
+    onRenaming,
+    renamingNodeId,
+  } = useCanvasFrames();
+  const deployLine = deployLineOf?.(nodeType, data.label);
   const renaming = renamingNodeId === id;
 
   const sideHandlesConnectable = useSideHandlesConnectable(nodeType);
@@ -281,6 +288,18 @@ export function BaseNode({
                 </span>
               ))}
             </div>
+          )}
+          {deployLine && (
+            <button
+              type="button"
+              className="nodrag mt-1 block max-w-full cursor-pointer truncate text-2xs text-muted-foreground hover:text-foreground"
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenDeploys?.({ kind: nodeType, name: data.label });
+              }}
+            >
+              {deployLine}
+            </button>
           )}
         </div>
       </div>

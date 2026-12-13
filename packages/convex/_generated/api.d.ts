@@ -2216,6 +2216,21 @@ export declare const api: {
         }>;
       } | null
     >;
+    handChanges: FunctionReference<
+      "query",
+      "public",
+      { stageId: Id<"stages"> },
+      {
+        changes: Array<{
+          at: number;
+          by: string;
+          change: "added" | "changed" | "removed";
+          kind: "agent" | "sandbox" | "workspace";
+          name: string;
+        }>;
+        syncedAt: number;
+      } | null
+    >;
     list: FunctionReference<
       "query",
       "public",

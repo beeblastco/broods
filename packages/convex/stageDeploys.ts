@@ -7,7 +7,13 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { authKit } from "./auth";
+import { accountIdForProject } from "./model/auditEvents";
 import { canvasEdgeValidator, canvasNodeValidator } from "./model/canvasShapes";
+import {
+  handChangesForStage,
+  handChangesValidator,
+  type HandChanges,
+} from "./model/handChanges";
 import { getOwnedStage } from "./model/ownership/stage";
 import {
   STAGE_DEPLOY_ERROR_CHARS,
@@ -65,6 +71,28 @@ export const canvas = query({
       .unique();
 
     return row ? { nodes: row.nodes, edges: row.edges } : null;
+  },
+});
+
+/** What people changed in the stage since its last sync; null when it never synced. */
+export const handChanges = query({
+  args: { stageId: v.id("stages") },
+  returns: v.union(handChangesValidator, v.null()),
+  handler: async (ctx, { stageId }): Promise<HandChanges | null> => {
+    const user = await authKit.getAuthUser(ctx);
+    if (!user) throw new Error("User not found or not authenticated");
+    const stage = await getOwnedStage(ctx, user.id, stageId);
+    const accountId = stage
+      ? await accountIdForProject(ctx, stage.projectId)
+      : null;
+
+    return stage && accountId
+      ? await handChangesForStage(ctx, {
+          accountId: accountId,
+          projectId: stage.projectId,
+          stageId: stageId,
+        })
+      : null;
   },
 });
 
