@@ -11,6 +11,7 @@ import { OrgGeneralPanel } from "./components/OrgGeneralPanel";
 import {
   loadAllowanceUsage,
   loadApiAccessPanel,
+  loadBillingPanel,
   loadMembersPanel,
   loadOrgDangerPanel,
   loadOrgPoliciesPanel,
@@ -28,6 +29,7 @@ function FlushLoading(): React.JSX.Element {
 }
 
 const AllowanceUsage = lazyComponent(loadAllowanceUsage, ColumnLoading);
+const BillingPanel = lazyComponent(loadBillingPanel, ColumnLoading);
 const MembersPanel = lazyComponent(loadMembersPanel, FlushLoading);
 const RolesPanel = lazyComponent(loadRolesPanel, FlushLoading);
 const OrgPoliciesPanel = lazyComponent(loadOrgPoliciesPanel, FlushLoading);
@@ -53,10 +55,12 @@ export default function OrgSettingsPage(): React.JSX.Element {
     if (!org) return null;
     switch (tab.id) {
       case "general":
-        return <OrgGeneralPanel org={org} />;
+        return <OrgGeneralPanel key={org._id} org={org} />;
       case "usage":
         // Keyed so an org switch resets the held month.
         return <AllowanceUsage key={org._id} view={{ scope: "all" }} />;
+      case "billing":
+        return <BillingPanel key={org._id} basePath="/settings/org" />;
       case "api-access":
         return <ApiAccessPanel org={org} />;
       case "members":
@@ -70,7 +74,7 @@ export default function OrgSettingsPage(): React.JSX.Element {
       case "danger":
         return <OrgDangerPanel org={org} />;
       default:
-        return <OrgGeneralPanel org={org} />;
+        return <OrgGeneralPanel key={org._id} org={org} />;
     }
   };
 
