@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 20831,
+    "statements": 20875,
     "excluded": 620,
-    "verifiable": 20211,
-    "verified": 10671,
-    "byTwin": 9923,
+    "verifiable": 20255,
+    "verified": 10669,
+    "byTwin": 9921,
     "byReplay": 748,
-    "arms": 15170,
-    "armsVerified": 7685
+    "arms": 15202,
+    "armsVerified": 7687
   },
-  "twins": 1962,
+  "twins": 1961,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -1909,7 +1909,6 @@
     "packages/convex/model/sandboxRules.ts#assertWorkerLifecycle",
     "packages/convex/model/sandboxRules.ts#browserSandboxRefusal",
     "packages/convex/model/sandboxRules.ts#buildNormalizedConfig",
-    "packages/convex/model/sandboxRules.ts#normalizeCreateSandboxConfigInput",
     "packages/convex/model/sandboxRules.ts#normalizeNetwork",
     "packages/convex/model/sandboxRules.ts#normalizePersistentFields",
     "packages/convex/model/sandboxRules.ts#normalizeSandboxConfig",
@@ -1994,14 +1993,14 @@
       "branch arms"
     ],
     ["access", "2382", "143", "2239", "53.8%", "1188", "17", "897/1686"],
-    ["agent", "4153", "147", "4006", "48.0%", "1815", "108", "1400/2955"],
+    ["agent", "4179", "147", "4032", "47.7%", "1815", "108", "1400/2974"],
     ["channels", "3796", "2", "3794", "68.5%", "2436", "162", "1946/3154"],
     ["config", "626", "0", "626", "86.4%", "485", "56", "375/519"],
     ["hosted", "2331", "320", "2011", "44.8%", "758", "142", "587/1345"],
     ["runs", "1780", "8", "1772", "39.2%", "635", "59", "478/1243"],
-    ["sandbox", "5671", "0", "5671", "48.1%", "2551", "178", "1984/4236"],
+    ["sandbox", "5689", "0", "5689", "47.9%", "2549", "178", "1986/4249"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "20831", "620", "20211", "52.8%", "9923", "748", "7685/15170"]
+    ["all", "20875", "620", "20255", "52.7%", "9921", "748", "7687/15202"]
   ],
   "largestUnverified": [
     {
@@ -2601,6 +2600,10 @@
       "count": 17
     },
     {
+      "source": "packages/convex/model/planLimits.ts#assertRunningSandboxCap",
+      "count": 17
+    },
+    {
       "source": "apps/core/src/harness/integrations.ts#acceptChannelTurn",
       "count": 17
     },
@@ -2798,10 +2801,6 @@
     },
     {
       "source": "apps/cloudflare-worker/src/vfs-state.ts#decodeState",
-      "count": 14
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/byeol-mount.ts#withDrain",
       "count": 14
     }
   ]

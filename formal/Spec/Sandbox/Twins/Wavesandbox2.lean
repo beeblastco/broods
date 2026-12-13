@@ -233,6 +233,9 @@ private def workdirSizeResources (call : Json) : Json :=
     | "xsmall" => (toJson (0.5 : Float), 1024, 8)
     | "small" => (toJson (1 : Nat), 2048, 8)
     | "medium" => (toJson (2 : Nat), 4096, 16)
+    | "xlarge" => (toJson (8 : Nat), 16384, 64)
+    | "2xlarge" => (toJson (16 : Nat), 32768, 64)
+    | "4xlarge" => (toJson (32 : Nat), 65536, 64)
     | _ => (toJson (4 : Nat), 8192, 32)
   obj [("cpu", cpu), ("memoryMb", toJson memory), ("diskGb", toJson disk)]
 

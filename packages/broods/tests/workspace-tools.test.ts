@@ -153,7 +153,7 @@ function fakeWorkspace(seed: Record<string, string> = {}): {
     }),
     listWorkspaceFilesPage: async (
       _id,
-      options = {},
+      options,
     ): Promise<WorkspaceFilesPage> => {
       const prefix = options.prefix ?? "";
       const entries = new Map<string, boolean>();
@@ -184,7 +184,7 @@ function fakeWorkspace(seed: Record<string, string> = {}): {
       return text === undefined ? null : new Response(text);
     },
     writeWorkspaceFile: async (_id, path, body): Promise<void> => {
-      files.set(path, String(body));
+      files.set(path, await new Response(body).text());
     },
   };
 
