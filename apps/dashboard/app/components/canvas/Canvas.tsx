@@ -1794,10 +1794,11 @@ function CanvasInner({
       autoWiredAgentIds(
         nodes,
         nodes.filter((node) => node.type === "agent").map((node) => node.id),
-      ).map((id) => ({
-        id: id,
-        label: String(nodes.find((node) => node.id === id)?.data.label ?? id),
-      })),
+      ).map((id) => {
+        const label = nodes.find((node) => node.id === id)?.data.label;
+
+        return { id: id, label: typeof label === "string" ? label : id };
+      }),
     [nodes],
   );
   const sidePanelWanted = useEverTrue(selectedNode !== null);
