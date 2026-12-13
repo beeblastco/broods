@@ -4444,7 +4444,11 @@ export declare const internal: {
         "mutation",
         "internal",
         { accountId: Id<"accounts">; agentId: string },
-        null
+        null | {
+          managedBy?: string;
+          projectId: Id<"projects">;
+          stageId: Id<"stages">;
+        }
       >;
       scopes: FunctionReference<
         "query",

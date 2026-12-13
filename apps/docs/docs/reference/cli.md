@@ -252,7 +252,7 @@ Nothing was deployed.
 - `dev` does not check. It syncs on every save.
 - Deploy also stops when it cannot read every change: the last deploy is older than the account keeps its audit records (90 days by default), or the account wrote more than 5,000 agent, sandbox and workspace records since. `--overwrite` goes ahead.
 - The list starts at the stage's last sync of any kind, a `dev` sync or a dashboard Apply included. The copy of the repo Broods stores after a GitHub deploy does not restart it. Apply itself always goes ahead: its change is the one you just approved in the dashboard.
-- Not listed, because nothing records them against the stage: an edit made on the Architecture canvas to a sandbox or workspace that already existed, a connection drawn or removed there, an agent deleted through the API, and an API call made with a `broods login` token or a project key.
+- Not listed, because nothing records them against the stage: an edit made on the Architecture canvas to a sandbox or workspace that already existed, a connection drawn or removed there, and an API call made with a `broods login` token or a project key.
 
 The read is `GET /v1/account/projects/{project}/stages/{stage}/hand-changes`, and SDK callers use `BroodsSyncClient.handChanges`. The check lives in the CLI: `putManifest` itself never refuses for this.
 

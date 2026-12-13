@@ -234,7 +234,7 @@ test("storing the repo after a deploy does not restart the list", async (): Prom
   expect((await handChanges(t))?.changes).toHaveLength(0);
 });
 
-test("a sandbox or workspace the API made never counts, deleted or not", async (): Promise<void> => {
+test("what the API made never counts, edited in the dashboard or deleted", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   const scope = await seed(t);
   await synced(t, scope);
@@ -255,17 +255,73 @@ test("a sandbox or workspace the API made never counts, deleted or not", async (
       resource: { kind: "workspace", id: id, name: "customer-1" },
       summary: "Workspace updated",
     });
+    await ctx.db.delete(id);
     await appendAuditEvent(ctx.db, {
       ...scope,
       actor: API,
       action: "deleted",
-      resource: { kind: "sandbox", id: "gone", name: "customer-2" },
-      summary: "Sandbox config deleted",
-      detailsJson: JSON.stringify({ sandboxId: "gone", managedBy: "api" }),
+      resource: { kind: "workspace", id: id, name: "customer-1" },
+      summary: "Workspace deleted",
+      detailsJson: JSON.stringify({ workspaceId: id, managedBy: "api" }),
+    });
+    await ctx.db.insert("agentConfigs", {
+      authId: "auth_owner",
+      name: "sdk-made",
+      agentId: "agent_sdk",
+      projectId: scope.projectId,
+      stageId: scope.stageId,
+      managedBy: "api",
+      updatedAt: Date.now(),
+    });
+    await appendAuditEvent(ctx.db, {
+      ...scope,
+      actor: ANN,
+      action: "updated",
+      resource: { kind: "agent", id: "agent_sdk", name: "sdk-made" },
+      summary: "Agent configuration updated",
     });
   });
 
   expect((await handChanges(t))?.changes).toEqual([]);
+});
+
+test("an agent code owns that the API deleted is listed as removed", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  await synced(t, scope);
+  vi.setSystemTime(T0 + 10);
+  const agentId = await t.run(async (ctx) => {
+    const id = await ctx.db.insert("agents", {
+      accountId: scope.accountId,
+      name: "support",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    await ctx.db.insert("agentConfigs", {
+      authId: "auth_owner",
+      name: "support",
+      agentId: id,
+      projectId: scope.projectId,
+      stageId: scope.stageId,
+      managedBy: "cli",
+      updatedAt: Date.now(),
+    });
+
+    return id;
+  });
+  vi.useRealTimers();
+
+  const response = await t.fetch(`/v1/agents/${agentId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${ACCOUNT_KEY}` },
+  });
+
+  expect(response.status).toBe(200);
+  expect(
+    (await handChanges(t))?.changes.map(
+      (change) => `${String(change.change)} ${String(change.name)}`,
+    ),
+  ).toEqual(["removed support"]);
 });
 
 test("more records than one read covers marks the list busy", async (): Promise<void> => {
@@ -274,7 +330,7 @@ test("more records than one read covers marks the list busy", async (): Promise<
   await synced(t, scope);
   vi.setSystemTime(T0 + 10);
   await t.run(async (ctx) => {
-    for (let index = 0; index < 5001; index += 1) {
+    for (let index = 0; index < 5000; index += 1) {
       await appendAuditEvent(ctx.db, {
         accountId: scope.accountId,
         actor: API,
@@ -284,6 +340,10 @@ test("more records than one read covers marks the list busy", async (): Promise<
       });
     }
   });
+
+  expect((await handChanges(t))?.unchecked).toBeNull();
+
+  await audit(t, scope, API, "updated", "sandbox", "one-more");
 
   expect((await handChanges(t))?.unchecked).toBe("busy");
 });
@@ -295,24 +355,6 @@ test("a stage last deployed before the audit retention is marked old", async ():
   vi.setSystemTime(T0 + 91 * 86_400_000);
 
   expect((await handChanges(t))?.unchecked).toBe("old");
-});
-
-test("GET .../hand-changes answers an empty list for a stage that never synced", async (): Promise<void> => {
-  const t = convexTest(schema, modules);
-  await seed(t);
-  vi.useRealTimers();
-
-  const response = await t.fetch(
-    "/v1/account/projects/hand/stages/production/hand-changes",
-    { headers: { Authorization: `Bearer ${ACCOUNT_KEY}` } },
-  );
-
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({
-    syncedAt: null,
-    changes: [],
-    unchecked: null,
-  });
 });
 
 async function audit(

@@ -144,7 +144,7 @@ export const recordSync = internalMutation({
   args: {
     stageId: v.id("stages"),
     manifestHash: v.string(),
-    // False for a source stored after the upload: the stage's last sync time stays the upload's.
+    // False for a source stored after the upload: the stage's sync record stays the upload's.
     uploaded: v.boolean(),
     source: v.optional(
       v.object({
@@ -167,10 +167,10 @@ export const recordSync = internalMutation({
       .query("stageSyncs")
       .withIndex("by_stageId", (q) => q.eq("stageId", stageId))
       .unique();
-    if (sync)
+    if (sync && uploaded)
       await ctx.db.patch(sync._id, {
         manifestHash: manifestHash,
-        ...(uploaded ? { syncedAt: now } : {}),
+        syncedAt: now,
       });
     const newest = await latestRow(ctx, stageId);
     if (!source) return newest?.revision ?? null;
