@@ -2338,6 +2338,14 @@ paths:
                           type: array
                           description: "Allowed CIDR ranges when mode is restricted and the provider supports CIDR rules."
                           items: { type: string }
+                        denyDomains:
+                          type: array
+                          description: "Domains never reached, `example.com` or `*.example.com` (subdomains only, never the apex). A deny entry wins over an allow entry. The sandbox provider takes them with mode allow-all; every other provider refuses them."
+                          items: { type: string }
+                        denyCidrs:
+                          type: array
+                          description: "IP addresses or CIDR ranges never reached; they win over allow entries. The sandbox provider takes them with mode allow-all, vercel with allow-all or restricted; every other provider refuses them. On sandbox, allow-all also never reaches cloud metadata (169.254.0.0/16) or a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10), except the workspace file server's own address."
+                          items: { type: string }
                     permissionMode: { type: string, enum: [edit, ask, bypass] }
                     size:
                       {
@@ -2399,6 +2407,13 @@ paths:
                           {
                             type: integer,
                             description: "hard-expiry backstop from creation (default 7 days)",
+                          }
+                        onTimeout:
+                          {
+                            type: string,
+                            enum: [suspend, terminate],
+                            default: suspend,
+                            description: "What an instance idle for idleTimeoutSeconds becomes. `terminate` deletes it and its disk at the next sandbox sweep (SANDBOX_SWEEP_INTERVAL_SECONDS, hourly by default) and removes its instance row; `POST /v1/sandboxes/{sandboxId}/timeout` restarts the countdown.",
                           }
                     onCreate:
                       type: array
@@ -2848,6 +2863,274 @@ paths:
             description: Reservation does not belong to this account or sandbox config,
           }
         "409": { description: Provider does not support status refresh }
+
+  /v1/sandboxes/{sandboxId}/stop:
+    post:
+      tags: [Sandboxes]
+      summary: Stop sandbox instance
+      description: "Shuts the instance down: memory and every process are dropped, the root disk is kept, and nothing runs until `start` or the next command. Mounted workspaces drain first. daytona and vercel only; sandbox (workdir) keeps memory on suspend and has no cold stop, so it answers 409, as every other provider does."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey]
+              properties:
+                reservationKey: { type: string }
+      responses:
+        "200":
+          description: "`stopped`"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+        "403":
+          {
+            description: Reservation does not belong to this account or sandbox config,
+          }
+        "409": { description: "Provider has no cold stop" }
+
+  /v1/sandboxes/{sandboxId}/start:
+    post:
+      tags: [Sandboxes]
+      summary: Start sandbox instance
+      description: "Boots a stopped instance again from its kept disk, with no memory or processes from before. daytona and vercel only."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey]
+              properties:
+                reservationKey: { type: string }
+      responses:
+        "200":
+          description: "`running`"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+        "403":
+          {
+            description: Reservation does not belong to this account or sandbox config,
+          }
+        "402":
+          {
+            description: "The account has reached one of its monthly resource caps (`budget_exhausted`)",
+          }
+        "409": { description: "Provider has no cold stop" }
+
+  /v1/sandboxes/{sandboxId}/fork:
+    post:
+      tags: [Sandboxes]
+      summary: Fork sandbox instance
+      description: "Copies the instance into a new instance of the same sandbox config under `forkKey` (default `<reservationKey>-fork-<8 characters>`). Its root disk starts as the source's and the two change apart from then on; the source keeps running and can be terminated while forks live. Mounted workspaces drain first and each instance mounts again on its next command: a workspace lives on its own disk, not the instance's, so both see the same workspace files (fork the workspace from a checkpoint to give the fork its own). sandbox (workdir, memory included) and daytona (memory included while running) only; every other provider answers 409. The fork counts toward the running-sandbox cap."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey]
+              properties:
+                reservationKey: { type: string }
+                forkKey: { type: string, maxLength: 200 }
+      responses:
+        "200":
+          description: The fork
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [running] }
+                  reservationKey: { type: string }
+                  externalId: { type: string }
+        "403":
+          {
+            description: Reservation does not belong to this account or sandbox config,
+          }
+        "400":
+          {
+            description: "`forkKey` equals `reservationKey` or is longer than 200 characters",
+          }
+        "402":
+          {
+            description: "The account has reached one of its monthly resource caps (`budget_exhausted`)",
+          }
+        "409":
+          {
+            description: "Provider does not fork, or `forkKey` already names an instance",
+          }
+
+  /v1/sandboxes/{sandboxId}/timeout:
+    post:
+      tags: [Sandboxes]
+      summary: Reset sandbox idle timeout
+      description: "Restarts the instance's idle countdown from now, on the provider (daytona's idle timer, vercel's session timeout, a no-op command on sandbox) and on its instance row, and pushes back its termination when the config sets `lifecycle.onTimeout: terminate`. A suspended or stopped instance's countdown starts at its next use."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey]
+              properties:
+                reservationKey: { type: string }
+      responses:
+        "200":
+          description: The idle window that now runs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  idleTimeoutSeconds: { type: integer }
+        "403":
+          {
+            description: Reservation does not belong to this account or sandbox config,
+          }
+
+  /v1/sandboxes/{sandboxId}/network:
+    post:
+      tags: [Sandboxes]
+      summary: Apply network policy to a running instance
+      description: "Puts the sandbox config's current `network` (change it first with `PATCH /v1/sandboxes/{sandboxId}`) on the running instance. New connections follow it; open ones stay. daytona and vercel only; sandbox (workdir) and lambda apply a changed policy when the instance is next created, and every other provider answers 409."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey]
+              properties:
+                reservationKey: { type: string }
+      responses:
+        "200":
+          description: The policy now on the instance
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  network: { type: [object, "null"] }
+        "403":
+          {
+            description: Reservation does not belong to this account or sandbox config,
+          }
+        "409":
+          { description: "Provider cannot change a running instance's network" }
+
+  /v1/sandboxes/{sandboxId}/files:
+    parameters:
+      - { name: sandboxId, in: path, required: true, schema: { type: string } }
+      - {
+          name: reservationKey,
+          in: query,
+          required: true,
+          schema: { type: string },
+        }
+      - {
+          name: path,
+          in: query,
+          required: true,
+          description: "Absolute path in the instance, without NUL or newline",
+          schema: { type: string },
+        }
+    get:
+      tags: [Sandboxes]
+      summary: Download a file from a sandbox instance
+      description: "Answers the file's bytes, up to 32 MiB. Reads with the provider's file API on sandbox (workdir), and through bash commands in chunks on every other provider that runs commands. A scoped key or role session needs `sandboxes:read` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: The bytes
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { description: "`path` is not absolute" }
+        "403":
+          {
+            description: Reservation does not belong to this account or sandbox config,
+          }
+        "404": { description: No file at that path }
+    put:
+      tags: [Sandboxes]
+      summary: Upload a file into a sandbox instance
+      description: "Writes the body as the whole file, up to 32 MiB, making parent directories and replacing a file already there in one step. A scoped key or role session needs `sandboxes:write` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Written
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  bytes: { type: integer }
+        "400":
+          { description: "`path` is not absolute, or the body is past 32 MiB" }
+        "402":
+          {
+            description: "The account has reached one of its monthly resource caps (`budget_exhausted`)",
+          }
+        "403":
+          {
+            description: Reservation does not belong to this account or sandbox config,
+          }
+        "413": { description: The body is past 32 MiB }
 
   /v1/sandboxes/{sandboxId}/terminal:
     post:
@@ -3348,6 +3631,97 @@ paths:
           {
             description: "Neither `path` nor `paths`, or more than 2,000 paths",
           }
+
+  /v1/workspaces/{workspaceId}/grep:
+    post:
+      tags: [Workspaces]
+      summary: Search a workspace's files
+      description: "Searches the files on the workspace's file server, next to the data, with a ripgrep regex; no sandbox runs, so a read-only workspace can be searched. Recursive from `directory` (default the root) unless `recursive` is false. An isolated folder is searched when `directory` is inside it. Paths in the answer are relative to the workspace root. A scoped key or role session needs `workspaces:read`; a `broods login` works too. A workspace in its own bucket is searched the same way."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: workspaceId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pattern]
+              properties:
+                pattern:
+                  {
+                    type: string,
+                    description: "ripgrep regex; a newline separates alternatives unless multiline",
+                  }
+                directory: { type: string }
+                recursive: { type: boolean, default: true }
+                ignoreCase: { type: boolean }
+                multiline: { type: boolean }
+                globs:
+                  {
+                    type: array,
+                    maxItems: 32,
+                    items: { type: string },
+                    description: "rg -g globs; a leading ! excludes, the last match wins",
+                  }
+                types: { type: array, maxItems: 32, items: { type: string } }
+                typesNot: { type: array, maxItems: 32, items: { type: string } }
+                contextBefore: { type: integer, minimum: 0, maximum: 10 }
+                contextAfter: { type: integer, minimum: 0, maximum: 10 }
+                maxResults:
+                  { type: integer, minimum: 1, maximum: 10000, default: 1000 }
+                maxDurationSeconds:
+                  { type: integer, minimum: 1, maximum: 30, default: 30 }
+                concurrency: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: The matches
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  matches:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        line: { type: integer }
+                        endLine: { type: integer }
+                        text: { type: string }
+                  groups:
+                    type: array
+                    description: Context lines around matches, when asked for
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        lines:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              line: { type: integer }
+                              text: { type: string }
+                              match: { type: boolean }
+                  stoppedReason:
+                    {
+                      type: string,
+                      enum: [completed, max_results, deadline, incomplete],
+                    }
+                  filesScanned: { type: integer }
+                  filesSkipped: { type: integer }
+                  durationMs: { type: integer }
+        "400": { description: "A bad pattern, glob, type or limit" }
+        "403": { description: The caller may not read this workspace }
+        "404": { description: No such workspace or directory }
+        "503": { description: "This deployment's file server has no grep" }
 
   /v1/workspaces/{workspaceId}/file:
     parameters:
@@ -6270,6 +6644,12 @@ components:
               sandbox:
                 type: [string, "null"]
                 description: Optional per-workspace sandbox. A sandbox id overrides the agent's first sandbox for this workspace (and its permissionMode); it must not be a later entry of `sandboxes`. `null` forces this workspace read-only even when the agent has a first sandbox. Omitted => inherit the agent's first sandbox; with no effective sandbox the workspace is read-only (read/glob served directly from the file server).
+              path:
+                type: string
+                description: "Absolute path the sandbox mounts this workspace at, in place of the provider's workspace root. No whitespace, control characters, empty, `.` or `..` parts or trailing `/`; not `/` and not in /bin, /boot, /dev, /etc, /lib, /lib64, /opt, /proc, /run, /sbin, /sys, /usr or /var; it may not overlap another workspace's path. A lambda MicroVM mounts where its image does and refuses it."
+              subdirectory:
+                type: string
+                description: "A directory of the workspace the sandbox mounts as its root. The mount token is confined to it, so the sandbox reaches nothing above it. Only a mounted sandbox confines it: an attach core reads (read-only, worker, cloudflare) refuses it, and so do the memory tools. Needs a Byeol server with confined tokens."
         session:
           $ref: "#/components/schemas/SessionConfig"
         tools:

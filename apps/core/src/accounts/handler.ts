@@ -15,8 +15,15 @@ import { createSandboxExecutor } from "../harness/sandbox/index.ts";
 import { recheckMachine } from "../harness/sandbox/machine-executor.ts";
 import type { SandboxExecutor } from "../harness/sandbox/types.ts";
 import {
+  downloadSandboxFile,
+  MAX_SANDBOX_FILE_BYTES,
+  sandboxFilePath,
+  uploadSandboxFile,
+} from "../harness/sandbox/file-transfer.ts";
+import {
   deleteSandboxInstance,
   getSandboxExternalId,
+  saveSandboxInstance,
 } from "../harness/sandbox/instance-store.ts";
 import {
   MICROVM_SHELL_AUTH_HEADER,
@@ -54,10 +61,10 @@ import {
 } from "../shared/domain/accounts.ts";
 import type {
   SandboxConfig,
-  SandboxConfigRecord,
   SandboxProvider,
 } from "../shared/domain/sandbox-config.ts";
 import { requireSecretsEnv } from "../shared/env.ts";
+import type { SandboxControlPlane } from "../shared/sandbox-sizes.ts";
 import {
   errorResponse,
   jsonResponse,
@@ -69,7 +76,10 @@ import {
 import { logDebug, logError, logWarn } from "../shared/log.ts";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { runWithObservabilityScope } from "../shared/otel.ts";
-import { workspaceSandboxLimits } from "../shared/sandbox.ts";
+import {
+  resolveSandboxLifecycle,
+  workspaceSandboxLimits,
+} from "../shared/sandbox.ts";
 import { getStorage } from "../shared/storage.ts";
 import {
   runsOnOwnCredentials,
@@ -100,12 +110,18 @@ import {
 } from "./cleanup.ts";
 
 const SANDBOX_LIFECYCLE_ROUTE =
-  /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal)$/;
-const COMPUTE_ACTIONS: ReadonlySet<SandboxLifecycleAction> = new Set([
+  /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal|stop|start|fork|timeout|network)$/;
+const SANDBOX_FILES_ROUTE = /^\/v1\/sandboxes\/([^/]+)\/files$/;
+const COMPUTE_ACTIONS: ReadonlySet<SandboxAuditAction> = new Set([
+  "download",
   "exec",
+  "fork",
   "resume",
+  "start",
   "terminal",
+  "upload",
 ]);
+const MAX_RESERVATION_KEY_LENGTH = 200;
 
 type SandboxLifecycleAction =
   | "suspend"
@@ -114,7 +130,14 @@ type SandboxLifecycleAction =
   | "snapshot"
   | "refresh"
   | "exec"
-  | "terminal";
+  | "terminal"
+  | "stop"
+  | "start"
+  | "fork"
+  | "timeout"
+  | "network";
+
+type SandboxAuditAction = SandboxLifecycleAction | "upload" | "download";
 
 interface SandboxAuditDetails {
   durationMs?: number;
@@ -132,6 +155,7 @@ interface SandboxLifecycleContext {
   ) => Promise<void>;
   body: Record<string, unknown>;
   config: SandboxConfig;
+  controlPlane: SandboxControlPlane;
   executor: SandboxExecutor;
   name: string;
   provider: SandboxProvider;
@@ -302,19 +326,122 @@ async function handleSandboxLifecycleRoute(
   action: SandboxLifecycleAction,
   request: CoreRequest,
 ): Promise<Response> {
-  const accountId =
-    auth.kind === "role"
-      ? auth.account.accountId
-      : requireAccountAuth(auth, { allowServiceToken: true }).accountId;
   if (method !== "POST") {
+    requireRouteAccount(auth);
+
     return methodNotAllowed(["POST"]);
   }
+  const context = await sandboxLifecycleContext(
+    auth,
+    method,
+    rawSandboxId,
+    action,
+    parseOr(configObject, parseJsonBody(request), {}),
+  );
+  if (context instanceof Response) return context;
+  if (action === "exec") return execSandbox(context);
+  if (action === "fork") return forkSandbox(context);
+  if (action === "network") return applySandboxNetwork(context);
+  if (action === "refresh") return refreshSandboxStatus(context);
+  if (action === "resume") return suspendOrResumeSandbox(context, "resume");
+  if (action === "snapshot") return snapshotSandbox(context);
+  if (action === "start" || action === "stop")
+    return stopOrStartSandbox(context, action);
+  if (action === "suspend") return suspendOrResumeSandbox(context, "suspend");
+  if (action === "terminal") return openSandboxTerminal(context);
+  if (action === "timeout") return resetSandboxTimeout(context);
+
+  return terminateSandbox(context);
+}
+
+// Bytes in and out of one reservation, streamed past the text body every other verb takes.
+export async function handleSandboxFilesRequest(
+  request: Request,
+): Promise<Response> {
+  try {
+    const url = new URL(request.url);
+    const [, rawSandboxId = ""] = SANDBOX_FILES_ROUTE.exec(url.pathname) ?? [];
+    const headers: Record<string, string> = {};
+    request.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    const auth =
+      (await resolveBearerAuth(headers)) ??
+      (await resolveCliLoginAuth(headers.authorization, request.method));
+    if (auth instanceof Response) return auth;
+    if (!auth) return errorResponse(401, "Unauthorized");
+    if (request.method !== "GET" && request.method !== "PUT")
+      return methodNotAllowed(["GET", "PUT"]);
+    const upload = request.method === "PUT";
+    const path = sandboxFilePath(url.searchParams.get("path"));
+    const context = await sandboxLifecycleContext(
+      auth,
+      upload ? "POST" : "GET",
+      rawSandboxId,
+      upload ? "upload" : "download",
+      { reservationKey: url.searchParams.get("reservationKey") },
+    );
+    if (context instanceof Response) return context;
+    const ref = { reservationKey: context.reservationKey, path: path };
+    if (upload) {
+      if (
+        Number(request.headers.get("content-length")) > MAX_SANDBOX_FILE_BYTES
+      )
+        return errorResponse(
+          413,
+          `A sandbox file transfer takes up to ${MAX_SANDBOX_FILE_BYTES / 1024 / 1024} MiB`,
+        );
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      await auditedSandboxCall(context, () =>
+        uploadSandboxFile(context.executor, ref, bytes),
+      );
+      await context.audit("ok", { status: "running" });
+
+      return jsonResponse(200, { path: path, bytes: bytes.byteLength });
+    }
+    const bytes = await auditedSandboxCall(context, () =>
+      downloadSandboxFile(context.executor, context.provider, ref),
+    );
+    if (!bytes) {
+      await context.audit("error", { errorMessage: "no such file" });
+
+      return errorResponse(404, `No file at ${path}`);
+    }
+    await context.audit("ok", { status: "running" });
+
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (err) {
+    if (!clientErrorData(err))
+      logError("Sandbox file call failed", { error: errorText(err) });
+
+    return errorResponseForError(err);
+  }
+}
+
+export function routesToSandboxFiles(pathname: string): boolean {
+  return SANDBOX_FILES_ROUTE.test(pathname);
+}
+
+// The role is judged before any 404, so the status never reveals ids it may not act on.
+async function sandboxLifecycleContext(
+  auth: AuthContext,
+  method: string,
+  rawSandboxId: string,
+  action: SandboxAuditAction,
+  body: Record<string, unknown>,
+): Promise<SandboxLifecycleContext | Response> {
+  const accountId = requireRouteAccount(auth);
   const sandboxId = decodeURIComponent(rawSandboxId);
   const record = await getStorage().sandboxConfigs.getById(
     accountId,
     sandboxId,
   );
-  // Judge the role before any 404, so the status never reveals ids it may not act on.
   const denial =
     auth.kind === "role"
       ? roleDenial(rolePrincipal(auth.role), method, {
@@ -328,25 +455,11 @@ async function handleSandboxLifecycleRoute(
   if (!record) {
     return errorResponse(404, "Sandbox not found");
   }
-
-  return await handleSandboxLifecycle(auth, accountId, record, action, request);
-}
-
-async function handleSandboxLifecycle(
-  auth: AuthContext,
-  accountId: string,
-  record: SandboxConfigRecord,
-  action: SandboxLifecycleAction,
-  request: CoreRequest,
-): Promise<Response> {
-  const sandboxId = record.sandboxId;
   // Terminate boots nothing, so it still tears down a sandbox an old config made.
   if (action !== "terminate") {
     const refusal = retiredOptionsRefusal(accountId, sandboxId, record.config);
     if (refusal) return refusal;
   }
-
-  const body = parseOr(configObject, parseJsonBody(request), {});
   const reservationKey =
     typeof body.reservationKey === "string" ? body.reservationKey.trim() : "";
   if (!reservationKey) {
@@ -361,7 +474,6 @@ async function handleSandboxLifecycle(
       "reservationKey does not belong to this account or sandbox config",
     );
   }
-
   if (COMPUTE_ACTIONS.has(action) && !runsOnOwnCredentials(record.config)) {
     try {
       await assertSandboxBudget(accountId);
@@ -371,9 +483,10 @@ async function handleSandboxLifecycle(
       return planRefusalResponse({ kind: "budget", message: err.message });
     }
   }
-
   const actor = sandboxAuditActor(auth, body.actor);
-  const context: SandboxLifecycleContext = {
+  const controlPlane = sandboxControlPlane(accountId, record);
+
+  return {
     accountId: accountId,
     audit: async (result, details = {}): Promise<void> => {
       await recordSandboxAuditEvent({
@@ -389,25 +502,24 @@ async function handleSandboxLifecycle(
     },
     body: body,
     config: record.config,
+    controlPlane: controlPlane,
     name: record.name,
     // Names the record's stage, so a machine created here may boot the record's own snapshot.
     executor: createSandboxExecutor({
       ...record.config,
-      controlPlane: sandboxControlPlane(accountId, record),
+      controlPlane: controlPlane,
     }),
     provider: record.config.provider,
     ref: { reservationKey: reservationKey },
     reservationKey: reservationKey,
     scope: sandboxScope(record),
   };
-  if (action === "exec") return execSandbox(context);
-  if (action === "refresh") return refreshSandboxStatus(context);
-  if (action === "resume") return suspendOrResumeSandbox(context, "resume");
-  if (action === "snapshot") return snapshotSandbox(context);
-  if (action === "suspend") return suspendOrResumeSandbox(context, "suspend");
-  if (action === "terminal") return openSandboxTerminal(context);
+}
 
-  return terminateSandbox(context);
+function requireRouteAccount(auth: AuthContext): string {
+  return auth.kind === "role"
+    ? auth.account.accountId
+    : requireAccountAuth(auth, { allowServiceToken: true }).accountId;
 }
 
 async function auditedSandboxCall<T>(
@@ -477,6 +589,109 @@ async function execSandbox(
     durationMs: result.durationMs,
     truncated: result.truncated === true,
     provider: result.provider,
+  });
+}
+
+async function applySandboxNetwork(
+  context: SandboxLifecycleContext,
+): Promise<Response> {
+  if (!context.executor.applyNetwork)
+    return unsupportedSandboxAction(context, "a live network update");
+  await auditedSandboxCall(context, async () => {
+    await context.executor.applyNetwork?.(context.ref);
+  });
+  await context.audit("ok", { status: "running" });
+
+  return jsonResponse(200, { network: context.config.network ?? null });
+}
+
+// The fork is a new instance of the same sandbox config under its own reservation key.
+async function forkSandbox(
+  context: SandboxLifecycleContext,
+): Promise<Response> {
+  if (!context.executor.fork) return unsupportedSandboxAction(context, "fork");
+  const asked =
+    typeof context.body.forkKey === "string" ? context.body.forkKey.trim() : "";
+  const forkKey =
+    asked ||
+    `${context.reservationKey.slice(0, MAX_RESERVATION_KEY_LENGTH - 14)}-fork-${crypto.randomUUID().slice(0, 8)}`;
+  if (
+    forkKey.length > MAX_RESERVATION_KEY_LENGTH ||
+    forkKey === context.reservationKey
+  ) {
+    await context.audit("error", { errorMessage: "invalid forkKey" });
+
+    return errorResponse(
+      400,
+      `forkKey must differ from reservationKey and be at most ${MAX_RESERVATION_KEY_LENGTH} characters`,
+    );
+  }
+  const fork = await auditedSandboxCall(context, async () =>
+    context.executor.fork!({
+      reservationKey: context.reservationKey,
+      forkKey: forkKey,
+    }),
+  );
+  await context.audit("ok", { status: "running" });
+
+  return jsonResponse(200, {
+    status: "running",
+    reservationKey: fork.reservationKey,
+    externalId: fork.externalId,
+  });
+}
+
+// The registry row's idle clock restarts too, which the onTimeout sweep reads.
+async function resetSandboxTimeout(
+  context: SandboxLifecycleContext,
+): Promise<Response> {
+  await auditedSandboxCall(context, async () => {
+    await context.executor.keepAlive?.(context.ref);
+  });
+  const ttl = context.controlPlane.releaseAfterIdleSeconds;
+  const externalId = await getSandboxExternalId(
+    context.provider,
+    context.reservationKey,
+  );
+  if (ttl && externalId)
+    await saveSandboxInstance(
+      context.provider,
+      context.reservationKey,
+      externalId,
+      context.accountId,
+      ttl,
+    );
+  await queueMirrorStatus(context, "running", { onlyFrom: "running" });
+  await context.audit("ok", {});
+
+  return jsonResponse(200, {
+    idleTimeoutSeconds: resolveSandboxLifecycle(context.config.lifecycle)
+      .idleTimeoutSeconds,
+  });
+}
+
+async function stopOrStartSandbox(
+  context: SandboxLifecycleContext,
+  action: "stop" | "start",
+): Promise<Response> {
+  if (!context.executor[action]) {
+    return unsupportedSandboxAction(
+      context,
+      action === "stop"
+        ? "stop (a cold stop that keeps the disk and drops memory)"
+        : "start",
+    );
+  }
+  await auditedSandboxCall(context, async () => {
+    if (action === "stop") await context.executor.stop?.(context.ref);
+    else await context.executor.start?.(context.ref);
+  });
+  const status = action === "stop" ? "suspended" : "running";
+  await queueMirrorStatus(context, status);
+  await context.audit("ok", { status: status });
+
+  return jsonResponse(200, {
+    status: action === "stop" ? "stopped" : "running",
   });
 }
 
@@ -727,7 +942,7 @@ async function terminateSandbox(
 async function queueMirrorStatus(
   context: SandboxLifecycleContext,
   status: SandboxInstanceStatus,
-  options?: { observed?: boolean; errorMessage?: string },
+  options?: Parameters<typeof setSandboxInstanceStatus>[3],
 ): Promise<boolean> {
   let changed = false;
   await queueMirrorWrite(context.accountId, context.reservationKey, {

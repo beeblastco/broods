@@ -62,6 +62,7 @@ import {
   meterEphemeralSandbox,
   sandboxNamePrefix,
   sandboxReservationKey,
+  requiredWorkspacePath,
   shellQuote,
   truncateText,
   workspacePath,
@@ -256,6 +257,43 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     ).catch(() => {});
   }
 
+  // Keeps the Byeol host reachable, since a command of this session may mount a workspace.
+  async applyNetwork(request: SandboxReservationRef): Promise<void> {
+    try {
+      const { sandbox } = await this.#reserved(request);
+      await sandbox.update({
+        networkPolicy: vercelNetworkPolicy(this.#config, true),
+      });
+    } catch (err) {
+      throw classifyVercelError(err);
+    }
+  }
+
+  async keepAlive(request: SandboxReservationRef): Promise<void> {
+    await this.#reserved(request);
+  }
+
+  // A persistent Vercel sandbox keeps its files across sessions; a new session boots without
+  // the old one's memory and processes.
+  async start(request: SandboxReservationRef): Promise<void> {
+    try {
+      const { sandbox } = await this.#reserved(request);
+      await this.#shell(sandbox, "true", { cwd: "/" });
+    } catch (err) {
+      throw classifyVercelError(err);
+    }
+  }
+
+  async stop(request: SandboxReservationRef): Promise<void> {
+    try {
+      const { sandbox } = await this.#reserved(request);
+      await this.#shell(sandbox, byeolDrainAllScript(), { cwd: "/" });
+      await sandbox.stop();
+    } catch (err) {
+      throw classifyVercelError(err);
+    }
+  }
+
   async snapshot(
     request: SandboxReservationRef,
   ): Promise<SandboxSnapshotResult> {
@@ -284,11 +322,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   ): Promise<string | undefined> {
     const namespace = request.namespace;
     if (!namespace) return undefined;
-    const root = (request.workspaceRoot ?? this.#workspaceRoot()).replace(
-      /\/+$/,
-      "",
-    );
-    const path = `${root}/${namespace}`;
+    const path = requiredWorkspacePath(request, this.#workspaceRoot());
     const mountPath = shellQuote(path);
     const parent = shellQuote(posix.dirname(path));
     const mount = await byeolMount(
@@ -297,6 +331,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       (): string => mountPath,
       mountAttribution(this.#config, request),
       sandbox.name,
+      request.mount?.root,
     );
     if (this.#persistent(request)) {
       await this.#keepAlive(sandbox, request.timeoutSeconds);
@@ -681,7 +716,7 @@ function vercelCreateOptions(
       (persistent
         ? lifecycle.idleTimeoutSeconds
         : request.timeoutSeconds + EPHEMERAL_SETUP_SECONDS) * 1000,
-    networkPolicy: vercelNetworkPolicy(config, request),
+    networkPolicy: vercelNetworkPolicy(config, mountsWorkspace(request)),
     // No run identity: the sandbox outlives its run, and each exec lays its own on top.
     env: mergeSandboxEnv(config.envVars),
     tags: { app: "broods", provider: "vercel" },
@@ -690,11 +725,13 @@ function vercelCreateOptions(
 
 function vercelNetworkPolicy(
   config: SandboxExecutorConfig,
-  request: SandboxRunRequest,
+  mounts: boolean,
 ): NetworkPolicy {
   const network = config.network ?? { mode: "deny-all" as const };
-  if (network.mode === "allow-all") return "allow-all";
-  const byeol = mountsWorkspace(request) ? byeolMountHost() : undefined;
+  const deny = network.denyCidrs?.length ? network.denyCidrs : undefined;
+  if (network.mode === "allow-all")
+    return deny ? { allow: ["*"], subnets: { deny: deny } } : "allow-all";
+  const byeol = mounts ? byeolMountHost() : undefined;
   if (network.mode === "deny-all" && !byeol) return "deny-all";
   const listed: Omit<SandboxNetworkConfig, "mode"> =
     network.mode === "deny-all" ? {} : network;
@@ -702,14 +739,26 @@ function vercelNetworkPolicy(
     ...(listed.allowDomains ?? []),
     ...(byeol && !byeol.ip ? [byeol.host] : []),
   ];
-  const subnets = [
-    ...(listed.allowCidrs ?? []),
-    ...(byeol?.ip ? [`${byeol.host}/32`] : []),
-  ];
+  const subnets = vercelSubnets(
+    [...(listed.allowCidrs ?? []), ...(byeol?.ip ? [`${byeol.host}/32`] : [])],
+    deny,
+  );
 
   return {
     ...(allow.length ? { allow: allow } : {}),
-    ...(subnets.length ? { subnets: { allow: subnets } } : {}),
+    ...(subnets ? { subnets: subnets } : {}),
+  };
+}
+
+function vercelSubnets(
+  allow: string[],
+  deny: string[] | undefined,
+): { allow?: string[]; deny?: string[] } | undefined {
+  if (allow.length === 0 && !deny) return undefined;
+
+  return {
+    ...(allow.length ? { allow: allow } : {}),
+    ...(deny ? { deny: deny } : {}),
   };
 }
 

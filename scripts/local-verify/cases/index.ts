@@ -68,9 +68,11 @@ import { workspaceStatus } from "./workspace-status.ts";
 import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
 import { workspaceSqliteCase } from "./workspace-sqlite.ts";
 import { workspaceToolsCase } from "./workspace-tools.ts";
+import { sandboxEgress } from "./sandbox-egress.ts";
 import { sandboxInstances } from "./sandbox-instances.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
+import { workspaceGrep } from "./workspace-grep.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
 import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
 import { workspaceSharing } from "./workspace-sharing.ts";
@@ -143,8 +145,10 @@ export const verifyCases: readonly VerifyCase[] = [
   cliWorkspaceSandbox,
   accountKeys,
   sandboxInstances,
+  sandboxEgress,
   billing,
   workspaceFilesApi,
+  workspaceGrep,
   workspaceStatus,
   countCaps,
   workspaceToolsCase,

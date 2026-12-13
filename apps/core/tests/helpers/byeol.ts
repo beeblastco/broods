@@ -110,9 +110,50 @@ async function answer(
       return listFolder(files, path);
     case "POST rename":
       return rename(files, (await request.json()) as RenameBody);
+    case "POST grep":
+      return grep(files, (await request.json()) as GrepBody);
     default:
       return missing();
   }
+}
+
+interface GrepBody {
+  directory: string;
+  pattern: string;
+  recursive: boolean;
+  ignore_case?: boolean;
+}
+
+// Byeol's grep over the fake's files: a JS regex per line, paths from the disk root.
+function grep(files: Map<string, Uint8Array>, body: GrepBody): Response {
+  const directory = body.directory.replace(/^\/+|\/+$/g, "");
+  const prefix = directory ? `${directory}/` : "";
+  const regex = new RegExp(body.pattern, body.ignore_case ? "i" : "");
+  const matches = [...files]
+    .filter(
+      ([name]) =>
+        name.startsWith(prefix) &&
+        (body.recursive || !name.slice(prefix.length).includes("/")),
+    )
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([name, bytes]) =>
+      new TextDecoder()
+        .decode(bytes)
+        .split("\n")
+        .flatMap((text, index) =>
+          regex.test(text)
+            ? [{ path: `/${name}`, line: index + 1, text: text }]
+            : [],
+        ),
+    );
+
+  return Response.json({
+    matches: matches,
+    stopped_reason: "completed",
+    files_scanned: files.size,
+    files_skipped: 0,
+    duration_ms: 1,
+  });
 }
 
 interface RenameBody {

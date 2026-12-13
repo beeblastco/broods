@@ -45,7 +45,24 @@ That lets one agent give different workspaces different sandboxes and approval r
 | Effective sandbox | Tools                                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------------- |
 | a sandbox         | `read`, `write`, `edit`, `glob`, `grep`, `bash`, `memory_save`, `memory_delete` (memory on) |
-| none              | `read` and `glob`, straight from the file server, which sees every write at once            |
+| none              | `read`, `glob` and `grep`, straight from the file server, which sees every write at once    |
+
+### Mount path and subdirectory
+
+An entry can set `path`, where its sandbox mounts it in place of the provider's workspace root, and `subdirectory`, a directory of the workspace the sandbox mounts as its root:
+
+```ts
+workspaces: [
+  { workspace: repo, path: "/code" },
+  { workspace: team, path: "/data/team", subdirectory: "projects/alpha" },
+],
+```
+
+A path is absolute, with no whitespace, empty, `.` or `..` parts or trailing `/`. It is not `/`, may not be in a system directory (`/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/opt`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`) and may not overlap another entry's path. A `lambda` MicroVM mounts where its image does and refuses `path`. A `subdirectory` is enforced by the mount's token: the sandbox reaches nothing above it. Only a mounted sandbox can confine one, so an entry core reads for itself (`sandbox: null`, `worker`, `cloudflare`) refuses it, and the memory tools refuse such a workspace, since memory lives at the disk's root.
+
+### Search
+
+`grep` on a workspace with no mounted sandbox runs on the file server, next to the data, so a read-only workspace can be searched. The API does the same for any workspace: `POST /v1/workspaces/{workspaceId}/grep` (SDK `grepWorkspace`, MCP `workspace-files` action `grep`) takes a ripgrep regex, `directory`, `globs`, `types`, context lines and limits, and answers each match's path, line and text. A mounted workspace greps in its sandbox instead, which sees writes the mount has not shipped yet.
 
 A workspace mounts on a `machine`, `sandbox`, `daytona`, `vercel`, `worker` or `lambda` sandbox. An `e2b`, `cloudflare` or `custom` sandbox cannot hold one yet: deploying an agent that puts a workspace there is refused, so give the workspace one of the six, or `sandbox: null`.
 

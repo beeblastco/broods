@@ -131,6 +131,25 @@ network: {
 | `machine`    | allowed     | rejected   | rejected                                                     |
 | `custom`     | allowed     | rejected   | rejected                                                     |
 
+`denyDomains` and `denyCidrs` name what a sandbox never reaches, even when an allow entry or `allow-all` would let it. `*.example.com` matches subdomains, never `example.com` itself; on `sandbox` it matches one label deep (`api.example.com`, not `a.api.example.com`). A domain entry is a hostname, never a URL, a port or a bare `*`.
+
+```ts
+network: {
+  mode: "allow-all",
+  denyDomains: ["*.tracker.example"],
+  denyCidrs: ["203.0.113.0/24"],
+},
+```
+
+| Provider  | Deny lists                              | Metadata and private ranges                                                                   | Live update                                   |
+| --------- | --------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `sandbox` | domains and CIDRs, with `allow-all`     | blocked by Broods, even with `allow-all`; the workspace file server's address stays reachable | no, applies when the instance is next created |
+| `vercel`  | CIDRs, with `allow-all` or `restricted` | Vercel's own network isolation                                                                | yes                                           |
+| `daytona` | rejected                                | Daytona's own network isolation                                                               | yes                                           |
+| others    | rejected                                | the provider's own isolation; `machine` is your own computer                                  | no                                            |
+
+Metadata and private ranges are `169.254.0.0/16`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`. A live update changes a running instance: `PATCH` the sandbox's `network`, then `POST /v1/sandboxes/{sandboxId}/network` with the `reservationKey` (SDK `applySandboxNetwork`, MCP `sandbox-action` `apply-network`). New connections follow the new policy; open ones stay.
+
 A provider that cannot enforce a mode rejects the config instead of quietly granting more access. Background jobs report back to the platform over the network, so under `deny-all` a job still runs but its result has to be polled. See [Persistent sandboxes](persistent.md#background-jobs).
 
 ## Names and labels

@@ -1925,7 +1925,14 @@ export declare const api: {
             | "snapshot"
             | "refresh"
             | "exec"
-            | "terminal";
+            | "terminal"
+            | "stop"
+            | "start"
+            | "fork"
+            | "timeout"
+            | "network"
+            | "upload"
+            | "download";
           actorEmail?: string;
           actorId?: string;
           actorName?: string;
@@ -8910,7 +8917,14 @@ export declare const internal: {
             | "snapshot"
             | "refresh"
             | "exec"
-            | "terminal";
+            | "terminal"
+            | "stop"
+            | "start"
+            | "fork"
+            | "timeout"
+            | "network"
+            | "upload"
+            | "download";
           actorEmail?: string;
           actorId?: string;
           actorName?: string;

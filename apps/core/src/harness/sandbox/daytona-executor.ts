@@ -46,6 +46,7 @@ import {
 } from "./byeol-mount.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
+  ReservedSandbox,
   SandboxBackgroundRequest,
   SandboxExecutor,
   SandboxExecutorConfig,
@@ -53,6 +54,7 @@ import type {
   SandboxJobLogs,
   SandboxJobRequest,
   SandboxJobStatus,
+  SandboxForkRequest,
   SandboxReleaseRequest,
   SandboxReservationRef,
   SandboxRunRequest,
@@ -69,6 +71,7 @@ import {
   SandboxCapacityError,
   SandboxGoneError,
   sandboxReservationKey,
+  requiredWorkspacePath,
   shellQuote,
   truncateText,
   workspacePath,
@@ -288,6 +291,65 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     ).catch(() => {});
   }
 
+  async applyNetwork(request: SandboxReservationRef): Promise<void> {
+    const sandbox = await this.#handle(request);
+    const { etag } = await sandbox.getNetworkPolicy();
+    await sandbox.updateNetworkPolicy(
+      await daytonaNetworkPolicy(this.#config, true),
+      { ifMatch: etag },
+    );
+  }
+
+  // A memory fork: a running source keeps its processes in the fork, a stopped one cold boots.
+  async fork(request: SandboxForkRequest): Promise<ReservedSandbox> {
+    const source = await this.#handle(request);
+    await drainBeforeRelease(daytonaClient(this.#config), source.id);
+    const fork = await source.fork({ memory: source.state === "started" });
+    const accountId = this.#config.controlPlane?.accountId;
+    const claimed = await claimSandboxInstance(
+      "daytona",
+      request.forkKey,
+      fork.id,
+      accountId,
+    ).catch(async (error: unknown): Promise<never> => {
+      await fork.delete().catch(() => {});
+      throw error;
+    });
+    if (!claimed) {
+      await fork.delete().catch(() => {});
+      throw new ClientError(
+        `reservation ${request.forkKey} already names a sandbox`,
+        "conflict",
+      );
+    }
+    void queueMirrorUpsert({
+      controlPlane: this.#config.controlPlane,
+      provider: "daytona",
+      reservationKey: request.forkKey,
+      externalId: fork.id,
+    });
+
+    return {
+      provider: "daytona",
+      reservationKey: request.forkKey,
+      externalId: fork.id,
+    };
+  }
+
+  async keepAlive(request: SandboxReservationRef): Promise<void> {
+    await (await this.#handle(request)).resetIdleTimer();
+  }
+
+  async start(request: SandboxReservationRef): Promise<void> {
+    await this.#reserved(request);
+  }
+
+  async stop(request: SandboxReservationRef): Promise<void> {
+    const sandbox = await this.#handle(request);
+    await drainBeforeRelease(daytonaClient(this.#config), sandbox.id);
+    await sandbox.stop();
+  }
+
   async snapshot(
     request: SandboxReservationRef,
   ): Promise<SandboxSnapshotResult> {
@@ -478,6 +540,19 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         error: toErrorMessage(error),
       });
     }
+  }
+
+  // The reservation's sandbox as it stands, neither started nor resumed.
+  async #handle(request: SandboxReservationRef): Promise<Sandbox> {
+    const key = sandboxReservationKey(request);
+    const externalId = key ? await getSandboxExternalId("daytona", key) : null;
+    if (!externalId)
+      throw new ClientError(
+        "no reserved daytona sandbox for this reservation",
+        "not_found",
+      );
+
+    return await daytonaClient(this.#config).get(externalId);
   }
 
   async #reserved(
@@ -767,7 +842,10 @@ async function drainBeforeRelease(
 
 async function mountWorkspace(
   sandbox: Sandbox,
-  request: Pick<SandboxRunRequest, "namespace" | "workspaceRoot" | "metadata">,
+  request: Pick<
+    SandboxRunRequest,
+    "namespace" | "workspaceRoot" | "metadata" | "mount"
+  >,
   config: SandboxExecutorConfig,
 ): Promise<string | undefined> {
   if (!request.namespace) return undefined;
@@ -775,16 +853,16 @@ async function mountWorkspace(
     /\/+$/,
     "",
   );
-  const mountPath = shellQuote(`${workspaceRoot}/${request.namespace}`);
-  const parent = shellQuote(
-    posix.dirname(`${workspaceRoot}/${request.namespace}`),
-  );
+  const path = requiredWorkspacePath(request, workspaceRoot);
+  const mountPath = shellQuote(path);
+  const parent = shellQuote(posix.dirname(path));
   const mount = await byeolMount(
     config.storage,
     request.namespace,
     (): string => mountPath,
     mountAttribution(config, request),
     sandbox.id,
+    request.mount?.root,
   );
   await executeDaytonaSetupCommand(
     sandbox,

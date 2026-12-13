@@ -43,7 +43,7 @@ const INTERRUPT_BUDGET_MS = 3_000;
 const INTERRUPTED_RUN_ERROR =
   "The run was interrupted by a core restart. Send the message again.";
 const ACCOUNT_RESOURCE_PATTERNS: RegExp[] = [
-  /^\/v1\/sandboxes\/[^/]+\/(?:suspend|resume|terminate|snapshot|refresh|exec|terminal)$/,
+  /^\/v1\/sandboxes\/[^/]+\/(?:suspend|resume|terminate|snapshot|refresh|exec|terminal|stop|start|fork|timeout|network)$/,
   /^\/v1\/sandboxes\/[^/]+\/machine\/recheck$/,
   /^\/v1\/mcp-service\/rpc$/,
 ];
@@ -59,6 +59,7 @@ export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
   handleByeolFilesRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
+  handleSandboxFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
   harnessHandler: (
     request: CoreRequest,
@@ -67,6 +68,7 @@ export interface CoreRouteHandlers {
   readiness: () => Promise<Checks>;
   routesToByeolFiles: (pathname: string) => boolean;
   routesToWorkspaceFiles: (pathname: string) => boolean;
+  routesToSandboxFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
 }
 
@@ -104,6 +106,12 @@ export function createRoute(
 
       return withRequestId(
         response,
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToSandboxFiles(url.pathname)) {
+      return withRequestId(
+        await handlers.handleSandboxFilesRequest(request),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -265,7 +273,11 @@ if (import.meta.main) {
     "SHUTDOWN_DEADLINE_MS",
     25_000,
   );
-  const { handler: accountHandler } = await import("./accounts/handler.ts");
+  const {
+    handler: accountHandler,
+    handleSandboxFilesRequest,
+    routesToSandboxFiles,
+  } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
   const { handleByeolFilesRequest, routesToByeolFiles } =
     await import("./byeol-files.ts");
@@ -303,11 +315,13 @@ if (import.meta.main) {
       accountHandler: accountHandler,
       handleByeolFilesRequest: handleByeolFilesRequest,
       handleMediaRequest: handleMediaRequest,
+      handleSandboxFilesRequest: handleSandboxFilesRequest,
       handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
       readiness: coreReadiness,
       routesToByeolFiles: routesToByeolFiles,
       routesToMedia: routesToMedia,
+      routesToSandboxFiles: routesToSandboxFiles,
       routesToWorkspaceFiles: routesToWorkspaceFiles,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),

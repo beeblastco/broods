@@ -6,10 +6,14 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import {
   byeolDisk,
+  byeolGrepRequest,
   isolatedFolder,
+  isolatedFolderCandidates,
   workspaceDiskBase,
   type ByeolDisk,
+  type ByeolGrepAnswer,
   type ByeolPlainStore,
+  type WorkspaceGrepInput,
 } from "@broods/convex/model/byeol";
 import { workspaceStoreIdentity } from "@broods/convex/model/workspaceRules";
 import type { WorkspaceStorageConfig } from "../../shared/domain/workspace-config.ts";
@@ -38,6 +42,18 @@ const KEYS_REFRESH_MARGIN_MS = 15 * 60 * 1000;
 const KEYS_SWEEP_MS = 60 * 1000;
 const plainDisks = new Map<string, PlainDisk>();
 let keysSweep: ReturnType<typeof setInterval> | undefined;
+
+export interface WorkspaceGrepResult {
+  matches: { path: string; line: number; endLine?: number; text: string }[];
+  groups?: {
+    path: string;
+    lines: { line: number; text: string; match: boolean }[];
+  }[];
+  stoppedReason: ByeolGrepAnswer["stopped_reason"];
+  filesScanned: number;
+  filesSkipped: number;
+  durationMs: number;
+}
 
 export interface ByeolMount {
   env: { BYEOL_TOKEN: string };
@@ -83,11 +99,13 @@ export interface ByeolTokenClaims {
   write: boolean;
   /** Byeol ignores it. */
   account?: string;
+  /** A directory of the disk; the mount sees it as its root and reaches nothing above. */
+  root?: string;
 }
 
 /** A mount token sits readable beside its mount for 24 h; a files token lives one command. */
 export type ByeolTokenGrant =
-  | { aud: "mount"; sub?: string }
+  | { aud: "mount"; sub?: string; root?: string }
   | { aud: "files"; account: string; sub?: string };
 
 type ByeolTokenAudience = ByeolTokenGrant["aud"];
@@ -205,6 +223,7 @@ export async function byeolMount(
   mountPath: (diskId: string) => string,
   attribution?: S3MountAttribution,
   sub?: string,
+  root?: string,
 ): Promise<ByeolMount> {
   const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
   const secret = optionalEnv("BYEOL_TOKEN_SECRET");
@@ -217,7 +236,11 @@ export async function byeolMount(
     storage,
     namespace,
     TOKEN_TTL_SECONDS,
-    sub ? { aud: "mount", sub: sub } : { aud: "mount" },
+    {
+      aud: "mount",
+      ...(sub ? { sub: sub } : {}),
+      ...(root ? { root: root } : {}),
+    },
     attribution,
   );
   const path = mountPath(disk);
@@ -302,6 +325,7 @@ export async function byeolMountTarget(
   namespace: string,
   attribution?: S3MountAttribution,
   sub?: string,
+  root?: string,
 ): Promise<ByeolMountTarget> {
   const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
   if (!address)
@@ -312,7 +336,11 @@ export async function byeolMountTarget(
     storage,
     namespace,
     TOKEN_TTL_SECONDS,
-    sub ? { aud: "mount", sub: sub } : { aud: "mount" },
+    {
+      aud: "mount",
+      ...(sub ? { sub: sub } : {}),
+      ...(root ? { root: root } : {}),
+    },
     attribution,
   );
   const tls = address.startsWith(TLS_SCHEME);
@@ -361,6 +389,7 @@ export function mintByeolToken(
     iat: claims.iat,
     write: claims.write,
     ...(claims.sub ? { sub: claims.sub } : {}),
+    ...(claims.root ? { root: claims.root } : {}),
     ...(claims.account ? { account: claims.account } : {}),
   });
   const body = `${tokenPrefix(secret)}${Buffer.from(json).toString("base64url")}`;
@@ -428,6 +457,52 @@ export async function workspaceDisk(
   await entry.keysExpireAt;
 
   return disk;
+}
+
+/** A grep of one workspace, paths relative to its root; an isolated folder is its own disk. */
+export async function workspaceGrep(
+  storage: WorkspaceStorageConfig | undefined,
+  namespace: string,
+  input: WorkspaceGrepInput,
+): Promise<WorkspaceGrepResult> {
+  const directory = (input.directory ?? "").replace(/^\/+|\/+$/g, "");
+  let disk = await workspaceDisk(storage, namespace);
+  let prefix = "";
+  for (const folder of directory
+    ? isolatedFolderCandidates(`${directory}/.`)
+    : []) {
+    const isolated = await workspaceDisk(storage, `${namespace}/${folder}`);
+    if ((await isolated.bytes()) === null) continue;
+    disk = isolated;
+    prefix = `${folder}/`;
+    break;
+  }
+  const answer = await disk.grep(
+    byeolGrepRequest(input, `/${directory.slice(prefix.length)}`),
+  );
+  const path = (found: string): string =>
+    `${prefix}${found.replace(/^\//, "")}`;
+
+  return {
+    matches: answer.matches.map((found) => ({
+      path: path(found.path),
+      line: found.line,
+      ...(found.end_line !== undefined ? { endLine: found.end_line } : {}),
+      text: found.text,
+    })),
+    ...(answer.groups?.length
+      ? {
+          groups: answer.groups.map((group) => ({
+            path: path(group.path),
+            lines: group.lines,
+          })),
+        }
+      : {}),
+    stoppedReason: answer.stopped_reason,
+    filesScanned: answer.files_scanned,
+    filesSkipped: answer.files_skipped,
+    durationMs: answer.duration_ms,
+  };
 }
 
 // A mount reads and writes through Byeol, never core, so a disk mounted but idle in core still

@@ -362,6 +362,7 @@ export function mountDisk(
   disk: string,
   mountPath: string,
   issuedAt?: number,
+  root?: string,
 ): { ok: boolean; detail: string } {
   const now = Math.floor(Date.now() / 1000);
   const result = spawnSync(
@@ -378,6 +379,7 @@ export function mountDisk(
           exp: now + 3600,
           iat: issuedAt ?? now,
           write: true,
+          ...(root ? { root: root } : {}),
         }),
       },
     },

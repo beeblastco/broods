@@ -172,6 +172,11 @@ describe("createRoute", () => {
 
           return new Response("media");
         },
+        handleSandboxFilesRequest: async (request) => {
+          calls.push(`sandbox files ${await request.text()}`);
+
+          return new Response("sandbox files");
+        },
         handleWorkspaceFilesRequest: async (request) => {
           calls.push(`files ${await request.text()}`);
 
@@ -186,6 +191,7 @@ describe("createRoute", () => {
         readiness: async () => ({ convex: "ok" }),
         routesToByeolFiles: () => false,
         routesToMedia: () => false,
+        routesToSandboxFiles: () => false,
         routesToWorkspaceFiles: () => false,
         ...overrides,
       },
@@ -231,6 +237,22 @@ describe("createRoute", () => {
     );
 
     expect(calls).toEqual(["byeol bytes"]);
+  });
+
+  it("hands a sandbox file call its unread body", async () => {
+    const { route, calls } = routeWith({
+      routesToSandboxFiles: (path) => path.endsWith("/files"),
+    });
+
+    await route(
+      new Request("http://core/v1/sandboxes/s/files?path=/a", {
+        method: "PUT",
+        body: "bytes",
+      }),
+      undefined,
+    );
+
+    expect(calls).toEqual(["sandbox files bytes"]);
   });
 
   it("hands a workspace file call its unread body, and refuses a buffered body past 10 MiB", async () => {

@@ -177,6 +177,27 @@ describe("byeol mount", () => {
     });
   });
 
+  test("confines a subdirectory attach's mount token to that directory", async () => {
+    const mount = await byeolMount(
+      undefined,
+      "fs-managed",
+      (): string => "'/code'",
+      undefined,
+      "sbx_1",
+      "/projects/alpha",
+    );
+    const claims = JSON.parse(
+      Buffer.from(mount.env.BYEOL_TOKEN.split(".")[2]!, "base64url").toString(),
+    ) as Record<string, unknown>;
+
+    expect(claims).toMatchObject({
+      aud: "mount",
+      sub: "sbx_1",
+      root: "/projects/alpha",
+    });
+    expect(mount.script).toStartWith("m='/code'");
+  });
+
   test("caps a managed disk at the operator's limits when no plan prices the account", async () => {
     process.env.WORKSPACE_MAX_BYTES = "1000000";
     process.env.WORKSPACE_MAX_INODES = "500";

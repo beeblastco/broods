@@ -35,10 +35,18 @@ import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxExecutor,
   SandboxExecutorConfig,
+  SandboxReleaseRequest,
   SandboxRunRequest,
   SandboxRunResult,
 } from "./types.ts";
-import { configString, mergeSandboxEnv, truncateText } from "./utils.ts";
+import { deleteSandboxInstance } from "./instance-store.ts";
+import {
+  configString,
+  mergeSandboxEnv,
+  sandboxReservationKey,
+  shellQuote,
+  truncateText,
+} from "./utils.ts";
 
 const COMPUTER_REPLY_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
@@ -110,15 +118,31 @@ export class MachineSandboxExecutor implements SandboxExecutor {
     this.#config = config;
   }
 
+  // The computer is the user's own and stays connected; only the reservation goes.
+  async release(request: SandboxReleaseRequest): Promise<void> {
+    const key = sandboxReservationKey(request);
+    if (!key) return;
+    await deleteSandboxInstance(
+      "machine",
+      key,
+      this.#config.controlPlane?.accountId,
+      request.expectedExternalId,
+    );
+  }
+
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const connection = connectedMachine(this.#config);
     const mount = request.namespace
       ? await byeolMount(
           this.#config.storage,
           request.namespace,
-          (disk): string => `"$HOME/.broods/workspaces/${disk}"`,
+          (disk): string =>
+            request.mount?.path
+              ? shellQuote(request.mount.path)
+              : `"$HOME/.broods/workspaces/${disk}"`,
           mountAttribution(this.#config, request),
           this.#config.controlPlane?.sandboxConfigId,
+          request.mount?.root,
         )
       : undefined;
     // Its own exec: a token in the command's env stays readable in /proc after `unset`.

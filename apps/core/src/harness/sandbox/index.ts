@@ -11,6 +11,7 @@ import {
 } from "../plan-limits.ts";
 import { MicrovmSandboxExecutor } from "./microvm-executor.ts";
 import type {
+  ReservedSandbox,
   SandboxExecutor,
   SandboxExecutorConfig,
   SandboxProvider,
@@ -51,6 +52,16 @@ export function createSandboxExecutor(
         accountId,
         executor.runBackground.bind(executor),
       );
+    if (executor.start)
+      executor.start = capped(accountId, executor.start.bind(executor));
+    if (executor.fork) {
+      const fork = executor.fork.bind(executor);
+      executor.fork = async (request): Promise<ReservedSandbox> => {
+        await assertRunningSandboxCap(accountId, request.forkKey);
+
+        return fork(request);
+      };
+    }
   }
   if (config.controlPlane?.ownCredentials) return executor;
   executor.run = budgeted(accountId, executor.run.bind(executor));
@@ -62,6 +73,12 @@ export function createSandboxExecutor(
   }
   if (executor.resume) {
     executor.resume = budgeted(accountId, executor.resume.bind(executor));
+  }
+  if (executor.start) {
+    executor.start = budgeted(accountId, executor.start.bind(executor));
+  }
+  if (executor.fork) {
+    executor.fork = budgeted(accountId, executor.fork.bind(executor));
   }
   if (executor.postReserved) {
     executor.postReserved = budgeted(

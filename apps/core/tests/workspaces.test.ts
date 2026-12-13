@@ -294,6 +294,93 @@ describe("resolveAgentRuntime", () => {
     });
   });
 
+  it("expires a reservation once idle when the sandbox terminates on timeout", async () => {
+    setStorageForTests({
+      sandboxConfigs: {
+        getById: async (_accountId: string, id: string) => ({
+          sandboxId: id,
+          name: id,
+          config: {
+            provider: "sandbox",
+            persistent: true,
+            lifecycle:
+              id === "sb_terminate"
+                ? { idleTimeoutSeconds: 60, onTimeout: "terminate" }
+                : { idleTimeoutSeconds: 60 },
+          },
+        }),
+      },
+    } as never);
+
+    const resolved = await resolveAgentRuntime(
+      { sandboxes: ["sb_terminate", "sb_suspend"] },
+      { accountId: "acct_1" },
+    );
+
+    expect(
+      resolved.sandboxes.map(
+        (entry) => entry.sandbox.controlPlane?.releaseAfterIdleSeconds,
+      ),
+    ).toEqual([60, undefined]);
+  });
+
+  it("carries an attach's mount path and subdirectory, and refuses a subdirectory core reads", async () => {
+    setStorageForTests({
+      sandboxConfigs: {
+        getById: async (_accountId: string, id: string) => ({
+          sandboxId: id,
+          name: id,
+          config: { provider: id === "sb_worker" ? "worker" : "sandbox" },
+        }),
+      },
+      workspaceConfigs: {
+        getById: async (_accountId: string, id: string) => ({
+          workspaceId: id,
+          name: id,
+          config: {},
+        }),
+      },
+    } as never);
+
+    const resolved = await resolveAgentRuntime(
+      {
+        sandboxes: ["sb_default"],
+        workspaces: [
+          {
+            name: "team",
+            workspaceId: "ws_team",
+            path: "/data/team",
+            subdirectory: "projects/alpha/",
+          },
+        ],
+      },
+      { accountId: "acct_1" },
+    );
+    expect(resolved.workspaces[0]?.sandbox?.mount).toEqual({
+      path: "/data/team",
+      root: "/projects/alpha",
+    });
+    expect(resolved.workspaces[0]?.subdirectory).toBe("/projects/alpha");
+
+    for (const sandbox of [null, "sb_worker"])
+      await expect(
+        resolveAgentRuntime(
+          {
+            sandboxes: ["sb_default"],
+            workspaces: [
+              {
+                name: "team",
+                workspaceId: "ws_team",
+                sandbox: sandbox,
+                subdirectory: "projects",
+              },
+            ],
+          },
+          { accountId: "acct_1" },
+        ),
+      ).rejects.toThrow("only a mounted sandbox confines");
+  });
+
   it("resolves sandbox + workspace references through storage", async () => {
     setStorageForTests({
       sandboxConfigs: {

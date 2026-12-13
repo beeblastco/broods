@@ -3,7 +3,9 @@
 // An own-bucket workspace is a plain disk: Byeol keeps its files as plain objects there.
 
 import { sha256Hex } from "./accountSecrets";
+import { z } from "zod/mini";
 import { ClientError } from "./clientError";
+import { parseInput, positiveInteger } from "./inputSchema";
 
 const DISK_ROOT_MODE = 0o777;
 // A sandbox user is not the API's uid 0, so files it must edit are writable by all.
@@ -151,6 +153,89 @@ interface ByeolListing {
     size: number;
     mtime_ns: number;
   }[];
+}
+
+// The API's grep body, camelCase; Byeol's own is snake_case and caps the same numbers.
+const WORKSPACE_GREP_INPUT = z.object({
+  pattern: z.string().check(z.minLength(1)),
+  directory: z.optional(z.string()),
+  recursive: z.optional(z.boolean()),
+  ignoreCase: z.optional(z.boolean()),
+  multiline: z.optional(z.boolean()),
+  globs: z.optional(z.array(z.string()).check(z.maxLength(32))),
+  types: z.optional(z.array(z.string()).check(z.maxLength(32))),
+  typesNot: z.optional(z.array(z.string()).check(z.maxLength(32))),
+  contextBefore: z.optional(z.int().check(z.minimum(0), z.maximum(10))),
+  contextAfter: z.optional(z.int().check(z.minimum(0), z.maximum(10))),
+  maxResults: z.optional(positiveInteger(10_000)),
+  maxDurationSeconds: z.optional(positiveInteger(30)),
+  concurrency: z.optional(positiveInteger(100)),
+});
+
+export type WorkspaceGrepInput = z.output<typeof WORKSPACE_GREP_INPUT>;
+
+/** Byeol's grep body: ripgrep regex syntax, `directory` a path on the disk. */
+export interface ByeolGrepRequest {
+  directory: string;
+  pattern: string;
+  recursive: boolean;
+  ignore_case?: boolean;
+  multiline?: boolean;
+  globs?: string[];
+  types?: string[];
+  types_not?: string[];
+  context_before?: number;
+  context_after?: number;
+  max_results?: number;
+  max_duration_seconds?: number;
+  concurrency?: number;
+}
+
+export interface ByeolGrepAnswer {
+  matches: { path: string; line: number; end_line?: number; text: string }[];
+  groups?: {
+    path: string;
+    lines: { line: number; text: string; match: boolean }[];
+  }[];
+  stopped_reason: "completed" | "max_results" | "deadline" | "incomplete";
+  files_scanned: number;
+  files_skipped: number;
+  duration_ms: number;
+}
+
+/** A grep body as the API takes it; recursive unless it says otherwise. */
+export function normalizeWorkspaceGrepInput(
+  value: unknown,
+): WorkspaceGrepInput {
+  return parseInput(WORKSPACE_GREP_INPUT, value, "");
+}
+
+/** The grep request Byeol takes for an API body, aimed at `directory` on the disk. */
+export function byeolGrepRequest(
+  input: WorkspaceGrepInput,
+  directory: string,
+): ByeolGrepRequest {
+  const optional = {
+    ignore_case: input.ignoreCase,
+    multiline: input.multiline,
+    globs: input.globs,
+    types: input.types,
+    types_not: input.typesNot,
+    context_before: input.contextBefore,
+    context_after: input.contextAfter,
+    max_results: input.maxResults,
+    max_duration_seconds: input.maxDurationSeconds,
+    concurrency: input.concurrency,
+  };
+
+  return {
+    directory: directory,
+    pattern: input.pattern,
+    recursive: input.recursive ?? true,
+    ...Object.fromEntries(
+      Object.entries(optional).filter(([, entry]) => entry !== undefined),
+    ),
+  };
 }
 
 /** One disk, reached over the admin API. Paths are relative to its root, no leading slash. */
@@ -517,6 +602,35 @@ export class ByeolDisk {
     await settled(response, "diff");
 
     return (await response.json()) as ByeolChanges;
+  }
+
+  /** Searches the disk next to its data; a server without grep is a 503 for the caller. */
+  async grep(request: ByeolGrepRequest): Promise<ByeolGrepAnswer> {
+    const response = await this.#call("POST", "/grep", {
+      body: JSON.stringify(request),
+      headers: { "content-type": "application/json" },
+    });
+    if (response.status === 404 || response.status === 405) {
+      const message = (
+        (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null
+      )?.error;
+      if (response.status === 405 || !message)
+        throw new ClientError(
+          "this deployment's workspace file server has no grep; update Byeol",
+          "service_unavailable",
+        );
+      throw new ClientError(message, "not_found");
+    }
+    if (response.status === 400)
+      throw new ClientError(
+        ((await response.json().catch(() => null)) as { error?: string } | null)
+          ?.error ?? "grep refused the request",
+      );
+    await settled(response, "grep");
+
+    return (await response.json()) as ByeolGrepAnswer;
   }
 
   /** Empty for a disk that was never made. */

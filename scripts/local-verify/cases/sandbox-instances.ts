@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
+
 import { broodsCli } from "../cli.ts";
 import {
   assertStep,
   connectMachine,
   convexResult,
+  pollUntil,
   type VerifyContext,
 } from "../harness.ts";
 import { broodsMcpTools } from "../mcp-client.ts";
@@ -100,7 +103,186 @@ export async function sandboxInstances(context: VerifyContext): Promise<void> {
       !failed.ok && failed.exitCode === 3,
       JSON.stringify(failed),
     );
+
+    await fileTransfer(context, machine.sandboxId, reservationKey);
+    await machineRefusals(context, machine.sandboxId, reservationKey);
+    await expiredReservationTerminated(context, {
+      ...reserved,
+      name: name,
+      sandboxConfigId: machine.sandboxId,
+    });
   } finally {
     await machine.stop();
   }
+}
+
+// 5 MiB of random bytes in through the files route and out again, checked by the sandbox too.
+async function fileTransfer(
+  context: VerifyContext,
+  sandboxId: string,
+  reservationKey: string,
+): Promise<void> {
+  const dir = `/tmp/broods-verify-files-${context.runId}`;
+  const bytes = crypto.getRandomValues(new Uint8Array(5 * 1024 * 1024));
+  try {
+    const uploaded = await context.measure("upload 5 MiB into a sandbox", () =>
+      context.account.uploadSandboxFile(
+        sandboxId,
+        reservationKey,
+        `${dir}/f`,
+        bytes,
+      ),
+    );
+    const summed = await context.account.execSandbox(
+      sandboxId,
+      reservationKey,
+      `sha256sum ${dir}/f 2>/dev/null || shasum -a 256 ${dir}/f`,
+    );
+    const downloaded = await context.measure(
+      "download 5 MiB from a sandbox",
+      () =>
+        context.account.downloadSandboxFile(
+          sandboxId,
+          reservationKey,
+          `${dir}/f`,
+        ),
+    );
+    const expected = createHash("sha256").update(bytes).digest("hex");
+    assertStep(
+      "a 5 MiB upload lands whole (sha256sum in the sandbox matches) and downloads byte for byte",
+      uploaded.bytes === bytes.byteLength &&
+        summed.stdout.startsWith(expected) &&
+        downloaded !== null &&
+        Buffer.compare(Buffer.from(downloaded), Buffer.from(bytes)) === 0,
+      `${JSON.stringify(uploaded)} ${summed.stdout} ${downloaded?.byteLength}`,
+    );
+    const missing = await context.account.downloadSandboxFile(
+      sandboxId,
+      reservationKey,
+      `${dir}/absent`,
+    );
+    const relative = await context.account
+      .uploadSandboxFile(sandboxId, reservationKey, "relative/f", "x")
+      .then(
+        (): string => "written",
+        (error: unknown): string => String(error),
+      );
+    assertStep(
+      "a missing file downloads as null and a relative path is refused",
+      missing === null && relative.includes("absolute path"),
+      `${missing} ${relative}`,
+    );
+  } finally {
+    await context.account.execSandbox(
+      sandboxId,
+      reservationKey,
+      `rm -rf ${dir}`,
+    );
+  }
+}
+
+// The verbs a machine cannot do say so; the idle countdown restarts on any provider.
+async function machineRefusals(
+  context: VerifyContext,
+  sandboxId: string,
+  reservationKey: string,
+): Promise<void> {
+  const refused = async (call: () => Promise<unknown>): Promise<string> =>
+    await call().then(
+      (): string => "accepted",
+      (error: unknown): string => String(error),
+    );
+  const stop = await refused(() =>
+    context.account.stopSandbox(sandboxId, reservationKey),
+  );
+  const fork = await refused(() =>
+    context.account.forkSandbox(sandboxId, reservationKey),
+  );
+  const network = await refused(() =>
+    context.account.applySandboxNetwork(sandboxId, reservationKey),
+  );
+  assertStep(
+    "stop, fork and a live network update answer 409 naming what the machine provider lacks",
+    stop.includes("409") &&
+      stop.includes("provider machine does not support stop") &&
+      fork.includes("provider machine does not support fork") &&
+      network.includes(
+        "provider machine does not support a live network update",
+      ),
+    `${stop} | ${fork} | ${network}`,
+  );
+  const reset = await context.account.resetSandboxTimeout(
+    sandboxId,
+    reservationKey,
+  );
+  assertStep(
+    "a timeout reset answers the idle window that now runs",
+    reset.idleTimeoutSeconds > 0,
+    JSON.stringify(reset),
+  );
+  console.log(
+    "  skip stop/start (daytona, vercel), fork (sandbox, daytona) and a live network update (daytona, vercel) on a real provider: none runs on the local stack",
+  );
+}
+
+// An expired reservation is terminated by the sandbox sweep and leaves the instance list, as
+// `lifecycle.onTimeout: "terminate"` sets one to expire once idle.
+async function expiredReservationTerminated(
+  context: VerifyContext,
+  instance: {
+    accountId: string;
+    provider: string;
+    externalId: string;
+    name: string;
+    sandboxConfigId: string;
+  },
+): Promise<void> {
+  const reservationKey = `idle-${context.runId}`;
+  convexResult(
+    context,
+    "runtime:claimSandboxReservation",
+    {
+      accountId: instance.accountId,
+      provider: instance.provider,
+      reservationKey: reservationKey,
+      externalId: instance.externalId,
+      ttlSeconds: 1,
+    },
+    "a reservation that expires in a second is claimed",
+  );
+  convexResult(
+    context,
+    "sandbox/instances:upsert",
+    {
+      accountId: instance.accountId,
+      provider: instance.provider,
+      reservationKey: reservationKey,
+      externalId: instance.externalId,
+      name: instance.name,
+      sandboxConfigId: instance.sandboxConfigId,
+      specs: { vcpu: 1, memoryMb: 1024 },
+    },
+    "its instance row is written",
+  );
+  const gone = await context.measure(
+    "sweep terminates an idle reservation",
+    () =>
+      pollUntil(
+        { initialIntervalMs: 500, maxIntervalMs: 2_000, timeoutMs: 60_000 },
+        async (): Promise<true | null> => {
+          const listed = await context.account.listSandboxInstances({
+            sandboxId: instance.sandboxConfigId,
+          });
+
+          return listed.some((row) => row.reservationKey === reservationKey)
+            ? null
+            : true;
+        },
+      ),
+  );
+  assertStep(
+    "the sandbox sweep terminates an expired reservation and drops its instance row",
+    gone === true,
+    reservationKey,
+  );
 }

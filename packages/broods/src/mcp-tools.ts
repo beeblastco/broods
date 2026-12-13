@@ -24,6 +24,7 @@ import {
   type CreateAgentResult,
   type RotateSecretResult,
   type SandboxInstance,
+  type WorkspaceGrepResult,
 } from "./account.ts";
 import type { CreateCronInput } from "./contracts.ts";
 import type {
@@ -538,7 +539,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "sandbox-action",
     {
       description:
-        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
+        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. stop drops memory and processes but keeps the disk, start boots it again (daytona, vercel). fork copies it into a new reservation, forkKey optional (sandbox, daytona). reset-timeout restarts its idle countdown. apply-network puts the config's current network on it (daytona, vercel). upload writes content (text, or base64 with encoding base64) to an absolute path, up to 32 MiB; download answers that file as text, or base64 when it is not UTF-8. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
       inputSchema: {
         action: z.enum([
           "exec",
@@ -548,16 +549,31 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "terminate",
           "open-terminal",
           "snapshot",
+          "stop",
+          "start",
+          "fork",
+          "reset-timeout",
+          "apply-network",
+          "upload",
+          "download",
         ]),
         ...LIFECYCLE_FIELDS,
         name: z.string().min(1).optional(),
         code: z.string().min(1).max(20_000).optional(),
+        forkKey: z.string().min(1).optional(),
+        path: z.string().min(1).optional(),
+        content: z.string().optional(),
+        encoding: z.enum(["utf8", "base64"]).optional(),
       },
     },
     async ({
       action,
       code,
+      content,
+      encoding,
+      forkKey,
       name,
+      path,
       reservationKey,
       sandboxId,
     }): Promise<CallToolResult> =>
@@ -585,6 +601,29 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
               reservationKey,
               name,
             );
+          case "stop":
+            return await client.stopSandbox(sandboxId, reservationKey);
+          case "start":
+            return await client.startSandbox(sandboxId, reservationKey);
+          case "fork":
+            return await client.forkSandbox(
+              sandboxId,
+              reservationKey,
+              forkKey ? { forkKey: forkKey } : {},
+            );
+          case "reset-timeout":
+            return await client.resetSandboxTimeout(sandboxId, reservationKey);
+          case "apply-network":
+            return await client.applySandboxNetwork(sandboxId, reservationKey);
+          case "upload":
+          case "download":
+            return await sandboxFileAction(client, action, {
+              sandboxId: sandboxId,
+              reservationKey: reservationKey,
+              path: path,
+              content: content,
+              encoding: encoding,
+            });
         }
       }),
   );
@@ -714,7 +753,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "workspace-files",
     {
       description:
-        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day.",
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to), grep (pattern, a ripgrep regex, on the file server so read-only workspaces too; path is the directory, default the root; globs as rg -g, ignoreCase, contextLines up to 10). Links expire after expiresInSeconds, default a day.",
       inputSchema: {
         action: z.enum([
           "list",
@@ -725,8 +764,13 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "delete",
           "link",
           "upload-link",
+          "grep",
         ]),
         workspaceId: z.string().min(1),
+        pattern: z.string().min(1).optional(),
+        globs: z.array(z.string()).max(32).optional(),
+        ignoreCase: z.boolean().optional(),
+        contextLines: z.number().int().min(0).max(10).optional(),
         path: z.string().min(1).optional(),
         paths: z.array(z.string().min(1)).max(2000).optional(),
         content: z.string().optional(),
@@ -761,6 +805,8 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
 
           return await client.deleteWorkspaceFiles(workspaceId, input.paths);
         }
+        if (input.action === "grep")
+          return await grepFiles(client, workspaceId, input);
         const path = input.path;
         if (!path) throw new Error(`${input.action} needs path`);
         const expiry =
@@ -1267,4 +1313,81 @@ function registerResources(
         };
       }),
   );
+}
+
+async function grepFiles(
+  client: BroodsAccountClient,
+  workspaceId: string,
+  input: {
+    pattern?: string;
+    path?: string;
+    globs?: string[];
+    ignoreCase?: boolean;
+    contextLines?: number;
+  },
+): Promise<WorkspaceGrepResult> {
+  if (!input.pattern) throw new Error("grep needs pattern");
+  const context = input.contextLines;
+
+  return await client.grepWorkspace(workspaceId, {
+    pattern: input.pattern,
+    ...(input.path ? { directory: input.path } : {}),
+    ...(input.globs ? { globs: input.globs } : {}),
+    ...(input.ignoreCase ? { ignoreCase: true } : {}),
+    ...(context === undefined
+      ? {}
+      : { contextBefore: context, contextAfter: context }),
+  });
+}
+
+async function sandboxFileAction(
+  client: BroodsAccountClient,
+  action: "upload" | "download",
+  input: {
+    sandboxId: string;
+    reservationKey: string;
+    path?: string;
+    content?: string;
+    encoding?: "utf8" | "base64";
+  },
+): Promise<unknown> {
+  const { sandboxId, reservationKey, path, content } = input;
+  if (!path) throw new Error(`${action} needs path`);
+  if (action === "download")
+    return downloadedFile(
+      await client.downloadSandboxFile(sandboxId, reservationKey, path),
+      path,
+    );
+  if (content === undefined) throw new Error("upload needs content");
+
+  return await client.uploadSandboxFile(
+    sandboxId,
+    reservationKey,
+    path,
+    input.encoding === "base64"
+      ? Uint8Array.from(atob(content), (char): number => char.charCodeAt(0))
+      : content,
+  );
+}
+
+function downloadedFile(
+  bytes: Uint8Array | null,
+  path: string,
+): { path: string; encoding: "utf8" | "base64"; content: string } {
+  if (!bytes) throw new Error(`no file at ${path}`);
+  try {
+    return {
+      path: path,
+      encoding: "utf8",
+      content: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    };
+  } catch {
+    return {
+      path: path,
+      encoding: "base64",
+      content: btoa(
+        Array.from(bytes, (byte): string => String.fromCharCode(byte)).join(""),
+      ),
+    };
+  }
 }

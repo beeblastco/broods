@@ -257,6 +257,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
       (): string => mountPath,
       mountAttribution(this.#config, request),
       id,
+      request.mount?.root,
     );
     await this.#setup(
       id,

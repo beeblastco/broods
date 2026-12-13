@@ -1427,6 +1427,41 @@ describe("read-only workspace on Byeol", () => {
     ]);
   });
 
+  it("grep searches a read-only workspace on the file server, shaped like rg", async () => {
+    byeol.disks.set(
+      NS,
+      new Map([
+        [
+          "src/a.ts",
+          new TextEncoder().encode("const answer = 42;\nanswer();\n"),
+        ],
+        ["src/b.md", new TextEncoder().encode("no match\n")],
+        ["node_modules/x.ts", new TextEncoder().encode("answer\n")],
+      ]),
+    );
+    const grep = await tool("grep", readonlyCtx());
+
+    expect(await grep.execute({ pattern: "answer" })).toContain("src/a.ts");
+    expect(
+      await grep.execute({
+        pattern: "ANSWER",
+        case_insensitive: true,
+        output_mode: "content",
+        line_numbers: true,
+        path: "src",
+      }),
+    ).toBe("src/a.ts:1:const answer = 42;\nsrc/a.ts:2:answer();");
+    expect(
+      await grep.execute({
+        pattern: "answer",
+        output_mode: "count",
+        path: "src",
+      }),
+    ).toBe("src/a.ts:2");
+    expect(await grep.execute({ pattern: "absent" })).toBe("No matches found");
+    expect(microvmFetchMock).not.toHaveBeenCalled();
+  });
+
   it("does not expose write/edit on a read-only workspace (errors if forced)", async () => {
     const write = await tool("write", readonlyCtx());
     await expect(

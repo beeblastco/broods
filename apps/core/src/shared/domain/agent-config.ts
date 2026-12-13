@@ -211,6 +211,10 @@ export interface AgentWorkspaceRef {
   workspaceId: string;
   /** Unset inherits the default; `null` is read-only, read through Byeol without a mount. */
   sandbox?: string | null;
+  /** Absolute mount path in the sandbox, in place of the provider's workspace root. */
+  path?: string;
+  /** The workspace directory mounted as its root; the mount token reaches nothing above it. */
+  subdirectory?: string;
 }
 
 export interface AgentSessionConfig {
