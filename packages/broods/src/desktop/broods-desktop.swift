@@ -9,6 +9,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import IOKit.pwr_mgt
 import UniformTypeIdentifiers
 
 let MAX_SHOT_EDGE: CGFloat = 1280
@@ -18,6 +19,7 @@ let MAX_PNG_BYTES = 500 * 1024
 let JPEG_QUALITY = 0.85
 let TYPING_DELAY_US: UInt32 = 12_000
 let CLICK_DELAY_US: UInt32 = 60_000
+let OPEN_APP_TIMEOUT_S = 10.0
 
 struct Request: Decodable {
   let id: String
@@ -128,6 +130,7 @@ while let line = readLine(strippingNewline: true) {
 // --- actions ----------------------------------------------------------------
 
 func perform(_ request: Request, into reply: inout Reply) throws {
+  if request.action != "display" && request.action != "permissions" { wakeDisplay() }
   switch request.action {
   case "display":
     reply.display = displayInfo()
@@ -175,6 +178,11 @@ func perform(_ request: Request, into reply: inout Reply) throws {
   case "scroll":
     try scroll(request)
     reply.text = "OK"
+  case "open_application":
+    guard let name = request.text, !name.isEmpty else {
+      throw ActionError(message: "open_application needs text: an app name or bundle id")
+    }
+    reply.text = "Opened \(try openApplication(name))"
   case "key":
     guard let chord = request.text, !chord.isEmpty else {
       throw ActionError(message: "key needs text, e.g. \"Return\" or \"cmd+s\"")
@@ -248,6 +256,68 @@ func scroll(_ request: Request) throws {
   }
 }
 
+// A display that went to sleep captures as black and ignores the mouse until it wakes.
+func wakeDisplay() {
+  var assertion: IOPMAssertionID = 0
+  IOPMAssertionDeclareUserActivity("Broods computer use" as CFString, kIOPMUserActiveLocal, &assertion)
+  for _ in 0..<30 where CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+    usleep(100_000)
+  }
+}
+
+// --- applications -----------------------------------------------------------
+
+// Launches the app, or brings it forward when it runs, and waits until it is frontmost.
+func openApplication(_ name: String) throws -> String {
+  guard let url = applicationURL(name) else {
+    let running = NSWorkspace.shared.runningApplications
+      .filter { $0.activationPolicy == .regular }
+      .compactMap { $0.localizedName }
+    throw ActionError(message: "no app named \(name). Running apps: \(running.joined(separator: ", "))")
+  }
+  let configuration = NSWorkspace.OpenConfiguration()
+  configuration.activates = true
+  let done = DispatchSemaphore(value: 0)
+  var opened: NSRunningApplication?
+  var failure: Error?
+  NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+    opened = app
+    failure = error
+    done.signal()
+  }
+  if done.wait(timeout: .now() + OPEN_APP_TIMEOUT_S) == .timedOut {
+    throw ActionError(message: "\(name) did not open within \(Int(OPEN_APP_TIMEOUT_S))s")
+  }
+  if let failure = failure { throw ActionError(message: failure.localizedDescription) }
+  opened?.activate()
+  for _ in 0..<20 where NSWorkspace.shared.frontmostApplication?.processIdentifier != opened?.processIdentifier {
+    usleep(CLICK_DELAY_US)
+  }
+
+  return opened?.localizedName ?? url.deletingPathExtension().lastPathComponent
+}
+
+// A bundle id, a running app's name, or an app bundle's name in the usual folders.
+func applicationURL(_ name: String) -> URL? {
+  if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return url }
+  let wanted = name.lowercased().replacingOccurrences(of: ".app", with: "")
+  if let app = NSWorkspace.shared.runningApplications.first(where: {
+    $0.localizedName?.lowercased() == wanted
+  }), let url = app.bundleURL {
+    return url
+  }
+  let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+                 NSHomeDirectory() + "/Applications"]
+  for folder in folders {
+    let entries = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+    if let entry = entries.first(where: { $0.lowercased() == wanted + ".app" }) {
+      return URL(fileURLWithPath: folder).appendingPathComponent(entry)
+    }
+  }
+
+  return nil
+}
+
 // --- keyboard ---------------------------------------------------------------
 
 func parseChord(_ chord: String) throws -> (CGKeyCode, CGEventFlags) {
@@ -291,6 +361,9 @@ func typeText(_ text: String) {
        let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
       down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &units)
       up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &units)
+      // Without explicit flags they inherit a modifier still held from a chord just before.
+      down.flags = []
+      up.flags = []
       down.post(tap: .cghidEventTap)
       up.post(tap: .cghidEventTap)
     }
@@ -396,8 +469,10 @@ func captureDisplay() throws -> CGImage {
   try process.run()
   process.waitUntilExit()
   guard process.terminationStatus == 0,
-        let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-        let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        // Decoded now: the file is deleted on return, and a lazy image reads black after that.
+        let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+        let source = CGImageSourceCreateWithData(data as CFData, nil),
+        let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else {
     throw ActionError(message: "screen capture failed; grant Screen Recording to this terminal (broods machine --doctor)")
   }
 

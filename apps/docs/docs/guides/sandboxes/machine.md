@@ -86,7 +86,7 @@ broods machine uninstall --revoke      # remove the service, the registration an
 `broods machine` with no arguments shows this computer's service state and what to run next. A registered computer connects only through its service: `broods machine my-mac` is refused, and running `setup` again is how you change what it serves, such as adding `--computer`. Setup resets every option you leave out, so repeat the ones you want to keep. `--agents` is the exception: leave it out and the current list stays.
 
 - The key never leaves the Secure Enclave. Nothing on disk can be copied to another computer, and a Mac without an enclave is refused instead of getting a weaker key.
-- Agent commands run in the macOS sandbox with `~/.broods` blocked, so an agent's shell cannot open your `broods login`, the key file or the service's files. A command that starts its own sandbox fails inside it. `--no-sandbox` turns this off. The sandbox stops a direct read, not an agent set on getting out: commands still run as you, with your other files and programs in reach. Allow only agents you would hand a terminal to.
+- Agent commands run in the macOS sandbox with `~/.broods` blocked, so an agent's shell cannot open your `broods login`, the key file or the service's files. A command that starts its own sandbox fails inside it. So do setuid programs such as `ps` and `sudo`, as in Claude Code's and Codex's sandboxes; agents find and open apps with the computer tool's `open_application`. `--no-sandbox` turns this off. The sandbox stops a direct read, not an agent set on getting out: commands still run as you, with your other files and programs in reach. Allow only agents you would hand a terminal to.
 - `--no-bash` refuses every bash command, for a Mac that only hosts MCP servers (`--mcp <file>`).
 - Every connection and every command is appended to `~/.broods/machine/audit.log`, one JSON line each, readable only by you. A command is written down before it runs, and its exit code when it ends.
 - macOS lists one background item, Broods. Its menu-bar icon shows connected, paused or offline. Pause drops the connection until you resume, and Start runs a service that stopped. `--no-menu` leaves the icon out.
@@ -134,7 +134,7 @@ const credential = await machineProof(key); // a fresh one for every connection
 
 ## Computer use
 
-Start the daemon with `--computer` and agents on this sandbox also get a `computer` tool for screenshots of the main display, mouse and keyboard. It takes the action names of Anthropic's computer-use tool, such as `screenshot`, `left_click`, `type`, `key`, `scroll` and `zoom`, as a plain tool, so any model provider can call it.
+Start the daemon with `--computer` and agents on this sandbox also get a `computer` tool for screenshots of the main display, mouse and keyboard. It takes the action names of Anthropic's computer-use tool, such as `screenshot`, `left_click`, `type`, `key`, `scroll` and `zoom`, as a plain tool, so any model provider can call it. It adds `open_application`, which launches an app by name or bundle id, or brings it to the front, and lists the running apps when the name matches none. A display that went to sleep is woken before each action.
 
 ```bash
 broods machine --doctor --request   # once: grant Screen Recording and Accessibility to this terminal

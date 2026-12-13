@@ -13,6 +13,7 @@ const COMPUTER_ACTIONS = [
   "left_mouse_up",
   "middle_click",
   "mouse_move",
+  "open_application",
   "right_click",
   "screenshot",
   "scroll",
@@ -67,7 +68,7 @@ export const computerInput = z.object({
     .string()
     .optional()
     .describe(
-      "Text for type, the key chord for key and hold_key, or modifiers to hold during a click, drag or scroll.",
+      "Text for type, the key chord for key and hold_key, the app name or bundle id for open_application, or modifiers to hold during a click, drag or scroll.",
     ),
   scroll_direction: z.enum(["down", "left", "right", "up"]).optional(),
   scroll_amount: z
