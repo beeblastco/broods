@@ -18,13 +18,11 @@ import { z } from "zod/mini";
 import {
   BudgetExhaustedError,
   planRefusalResponse,
-  workspaceDiskLimits,
 } from "./harness/plan-limits.ts";
 import {
+  byeolDiskToken,
   byeolDrainScript,
   byeolMountScript,
-  mintByeolToken,
-  workspaceDisk,
 } from "./harness/sandbox/byeol-mount.ts";
 import { createSandboxExecutor } from "./harness/sandbox/index.ts";
 import type {
@@ -336,7 +334,15 @@ async function runExec(
             only.workspace.workspaceId,
           ),
         }
-      : {}),
+      : {
+          mounts: mounts.map((mount) => ({
+            namespace: workspaceNamespace(
+              mount.workspace.accountId,
+              mount.workspace.workspaceId,
+            ),
+            write: !mount.readOnly,
+          })),
+        }),
     timeoutSeconds: timeoutSeconds + MOUNT_AND_SAVE_SECONDS,
     outputLimitBytes: outputLimitBytes,
   });
@@ -359,15 +365,9 @@ async function shellMounts(
   timeoutSeconds: number,
 ): Promise<{ code: string; envVars: Record<string, string> }> {
   const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
-  const secret = optionalEnv("BYEOL_TOKEN_SECRET");
-  if (!address || !secret)
+  if (!address)
     throw new Error(
-      "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET",
-    );
-  // Other providers open egress to Byeol only for the workspace they mount themselves.
-  if (config.provider !== "machine" && config.network?.mode !== "allow-all")
-    throw new ClientError(
-      `Several workspaces, or a read-only one, mount on a ${config.provider} sandbox only when its network is allow-all; use one writable workspace or a machine sandbox`,
+      "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS",
     );
   const now = Math.floor(Date.now() / 1000);
   const tokenNames = mounts.map((_, index) => `BROODS_EXEC_TOKEN_${index}`);
@@ -376,21 +376,15 @@ async function shellMounts(
   const paths: string[] = [];
   for (const [index, mount] of mounts.entries()) {
     const accountId = mount.workspace.accountId;
-    const storage = mount.workspace.config.storage;
-    const disk = await workspaceDisk(
-      storage,
+    const { token } = await byeolDiskToken(
+      mount.workspace.config.storage,
       workspaceNamespace(accountId, mount.workspace.workspaceId),
+      timeoutSeconds + MOUNT_AND_SAVE_SECONDS * 2,
+      { aud: "mount" },
       { accountId: accountId },
+      !mount.readOnly,
     );
-    if (!storage?.bucket)
-      await disk.create(undefined, await workspaceDiskLimits(accountId));
-    envVars[`BROODS_EXEC_TOKEN_${index}`] = mintByeolToken(secret, {
-      aud: "mount",
-      disk: disk.id,
-      iat: now,
-      exp: now + timeoutSeconds + MOUNT_AND_SAVE_SECONDS * 2,
-      write: !mount.readOnly,
-    });
+    envVars[`BROODS_EXEC_TOKEN_${index}`] = token;
     const path = `"$root"${mount.path ? `/${mount.path}` : ""}`;
     paths.push(path);
     // The mount daemon inherits this env, so it keeps its own token and none of the others.

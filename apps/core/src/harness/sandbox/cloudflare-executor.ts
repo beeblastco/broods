@@ -43,6 +43,7 @@ import {
   mergeSandboxEnv,
   meterEphemeralSandbox,
   parseExecResponse,
+  reachesByeol,
   requiredWorkspacePath,
   sandboxReservationKey,
   shellQuote,
@@ -75,7 +76,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
-    if (request.namespace && this.#config.network?.mode !== "allow-all")
+    if (reachesByeol(request) && this.#config.network?.mode !== "allow-all")
       throw new Error(
         "a workspace mounts on a cloudflare sandbox only with network allow-all: a Container has no allow-list, and the mount dials the deployment's file server",
       );

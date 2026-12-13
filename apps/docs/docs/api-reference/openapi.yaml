@@ -4040,7 +4040,7 @@ paths:
       description: |
         Runs `command` with bash on a sandbox made for this call and thrown away after it. Only what the command writes to a mounted workspace lasts, and those writes are saved before the answer returns, so the next call reads them. A save that fails makes `exitCode` non-zero and says so in `stderr`.
 
-        `workspace` mounts one workspace as the working directory. `workspaces` mounts several, each at its key under the working directory; every one mounts or none do, and a missing one answers 404 with nothing mounted. A read-only workspace answers `EROFS` to any write. Several workspaces, or a read-only one, mount on a `machine` sandbox, or on another provider whose sandbox config allows all egress; one writable workspace mounts on any provider that holds workspaces.
+        `workspace` mounts one workspace as the working directory. `workspaces` mounts several, each at its key under the working directory; every one mounts or none do, and a missing one answers 404 with nothing mounted. A read-only workspace answers `EROFS` to any write. Each workspace mounts on its own token, read-only ones refused writes by the file server, on any provider that holds workspaces: the sandbox reaches the file server even with egress denied, except on cloudflare and e2b, which need allow-all.
 
         `sandbox` names a sandbox config whose provider, size, image and network run the command; without it the deployment's default provider runs it with egress denied. `network` may only narrow the config's egress. A scoped key or role session needs `workspaces:write` on each writable workspace, `workspaces:read` on each read-only one, and `sandboxes:write` on the named sandbox.
       security: [{ BearerAuth: [] }]

@@ -53,6 +53,8 @@ export interface SandboxRunRequest {
   workspaceRoot?: string;
   // The attach's own mount; only with `namespace`.
   mount?: SandboxWorkspaceMount;
+  // Workspaces the command mounts itself, each on its own token: the sandbox reaches Byeol.
+  mounts?: SandboxRunMount[];
   timeoutSeconds: number;
   outputLimitBytes: number;
   // Blocking execs only: a background job outlives the run and its token.
@@ -164,6 +166,11 @@ export interface SandboxSnapshotResult {
   snapshotId: string;
   externalImageId?: string;
   status?: SandboxSnapshotBuildState;
+}
+
+export interface SandboxRunMount {
+  namespace: string;
+  write: boolean;
 }
 
 export interface SandboxForkRequest extends SandboxReservationRef {

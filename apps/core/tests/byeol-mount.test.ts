@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  byeolDiskToken,
   byeolDrainScript,
   byeolMount,
   byeolMountCidrs,
@@ -175,6 +176,22 @@ describe("byeol mount", () => {
       write: true,
       aud: "mount",
     });
+  });
+
+  test("mints a read-only mount token when asked", async () => {
+    const { token } = await byeolDiskToken(
+      undefined,
+      "fs-managed",
+      60,
+      { aud: "mount" },
+      undefined,
+      false,
+    );
+    const claims = JSON.parse(
+      Buffer.from(token.split(".")[2]!, "base64url").toString(),
+    ) as Record<string, unknown>;
+
+    expect(claims).toMatchObject({ aud: "mount", write: false });
   });
 
   test("confines a subdirectory attach's mount token to that directory", async () => {

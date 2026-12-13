@@ -71,6 +71,7 @@ import {
   SandboxCapacityError,
   SandboxGoneError,
   sandboxReservationKey,
+  reachesByeol,
   requiredWorkspacePath,
   shellQuote,
   truncateText,
@@ -706,7 +707,10 @@ function daytonaClient(config: SandboxExecutorConfig): DaytonaV2Client {
 
 async function daytonaCreateOptions(
   config: SandboxExecutorConfig,
-  request: Pick<SandboxRunRequest, "namespace" | "metadata" | "timeoutSeconds">,
+  request: Pick<
+    SandboxRunRequest,
+    "namespace" | "metadata" | "timeoutSeconds" | "mounts"
+  >,
   persistent: boolean,
 ): Promise<DaytonaCreate> {
   const options = config.options ?? {};
@@ -722,7 +726,7 @@ async function daytonaCreateOptions(
     options: {
       ...(region ? { region: region } : {}),
       ...(Object.keys(env).length > 0 ? { env: env } : {}),
-      networkPolicy: await daytonaNetworkPolicy(config, !!request.namespace),
+      networkPolicy: await daytonaNetworkPolicy(config, reachesByeol(request)),
       ...(persistent
         ? {
             persistent: true,

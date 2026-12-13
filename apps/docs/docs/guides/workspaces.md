@@ -401,7 +401,7 @@ broods workspace exec --mount out=notes --mount ref=handbook:ro -- 'cp ref/polic
 
 - One workspace is the working directory. Several each mount at their own path under it; all mount or none do.
 - A read-only workspace (`:ro`, `readOnly`) answers `EROFS` to a write. Byeol refuses it, not the sandbox.
-- Several workspaces, or a read-only one, mount on a `machine` sandbox, or on another provider whose sandbox config allows all egress. One writable workspace mounts on any provider that holds workspaces.
+- Each workspace mounts on its own token, a read-only one refused writes by the file server. Any provider that holds workspaces mounts them, even with egress denied: the sandbox still reaches the file server. Cloudflare and e2b need allow-all.
 - `--sandbox` (`sandbox`) picks the sandbox config that runs it, so its size, image and network apply. Without it, the deployment's default provider runs it with no network. `network` per call can only narrow what the config allows.
 - The answer has `exitCode`, `stdout`, `stderr` and `timing` (`mountMs`, `commandMs`, `totalMs`); `--changes` (`listChanges`) adds the files the command created or changed, up to 200.
 - A save that fails makes the exit code non-zero and says so in `stderr`.

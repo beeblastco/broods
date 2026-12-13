@@ -62,6 +62,7 @@ import {
   meterEphemeralSandbox,
   sandboxNamePrefix,
   sandboxReservationKey,
+  reachesByeol,
   requiredWorkspacePath,
   shellQuote,
   truncateText,
@@ -663,10 +664,6 @@ async function commandError(
   return [stderr, stdout].filter(Boolean).join("\n") || fallback;
 }
 
-function mountsWorkspace(request: { namespace?: string }): boolean {
-  return !!request.namespace;
-}
-
 function vercelAuthOptions(config: SandboxExecutorConfig): {
   token: string;
   teamId: string;
@@ -716,7 +713,7 @@ function vercelCreateOptions(
       (persistent
         ? lifecycle.idleTimeoutSeconds
         : request.timeoutSeconds + EPHEMERAL_SETUP_SECONDS) * 1000,
-    networkPolicy: vercelNetworkPolicy(config, mountsWorkspace(request)),
+    networkPolicy: vercelNetworkPolicy(config, reachesByeol(request)),
     // No run identity: the sandbox outlives its run, and each exec lays its own on top.
     env: mergeSandboxEnv(config.envVars),
     tags: { app: "broods", provider: "vercel" },

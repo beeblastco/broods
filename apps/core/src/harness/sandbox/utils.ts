@@ -28,6 +28,7 @@ import type {
   SandboxProvider,
   SandboxRunPrincipal,
   SandboxRunRequest,
+  SandboxRunMount,
   SandboxRunResult,
   SandboxWorkspaceMount,
 } from "./types.ts";
@@ -262,6 +263,14 @@ export function requiredWorkspacePath(
 // never created, so callers append a per-machine suffix, which the slug budget leaves room for.
 export function sandboxNamePrefix(reservationKey: string): string {
   return `fp-p-${slugFor(reservationKey, undefined, PREFIX_SLUG_LENGTH)}-${shortHash(reservationKey)}`;
+}
+
+// The command mounts a workspace: its own or ones it mounts itself, so egress opens to Byeol.
+export function reachesByeol(request: {
+  namespace?: string;
+  mounts?: SandboxRunMount[];
+}): boolean {
+  return !!request.namespace || (request.mounts?.length ?? 0) > 0;
 }
 
 export function sandboxReservationKey(request: {

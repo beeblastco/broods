@@ -957,6 +957,28 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(deny).toContain("169.254.0.0/16");
   });
 
+  it("lets a command that mounts workspaces itself reach the Byeol host on deny-all", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      network: { mode: "deny-all" },
+      options: { workdirUrl: BASE },
+    });
+    await executor.run({
+      code: "ls",
+      mounts: [
+        { namespace: "fs-a", write: true },
+        { namespace: "fs-b", write: false },
+      ],
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect((createBody().startup as Record<string, unknown>).network).toEqual({
+      egress: "allowlist",
+      allow: [{ type: "domain", value: "byeol.test" }],
+    });
+  });
+
   it("mounts the workspace's Byeol disk in its own exec, the token never in the command's env", async () => {
     const executor = await newExecutor({
       provider: "sandbox",

@@ -70,6 +70,7 @@ import {
   assertSnapshotBootable,
   cidrsWithout,
   configuredSandboxSpecs,
+  reachesByeol,
   requiredWorkspacePath,
   configString,
   isSandboxGoneError,
@@ -580,14 +581,14 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async #createOptions(
-    request: { namespace?: string; workspaceRoot?: string },
+    request: Pick<SandboxRunRequest, "namespace" | "workspaceRoot" | "mounts">,
     persistent: boolean,
   ): Promise<CreateOptions> {
     const options = this.#options();
     const startup: Record<string, unknown> = {};
     const network = await workdirNetwork(
       this.#config.network,
-      !!request.namespace,
+      reachesByeol(request),
     );
     if (network) startup.network = network;
 

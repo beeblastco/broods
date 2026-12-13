@@ -132,6 +132,7 @@ export async function byeolDiskToken(
   ttlSeconds: number,
   grant: ByeolTokenGrant,
   attribution?: S3MountAttribution,
+  write = true,
 ): Promise<ByeolDiskToken> {
   const secret = optionalEnv("BYEOL_TOKEN_SECRET");
   if (!secret)
@@ -153,7 +154,7 @@ export async function byeolDiskToken(
       disk: disk.id,
       iat: now,
       exp: now + ttlSeconds,
-      write: true,
+      write: write,
       ...grant,
     }),
   };
@@ -230,6 +231,7 @@ export async function byeolMount(
   attribution?: S3MountAttribution,
   sub?: string,
   root?: string,
+  write = true,
 ): Promise<ByeolMount> {
   const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
   const secret = optionalEnv("BYEOL_TOKEN_SECRET");
@@ -248,6 +250,7 @@ export async function byeolMount(
       ...(root ? { root: root } : {}),
     },
     attribution,
+    write,
   );
   const path = mountPath(disk);
 
