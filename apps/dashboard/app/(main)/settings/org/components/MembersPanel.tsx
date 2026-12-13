@@ -358,7 +358,12 @@ function MemberPanel({
 
   return (
     <DetailPanel
-      title={self ? `${member.name} (you)` : member.name}
+      title={
+        <>
+          <Private>{member.name}</Private>
+          {self && " (you)"}
+        </>
+      }
       onClose={onClose}
     >
       <DetailRows rows={facts} />
@@ -502,7 +507,12 @@ function PendingInvitations({
       {revoking && (
         <ConfirmDialog
           title="Revoke invitation"
-          description={`${revoking.email} can no longer join ${org.name} with it. You can invite them again.`}
+          description={
+            <>
+              <Private>{revoking.email}</Private> can no longer join {org.name}{" "}
+              with it. You can invite them again.
+            </>
+          }
           verb="Revoke"
           pending={pending}
           error={error}
@@ -561,7 +571,7 @@ function RolePicker({
       <DropdownMenuContent align="start" className="w-72">
         <DropdownMenuGroup>
           <DropdownMenuLabel variant="muted">
-            Role for {member.name}
+            Role for <Private>{member.name}</Private>
           </DropdownMenuLabel>
           {tiers.map(item)}
         </DropdownMenuGroup>

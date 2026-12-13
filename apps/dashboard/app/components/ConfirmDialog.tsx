@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/app/components/ui/dialog";
+import type { ReactNode } from "react";
 
 export function ConfirmDialog({
   title,
@@ -21,7 +22,7 @@ export function ConfirmDialog({
   onClose,
 }: {
   title: string;
-  description: string;
+  description: ReactNode;
   verb: string;
   variant?: "default" | "destructive";
   pending: boolean;
