@@ -124,7 +124,11 @@ test("recordTaskUsage counts finished runs per agent per hour, once per task", a
   const record = async (
     taskId: string,
     finishedAt: number,
-    fields: { agentId?: string; status?: "completed" | "failed" } = {},
+    fields: {
+      agentId?: string;
+      status?: "completed" | "failed";
+      stepCount?: number;
+    } = {},
   ): Promise<null> =>
     await tt.mutation(internal.usage.recordTaskUsage, {
       ...taskUsageArgs(accountId, taskId, finishedAt),
@@ -136,12 +140,20 @@ test("recordTaskUsage counts finished runs per agent per hour, once per task", a
   await record("task-2", FINISHED_AT + 60_000, { status: "failed" });
   await record("task-3", FINISHED_AT + HOUR_MS);
   await record("task-4", FINISHED_AT, { agentId: "agent-2" });
+  await record("compact", FINISHED_AT, { stepCount: 0 });
+  await record("old", FINISHED_AT - 25 * HOUR_MS);
 
   const hour = Math.floor(FINISHED_AT / HOUR_MS) * HOUR_MS;
   const endpoint = { accountId: accountId, endpointId: ENDPOINT_ID };
   const rows = await tt.run(
     async (ctx) => await collectAgentRunHours(ctx, endpoint, hour),
   );
+  expect(
+    await tt.run(
+      async (ctx) =>
+        await collectAgentRunHours(ctx, endpoint, hour - 25 * HOUR_MS),
+    ),
+  ).toHaveLength(1);
   const own = rows.filter((row) => row.agentId === "agent-1");
 
   expect(sumRunHours(own)).toEqual([

@@ -13,10 +13,13 @@ export interface AgentRuns {
   lastFinishedAt: number | null;
 }
 
+/** Finished runs of the last 24 hours, counted from `since`. */
+export interface AgentRunsValue {
+  byAgent: ReadonlyMap<Id<"agentConfigs">, AgentRuns>;
+  since: number;
+}
+
 export type CanvasFramesValue = {
-  /** Finished runs of the last 24 hours, counted from `runsSince`. */
-  agentRuns?: ReadonlyMap<Id<"agentConfigs">, AgentRuns>;
-  runsSince?: number;
   agentBadges:
     | Readonly<Record<Id<"agentConfigs">, AgentCanvasBadge>>
     | undefined;
@@ -55,7 +58,16 @@ const EMPTY_VALUE: CanvasFramesValue = {
 
 const CanvasFramesContext = createContext<CanvasFramesValue>(EMPTY_VALUE);
 
+// Apart from the frames: a finished run must redraw agent cards only.
+const AgentRunsContext = createContext<AgentRunsValue | null>(null);
+
+export const AgentRunsProvider = AgentRunsContext.Provider;
+
 export const CanvasFramesProvider = CanvasFramesContext.Provider;
+
+export function useAgentRuns(): AgentRunsValue | null {
+  return useContext(AgentRunsContext);
+}
 
 export function useCanvasFrames(): CanvasFramesValue {
   return useContext(CanvasFramesContext);

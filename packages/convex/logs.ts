@@ -11,6 +11,8 @@ import { projectEndpoints, type UsageEndpoint } from "./model/usageEndpoints";
 import { modelPricesFields } from "./schema";
 import { taskIdParts, type UsageGrain } from "./usage";
 
+const RUN_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 const usageRange = v.union(
   v.literal("1h"),
   v.literal("3h"),
@@ -143,7 +145,36 @@ export const fetchModelRates = query({
   },
 });
 
-/** Finished runs per hour for each agent of a stage. `since` is the caller's hour-aligned start. */
+/** The name of each deployed agent of a stage, by the agent id its runs carry. */
+export const fetchAgentNames = query({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.optional(v.id("stages")),
+  },
+  returns: v.array(v.object({ agentId: v.string(), name: v.string() })),
+  handler: async (ctx, { projectId, stageId }) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    const stage = await getProjectStage(ctx, authUser.id, projectId, stageId);
+    if (!stage) return [];
+
+    const configs = await ctx.db
+      .query("agentConfigs")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId).eq("stageId", stage._id),
+      )
+      .collect();
+
+    return configs.flatMap((config) =>
+      config.agentId ? [{ agentId: config.agentId, name: config.name }] : [],
+    );
+  },
+});
+
+/** Finished runs per hour for each agent of a stage, for 24 hours from the hour `since`. */
 export const fetchAgentRuns = query({
   args: {
     projectId: v.id("projects"),
@@ -204,7 +235,9 @@ export const fetchProjectRuns = query({
   ),
   handler: async (ctx, { since }) => {
     const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) return [];
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
 
     const projects = await listProjects(
       ctx,
@@ -411,7 +444,8 @@ export async function collectAgentRunHours(
       q
         .eq("accountId", endpoint.accountId)
         .eq("endpointId", endpoint.endpointId)
-        .gte("bucketStart", since),
+        .gte("bucketStart", since)
+        .lt("bucketStart", since + RUN_WINDOW_MS),
     )
     .collect();
 }

@@ -115,7 +115,7 @@ export function ProjectRow({
         {runs.length > 0 && (
           <span className="flex items-center gap-2">
             <RunStrip hours={runs} since={runsSince} className="w-24" />
-            {runTotals(runs).runs}
+            <span aria-hidden>{runTotals(runs).runs}</span>
           </span>
         )}
       </DataTableCell>

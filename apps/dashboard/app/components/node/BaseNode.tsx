@@ -300,7 +300,7 @@ export function BaseNode({
         {status && <NodeStatusLabel status={status} />}
         {runs && runs.hours.length > 0 && (
           <span
-            className="ml-auto flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground tabular-nums"
+            className="ml-auto flex shrink-0 cursor-help items-center gap-1.5 text-2xs text-muted-foreground tabular-nums"
             title={
               runs.lastFinishedAt === null
                 ? undefined
@@ -308,7 +308,7 @@ export function BaseNode({
             }
           >
             <RunStrip hours={runs.hours} since={runs.since} className="w-10" />
-            {runTotals(runs.hours).runs}
+            <span aria-hidden>{runTotals(runs.hours).runs}</span>
           </span>
         )}
         {showNetwork && (

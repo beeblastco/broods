@@ -200,7 +200,10 @@ export const recordTaskUsage = internalMutation({
       });
     }
 
-    await foldAgentRunHour(ctx, args);
+    // A pass with no model step (/compact, a slash command) is not a run.
+    if (args.status === "failed" || args.stepCount > 0) {
+      await foldAgentRunHour(ctx, args);
+    }
 
     // Same transaction as the usage: one mutation per turn. Input and preview stay off it.
     const { eventId, traceId } = taskIdParts(args.taskId);

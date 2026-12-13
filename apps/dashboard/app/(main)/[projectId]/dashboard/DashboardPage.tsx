@@ -4,7 +4,6 @@ import { lazyComponent } from "@/app/components/LazyComponent";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
 import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { usePermissions } from "@/app/hooks/usePermissions";
-import { useRunWindow } from "@/app/hooks/useRunWindow";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
 import { useWarmPanel } from "@/app/hooks/useWarmPanel";
@@ -61,18 +60,12 @@ function TracingTab({
   stageId: Id<"stages"> | undefined;
 }): React.JSX.Element {
   const { can } = usePermissions(projectId, stageId);
-  const since = useRunWindow();
   const agents = useOptionalQuery(
-    api.logs.fetchAgentRuns,
-    stageId ? { projectId: projectId, stageId: stageId, since: since } : "skip",
+    api.logs.fetchAgentNames,
+    stageId ? { projectId: projectId, stageId: stageId } : "skip",
   );
   const agentNames = useMemo(
-    () =>
-      new Map(
-        (agents ?? []).flatMap((agent) =>
-          agent.agentId === null ? [] : [[agent.agentId, agent.name] as const],
-        ),
-      ),
+    () => new Map((agents ?? []).map((agent) => [agent.agentId, agent.name])),
     [agents],
   );
 

@@ -8,7 +8,10 @@ import {
   CanvasSaveStatus,
   type CanvasSaveState,
 } from "@/app/components/canvas/CanvasSaveStatus";
-import { CanvasFramesProvider } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  AgentRunsProvider,
+  CanvasFramesProvider,
+} from "@/app/components/canvas/CanvasFramesContext";
 import {
   CanvasNodeMenu,
   type CanvasNodeMenuEntries,
@@ -505,9 +508,14 @@ function CanvasInner({
 }: {
   projectId: Id<"projects">;
 } & StageData): React.JSX.Element {
-  const runsByAgent = useMemo(
-    () => new Map((agentRuns ?? []).map((runs) => [runs.agentConfigId, runs])),
-    [agentRuns],
+  const runsContext = useMemo(
+    () => ({
+      byAgent: new Map(
+        (agentRuns ?? []).map((runs) => [runs.agentConfigId, runs]),
+      ),
+      since: runsSince,
+    }),
+    [agentRuns, runsSince],
   );
   const { stageId } = useStage();
   const mcpServersByNode = useMemo(
@@ -1551,8 +1559,6 @@ function CanvasInner({
   const framesContext = useMemo(
     () => ({
       agentBadges: agentBadges,
-      agentRuns: runsByAgent,
-      runsSince: runsSince,
       canWrite: canWrite,
       expandedMemberId: expandedMemberId,
       machineConnections: machineConnections,
@@ -1568,8 +1574,6 @@ function CanvasInner({
     }),
     [
       agentBadges,
-      runsByAgent,
-      runsSince,
       canWrite,
       expandedMemberId,
       machineConnections,
@@ -1749,7 +1753,9 @@ function CanvasInner({
               onContextMenu={onContextMenu}
             >
               <CanvasFramesProvider value={framesContext}>
-                {flow}
+                <AgentRunsProvider value={runsContext}>
+                  {flow}
+                </AgentRunsProvider>
               </CanvasFramesProvider>
             </ContextMenuTrigger>
             {canWrite && nodeMenu && (

@@ -1534,6 +1534,12 @@ export declare const api: {
     >;
   };
   logs: {
+    fetchAgentNames: FunctionReference<
+      "query",
+      "public",
+      { projectId: Id<"projects">; stageId?: Id<"stages"> },
+      Array<{ agentId: string; name: string }>
+    >;
     fetchAgentRuns: FunctionReference<
       "query",
       "public",
