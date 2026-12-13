@@ -322,11 +322,11 @@ private def sendBatch (call : Json) : Prog Json := do
     let _ ← Prog.effect "drainInvokeStream" [client, payload, signal, queue, onInvoked]
   if !isStr bridge then
     runDrain lambda
-    let outcome ← Prog.attempt "runBatch" [record, requests, drainFn]
+    let outcome ← Prog.attempt "runBatch" [batch, requests, drainFn]
     return ← settle outcome
   runDrain fun queue onInvoked => do
     let _ ← Prog.effect "drainBridgeStream" [bridge, payload, signal, queue, onInvoked]
-  let first ← Prog.attempt "runBatch" [record, requests, drainFn]
+  let first ← Prog.attempt "runBatch" [batch, requests, drainFn]
   match first with
   | .ok value => return value
   | .pending => return ← Prog.unsupported "runBatch never settled"
@@ -338,7 +338,7 @@ private def sendBatch (call : Json) : Prog Json := do
       let _ ← Prog.effect "bundleKey" [record]
       let _ ← Prog.effect "Date.now"
     runDrain lambda
-    let retry ← Prog.attempt "runBatch" [record, requests, drainFn]
+    let retry ← Prog.attempt "runBatch" [batch, requests, drainFn]
     match retry with
     | .ok value => return value
     | .pending => return ← Prog.unsupported "runBatch never settled"
