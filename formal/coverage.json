@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 22251,
+    "statements": 22253,
     "excluded": 620,
-    "verifiable": 21631,
-    "verified": 10617,
-    "byTwin": 9844,
+    "verifiable": 21633,
+    "verified": 10583,
+    "byTwin": 9810,
     "byReplay": 773,
-    "arms": 16171,
-    "armsVerified": 7597
+    "arms": 16172,
+    "armsVerified": 7575
   },
-  "twins": 1959,
+  "twins": 1956,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -611,13 +611,10 @@
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineUpgrade",
     "apps/core/src/harness/sandbox/machine-executor.ts#machineServingMcp",
-    "apps/core/src/harness/sandbox/machine-executor.ts#recheckMachine",
     "apps/core/src/harness/sandbox/machine-executor.ts#refreshCredential",
     "apps/core/src/harness/sandbox/machine-executor.ts#registryKey",
     "apps/core/src/harness/sandbox/machine-executor.ts#rejectPending",
     "apps/core/src/harness/sandbox/machine-executor.ts#resolveMachineKey",
-    "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
-    "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats/arg0",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendReady",
     "apps/core/src/harness/sandbox/machine-executor.ts#signedBy",
@@ -1996,9 +1993,9 @@
     ["config", "626", "0", "626", "86.4%", "469", "72", "364/519"],
     ["hosted", "2331", "320", "2011", "44.7%", "756", "142", "583/1345"],
     ["runs", "1814", "8", "1806", "38.4%", "635", "59", "478/1266"],
-    ["sandbox", "5948", "0", "5948", "45.0%", "2490", "187", "1909/4528"],
+    ["sandbox", "5950", "0", "5950", "44.4%", "2456", "187", "1887/4529"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "22251", "620", "21631", "49.1%", "9844", "773", "7597/16171"]
+    ["all", "22253", "620", "21633", "48.9%", "9810", "773", "7575/16172"]
   ],
   "largestUnverified": [
     {
@@ -2235,6 +2232,10 @@
     },
     {
       "source": "apps/cloudflare-worker/src/vfs-state.ts#packState",
+      "count": 29
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
       "count": 29
     },
     {
@@ -2795,10 +2796,6 @@
     },
     {
       "source": "apps/core/src/harness/sandbox/http-executor.ts#HttpSandboxExecutor.run",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/shared/sandbox-cleanup.ts#releaseOnProvider",
       "count": 16
     }
   ]
