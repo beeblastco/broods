@@ -464,10 +464,9 @@ function workspaceConfigFromConvex(
     workspaceId: doc._id,
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
-    // assumeRole sends the account's external id and R2 mints per workspace: both need the owner.
+    // An own bucket's keys are minted or read per workspace, so its storage names the owner.
     config:
-      config.storage?.auth?.type === "r2" ||
-      config.storage?.auth?.type === "assumeRole"
+      config.storage?.bucket && config.storage.auth
         ? {
             ...config,
             storage: {

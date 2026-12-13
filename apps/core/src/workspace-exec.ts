@@ -34,6 +34,8 @@ import type { AuthContext } from "./shared/auth.ts";
 import type { SandboxConfig } from "./shared/domain/sandbox-config.ts";
 import type { WorkspaceConfigRecord } from "./shared/domain/workspace-config.ts";
 import { optionalEnv } from "./shared/env.ts";
+import { toErrorMessage } from "./shared/errors.ts";
+import { logError } from "./shared/log.ts";
 import {
   errorResponse,
   jsonResponse,
@@ -148,7 +150,11 @@ export async function handleWorkspaceExecRequest(
     if (err instanceof BudgetExhaustedError)
       return planRefusalResponse({ kind: "budget", message: err.message });
 
-    return clientErrorResponse(err) ?? errorResponse(502, "Exec failed");
+    const refusal = clientErrorResponse(err);
+    if (refusal) return refusal;
+    logError("Workspace exec failed", { error: toErrorMessage(err) });
+
+    return errorResponse(502, "Exec failed");
   }
 }
 
