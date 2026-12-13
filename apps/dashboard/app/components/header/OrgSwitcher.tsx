@@ -189,69 +189,80 @@ export function OrgSwitcher(): React.JSX.Element {
               An organization has its own projects, members and plan.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-2 py-2">
-            <Label htmlFor="new-org-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="new-org-name"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Acme Inc."
-              autoComplete="off"
-              aria-invalid={createError !== null}
-              aria-describedby={createError ? createErrorId : undefined}
-            />
-            {needsPro && (
-              <div
-                className="mt-1 grid gap-1 rounded-md bg-muted px-3 py-2.5 text-xs"
-                data-testid="create-org-needs-pro"
-              >
-                <p className="font-medium text-foreground">{needsPro}</p>
-                <p className="text-muted-foreground">
-                  You can still join an organization when its owner invites you.
+          <form
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreate();
+            }}
+          >
+            <div className="grid gap-2 py-2">
+              <Label htmlFor="new-org-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="new-org-name"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Acme Inc."
+                autoComplete="off"
+                aria-invalid={createError !== null}
+                aria-describedby={createError ? createErrorId : undefined}
+              />
+              {needsPro && (
+                <div
+                  className="mt-1 grid gap-1 rounded-md bg-muted px-3 py-2.5 text-xs"
+                  data-testid="create-org-needs-pro"
+                >
+                  <p className="font-medium text-foreground">{needsPro}</p>
+                  <p className="text-muted-foreground">
+                    You can still join an organization when its owner invites
+                    you.
+                  </p>
+                </div>
+              )}
+              {createError && (
+                <p
+                  id={createErrorId}
+                  role="alert"
+                  className="text-xs text-destructive"
+                >
+                  {createError}
                 </p>
-              </div>
-            )}
-            {createError && (
-              <p
-                id={createErrorId}
-                role="alert"
-                className="text-xs text-destructive"
-              >
-                {createError}
-              </p>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              className="cursor-pointer"
-              onClick={closeCreate}
-              disabled={creating}
-            >
-              Cancel
-            </Button>
-            {needsPro && hobbyOrg && (
+              )}
+            </div>
+            <DialogFooter>
               <Button
-                variant="outline"
+                type="button"
+                variant="ghost"
                 className="cursor-pointer"
-                onClick={() => {
-                  closeCreate();
-                  void openBilling(hobbyOrg._id);
-                }}
+                onClick={closeCreate}
+                disabled={creating}
               >
-                Upgrade to Pro
+                Cancel
               </Button>
-            )}
-            <Button
-              className="cursor-pointer"
-              disabled={creating || !newName.trim() || needsPro !== null}
-              onClick={handleCreate}
-            >
-              {creating ? "Creating…" : "Create"}
-            </Button>
-          </DialogFooter>
+              {needsPro && hobbyOrg && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="cursor-pointer"
+                  onClick={() => {
+                    closeCreate();
+                    void openBilling(hobbyOrg._id);
+                  }}
+                >
+                  Upgrade to Pro
+                </Button>
+              )}
+              <Button
+                className="cursor-pointer"
+                disabled={creating || !newName.trim() || needsPro !== null}
+                type="submit"
+              >
+                {creating ? "Creating…" : "Create"}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>

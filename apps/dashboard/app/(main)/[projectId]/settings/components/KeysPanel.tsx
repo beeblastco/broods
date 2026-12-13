@@ -514,84 +514,93 @@ function NewKeyDialog({
             Deploys and sets variables on one stage. Shown once.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="key-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="key-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="CI staging"
-            />
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="key-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="key-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="CI staging"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="key-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="key-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Deploys from GitHub Actions"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="key-stage" variant="muted">
+                Stage
+              </Label>
+              <Select
+                items={stages.map((entry) => ({
+                  label: entry.name,
+                  value: entry._id,
+                }))}
+                value={stage?._id ?? ""}
+                onValueChange={(value) =>
+                  setStage(stages.find((entry) => entry._id === value) ?? null)
+                }
+              >
+                <SelectTrigger id="key-stage" className="w-full cursor-pointer">
+                  <SelectValue placeholder="Pick a stage" />
+                </SelectTrigger>
+                <SelectContent>
+                  {stages.map((entry) => (
+                    <SelectItem
+                      key={entry._id}
+                      value={entry._id}
+                      className="cursor-pointer"
+                    >
+                      {entry.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
           </div>
-          <div className="grid gap-1">
-            <Label htmlFor="key-description" variant="muted">
-              Description
-            </Label>
-            <Input
-              id="key-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Deploys from GitHub Actions"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="key-stage" variant="muted">
-              Stage
-            </Label>
-            <Select
-              items={stages.map((entry) => ({
-                label: entry.name,
-                value: entry._id,
-              }))}
-              value={stage?._id ?? ""}
-              onValueChange={(value) =>
-                setStage(stages.find((entry) => entry._id === value) ?? null)
-              }
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
             >
-              <SelectTrigger id="key-stage" className="w-full cursor-pointer">
-                <SelectValue placeholder="Pick a stage" />
-              </SelectTrigger>
-              <SelectContent>
-                {stages.map((entry) => (
-                  <SelectItem
-                    key={entry._id}
-                    value={entry._id}
-                    className="cursor-pointer"
-                  >
-                    {entry.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            onClick={submit}
-            disabled={!canSubmit}
-          >
-            {pending ? "Creating…" : "Create"}
-          </Button>
-        </DialogFooter>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              type="submit"
+              disabled={!canSubmit}
+            >
+              {pending ? "Creating…" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

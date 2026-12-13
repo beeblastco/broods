@@ -701,99 +701,109 @@ function InviteDialog({
             They join when they accept. No email is sent, so tell them.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="invite-email" variant="muted">
-              Email
-            </Label>
-            <Input
-              id="invite-email"
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="ada@example.com"
-            />
-          </div>
-          {step !== "upgrade" && step !== "billing" && (
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
             <div className="grid gap-1">
-              <Label htmlFor="invite-role" variant="muted">
-                Role
+              <Label htmlFor="invite-email" variant="muted">
+                Email
               </Label>
-              <Select
-                items={options}
-                value={role}
-                onValueChange={(value) => value !== null && setRole(value)}
-              >
-                <SelectTrigger
-                  id="invite-role"
-                  className="w-full cursor-pointer"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {options.map((option) => (
-                    <SelectItem
-                      key={option.value}
-                      value={option.value}
-                      className="cursor-pointer"
-                    >
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Input
+                id="invite-email"
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="ada@example.com"
+              />
             </div>
-          )}
-          {seats && step !== "invite" && (
-            <SeatNotice seats={seats} step={step} />
-          )}
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          {step === "upgrade" || step === "billing" ? (
+            {step !== "upgrade" && step !== "billing" && (
+              <div className="grid gap-1">
+                <Label htmlFor="invite-role" variant="muted">
+                  Role
+                </Label>
+                <Select
+                  items={options}
+                  value={role}
+                  onValueChange={(value) => value !== null && setRole(value)}
+                >
+                  <SelectTrigger
+                    id="invite-role"
+                    className="w-full cursor-pointer"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {options.map((option) => (
+                      <SelectItem
+                        key={option.value}
+                        value={option.value}
+                        className="cursor-pointer"
+                      >
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {seats && step !== "invite" && (
+              <SeatNotice seats={seats} step={step} />
+            )}
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
             <Button
+              type="button"
+              variant="ghost"
               size="sm"
               className="cursor-pointer"
-              onClick={openStripe}
+              onClick={onClose}
               disabled={pending}
             >
-              <ArrowUpRight />
-              {pending
-                ? "Loading…"
-                : step === "billing"
-                  ? "Manage billing"
-                  : `Upgrade · ${perMonth(proQuantity(seats?.developers ?? 0))}`}
+              Cancel
             </Button>
-          ) : (
-            <Button
-              size="sm"
-              className="cursor-pointer"
-              onClick={submit}
-              disabled={pending || !email.trim()}
-            >
-              {step === "seat"
-                ? pending
-                  ? "Paying…"
-                  : "Pay for seat and invite"
-                : pending
-                  ? "Inviting…"
-                  : "Invite"}
-            </Button>
-          )}
-        </DialogFooter>
+            {step === "upgrade" || step === "billing" ? (
+              <Button
+                type="button"
+                size="sm"
+                className="cursor-pointer"
+                onClick={openStripe}
+                disabled={pending}
+              >
+                <ArrowUpRight />
+                {pending
+                  ? "Loading…"
+                  : step === "billing"
+                    ? "Manage billing"
+                    : `Upgrade · ${perMonth(proQuantity(seats?.developers ?? 0))}`}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                className="cursor-pointer"
+                type="submit"
+                disabled={pending || !email.trim()}
+              >
+                {step === "seat"
+                  ? pending
+                    ? "Paying…"
+                    : "Pay for seat and invite"
+                  : pending
+                    ? "Inviting…"
+                    : "Invite"}
+              </Button>
+            )}
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

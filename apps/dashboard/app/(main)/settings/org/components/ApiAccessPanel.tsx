@@ -721,91 +721,100 @@ function KeyDialog({
               : "Reaches only what you allow. Shown once."}
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="org-key-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="org-key-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Grafana"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="org-key-description" variant="muted">
-              Description
-            </Label>
-            <Input
-              id="org-key-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Reads the audit log"
-            />
-          </div>
-          {!orgKey && (
-            <>
-              <DialogSelect
-                id="org-key-scope"
-                label="Scope"
-                value={stageId}
-                items={scopeItems(stages)}
-                onPick={setStageId}
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="org-key-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="org-key-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Grafana"
               />
-              <DialogSelect
-                id="org-key-expiry"
-                label="Expires"
-                value={expiry}
-                items={expiryItems()}
-                onPick={setExpiry}
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="org-key-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="org-key-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Reads the audit log"
               />
-              <div className="grid gap-1">
+            </div>
+            {!orgKey && (
+              <>
                 <DialogSelect
-                  id="org-key-access"
-                  label="Access"
-                  value={preset}
-                  items={[
-                    { value: "read", label: PRESET_WORDS.read },
-                    { value: "full", label: PRESET_WORDS.full },
-                  ]}
-                  onPick={(value) =>
-                    setPreset(value === "full" ? "full" : "read")
-                  }
+                  id="org-key-scope"
+                  label="Scope"
+                  value={stageId}
+                  items={scopeItems(stages)}
+                  onPick={setStageId}
                 />
-                <p className="text-xs text-muted-foreground">
-                  {preset === "full"
-                    ? `Every config area. Sandboxes: ${SANDBOX_WRITE_WARNING.toLowerCase()}`
-                    : "Narrow it per config area in the panel."}
-                </p>
-              </div>
-            </>
-          )}
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className={canSubmit ? "cursor-pointer" : "cursor-not-allowed"}
-            onClick={submit}
-            disabled={!canSubmit}
-          >
-            {pending ? "Saving…" : orgKey ? "Save" : "Create key"}
-          </Button>
-        </DialogFooter>
+                <DialogSelect
+                  id="org-key-expiry"
+                  label="Expires"
+                  value={expiry}
+                  items={expiryItems()}
+                  onPick={setExpiry}
+                />
+                <div className="grid gap-1">
+                  <DialogSelect
+                    id="org-key-access"
+                    label="Access"
+                    value={preset}
+                    items={[
+                      { value: "read", label: PRESET_WORDS.read },
+                      { value: "full", label: PRESET_WORDS.full },
+                    ]}
+                    onPick={(value) =>
+                      setPreset(value === "full" ? "full" : "read")
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {preset === "full"
+                      ? `Every config area. Sandboxes: ${SANDBOX_WRITE_WARNING.toLowerCase()}`
+                      : "Narrow it per config area in the panel."}
+                  </p>
+                </div>
+              </>
+            )}
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className={canSubmit ? "cursor-pointer" : "cursor-not-allowed"}
+              type="submit"
+              disabled={!canSubmit}
+            >
+              {pending ? "Saving…" : orgKey ? "Save" : "Create key"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
