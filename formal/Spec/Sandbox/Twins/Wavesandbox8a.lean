@@ -91,7 +91,7 @@ private def workDir (call : Json) (key : Json) : Prog String := do
 private def createOptions (call request : Json) (isPersistent : Bool) : Prog Json := do
   let opts := options call
   let network ← Prog.effect "workdirNetwork"
-    [field (config call) "network", toJson (truthy (field request "namespace"))]
+    [field (config call) "network", ← Prog.effect "reachesByeol" [request]]
   let image ← Prog.effect "configString" [field (config call) "snapshot"]
   let firstResources ← Prog.effect "workdirResources" [config call]
   let resources ← if truthy firstResources then Prog.effect "workdirResources" [config call]

@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Access.Twins.Crypto
+import Spec.Access.Twins.Js
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign4/sandbox4a.tsv`.
@@ -246,6 +247,43 @@ def assertProviderFields (call : Json) : Prog Json := do
     return ← clientError
       s!"config.storage.region is only for provider \"s3\"; {str provider} buckets need none"
   return undef
+
+/-- `ownBucketStore`: the store Byeol keeps a plain disk in, with the bucket's keys when there are
+any. An AWS role's region falls back to the platform's; R2 is always `auto`. -/
+def ownBucketStore (call : Json) : Prog Json := do
+  let storage := Twin.callArg call 0
+  let keys := Twin.callArg call 2
+  let auth ← Prog.effect "workspaceStorageOwnAuth" [storage]
+  let bucket := field storage "bucket"
+  if !truthy auth || !truthy bucket then
+    return ← Prog.throwError "Error" "Workspace storage is not a bucket of its own"
+  let provider := field storage "provider"
+  let region := match field auth "type" with
+    | .str "r2" => toJson "auto"
+    | .str "assumeRole" =>
+      orElse (field storage "region") (orElse (Twin.env call "AWS_REGION") (Twin.env call "AWS_DEFAULT_REGION"))
+    | _ => field storage "region"
+  let scheme := if provider == toJson "gcs" then "gs" else if provider == toJson "azure" then "az" else "s3"
+  let named := if provider == toJson "azure" then
+      toJson s!"{str (field storage "account")}/{str bucket}" else bucket
+  let credentials ← if truthy keys then do
+      pure [("credentials", ← Prog.effect "byeolKeys" [keys])]
+    else pure []
+  return Json.mkObj ([("scheme", toJson scheme), ("bucket", named), ("prefix", Twin.callArg call 1)] ++
+    (if truthy region then [("region", region)] else []) ++
+    (if truthy (field storage "endpoint") then [("endpoint", field storage "endpoint")] else []) ++
+    credentials)
+
+/-- `byeolKeys`: S3 keys carry their expiry as a `Date`; other kinds of key pass through. -/
+def byeolKeys (call : Json) : Prog Json := do
+  let keys := Twin.callArg call 0
+  if (keys.getObjVal? "accessKeyId").toOption.isNone then return keys
+  let rest := (Access.Js.entries keys).filter fun (key, _) => key != "expiration" && key != "$keys"
+  let expiration := field keys "expiration"
+  if !truthy expiration then return Json.mkObj rest
+  match Access.Js.isoMillis (str expiration) with
+  | some ms => return Json.mkObj (rest ++ [("expiresAt", Json.mkObj [("$date", toJson ms)])])
+  | none => Prog.unsupported "an expiry new Date would read differently"
 
 /-- `resolveS3MountIdentity`. -/
 def resolveS3MountIdentity (call : Json) : Prog Json := do
@@ -1166,6 +1204,8 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/sandboxRules.ts#positiveIntegerEnv" positiveIntegerEnv,
    Twin.traced (rules ++ "assertStorageEndpoint") assertStorageEndpoint,
    Twin.traced (rules ++ "workspaceStorageOwnAuth") workspaceStorageOwnAuth,
+   Twin.traced (rules ++ "ownBucketStore") ownBucketStore,
+   Twin.traced (rules ++ "byeolKeys") byeolKeys,
    Twin.traced (rules ++ "assertCustomerRole") assertCustomerRole,
    Twin.traced (rules ++ "assertProviderFields") assertProviderFields,
    Twin.traced (sandboxDir ++ "s3-mount.ts#resolveS3MountIdentity") resolveS3MountIdentity,

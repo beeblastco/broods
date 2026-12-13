@@ -1582,7 +1582,7 @@ private def daytonaCreateOptions (call : Json) : Prog Json := do
   let region ← if nullish customRegion then Prog.effect "optionalEnv" [toJson "DAYTONA_REGION"]
     else pure customRegion
   let registryImage ← Prog.effect "configString" [get options "image"]
-  let network ← Prog.effect "daytonaNetworkPolicy" [config, toJson (truthy (get request "namespace"))]
+  let network ← Prog.effect "daytonaNetworkPolicy" [config, ← Prog.effect "reachesByeol" [request]]
   let policy ←
     if truthy (Twin.callArg call 2) then do
       let idle ← Prog.effect "idleExpirySeconds" [config]
@@ -1783,6 +1783,10 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
      let quoted ← Prog.effect "shellQuote" [Twin.callArg c 0]
      pure (toJson s!"script -qec {text quoted} /dev/null")),
    plain (sandbox "utils" "shortHash") shortHash,
+   plain (sandbox "utils" "reachesByeol") (fun a =>
+     let request := Twin.arg a 0
+     toJson (truthy (get request "namespace") ||
+       match get request "mounts" with | .arr mounts => mounts.size > 0 | _ => false)),
    plain (sandbox "utils" "slugFor") slugFor,
    plain (sandbox "workdir-executor" "workdirPtyUrl") workdirPtyUrl,
    plain "packages/convex/model/workspaceRules.ts#r2AccountId" r2AccountId,

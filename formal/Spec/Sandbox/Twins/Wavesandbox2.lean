@@ -1240,15 +1240,6 @@ private def resolveS3Mount (call : Json) : Prog Json := do
   let ctx := Twin.callArg call 0
   let storage := field ctx "storage"
   let identity ← Prog.effect "resolveS3MountIdentity" [ctx]
-  if field (field storage "auth") "type" == toJson "r2" then
-    let owner := field storage "owner"
-    if !truthy owner then return ← Prog.throwError "Error" "R2 workspace storage has no owner"
-    let _ ← Prog.effect "getStorage"
-    let minted ← Prog.effect "getStorage().workspaceConfigs.mintR2Credentials"
-      [field owner "accountId", field owner "workspaceId", field identity "prefix"]
-    return merge identity [("region", toJson "auto"), ("credentials", obj
-      [("AWS_ACCESS_KEY_ID", field minted "accessKeyId"), ("AWS_SECRET_ACCESS_KEY", field minted "secretAccessKey"),
-       ("AWS_SESSION_TOKEN", field minted "sessionToken"), ("AWS_CREDENTIAL_EXPIRATION", field minted "expiration")])]
   let role ← Prog.effect "mountRoleArn" [storage]
   if !truthy role then return identity
   let external ← Prog.effect "mountExternalId" [storage]
@@ -1335,7 +1326,7 @@ private def vercelCreateOptions (call : Json) : Prog Json := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
   let seconds := if persistent then (field lifecycle "idleTimeoutSeconds").getInt?.toOption.getD 0
     else (field request "timeoutSeconds").getInt?.toOption.getD 0 + 300
-  let policy ← Prog.effect "vercelNetworkPolicy" [config, ← Prog.effect "mountsWorkspace" [request]]
+  let policy ← Prog.effect "vercelNetworkPolicy" [config, ← Prog.effect "reachesByeol" [request]]
   let env ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
   return merge auth (source ++ optionalKey "networkId" networkId ++
     [("persistent", toJson persistent), ("timeout", toJson (seconds * 1000)), ("networkPolicy", policy),
@@ -1457,7 +1448,6 @@ def twins : List Twin :=
    pureTwin "apps/core/src/harness/sandbox/machine-executor.ts#registryKey" (fun c => toJson (str (Twin.callArg c 0) ++ ":" ++ str (Twin.callArg c 1))),
    pureTwin "apps/core/src/harness/tools/utils.ts#subagentNotFound" (fun c => toJson ("Error: no subagent task found for " ++ str (Twin.callArg c 0))),
    pureTwin "apps/core/src/harness/tools/index.ts#isToolEnabled" (fun c => toJson (!undef (Twin.callArg c 0) && field (Twin.callArg c 0) "enabled" != toJson false)),
-   pureTwin "apps/core/src/harness/sandbox/vercel-executor.ts#mountsWorkspace" (fun c => toJson (truthy (field (Twin.callArg c 0) "namespace"))),
    pureTwin "apps/core/src/harness/tools/channel.tool.ts#toChannelFile" (fun c => merge (Twin.callArg c 0) [("type", toJson "file")]),
    pureTwin "apps/core/src/harness/tools/sandbox-stand-in.ts#bashCall" (fun c => obj [("toolName", toJson "bash"), ("input", obj [("command", Twin.callArg c 0)])]),
    pureTwin "apps/core/src/harness/tools/sandbox-stand-in.ts#insertText" (fun c => nullish (field (Twin.callArg c 0) "insert_text") (nullish (field (Twin.callArg c 0) "new_str") (toJson ""))),

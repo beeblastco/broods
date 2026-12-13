@@ -43,7 +43,7 @@ external	^actions\.send(Files|Text)$	Channel transport supplied by the caller; t
 external	^(getSandboxExternalId|saveSandboxInstance|claimSandboxInstance|deleteSandboxInstance|getSandboxReleaseTarget)$	Persistence call; the trace checks provider, key and ids and the twin branches on the answer.
 external	^crypto\.randomUUID$	Host randomness; the twin takes only its leading characters.
 external	^drop$	Provider delete callback supplied by the caller; the trace checks the sandbox id.
-external	^getStorage\(\)\.workspaceConfigs\.mintR2Credentials$	Credential mint; the trace checks account, workspace and prefix.
+external	^getStorage\(\)\.workspaceConfigs\.mintBucketCredentials$	Convex mints R2 keys or reads the stored ones of an own bucket; the trace checks account, workspace and prefix.
 external	^executor\.release$	Provider release; the trace checks namespace and external id and the twin follows success or failure.
 external	^toErrorMessage$	Formats a caught error for logging; its answer is discarded.
 opaque	E2BSandboxExecutor	Executor token only used to call release.
