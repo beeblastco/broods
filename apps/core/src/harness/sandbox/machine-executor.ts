@@ -251,7 +251,7 @@ export async function runMachineComputerAction(
   }
   if (!connection.computerActions.has(input.action)) {
     throw new ClientError(
-      `the broods CLI on machine sandbox "${connection.name}" is too old for ${input.action}. Update it there with \`bun add -g broods\`, then restart \`broods machine\`.`,
+      `the broods CLI on machine sandbox "${connection.name}" is too old for ${input.action}. On that computer, update it with \`npm install -g broods\` and run \`broods machine start\`.`,
       "conflict",
     );
   }
