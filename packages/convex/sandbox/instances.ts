@@ -15,6 +15,7 @@ import {
   sandboxAccrual,
   sandboxIdleMs,
   sandboxLaunchUsage,
+  type UsageOrigin,
 } from "../model/usageMeter";
 import { getActiveAccountForUser } from "../model/activeCaller";
 import { isProjectSandboxInstance } from "../model/platformSandboxes";
@@ -168,6 +169,7 @@ export const recordBurst = internalMutation({
         burst.usage,
         Date.now(),
         instance.projectId,
+        sandboxOrigin(ctx, instance),
       );
     }
     await ctx.db.patch(instance._id, { burstBilled: burst.billed });
@@ -208,6 +210,7 @@ export const setStatus = internalMutation({
         sandboxLaunchUsage(instance),
         now,
         instance.projectId,
+        sandboxOrigin(ctx, instance),
       );
     }
     await ctx.db.patch(instance._id, {
@@ -281,6 +284,7 @@ export const upsert = internalMutation({
         existing: existing,
         refreshed: refreshed,
         launch: relaunched ? sandboxLaunchUsage(args) : undefined,
+        launchOrigin: sandboxOrigin(ctx, { ...existing, ...refreshed }),
         now: now,
       });
       const patch = {
@@ -329,6 +333,7 @@ export const upsert = internalMutation({
       sandboxLaunchUsage(args),
       now,
       args.projectId,
+      sandboxOrigin(ctx, args),
     );
     await recordRuntimeAction(ctx, row, "reserve");
 
@@ -459,13 +464,14 @@ async function accrue(
     accrual.usage,
     now,
     instance.projectId,
+    sandboxOrigin(ctx, instance),
   );
 
   return accrual.meteredUntil;
 }
 
 // Bills the stretch a refresh ends and returns the row's new `meteredUntil`. A machine still
-// running at the size, credentials and project it was last billed at leaves the stretch to a
+// running at the size, credentials, project and agent it was last billed at leaves the stretch to a
 // later bill for up to a minute; `meteredUntil` keeps saying where it starts. A relaunch also
 // bills its launch.
 async function billRefresh(
@@ -474,13 +480,14 @@ async function billRefresh(
     existing: Doc<"sandboxInstances">;
     refreshed: Pick<
       Doc<"sandboxInstances">,
-      "specs" | "ownCredentials" | "projectId"
+      "specs" | "ownCredentials" | "projectId" | "agentId" | "sandboxConfigId"
     >;
     launch: ReturnType<typeof sandboxLaunchUsage> | undefined;
+    launchOrigin: UsageOrigin;
     now: number;
   },
 ): Promise<number> {
-  const { existing, refreshed, launch, now } = refresh;
+  const { existing, refreshed, launch, launchOrigin, now } = refresh;
   const projectId = refreshed.projectId ?? existing.projectId;
   if (
     !launch &&
@@ -491,16 +498,43 @@ async function billRefresh(
     refreshed.specs.memoryMb === existing.specs.memoryMb &&
     (refreshed.ownCredentials === true) ===
       (existing.ownCredentials === true) &&
-    projectId === existing.projectId
+    projectId === existing.projectId &&
+    (refreshed.agentId ?? existing.agentId) === existing.agentId &&
+    (refreshed.sandboxConfigId ?? existing.sandboxConfigId) ===
+      existing.sandboxConfigId
   ) {
     return existing.meteredUntil;
   }
   await accrue(ctx, existing, now);
   if (launch) {
-    await addUsage(ctx, existing.accountId, launch, now, projectId);
+    await addUsage(
+      ctx,
+      existing.accountId,
+      launch,
+      now,
+      projectId,
+      launchOrigin,
+    );
   }
 
   return now;
+}
+
+function sandboxOrigin(
+  ctx: MutationCtx,
+  instance: Pick<Doc<"sandboxInstances">, "agentId" | "sandboxConfigId">,
+): UsageOrigin {
+  const agent =
+    instance.agentId === undefined
+      ? null
+      : ctx.db.normalizeId("agents", instance.agentId);
+
+  return {
+    ...(agent ? { agent: agent } : {}),
+    ...(instance.sandboxConfigId
+      ? { service: { kind: "sandbox", id: instance.sandboxConfigId } }
+      : {}),
+  };
 }
 
 // A write a release overtook would bill a machine that is gone, so a reserved row lives only

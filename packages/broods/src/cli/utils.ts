@@ -21,6 +21,7 @@ const LOGIN_CODE_ALPHABET = "BCDFGHJKMNPQRSTVWXZ";
 const LOGIN_POLL_MS = 2000;
 
 const VALUE_OPTIONS = new Set([
+  "--agent",
   "--agents",
   "--base-url",
   "--cwd",
@@ -37,7 +38,10 @@ const VALUE_OPTIONS = new Set([
   "--name",
   "--project",
   "--region",
+  "--resource",
   "--sandbox",
+  "--service",
+  "--to",
   "-n",
 ]);
 

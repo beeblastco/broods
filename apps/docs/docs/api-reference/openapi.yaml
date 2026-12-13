@@ -3831,11 +3831,20 @@ paths:
   /v1/usage:
     get:
       tags: [Accounts]
-      summary: Read one stage's usage
+      summary: Read one stage's usage, or a project's resource usage
       description: >-
         The numbers the dashboard's Usage tab shows: tokens, invocations, model
         calls, run time and sandbox CPU over a range. Account secret, a CLI
         login, or a role with `account:read`.
+
+
+        With `view=resources` it answers for the whole project instead:
+        sandbox hours, hosted MCP hours and calls, storage, egress and ingress
+        per UTC day, one row per agent and service. `stage` and `range` are
+        ignored. With no filter the rows add up to what the project was
+        billed: the row with no agent and no service holds the usage none of
+        the others claims. The split is kept for a year and has no per-tool
+        level.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: project
@@ -3844,30 +3853,71 @@ paths:
           schema: { type: string }
         - name: stage
           in: query
-          required: true
+          required: false
+          description: Required unless `view=resources`.
           schema: { type: string }
         - name: range
           in: query
           required: false
           description: Defaults to `7d`.
           schema: { type: string, enum: ["1h", "3h", "1d", "7d", "30d", "1y"] }
+        - name: view
+          in: query
+          required: false
+          schema: { type: string, enum: ["resources"] }
+        - name: from
+          in: query
+          required: false
+          description: >-
+            `view=resources` only. A UTC day. Defaults to 29 days before `to`.
+            A range holds at most 366 days.
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: false
+          description: "`view=resources` only. A UTC day. Defaults to today."
+          schema: { type: string, format: date }
+        - name: resource
+          in: query
+          required: false
+          description: "`view=resources` only. Keeps the rows that used it."
+          schema:
+            type: string
+            enum: ["sandbox", "mcp", "storage", "egress", "ingress"]
+        - name: agent
+          in: query
+          required: false
+          description: "`view=resources` only. An agent id or name."
+          schema: { type: string }
+        - name: service
+          in: query
+          required: false
+          description: >-
+            `view=resources` only. The id or name of a sandbox, an MCP server
+            or a workspace.
+          schema: { type: string }
       responses:
         "200":
-          description: The stage's usage
+          description: The stage's usage, or with `view=resources` the project's
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  range: { type: string }
-                  startTimeMs: { type: integer }
-                  endTimeMs: { type: integer }
-                  totals:
-                    type: object
-                    additionalProperties: { type: number }
+                oneOf:
+                  - type: object
+                    required: [range, startTimeMs, endTimeMs, totals]
+                    properties:
+                      range: { type: string }
+                      startTimeMs: { type: integer }
+                      endTimeMs: { type: integer }
+                      totals:
+                        type: object
+                        additionalProperties: { type: number }
+                  - $ref: "#/components/schemas/ResourceUsage"
         "400":
-          { description: A missing `project` or `stage`, or an unknown `range` }
-        "404": { description: No deployed stage by that name }
+          description: >-
+            A missing `project` or `stage`, an unknown `range` or `resource`,
+            or a bad day range
+        "404": { description: No deployed stage or project by that name }
   /v1/traces/{traceId}/reveal:
     post:
       tags: [Traces]
@@ -4653,6 +4703,79 @@ components:
         maxLength: 64
 
   schemas:
+    ResourceAmounts:
+      type: object
+      required:
+        [
+          sandboxHours,
+          hostedMcpHours,
+          hostedMcpRequests,
+          storageGb,
+          egressGb,
+          ingressGb,
+        ]
+      properties:
+        sandboxHours: { type: number }
+        hostedMcpHours: { type: number }
+        hostedMcpRequests: { type: number }
+        storageGb:
+          type: [number, "null"]
+          description: >-
+            A size, not a sum: the last daily measurement in the range. Null
+            before the first one.
+        egressGb: { type: number }
+        ingressGb: { type: number }
+    ResourceUsage:
+      type: object
+      required: [project, from, to, trackedFrom, totals, rows]
+      properties:
+        project: { type: string }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        trackedFrom:
+          type: [string, "null"]
+          format: date
+          description: >-
+            The first day in the range that has a split. Earlier days are all
+            unattributed.
+        totals: { $ref: "#/components/schemas/ResourceAmounts" }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [agent, shared, service, totals, days]
+            properties:
+              agent:
+                type: [object, "null"]
+                description: Null when no agent is known.
+                required: [id, name, deleted]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  deleted: { type: boolean }
+              shared:
+                type: boolean
+                description: >-
+                  More than one agent used this service in the range; each
+                  has its own row.
+              service:
+                type: [object, "null"]
+                required: [kind, id, name, deleted]
+                properties:
+                  kind: { type: string, enum: [sandbox, mcp, workspace] }
+                  id: { type: string }
+                  name: { type: string }
+                  deleted: { type: boolean }
+              totals: { $ref: "#/components/schemas/ResourceAmounts" }
+              days:
+                type: array
+                items:
+                  allOf:
+                    - $ref: "#/components/schemas/ResourceAmounts"
+                    - type: object
+                      required: [day]
+                      properties:
+                        day: { type: string, format: date }
     Readiness:
       type: object
       required: [status, checks]

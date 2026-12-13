@@ -425,6 +425,63 @@ export function resolveEnvCredential(): string | undefined {
   return envVar("BROODS_SESSION_TOKEN") ?? envVar("BROODS_ACCOUNT_SECRET");
 }
 
+export type UsageResource =
+  | "sandbox"
+  | "mcp"
+  | "storage"
+  | "egress"
+  | "ingress";
+
+export interface ResourceAmounts {
+  sandboxHours: number;
+  hostedMcpHours: number;
+  hostedMcpRequests: number;
+  /** A size, not a sum: the last daily snapshot in the range. Null before the first one. */
+  storageGb: number | null;
+  egressGb: number;
+  ingressGb: number;
+}
+
+export interface ResourceUsageRow {
+  /** Null: the meter knew no agent. */
+  agent: { id: string; name: string; deleted: boolean } | null;
+  /** More than one agent used this service in the range; each has its own row. */
+  shared: boolean;
+  service: {
+    kind: "sandbox" | "mcp" | "workspace";
+    id: string;
+    name: string;
+    deleted: boolean;
+  } | null;
+  totals: ResourceAmounts;
+  days: Array<ResourceAmounts & { day: string }>;
+}
+
+/**
+ * A project's metered resources per UTC day, split by agent and service. With no filter the
+ * rows add up to what the project was billed: the row with no agent and no service holds
+ * what none of the others claims.
+ */
+export interface ResourceUsage {
+  project: string;
+  from: string;
+  to: string;
+  /** The first day in the range that has a split; earlier days are all unattributed. */
+  trackedFrom: string | null;
+  totals: ResourceAmounts;
+  rows: ResourceUsageRow[];
+}
+
+export interface ResourceUsageOptions {
+  /** UTC days like 2026-01-31. Default: the 30 days ending today. */
+  from?: string;
+  to?: string;
+  resource?: UsageResource;
+  /** An id or a name. */
+  agent?: string;
+  service?: string;
+}
+
 export interface StageUsage {
   range: string;
   startTimeMs: number;
@@ -673,6 +730,22 @@ export class BroodsAccountClient {
     return await this.request<StageUsage>(
       "GET",
       `/v1/usage${stageScopeQuery(scope)}&range=${encodeURIComponent(range)}`,
+    );
+  }
+
+  /** Null when the account has no such project. */
+  async readResourceUsage(
+    project: string,
+    options: ResourceUsageOptions = {},
+  ): Promise<ResourceUsage | null> {
+    const query = new URLSearchParams({ view: "resources", project: project });
+    for (const [name, value] of Object.entries(options)) {
+      if (typeof value === "string") query.set(name, value);
+    }
+
+    return await this.request<ResourceUsage>(
+      "GET",
+      `/v1/usage?${query.toString()}`,
     );
   }
 
