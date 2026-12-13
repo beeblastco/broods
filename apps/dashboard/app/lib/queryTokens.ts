@@ -15,6 +15,11 @@ export interface Query<F extends string> {
   text: string;
 }
 
+export interface AgentName {
+  id: string;
+  name: string;
+}
+
 export interface VolumeBin {
   start: number;
   total: number;
@@ -46,6 +51,54 @@ export function parseQuery<F extends string>(
   parsed.text = words.join(" ");
 
   return parsed;
+}
+
+// Rows carry an agent's id, so an `agent:` value that is a name becomes that agent's id.
+export function agentIdsFor<F extends string>(
+  query: Query<F>,
+  agents: readonly AgentName[],
+): Query<F> {
+  return {
+    ...query,
+    fields: query.fields.map((entry) =>
+      entry.field === "agent"
+        ? {
+            field: entry.field,
+            value: (
+              agents.find((agent) => agent.name.toLowerCase() === entry.value)
+                ?.id ?? entry.value
+            ).toLowerCase(),
+          }
+        : entry,
+    ),
+  };
+}
+
+/** The agent a search's one `agent:` token names in full, by name or by id. */
+export function namedAgent(
+  filter: string,
+  agents: readonly AgentName[],
+): AgentName | null {
+  const named = parseQuery(filter, ["agent"]).fields;
+  const value = named.length === 1 ? named[0]?.value : undefined;
+
+  return (
+    agents.find(
+      (agent) =>
+        agent.name.toLowerCase() === value || agent.id.toLowerCase() === value,
+    ) ?? null
+  );
+}
+
+/** The search with its `agent:` tokens swapped for this agent's name, or dropped for null. */
+export function withAgent(filter: string, name: string | null): string {
+  const rest = splitTokens(filter).filter(
+    (token) => !token.toLowerCase().startsWith("agent:"),
+  );
+
+  return [...rest, ...(name === null ? [] : [chipFor("agent", name)])].join(
+    " ",
+  );
 }
 
 export function splitTokens(input: string): string[] {

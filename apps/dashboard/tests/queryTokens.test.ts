@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  agentIdsFor,
   effectiveWindow,
+  namedAgent,
   parseQuery,
   splitQueryChips,
   volumeBins,
+  withAgent,
 } from "../app/lib/queryTokens";
 
 const FIELDS = ["level", "source"] as const;
@@ -92,5 +95,42 @@ describe("effectiveWindow", () => {
       from: 3_600_000,
       to: Number.POSITIVE_INFINITY,
     });
+  });
+});
+
+describe("agent tokens", () => {
+  const agents = [
+    { id: "k17aSupport", name: "Support" },
+    { id: "k17bIntake", name: "intake" },
+  ];
+
+  test("a name or a whole id names one agent, a prefix or two tokens none", () => {
+    expect(namedAgent("status:error agent:support", agents)?.id).toBe(
+      "k17aSupport",
+    );
+    expect(namedAgent("agent:k17bintake", agents)?.name).toBe("intake");
+    expect(namedAgent("agent:k17", agents)).toBeNull();
+    expect(namedAgent("agent:support agent:intake", agents)).toBeNull();
+    expect(namedAgent("support", agents)).toBeNull();
+  });
+
+  test("a name matches rows by its agent's id, anything else stays as typed", () => {
+    const query = parseQuery("agent:support agent:k17b level:error", [
+      "agent",
+      "level",
+    ]);
+
+    expect(agentIdsFor(query, agents).fields).toEqual([
+      { field: "agent", value: "k17asupport" },
+      { field: "agent", value: "k17b" },
+      { field: "level", value: "error" },
+    ]);
+  });
+
+  test("picking an agent replaces the token and keeps the rest of the search", () => {
+    expect(withAgent("agent:intake timeout level:error", "Support")).toBe(
+      "timeout level:error agent:Support",
+    );
+    expect(withAgent("timeout agent:intake", null)).toBe("timeout");
   });
 });

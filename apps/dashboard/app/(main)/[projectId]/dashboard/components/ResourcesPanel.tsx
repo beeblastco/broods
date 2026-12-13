@@ -1,14 +1,8 @@
 "use client";
 
+import { AgentPicker } from "@/app/components/AgentPicker";
 import { HelpMark } from "@/app/components/HelpMark";
 import { SegmentedControl } from "@/app/components/SegmentedControl";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/app/components/ui/select";
 import {
   BUDGET_LEVEL_TEXT,
   billingReset,
@@ -51,8 +45,6 @@ import { budgetLevel } from "@broods/convex/model/planLimits";
 import { useQuery } from "convex/react";
 import { useQueryStates } from "nuqs";
 import { useMemo, useState } from "react";
-
-const ALL_AGENTS = "all";
 
 const PERIODS: ReadonlyArray<{ id: Period; label: string }> = [
   { id: "month", label: "Month" },
@@ -235,7 +227,7 @@ export function ResourcesView({
             <AgentPicker
               agents={agents}
               agentId={agent?.id ?? null}
-              toneOf={view.toneOf}
+              toneOf={(id) => view.toneOf(id).tone}
               onPick={(id) => onPins({ agent: id })}
             />
             <SegmentedControl
@@ -278,47 +270,6 @@ export function ResourcesView({
         </div>
       </main>
     </div>
-  );
-}
-
-function AgentPicker({
-  agents,
-  agentId,
-  toneOf,
-  onPick,
-}: {
-  agents: Array<NonNullable<SourceRow["agent"]>>;
-  agentId: string | null;
-  toneOf: (agentId: string | null) => AgentTone;
-  onPick: (agentId: string | null) => void;
-}): React.JSX.Element {
-  const items = [
-    { label: "All agents", value: ALL_AGENTS },
-    ...agents.map((agent) => ({ label: agent.name, value: agent.id })),
-  ];
-
-  return (
-    <Select
-      items={items}
-      value={agentId ?? ALL_AGENTS}
-      onValueChange={(value) => onPick(value === ALL_AGENTS ? null : value)}
-    >
-      <SelectTrigger size="sm" aria-label="Agent" className="cursor-pointer">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {items.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.value !== ALL_AGENTS && (
-              <span
-                className={cn("size-2 rounded-sm", toneOf(item.value).tone)}
-              />
-            )}
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }
 

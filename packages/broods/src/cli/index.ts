@@ -488,14 +488,14 @@ Options:
   --json                Print them as JSON
 
 ${GLOBAL_OPTIONS}`,
-  runs: `Usage: broods runs [--limit <n>] [--agent <id>] [--status <status>] [--json]
+  runs: `Usage: broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
 
 Prints the stage's recent runs, newest first, with the trace id \`broods trace\`
 takes. Authenticates with your \`broods login\`.
 
 Options:
   --limit <n>           How many to print. Default 20
-  --agent <id>          Only this agent's runs, from the last seven days
+  --agent <id|name>     Only this agent's runs, from the last seven days
   --status <status>     waiting, needs_input, ok or error, among the newest 500
   --json                Print them as JSON
 
@@ -3151,7 +3151,9 @@ async function runs(args: string[]): Promise<void> {
     await accountClient(args)
   ).listRuns(configured, {
     ...limitOption(args),
-    ...(agent ? { agentId: agent } : {}),
+    ...(agent
+      ? { agentId: await deployedAgentId(args, configured, agent) }
+      : {}),
     ...(status ? { status: status } : {}),
   });
   if (hasFlag(args, "--json")) {
@@ -3170,6 +3172,26 @@ async function runs(args: string[]): Promise<void> {
           ?.trimEnd() ?? "",
       ),
     );
+}
+
+// The stage's manifest maps an agent's name to its deployed id; anything else is an id already.
+async function deployedAgentId(
+  args: string[],
+  scope: { project: string; stage: string },
+  agent: string,
+): Promise<string> {
+  const auth = await requireAuthOrLogin(
+    optionValue(args, "--dashboard-url") ??
+      loadBroodsRuntimeConfig().dashboardUrl ??
+      DEFAULT_DASHBOARD_URL,
+    optionValue(args, "--base-url"),
+  );
+  const remote = await new BroodsSyncClient({
+    baseUrl: auth.baseUrl,
+    token: auth.token,
+  }).getManifest(scope.project, scope.stage);
+
+  return remote?.ids.agents[agent] ?? agent;
 }
 
 async function keysCommand(args: string[]): Promise<void> {

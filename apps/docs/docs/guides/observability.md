@@ -11,6 +11,8 @@ Every run produces logs and a trace. You read them in the dashboard or the termi
 | Instances  | Sandbox instances, their activity, a terminal, and a Logs tab with the guest's own output for `lambda` sandboxes                         |
 | Settings   | Audit log of config changes, webhooks                                                                                                    |
 
+In a stage with more than one agent, Monitoring and Tracing show an agent picker beside the search. It writes an `agent:` token into the search, which you can also type with the agent's name or id, and the link keeps it. In Tracing the picked agent's history is loaded on its own, so a busy agent does not push a quiet one's older runs out of the list. Monitoring filters the lines already loaded.
+
 Each run carries a label for what started it, `task` for a request, `cron` for a scheduled run, `subtask` for a subagent. A run's rows read as lines: each model step, then its reasoning, its tool calls with their first argument, and its answer, each opening inline on its text. Each model step is split into time to first token, streaming, and tool wait, so a slow tool never looks like slow generation. A failed `task` or `cron` run has a Continue button. See [Conversations](conversations.md).
 
 A subagent is its own run. It lists under the request that started it, at any depth, behind the avatar stack at the end of the request's row, and the request's trace shows it as one line that opens it. The run's header then carries the chain back to the request.

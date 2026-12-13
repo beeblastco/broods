@@ -42,7 +42,10 @@ import {
   formatTime,
 } from "@/app/lib/formatTime";
 import {
+  type AgentName,
+  agentIdsFor,
   effectiveWindow,
+  namedAgent,
   parseQuery,
   rangeMs,
   splitTokens,
@@ -126,6 +129,7 @@ interface Props {
   revealKey?: string;
   // The viewer holds "See sensitive trace content" in this stage.
   canReveal?: boolean;
+  agents?: readonly AgentName[];
 }
 
 // What a sensitive section needs to ask core for its text.
@@ -424,6 +428,8 @@ const AXIS_STEPS_MS = [
 ];
 const AXIS_MAX_STEPS = 3;
 
+const NO_AGENTS: readonly AgentName[] = [];
+
 const AXIS_LAST_TICK_PCT = 94;
 
 // Span keeps 18rem beside Started, Status and Duration (15.25rem); 22–40% of the width.
@@ -608,6 +614,7 @@ export function TracingPanel({
   apiKey,
   revealKey,
   canReveal = false,
+  agents = NO_AGENTS,
 }: Props): React.JSX.Element {
   const [focusTraceId, setFocusTraceId] = useQueryState(
     "trace",
@@ -682,6 +689,7 @@ export function TracingPanel({
     backfill: 50,
     rangeMs: rangeMs(range),
     window: timeWindow,
+    agentId: namedAgent(filter, agents)?.id,
   });
 
   const bounds = useMemo(
@@ -691,8 +699,8 @@ export function TracingPanel({
 
   const deferredFilter = useDeferredValue(filter);
   const query = useMemo(
-    () => parseQuery(deferredFilter, TASK_QUERY_FIELDS),
-    [deferredFilter],
+    () => agentIdsFor(parseQuery(deferredFilter, TASK_QUERY_FIELDS), agents),
+    [deferredFilter, agents],
   );
   // A task: link names one run, often one that ended after the list loaded.
   const taskSearch = query.fields.some(({ field }) => field === "task");
@@ -1072,6 +1080,7 @@ export function TracingPanel({
         onSearchChange={narrowSearch}
         searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv: task:"
         searchFields={TASK_QUERY_FIELDS}
+        agents={agents}
         range={range}
         onRangeChange={narrowRange}
         window={timeWindow}

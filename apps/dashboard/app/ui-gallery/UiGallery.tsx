@@ -103,7 +103,10 @@ import {
   type VolumePoint,
 } from "../(main)/[projectId]/dashboard/components/ObservabilityToolbar";
 import type { RangePreset, TimeWindow } from "@/app/lib/queryTokens";
-import { ObservabilityPageStandIn } from "./ObservabilityPageStandIn";
+import {
+  GALLERY_AGENTS,
+  ObservabilityPageStandIn,
+} from "./ObservabilityPageStandIn";
 import { SandboxInstancesStandIn } from "./SandboxInstancesStandIn";
 import { DataTableStandIn } from "./DataTableStandIn";
 import { MotionStandIn } from "./MotionStandIn";
@@ -479,6 +482,7 @@ export function UiGallery(): React.JSX.Element {
           onSearchChange={setSearch}
           searchPlaceholder="Search logs · level: source: agent: trace: event:"
           searchFields={LOG_FIELDS}
+          agents={GALLERY_AGENTS}
           range={range}
           onRangeChange={setRange}
           window={timeWindow}

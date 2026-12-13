@@ -1,14 +1,18 @@
 "use client";
 
+import { AgentPicker } from "@/app/components/AgentPicker";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SegmentedControl } from "@/app/components/SegmentedControl";
 import { RefreshButton, Toolbar } from "@/app/components/Toolbar";
 import { VolumeStrip } from "@/app/components/VolumeStrip";
 import type { ObservabilityHistoryStatus } from "@/app/hooks/useObservabilityStream";
 import {
+  type AgentName,
+  namedAgent,
   RANGE_PRESETS,
   rangeMs,
   volumeBins,
+  withAgent,
   type RangePreset,
   type TimeWindow,
 } from "@/app/lib/queryTokens";
@@ -24,6 +28,8 @@ interface Props {
   onSearchChange: (value: string) => void;
   searchPlaceholder: string;
   searchFields: readonly string[];
+  /** The stage's agents; with two or more, a picker writes the search's `agent:` token. */
+  agents: readonly AgentName[];
   range: RangePreset;
   onRangeChange: (range: RangePreset) => void;
   window: TimeWindow | null;
@@ -56,6 +62,7 @@ export function ObservabilityToolbar({
   onSearchChange,
   searchPlaceholder,
   searchFields,
+  agents,
   range,
   onRangeChange,
   window,
@@ -107,6 +114,20 @@ export function ObservabilityToolbar({
           fields={searchFields}
           placeholder={searchPlaceholder}
         />
+        {agents.length > 1 && (
+          <AgentPicker
+            agents={agents}
+            agentId={namedAgent(search, agents)?.id ?? null}
+            onPick={(id) =>
+              onSearchChange(
+                withAgent(
+                  search,
+                  agents.find((agent) => agent.id === id)?.name ?? null,
+                ),
+              )
+            }
+          />
+        )}
         <SegmentedControl
           options={RANGE_PRESETS}
           value={range}

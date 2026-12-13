@@ -291,7 +291,7 @@ export const listForStage = internalQuery({
 });
 
 export const listForProject = query({
-  args: { projectId: v.id("projects") },
+  args: { projectId: v.id("projects"), stageId: v.optional(v.id("stages")) },
   // Names only: the full row carries the encrypted config blobs.
   returns: v.array(v.object({ _id: v.id("agents"), name: v.string() })),
   handler: async (
@@ -309,7 +309,13 @@ export const listForProject = query({
     const accountId = await accountIdForProject(ctx, args.projectId);
     if (!accountId) return [];
 
-    const agents = await agentsInProject(ctx, args.projectId, accountId);
+    const agents = args.stageId
+      ? await agentsInStage(
+          ctx,
+          { projectId: args.projectId, stageId: args.stageId },
+          accountId,
+        )
+      : await agentsInProject(ctx, args.projectId, accountId);
 
     return agents.map((agent) => ({ _id: agent._id, name: agent.name }));
   },
