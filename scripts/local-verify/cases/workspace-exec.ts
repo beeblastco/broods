@@ -144,4 +144,41 @@ export async function workspaceExec(context: VerifyContext): Promise<void> {
     mountsUnder(EXEC_ROOT).length === 0,
     mountsUnder(EXEC_ROOT).join(" "),
   );
+  await denyAllMounts(context, notes, handbook);
+}
+
+// Two workspaces, one read-only, on a sandbox whose egress is denied: each mount still reaches
+// the file server. Needs a workdir host; the local stack's only shell is a machine, always open.
+async function denyAllMounts(
+  context: VerifyContext,
+  notes: string,
+  handbook: string,
+): Promise<void> {
+  if (!process.env.WORKDIR_URL) {
+    console.log(
+      "  skip two workspaces, one read-only, on a deny-all sandbox (set WORKDIR_URL and WORKDIR_API_KEY for a workdir host)",
+    );
+
+    return;
+  }
+  const sandbox = await context.account.createSandbox({
+    name: `exec-deny-${context.runId}`,
+    config: { provider: "sandbox", network: { mode: "deny-all" } },
+  });
+  const ran = await context.account.execWorkspaces(
+    "cat ref/policy.md > out/from-deny-all.md && ! echo no > ref/denied.md",
+    { out: notes, ref: { workspace: handbook, readOnly: true } },
+    { sandbox: sandbox.sandboxId },
+  );
+  const copied = await context.account.readWorkspaceFile(
+    notes,
+    "from-deny-all.md",
+  );
+  assertStep(
+    "a deny-all sandbox mounts two workspaces, writes one and is refused on the read-only one",
+    ran.ok &&
+      (await copied?.text()) === "be kind\n" &&
+      (await context.account.statWorkspaceFile(handbook, "denied.md")) === null,
+    JSON.stringify(ran),
+  );
 }

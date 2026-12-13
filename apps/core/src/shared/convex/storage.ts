@@ -464,10 +464,9 @@ function workspaceConfigFromConvex(
     workspaceId: doc._id,
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
-    // assumeRole sends the account's external id and R2 mints per workspace: both need the owner.
+    // An own bucket's keys are minted or read per workspace, so its storage names the owner.
     config:
-      config.storage?.auth?.type === "r2" ||
-      config.storage?.auth?.type === "assumeRole"
+      config.storage?.bucket && config.storage.auth
         ? {
             ...config,
             storage: {
@@ -613,26 +612,6 @@ const workspaceConfigs: Storage["workspaceConfigs"] = {
     storageExternalIds.set(accountId, externalId);
 
     return externalId;
-  },
-  mintR2Credentials: async function (accountId, workspaceId, prefix) {
-    const minted = await workspaceConfigs.mintBucketCredentials(
-      accountId,
-      workspaceId,
-      prefix,
-    );
-    if (
-      !("sessionToken" in minted) ||
-      !minted.sessionToken ||
-      !minted.expiration
-    )
-      throw new Error("Workspace storage is not an R2 bucket");
-
-    return {
-      accessKeyId: minted.accessKeyId,
-      secretAccessKey: minted.secretAccessKey,
-      sessionToken: minted.sessionToken,
-      expiration: minted.expiration,
-    };
   },
   mintBucketCredentials: async function (accountId, workspaceId, prefix) {
     // Off the FIFO too: a mint writes nothing shared.

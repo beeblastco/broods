@@ -230,6 +230,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
       (): string => mountPath,
       mountAttribution(this.#config, request),
       sandbox.sandboxId,
+      request.mount?.root,
     );
     const ready = await e2bExec(
       sandbox,

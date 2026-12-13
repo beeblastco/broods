@@ -1,5 +1,6 @@
 // Drives the real @mv37/workdir SDK over a mocked fetch, so its own wire handling is tested.
 
+import { ALWAYS_DENIED_CIDRS } from "@broods/convex/model/sandboxRules";
 import {
   afterEach,
   beforeEach,
@@ -153,6 +154,23 @@ const fetchMock = mock(
 
       return jsonResponse(execResult);
     }
+    if (method === "POST" && path.endsWith("/fork"))
+      return jsonResponse(sandboxObject("sbx_fork", "running"), 201);
+    if (path.includes("/files")) {
+      if (method === "PUT") {
+        storedFile = Buffer.from(String(body?.content), "base64");
+
+        return Response.json({ written: true });
+      }
+      if (!storedFile)
+        return Response.json({ error: "missing" }, { status: 404 });
+
+      return Response.json({
+        path: "/tmp/f",
+        encoding: "base64",
+        content: storedFile.toString("base64"),
+      });
+    }
     if (method === "POST" && path.endsWith("/snapshot"))
       return jsonResponse({ id: "snap_1", image_id: "img_1" });
     if (method === "POST" && path.endsWith("/pause"))
@@ -169,6 +187,7 @@ const fetchMock = mock(
 );
 
 let storedSandboxExternalId: string | null = null;
+let storedFile: Buffer | null = null;
 const getSandboxExternalIdMock = mock(
   async (_provider: string, _key: string) => storedSandboxExternalId,
 );
@@ -806,7 +825,32 @@ describe("WorkdirSandboxExecutor.run", () => {
       outputLimitBytes: 4096,
     });
     expect((createBody().startup as Record<string, unknown>).network).toEqual({
-      egress: "default",
+      egress: "denylist",
+      deny: [...ALWAYS_DENIED_CIDRS],
+    });
+
+    fetchCalls = [];
+    const denied = await newExecutor({
+      provider: "sandbox",
+      network: {
+        mode: "allow-all",
+        denyDomains: ["*.tracker.example"],
+        denyCidrs: ["203.0.113.0/24"],
+      },
+      options: { workdirUrl: BASE },
+    });
+    await denied.run({
+      code: "echo ok",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect((createBody().startup as Record<string, unknown>).network).toEqual({
+      egress: "denylist",
+      deny: [
+        { type: "domain", value: "*.tracker.example" },
+        "203.0.113.0/24",
+        ...ALWAYS_DENIED_CIDRS,
+      ],
     });
 
     fetchCalls = [];
@@ -889,6 +933,49 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect((createBody().startup as Record<string, unknown>).network).toEqual({
       egress: "allowlist",
       allow: ["10.1.2.3/32"],
+    });
+
+    fetchCalls = [];
+    await (
+      await newExecutor({
+        provider: "sandbox",
+        network: { mode: "allow-all" },
+        options: { workdirUrl: BASE },
+      })
+    ).run({
+      code: "ls",
+      namespace: NS,
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    const { deny } = (createBody().startup as { network: { deny: string[] } })
+      .network;
+    expect(deny).not.toContain("10.0.0.0/8");
+    expect(deny).toContain("10.1.2.2/32");
+    expect(deny).toContain("10.1.2.4/30");
+    expect(deny).toContain("169.254.0.0/16");
+  });
+
+  it("lets a command that mounts workspaces itself reach the Byeol host on deny-all", async () => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      network: { mode: "deny-all" },
+      options: { workdirUrl: BASE },
+    });
+    await executor.run({
+      code: "ls",
+      mounts: [
+        { namespace: "fs-a", write: true },
+        { namespace: "fs-b", write: false },
+      ],
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect((createBody().startup as Record<string, unknown>).network).toEqual({
+      egress: "allowlist",
+      allow: [{ type: "domain", value: "byeol.test" }],
     });
   });
 
@@ -995,6 +1082,75 @@ describe("WorkdirSandboxExecutor.run", () => {
     ).toBe(false);
     expect(fetchCalls.some((c) => c.path.endsWith("/resume"))).toBe(true);
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("forks the reservation under its own key after draining its mounts", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    const fork = await executor.fork({
+      reservationKey: "conv-1",
+      forkKey: "conv-1-fork",
+    });
+
+    expect(fork).toEqual({
+      provider: "sandbox",
+      reservationKey: "conv-1-fork",
+      externalId: "sbx_fork",
+    });
+    expect(execCommands()[0]).toContain("fuse.byeol");
+    expect(
+      fetchCalls.some((c) => c.path === "/v1/sandboxes/sbx_stored/fork"),
+    ).toBe(true);
+    expect(claimSandboxInstanceMock).toHaveBeenCalledWith(
+      "sandbox",
+      "conv-1-fork",
+      "sbx_fork",
+      undefined,
+      undefined,
+    );
+  });
+
+  it("deletes the fork when its key already names a sandbox", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    claimSandboxInstanceMock.mockImplementationOnce(async () => false);
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await expect(
+      executor.fork({ reservationKey: "conv-1", forkKey: "taken" }),
+    ).rejects.toThrow("already names a sandbox");
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
+  });
+
+  it("moves file bytes over the host's file API as base64", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    storedFile = null;
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const ref = { reservationKey: "conv-1", path: "/tmp/f" };
+    const bytes = new Uint8Array([0, 255, 10, 13, 128]);
+
+    expect(await executor.readFile(ref)).toBeNull();
+    await executor.writeFile(ref, bytes);
+
+    expect([...((await executor.readFile(ref)) ?? [])]).toEqual([...bytes]);
+    const put = fetchCalls.find((c) => c.method === "PUT");
+    expect(put?.body).toEqual({
+      path: "/tmp/f",
+      content: Buffer.from(bytes).toString("base64"),
+      encoding: "base64",
+    });
   });
 
   it("sets the guest clock to now after a resume, before the workspace mount", async (): Promise<void> => {

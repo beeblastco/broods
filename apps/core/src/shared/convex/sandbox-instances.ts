@@ -111,11 +111,16 @@ export async function setSandboxInstanceSpecs(
 }
 
 // `observed`: read off the provider, not caused by a use, so the last-used clock stays.
+// `onlyFrom`: written only while the row has that status.
 export async function setSandboxInstanceStatus(
   accountId: string,
   reservationKey: string,
   status: SandboxInstanceStatus,
-  options?: { observed?: boolean; errorMessage?: string },
+  options?: {
+    observed?: boolean;
+    errorMessage?: string;
+    onlyFrom?: SandboxInstanceStatus;
+  },
 ): Promise<boolean> {
   try {
     const changed: boolean = await adminMutation(
@@ -126,6 +131,7 @@ export async function setSandboxInstanceStatus(
         status: status,
         observed: options?.observed === true,
         errorMessage: options?.errorMessage,
+        onlyFrom: options?.onlyFrom,
       },
       { skipQueue: true },
     );

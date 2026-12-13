@@ -603,8 +603,11 @@ private def assertWorkspaceMounted (cfg id endpoint : Json) (workDir : String) :
 
 /-- `#mountTarget`: the server, disk and token the image mounts with. -/
 private def mountTarget (cfg request sub : Json) : M Json := do
+  if truthy (field (field request "mount") "path") then
+    clientFail "a lambda MicroVM mounts a workspace where its image does; remove the workspace's path"
   let attribution ← effect "mountAttribution" [cfg, request]
-  effect "byeolMountTarget" [field cfg "storage", field request "namespace", attribution, sub]
+  effect "byeolMountTarget"
+    [field cfg "storage", field request "namespace", attribution, sub, field (field request "mount") "root"]
 
 /-- `#pushMountToken`: hands the VM's mount a token naming the VM; whether the VM took it. -/
 private def pushMountToken (cfg request id endpoint : Json) : M Bool := do

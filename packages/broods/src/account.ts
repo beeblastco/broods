@@ -39,7 +39,10 @@ import type {
   ConnectionStartResult,
   ConnectionType,
 } from "../../convex/model/connections.ts";
-import type { ByeolDiskSummary } from "../../convex/model/byeol.ts";
+import type {
+  ByeolDiskSummary,
+  WorkspaceGrepInput,
+} from "../../convex/model/byeol.ts";
 import type { ApiPolicyAction } from "../../convex/model/policyDocument.ts";
 
 export { BroodsApiError };
@@ -230,6 +233,10 @@ export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
   token: string;
   server: string;
   tls: boolean;
+  /** Only the first mount that uses it gets in. */
+  once?: boolean;
+  /** The networks the workspace's outside mounts dial from, set with this token. */
+  allowedIps?: string[];
 }
 
 /** A git repo on its own disk, served over HTTPS at `remoteUrl` to repo tokens only. */
@@ -789,8 +796,30 @@ export interface DeleteAccountResult {
   cleanup?: Record<string, number>;
 }
 
+export type { WorkspaceGrepInput };
+
+export interface WorkspaceGrepResult {
+  matches: { path: string; line: number; endLine?: number; text: string }[];
+  groups?: {
+    path: string;
+    lines: { line: number; text: string; match: boolean }[];
+  }[];
+  /** `max_results`, `deadline` or `incomplete` when the search stopped before the end. */
+  stoppedReason: "completed" | "max_results" | "deadline" | "incomplete";
+  filesScanned: number;
+  filesSkipped: number;
+  durationMs: number;
+}
+
 export interface SandboxLifecycleResult {
   status: string;
+}
+
+/** A new instance of the same sandbox config, under its own reservation key. */
+export interface SandboxForkResult {
+  status: "running";
+  reservationKey: string;
+  externalId: string;
 }
 
 /** A live reservation of a sandbox config; `sandboxId` is unset on one Broods made for itself. */
@@ -1770,6 +1799,22 @@ export class BroodsAccountClient {
     return result;
   }
 
+  /**
+   * Searches a workspace's files on its file server, ripgrep regex syntax. Recursive from
+   * `directory` (default the root) unless `recursive: false`; `globs` follow `rg -g`.
+   */
+  async grepWorkspace(
+    workspaceId: string,
+    input: WorkspaceGrepInput,
+  ): Promise<WorkspaceGrepResult> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/grep`;
+    const result = await this.request<WorkspaceGrepResult>("POST", path, input);
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return result;
+  }
+
   /** The file's bytes as a stream, or one byte range of them (206). Null when missing. */
   async readWorkspaceFile(
     workspaceId: string,
@@ -1947,7 +1992,15 @@ export class BroodsAccountClient {
    */
   async createWorkspaceMountToken(
     workspaceId: string,
-    options: { name?: string; readOnly?: boolean; ttlSeconds?: number } = {},
+    options: {
+      name?: string;
+      readOnly?: boolean;
+      ttlSeconds?: number;
+      /** Only the first mount that uses the token gets in. */
+      once?: boolean;
+      /** Sets the workspace's outside-mount address list (CIDRs or IPs); empty allows any. */
+      allowedIps?: string[];
+    } = {},
   ): Promise<CreatedWorkspaceMountToken> {
     const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens`;
     const created = await this.request<CreatedWorkspaceMountToken>(
@@ -1959,6 +2012,21 @@ export class BroodsAccountClient {
       throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
 
     return created;
+  }
+
+  /** Read-only for every writer (mounts, the file API, S3) until set back to false. */
+  async setWorkspaceImmutable(
+    workspaceId: string,
+    immutable: boolean,
+  ): Promise<{ immutable: boolean }> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/immutable`;
+    const result = await this.request<{ immutable: boolean }>("PUT", path, {
+      immutable: immutable,
+    });
+    if (!result)
+      throw new BroodsAccountApiError("PUT", path, 404, "Workspace not found");
+
+    return result;
   }
 
   async listWorkspaceMountTokens(
@@ -2589,6 +2657,97 @@ export class BroodsAccountClient {
       "snapshot",
       { reservationKey: reservationKey, name: name },
     );
+  }
+
+  /** Drops memory and processes, keeps the root disk. Providers `daytona` and `vercel`. */
+  async stopSandbox(
+    sandboxId: string,
+    reservationKey: string,
+  ): Promise<SandboxLifecycleResult> {
+    return await this.sandboxAction<SandboxLifecycleResult>(sandboxId, "stop", {
+      reservationKey: reservationKey,
+    });
+  }
+
+  /** Boots a stopped reservation again from its kept disk. */
+  async startSandbox(
+    sandboxId: string,
+    reservationKey: string,
+  ): Promise<SandboxLifecycleResult> {
+    return await this.sandboxAction<SandboxLifecycleResult>(
+      sandboxId,
+      "start",
+      { reservationKey: reservationKey },
+    );
+  }
+
+  /** Copies the reservation's disk into a new instance. Providers `sandbox` and `daytona`. */
+  async forkSandbox(
+    sandboxId: string,
+    reservationKey: string,
+    options: { forkKey?: string } = {},
+  ): Promise<SandboxForkResult> {
+    return await this.sandboxAction<SandboxForkResult>(sandboxId, "fork", {
+      reservationKey: reservationKey,
+      ...options,
+    });
+  }
+
+  /** Restarts the reservation's idle countdown from now. */
+  async resetSandboxTimeout(
+    sandboxId: string,
+    reservationKey: string,
+  ): Promise<{ idleTimeoutSeconds: number }> {
+    return await this.sandboxAction<{ idleTimeoutSeconds: number }>(
+      sandboxId,
+      "timeout",
+      { reservationKey: reservationKey },
+    );
+  }
+
+  /** Puts the config's current `network` on the running reservation (daytona, vercel). */
+  async applySandboxNetwork(
+    sandboxId: string,
+    reservationKey: string,
+  ): Promise<{ network: SandboxConfig["network"] | null }> {
+    return await this.sandboxAction<{
+      network: SandboxConfig["network"] | null;
+    }>(sandboxId, "network", { reservationKey: reservationKey });
+  }
+
+  /** Writes a whole file at an absolute path, parent directories made, up to 32 MiB. */
+  async uploadSandboxFile(
+    sandboxId: string,
+    reservationKey: string,
+    path: string,
+    body: FileBody,
+  ): Promise<{ path: string; bytes: number }> {
+    const target = sandboxFilePath(sandboxId, reservationKey, path);
+    const response = await this.send("PUT", target, {}, body);
+    if (!response.ok)
+      throw new BroodsAccountApiError(
+        "PUT",
+        target,
+        response.status,
+        await response.text(),
+      );
+
+    return (await response.json()) as { path: string; bytes: number };
+  }
+
+  /** A file's bytes, or null when there is none at that path. */
+  async downloadSandboxFile(
+    sandboxId: string,
+    reservationKey: string,
+    path: string,
+  ): Promise<Uint8Array | null> {
+    const response = await rawFileResponse(
+      "GET",
+      path,
+      await this.send("GET", sandboxFilePath(sandboxId, reservationKey, path)),
+    );
+
+    return response ? new Uint8Array(await response.arrayBuffer()) : null;
   }
 
   /** Providers `sandbox`, `lambda` and `cloudflare` only. */
@@ -3251,4 +3410,17 @@ function workspaceFilePath(
   query.set("path", path);
 
   return `/v1/workspaces/${encodeURIComponent(workspaceId)}/file?${query.toString()}`;
+}
+
+function sandboxFilePath(
+  sandboxId: string,
+  reservationKey: string,
+  path: string,
+): string {
+  const query = new URLSearchParams({
+    reservationKey: reservationKey,
+    path: path,
+  });
+
+  return `/v1/sandboxes/${encodeURIComponent(sandboxId)}/files?${query.toString()}`;
 }

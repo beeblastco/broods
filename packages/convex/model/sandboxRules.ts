@@ -44,6 +44,19 @@ export const SANDBOX_NETWORK_MODES = [
   "restricted",
 ] as const;
 
+// What an idle persistent sandbox becomes: suspended (the default) or terminated.
+export const SANDBOX_TIMEOUT_ACTIONS = ["suspend", "terminate"] as const;
+
+// Never reachable from a sandbox whose network Broods enforces: cloud metadata, private,
+// shared and link-local ranges.
+export const ALWAYS_DENIED_CIDRS = [
+  "10.0.0.0/8",
+  "100.64.0.0/10",
+  "169.254.0.0/16",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+] as const;
+
 export const SANDBOX_SIZE_NAMES = [
   "tiny",
   "xsmall",
@@ -136,10 +149,13 @@ const SANDBOX_CONFIG_INPUT = z.looseObject({
       mode: z.optional(z.enum(SANDBOX_NETWORK_MODES)),
       allowDomains: z.optional(nonEmptyStrings),
       allowCidrs: z.optional(nonEmptyStrings),
+      denyDomains: z.optional(nonEmptyStrings),
+      denyCidrs: z.optional(nonEmptyStrings),
     }),
   ),
   lifecycle: z.optional(
     z.object({
+      onTimeout: z.optional(z.enum(SANDBOX_TIMEOUT_ACTIONS)),
       idleTimeoutSeconds: z.optional(
         boundedPositiveInteger(MAX_IDLE_TIMEOUT_SECONDS),
       ),
@@ -174,15 +190,21 @@ export type SandboxSize = (typeof SANDBOX_SIZE_NAMES)[number];
 
 export type SandboxImage = (typeof SANDBOX_IMAGES)[number];
 
+export type SandboxTimeoutAction = (typeof SANDBOX_TIMEOUT_ACTIONS)[number];
+
 export interface SandboxLifecycleConfig {
   idleTimeoutSeconds?: number;
   maxLifetimeSeconds?: number;
+  onTimeout?: SandboxTimeoutAction;
 }
 
+// A deny entry wins over an allow entry. `*.example.com` matches subdomains, never the apex.
 export interface SandboxNetworkConfig {
   mode: NetworkMode;
   allowDomains?: string[];
   allowCidrs?: string[];
+  denyDomains?: string[];
+  denyCidrs?: string[];
 }
 
 export interface SandboxConfig {
@@ -286,7 +308,7 @@ export function normalizeSandboxConfig(
     );
   }
   assertStatelessProviderFields(config, provider);
-  const network = normalizeNetwork(config.network);
+  const network = normalizeNetwork(config.network, stored?.network);
   const persistentFields = normalizePersistentFields(config, provider);
   for (const runsOn of fallbackProvider
     ? [provider, fallbackProvider]
@@ -555,6 +577,15 @@ function assertImage(
   }
 }
 
+// Providers that enforce deny lists, and how: workdir's host firewall takes domains and CIDRs
+// beside allow-all only, Vercel's proxy takes CIDRs in either mode.
+const DENY_LIST_PROVIDERS: Partial<
+  Record<SandboxProvider, { domains: boolean; allowAllOnly: boolean }>
+> = {
+  sandbox: { domains: true, allowAllOnly: true },
+  vercel: { domains: false, allowAllOnly: false },
+};
+
 function assertNetworkEnforceable(
   provider: SandboxProvider,
   network: SandboxNetworkConfig,
@@ -582,6 +613,33 @@ function assertNetworkEnforceable(
   ) {
     throw new ClientError(
       "lambda (MicroVM) cannot enforce per-sandbox allowlists: its egress connector is fixed at deploy time; use config.network.mode deny-all or allow-all",
+    );
+  }
+  assertDenyListsEnforceable(provider, network);
+}
+
+function assertDenyListsEnforceable(
+  provider: SandboxProvider,
+  network: SandboxNetworkConfig,
+): void {
+  const denies = DENY_LIST_PROVIDERS[provider];
+  if (network.denyDomains && !denies?.domains) {
+    throw new ClientError(
+      `${provider} cannot enforce config.network.denyDomains${denies ? "; use denyCidrs" : ""}`,
+    );
+  }
+  if (network.denyCidrs && !denies) {
+    throw new ClientError(
+      `${provider} cannot enforce config.network.denyCidrs`,
+    );
+  }
+  if (
+    denies?.allowAllOnly &&
+    network.mode === "restricted" &&
+    (network.denyDomains || network.denyCidrs)
+  ) {
+    throw new ClientError(
+      `${provider} applies deny lists with config.network.mode allow-all only; a restricted sandbox already reaches nothing it does not allow`,
     );
   }
 }
@@ -668,25 +726,100 @@ function buildNormalizedConfig(
   };
 }
 
+// A hostname, or `*.` and a hostname; never a URL, a port or a bare `*`.
+function assertDomainRule(field: string, entry: string): void {
+  const host = entry.startsWith("*.") ? entry.slice(2) : entry;
+  if (
+    !/^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(
+      host,
+    )
+  ) {
+    throw new ClientError(
+      `config.network.${field} entry ${JSON.stringify(entry)} must be a hostname or *.hostname`,
+    );
+  }
+}
+
+// An IPv4 or IPv6 address, with or without a prefix length.
+function assertCidrRule(field: string, entry: string): void {
+  const [address = "", prefix, extra] = entry.split("/");
+  const family = ipFamily(address);
+  const bits = prefix === undefined ? 0 : Number(prefix);
+  if (
+    family === 0 ||
+    extra !== undefined ||
+    (prefix !== undefined && !/^\d{1,3}$/.test(prefix)) ||
+    bits > (family === 4 ? 32 : 128)
+  ) {
+    throw new ClientError(
+      `config.network.${field} entry ${JSON.stringify(entry)} must be an IP address or CIDR`,
+    );
+  }
+}
+
+// The Convex runtime has no node:net, so this stands in for its `isIP`.
+function ipFamily(address: string): 0 | 4 | 6 {
+  if (
+    /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(
+      address,
+    )
+  )
+    return 4;
+  if (!address.includes(":") || !URL.canParse(`http://[${address}]/`)) return 0;
+
+  return 6;
+}
+
+// An entry already stored predates these checks, so an unrelated update keeps it.
+function assertNewNetworkRules(
+  lists: Omit<SandboxNetworkConfig, "mode">,
+  stored: SandboxNetworkConfig | undefined,
+): void {
+  for (const field of [
+    "allowDomains",
+    "allowCidrs",
+    "denyDomains",
+    "denyCidrs",
+  ] as const) {
+    const check = field.endsWith("Domains") ? assertDomainRule : assertCidrRule;
+    for (const entry of lists[field] ?? [])
+      if (!stored?.[field]?.includes(entry)) check(field, entry);
+  }
+}
+
 function normalizeNetwork(
   value: SandboxConfigInput["network"],
+  stored: SandboxNetworkConfig | undefined,
 ): SandboxNetworkConfig {
   if (value === undefined) {
     return { mode: "deny-all" };
   }
   const mode = value.mode ?? "deny-all";
-  const allowDomains = value.allowDomains?.map((entry) => entry.trim());
-  const allowCidrs = value.allowCidrs?.map((entry) => entry.trim());
-  if (mode !== "restricted" && (allowDomains || allowCidrs)) {
+  const lists = {
+    allowDomains: value.allowDomains?.map((entry) => entry.trim()),
+    allowCidrs: value.allowCidrs?.map((entry) => entry.trim()),
+    denyDomains: value.denyDomains?.map((entry) => entry.trim().toLowerCase()),
+    denyCidrs: value.denyCidrs?.map((entry) => entry.trim()),
+  };
+  if (mode !== "restricted" && (lists.allowDomains || lists.allowCidrs)) {
     throw new ClientError(
       "config.network.allowDomains and config.network.allowCidrs are only valid when config.network.mode is restricted",
     );
   }
+  if (mode === "deny-all" && (lists.denyDomains || lists.denyCidrs)) {
+    throw new ClientError(
+      "config.network.denyDomains and config.network.denyCidrs need config.network.mode allow-all or restricted",
+    );
+  }
+  assertNewNetworkRules(lists, stored);
 
   return {
     mode: mode,
-    ...(allowDomains ? { allowDomains: allowDomains } : {}),
-    ...(allowCidrs ? { allowCidrs: allowCidrs } : {}),
+    ...Object.fromEntries(
+      Object.entries(lists).filter(
+        (entry): entry is [string, string[]] => entry[1] !== undefined,
+      ),
+    ),
   };
 }
 

@@ -113,12 +113,12 @@ private def sandboxSection (context agentConfig sandboxContext : Json) (hasBackg
     tools ← assignFrom tools "readTool"
       [obj [("workspaces", workspaces), ("agentConfig", agentConfig)]]
     tools ← assignFrom tools "globTool" [obj [("workspaces", workspaces)]]
+    tools ← assignFrom tools "grepTool" [obj ([("workspaces", workspaces)] ++ onSandboxCpu)]
   if !sandboxWorkspaces.isEmpty then
     let fsEntries := [("workspaces", workspaces)] ++ onSandboxCpu
     let fsContext := obj fsEntries
     tools ← assignFrom tools "writeTool" [fsContext]
     tools ← assignFrom tools "editTool" [fsContext]
-    tools ← assignFrom tools "grepTool" [fsContext]
     if ← someEffect "workspaceMemoryHarnessEnabled" (get · "config") sandboxWorkspaces then
       tools ← assignFrom tools "memoryTool"
         [obj (fsEntries ++ [("conversationKey", conversationKey)])]

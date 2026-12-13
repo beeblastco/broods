@@ -81,6 +81,11 @@ private def loadWorkspace (accountId agentId scope : Json) (fallback : Option Js
   let config := field record "config"
   let storage := field config "storage"
   let _ ← Prog.effect "assertSandboxReachesWorkspace" [name, effective.getD Twin.undefinedJson]
+  let mount ← Prog.effect "attachMount" [ref, effective.getD Twin.undefinedJson]
+  let subdirectory := field mount "root"
+  let mounted := match mount with
+    | .obj kvs => !kvs.toArray.isEmpty
+    | _ => false
   let wsNamespace ← Prog.effect "workspaceNamespace" [accountId, workspaceId]
   let isolated ← Prog.effect "isolatedWorkspaceNamespace"
     [wsNamespace, field config "isolation", spread scope [("agentId", agentId)]]
@@ -90,9 +95,29 @@ private def loadWorkspace (accountId agentId scope : Json) (fallback : Option Js
     (if truthy description then [("description", description)] else []) ++
     (match effective with
       | some sandbox =>
-        [("sandbox", if truthy storage then spread sandbox [("storage", storage)] else sandbox)]
-      | none => [])
+        [("sandbox", spread sandbox ((if truthy storage then [("storage", storage)] else []) ++
+          (if mounted then [("mount", mount)] else [])))]
+      | none => []) ++
+    (if truthy subdirectory then [("subdirectory", subdirectory)] else [])
   return (Json.mkObj entries, cache)
+
+/-- `attachMount`: the attach's mount path and the root its subdirectory names; a subdirectory
+needs a mounted sandbox, since core would read the whole disk (`SHELL_ONLY_SANDBOX_PROVIDERS`). -/
+private def attachMount (call : Json) : Prog Json := do
+  let ref := Twin.callArg call 0
+  let sandbox := Twin.callArg call 1
+  let root ← if truthy (field ref "subdirectory") then do
+      let parts ← Prog.effect "subdirectoryParts" [field ref "subdirectory"]
+      let names := match parts with
+        | .arr items => items.toList.map stringOf
+        | _ => []
+      pure (some ("/" ++ "/".intercalate names))
+    else pure none
+  if root.isSome && (!truthy sandbox || field sandbox "provider" == toJson "worker") then
+    Prog.throwError "Error"
+      s!"Workspace \"{stringOf (field ref "name")}\" sets a subdirectory, which only a mounted sandbox confines; this attach is read by core on the whole disk"
+  return Json.mkObj ((if truthy (field ref "path") then [("path", field ref "path")] else []) ++
+    (match root with | some r => [("root", toJson r)] | none => []))
 
 private def loadWorkspaces (accountId agentId scope : Json) (fallback : Option Json) :
     List Json → SandboxCache → Prog (List Json)
@@ -337,6 +362,7 @@ private def bridgeSource (name : String) : String :=
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/shared/workspaces.ts#resolveAgentRuntime" resolveAgentRuntime,
+   Twin.traced "apps/core/src/shared/workspaces.ts#attachMount" attachMount,
    Twin.traced (bridgeSource "readCapped") readCapped,
    Twin.traced (bridgeSource "Sandbox.status") sandboxStatus,
    Twin.traced (bridgeSource "Sandbox.destroy") sandboxDestroy,

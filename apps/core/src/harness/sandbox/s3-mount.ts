@@ -152,26 +152,6 @@ export async function resolveS3Mount(
   ctx: S3MountContext,
 ): Promise<ResolvedS3Mount> {
   const identity = resolveS3MountIdentity(ctx);
-  if (ctx.storage?.auth?.type === "r2") {
-    const owner = ctx.storage.owner;
-    if (!owner) throw new Error("R2 workspace storage has no owner");
-    const minted = await getStorage().workspaceConfigs.mintR2Credentials(
-      owner.accountId,
-      owner.workspaceId,
-      identity.prefix,
-    );
-
-    return {
-      ...identity,
-      region: "auto",
-      credentials: {
-        AWS_ACCESS_KEY_ID: minted.accessKeyId,
-        AWS_SECRET_ACCESS_KEY: minted.secretAccessKey,
-        AWS_SESSION_TOKEN: minted.sessionToken,
-        AWS_CREDENTIAL_EXPIRATION: minted.expiration,
-      },
-    };
-  }
   const roleArn = mountRoleArn(ctx.storage);
   const credentials = roleArn
     ? await assumeScopedMountCredentials({

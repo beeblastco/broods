@@ -408,49 +408,7 @@ describe("R2 storage", () => {
     },
     owner: { accountId: "acct_1", workspaceId: "ws_1" },
   };
-  const mints: string[][] = [];
-  let mint: { mockRestore(): void } | undefined;
-
-  beforeEach(() => {
-    mints.length = 0;
-    mint = spyOn(
-      getStorage().workspaceConfigs,
-      "mintR2Credentials",
-    ).mockImplementation(async (accountId, workspaceId, prefix) => {
-      mints.push([accountId, workspaceId, prefix]);
-
-      return {
-        accessKeyId: "parent-id",
-        secretAccessKey: "derived-secret",
-        sessionToken: "session",
-        expiration: new Date(Date.now() + 3600_000).toISOString(),
-      };
-    });
-  });
-
-  afterEach(() => {
-    mint?.mockRestore();
-  });
-
-  it("mounts on credentials the config plane minted for the run's own folder", async () => {
-    const mount = await resolveS3Mount({
-      storage: R2_STORAGE,
-      namespace: `${NS}/conversation/abc`,
-      region: "us-east-1",
-    });
-
-    expect(mints).toEqual([["acct_1", "ws_1", "broods/conversation/abc/"]]);
-    expect(mount).toMatchObject({
-      bucket: "agent-files",
-      prefix: "broods/conversation/abc/",
-      region: "auto",
-      endpoint: R2_STORAGE.endpoint,
-      credentials: {
-        AWS_ACCESS_KEY_ID: "parent-id",
-        AWS_SECRET_ACCESS_KEY: "derived-secret",
-        AWS_SESSION_TOKEN: "session",
-      },
-    });
+  it("assumes no role for an R2 bucket and refuses a region but auto", () => {
     expect(mountRoleArn(R2_STORAGE)).toBeUndefined();
     expect(() =>
       resolveS3MountIdentity({
@@ -458,6 +416,5 @@ describe("R2 storage", () => {
         namespace: NS,
       }),
     ).toThrow('config.storage.region must be "auto" or omitted for R2');
-    expect(assumeRoleSendMock).not.toHaveBeenCalled();
   });
 });

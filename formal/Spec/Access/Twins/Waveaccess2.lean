@@ -905,30 +905,48 @@ private def accountHandler (call : Json) : Prog Json := do
   let _ ← Prog.drain (fun _ _ => pure ()) 1
   Prog.effect "handleAccountRequest" [Twin.callArg call 0]
 
+/-- `requireRouteAccount`: a role's own account, else the account an account or service token names. -/
+private def requireRouteAccount (call : Json) : Prog Json := do
+  let auth := Twin.callArg call 0
+  if field auth "kind" == .str "role" then return field (field auth "account") "accountId"
+  let account ← Prog.effect "requireAccountAuth" [auth, obj [("allowServiceToken", .bool true)]]
+  return field account "accountId"
+
+/-- The handler `handleSandboxLifecycleRoute` hands a verb's context to. -/
+private def lifecycleHandler (action context : Json) : String × List Json :=
+  match action with
+  | .str "exec" => ("execSandbox", [context])
+  | .str "fork" => ("forkSandbox", [context])
+  | .str "network" => ("applySandboxNetwork", [context])
+  | .str "refresh" => ("refreshSandboxStatus", [context])
+  | .str "resume" => ("suspendOrResumeSandbox", [context, .str "resume"])
+  | .str "snapshot" => ("snapshotSandbox", [context])
+  | .str "start" => ("stopOrStartSandbox", [context, .str "start"])
+  | .str "stop" => ("stopOrStartSandbox", [context, .str "stop"])
+  | .str "suspend" => ("suspendOrResumeSandbox", [context, .str "suspend"])
+  | .str "terminal" => ("openSandboxTerminal", [context])
+  | .str "timeout" => ("resetSandboxTimeout", [context])
+  | _ => ("terminateSandbox", [context])
+
+/-- `handleSandboxLifecycleRoute`: POST only; the verb's handler runs on the context
+`sandboxLifecycleContext` builds, or the refusal it answers is the response. -/
 private def handleSandboxLifecycleRoute (call : Json) : Prog Json := do
   let auth := Twin.callArg call 0
-  let isRole := field auth "kind" == .str "role"
-  let accountId ← if isRole then pure (field (field auth "account") "accountId") else do
-    let account ← Prog.effect "requireAccountAuth" [auth, obj [("allowServiceToken", .bool true)]]
-    pure (field account "accountId")
   let method := Twin.callArg call 1
   if method != .str "POST" then
+    let _ ← Prog.effect "requireRouteAccount" [auth]
     return ← Prog.effect "methodNotAllowed" [toJson ["POST"]]
-  let sandboxId ← match decodeURIComponent (text (Twin.callArg call 2)) with
-    | some value => pure (Json.str value)
-    | none => Prog.unsupported "URIError text is engine-specific"
-  let _ ← Prog.effect "getStorage"
-  let record ← Prog.effect "getStorage().sandboxConfigs.getById" [accountId, sandboxId]
-  let denial ← if !isRole then pure Json.null else do
-    let principal ← Prog.effect "rolePrincipal" [field auth "role"]
-    Prog.effect "roleDenial" [principal, method, obj
-      ([("type", .str "sandboxes"), ("id", sandboxId)] ++ optional record ["projectId", "stageId"])]
-  if truth denial then return ← Prog.effect "errorResponse" [toJson (403 : Nat), denial]
-  if !truth record then return ← Prog.effect "errorResponse" [toJson (404 : Nat), .str "Sandbox not found"]
-  Prog.effect "handleSandboxLifecycle" [auth, accountId, record, Twin.callArg call 3, Twin.callArg call 4]
+  let parsed ← Prog.effect "parseJsonBody" [Twin.callArg call 4]
+  let body ← Prog.effect "parseOr" [obj [("$opaque", .str "ZodMiniRecord")], parsed, obj []]
+  let context ← Prog.effect "sandboxLifecycleContext"
+    [auth, method, Twin.callArg call 2, Twin.callArg call 3, body]
+  if field context "$response" != Twin.undefinedJson then return context
+  let (label, args) := lifecycleHandler (Twin.callArg call 3) context
+  Prog.effect label args
 
 private def lifecycleActions : List String :=
-  ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal"]
+  ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal", "stop", "start",
+   "fork", "timeout", "network"]
 
 private def accountRoutes (request auth : Json) (method rawPath : String) : Prog Json := do
   let mcp ← Prog.effect "handleMcpServiceRoute" [auth, .str method, .str rawPath, request]
@@ -1381,6 +1399,7 @@ def twins : List Spec.Twin :=
    Twin.traced (handler ++ "openSandboxTerminal") openSandboxTerminal,
    Twin.traced (handler ++ "handleAccountRequest") handleAccountRequest,
    Twin.traced (handler ++ "handleSandboxLifecycleRoute") handleSandboxLifecycleRoute,
+   Twin.traced (handler ++ "requireRouteAccount") requireRouteAccount,
    Twin.traced (cleanup ++ "deleteConvexRuntimeRows") deleteConvexRuntimeRows,
    plain "apps/gateway/src/routes.ts#matchAgentWebSocketPath" matchAgentPath,
    Twin.traced "apps/gateway/src/upstream.ts#resolveSocketScope" resolveSocketScope,

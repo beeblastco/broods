@@ -35,6 +35,11 @@ Usage notes:
         if (!ws?.sandbox) {
           return toolError("Error: workspace is read-only");
         }
+        if (ws.subdirectory) {
+          return toolError(
+            `Error: workspace ${ws.name} is mounted from a subdirectory; memory is saved on the whole disk`,
+          );
+        }
         if (!workspaceMemoryHarnessEnabled(ws.config)) {
           return toolError(
             `Error: the memory harness is disabled for workspace ${ws.name}`,

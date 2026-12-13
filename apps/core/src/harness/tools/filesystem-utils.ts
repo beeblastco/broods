@@ -304,6 +304,7 @@ export async function runSandboxBackground(
     ...(options.callback ? { callback: options.callback } : {}),
     ...(options.metadata ? { metadata: options.metadata } : {}),
     workspaceRoot: workspaceRootFor(config),
+    ...(config.mount ? { mount: config.mount } : {}),
     timeoutSeconds: sandboxTimeoutSeconds(config),
     outputLimitBytes: boundedInteger(
       config.outputLimitBytes,
@@ -779,7 +780,11 @@ async function runSandboxOn(
     .run({
       code: code,
       ...(namespace
-        ? { namespace: namespace, workspaceRoot: workspaceRootFor(config) }
+        ? {
+            namespace: namespace,
+            workspaceRoot: workspaceRootFor(config),
+            ...(config.mount ? { mount: config.mount } : {}),
+          }
         : {}),
       ...(reservationKey
         ? {

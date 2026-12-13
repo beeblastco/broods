@@ -11,7 +11,14 @@ export type SandboxAuditAction =
   | "snapshot"
   | "refresh"
   | "exec"
-  | "terminal";
+  | "terminal"
+  | "stop"
+  | "start"
+  | "fork"
+  | "timeout"
+  | "network"
+  | "upload"
+  | "download";
 
 export interface SandboxAuditActor {
   source: "dashboard" | "agent" | "service" | "unknown";

@@ -1,8 +1,12 @@
-import type { SandboxImage } from "@broods/convex/model/sandboxRules";
 import type {
-  SandboxNetworkMode,
+  SandboxImage,
+  SandboxLifecycleConfig as SandboxLifecycle,
+  SandboxNetworkConfig,
+} from "@broods/convex/model/sandboxRules";
+import type {
   SandboxProvider,
   SandboxRuntimeName as SandboxRuntime,
+  SandboxWorkspaceMount,
 } from "../../shared/domain/sandbox-config.ts";
 import type { WorkspaceStorageConfig } from "../../shared/domain/workspace-config.ts";
 import type {
@@ -15,13 +19,10 @@ export type {
   SandboxNetworkMode,
   SandboxProvider,
   SandboxRuntimeName as SandboxRuntime,
+  SandboxWorkspaceMount,
 } from "../../shared/domain/sandbox-config.ts";
 
-export interface SandboxNetworkConfig {
-  mode: SandboxNetworkMode;
-  allowDomains?: string[];
-  allowCidrs?: string[];
-}
+export type { SandboxLifecycle, SandboxNetworkConfig };
 
 export interface SandboxExecutorConfig {
   provider: SandboxProvider;
@@ -41,12 +42,8 @@ export interface SandboxExecutorConfig {
   envVars?: Record<string, string | undefined>;
   options?: Record<string, unknown>;
   storage?: WorkspaceStorageConfig;
+  mount?: SandboxWorkspaceMount;
   controlPlane?: SandboxControlPlane;
-}
-
-export interface SandboxLifecycle {
-  idleTimeoutSeconds?: number;
-  maxLifetimeSeconds?: number;
 }
 
 export interface SandboxRunRequest {
@@ -54,6 +51,10 @@ export interface SandboxRunRequest {
   namespace?: string;
   reservationKey?: string;
   workspaceRoot?: string;
+  // The attach's own mount; only with `namespace`.
+  mount?: SandboxWorkspaceMount;
+  // Workspaces the command mounts itself, each on its own token: the sandbox reaches Byeol.
+  mounts?: SandboxRunMount[];
   timeoutSeconds: number;
   outputLimitBytes: number;
   // Blocking execs only: a background job outlives the run and its token.
@@ -167,6 +168,20 @@ export interface SandboxSnapshotResult {
   status?: SandboxSnapshotBuildState;
 }
 
+export interface SandboxRunMount {
+  namespace: string;
+  write: boolean;
+}
+
+export interface SandboxForkRequest extends SandboxReservationRef {
+  // The fork's own reservation key on the same sandbox config.
+  forkKey: string;
+}
+
+export interface SandboxFileRef extends SandboxReservationRef {
+  path: string;
+}
+
 export interface SandboxInstanceInfo {
   externalId: string;
   state: "running" | "suspended" | "terminating" | "error" | "unknown";
@@ -202,6 +217,17 @@ export interface SandboxExecutor {
   release?(request: SandboxReleaseRequest): Promise<void>;
   suspend?(request: SandboxReservationRef): Promise<void>;
   resume?(request: SandboxReservationRef): Promise<void>;
+  // Stop drops memory and processes and keeps the root disk; start boots again from that disk.
+  stop?(request: SandboxReservationRef): Promise<void>;
+  start?(request: SandboxReservationRef): Promise<void>;
+  fork?(request: SandboxForkRequest): Promise<ReservedSandbox>;
+  // Restarts the provider's idle countdown from now.
+  keepAlive?(request: SandboxReservationRef): Promise<void>;
+  // Puts the config's current network policy on the running instance, for new connections.
+  applyNetwork?(request: SandboxReservationRef): Promise<void>;
+  // A native file call; without one, file transfer runs through `run`.
+  writeFile?(request: SandboxFileRef, bytes: Uint8Array): Promise<void>;
+  readFile?(request: SandboxFileRef): Promise<Uint8Array | null>;
   snapshot?(request: SandboxReservationRef): Promise<SandboxSnapshotResult>;
   snapshotStatus?(externalImageId: string): Promise<SandboxSnapshotBuildState>;
   getInstanceInfo?(

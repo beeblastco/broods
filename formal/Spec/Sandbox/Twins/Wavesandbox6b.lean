@@ -298,7 +298,8 @@ def cloudflareRun (call : Json) : Prog Json := do
   let config := Twin.field (Twin.self call) "#config"
   let plane := field config "controlPlane"
   let startedAt ← Prog.effect "Date.now"
-  if truthy (field request "namespace") && !same (field (field config "network") "mode") (toJson "allow-all") then
+  if truthy (← Prog.effect "reachesByeol" [request]) &&
+      !same (field (field config "network") "mode") (toJson "allow-all") then
     Prog.throwError "Error"
       "a workspace mounts on a cloudflare sandbox only with network allow-all: a Container has no allow-list, and the mount dials the deployment's file server"
   let key ← Prog.effect "sandboxReservationKey" [request]

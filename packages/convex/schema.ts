@@ -718,6 +718,13 @@ export const sandboxAuditActionValidator = v.union(
   v.literal("refresh"),
   v.literal("exec"),
   v.literal("terminal"),
+  v.literal("stop"),
+  v.literal("start"),
+  v.literal("fork"),
+  v.literal("timeout"),
+  v.literal("network"),
+  v.literal("upload"),
+  v.literal("download"),
 );
 
 // Metadata only: never command text, provider secrets or terminal credentials.

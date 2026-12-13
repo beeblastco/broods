@@ -6,12 +6,21 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import {
   byeolDisk,
+  byeolGrepRequest,
   isolatedFolder,
+  isolatedFolderCandidates,
   workspaceDiskBase,
   type ByeolDisk,
-  type ByeolPlainStore,
+  type ByeolGrepAnswer,
+  type WorkspaceGrepInput,
 } from "@broods/convex/model/byeol";
-import { workspaceStoreIdentity } from "@broods/convex/model/workspaceRules";
+import {
+  ownBucketStore,
+  workspaceStorageOwnAuth,
+  workspaceStoreIdentity,
+  type WorkspaceBucketKeys,
+} from "@broods/convex/model/workspaceRules";
+import { getStorage } from "../../shared/storage.ts";
 import type { WorkspaceStorageConfig } from "../../shared/domain/workspace-config.ts";
 import { optionalEnv } from "../../shared/env.ts";
 import { workspaceDiskLimits } from "../plan-limits.ts";
@@ -19,6 +28,7 @@ import { toErrorMessage } from "../../shared/errors.ts";
 import { logWarn } from "../../shared/log.ts";
 import {
   resolveS3Mount,
+  resolveS3MountIdentity,
   workspaceReadContext,
   type S3MountAttribution,
 } from "./s3-mount.ts";
@@ -38,6 +48,18 @@ const KEYS_REFRESH_MARGIN_MS = 15 * 60 * 1000;
 const KEYS_SWEEP_MS = 60 * 1000;
 const plainDisks = new Map<string, PlainDisk>();
 let keysSweep: ReturnType<typeof setInterval> | undefined;
+
+export interface WorkspaceGrepResult {
+  matches: { path: string; line: number; endLine?: number; text: string }[];
+  groups?: {
+    path: string;
+    lines: { line: number; text: string; match: boolean }[];
+  }[];
+  stoppedReason: ByeolGrepAnswer["stopped_reason"];
+  filesScanned: number;
+  filesSkipped: number;
+  durationMs: number;
+}
 
 export interface ByeolMount {
   env: { BYEOL_TOKEN: string };
@@ -83,11 +105,23 @@ export interface ByeolTokenClaims {
   write: boolean;
   /** Byeol ignores it. */
   account?: string;
+  /** A directory of the disk; the mount sees it as its root and reaches nothing above. */
+  root?: string;
+  /** The first mount takes the session `sub`; no other mount gets in with the token. */
+  once?: boolean;
+  /** Mounts from any address, past the disk's allowlist: a sandbox's provider picks its address. */
+  anywhere?: boolean;
 }
 
 /** A mount token sits readable beside its mount for 24 h; a files token lives one command. */
 export type ByeolTokenGrant =
-  | { aud: "mount"; sub?: string }
+  | {
+      aud: "mount";
+      sub?: string;
+      root?: string;
+      once?: boolean;
+      anywhere?: boolean;
+    }
   | { aud: "files"; account: string; sub?: string };
 
 type ByeolTokenAudience = ByeolTokenGrant["aud"];
@@ -108,6 +142,7 @@ export async function byeolDiskToken(
   ttlSeconds: number,
   grant: ByeolTokenGrant,
   attribution?: S3MountAttribution,
+  write = true,
 ): Promise<ByeolDiskToken> {
   const secret = optionalEnv("BYEOL_TOKEN_SECRET");
   if (!secret)
@@ -129,7 +164,7 @@ export async function byeolDiskToken(
       disk: disk.id,
       iat: now,
       exp: now + ttlSeconds,
-      write: true,
+      write: write,
       ...grant,
     }),
   };
@@ -205,6 +240,8 @@ export async function byeolMount(
   mountPath: (diskId: string) => string,
   attribution?: S3MountAttribution,
   sub?: string,
+  root?: string,
+  write = true,
 ): Promise<ByeolMount> {
   const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
   const secret = optionalEnv("BYEOL_TOKEN_SECRET");
@@ -217,8 +254,14 @@ export async function byeolMount(
     storage,
     namespace,
     TOKEN_TTL_SECONDS,
-    sub ? { aud: "mount", sub: sub } : { aud: "mount" },
+    {
+      aud: "mount",
+      ...(sub ? { sub: sub } : {}),
+      ...(root ? { root: root } : {}),
+      anywhere: true,
+    },
     attribution,
+    write,
   );
   const path = mountPath(disk);
 
@@ -302,6 +345,7 @@ export async function byeolMountTarget(
   namespace: string,
   attribution?: S3MountAttribution,
   sub?: string,
+  root?: string,
 ): Promise<ByeolMountTarget> {
   const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
   if (!address)
@@ -312,7 +356,12 @@ export async function byeolMountTarget(
     storage,
     namespace,
     TOKEN_TTL_SECONDS,
-    sub ? { aud: "mount", sub: sub } : { aud: "mount" },
+    {
+      aud: "mount",
+      ...(sub ? { sub: sub } : {}),
+      ...(root ? { root: root } : {}),
+      anywhere: true,
+    },
     attribution,
   );
   const tls = address.startsWith(TLS_SCHEME);
@@ -361,6 +410,9 @@ export function mintByeolToken(
     iat: claims.iat,
     write: claims.write,
     ...(claims.sub ? { sub: claims.sub } : {}),
+    ...(claims.root ? { root: claims.root } : {}),
+    ...(claims.once ? { once: true } : {}),
+    ...(claims.anywhere ? { anywhere: true } : {}),
     ...(claims.account ? { account: claims.account } : {}),
   });
   const body = `${tokenPrefix(secret)}${Buffer.from(json).toString("base64url")}`;
@@ -430,6 +482,52 @@ export async function workspaceDisk(
   return disk;
 }
 
+/** A grep of one workspace, paths relative to its root; an isolated folder is its own disk. */
+export async function workspaceGrep(
+  storage: WorkspaceStorageConfig | undefined,
+  namespace: string,
+  input: WorkspaceGrepInput,
+): Promise<WorkspaceGrepResult> {
+  const directory = (input.directory ?? "").replace(/^\/+|\/+$/g, "");
+  let disk = await workspaceDisk(storage, namespace);
+  let prefix = "";
+  for (const folder of directory
+    ? isolatedFolderCandidates(`${directory}/.`)
+    : []) {
+    const isolated = await workspaceDisk(storage, `${namespace}/${folder}`);
+    if ((await isolated.bytes()) === null) continue;
+    disk = isolated;
+    prefix = `${folder}/`;
+    break;
+  }
+  const answer = await disk.grep(
+    byeolGrepRequest(input, `/${directory.slice(prefix.length)}`),
+  );
+  const path = (found: string): string =>
+    `${prefix}${found.replace(/^\//, "")}`;
+
+  return {
+    matches: answer.matches.map((found) => ({
+      path: path(found.path),
+      line: found.line,
+      ...(found.end_line !== undefined ? { endLine: found.end_line } : {}),
+      text: found.text,
+    })),
+    ...(answer.groups?.length
+      ? {
+          groups: answer.groups.map((group) => ({
+            path: path(group.path),
+            lines: group.lines,
+          })),
+        }
+      : {}),
+    stoppedReason: answer.stopped_reason,
+    filesScanned: answer.files_scanned,
+    filesSkipped: answer.files_skipped,
+    durationMs: answer.duration_ms,
+  };
+}
+
 // A mount reads and writes through Byeol, never core, so a disk mounted but idle in core still
 // needs its keys renewed for as long as such a mount may live. Runs every KEYS_SWEEP_MS.
 export function refreshPlainDisks(): void {
@@ -443,7 +541,8 @@ export function refreshPlainDisks(): void {
   }
 }
 
-// Answers when the keys run out, or null when `create` is off and the disk is gone.
+// Answers when the keys run out, or null when `create` is off and the disk is gone. An AWS role
+// is assumed here; every other key is read by Convex; a public bucket has none.
 async function attachKeys(
   disk: ByeolDisk,
   storage: WorkspaceStorageConfig,
@@ -451,31 +550,39 @@ async function attachKeys(
   attribution: S3MountAttribution | undefined,
   create: boolean,
 ): Promise<number | null> {
-  const mount = await resolveS3Mount({
+  const context = {
     ...workspaceReadContext(storage, namespace),
     ...(attribution ? { attribution: attribution } : {}),
-  });
-  if (!mount.credentials)
-    throw new Error("an own-bucket workspace resolved no keys to its bucket");
-  const expiresAt = mount.credentials.AWS_CREDENTIAL_EXPIRATION
-    ? new Date(mount.credentials.AWS_CREDENTIAL_EXPIRATION)
-    : undefined;
-  const store: ByeolPlainStore = {
-    bucket: mount.bucket,
-    prefix: mount.prefix,
-    ...(mount.region ? { region: mount.region } : {}),
-    ...(mount.endpoint ? { endpoint: mount.endpoint } : {}),
-    credentials: {
-      accessKeyId: mount.credentials.AWS_ACCESS_KEY_ID,
-      secretAccessKey: mount.credentials.AWS_SECRET_ACCESS_KEY,
-      sessionToken: mount.credentials.AWS_SESSION_TOKEN,
-      ...(expiresAt ? { expiresAt: expiresAt } : {}),
-    },
   };
+  const { prefix } = resolveS3MountIdentity(context);
+  const auth = workspaceStorageOwnAuth(storage);
+  const owner = storage.owner;
+  let keys: WorkspaceBucketKeys | undefined;
+  if (auth?.type === "assumeRole") {
+    const minted = (await resolveS3Mount(context)).credentials;
+    if (!minted) throw new Error("an own-bucket workspace resolved no keys");
+    keys = {
+      accessKeyId: minted.AWS_ACCESS_KEY_ID,
+      secretAccessKey: minted.AWS_SECRET_ACCESS_KEY,
+      sessionToken: minted.AWS_SESSION_TOKEN,
+      ...(minted.AWS_CREDENTIAL_EXPIRATION
+        ? { expiration: minted.AWS_CREDENTIAL_EXPIRATION }
+        : {}),
+    };
+  } else if (auth && auth.type !== "anonymous") {
+    if (!owner) throw new Error("own-bucket workspace storage has no owner");
+    keys = await getStorage().workspaceConfigs.mintBucketCredentials(
+      owner.accountId,
+      owner.workspaceId,
+      prefix,
+    );
+  }
+  const store = ownBucketStore(storage, prefix, keys);
   if (!(await disk.attachPlain(store, create, isolatedFolder(namespace))))
     return null;
+  const expiration = keys && "expiration" in keys ? keys.expiration : undefined;
 
-  return expiresAt?.getTime() ?? Number.POSITIVE_INFINITY;
+  return expiration ? Date.parse(expiration) : Number.POSITIVE_INFINITY;
 }
 
 function plainDiskKey(diskId: string, storage: WorkspaceStorageConfig): string {

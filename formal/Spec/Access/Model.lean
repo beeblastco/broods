@@ -275,7 +275,8 @@ def coreAccountRoute (method path : String) : Bool :=
   | ["", "v1", "mcp-service", "rpc"] => m == "POST"
   | ["", "v1", "sandboxes", a, "machine", "recheck"] => segment a && m == "POST"
   | ["", "v1", "sandboxes", a, action] => segment a && m == "POST" &&
-      ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal"].contains action
+      ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal", "stop",
+        "start", "fork", "timeout", "network"].contains action
   | _ => false
 
 structure Window where

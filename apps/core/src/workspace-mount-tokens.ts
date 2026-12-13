@@ -5,9 +5,8 @@ import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { nonEmptyString, parseInput } from "@broods/convex/model/inputSchema";
 import { byeolDisk } from "@broods/convex/model/byeol";
 import { z } from "zod/mini";
-import { workspaceDiskLimits } from "./harness/plan-limits.ts";
 import {
-  mintByeolToken,
+  byeolDiskToken,
   workspaceDisk,
 } from "./harness/sandbox/byeol-mount.ts";
 import type { AuthContext } from "./shared/auth.ts";
@@ -30,6 +29,8 @@ const CREATE_INPUT = z.object(
     name: z.optional(nonEmptyString),
     readOnly: z.optional(z.boolean()),
     ttlSeconds: z.optional(z.number()),
+    once: z.optional(z.boolean()),
+    allowedIps: z.optional(z.array(nonEmptyString).check(z.maxLength(100))),
   },
   { error: "Request body must be an object" },
 );
@@ -105,8 +106,7 @@ async function mint(
   request: Request,
 ): Promise<Response> {
   const address = optionalEnv("BYEOL_PUBLIC_MOUNT_ADDRESS");
-  const secret = optionalEnv("BYEOL_TOKEN_SECRET");
-  if (!address || !secret)
+  if (!address || !optionalEnv("BYEOL_TOKEN_SECRET"))
     return errorResponse(
       409,
       "This deployment does not let workspaces mount from outside it: its operator sets BYEOL_PUBLIC_MOUNT_ADDRESS",
@@ -120,24 +120,22 @@ async function mint(
     Math.max(1, Math.floor(input.ttlSeconds ?? MAX_TTL_SECONDS)),
     MAX_TTL_SECONDS,
   );
-  const disk = await workspaceDisk(
-    storage,
-    workspaceNamespace(keys.accountId, keys.workspaceId),
-    { accountId: keys.accountId },
-  );
-  if (!storage?.bucket)
-    await disk.create(undefined, await workspaceDiskLimits(keys.accountId));
+  const namespace = workspaceNamespace(keys.accountId, keys.workspaceId);
   const sub = `mt-${crypto.randomUUID()}`;
   const issuedAt = Math.floor(keys.now / 1000);
   const readOnly = input.readOnly === true;
-  const token = mintByeolToken(secret, {
-    aud: "mount",
-    disk: disk.id,
-    iat: issuedAt,
-    exp: issuedAt + ttlSeconds,
-    write: !readOnly,
-    sub: sub,
-  });
+  const { token } = await byeolDiskToken(
+    storage,
+    namespace,
+    ttlSeconds,
+    { aud: "mount", sub: sub, ...(input.once ? { once: true } : {}) },
+    { accountId: keys.accountId },
+    !readOnly,
+  );
+  // The list is the disk's, so it holds every outside token of the workspace alike.
+  const allowedIps = input.allowedIps ?? operatorAllowedIps();
+  if (allowedIps)
+    await (await workspaceDisk(storage, namespace)).setAllowedIps(allowedIps);
   const row = await adminMutation(internal.workspace.mountTokens.create, {
     ...keys,
     name: input.name ?? sub,
@@ -150,10 +148,22 @@ async function mint(
 
   return jsonResponse(201, {
     ...row,
+    ...(input.once ? { once: true } : {}),
+    ...(allowedIps ? { allowedIps: allowedIps } : {}),
     token: token,
     server: tls ? address.slice(TLS_SCHEME.length) : address,
     tls: tls,
   });
+}
+
+// BYEOL_MOUNT_ALLOWED_IPS, comma-separated: where outside mounts dial from unless a mint says.
+function operatorAllowedIps(): string[] | undefined {
+  const listed = optionalEnv("BYEOL_MOUNT_ALLOWED_IPS")
+    ?.split(",")
+    .map((entry): string => entry.trim())
+    .filter(Boolean);
+
+  return listed?.length ? listed : undefined;
 }
 
 function actorOf(auth: TokenAuth): {

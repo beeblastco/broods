@@ -17,6 +17,69 @@ import {
 } from "../model/agentConfigCodec";
 import { ACCOUNT_MODEL_PROVIDER_NAMES } from "../model/modelProviders";
 
+describe("workspace mount path and subdirectory", () => {
+  const attach = (extra: Record<string, unknown>[]): unknown =>
+    normalizeAgentConfig({
+      workspaces: extra.map((entry, index) => ({
+        name: `w${index}`,
+        workspaceId: `ws_${index}`,
+        ...entry,
+      })),
+    });
+
+  it("keeps a path and a subdirectory on each attach", () => {
+    expect(
+      attach([
+        { path: "/code" },
+        { path: "/data/team", subdirectory: "projects/alpha" },
+      ]),
+    ).toEqual({
+      workspaces: [
+        { name: "w0", workspaceId: "ws_0", path: "/code" },
+        {
+          name: "w1",
+          workspaceId: "ws_1",
+          path: "/data/team",
+          subdirectory: "projects/alpha",
+        },
+      ],
+    });
+  });
+
+  it("refuses a relative path, the root, a system directory and odd parts", () => {
+    for (const [path, problem] of [
+      ["code", "must be an absolute path below /"],
+      ["/", "must be an absolute path below /"],
+      ["/usr", "must not be in /usr, a system directory"],
+      ["/etc/app", "must not be in /etc, a system directory"],
+      ["/dev/shm", "must not be in /dev, a system directory"],
+      ["/code/", "must not end in /"],
+      ["/my code", "must not hold whitespace or control characters"],
+      ["/a/../etc", "must not hold empty, . or .. parts"],
+      ["/a//b", "must not hold empty, . or .. parts"],
+    ]) {
+      expect(() => attach([{ path: path }])).toThrow(problem);
+    }
+  });
+
+  it("refuses two attaches whose paths overlap", () => {
+    expect(() => attach([{ path: "/data" }, { path: "/data/team" }])).toThrow(
+      "overlaps /data, where another workspace mounts",
+    );
+    expect(() => attach([{ path: "/data" }, { path: "/data" }])).toThrow(
+      "overlaps /data",
+    );
+    expect(attach([{ path: "/data" }, { path: "/database" }])).toBeTruthy();
+  });
+
+  it("refuses a subdirectory that reaches out", () => {
+    for (const subdirectory of ["..", "a/../b", "a//b", "./a"])
+      expect(() => attach([{ subdirectory: subdirectory }])).toThrow(
+        "must be a path inside the workspace",
+      );
+  });
+});
+
 describe("agent rules", () => {
   it("validates the sandboxes list", () => {
     expect(

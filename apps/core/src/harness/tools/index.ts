@@ -208,6 +208,10 @@ export async function createTools(
       sandboxTools,
       readTool({ workspaces: workspaces, agentConfig: agentConfig }),
       globTool({ workspaces: workspaces }),
+      grepTool({
+        workspaces: workspaces,
+        ...(context.onSandboxCpu ? { onSandboxCpu: context.onSandboxCpu } : {}),
+      }),
     );
   }
   if (sandboxWorkspaces.length > 0) {
@@ -215,12 +219,7 @@ export async function createTools(
       workspaces: workspaces,
       ...(context.onSandboxCpu ? { onSandboxCpu: context.onSandboxCpu } : {}),
     };
-    Object.assign(
-      sandboxTools,
-      writeTool(fsContext),
-      editTool(fsContext),
-      grepTool(fsContext),
-    );
+    Object.assign(sandboxTools, writeTool(fsContext), editTool(fsContext));
     if (
       sandboxWorkspaces.some((workspace) =>
         workspaceMemoryHarnessEnabled(workspace.config),

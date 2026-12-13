@@ -36,9 +36,11 @@ import {
   statusScript,
   stopScript,
 } from "./jobs.ts";
+import { ALWAYS_DENIED_CIDRS } from "@broods/convex/model/sandboxRules";
 import {
   byeolDrainAllScript,
   byeolMount,
+  byeolMountCidrs,
   byeolMountHost,
   revokeSandboxTokens,
   withDrain,
@@ -54,6 +56,9 @@ import type {
   SandboxJobRequest,
   SandboxJobStatus,
   SandboxNetworkConfig,
+  ReservedSandbox,
+  SandboxFileRef,
+  SandboxForkRequest,
   SandboxReleaseRequest,
   SandboxReservationRef,
   SandboxRunRequest,
@@ -63,7 +68,10 @@ import type {
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
   assertSnapshotBootable,
+  cidrsWithout,
   configuredSandboxSpecs,
+  reachesByeol,
+  requiredWorkspacePath,
   configString,
   isSandboxGoneError,
   mergeSandboxEnv,
@@ -91,6 +99,11 @@ const RECONNECT_BUDGET_MS = 60_000;
 
 interface WorkdirPtyToken {
   token: string;
+}
+
+interface WorkdirFile {
+  content: string;
+  encoding: "utf8" | "base64";
 }
 
 export interface WorkdirHarnessReservation {
@@ -341,6 +354,82 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     if (sandbox) await resumeWithClock(sandbox);
   }
 
+  // A mount would ride into the fork with the source's token, so both drain first; the
+  // fork mounts again on its next command with a token of its own.
+  async fork(request: SandboxForkRequest): Promise<ReservedSandbox> {
+    const source = await this.#reserved(request);
+    if (!source)
+      throw new ClientError(
+        "no reserved workdir sandbox to fork for this reservation",
+        "not_found",
+      );
+    if (mapWorkdirState(source.state) === "running")
+      await this.#drain(source, byeolDrainAllScript());
+    const fork = await source.fork();
+    const accountId = this.#config.controlPlane?.accountId;
+    const ttl = this.#config.controlPlane?.releaseAfterIdleSeconds;
+    const claimed = await claimSandboxInstance(
+      "sandbox",
+      request.forkKey,
+      fork.id,
+      accountId,
+      ttl,
+    ).catch(async (error: unknown): Promise<never> => {
+      await fork.delete().catch(() => {});
+      throw error;
+    });
+    if (!claimed) {
+      await fork.delete().catch(() => {});
+      throw new ClientError(
+        `reservation ${request.forkKey} already names a sandbox`,
+        "conflict",
+      );
+    }
+    void queueMirrorUpsert({
+      controlPlane: this.#config.controlPlane,
+      provider: "sandbox",
+      reservationKey: request.forkKey,
+      externalId: fork.id,
+      options: { specs: configuredSandboxSpecs(this.#config) },
+    });
+
+    return {
+      provider: "sandbox",
+      reservationKey: request.forkKey,
+      externalId: fork.id,
+      ...(ttl ? { ttlSeconds: ttl } : {}),
+    };
+  }
+
+  // The host counts a command as activity, so an empty one restarts its auto-stop clock.
+  async keepAlive(request: SandboxReservationRef): Promise<void> {
+    const externalId = await this.#reservedId(request);
+    if (!externalId) throw reservationMissing();
+    await (await this.#reconnect(externalId)).exec("true");
+  }
+
+  async readFile(request: SandboxFileRef): Promise<Uint8Array | null> {
+    const response = await this.#fileCall(
+      request,
+      "GET",
+      `?path=${encodeURIComponent(request.path)}`,
+    );
+    if (response.status === 404) return null;
+    const body = (await response.json()) as WorkdirFile;
+
+    return body.encoding === "base64"
+      ? Buffer.from(body.content, "base64")
+      : new TextEncoder().encode(body.content);
+  }
+
+  async writeFile(request: SandboxFileRef, bytes: Uint8Array): Promise<void> {
+    await this.#fileCall(request, "PUT", "", {
+      path: request.path,
+      content: Buffer.from(bytes).toString("base64"),
+      encoding: "base64",
+    });
+  }
+
   async snapshot(
     request: SandboxReservationRef,
   ): Promise<SandboxSnapshotResult> {
@@ -417,6 +506,36 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     ).catch(() => {});
   }
 
+  // The SDK's file calls send and answer text only, so bytes go over the host's API as base64.
+  async #fileCall(
+    request: SandboxFileRef,
+    method: "GET" | "PUT",
+    query: string,
+    body?: WorkdirFile & { path: string },
+  ): Promise<Response> {
+    const externalId = await this.#reservedId(request);
+    if (!externalId) throw reservationMissing();
+    await this.#reconnect(externalId);
+    const { baseUrl, apiKey } = workdirConnection(this.#config);
+    const response = await fetch(
+      `${stripTrailingSlashes(baseUrl)}/v1/sandboxes/${encodeURIComponent(externalId)}/files${query}`,
+      {
+        method: method,
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          ...(body ? { "content-type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      },
+    );
+    if (!response.ok && response.status !== 404)
+      throw new Error(
+        `workdir file ${method === "GET" ? "read" : "write"} failed with ${response.status}: ${(await response.text()).slice(0, 300)}`,
+      );
+
+    return response;
+  }
+
   #options(): Record<string, unknown> {
     return this.#config.options ?? {};
   }
@@ -455,22 +574,22 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     return `${this.#workspaceRoot()}/.fp-jobs/${reservationKey}`;
   }
 
-  #mountPath(request: { namespace?: string; workspaceRoot?: string }): string {
-    const root = (request.workspaceRoot ?? this.#workspaceRoot()).replace(
-      /\/+$/,
-      "",
-    );
-
-    return `${root}/${request.namespace}`;
+  #mountPath(
+    request: Pick<SandboxRunRequest, "namespace" | "workspaceRoot" | "mount">,
+  ): string {
+    return requiredWorkspacePath(request, this.#workspaceRoot());
   }
 
-  #createOptions(
-    request: { namespace?: string; workspaceRoot?: string },
+  async #createOptions(
+    request: Pick<SandboxRunRequest, "namespace" | "workspaceRoot" | "mounts">,
     persistent: boolean,
-  ): CreateOptions {
+  ): Promise<CreateOptions> {
     const options = this.#options();
     const startup: Record<string, unknown> = {};
-    const network = workdirNetwork(this.#config.network, !!request.namespace);
+    const network = await workdirNetwork(
+      this.#config.network,
+      reachesByeol(request),
+    );
     if (network) startup.network = network;
 
     const image = configString(this.#config.snapshot);
@@ -540,7 +659,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   ): Promise<WorkdirHarnessReservation> {
     if (!this.#persistent(request)) {
       return {
-        sandbox: await this.#create(this.#createOptions(request, false)),
+        sandbox: await this.#create(await this.#createOptions(request, false)),
         isFirstCreate: true,
       };
     }
@@ -588,7 +707,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         });
       }
     }
-    const created = await this.#create(this.#createOptions(request, true));
+    const created = await this.#create(
+      await this.#createOptions(request, true),
+    );
     try {
       if (
         await claimSandboxInstance(
@@ -727,7 +848,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     sandbox: Sandbox,
     request: Pick<
       SandboxRunRequest,
-      "namespace" | "workspaceRoot" | "metadata"
+      "namespace" | "workspaceRoot" | "metadata" | "mount"
     >,
   ): Promise<string | undefined> {
     if (!request.namespace) return undefined;
@@ -737,6 +858,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       (): string => shellQuote(this.#mountPath(request)),
       mountAttribution(this.#config, request),
       sandbox.id,
+      request.mount?.root,
     );
     const result = await sandbox.exec(mount.script, { env: mount.env });
     if (result.exit_code !== 0) {
@@ -820,13 +942,28 @@ function workdirClient(config: SandboxExecutorConfig): Client {
   return new Client(baseUrl, apiKey);
 }
 
-// A workspace sandbox always reaches the Byeol server it mounts from.
-function workdirNetwork(
+// A workspace sandbox always reaches the Byeol server it mounts from, and allow-all never
+// reaches cloud metadata or a private range but that server's address.
+async function workdirNetwork(
   network: SandboxNetworkConfig | undefined,
   mounts: boolean,
-): Record<string, unknown> | undefined {
+): Promise<Record<string, unknown> | undefined> {
   if (!network) return undefined;
-  if (network.mode === "allow-all") return { egress: "default" };
+  if (network.mode === "allow-all") {
+    const deny = [
+      ...(network.denyDomains ?? []).map((value) => ({
+        type: "domain",
+        value: value,
+      })),
+      ...(network.denyCidrs ?? []),
+      ...cidrsWithout(
+        ALWAYS_DENIED_CIDRS,
+        mounts ? await byeolMountCidrs() : [],
+      ),
+    ];
+
+    return { egress: "denylist", deny: deny };
+  }
   const listed: Omit<SandboxNetworkConfig, "mode"> =
     network.mode === "deny-all" ? {} : network;
   const byeol = mounts ? byeolMountHost() : undefined;
@@ -842,6 +979,13 @@ function workdirNetwork(
   if (allow.length === 0) return { egress: "none" };
 
   return { egress: "allowlist", allow: allow };
+}
+
+function reservationMissing(): ClientError {
+  return new ClientError(
+    "no reserved workdir sandbox for this reservation",
+    "not_found",
+  );
 }
 
 function mapWorkdirState(state: unknown): SandboxInstanceInfo["state"] {

@@ -1001,6 +1001,8 @@ function startCore(state: InstanceState): void {
       MEDIA_TICKET_SECRET: state.secrets.mediaTicket,
       PORT: String(ports(state).core),
       PUBLIC_BASE_URL: `http://127.0.0.1:${ports(state).edge}`,
+      // Often enough that a verify case sees an idle sandbox terminated; perf counts no sweeps.
+      ...(state.perf ? {} : { SANDBOX_SWEEP_INTERVAL_SECONDS: "10" }),
       SERVICE_AUTH_SECRET: state.secrets.serviceAuth,
       SERVICE_NAME: `local-${state.instanceId}-core`,
       STAGE_TICKET_SECRET: state.secrets.stageTicket,

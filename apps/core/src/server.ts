@@ -43,7 +43,7 @@ const INTERRUPT_BUDGET_MS = 3_000;
 const INTERRUPTED_RUN_ERROR =
   "The run was interrupted by a core restart. Send the message again.";
 const ACCOUNT_RESOURCE_PATTERNS: RegExp[] = [
-  /^\/v1\/sandboxes\/[^/]+\/(?:suspend|resume|terminate|snapshot|refresh|exec|terminal)$/,
+  /^\/v1\/sandboxes\/[^/]+\/(?:suspend|resume|terminate|snapshot|refresh|exec|terminal|stop|start|fork|timeout|network)$/,
   /^\/v1\/sandboxes\/[^/]+\/machine\/recheck$/,
   /^\/v1\/mcp-service\/rpc$/,
 ];
@@ -61,6 +61,7 @@ export interface CoreRouteHandlers {
   handleGitRequest: (request: Request) => Promise<Response>;
   handleWorkspaceExecRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
+  handleSandboxFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
   handleMountTokensRequest: (request: Request) => Promise<Response>;
   harnessHandler: (
@@ -72,6 +73,7 @@ export interface CoreRouteHandlers {
   routesToGit: (pathname: string) => boolean;
   routesToWorkspaceExec: (pathname: string) => boolean;
   routesToWorkspaceFiles: (pathname: string) => boolean;
+  routesToSandboxFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
   routesToMountTokens: (pathname: string) => boolean;
 }
@@ -117,6 +119,12 @@ export function createRoute(
     if (handlers.routesToGit(url.pathname)) {
       return withRequestId(
         await handlers.handleGitRequest(request),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToSandboxFiles(url.pathname)) {
+      return withRequestId(
+        await handlers.handleSandboxFilesRequest(request),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -290,7 +298,11 @@ if (import.meta.main) {
     "SHUTDOWN_DEADLINE_MS",
     25_000,
   );
-  const { handler: accountHandler } = await import("./accounts/handler.ts");
+  const {
+    handler: accountHandler,
+    handleSandboxFilesRequest,
+    routesToSandboxFiles,
+  } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
   const { handleByeolFilesRequest, routesToByeolFiles } =
     await import("./byeol-files.ts");
@@ -340,6 +352,7 @@ if (import.meta.main) {
       handleGitRequest: handleGitRequest,
       handleMediaRequest: handleMediaRequest,
       handleMountTokensRequest: handleMountTokensRequest,
+      handleSandboxFilesRequest: handleSandboxFilesRequest,
       handleWorkspaceExecRequest: handleWorkspaceExecRequest,
       handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
@@ -348,6 +361,7 @@ if (import.meta.main) {
       routesToGit: routesToGit,
       routesToMedia: routesToMedia,
       routesToMountTokens: routesToMountTokens,
+      routesToSandboxFiles: routesToSandboxFiles,
       routesToWorkspaceExec: routesToWorkspaceExec,
       routesToWorkspaceFiles: routesToWorkspaceFiles,
     },

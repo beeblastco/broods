@@ -261,11 +261,8 @@ test("job script checks count before marker creation", (): void => {
 test("grep checks a glob-derived search root like an explicit path", async (): Promise<void> => {
   const { default: grepTool } =
     await import("../../apps/core/src/harness/tools/grep.tool.ts");
-  // A worker sandbox reaches its workspace through core, so the run also mints a Byeol disk token.
+  // Core reads a worker sandbox's files, so its grep runs on Byeol; a mounted one greps inside.
   const offlineEnv: Record<string, string> = {
-    CLOUDFLARE_WORKER_URL: "https://worker.test",
-    CLOUDFLARE_WORKER_API_KEY: "offline",
-    PUBLIC_BASE_URL: "https://core.test",
     BYEOL_URL: "https://byeol.test",
     BYEOL_ADMIN_SECRET: "offline-admin-secret-0123456789abcdef",
     BYEOL_TOKEN_SECRET: "offline-token-secret-0123456789abcdef",
@@ -274,56 +271,61 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
     Object.keys(offlineEnv).map((name) => [name, process.env[name]]),
   );
   Object.assign(process.env, offlineEnv);
-  const scripts: string[] = [];
+  const greps: { directory: string; globs?: string[] }[] = [];
   globalThis.fetch = (async (url, options): Promise<Response> => {
-    if (String(url as string | URL).startsWith("https://byeol.test/v1/disks/"))
-      return new Response(null, { status: 200 });
-    if (
-      !String(url as string | URL).startsWith(
-        "https://worker.test/v1/sandboxes/",
-      )
-    )
+    const target = String(url as string | URL);
+    if (!target.startsWith("https://byeol.test/v1/disks/"))
       throw new Error("unstubbed fetch");
-    const payload = JSON.parse(options?.body as string) as { script: string };
-    scripts.push(payload.script);
+    if (!target.endsWith("/grep")) return new Response(null, { status: 200 });
+    greps.push(
+      JSON.parse(options?.body as string) as {
+        directory: string;
+        globs?: string[];
+      },
+    );
     return Response.json({
-      ok: true,
-      timed_out: false,
+      matches: [],
+      stopped_reason: "completed",
+      files_scanned: 0,
+      files_skipped: 0,
       duration_ms: 0,
-      stdout: "",
-      stderr: "",
-      exit_code: 0,
     });
   }) as typeof fetch;
+  const workspace = (provider: "e2b" | "worker"): ResolvedWorkspace => ({
+    name: "own",
+    workspaceId: "own",
+    namespace: "own",
+    config: { storage: { provider: "disk" } },
+    sandbox: {
+      provider: provider,
+      controlPlane: {
+        accountId: "acct",
+        name: "box",
+        specs: { vcpu: 1, memoryMb: 128, storageGb: 0 },
+      },
+    },
+  });
   try {
-    const tools = grepTool({
-      workspaces: [
-        {
-          name: "own",
-          workspaceId: "own",
-          namespace: "own",
-          config: { storage: { provider: "disk" } },
-          // A workspace's sandbox always carries its run's account: the Worker's token names it.
-          sandbox: {
-            provider: "worker",
-            controlPlane: {
-              accountId: "acct",
-              name: "box",
-              specs: { vcpu: 1, memoryMb: 128, storageGb: 0 },
-            },
-          },
-        },
-      ],
-    });
     const options = { toolCallId: "1", messages: [] };
+    const mounted = grepTool({ workspaces: [workspace("e2b")] });
     for (const glob of ["../*.ts", "src/../../x/*"])
       await expect(
-        tools.grep?.execute?.({ pattern: "needle", glob: glob }, options),
+        mounted.grep?.execute?.({ pattern: "needle", glob: glob }, options),
       ).rejects.toThrow("Invalid path: directory traversal not allowed");
-    expect(scripts).toHaveLength(0);
-    await tools.grep?.execute?.({ pattern: "needle", glob: "/etc/*" }, options);
-    expect(scripts).toHaveLength(1);
-    expect(scripts[0]).toContain("'-e' 'needle' '--' 'etc'; fi");
+    const coreRead = grepTool({ workspaces: [workspace("worker")] });
+    await expect(
+      coreRead.grep?.execute?.({ pattern: "needle", path: "../x" }, options),
+    ).rejects.toThrow("Invalid path: directory traversal not allowed");
+    expect(greps).toHaveLength(0);
+    expect(
+      await coreRead.grep?.execute?.(
+        { pattern: "needle", glob: "/etc/*" },
+        options,
+      ),
+    ).toBe("No matches found");
+    expect(greps).toHaveLength(1);
+    expect(greps[0]?.directory).toBe("/");
+    expect(greps[0]?.globs).toEqual(["!.git/**", "!node_modules/**", "/etc/*"]);
   } finally {
     globalThis.fetch = (() => {
       throw new Error("unstubbed network call");

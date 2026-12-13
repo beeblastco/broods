@@ -171,28 +171,25 @@ def byeolMountScript (call : Json) : Prog Json := do
     [.str (if tls then String.ofList (address.toList.drop tlsScheme.length) else address)]
   return .str (mountScript (str (Twin.callArg call 0)) (str server) tls (Twin.callArg call 2).compress)
 
-/-- `JSON.stringify({ aud, disk, exp, iat, write, account? })` of a token's claims, Byeol's own
-order, when the twin can spell it: `account` only when set. -/
+/-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, root?, once?, anywhere?, account? })` of a
+token's claims, Byeol's own order, when the twin can spell it: each optional claim only when set. -/
 private def claimsJson (claims : Json) : Option String :=
-  let account : Option String :=
-    match field claims "account" with
+  let optional (key : String) : Option String :=
+    match field claims key with
     | .str "" => some ""
-    | .str _ => some s!",\"account\":{(field claims "account").compress}"
+    | .str _ => some s!",\"{key}\":{(field claims key).compress}"
     | value => if isUndef value then some "" else none
+  let flag (key : String) : String := if truthy (field claims key) then s!",\"{key}\":true" else ""
   let whole (value : Json) : Option Int :=
     match value with
     | .num n => if n.exponent == 0 then some n.mantissa else none
     | _ => none
-  let sub : Option String :=
-    match field claims "sub" with
-    | .str "" => some ""
-    | .str _ => some s!",\"sub\":{(field claims "sub").compress}"
-    | value => if isUndef value then some "" else none
   match field claims "aud", field claims "disk", whole (field claims "exp"),
-      whole (field claims "iat"), field claims "write", account, sub with
-  | .str _, .str _, some exp, some iat, .bool write, some account, some sub =>
-    some s!"\{\"aud\":{(field claims "aud").compress},\"disk\":{(field claims "disk").compress},\"exp\":{exp},\"iat\":{iat},\"write\":{write}{sub}{account}}"
-  | _, _, _, _, _, _, _ => none
+      whole (field claims "iat"), field claims "write", optional "sub", optional "root",
+      optional "account" with
+  | .str _, .str _, some exp, some iat, .bool write, some sub, some root, some account =>
+    some s!"\{\"aud\":{(field claims "aud").compress},\"disk\":{(field claims "disk").compress},\"exp\":{exp},\"iat\":{iat},\"write\":{write}{sub}{root}{flag "once"}{flag "anywhere"}{account}}"
+  | _, _, _, _, _, _, _, _ => none
 
 private def hmacDigest (secret body : String) (encoding : List Json) : Prog Json := do
   let _ ← Prog.effect "createHmac" [.str "sha256", .str secret]
@@ -267,7 +264,7 @@ def parseClaims (call : Json) : Prog Json := do
     | _ => .null
 
 /-- `byeolDiskToken`: readies the disk (a managed one is made, idempotently, every time) and signs a token
-that reads and writes it alone. -/
+for it alone, writable unless `write` is false. -/
 def byeolDiskToken (call : Json) : Prog Json := do
   let storage := Twin.callArg call 0
   let ns := Twin.callArg call 1
@@ -288,10 +285,11 @@ def byeolDiskToken (call : Json) : Prog Json := do
     | _ => []
   let token ← Prog.effect "mintByeolToken"
     [secret, Json.mkObj ([("disk", id), ("iat", toJson (ms / 1000)), ("exp", toJson (ms / 1000 + ttl)),
-      ("write", .bool true)] ++ grant)]
+      ("write", Twin.param call 5)] ++ grant)]
   return Json.mkObj [("disk", id), ("token", token)]
 
-/-- `byeolMount`: a token for the namespace's disk, and the script that mounts it at `mountPath`. -/
+/-- `byeolMount`: a token from any address for the namespace's disk, and the script that mounts it at
+`mountPath`. -/
 def byeolMount (call : Json) : Prog Json := do
   let address ← Prog.effect "optionalEnv" [.str "BYEOL_MOUNT_ADDRESS"]
   let secret ← Prog.effect "optionalEnv" [.str "BYEOL_TOKEN_SECRET"]
@@ -303,8 +301,10 @@ def byeolMount (call : Json) : Prog Json := do
   let minted ← Prog.effect "byeolDiskToken"
     [Twin.callArg call 0, Twin.callArg call 1, toJson tokenTtlSeconds,
      Json.mkObj ([("aud", .str "mount")] ++
-       (if truthy (Twin.callArg call 4) then [("sub", Twin.callArg call 4)] else [])),
-     Twin.callArg call 3]
+       (if truthy (Twin.callArg call 4) then [("sub", Twin.callArg call 4)] else []) ++
+       (if truthy (Twin.callArg call 5) then [("root", Twin.callArg call 5)] else []) ++
+       [("anywhere", .bool true)]),
+     Twin.callArg call 3, Twin.param call 6]
   let path ← Prog.effect "mountPath" [field minted "disk"]
   let script ← Prog.effect "byeolMountScript" [path, address, toJson (ms / 1000)]
   let drain ← Prog.effect "byeolDrainScript" [path]
@@ -396,39 +396,47 @@ def plainDiskKey (call : Json) : Prog Json := do
   let identity ← Prog.effect "workspaceStoreIdentity" [Twin.callArg call 1]
   return .str s!"{str (Twin.callArg call 0)} {str identity}"
 
-/-- `attachKeys`: mints keys to the store's prefix and hands them to the plain disk; answers when
-they expire, or never, and null when `create` is off and the disk is gone. -/
+/-- `attachKeys`: an AWS role's keys are assumed, any other own bucket's are minted or read by Convex,
+a public bucket has none; the plain disk takes them. Answers when they expire, or never, and null when
+`create` is off and the disk is gone. -/
 def attachKeys (call : Json) : Prog Json := do
+  let storage := Twin.callArg call 1
   let attribution := Twin.callArg call 3
-  let context ← Prog.effect "workspaceReadContext" [Twin.callArg call 1, Twin.callArg call 2]
-  let entries := match context with | .obj kvs => kvs.toList | _ => []
-  let mount ← Prog.effect "resolveS3Mount"
-    [Json.mkObj (entries.filter (·.1 != "attribution") ++
-      (if truthy attribution then [("attribution", attribution)] else
-        (entries.filter (·.1 == "attribution"))))]
-  let keys := field mount "credentials"
-  if !truthy keys then
-    return ← Prog.throwError "Error" "an own-bucket workspace resolved no keys to its bucket"
-  let expiration := field keys "AWS_CREDENTIAL_EXPIRATION"
-  let expiresAt ← if truthy expiration then
-      match Wave11.isoMillis (str expiration) with
-      | some ms => pure (some ms)
-      | none => Prog.unsupported "an expiry Date would parse differently"
-    else pure none
-  let credentials := [("accessKeyId", field keys "AWS_ACCESS_KEY_ID"),
-    ("secretAccessKey", field keys "AWS_SECRET_ACCESS_KEY"),
-    ("sessionToken", field keys "AWS_SESSION_TOKEN")].filter (!isUndef ·.2) ++
-    (match expiresAt with | some ms => [("expiresAt", Json.mkObj [("$date", toJson ms)])] | none => [])
-  let store := [("bucket", field mount "bucket"), ("prefix", field mount "prefix")] ++
-    (if truthy (field mount "region") then [("region", field mount "region")] else []) ++
-    (if truthy (field mount "endpoint") then [("endpoint", field mount "endpoint")] else []) ++
-    [("credentials", Json.mkObj credentials)]
+  let read ← Prog.effect "workspaceReadContext" [storage, Twin.callArg call 2]
+  let entries := match read with | .obj kvs => kvs.toList | _ => []
+  let context := Json.mkObj (entries.filter (·.1 != "attribution") ++
+    (if truthy attribution then [("attribution", attribution)] else
+      (entries.filter (·.1 == "attribution"))))
+  let identity ← Prog.effect "resolveS3MountIdentity" [context]
+  let prefix_ := field identity "prefix"
+  let auth ← Prog.effect "workspaceStorageOwnAuth" [storage]
+  let owner := field storage "owner"
+  let authType := field auth "type"
+  let keys ← if authType == .str "assumeRole" then do
+      let minted := field (← Prog.effect "resolveS3Mount" [context]) "credentials"
+      if !truthy minted then
+        return ← Prog.throwError "Error" "an own-bucket workspace resolved no keys"
+      let expiration := field minted "AWS_CREDENTIAL_EXPIRATION"
+      pure (Json.mkObj ([("accessKeyId", field minted "AWS_ACCESS_KEY_ID"),
+        ("secretAccessKey", field minted "AWS_SECRET_ACCESS_KEY"),
+        ("sessionToken", field minted "AWS_SESSION_TOKEN")].filter (!isUndef ·.2) ++
+        (if truthy expiration then [("expiration", expiration)] else [])))
+    else if truthy auth && authType != .str "anonymous" then do
+      if !truthy owner then
+        return ← Prog.throwError "Error" "own-bucket workspace storage has no owner"
+      let _ ← Prog.effect "getStorage"
+      Prog.effect "getStorage().workspaceConfigs.mintBucketCredentials"
+        [field owner "accountId", field owner "workspaceId", prefix_]
+    else pure undef
+  let store ← Prog.effect "ownBucketStore" [storage, prefix_, keys]
   let label ← Prog.effect "isolatedFolder" [Twin.callArg call 2]
-  let attached ← Prog.effect "disk.attachPlain" [Json.mkObj store, Twin.callArg call 4, label]
+  let attached ← Prog.effect "disk.attachPlain" [store, Twin.callArg call 4, label]
   if !truthy attached then return .null
-  return match expiresAt with
-    | some ms => toJson ms
-    | none => Json.mkObj [("$number", .str "Infinity")]
+  let expiration := if truthy keys then field keys "expiration" else undef
+  if !truthy expiration then return Json.mkObj [("$number", .str "Infinity")]
+  match Wave11.isoMillis (str expiration) with
+  | some ms => return toJson ms
+  | none => Prog.unsupported "an expiry Date.parse would read differently"
 
 /-- `revokeSandboxTokens`: ends the tokens a sandbox was given on its workspace's disk. Best effort:
 a failure is logged, and a key that names no workspace has nothing to revoke. -/

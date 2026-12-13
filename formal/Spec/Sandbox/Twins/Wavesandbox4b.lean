@@ -401,11 +401,14 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   -- Its own exec: a token in the command's env stays readable in /proc after `unset`.
   let mount : Option Json ← if truthy (field request "namespace") then do
       let attribution ← Prog.effect "mountAttribution" [cfg, request]
-      Prog.drain (fun label _ =>
-        if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
+      let path := field (field request "mount") "path"
+      Prog.drain (fun label _ => do
+        if label != "arg2" then Prog.unsupported s!"callback {label}"
+        if truthy path then
+          let _ ← Prog.effect "shellQuote" [path]) 1
       let mount ← Prog.effect "byeolMount"
         [field cfg "storage", field request "namespace", fnRef, attribution,
-         field (field cfg "controlPlane") "sandboxConfigId"]
+         field (field cfg "controlPlane") "sandboxConfigId", field (field request "mount") "root"]
       let setupId ← Prog.effect "crypto.randomUUID"
       let mounted ← Prog.effect "sendFrame"
         [connection, obj [("type", jsStr "exec"), ("id", setupId), ("code", field mount "script"),

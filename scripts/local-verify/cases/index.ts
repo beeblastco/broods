@@ -79,9 +79,12 @@ import { gitHosting } from "./git-hosting.ts";
 import { workspaceMountToken } from "./workspace-mount-token.ts";
 import { workspaceSqliteCase } from "./workspace-sqlite.ts";
 import { workspaceToolsCase } from "./workspace-tools.ts";
+import { sandboxEgress } from "./sandbox-egress.ts";
 import { sandboxInstances } from "./sandbox-instances.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
+import { workspaceAccess } from "./workspace-access.ts";
+import { workspaceGrep } from "./workspace-grep.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
 import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
 import { workspaceSearch } from "./workspace-search.ts";
@@ -160,10 +163,13 @@ export const verifyCases: readonly VerifyCase[] = [
   cliWorkspaceSandbox,
   accountKeys,
   sandboxInstances,
+  sandboxEgress,
   billing,
   ssoSignIn,
   agentSignup,
   workspaceFilesApi,
+  workspaceGrep,
+  workspaceAccess,
   workspaceStatus,
   workspaceDurability,
   countCaps,

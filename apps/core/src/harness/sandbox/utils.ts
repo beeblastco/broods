@@ -28,7 +28,9 @@ import type {
   SandboxProvider,
   SandboxRunPrincipal,
   SandboxRunRequest,
+  SandboxRunMount,
   SandboxRunResult,
+  SandboxWorkspaceMount,
 } from "./types.ts";
 
 // A provider SDK's thrown error, read leniently: any of these fields may be missing.
@@ -123,6 +125,30 @@ export function parseExecResponse(
   }
 
   return parsed;
+}
+
+// IPv4 `cidrs` with each IPv4 address in `cut` taken out, as the fewest CIDRs that remain.
+export function cidrsWithout(
+  cidrs: readonly string[],
+  cut: readonly string[],
+): string[] {
+  let ranges = cidrs.map((cidr): [number, number] => {
+    const [address = "", prefix = "32"] = cidr.split("/");
+
+    return [ipv4Number(address), Number(prefix)];
+  });
+  for (const address of cut) {
+    const ip = ipv4Number(address.split("/")[0] ?? "");
+    if (Number.isNaN(ip)) continue;
+    ranges = ranges.flatMap((range): [number, number][] =>
+      splitAround(range, ip),
+    );
+  }
+
+  return ranges.map(
+    ([base, prefix]): string =>
+      `${[24, 16, 8, 0].map((shift): number => (base >>> shift) & 255).join(".")}/${prefix}`,
+  );
 }
 
 export function configString(value: unknown): string | undefined {
@@ -223,7 +249,11 @@ export function meterEphemeralSandbox(
 }
 
 export function requiredWorkspacePath(
-  request: { workspaceRoot?: string; namespace?: string },
+  request: {
+    workspaceRoot?: string;
+    namespace?: string;
+    mount?: SandboxWorkspaceMount;
+  },
   fallbackRoot: string,
 ): string {
   return workspacePath(request, fallbackRoot)!;
@@ -233,6 +263,14 @@ export function requiredWorkspacePath(
 // never created, so callers append a per-machine suffix, which the slug budget leaves room for.
 export function sandboxNamePrefix(reservationKey: string): string {
   return `fp-p-${slugFor(reservationKey, undefined, PREFIX_SLUG_LENGTH)}-${shortHash(reservationKey)}`;
+}
+
+// The command mounts a workspace: its own or ones it mounts itself, so egress opens to Byeol.
+export function reachesByeol(request: {
+  namespace?: string;
+  mounts?: SandboxRunMount[];
+}): boolean {
+  return !!request.namespace || (request.mounts?.length ?? 0) > 0;
 }
 
 export function sandboxReservationKey(request: {
@@ -296,9 +334,14 @@ export function truncateText(
 }
 
 export function workspacePath(
-  request: { workspaceRoot?: string; namespace?: string },
+  request: {
+    workspaceRoot?: string;
+    namespace?: string;
+    mount?: SandboxWorkspaceMount;
+  },
   fallbackRoot?: string,
 ): string | undefined {
+  if (request.namespace && request.mount?.path) return request.mount.path;
   const root = (request.workspaceRoot ?? fallbackRoot)?.replace(/\/+$/, "");
   if (!root) {
     return undefined;
@@ -358,4 +401,30 @@ function principalEnv(principal: SandboxRunPrincipal): Record<string, string> {
     ...(principal.baseUrl ? { BROODS_BASE_URL: principal.baseUrl } : {}),
     BROODS_RUN_TOKEN: principal.runToken,
   };
+}
+
+function ipv4Number(address: string): number {
+  const parts = address.split(".").map(Number);
+  if (
+    parts.length !== 4 ||
+    parts.some((part): boolean => !(part >= 0 && part <= 255))
+  )
+    return Number.NaN;
+
+  return parts.reduce((sum, part): number => sum * 256 + part, 0);
+}
+
+function splitAround(
+  [base, prefix]: [number, number],
+  ip: number,
+): [number, number][] {
+  const size = 2 ** (32 - prefix);
+  if (ip < base || ip >= base + size) return [[base, prefix]];
+  if (prefix === 32) return [];
+  const half = size / 2;
+
+  return [
+    ...splitAround([base, prefix + 1], ip),
+    ...splitAround([base + half, prefix + 1], ip),
+  ];
 }

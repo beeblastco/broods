@@ -1,12 +1,19 @@
+import { subdirectoryParts } from "@broods/convex/model/agentRules";
 import {
   sandboxHoldsWorkspace,
+  SHELL_ONLY_SANDBOX_PROVIDERS,
   WORKSPACE_SANDBOX_HINT,
 } from "@broods/convex/model/sandboxProviders";
 import { assertNoRetiredOptions } from "@broods/convex/model/sandboxRules";
-import type { ChannelPartition, AgentConfig } from "./domain/agent-config.ts";
+import type {
+  AgentConfig,
+  AgentWorkspaceRef,
+  ChannelPartition,
+} from "./domain/agent-config.ts";
 import type {
   SandboxConfig,
   SandboxConfigRecord,
+  SandboxWorkspaceMount,
 } from "./domain/sandbox-config.ts";
 import type {
   WorkspaceIsolation,
@@ -28,6 +35,7 @@ const USER_PARTITION_ALIAS = "users";
 
 export type WorkspaceSandboxConfig = SandboxConfig & {
   storage?: WorkspaceStorageConfig;
+  mount?: SandboxWorkspaceMount;
   controlPlane?: SandboxControlPlane;
 };
 
@@ -39,6 +47,8 @@ export interface ResolvedWorkspace {
   config: WorkspaceRuntimeConfig;
   // Unset: the workspace is read-only (no write, edit, grep or bash).
   sandbox?: WorkspaceSandboxConfig;
+  // The disk directory this attach sees as its root, `/a/b`.
+  subdirectory?: string;
 }
 
 export interface ResolvedAgentSandbox {
@@ -228,6 +238,8 @@ export async function resolveAgentRuntime(
         effectiveSandbox = sandbox;
       }
       assertSandboxReachesWorkspace(ref.name, effectiveSandbox);
+      const mount = attachMount(ref, effectiveSandbox);
+      const subdirectory = mount.root;
       workspaces.push({
         name: ref.name,
         workspaceId: ref.workspaceId,
@@ -245,9 +257,11 @@ export async function resolveAgentRuntime(
                 ...(record.config.storage
                   ? { storage: record.config.storage }
                   : {}),
+                ...(Object.keys(mount).length > 0 ? { mount: mount } : {}),
               },
             }
           : {}),
+        ...(subdirectory ? { subdirectory: subdirectory } : {}),
       });
     }
 
@@ -371,6 +385,10 @@ export function sandboxControlPlane(
   accountId: string,
   record: SandboxConfigRecord,
 ): SandboxControlPlane {
+  const { idleTimeoutSeconds } = resolveSandboxLifecycle(
+    record.config.lifecycle,
+  );
+
   return {
     accountId: accountId,
     ...(record.projectId ? { projectId: record.projectId } : {}),
@@ -388,8 +406,30 @@ export function sandboxControlPlane(
       ? { permissionMode: record.config.permissionMode }
       : {}),
     ...(runsOnOwnCredentials(record.config) ? { ownCredentials: true } : {}),
-    idleTimeoutSeconds: resolveSandboxLifecycle(record.config.lifecycle)
-      .idleTimeoutSeconds,
+    idleTimeoutSeconds: idleTimeoutSeconds,
+    // The reservation then expires once idle, and the sandbox sweep terminates it.
+    ...(record.config.lifecycle?.onTimeout === "terminate"
+      ? { releaseAfterIdleSeconds: idleTimeoutSeconds }
+      : {}),
+  };
+}
+
+// A subdirectory only a mounted sandbox confines: core would read the whole disk.
+function attachMount(
+  ref: AgentWorkspaceRef,
+  sandbox: WorkspaceSandboxConfig | undefined,
+): SandboxWorkspaceMount {
+  const root = ref.subdirectory
+    ? `/${(subdirectoryParts(ref.subdirectory) ?? []).join("/")}`
+    : undefined;
+  if (root && (!sandbox || SHELL_ONLY_SANDBOX_PROVIDERS.has(sandbox.provider)))
+    throw new Error(
+      `Workspace "${ref.name}" sets a subdirectory, which only a mounted sandbox confines; this attach is read by core on the whole disk`,
+    );
+
+  return {
+    ...(ref.path ? { path: ref.path } : {}),
+    ...(root ? { root: root } : {}),
   };
 }
 

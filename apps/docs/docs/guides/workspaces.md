@@ -45,7 +45,24 @@ That lets one agent give different workspaces different sandboxes and approval r
 | Effective sandbox | Tools                                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------------- |
 | a sandbox         | `read`, `write`, `edit`, `glob`, `grep`, `bash`, `memory_save`, `memory_delete` (memory on) |
-| none              | `read` and `glob`, straight from the file server, which sees every write at once            |
+| none              | `read`, `glob` and `grep`, straight from the file server, which sees every write at once    |
+
+### Mount path and subdirectory
+
+An entry can set `path`, where its sandbox mounts it in place of the provider's workspace root, and `subdirectory`, a directory of the workspace the sandbox mounts as its root:
+
+```ts
+workspaces: [
+  { workspace: repo, path: "/code" },
+  { workspace: team, path: "/data/team", subdirectory: "projects/alpha" },
+],
+```
+
+A path is absolute, with no whitespace, empty, `.` or `..` parts or trailing `/`. It is not `/`, may not be in a system directory (`/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/opt`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var`) and may not overlap another entry's path. A `lambda` MicroVM mounts where its image does and refuses `path`. A `subdirectory` is enforced by the mount's token: the sandbox reaches nothing above it. Only a mounted sandbox can confine one, so an entry core reads for itself (`sandbox: null`, `worker`, `cloudflare`) refuses it, and the memory tools refuse such a workspace, since memory lives at the disk's root.
+
+### Search
+
+`grep` on a workspace with no mounted sandbox runs on the file server, next to the data, so a read-only workspace can be searched. The API does the same for any workspace: `POST /v1/workspaces/{workspaceId}/grep` (SDK `grepWorkspace`, MCP `workspace-files` action `grep`) takes a ripgrep regex, `directory`, `globs`, `types`, context lines and limits, and answers each match's path, line and text. A mounted workspace greps in its sandbox instead, which sees writes the mount has not shipped yet.
 
 A workspace mounts on a `machine`, `sandbox`, `daytona`, `vercel`, `worker` or `lambda` sandbox. An `e2b`, `cloudflare` or `custom` sandbox cannot hold one yet: deploying an agent that puts a workspace there is refused, so give the workspace one of the six, or `sandbox: null`.
 
@@ -384,7 +401,7 @@ broods workspace exec --mount out=notes --mount ref=handbook:ro -- 'cp ref/polic
 
 - One workspace is the working directory. Several each mount at their own path under it; all mount or none do.
 - A read-only workspace (`:ro`, `readOnly`) answers `EROFS` to a write. Byeol refuses it, not the sandbox.
-- Several workspaces, or a read-only one, mount on a `machine` sandbox, or on another provider whose sandbox config allows all egress. One writable workspace mounts on any provider that holds workspaces.
+- Each workspace mounts on its own token, a read-only one refused writes by the file server. Any provider that holds workspaces mounts them, even with egress denied: the sandbox still reaches the file server. Cloudflare and e2b need allow-all.
 - `--sandbox` (`sandbox`) picks the sandbox config that runs it, so its size, image and network apply. Without it, the deployment's default provider runs it with no network. `network` per call can only narrow what the config allows.
 - The answer has `exitCode`, `stdout`, `stderr` and `timing` (`mountMs`, `commandMs`, `totalMs`); `--changes` (`listChanges`) adds the files the command created or changed, up to 200.
 - A save that fails makes the exit code non-zero and says so in `stderr`.
@@ -411,6 +428,12 @@ broods workspace token revoke notes <token-id>
 - A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
 - A read-only token mounts read-only: Byeol answers `EROFS` to a write.
 - Revoking ends its mounts within seconds and refuses it from then on. `broods workspace mount` revokes its own token when the mount stops.
+- `once` makes a token mount once: the first mount takes it, a second is refused.
+- `allowedIps` sets where outside mounts of the workspace may dial from (IPs or CIDRs, empty allows any). It belongs to the workspace, so it holds every outside token alike; a self-hosted operator sets the default with `BYEOL_MOUNT_ALLOWED_IPS` on core. Sandbox mounts are never held to it: their provider picks their address.
+
+### Read-only workspaces
+
+`PUT /v1/workspaces/{id}/immutable` with `{"immutable": true}` (SDK `setWorkspaceImmutable`, MCP `workspace-files` action `immutable`) makes a workspace read-only for every writer: mounts answer `EROFS`, the files API 403. Reads, grep and checkpoints go on, and `false` lets writes in again. The workspace's status shows `immutable`.
 
 ## Checkpoints
 

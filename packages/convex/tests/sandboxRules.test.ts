@@ -267,6 +267,126 @@ describe("sandbox config", () => {
   });
 });
 
+describe("sandbox network deny lists and idle action", () => {
+  it("keeps deny lists beside allow-all on sandbox, deny CIDRs on vercel", () => {
+    expect(
+      normalizeSandboxConfig({
+        provider: "sandbox",
+        network: {
+          mode: "allow-all",
+          denyDomains: ["*.Tracker.example"],
+          denyCidrs: ["203.0.113.0/24", "2001:db8::/32"],
+        },
+      }).network,
+    ).toEqual({
+      mode: "allow-all",
+      denyDomains: ["*.tracker.example"],
+      denyCidrs: ["203.0.113.0/24", "2001:db8::/32"],
+    });
+    expect(
+      normalizeSandboxConfig({
+        provider: "vercel",
+        network: {
+          mode: "restricted",
+          allowDomains: ["api.example.com"],
+          denyCidrs: ["10.1.0.0/16"],
+        },
+      }).network?.denyCidrs,
+    ).toEqual(["10.1.0.0/16"]);
+  });
+
+  it("refuses deny lists a provider cannot enforce, and with deny-all", () => {
+    const refusal =
+      (network: Record<string, unknown>, provider = "sandbox") =>
+      (): unknown =>
+        normalizeSandboxConfig({ provider: provider, network: network });
+
+    expect(refusal({ mode: "deny-all", denyCidrs: ["1.2.3.4"] })).toThrow(
+      "need config.network.mode allow-all or restricted",
+    );
+    expect(
+      refusal({ mode: "allow-all", denyDomains: ["x.example"] }, "vercel"),
+    ).toThrow(
+      "vercel cannot enforce config.network.denyDomains; use denyCidrs",
+    );
+    expect(
+      refusal({ mode: "allow-all", denyCidrs: ["1.2.3.4"] }, "daytona"),
+    ).toThrow("daytona cannot enforce config.network.denyCidrs");
+    expect(
+      refusal({
+        mode: "restricted",
+        allowDomains: ["a.example"],
+        denyDomains: ["b.a.example"],
+      }),
+    ).toThrow("deny lists with config.network.mode allow-all only");
+  });
+
+  it("refuses a URL, a port, a bare or inner wildcard, and a bad CIDR", () => {
+    for (const entry of [
+      "https://x.example",
+      "x.example:443",
+      "*",
+      "a.*.example",
+      "**.example",
+    ]) {
+      expect(() =>
+        normalizeSandboxConfig({
+          provider: "sandbox",
+          network: { mode: "allow-all", denyDomains: [entry] },
+        }),
+      ).toThrow("must be a hostname or *.hostname");
+    }
+    for (const entry of ["10.0.0.0/33", "10.0.0/8", "example.com", "::1/129"]) {
+      expect(() =>
+        normalizeSandboxConfig({
+          provider: "sandbox",
+          network: { mode: "allow-all", denyCidrs: [entry] },
+        }),
+      ).toThrow("must be an IP address or CIDR");
+    }
+  });
+
+  it("keeps an allow entry stored before the checks through an unrelated update", () => {
+    const stored = {
+      provider: "sandbox" as const,
+      network: {
+        mode: "restricted" as const,
+        allowDomains: ["legacy entry"],
+      },
+    };
+
+    expect(
+      normalizeSandboxConfig(
+        { ...stored, network: { ...stored.network } },
+        stored,
+      ).network?.allowDomains,
+    ).toEqual(["legacy entry"]);
+    expect(() =>
+      normalizeSandboxConfig({
+        provider: "sandbox",
+        network: { mode: "restricted", allowDomains: ["new entry"] },
+      }),
+    ).toThrow("must be a hostname or *.hostname");
+  });
+
+  it("takes onTimeout suspend or terminate on a persistent sandbox", () => {
+    expect(
+      normalizeSandboxConfig({
+        provider: "sandbox",
+        persistent: true,
+        lifecycle: { idleTimeoutSeconds: 60, onTimeout: "terminate" },
+      }).lifecycle,
+    ).toEqual({ idleTimeoutSeconds: 60, onTimeout: "terminate" });
+    expect(() =>
+      normalizeSandboxConfig({
+        provider: "sandbox",
+        persistent: true,
+        lifecycle: { onTimeout: "delete" },
+      }),
+    ).toThrow("onTimeout");
+  });
+});
+
 describe("sandbox config defaults & validation", () => {
   it("defaults to lambda + ask when config is empty or null", () => {
     expect(normalizeSandboxConfig(undefined)).toEqual({

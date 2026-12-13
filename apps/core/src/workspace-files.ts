@@ -11,12 +11,13 @@ import {
   byeolDisk,
   byeolServer,
   isolatedFolderCandidates,
+  normalizeWorkspaceGrepInput,
 } from "@broods/convex/model/byeol";
 import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { normalizeFilePath } from "@broods/convex/model/workspaceRules";
 import { BYEOL_BODY_LIMIT_BYTES, byteCap } from "./byeol-files.ts";
 import { workspaceDiskLimits } from "./harness/plan-limits.ts";
-import { workspaceDisk } from "./harness/sandbox/byeol-mount.ts";
+import { workspaceDisk, workspaceGrep } from "./harness/sandbox/byeol-mount.ts";
 import { type AuthContext, resolveBearerAuth } from "./shared/auth.ts";
 import { resolveCliLoginAuth } from "./shared/cli-login.ts";
 import { adminQuery, internal } from "./shared/convex/client.ts";
@@ -26,6 +27,8 @@ import { getStorage } from "./shared/storage.ts";
 import { workspaceNamespace } from "./shared/workspaces.ts";
 
 const FILE_ROUTE = /^\/v1\/workspaces\/([^/]+)\/file$/;
+const GREP_ROUTE = /^\/v1\/workspaces\/([^/]+)\/grep$/;
+const IMMUTABLE_ROUTE = /^\/v1\/workspaces\/([^/]+)\/immutable$/;
 const LINK_ROUTE = /^\/v1\/(downloads|uploads)\/([A-Za-z0-9_-]{16,128})$/;
 const FILE_METHODS = ["GET", "HEAD", "PUT", "POST"];
 const PASSED_HEADERS = [
@@ -51,7 +54,12 @@ interface FileTarget {
 }
 
 export function routesToWorkspaceFiles(pathname: string): boolean {
-  return FILE_ROUTE.test(pathname) || LINK_ROUTE.test(pathname);
+  return (
+    FILE_ROUTE.test(pathname) ||
+    GREP_ROUTE.test(pathname) ||
+    IMMUTABLE_ROUTE.test(pathname) ||
+    LINK_ROUTE.test(pathname)
+  );
 }
 
 /** Streams one file call; neither side's body is buffered here. */
@@ -67,6 +75,11 @@ export async function handleWorkspaceFilesRequest(
         link[1] === "uploads" ? "upload" : "download",
         link[2],
       );
+    const [, frozen] = IMMUTABLE_ROUTE.exec(url.pathname) ?? [];
+    if (frozen)
+      return await immutableRequest(request, decodeURIComponent(frozen));
+    const [, grepped] = GREP_ROUTE.exec(url.pathname) ?? [];
+    if (grepped) return await grepRequest(request, decodeURIComponent(grepped));
     const [, workspaceId] = FILE_ROUTE.exec(url.pathname) ?? [];
     if (!workspaceId) return errorResponse(404, "Not found");
 
@@ -113,6 +126,71 @@ async function fileRequest(
   if (ifMatch) query.set("if_version", ifMatch);
 
   return await byeolFile(request, target, query);
+}
+
+// A read for roles: grep changes nothing, so `workspaces:read` is enough.
+async function grepRequest(
+  request: Request,
+  workspaceId: string,
+): Promise<Response> {
+  if (request.method !== "POST") return methodNotAllowed(["POST"]);
+  const auth = await callerAuth(request);
+  if (auth instanceof Response) return auth;
+  const workspace = await getStorage().workspaceConfigs.getById(
+    auth.account.accountId,
+    workspaceId,
+  );
+  const denial = await roleRefusal(auth, "GET", workspaceId);
+  if (denial) return denial;
+  if (!workspace) return errorResponse(404, "Workspace not found");
+  const input = normalizeWorkspaceGrepInput(
+    await request.json().catch((): null => null),
+  );
+
+  return Response.json(
+    await workspaceGrep(
+      workspace.config.storage,
+      workspaceNamespace(workspace.accountId, workspace.workspaceId),
+      input,
+    ),
+  );
+}
+
+// PUT {immutable} makes every writer read-only, mounts and API alike; it lives on the disk.
+async function immutableRequest(
+  request: Request,
+  workspaceId: string,
+): Promise<Response> {
+  if (request.method !== "PUT") return methodNotAllowed(["PUT"]);
+  const auth = await callerAuth(request);
+  if (auth instanceof Response) return auth;
+  const workspace = await getStorage().workspaceConfigs.getById(
+    auth.account.accountId,
+    workspaceId,
+  );
+  const denial = await roleRefusal(auth, "PUT", workspaceId);
+  if (denial) return denial;
+  if (!workspace) return errorResponse(404, "Workspace not found");
+  const body = (await request.json().catch((): null => null)) as {
+    immutable?: unknown;
+  } | null;
+  if (typeof body?.immutable !== "boolean")
+    return errorResponse(400, "immutable must be true or false");
+  const disk = await workspaceDisk(
+    workspace.config.storage,
+    workspaceNamespace(workspace.accountId, workspace.workspaceId),
+  );
+  // A disk made on its first write; an immutable workspace starts as an empty one.
+  if (!(await disk.setImmutable(body.immutable))) {
+    if (!workspace.config.storage?.bucket)
+      await disk.create(
+        undefined,
+        await workspaceDiskLimits(workspace.accountId),
+      );
+    await disk.setImmutable(body.immutable);
+  }
+
+  return Response.json({ immutable: body.immutable });
 }
 
 // The token is the only credential. Any bad token is a flat 404: the route is no oracle.

@@ -1081,23 +1081,34 @@ private def e2bCreateOptions (call : Json) : Prog Json := do
     else pure []
   return obj (optionalKey "apiKey" key ++ optionalKey "template" (field config "snapshot") ++ persistent)
 
-/-- `vercelNetworkPolicy`: a workspace sandbox also reaches the Byeol host it mounts from. -/
+/-- `vercelNetworkPolicy`: a workspace sandbox also reaches the Byeol host it mounts from, and
+`denyCidrs` become denied subnets. -/
 private def vercelNetworkPolicy (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
-  let request := Twin.callArg call 1
   let network := nullish (field config "network") (obj [("mode", toJson "deny-all")])
+  let deny := if (items (field network "denyCidrs")).isEmpty then Twin.undefinedJson
+    else field network "denyCidrs"
   let mode := field network "mode"
-  if mode == toJson "allow-all" then return toJson "allow-all"
-  let byeol ← if truthy (← Prog.effect "mountsWorkspace" [request]) then
-      some <$> Prog.effect "byeolMountHost" []
+  if mode == toJson "allow-all" then
+    return if undef deny then toJson "allow-all"
+      else obj [("allow", toJson ["*"]), ("subnets", obj [("deny", deny)])]
+  let byeol ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "byeolMountHost" []
     else pure none
   if mode == toJson "deny-all" && byeol.isNone then return toJson "deny-all"
   let listed := if mode == toJson "deny-all" then obj [] else network
   let (names, cidrs) := Tools.byeolAllow byeol
   let allow := items (field listed "allowDomains") ++ names
-  let subnets := items (field listed "allowCidrs") ++ cidrs
+  let subnets ← Prog.effect "vercelSubnets" [toJson (items (field listed "allowCidrs") ++ cidrs), deny]
   return obj ((if allow.isEmpty then [] else [("allow", toJson allow)]) ++
-    if subnets.isEmpty then [] else [("subnets", obj [("allow", toJson subnets)])])
+    if undef subnets then [] else [("subnets", subnets)])
+
+/-- `vercelSubnets`: the allowed and denied CIDRs, or nothing when both are empty. -/
+private def vercelSubnets (call : Json) : Prog Json := do
+  let allow := items (Twin.callArg call 0)
+  let deny := Twin.callArg call 1
+  if allow.isEmpty && undef deny then return Twin.undefinedJson
+  return obj ((if allow.isEmpty then [] else [("allow", toJson allow)]) ++
+    if undef deny then [] else [("deny", deny)])
 
 private def typedProp (kind description : String) : Json :=
   obj [("type", toJson kind), ("description", toJson description)]
@@ -1229,15 +1240,6 @@ private def resolveS3Mount (call : Json) : Prog Json := do
   let ctx := Twin.callArg call 0
   let storage := field ctx "storage"
   let identity ← Prog.effect "resolveS3MountIdentity" [ctx]
-  if field (field storage "auth") "type" == toJson "r2" then
-    let owner := field storage "owner"
-    if !truthy owner then return ← Prog.throwError "Error" "R2 workspace storage has no owner"
-    let _ ← Prog.effect "getStorage"
-    let minted ← Prog.effect "getStorage().workspaceConfigs.mintR2Credentials"
-      [field owner "accountId", field owner "workspaceId", field identity "prefix"]
-    return merge identity [("region", toJson "auto"), ("credentials", obj
-      [("AWS_ACCESS_KEY_ID", field minted "accessKeyId"), ("AWS_SECRET_ACCESS_KEY", field minted "secretAccessKey"),
-       ("AWS_SESSION_TOKEN", field minted "sessionToken"), ("AWS_CREDENTIAL_EXPIRATION", field minted "expiration")])]
   let role ← Prog.effect "mountRoleArn" [storage]
   if !truthy role then return identity
   let external ← Prog.effect "mountExternalId" [storage]
@@ -1324,7 +1326,7 @@ private def vercelCreateOptions (call : Json) : Prog Json := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
   let seconds := if persistent then (field lifecycle "idleTimeoutSeconds").getInt?.toOption.getD 0
     else (field request "timeoutSeconds").getInt?.toOption.getD 0 + 300
-  let policy ← Prog.effect "vercelNetworkPolicy" [config, request]
+  let policy ← Prog.effect "vercelNetworkPolicy" [config, ← Prog.effect "reachesByeol" [request]]
   let env ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
   return merge auth (source ++ optionalKey "networkId" networkId ++
     [("persistent", toJson persistent), ("timeout", toJson (seconds * 1000)), ("networkPolicy", policy),
@@ -1446,7 +1448,6 @@ def twins : List Twin :=
    pureTwin "apps/core/src/harness/sandbox/machine-executor.ts#registryKey" (fun c => toJson (str (Twin.callArg c 0) ++ ":" ++ str (Twin.callArg c 1))),
    pureTwin "apps/core/src/harness/tools/utils.ts#subagentNotFound" (fun c => toJson ("Error: no subagent task found for " ++ str (Twin.callArg c 0))),
    pureTwin "apps/core/src/harness/tools/index.ts#isToolEnabled" (fun c => toJson (!undef (Twin.callArg c 0) && field (Twin.callArg c 0) "enabled" != toJson false)),
-   pureTwin "apps/core/src/harness/sandbox/vercel-executor.ts#mountsWorkspace" (fun c => toJson (truthy (field (Twin.callArg c 0) "namespace"))),
    pureTwin "apps/core/src/harness/tools/channel.tool.ts#toChannelFile" (fun c => merge (Twin.callArg c 0) [("type", toJson "file")]),
    pureTwin "apps/core/src/harness/tools/sandbox-stand-in.ts#bashCall" (fun c => obj [("toolName", toJson "bash"), ("input", obj [("command", Twin.callArg c 0)])]),
    pureTwin "apps/core/src/harness/tools/sandbox-stand-in.ts#insertText" (fun c => nullish (field (Twin.callArg c 0) "insert_text") (nullish (field (Twin.callArg c 0) "new_str") (toJson ""))),
@@ -1505,6 +1506,7 @@ def twins : List Twin :=
    Twin.traced "apps/core/src/harness/sandbox/e2b-executor.ts#e2bApiOptions" e2bApiOptions,
    Twin.traced "apps/core/src/harness/sandbox/e2b-executor.ts#e2bCreateOptions" e2bCreateOptions,
    Twin.traced "apps/core/src/harness/sandbox/vercel-executor.ts#vercelNetworkPolicy" vercelNetworkPolicy,
+   Twin.traced "apps/core/src/harness/sandbox/vercel-executor.ts#vercelSubnets" vercelSubnets,
    Twin.traced "apps/core/src/harness/tools/edit.tool.ts#inputSchema" editInputSchema,
    Twin.traced "apps/core/src/harness/tools/sandbox-stand-in.ts#standInFor" standInFor,
    Twin.traced "apps/core/src/harness/tools/read.tool.ts#inputSchema" readInputSchema,

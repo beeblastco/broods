@@ -1171,11 +1171,17 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     request: SandboxRunRequest,
     sub: string,
   ): Promise<ByeolMountTarget> {
+    if (request.mount?.path)
+      throw new ClientError(
+        "a lambda MicroVM mounts a workspace where its image does; remove the workspace's path",
+      );
+
     return byeolMountTarget(
       this.#config.storage,
       namespace,
       mountAttribution(this.#config, request),
       sub,
+      request.mount?.root,
     );
   }
 

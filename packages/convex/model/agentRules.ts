@@ -510,11 +510,29 @@ const WORKSPACE_REF = z.looseObject({
       }),
     ),
   ),
+  // Where the sandbox mounts it, in place of the provider's workspace root.
+  path: z.optional(
+    z.string().check(
+      z.refine((value): boolean => mountPathProblem(value) === undefined, {
+        error: (issue): string => mountPathProblem(String(issue.input)) ?? "",
+      }),
+    ),
+  ),
+  // The directory of the workspace the sandbox mounts as its root; its token reaches nothing above.
+  subdirectory: z.optional(
+    z.string().check(
+      z.refine((value): boolean => subdirectoryParts(value) !== undefined, {
+        error:
+          "must be a path inside the workspace, without empty, . or .. parts",
+      }),
+    ),
+  ),
 });
 
 const WORKSPACE_REFS = z.array(WORKSPACE_REF).check(
   z.superRefine((refs, ctx): void => {
     const seen = new Set<string>();
+    const paths: string[] = [];
     refs.forEach((ref, index): void => {
       if (seen.has(ref.name))
         ctx.addIssue({
@@ -523,9 +541,41 @@ const WORKSPACE_REFS = z.array(WORKSPACE_REF).check(
           message: `"${ref.name}" is used more than once`,
         });
       seen.add(ref.name);
+      const path = ref.path;
+      if (path === undefined) return;
+      const other = paths.find(
+        (taken): boolean =>
+          taken === path ||
+          taken.startsWith(`${path}/`) ||
+          path.startsWith(`${taken}/`),
+      );
+      if (other !== undefined)
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "path"],
+          message: `overlaps ${other}, where another workspace mounts`,
+        });
+      paths.push(path);
     });
   }),
 );
+
+// The system's own directories: a workspace mounted on one would hide what the sandbox runs on.
+const RESERVED_MOUNT_PATHS = [
+  "/bin",
+  "/boot",
+  "/dev",
+  "/etc",
+  "/lib",
+  "/lib64",
+  "/opt",
+  "/proc",
+  "/run",
+  "/sbin",
+  "/sys",
+  "/usr",
+  "/var",
+];
 
 const WEBHOOK_HOOK = z
   .looseObject({
@@ -1325,4 +1375,37 @@ function isPrivateIpv6(host: string): boolean {
     /^f[cd]/.test(host) ||
     /^fe[89ab]/.test(host)
   );
+}
+
+/** What is wrong with a workspace mount path, or undefined when it is fine. */
+export function mountPathProblem(path: string): string | undefined {
+  if (!path.startsWith("/") || path === "/")
+    return "must be an absolute path below /";
+  if (path.endsWith("/")) return "must not end in /";
+  if (/[\s\p{Cc}]/u.test(path))
+    return "must not hold whitespace or control characters";
+  if (
+    path
+      .slice(1)
+      .split("/")
+      .some((part): boolean => ["", ".", ".."].includes(part))
+  )
+    return "must not hold empty, . or .. parts";
+  const reserved = RESERVED_MOUNT_PATHS.find(
+    (system): boolean => path === system || path.startsWith(`${system}/`),
+  );
+
+  return reserved
+    ? `must not be in ${reserved}, a system directory`
+    : undefined;
+}
+
+/** A workspace subdirectory as its parts, or undefined when it reaches out or is malformed. */
+export function subdirectoryParts(value: string): string[] | undefined {
+  const parts = value.replace(/^\/+|\/+$/g, "").split("/");
+  if (/\p{Cc}/u.test(value)) return undefined;
+
+  return parts.some((part): boolean => ["", ".", ".."].includes(part))
+    ? undefined
+    : parts;
 }

@@ -624,6 +624,33 @@ def revokeSub (call : Json) : Prog Json := do
   settledEffect response "revoke a sandbox's tokens"
   return undef
 
+/-- The lower-case JSON content type the access-rule calls send. -/
+private def lowerJsonHeaders : List (String × Json) := [("content-type", .str "application/json")]
+
+/-- `ByeolDisk.setImmutable`: every writer turns read-only, or changes come in again; false for a
+missing disk. -/
+def setImmutable (call : Json) : Prog Json := do
+  let response ← callDisk (Twin.self call) "PATCH" "" lowerJsonHeaders
+    (some (.str (stringifyIn [("immutable", Twin.callArg call 0)])))
+  if status response == 404 then
+    let _ ← Prog.effect "response.body?.cancel"
+    return .bool false
+  if status response == 405 then
+    return ← Prog.fail (← Prog.effect "byeolTooOld" [.str "immutable workspaces"])
+  settledEffect response "set immutable"
+  let _ ← Prog.effect "response.body?.cancel"
+  return .bool true
+
+/-- `ByeolDisk.setAllowedIps`: the networks outside mounts may dial from. -/
+def setAllowedIps (call : Json) : Prog Json := do
+  let response ← callDisk (Twin.self call) "PUT" "/network" lowerJsonHeaders
+    (some (.str (stringifyIn [("allowed_ips", Twin.callArg call 0)])))
+  if status response == 404 || status response == 405 then
+    return ← Prog.unsupported "a Byeol without address lists, whose error body no test recorded"
+  settledEffect response "set allowed addresses"
+  let _ ← Prog.effect "response.body?.cancel"
+  return undef
+
 /-- `ROUTE`'s disk id: 1 to 64 of `a-z`, `0-9` and `-`. -/
 private def diskId (text : String) : Bool :=
   0 < text.length && text.length ≤ 64 &&
@@ -780,6 +807,8 @@ def twins : List Spec.Twin :=
    Twin.traced (model "ByeolDisk.attachPlain") attachPlain,
    Twin.traced (model "ByeolDisk.revoke") revoke,
    Twin.traced (model "ByeolDisk.revokeSub") revokeSub,
+   Twin.traced (model "ByeolDisk.setImmutable") setImmutable,
+   Twin.traced (model "ByeolDisk.setAllowedIps") setAllowedIps,
    Twin.traced (model "ByeolDisk.exclude") exclude,
    Twin.traced (model "isolatedFolder") isolatedFolder,
    Twin.traced (model "isolatedFolders") isolatedFolders,

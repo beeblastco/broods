@@ -11,6 +11,13 @@ export type {
   SandboxProvider,
 } from "@broods/convex/model/sandboxRules";
 
+// One workspace attach's own mount: `path` in place of the workspace root, `root` the disk
+// directory its token is confined to.
+export interface SandboxWorkspaceMount {
+  path?: string;
+  root?: string;
+}
+
 export interface SandboxConfigRecord {
   accountId: string;
   sandboxId: string;

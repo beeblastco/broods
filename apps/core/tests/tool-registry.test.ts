@@ -523,7 +523,7 @@ describe("createTools", () => {
     await expect(approvalStatus("grep", {}, context)).resolves.toBeUndefined();
   });
 
-  it("exposes only read/glob for a read-only workspace (no sandbox)", async () => {
+  it("exposes only read/glob/grep for a read-only workspace (no sandbox)", async () => {
     const { createTools } = await import("../src/harness/tools/index.ts");
 
     const tools = await createTools(
@@ -543,9 +543,10 @@ describe("createTools", () => {
       {},
     );
 
-    expect(Object.keys(tools).sort()).toEqual(["glob", "read"]);
+    expect(Object.keys(tools).sort()).toEqual(["glob", "grep", "read"]);
     expect(await needsApproval(tools.read)).toBe(false);
     expect(await needsApproval(tools.glob)).toBe(false);
+    expect(await needsApproval(tools.grep)).toBe(false);
   });
 
   it("mixes a read-only and a sandbox-backed workspace", async () => {

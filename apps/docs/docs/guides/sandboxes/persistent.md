@@ -91,6 +91,25 @@ Idle scale-down never pauses a machine while a background job runs, except on Ve
 
 On the managed service, sandbox time counts from each use until `idleTimeoutSeconds` scales the machine down, because the provider bills that idle stretch too. A suspended `lambda` MicroVM keeps counting a little for its stored snapshot until it resumes or is released. A `lambda` MicroVM that bursts above its 1 vCPU / 2 GB baseline also counts the extra vCPU and memory while it is used, the way AWS bills it. A shorter idle timeout uses less of the plan's monthly sandbox time. An `worker` sandbox has no idle stretch: it counts only the milliseconds its commands ran, plus one request each. The dashboard shows it under Resources on a project's Usage tab, and for all of the org's projects under Settings → Organization → Usage.
 
+### Terminate on idle
+
+`lifecycle.onTimeout: "terminate"` deletes an instance idle for `idleTimeoutSeconds`, and its disk, instead of suspending it; its row leaves the instance list. The sandbox sweep does it, so it lands up to `SANDBOX_SWEEP_INTERVAL_SECONDS` (an hour by default) after the window ends. `POST /v1/sandboxes/{sandboxId}/timeout` (SDK `resetSandboxTimeout`, MCP `reset-timeout`) restarts the countdown from now on the provider and on the instance; it never interrupts a running command.
+
+## Stop, start and fork
+
+| Provider  | Stop and start                                       | Fork                           |
+| --------- | ---------------------------------------------------- | ------------------------------ |
+| `sandbox` | `409`: workdir keeps memory on suspend, no cold stop | disk and memory                |
+| `daytona` | stop drops memory, keeps the disk; start cold boots  | disk, and memory while running |
+| `vercel`  | stop ends the session, files kept; start opens one   | `409`                          |
+| others    | `409`                                                | `409`                          |
+
+`POST /v1/sandboxes/{sandboxId}/stop` and `/start` (SDK `stopSandbox`, `startSandbox`) take the `reservationKey`. A stopped instance also starts on its next command. `POST /v1/sandboxes/{sandboxId}/fork` (SDK `forkSandbox`) copies an instance into a new reservation, `forkKey` or `<reservationKey>-fork-<8 characters>`. The two change apart from then on, and either can be terminated while the other runs. A workspace is not part of the copy: it lives on its own disk and both instances mount it again on their next command, so fork the workspace from a checkpoint when the fork needs its own files.
+
+## Files
+
+`PUT` and `GET /v1/sandboxes/{sandboxId}/files?reservationKey=…&path=/abs/path` (SDK `uploadSandboxFile`, `downloadSandboxFile`, MCP `sandbox-action` `upload` and `download`) move one file of up to 32 MiB in or out of an instance, anywhere on its disk. An upload makes the parent directories and replaces the file in one step. `sandbox` uses workdir's file API; every other provider that runs commands moves the bytes through bash in chunks, so a large file takes a few seconds there.
+
 ## Setup commands
 
 `onCreate` runs once, when the machine is first reserved. `onResume` runs when it is acquired again. Both need `persistent: true`.

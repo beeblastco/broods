@@ -180,18 +180,17 @@ Answers the mount's drain script. -/
 private def vercelEnsureMount (self config sandbox request : Json) : Prog (Option Json) := do
   let ns := field request "namespace"
   if !truthy ns then return none
-  let root ← match field request "workspaceRoot" with
-    | .str given => pure (stripTrailingSlashes given)
-    | _ => vercelWorkspaceRoot config
-  let path := s!"{root}/{string ns}"
-  let mountPath ← Prog.effect "shellQuote" [toJson path]
-  let dir ← Prog.effect "posix.dirname" [toJson path]
+  let root ← vercelWorkspaceRoot config
+  let path ← Prog.effect "requiredWorkspacePath" [request, toJson root]
+  let mountPath ← Prog.effect "shellQuote" [path]
+  let dir ← Prog.effect "posix.dirname" [path]
   let parent ← Prog.effect "shellQuote" [dir]
   let attribution ← Prog.effect "mountAttribution" [config, request]
   Prog.drain (fun label _ =>
     if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
   let mount ← Prog.effect "byeolMount"
-    [field config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, field sandbox "name"]
+    [field config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, field sandbox "name",
+     field (field request "mount") "root"]
   if ← vercelPersistent config request then
     vercelKeepAlive self sandbox (intOf (field request "timeoutSeconds"))
   let quoted := string mountPath
