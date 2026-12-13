@@ -2831,11 +2831,14 @@ function TaskListPane({
     <div
       data-scroll-pane
       className={cn(
-        "fade-block max-h-72 shrink-0 overflow-x-hidden [--fade-offset:--spacing(9.5)] overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
+        "fade-block max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
         rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
       )}
     >
-      <div className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background pr-px">
+      <div
+        ref={fadeBelow}
+        className="sticky top-0 z-10 flex h-9.5 items-center gap-0.5 border-b border-border/60 bg-background pr-px"
+      >
         <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 scroll-pe-(--fade-size) items-center overflow-x-auto py-1 pl-1">
           {STATUS_TABS.filter(
             (tab) => !rail || tab.status === statusFilter,

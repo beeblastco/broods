@@ -18,6 +18,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     ).toBeVisible();
 
     await expect(list).not.toHaveCSS("mask-image", "none");
+    await expect(list).toHaveCSS("--fade-offset", "38px");
     await expect.poll(() => fades(list)).toEqual({ start: "0px", end: "24px" });
 
     await list.evaluate((pane) => pane.scrollTo(0, 200));
