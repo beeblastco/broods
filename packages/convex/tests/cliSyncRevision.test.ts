@@ -91,6 +91,47 @@ describe("manifest revision", () => {
     await expectRevision(await get(tt), 2);
   });
 
+  test("a sync lists no hand changes of its own, and the next one clears a real one", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const handChanges = async (): Promise<string[]> => {
+      const response = await tt.fetch(
+        `/v1/account/projects/${PROJECT}/stages/${STAGE}/hand-changes`,
+        { method: "GET", headers: { Authorization: `Bearer ${SECRET}` } },
+      );
+      const body = (await response.json()) as {
+        changes: Array<{ change: string; kind: string; name: string }>;
+      };
+
+      return body.changes.map(
+        (entry) => `${entry.change} ${entry.kind} ${entry.name}`,
+      );
+    };
+
+    await put(tt, ["triage"], 0);
+    await put(tt, ["triage", "support"], 1);
+    expect(await handChanges()).toEqual([]);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await tt.run(async (ctx) => {
+      const agent = await ctx.db.query("agentConfigs").first();
+      await ctx.db.insert("sandboxConfigs", {
+        accountId: (await ctx.db.query("accounts").first())!._id,
+        projectId: agent!.projectId,
+        stageId: agent!.stageId,
+        name: "builder",
+        managedBy: "dashboard",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+    });
+    expect(await handChanges()).toEqual(["added sandbox builder"]);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await put(tt, ["triage", "support"], 2);
+    expect(await handChanges()).toEqual([]);
+  });
+
   test("a stale sync is refused and leaves the other session's agent", async (): Promise<void> => {
     const tt = t();
     await seedAccount(tt);

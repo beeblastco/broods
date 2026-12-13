@@ -176,6 +176,23 @@ export interface CliGitHubLinkInput {
   developmentBranch?: string | null;
 }
 
+export interface CliHandChange {
+  change: "added" | "changed" | "removed";
+  kind: "agent" | "sandbox" | "workspace";
+  name: string;
+  /** Who made it: a person's name, or `dashboard` / `API` when none is recorded. */
+  by: string;
+  at: number;
+}
+
+export interface CliHandChanges {
+  /** When the stage last took a sync; `null` when it never has. */
+  syncedAt: number | null;
+  changes: CliHandChange[];
+  /** Set when the list may miss changes: too many records since the last sync, or too old. */
+  unchecked: "busy" | "old" | null;
+}
+
 /** A stored environment variable as listed by the CLI (name only; value is write-only). */
 export interface CliEnvVar {
   name: string;
@@ -517,6 +534,25 @@ export class BroodsSyncClient {
       },
     );
     await assertOk(response, "Remove environment variable failed");
+  }
+
+  /** What people changed in the stage since its last sync; `null` on an older server. */
+  async handChanges(
+    project: string,
+    stage: string,
+  ): Promise<CliHandChanges | null> {
+    const response = await this.request(project, stage, "/hand-changes", {
+      method: "GET",
+    });
+    if (response.status === 404) return null;
+    await assertOk(response, "Read hand changes failed");
+    const payload = (await response.json()) as Partial<CliHandChanges>;
+
+    return {
+      syncedAt: payload.syncedAt ?? null,
+      changes: payload.changes ?? [],
+      unchecked: payload.unchecked ?? null,
+    };
   }
 
   async getOnboarding(): Promise<CliOnboardingContext> {

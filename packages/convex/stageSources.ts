@@ -144,6 +144,8 @@ export const recordSync = internalMutation({
   args: {
     stageId: v.id("stages"),
     manifestHash: v.string(),
+    // False for a source stored after the upload: the stage's sync record stays the upload's.
+    uploaded: v.boolean(),
     source: v.optional(
       v.object({
         hash: v.string(),
@@ -158,14 +160,14 @@ export const recordSync = internalMutation({
   returns: v.union(v.number(), v.null()),
   handler: async (
     ctx,
-    { stageId, manifestHash, source },
+    { stageId, manifestHash, uploaded, source },
   ): Promise<number | null> => {
     const now = Date.now();
     const sync = await ctx.db
       .query("stageSyncs")
       .withIndex("by_stageId", (q) => q.eq("stageId", stageId))
       .unique();
-    if (sync)
+    if (sync && uploaded)
       await ctx.db.patch(sync._id, {
         manifestHash: manifestHash,
         syncedAt: now,
