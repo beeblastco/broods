@@ -256,10 +256,12 @@ func scroll(_ request: Request) throws {
   }
 }
 
+// Reused, so each action renews one user-activity assertion instead of adding another.
+var wakeAssertion: IOPMAssertionID = 0
+
 // A display that went to sleep captures as black and ignores the mouse until it wakes.
 func wakeDisplay() {
-  var assertion: IOPMAssertionID = 0
-  IOPMAssertionDeclareUserActivity("Broods computer use" as CFString, kIOPMUserActiveLocal, &assertion)
+  IOPMAssertionDeclareUserActivity("Broods computer use" as CFString, kIOPMUserActiveLocal, &wakeAssertion)
   for _ in 0..<30 where CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
     usleep(100_000)
   }
@@ -288,19 +290,21 @@ func openApplication(_ name: String) throws -> String {
   if done.wait(timeout: .now() + OPEN_APP_TIMEOUT_S) == .timedOut {
     throw ActionError(message: "\(name) did not open within \(Int(OPEN_APP_TIMEOUT_S))s")
   }
-  if let failure = failure { throw ActionError(message: failure.localizedDescription) }
-  opened?.activate()
-  for _ in 0..<20 where NSWorkspace.shared.frontmostApplication?.processIdentifier != opened?.processIdentifier {
+  guard let app = opened else {
+    throw ActionError(message: failure?.localizedDescription ?? "\(name) did not open")
+  }
+  app.activate()
+  for _ in 0..<20 where NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
     usleep(CLICK_DELAY_US)
   }
 
-  return opened?.localizedName ?? url.deletingPathExtension().lastPathComponent
+  return app.localizedName ?? name
 }
 
 // A bundle id, a running app's name, or an app bundle's name in the usual folders.
 func applicationURL(_ name: String) -> URL? {
   if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return url }
-  let wanted = name.lowercased().replacingOccurrences(of: ".app", with: "")
+  let wanted = (name.lowercased() as NSString).deletingPathExtension
   if let app = NSWorkspace.shared.runningApplications.first(where: {
     $0.localizedName?.lowercased() == wanted
   }), let url = app.bundleURL {
@@ -310,7 +314,9 @@ func applicationURL(_ name: String) -> URL? {
                  NSHomeDirectory() + "/Applications"]
   for folder in folders {
     let entries = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
-    if let entry = entries.first(where: { $0.lowercased() == wanted + ".app" }) {
+    if let entry = entries.first(where: {
+      $0.hasSuffix(".app") && ($0.lowercased() as NSString).deletingPathExtension == wanted
+    }) {
       return URL(fileURLWithPath: folder).appendingPathComponent(entry)
     }
   }
