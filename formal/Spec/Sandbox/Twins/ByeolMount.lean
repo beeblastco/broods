@@ -266,11 +266,8 @@ def byeolDiskToken (call : Json) : Prog Json := do
   let disk ← Prog.effect "workspaceDisk" [storage, ns, Twin.callArg call 4]
   let id := Twin.field disk "id"
   if !truthy (field storage "bucket") then
-    let account := field (Twin.callArg call 4) "accountId"
-    let bytes ← if truthy account then Prog.effect "workspaceDiskByteLimit" [account]
-      else pure undef
     let label ← Prog.effect "isolatedFolder" [ns]
-    let limits := if isUndef bytes then undef else Json.mkObj [("bytes", bytes)]
+    let limits ← Prog.effect "workspaceDiskLimits" [field (Twin.callArg call 4) "accountId"]
     let _ ← Prog.effect "disk.create" [label, limits]
   let now ← Prog.effect "Date.now"
   let some ms := now.getInt?.toOption | Prog.unsupported "a clock that is not an integer"

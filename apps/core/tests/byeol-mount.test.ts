@@ -177,6 +177,23 @@ describe("byeol mount", () => {
     });
   });
 
+  test("caps a managed disk at the operator's limits when no plan prices the account", async () => {
+    process.env.WORKSPACE_MAX_BYTES = "1000000";
+    process.env.WORKSPACE_MAX_INODES = "500";
+    try {
+      await byeolMount(undefined, "fs-capped", (): string => "'/w'");
+    } finally {
+      delete process.env.WORKSPACE_MAX_BYTES;
+      delete process.env.WORKSPACE_MAX_INODES;
+    }
+    await byeolMount(undefined, "fs-open", (): string => "'/w'");
+
+    expect(calls.map((call) => call.body)).toEqual([
+      JSON.stringify({ limits: { bytes: 1000000, inodes: 500 } }),
+      "",
+    ]);
+  });
+
   test("hands a sandbox that mounts by itself the server, TLS and a token for the disk", async () => {
     process.env.BYEOL_MOUNT_ADDRESS = "tls://byeol.example:7443";
     const target = await byeolMountTarget(undefined, "fs-target");

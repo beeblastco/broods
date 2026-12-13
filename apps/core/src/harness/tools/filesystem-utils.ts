@@ -1,5 +1,6 @@
 import {
   ByeolFileTooLargeError,
+  WORKSPACE_FULL,
   type ByeolFile,
 } from "@broods/convex/model/byeol";
 import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
@@ -591,8 +592,12 @@ export function formatRunText(
     result.exitCode === null
       ? "command failed"
       : `exit code ${result.exitCode}`;
+  // EDQUOT: Byeol refused a write past the disk's limit.
+  const full = /disk quota exceeded/i.test(output)
+    ? `; ${WORKSPACE_FULL.toLowerCase()}, delete files to write more`
+    : "";
 
-  return `${output}${separator}[${status}]`;
+  return `${output}${separator}[${status}${full}]`;
 }
 
 export function runtimeDescription(

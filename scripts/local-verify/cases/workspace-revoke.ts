@@ -2,7 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ByeolDisk } from "../../../packages/convex/model/byeol.ts";
+import {
+  ByeolDisk,
+  WORKSPACE_FULL,
+} from "../../../packages/convex/model/byeol.ts";
 import {
   assertStep,
   unmountWorkspace,
@@ -74,4 +77,31 @@ export async function workspaceRevoke(context: VerifyContext): Promise<void> {
     left.length === 0,
     left.join("\n"),
   );
+}
+
+// A disk made with limits refuses a write past them, and Broods reads that as a full workspace.
+export async function workspaceFull(context: VerifyContext): Promise<void> {
+  const admin = new ByeolDisk(
+    { url: context.byeol.url, bearer: context.byeol.adminSecret },
+    `verify-full-${context.runId}`,
+  );
+  await admin.create(undefined, { bytes: 64 * 1024 });
+  try {
+    await admin.write("small.txt", "fits\n");
+    const refused = await admin
+      .write("big.bin", new Uint8Array(128 * 1024))
+      .then(
+        (): string => "written",
+        (error: unknown): string => String(error),
+      );
+    assertStep(
+      "a write past a disk's byte limit fails as a full workspace and leaves the disk as it was",
+      refused.includes(WORKSPACE_FULL) &&
+        (await admin.read("big.bin")) === null &&
+        (await admin.size("small.txt")) === 5,
+      refused,
+    );
+  } finally {
+    await admin.destroy();
+  }
 }

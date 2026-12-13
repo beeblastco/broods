@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
 import {
   lstatSync,
   mkdirSync,
@@ -13,7 +21,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ToolApprovalStatus } from "ai";
-import type { SandboxToolContext } from "../src/harness/tools/filesystem-utils.ts";
+import {
+  formatRunText,
+  type SandboxToolContext,
+} from "../src/harness/tools/filesystem-utils.ts";
+import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
 import type { SandboxControlPlane } from "../src/shared/sandbox-sizes.ts";
@@ -144,9 +156,14 @@ await mock.module("../src/shared/s3.ts", () => ({
 }));
 
 let byeol: FakeByeol;
+let revokeSpy: ReturnType<
+  typeof spyOn<typeof byeolMounts, "revokeSandboxTokens">
+>;
 
 beforeEach(() => {
   byeol = startFakeByeol();
+  // An ephemeral VM's revoke runs after the call; sandbox-executor tests cover it.
+  revokeSpy = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
   process.env.AWS_REGION = "us-east-1";
   process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
   process.env.MICROVM_IMAGE_IDENTIFIER =
@@ -168,6 +185,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  revokeSpy.mockRestore();
   byeol.stop();
   process.env = { ...ORIGINAL_ENV };
   globalThis.fetch = ORIGINAL_FETCH;
@@ -1809,3 +1827,29 @@ function runToolsIn(workspace: string, env?: Record<string, string>): void {
     },
   );
 }
+
+describe("formatRunText", () => {
+  it("says the workspace is full when a write failed past its limit", () => {
+    const run = (stderr: string, ok = true): string =>
+      formatRunText(
+        {
+          ok: ok,
+          runtime: "bash",
+          exitCode: 1,
+          stdout: "",
+          stderr: stderr,
+          durationMs: 1,
+          provider: "daytona",
+        },
+        30,
+      );
+
+    expect(run("cp: error writing 'big': Disk quota exceeded\n")).toBe(
+      "cp: error writing 'big': Disk quota exceeded\n[exit code 1; the workspace is full, delete files to write more]",
+    );
+    expect(run("Disk quota exceeded\n", false)).toContain(
+      "the workspace is full",
+    );
+    expect(run("no such file\n")).toBe("no such file\n[exit code 1]");
+  });
+});

@@ -810,7 +810,7 @@ async function settled(response: Response, action: string): Promise<void> {
   if (response.status === 412) throw new ByeolChangedError();
   if (response.status === 507)
     throw new ClientError(
-      `${WORKSPACE_FULL}: delete files, or upgrade the plan, to write more`,
+      `${WORKSPACE_FULL}: delete files, or raise its storage limit, to write more`,
       "conflict",
     );
   if (response.status === 403)

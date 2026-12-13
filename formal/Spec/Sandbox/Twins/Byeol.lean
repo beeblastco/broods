@@ -168,7 +168,7 @@ def settled (call : Json) : Prog Json := do
   if code == 412 then return ← Prog.fail (← Prog.effect "new ByeolChangedError" [])
   if code == 507 then
     return ← Prog.fail (← Prog.effect "new ClientError"
-      [.str "The workspace is full: delete files, or upgrade the plan, to write more", .str "conflict"])
+      [.str "The workspace is full: delete files, or raise its storage limit, to write more", .str "conflict"])
   if code == 403 then
     let text := if same message (.str "that path belongs to another disk") then
         "Permission denied: that folder is an isolated agent's or user's own, which the shared workspace cannot read or write"

@@ -14,7 +14,7 @@ import {
 import { workspaceStoreIdentity } from "@broods/convex/model/workspaceRules";
 import type { WorkspaceStorageConfig } from "../../shared/domain/workspace-config.ts";
 import { optionalEnv } from "../../shared/env.ts";
-import { workspaceDiskByteLimit } from "../plan-limits.ts";
+import { workspaceDiskLimits } from "../plan-limits.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logWarn } from "../../shared/log.ts";
 import {
@@ -116,15 +116,11 @@ export async function byeolDiskToken(
     );
   const disk = await workspaceDisk(storage, namespace, attribution);
   // Idempotent, and never cached: the disk may have been destroyed since the last command.
-  if (!storage?.bucket) {
-    const bytes = attribution?.accountId
-      ? await workspaceDiskByteLimit(attribution.accountId)
-      : undefined;
+  if (!storage?.bucket)
     await disk.create(
       isolatedFolder(namespace),
-      bytes === undefined ? undefined : { bytes: bytes },
+      await workspaceDiskLimits(attribution?.accountId),
     );
-  }
   const now = Math.floor(Date.now() / 1000);
 
   return {
