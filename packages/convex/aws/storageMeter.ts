@@ -101,13 +101,11 @@ export const snapshotAccount = internalAction({
       bytes += held;
       if (projectId) {
         projectBytes.set(projectId, (projectBytes.get(projectId) ?? 0) + held);
-        if (held > 0) {
-          workspaceStorage.push({
-            projectId: projectId,
-            workspaceId: workspaceId,
-            storageGbMonths: toGbMonths(held),
-          });
-        }
+        workspaceStorage.push({
+          projectId: projectId,
+          workspaceId: workspaceId,
+          storageGbMonths: toGbMonths(held),
+        });
       }
     }
     await ctx.runMutation(internal.account.budget.record, {

@@ -199,7 +199,10 @@ describe("a project's usage splits by agent and service", () => {
       },
     );
     await record(t, seeded, { ingressGb: 1 }, { agentId: agent });
-    await t.run(async (ctx) => ctx.db.delete(seeded.mcpId));
+    await t.mutation(internal.account.mcp.remove, {
+      accountId: seeded.accountId,
+      serverId: seeded.mcpId,
+    });
     vi.setSystemTime(NOW + 24 * 60 * MINUTE_MS);
     await record(
       t,

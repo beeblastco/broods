@@ -5,7 +5,7 @@ import type { QueryCtx } from "../_generated/server";
 import { EMPTY_USAGE, type UsageQuantities } from "./pricing";
 import {
   pickUsage,
-  serviceNameOf,
+  serviceOf,
   toAmounts,
   type UsageAmounts,
   type UsageServiceKind,
@@ -230,7 +230,7 @@ async function sourceRow(
     latest.serviceKind !== undefined && latest.serviceId !== undefined
       ? { kind: latest.serviceKind, id: latest.serviceId }
       : null;
-  const serviceName = service ? await serviceNameOf(ctx, service) : null;
+  const live = service ? await serviceOf(ctx, service) : null;
 
   return {
     agent: agentId
@@ -244,8 +244,8 @@ async function sourceRow(
     service: service
       ? {
           ...service,
-          name: serviceName ?? named("serviceName") ?? service.id,
-          deleted: serviceName === null,
+          name: live?.name ?? named("serviceName") ?? service.id,
+          deleted: live?.deleted ?? true,
         }
       : null,
     ...summed(days, lastSnapshot),
