@@ -24,6 +24,15 @@ import {
   type WorkspaceIsolation,
 } from "./workspaceIsolation";
 
+export const WORKSPACE_SOURCE_KINDS = [
+  "http",
+  "github",
+  "huggingface",
+] as const;
+const MAX_WORKSPACE_SOURCES = 8;
+const SOURCE_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const SOURCE_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SOURCE_EVERY_MINUTES = { min: 5, max: 10_080, default: 60 };
 const FILESYSTEM_NAMESPACE_PREFIX = "fs-";
 const HASH_HEX_LENGTH = 40;
 const PLATFORM_BUCKET_ENV_NAMES = [
@@ -139,6 +148,23 @@ const WORKSPACE_CONFIG = z.looseObject({
       eachTurn: z.optional(z.boolean()),
     }),
   ),
+  sources: z.optional(
+    z
+      .array(
+        z.looseObject({
+          name: z.string(),
+          kind: z.enum(WORKSPACE_SOURCE_KINDS),
+          folder: z.string(),
+          url: optionalString,
+          repo: optionalString,
+          ref: optionalString,
+          repoType: z.optional(z.enum(["model", "dataset", "space"])),
+          everyMinutes: z.optional(z.number()),
+          token: optionalString,
+        }),
+      )
+      .check(z.maxLength(MAX_WORKSPACE_SOURCES)),
+  ),
   search: z.optional(
     z.looseObject({
       folders: z.optional(
@@ -205,7 +231,26 @@ export interface WorkspaceConfig {
   checkpoints?: { tool?: true; eachTurn?: true };
   // Indexes these folders ("/" = all) for search; vectors needs the operator's embedding model.
   search?: { folders: string[]; vectors?: true };
+  // Each pulls into its own folder on a schedule, which then mirrors the source.
+  sources?: WorkspaceSource[];
 }
+
+/** `token` is one `${NAME}` env ref, sent as a bearer token. */
+export type WorkspaceSource = {
+  name: string;
+  folder: string;
+  everyMinutes: number;
+  token?: string;
+} & (
+  | { kind: "http"; url: string }
+  | { kind: "github"; repo: string; ref?: string }
+  | {
+      kind: "huggingface";
+      repo: string;
+      repoType: "model" | "dataset" | "space";
+      ref?: string;
+    }
+);
 
 // Disks are keyed by workspace, not by store: a changed store would leave the disk on the old one.
 export function assertWorkspaceStoreUnchanged(
@@ -355,14 +400,8 @@ export function normalizeWorkspaceConfig(value: unknown): WorkspaceConfig {
     ...(config.isolation ? { isolation: config.isolation } : {}),
     ...(harness ? { harness: harness } : {}),
     ...(checkpointed ? { checkpoints: checkpoints } : {}),
-    ...(config.search
-      ? {
-          search: {
-            folders: searchFolders(config.search.folders),
-            ...(config.search.vectors ? { vectors: true as const } : {}),
-          },
-        }
-      : {}),
+    ...sourcesSetting(config.sources),
+    ...searchSetting(config.search),
   };
 }
 
@@ -599,6 +638,95 @@ function disabledFeature(
   feature: { enabled?: boolean } | undefined,
 ): { enabled: false } | undefined {
   return feature?.enabled === false ? { enabled: false } : undefined;
+}
+
+function searchSetting(
+  search: z.output<typeof WORKSPACE_CONFIG>["search"],
+): Pick<WorkspaceConfig, "search"> {
+  return search
+    ? {
+        search: {
+          folders: searchFolders(search.folders),
+          ...(search.vectors ? { vectors: true as const } : {}),
+        },
+      }
+    : {};
+}
+
+function sourcesSetting(
+  sources: z.output<typeof WORKSPACE_CONFIG>["sources"],
+): Pick<WorkspaceConfig, "sources"> {
+  return sources && sources.length > 0
+    ? { sources: workspaceSources(sources) }
+    : {};
+}
+
+function workspaceSources(
+  sources: NonNullable<z.output<typeof WORKSPACE_CONFIG>["sources"]>,
+): WorkspaceSource[] {
+  const normalized = sources.map((source): WorkspaceSource => {
+    if (!SOURCE_NAME.test(source.name))
+      throw new ClientError(
+        "config.sources[].name must be 1 to 63 lowercase letters, digits or '-'",
+      );
+    const every = source.everyMinutes ?? SOURCE_EVERY_MINUTES.default;
+    if (
+      !Number.isInteger(every) ||
+      every < SOURCE_EVERY_MINUTES.min ||
+      every > SOURCE_EVERY_MINUTES.max
+    )
+      throw new ClientError(
+        `config.sources[].everyMinutes must be ${SOURCE_EVERY_MINUTES.min} to ${SOURCE_EVERY_MINUTES.max}`,
+      );
+    if (
+      source.token !== undefined &&
+      !ACCOUNT_ENV_REF_PATTERN.test(source.token)
+    )
+      throw new ClientError(
+        "config.sources[].token must be one ${NAME} env reference, never the token itself",
+      );
+    const common = {
+      name: source.name,
+      folder: normalizeFilePath(source.folder),
+      everyMinutes: every,
+      ...(source.token ? { token: source.token } : {}),
+    };
+    if (source.kind === "http") {
+      if (!source.url) throw new ClientError("An http source needs url");
+      assertStorageEndpoint(source.url, "config.sources[].url");
+
+      return { ...common, kind: "http", url: source.url };
+    }
+    if (!source.repo || !SOURCE_REPO.test(source.repo))
+      throw new ClientError(`A ${source.kind} source needs repo as owner/name`);
+    const ref = source.ref ? { ref: source.ref } : {};
+
+    return source.kind === "github"
+      ? { ...common, kind: "github", repo: source.repo, ...ref }
+      : {
+          ...common,
+          kind: "huggingface",
+          repo: source.repo,
+          repoType: source.repoType ?? "model",
+          ...ref,
+        };
+  });
+  for (const [index, source] of normalized.entries())
+    for (const other of normalized.slice(index + 1))
+      if (
+        source.name === other.name ||
+        inFolder(source.folder, other.folder) ||
+        inFolder(other.folder, source.folder)
+      )
+        throw new ClientError(
+          `config.sources ${source.name} and ${other.name} share a name or a folder`,
+        );
+
+  return normalized;
+}
+
+function inFolder(path: string, folder: string): boolean {
+  return path === folder || path.startsWith(`${folder}/`);
 }
 
 function searchFolders(folders: string[] | undefined): string[] {

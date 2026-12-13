@@ -129,9 +129,19 @@ export interface AccountWorkspace {
   deletedAt?: string;
   /** On `getWorkspace` only: the disk now, or null before anything wrote it. */
   status?: WorkspaceStatus | null;
+  /** On `getWorkspace` only, when `config.sources` names any: each one's last sync. */
+  sources?: WorkspaceSourceStatus[];
 }
 
 export type WorkspaceStatus = ByeolDiskSummary;
+
+/** `error` is why the last sync failed; the folder keeps what the last good sync left. */
+export interface WorkspaceSourceStatus {
+  name: string;
+  syncedAt?: string;
+  files?: number;
+  error?: string;
+}
 
 /** The bytes the workspace held at each daily storage snapshot in the range, oldest first. */
 export interface WorkspaceUsage {

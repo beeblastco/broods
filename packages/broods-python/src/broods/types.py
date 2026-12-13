@@ -37,6 +37,15 @@ class BroodsAccount(TypedDict):
     auditRetentionDays: NotRequired[int]
 
 
+class WorkspaceSourceStatus(TypedDict):
+    """A `config.sources` entry's last sync; `error` is why the last one failed."""
+
+    name: str
+    syncedAt: NotRequired[str]
+    files: NotRequired[int]
+    error: NotRequired[str]
+
+
 class AccountWorkspace(TypedDict):
     """A workspace: a disk of files agents and sandboxes share."""
 
@@ -48,6 +57,7 @@ class AccountWorkspace(TypedDict):
     createdAt: str
     updatedAt: str
     status: NotRequired[JsonObject | None]
+    sources: NotRequired[list[WorkspaceSourceStatus]]
 
 
 class UpdateWorkspaceInput(TypedDict, total=False):

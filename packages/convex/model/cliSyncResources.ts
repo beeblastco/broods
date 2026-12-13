@@ -66,6 +66,7 @@ import {
 } from "./workspaceRules";
 import { ClientError } from "./clientError";
 import { scheduleWorkspaceSearch } from "../workspace/search";
+import { scheduleWorkspaceSources } from "../workspace/sources";
 
 export type ReservationHolder =
   | { sandboxConfigId: Id<"sandboxConfigs"> }
@@ -787,6 +788,7 @@ export async function syncWorkspaceResources(
         updatedAt: Date.now(),
       });
       await scheduleWorkspaceSearch(ctx, accountId, target._id, config);
+      await scheduleWorkspaceSources(ctx, accountId, target._id, config);
       ids[name] = target._id;
     } else {
       await assertNoAccountScopedResourceConflict(ctx, {
@@ -809,6 +811,7 @@ export async function syncWorkspaceResources(
         updatedAt: now,
       });
       await scheduleWorkspaceSearch(ctx, accountId, id, config);
+      await scheduleWorkspaceSources(ctx, accountId, id, config);
       ids[name] = id;
     }
   }

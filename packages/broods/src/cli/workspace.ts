@@ -507,6 +507,10 @@ function printWorkspace(args: string[], workspace: AccountWorkspace): void {
             `import ${copy.state}: ${copy.filesDone} of ${copy.files} files, ${copy.bytesDone} of ${copy.bytes} bytes copied${copy.errorCount ? `, ${copy.errorCount} cannot be copied` : ""}`,
           ]
         : []),
+      ...(workspace.sources ?? []).map(
+        (source): string =>
+          `source ${source.name}: ${source.syncedAt ? `${source.files ?? 0} files at ${source.syncedAt}` : "not synced yet"}${source.error ? `, last sync failed: ${source.error}` : ""}`,
+      ),
       JSON.stringify(workspace.config, null, 2),
     ].join("\n"),
   );

@@ -1093,6 +1093,19 @@ export const workspaceSearchChunksFields = {
   embedding: v.optional(v.array(v.float64())),
 };
 
+/** A workspace source's last sync and the tick that runs the next. */
+export const workspaceSourceStatesFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  name: v.string(),
+  // What the source answered last: an HTTP ETag, or the commit a repo was at.
+  etag: v.optional(v.string()),
+  syncedAt: v.optional(v.number()),
+  files: v.optional(v.number()),
+  error: v.optional(v.string()),
+  tick: v.optional(v.id("_scheduled_functions")),
+};
+
 export const gitReposFields = {
   accountId: v.id("accounts"),
   name: v.string(),
@@ -1924,6 +1937,9 @@ export default defineSchema({
   gitPushEvents: defineTable(gitPushEventsFields)
     .index("by_repoId", ["repoId"])
     .index("by_nextAttemptAt", ["nextAttemptAt"])
+    .index("by_accountId", ["accountId"]),
+  workspaceSourceStates: defineTable(workspaceSourceStatesFields)
+    .index("by_workspaceId_and_name", ["workspaceId", "name"])
     .index("by_accountId", ["accountId"]),
   workspaceSearchStates: defineTable(workspaceSearchStatesFields)
     .index("by_workspaceId", ["workspaceId"])

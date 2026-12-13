@@ -3553,6 +3553,46 @@ paths:
                         eachTurn:
                           type: boolean
                           description: A `turn-<UTC time>-<random>` checkpoint before each turn.
+                    sources:
+                      type: array
+                      maxItems: 8
+                      description: "Each pulls into its own folder now and every `everyMinutes`, and the folder then mirrors the source: files the source drops are deleted there. Files up to 64 MiB, 10,000 and 1 GiB per sync. `http` takes a file or a `.tar`/`.tar.gz` archive at `url`; `github` a repo at `ref` (default branch); `huggingface` a model, dataset or space at `ref` (default `main`). An unchanged source (same ETag or commit) is not downloaded again. URLs must be public https unless the deployment allows private storage endpoints."
+                      items:
+                        type: object
+                        required: [name, kind, folder]
+                        properties:
+                          name:
+                            type: string
+                            pattern: "^[a-z0-9][a-z0-9-]{0,62}$"
+                          kind:
+                            type: string
+                            enum: [http, github, huggingface]
+                          folder:
+                            type: string
+                            description: Where its files land; no other source may share it or sit inside it. Not the root.
+                          url:
+                            type: string
+                            format: uri
+                            description: For `http`.
+                          repo:
+                            type: string
+                            description: "`owner/name`, for `github` and `huggingface`."
+                          ref:
+                            type: string
+                            description: A branch, tag or commit.
+                          repoType:
+                            type: string
+                            enum: [model, dataset, space]
+                            default: model
+                            description: For `huggingface`.
+                          everyMinutes:
+                            type: integer
+                            minimum: 5
+                            maximum: 10080
+                            default: 60
+                          token:
+                            type: string
+                            description: "One `${NAME}` env reference, sent as a bearer token to the source's own host only. The token itself is refused."
                     search:
                       type: object
                       description: "Indexes these folders for `GET /v1/workspaces/{workspaceId}/search`, within seconds of each change. Files up to 1 MiB of UTF-8 text, at most 10,000. Off by default."
@@ -3703,6 +3743,24 @@ paths:
               schema:
                 type: object
                 properties:
+                  sources:
+                    type: array
+                    description: Each of `config.sources`, with its last sync. Absent when the config names none.
+                    items:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: { type: string }
+                        syncedAt:
+                          type: string
+                          format: date-time
+                          description: The last sync that finished; unset before the first.
+                        files:
+                          type: integer
+                          description: Files the last sync wrote.
+                        error:
+                          type: string
+                          description: Why the last sync failed. The folder keeps what the last good sync left.
                   status:
                     type: object
                     nullable: true

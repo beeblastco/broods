@@ -10912,6 +10912,77 @@ export declare const internal: {
         null
       >;
     };
+    sources: {
+      drop: FunctionReference<
+        "mutation",
+        "internal",
+        { name: string; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+      finish: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          error?: string;
+          etag?: string;
+          files?: number;
+          name: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
+      statuses: FunctionReference<
+        "query",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        Array<{
+          _creationTime: number;
+          _id: Id<"workspaceSourceStates">;
+          accountId: Id<"accounts">;
+          error?: string;
+          etag?: string;
+          files?: number;
+          name: string;
+          syncedAt?: number;
+          tick?: Id<"_scheduled_functions">;
+          workspaceId: Id<"workspaceConfigs">;
+        }>
+      >;
+      target: FunctionReference<
+        "query",
+        "internal",
+        { name: string; workspaceId: Id<"workspaceConfigs"> },
+        null | {
+          config: null | any;
+          state: {
+            _creationTime: number;
+            _id: Id<"workspaceSourceStates">;
+            accountId: Id<"accounts">;
+            error?: string;
+            etag?: string;
+            files?: number;
+            name: string;
+            syncedAt?: number;
+            tick?: Id<"_scheduled_functions">;
+            workspaceId: Id<"workspaceConfigs">;
+          };
+        }
+      >;
+      token: FunctionReference<
+        "query",
+        "internal",
+        { reference: string; workspaceId: Id<"workspaceConfigs"> },
+        string
+      >;
+    };
+    sourceSync: {
+      sync: FunctionReference<
+        "action",
+        "internal",
+        { name: string; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+    };
     usage: {
       forWorkspace: FunctionReference<
         "query",

@@ -23,6 +23,7 @@ import { workspaceConfigsFields, paginationCursorFields } from "../schema";
 import { ClientError } from "../model/clientError";
 import { assertWorkspaceCap } from "../model/planLimits";
 import { scheduleWorkspaceSearch } from "./search";
+import { scheduleWorkspaceSources } from "./sources";
 import { SNAPSHOT_RETENTION_DAYS } from "./usage";
 
 const workspaceConfigDoc = v.object({
@@ -223,6 +224,7 @@ export const create = internalMutation({
       updatedAt: now,
     });
     await scheduleWorkspaceSearch(ctx, args.accountId, id, args.config);
+    await scheduleWorkspaceSources(ctx, args.accountId, id, args.config);
 
     return id;
   },
@@ -264,6 +266,8 @@ export const update = internalMutation({
       updatedAt: Date.now(),
     });
     await scheduleWorkspaceSearch(ctx, accountId, normalized, patch.config);
+    if (patch.config !== undefined)
+      await scheduleWorkspaceSources(ctx, accountId, normalized, patch.config);
 
     return null;
   },
@@ -349,6 +353,12 @@ export const untrash = internalMutation({
       updatedAt: Date.now(),
     });
     await scheduleWorkspaceSearch(
+      ctx,
+      args.accountId,
+      args.workspaceId,
+      normalizeWorkspaceConfig(doc.config),
+    );
+    await scheduleWorkspaceSources(
       ctx,
       args.accountId,
       args.workspaceId,
