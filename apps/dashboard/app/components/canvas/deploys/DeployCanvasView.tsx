@@ -84,7 +84,7 @@ export function DeployCanvasView({
     (): CanvasFramesValue => ({
       ...frames,
       canWrite: false,
-      deployLineOf: undefined,
+      lastDeployOf: undefined,
       expandedMemberId: null,
       mountTargetsOf: () => [],
       onOpenDeploys: undefined,

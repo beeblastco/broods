@@ -273,7 +273,7 @@ broods deploys [--json] [--stage <name>]
     added sandbox browser
 ```
 
-- `live` is the newest deploy that worked. A `failed` one was refused by the server and is listed with its error.
+- `live` is the newest deploy that worked. A `failed` one was refused by the server and is listed with its error. A refusal late in a deploy can leave part of it applied: run `broods diff` to see where the stage stands.
 - The commit, branch and its subject line come from `git` in the folder you deploy from. A `+` after the commit means there were uncommitted changes. Outside a git checkout they are left out.
 - What changed is the stage before the deploy compared with the stage after it, so a deploy that puts back something edited by hand lists that too. For a changed resource the top-level config keys that differ are named.
 - `dev` syncs are not deploys and are not listed.

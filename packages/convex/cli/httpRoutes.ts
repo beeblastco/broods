@@ -630,7 +630,8 @@ async function handleManifestSync(
       "deploy must be { title?, commitSha?, branch?, dirty?, ci? }",
     );
   }
-  const deploy = deployInfo?.data;
+  // Apply always deploys, whatever version of the CLI its sandbox installed.
+  const deploy = deployInfo?.data ?? ("applyAuthId" in auth ? {} : undefined);
   const source =
     body.source === undefined
       ? undefined
@@ -730,23 +731,26 @@ async function handleManifestSync(
     },
   );
   const claimed: Array<Id<"_storage">> = [];
-  const recordDeploy = (
+  let recorded = false;
+  const recordDeploy = async (
     outcome:
       | { changes: StageDeployChange[]; manifestHash: string }
       | { error: string },
-  ): Promise<number> | null =>
-    deploy
-      ? ctx.runMutation(internal.stageDeploys.record, {
-          stageId: scope.stageId,
-          ...deployActor(auth, deploy),
-          title: deploy.title,
-          commitSha: deploy.commitSha,
-          branch: deploy.branch,
-          dirty: deploy.dirty,
-          changes: [],
-          ...outcome,
-        })
-      : null;
+  ): Promise<number | null> => {
+    if (!deploy || recorded) return null;
+    recorded = true;
+
+    return await ctx.runMutation(internal.stageDeploys.record, {
+      stageId: scope.stageId,
+      ...deployActor(auth, deploy),
+      title: deploy.title,
+      commitSha: deploy.commitSha,
+      branch: deploy.branch,
+      dirty: deploy.dirty,
+      changes: [],
+      ...outcome,
+    });
+  };
   try {
     const before = deploy
       ? await ctx.runQuery(internal.cli.sync.getManifestBySecretHash, {
@@ -854,13 +858,6 @@ async function handleManifestSync(
       refreshed?.manifest.resources ?? syncManifest.resources,
       source?.data,
     );
-    const deployNumber = await recordDeploy({
-      changes: stageDeployChanges(
-        before?.manifest.resources ?? [],
-        refreshed?.manifest.resources ?? syncManifest.resources,
-      ),
-      manifestHash: synced.manifestHash,
-    });
 
     const deployment = await ctx.runMutation(
       internal.cli.sync.ensureRuntimeKeyBySecretHash,
@@ -878,6 +875,14 @@ async function handleManifestSync(
       },
     );
 
+    const deployNumber = await recordDeploy({
+      changes: stageDeployChanges(
+        before?.manifest.resources ?? [],
+        refreshed?.manifest.resources ?? syncManifest.resources,
+      ),
+      manifestHash: synced.manifestHash,
+    });
+
     // `refreshed` carries no warnings, so the sync's are merged back in either way.
     return json({
       ...(refreshed ?? {
@@ -894,9 +899,10 @@ async function handleManifestSync(
         : {}),
     });
   } catch (error) {
+    // The refusal is what the caller must see, whether or not it could be recorded.
     await recordDeploy({
       error: error instanceof Error ? error.message : String(error),
-    });
+    }).catch((): null => null);
     throw error;
   } finally {
     await ctx.runMutation(internal.cli.sync.finishManifestSync, {

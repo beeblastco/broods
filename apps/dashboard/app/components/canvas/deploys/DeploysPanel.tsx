@@ -32,14 +32,23 @@ const TONE: Record<StageDeploy["status"], StatusTone> = {
 
 /** The stage's deploys, newest first; a picked row shows what it changed or why it failed. */
 export function DeploysPanel({
+  projectId,
   stageId,
   state,
 }: {
+  projectId: Id<"projects">;
   stageId: Id<"stages">;
   state: DeploysState;
 }): React.JSX.Element {
   const now = useNow();
   const hand = useQuery(api.stageDeploys.handChanges, { stageId: stageId });
+  const git = useQuery(
+    api.github.status,
+    state.picked?.commitSha ? { projectId: projectId } : "skip",
+  );
+  const repoUrl = git?.repo
+    ? `${git.webUrl ?? "https://github.com"}/${git.repo.fullName}`
+    : null;
   const rows = deploysOf(state.deploys, state.filter);
 
   return (
@@ -103,6 +112,7 @@ export function DeploysPanel({
                 deploy={deploy}
                 now={now}
                 picked={state.picked?.id === deploy.id}
+                repoUrl={repoUrl}
                 onPick={() =>
                   state.pick(state.picked?.id === deploy.id ? null : deploy)
                 }
@@ -126,11 +136,13 @@ function DeployRow({
   deploy,
   now,
   picked,
+  repoUrl,
   onPick,
 }: {
   deploy: StageDeploy;
   now: number;
   picked: boolean;
+  repoUrl: string | null;
   onPick: () => void;
 }): React.JSX.Element {
   return (
@@ -181,6 +193,16 @@ function DeployRow({
               <p className="text-muted-foreground">
                 Nothing differed from the stage.
               </p>
+            )}
+            {deploy.commitSha && repoUrl && (
+              <a
+                href={`${repoUrl}/commit/${deploy.commitSha}`}
+                target="_blank"
+                rel="noreferrer"
+                className="block cursor-pointer text-muted-foreground underline hover:text-foreground"
+              >
+                Commit {deploy.commitSha.slice(0, 7)} on GitHub
+              </a>
             )}
             {deploy.dirty && (
               <p className="text-muted-foreground">

@@ -1,5 +1,8 @@
 "use client";
 
+import { useNow } from "@/app/hooks/useNow";
+import type { StageDeploy } from "@/app/lib/deploys";
+import { relativeTime } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
 import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
@@ -86,13 +89,13 @@ export function BaseNode({
   const scale = useStore(scaleSelector);
   const {
     canWrite,
-    deployLineOf,
+    lastDeployOf,
     onOpenDeploys,
     onRenameNode,
     onRenaming,
     renamingNodeId,
   } = useCanvasFrames();
-  const deployLine = deployLineOf?.(nodeType, data.label);
+  const lastDeploy = lastDeployOf?.(nodeType, data.label);
   const renaming = renamingNodeId === id;
 
   const sideHandlesConnectable = useSideHandlesConnectable(nodeType);
@@ -289,7 +292,7 @@ export function BaseNode({
               ))}
             </div>
           )}
-          {deployLine && (
+          {lastDeploy && (
             <button
               type="button"
               className="nodrag mt-1 block max-w-full cursor-pointer truncate text-2xs text-muted-foreground hover:text-foreground"
@@ -298,7 +301,7 @@ export function BaseNode({
                 onOpenDeploys?.({ kind: nodeType, name: data.label });
               }}
             >
-              {deployLine}
+              <DeployAge deploy={lastDeploy} />
             </button>
           )}
         </div>
@@ -402,4 +405,9 @@ function stateLine(state: WorkspaceSandboxState | undefined): string | null {
     state.kind,
     state.kind === "readonly" ? [] : state.sandboxLabels,
   );
+}
+
+// Its own component, so the clock tick redraws this line and not every card.
+function DeployAge({ deploy }: { deploy: StageDeploy }): string {
+  return `${relativeTime(deploy.createdAt, useNow())} by ${deploy.by}`;
 }

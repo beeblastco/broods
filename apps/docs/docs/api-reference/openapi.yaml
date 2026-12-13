@@ -1689,7 +1689,8 @@ paths:
         from a laptop, from CI and from the dashboard's Apply; `broods dev`
         does not, so its syncs are not listed. Each entry says who deployed,
         from where, the commit, and what the deploy changed on the stage. A
-        deploy the server refused is listed as `failed` with its error.
+        deploy the server refused is listed as `failed` with its error; a
+        refusal late in a deploy can leave part of it applied.
         Authenticate with the account key, a project key (`bpdk_...`) for this
         stage, or a `broods login` token (`bcli_...`).
       security:

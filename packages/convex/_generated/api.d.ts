@@ -5980,6 +5980,30 @@ export declare const internal: {
         },
         Array<{ sandboxConfigId: Id<"sandboxConfigs"> } | { namespace: string }>
       >;
+      deploysBySecretHash: FunctionReference<
+        "query",
+        "internal",
+        { project: string; secretHash: string; stage: string },
+        null | Array<{
+          branch?: string;
+          by: string;
+          changes: Array<{
+            change: "added" | "changed" | "removed";
+            fields?: Array<string>;
+            kind: string;
+            name: string;
+          }>;
+          commitSha?: string;
+          createdAt: number;
+          dirty?: boolean;
+          error?: string;
+          id: Id<"stageDeploys">;
+          number: number;
+          origin: "cli" | "apply" | "github";
+          status: "live" | "replaced" | "failed";
+          title?: string;
+        }>
+      >;
       ensureRuntimeKeyBySecretHash: FunctionReference<
         "mutation",
         "internal",
@@ -6058,30 +6082,6 @@ export declare const internal: {
           manifest: any;
           revision: number;
         }
-      >;
-      deploysBySecretHash: FunctionReference<
-        "query",
-        "internal",
-        { project: string; secretHash: string; stage: string },
-        null | Array<{
-          branch?: string;
-          by: string;
-          changes: Array<{
-            change: "added" | "changed" | "removed";
-            fields?: Array<string>;
-            kind: string;
-            name: string;
-          }>;
-          commitSha?: string;
-          createdAt: number;
-          dirty?: boolean;
-          error?: string;
-          id: Id<"stageDeploys">;
-          number: number;
-          origin: "cli" | "apply" | "github";
-          status: "live" | "replaced" | "failed";
-          title?: string;
-        }>
       >;
       handChangesBySecretHash: FunctionReference<
         "query",

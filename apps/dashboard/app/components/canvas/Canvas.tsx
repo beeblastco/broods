@@ -68,10 +68,12 @@ import {
 } from "@/app/components/ui/context-menu";
 import { ShortcutKeys } from "@/app/components/ShortcutKeys";
 import { useShortcut } from "@/app/components/ShortcutProvider";
-import { useNow } from "@/app/hooks/useNow";
 import { useStage } from "@/app/hooks/useStage";
-import { lastDeployOf, type DeployResource } from "@/app/lib/deploys";
-import { relativeTime } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
+import {
+  lastDeployOf,
+  type DeployResource,
+  type StageDeploy,
+} from "@/app/lib/deploys";
 import {
   acceptsNewMember,
   autoWiredAgentIds,
@@ -522,7 +524,6 @@ function CanvasInner({
   const deploys = useDeploys(stageId);
   const closeDeploys = deploys.close;
   const showDeploys = deploys.show;
-  const now = useNow();
   const [saveState, setSaveState] = useState<CanvasSaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [resyncToken, setResyncToken] = useState(0);
@@ -539,7 +540,10 @@ function CanvasInner({
   const { screenToFlowPosition, setCenter, getZoom, fitView, zoomIn, zoomOut } =
     useReactFlow();
   const searchParams = useSearchParams();
-  const { canWrite } = useOrgRole();
+  // The live canvas sits under a past deploy's view: nothing edits what is not on screen.
+  const pastShown =
+    deploys.picked !== null && deploys.picked.status !== "failed";
+  const canWrite = useOrgRole().canWrite && !pastShown;
   const nextId = useRef(1);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const lastRightClick = useRef<FlowPosition | null>(null);
@@ -1262,15 +1266,11 @@ function CanvasInner({
     },
     [showDeploys],
   );
-  const deployLineOf = useCallback(
-    (kind: string, name: string): string | undefined => {
-      const last = lastDeployOf(deploys.deploys, { kind: kind, name: name });
-
-      return last
-        ? `${relativeTime(last.createdAt, now)} by ${last.by}`
-        : undefined;
-    },
-    [deploys.deploys, now],
+  const stageDeploys = deploys.deploys;
+  const lastDeploy = useCallback(
+    (kind: string, name: string): StageDeploy | undefined =>
+      lastDeployOf(stageDeploys, { kind: kind, name: name }),
+    [stageDeploys],
   );
 
   const requestNodeDelete = useCallback((nodeId: string): void => {
@@ -1570,7 +1570,7 @@ function CanvasInner({
     () => ({
       agentBadges: agentBadges,
       canWrite: canWrite,
-      deployLineOf: deployLineOf,
+      lastDeployOf: lastDeploy,
       expandedMemberId: expandedMemberId,
       machineConnections: machineConnections,
       mcpServers: mcpServersByNode,
@@ -1587,7 +1587,7 @@ function CanvasInner({
     [
       agentBadges,
       canWrite,
-      deployLineOf,
+      lastDeploy,
       openDeploys,
       expandedMemberId,
       machineConnections,
@@ -1842,7 +1842,7 @@ function CanvasInner({
             )}
           </ContextMenu>
 
-          {deploys.picked && deploys.picked.status !== "failed" && (
+          {deploys.picked && pastShown && (
             <DeployCanvasView
               deploy={deploys.picked}
               edgeTypes={CANVAS_EDGE_TYPES}
@@ -1883,7 +1883,13 @@ function CanvasInner({
         {stageId && (
           <SidePanelSlot node={deploys.open ? deploys : null}>
             {(state) =>
-              state && <DeploysPanel stageId={stageId} state={state} />
+              state && (
+                <DeploysPanel
+                  projectId={projectId}
+                  stageId={stageId}
+                  state={state}
+                />
+              )
             }
           </SidePanelSlot>
         )}

@@ -9,7 +9,7 @@ import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useQuery } from "convex/react";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 export type DeploysState = {
   deploys: readonly StageDeploy[];
@@ -41,10 +41,15 @@ export function useDeploys(stageId: Id<"stages"> | null): DeploysState {
   );
   const newest = deploys[0]?.number ?? 0;
   // Seen while the list is open: adjusted in render, the dot never flashes on an open list.
-  if (open && newest > seen) {
-    setSeen(newest);
-    window.localStorage.setItem(seenKey, String(newest));
-  }
+  if (open && newest > seen) setSeen(newest);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- localStorage is outside React
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(seenKey, String(seen));
+    } catch {
+      // Private mode or a full store: the dot then shows again after a reload.
+    }
+  }, [seenKey, seen]);
 
   const close = useCallback((): void => {
     setOpen(false);

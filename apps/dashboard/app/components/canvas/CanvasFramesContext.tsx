@@ -2,6 +2,7 @@
 
 import type { StageMcpServer } from "@/app/lib/canvasFrameNodes";
 import type { WorkspaceMountTarget } from "@/app/lib/canvasFrameEdits";
+import type { StageDeploy } from "@/app/lib/deploys";
 import type { MachineConnection } from "@/app/lib/machineConnection";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
@@ -12,8 +13,8 @@ export type CanvasFramesValue = {
     | Readonly<Record<Id<"agentConfigs">, AgentCanvasBadge>>
     | undefined;
   canWrite: boolean;
-  /** "12m ago by Ann" for the newest deploy that changed this card's resource. */
-  deployLineOf?: (kind: string, name: string) => string | undefined;
+  /** The newest deploy that worked and changed this card's resource. */
+  lastDeployOf?: (kind: string, name: string) => StageDeploy | undefined;
   expandedMemberId: string | null;
   machineConnections: readonly MachineConnection[] | undefined;
   mcpServers: ReadonlyMap<string, StageMcpServer>;
