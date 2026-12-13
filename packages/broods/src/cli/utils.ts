@@ -31,6 +31,7 @@ export const GLOBAL_OPTIONS = `Global options:
   -h, --help            Show this help`;
 
 const VALUE_OPTIONS = new Set([
+  "--allowed-ip",
   "--actions",
   "--agents",
   "--base-url",
@@ -59,6 +60,8 @@ const VALUE_OPTIONS = new Set([
   "--label",
   "--level",
   "--limit",
+  "--max-duration",
+  "--max-results",
   "--mcp",
   "--mount",
   "--name",
@@ -73,7 +76,13 @@ const VALUE_OPTIONS = new Set([
   "--sso-url",
   "--timeout",
   "--to",
+  "-A",
+  "-B",
+  "-C",
+  "-T",
+  "-g",
   "-n",
+  "-t",
 ]);
 
 type LoginExchange = Pick<
@@ -150,7 +159,7 @@ export function positionalArgs(args: string[]): string[] {
       index += 1;
       continue;
     }
-    if (arg.startsWith("-")) continue;
+    if (arg.startsWith("-") && arg !== "-") continue;
     positional.push(arg);
   }
 

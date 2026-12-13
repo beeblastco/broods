@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import type { CreatedWorkspaceMountToken } from "../../../packages/broods/src/account.ts";
+import { broodsCli } from "../cli.ts";
 import {
   assertStep,
   connectMachine,
@@ -60,16 +62,22 @@ async function immutable(
         (error: unknown): string => String(error),
       );
     const status = (await context.account.getWorkspace(workspaceId))?.status;
-    await context.account.setWorkspaceImmutable(workspaceId, false);
+    const unset = await broodsCli(context, [
+      "workspace",
+      "immutable",
+      workspaceId,
+      "off",
+    ]);
     await context.account.writeWorkspaceFile(workspaceId, "a.txt", "after\n");
     const read = await context.account.readWorkspaceFile(workspaceId, "a.txt");
     assertStep(
-      "an immutable workspace (set over MCP) refuses a write and shows it, and writes again once unset",
+      "an immutable workspace (set over MCP) refuses a write and shows it, and writes again once broods workspace immutable off",
       !frozen.isError &&
+        unset.status === 0 &&
         refused.includes("immutable") &&
         status?.immutable === true &&
         (await read?.text()) === "after\n",
-      `${frozen.text} | ${refused} | ${JSON.stringify(status)}`,
+      `${frozen.text} | ${refused} | ${JSON.stringify(status)} | ${unset.stderr}`,
     );
   } finally {
     await tools.close();
@@ -81,10 +89,7 @@ async function oneUse(
   workspaceId: string,
   scratch: string,
 ): Promise<void> {
-  const token = await context.account.createWorkspaceMountToken(workspaceId, {
-    name: "once",
-    once: true,
-  });
+  const token = await cliToken(context, workspaceId, ["--once"]);
   const first = mountWithToken(
     context.byeol.bin,
     token.server,
@@ -98,7 +103,7 @@ async function oneUse(
     join(scratch, "second"),
   );
   assertStep(
-    "a one-use token mounts once and refuses a second mount",
+    "a one-use token from broods workspace token create --once mounts once and refuses a second mount",
     token.once === true && first.ok && !second.ok,
     `${first.detail} | ${second.detail}`,
   );
@@ -111,10 +116,10 @@ async function addressList(
   workspaceId: string,
   scratch: string,
 ): Promise<void> {
-  const fenced = await context.account.createWorkspaceMountToken(workspaceId, {
-    name: "fenced",
-    allowedIps: ["203.0.113.0/24"],
-  });
+  const fenced = await cliToken(context, workspaceId, [
+    "--allowed-ip",
+    "203.0.113.0/24",
+  ]);
   const outside = mountWithToken(
     context.byeol.bin,
     fenced.server,
@@ -150,4 +155,22 @@ async function addressList(
       ttlSeconds: 1,
     });
   }
+}
+
+async function cliToken(
+  context: VerifyContext,
+  workspaceId: string,
+  flags: string[],
+): Promise<CreatedWorkspaceMountToken> {
+  const created = await broodsCli(context, [
+    "workspace",
+    "token",
+    "create",
+    workspaceId,
+    ...flags,
+  ]);
+  if (created.status !== 0)
+    throw new Error(`broods workspace token create failed: ${created.stderr}`);
+
+  return JSON.parse(created.stdout) as CreatedWorkspaceMountToken;
 }

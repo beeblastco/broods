@@ -156,6 +156,34 @@ async function fileTransfer(
         Buffer.compare(Buffer.from(downloaded), Buffer.from(bytes)) === 0,
       `${JSON.stringify(uploaded)} ${summed.stdout} ${downloaded?.byteLength}`,
     );
+    const cliUp = await broodsCli(
+      context,
+      [
+        "sandbox",
+        "upload",
+        sandboxId,
+        "-",
+        `${dir}/cli.txt`,
+        "--key",
+        reservationKey,
+      ],
+      "from the cli\n",
+    );
+    const cliDown = await broodsCli(context, [
+      "sandbox",
+      "download",
+      sandboxId,
+      `${dir}/cli.txt`,
+      "--key",
+      reservationKey,
+    ]);
+    assertStep(
+      "broods sandbox upload from stdin and download to stdout round trip a file",
+      cliUp.status === 0 &&
+        cliDown.status === 0 &&
+        cliDown.stdout === "from the cli\n",
+      `${cliUp.stdout}${cliUp.stderr} | ${cliDown.stdout}${cliDown.stderr}`,
+    );
     const missing = await context.account.downloadSandboxFile(
       sandboxId,
       reservationKey,
@@ -215,10 +243,29 @@ async function machineRefusals(
     sandboxId,
     reservationKey,
   );
+  const cliReset = await broodsCli(context, [
+    "sandbox",
+    "timeout",
+    sandboxId,
+    "--key",
+    reservationKey,
+  ]);
+  const cliStop = await broodsCli(context, [
+    "sandbox",
+    "stop",
+    sandboxId,
+    "--key",
+    reservationKey,
+  ]);
   assertStep(
-    "a timeout reset answers the idle window that now runs",
-    reset.idleTimeoutSeconds > 0,
-    JSON.stringify(reset),
+    "a timeout reset answers the idle window that now runs, over the SDK and broods sandbox timeout; broods sandbox stop fails on a machine",
+    reset.idleTimeoutSeconds > 0 &&
+      cliReset.status === 0 &&
+      (JSON.parse(cliReset.stdout) as { idleTimeoutSeconds: number })
+        .idleTimeoutSeconds > 0 &&
+      cliStop.status !== 0 &&
+      cliStop.stderr.includes("does not support stop"),
+    `${JSON.stringify(reset)} | ${cliReset.stdout}${cliReset.stderr} | ${cliStop.stderr}`,
   );
   console.log(
     "  skip stop/start (daytona, vercel), fork (sandbox, daytona) and a live network update (daytona, vercel) on a real provider: none runs on the local stack",

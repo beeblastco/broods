@@ -1,4 +1,5 @@
 import type { WorkspaceGrepResult } from "../../../packages/broods/src/account.ts";
+import { broodsCli } from "../cli.ts";
 import { assertStep, type VerifyContext } from "../harness.ts";
 import { broodsMcpTools } from "../mcp-client.ts";
 
@@ -70,6 +71,30 @@ export async function workspaceGrep(context: VerifyContext): Promise<void> {
     "a pattern that does not compile is a 400",
     badPattern.includes("400"),
     badPattern,
+  );
+
+  const found = await broodsCli(context, [
+    "workspace",
+    "grep",
+    workspaceId,
+    "answer",
+    "src",
+    "--output",
+    "text",
+  ]);
+  const missed = await broodsCli(context, [
+    "workspace",
+    "grep",
+    workspaceId,
+    "absent",
+  ]);
+  assertStep(
+    "broods workspace grep prints path:line:text and exits 0, and exits 1 when nothing matches",
+    found.status === 0 &&
+      found.stdout ===
+        "src/a.ts:1:const answer = 42;\nsrc/a.ts:2:answer();\n" &&
+      missed.status === 1,
+    `${JSON.stringify(found)} ${JSON.stringify(missed)}`,
   );
 
   const tools = await broodsMcpTools(context);
