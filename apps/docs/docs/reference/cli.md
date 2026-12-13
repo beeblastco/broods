@@ -368,6 +368,8 @@ broods workspace get <workspace>
 broods workspace usage <workspace> [--range 7d|30d|1y]
 broods workspace create <name> [--description <text>]
 broods workspace delete <workspace> [--purge] [--yes]
+broods workspace trash
+broods workspace undelete <workspace-id>
 broods workspace ls <workspace> [prefix]
 broods workspace put <workspace> <path> [file]
 broods workspace append <workspace> <path> [file]
@@ -399,7 +401,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 
 | Verb          | What it does                                                                                                                                                                  |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, where an operator can bring them back. `--purge` deletes them now                                              |
+| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now        |
 | `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                  |
 | `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                   |
 | `cat`         | Writes the file's bytes to stdout                                                                                                                                             |
@@ -418,7 +420,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 Reads and deletes the sandboxes your agent code declares, lists their live reservations, and runs a command on, refreshes, suspends, resumes, terminates or snapshots one reservation of a persistent sandbox. `<sandbox>` is its id or its name. See [Sandboxes](../guides/sandboxes/index.md).
 
 ```bash
-broods sandbox list
+broods sandbox list [--name-prefix <prefix>] [--label <key>=<value>]...
 broods sandbox get <sandbox>
 broods sandbox delete <sandbox> [--yes]
 broods sandbox instances [sandbox]
@@ -431,6 +433,7 @@ broods sandbox snapshot <sandbox> <name> --key <reservation-key>
 ```
 
 - `--key` names the reservation, the key a persistent sandbox keeps one machine under, such as a conversation.
+- `list` with `--name-prefix` keeps sandboxes whose name starts with it, and each `--label key=value` keeps those carrying that label.
 - `get` shows the config with secrets redacted.
 - `instances` lists live reservations with their state and key, as the dashboard's Sandboxes tab does.
 - `exec` runs bash on the reservation, reading the code from stdin when it is left out. It prints stdout and stderr and exits with the command's exit code.

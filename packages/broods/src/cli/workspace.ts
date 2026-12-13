@@ -43,6 +43,8 @@ export const WORKSPACE_VERBS = [
   "exec",
   "token",
   "mount",
+  "trash",
+  "undelete",
 ] as const;
 export const WORKSPACE_HELP = `Usage: broods workspace <verb> [workspace] [args]
 
@@ -55,6 +57,8 @@ Workspaces:
   usage <workspace> [--range 30d]        Its size at each daily snapshot (7d, 30d or 1y)
   create <name> [--description <text>]   A new workspace
   delete <workspace> [--purge]           Delete it. Files sit in the trash for 7 days unless --purge
+  trash                                  Deleted workspaces still in the trash
+  undelete <workspace-id>                Bring one back from the trash, its files with it
 
 Files:
   ls <workspace> [prefix]                Files and folders, optionally under a prefix
@@ -121,6 +125,22 @@ export async function workspaceCommand(args: string[]): Promise<void> {
       return await forkCommand(args);
     case "list":
       return await listWorkspaces(args);
+    case "trash":
+      return await listTrash(args);
+    case "undelete": {
+      if (!needle)
+        throw new Error(`Missing workspace id.\n\n${WORKSPACE_HELP}`);
+      const restored = await (
+        await accountClient(args)
+      ).undeleteWorkspace(needle);
+      printResult(
+        args,
+        restored,
+        `Restored ${restored.name} (${restored.workspaceId})`,
+      );
+
+      return;
+    }
     case "create":
       return await createWorkspace(args, needle);
     case "exec":
@@ -494,6 +514,19 @@ async function listFiles(
           : `${String(file.sizeBytes ?? 0).padStart(10)}  ${file.path}`,
       )
       .join("\n"),
+  );
+}
+
+async function listTrash(args: string[]): Promise<void> {
+  const workspaces = await (await accountClient(args)).listDeletedWorkspaces();
+  printResult(
+    args,
+    { workspaces: workspaces },
+    workspaces
+      .map((workspace): string =>
+        `${workspace.name.padEnd(24)} ${workspace.workspaceId}  deleted ${workspace.deletedAt ?? ""}`.trimEnd(),
+      )
+      .join("\n") || "The trash is empty.",
   );
 }
 

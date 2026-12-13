@@ -19,6 +19,14 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
       const body = request.method === "GET" ? "" : await request.text();
       calls.push(`${request.method} ${url.pathname}${url.search}`);
       const route = `${request.method} ${url.pathname}`;
+      if (route === "GET /v1/workspaces" && url.searchParams.has("deleted"))
+        return Response.json({
+          workspaces: [
+            { workspaceId: "ws_old", name: "old", deletedAt: "2026-12-01" },
+          ],
+        });
+      if (route === "POST /v1/workspaces/ws_old/undelete")
+        return Response.json({ workspaceId: "ws_old", name: "old" });
       if (route === "GET /v1/workspaces")
         return Response.json({
           workspaces: [{ workspaceId: "ws_docs", name: "docs" }],
@@ -231,6 +239,36 @@ test("sandbox verbs print JSON when piped and text on request", async (): Promis
   expect(suspended.stdout.trim()).toBe("box conv-1: suspended");
   expect(keyless.exitCode).not.toBe(0);
   expect(keyless.stderr).toContain("Missing --key");
+});
+
+test("workspace trash lists deleted ones, undelete restores by id, sandbox list filters", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const trash = await runCli(baseUrl, ["workspace", "trash"]);
+  const restored = await runCli(baseUrl, [
+    "workspace",
+    "undelete",
+    "ws_old",
+    "--output",
+    "text",
+  ]);
+  await runCli(baseUrl, [
+    "sandbox",
+    "list",
+    "--name-prefix",
+    "job-",
+    "--label",
+    "team=data",
+    "--label",
+    "tier=a=b",
+  ]);
+
+  expect(JSON.parse(trash.stdout).workspaces[0].workspaceId).toBe("ws_old");
+  expect(restored.stdout.trim()).toBe("Restored old (ws_old)");
+  expect(calls).toContain("GET /v1/workspaces?deleted=1");
+  expect(calls).toContain(
+    "GET /v1/sandboxes?namePrefix=job-&label=team%3Ddata&label=tier%3Da%3Db",
+  );
 });
 
 test("--verbose traces requests without the download token, --quiet drops notices", async (): Promise<void> => {
