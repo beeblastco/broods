@@ -1329,6 +1329,9 @@ export class SubagentCoordinator {
 
       return await this.completeRun(childSession, task, finish);
     } catch (error) {
+      // The failure's message reaches the parent and may quote what a sensitive tool returned.
+      const sensitive = childSession.holdsSensitiveContent;
+      if (sensitive) this.parentSession.markSensitive(sensitive);
       await this.recordOutcome(childSession, task, {
         status: "failed",
         error: toErrorMessage(error),
