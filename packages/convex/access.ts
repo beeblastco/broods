@@ -42,6 +42,7 @@ import {
   type DashboardPolicyAction,
   type PolicyCondition,
   type PolicyDocument,
+  type PolicyResourceSelector,
   type PolicyRule,
 } from "./model/policyDocument";
 import { getActiveCaller, type ActiveAccount } from "./model/activeCaller";
@@ -87,6 +88,17 @@ const BUILT_IN: Array<{
 ];
 
 const BUILT_IN_ROLE_NAMES = new Set(["owner", "admin", "member"]);
+
+const RESOURCE_LABELS: Array<[keyof PolicyResourceSelector, string]> = [
+  ["toolNames", "tools"],
+  ["mcpIds", "MCP servers"],
+  ["workspaceIds", "workspaces"],
+  ["workspaceNames", "workspaces"],
+  ["filePaths", "files"],
+  ["skillPaths", "skills"],
+  ["subagentIds", "subagents"],
+  ["resourceIds", "resources"],
+];
 
 const dashboardActionValidator = v.union(
   ...DASHBOARD_POLICY_ACTIONS.map((action) => v.literal(action)),
@@ -1011,10 +1023,17 @@ function ruleCondition(rule: PolicyRule): string | undefined {
     .join(", ");
 }
 
+// "*" matches every resource, so it narrows nothing worth showing.
 function ruleTarget(rule: PolicyRule): string | undefined {
-  const targets = Object.values(rule.resources ?? {}).flat();
+  const targets = RESOURCE_LABELS.flatMap(([key, label]) => {
+    const values = (rule.resources?.[key] ?? []).filter(
+      (value) => value !== "*",
+    );
 
-  return targets.length > 0 ? targets.join(", ") : undefined;
+    return values.length > 0 ? [`${label} ${values.join(", ")}`] : [];
+  });
+
+  return targets.length > 0 ? targets.join(" · ") : undefined;
 }
 
 function conditionValue(rule: PolicyRule, attribute: string): string | null {
