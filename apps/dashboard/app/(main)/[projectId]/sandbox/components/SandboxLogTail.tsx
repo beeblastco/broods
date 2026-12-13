@@ -59,7 +59,7 @@ export function SandboxLogTail({
 
   if (!scope?.apiKey) {
     return (
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Streaming sandbox output needs this stage&apos;s runtime key.{" "}
         <Link
           href={monitoringHref}
@@ -74,7 +74,7 @@ export function SandboxLogTail({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between text-2xs text-muted-foreground">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span className="font-mono">{logSandboxId}</span>
         <span className="inline-flex items-center gap-1.5">
           {status === "error" && (
@@ -83,7 +83,7 @@ export function SandboxLogTail({
           <StatusDot tone={CONNECTION_TONE[status]} label={status} />
         </span>
       </div>
-      <div className="max-h-[70vh] overflow-auto rounded-lg border border-border bg-terminal-background p-3 font-mono text-xs text-terminal-foreground scheme-dark">
+      <div className="max-h-[70vh] overflow-auto rounded-lg border border-border bg-terminal-background p-3 font-mono text-mono text-terminal-foreground scheme-dark">
         {entries.length === 0 ? (
           <p className="text-terminal-muted">
             No output yet. Guest stdout and stderr appear here a few seconds

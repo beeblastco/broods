@@ -361,7 +361,7 @@ export function DetailsTab({
 
   function saveErrorFor(section: SaveSection): React.JSX.Element | null {
     return saveError?.section === section ? (
-      <p role="alert" className="text-xs text-destructive">
+      <p role="alert" className="text-sm text-destructive">
         {saveError.message}
       </p>
     ) : null;
@@ -390,7 +390,7 @@ export function DetailsTab({
           {agentConfig.description && (
             <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
               <SectionHeader locked={locked}>Description</SectionHeader>
-              <p className="text-xs text-foreground">
+              <p className="text-sm text-foreground">
                 {agentConfig.description}
               </p>
             </CodeSetRow>
@@ -408,7 +408,7 @@ export function DetailsTab({
                 saveModel(nextProvider, editModelId, editCustomBaseUrl);
               }}
             >
-              <SelectTrigger className="h-8 w-full cursor-pointer text-xs">
+              <SelectTrigger className="h-8 w-full cursor-pointer text-sm">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -497,7 +497,7 @@ export function DetailsTab({
                     locked={locked}
                     className="flex items-center justify-between gap-3"
                   >
-                    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <span className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
                       Budget tokens (Anthropic / MiniMax / Google)
                       {locked && <CodeSetLock />}
                     </span>
@@ -527,7 +527,7 @@ export function DetailsTab({
                     locked={locked}
                     className="flex items-center justify-between gap-3"
                   >
-                    <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <span className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
                       Effort (OpenAI / Anthropic)
                       {locked && <CodeSetLock />}
                     </span>
@@ -549,7 +549,7 @@ export function DetailsTab({
                         );
                       }}
                     >
-                      <SelectTrigger className="h-7 w-28 cursor-pointer text-xs">
+                      <SelectTrigger className="h-7 w-28 cursor-pointer text-sm">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -563,7 +563,7 @@ export function DetailsTab({
                       </SelectContent>
                     </Select>
                   </CodeSetRow>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-sm text-muted-foreground">
                     Set budget for Anthropic/MiniMax/Google, effort for OpenAI.
                     Anthropic honors either.
                   </p>
@@ -595,7 +595,7 @@ export function DetailsTab({
           <UserTokenToggle configId={agentConfig._id} canWrite={canWrite} />
         )}
         <div className="rounded-lg border border-border/70 bg-muted/20 p-3">
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             {publicAccess
               ? "This agent is reachable over HTTP/SSE and WebSocket with the stage's runtime key. Select the agent per request with its Agent ID below."
               : "Secured by default. This agent is not publicly accessible. Reach it through an internal endpoint or a channel webhook, or enable public access above."}
@@ -604,11 +604,11 @@ export function DetailsTab({
 
         {!activeDeployment ? (
           <div className="flex flex-col gap-2 rounded-md border border-dashed border-border/70 bg-muted/40 p-3">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
               <KeyRound className="size-3.5" />
               No runtime key yet
             </span>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Generate the stage&apos;s key to reveal the endpoint URLs.{" "}
               <code>broods deploy</code> also mints it automatically.
             </p>
@@ -627,13 +627,13 @@ export function DetailsTab({
         ) : (
           <div className="flex flex-col gap-2.5">
             {!publicAccess ? (
-              <p className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
+              <p className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-sm text-muted-foreground">
                 Endpoint URLs are hidden while public access is off. Requests to
                 this agent over the public endpoint are refused until you enable
                 public access above.
               </p>
             ) : !coreEndpoint.ok ? (
-              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-sm text-destructive">
                 {coreEndpoint.message}
               </p>
             ) : (
@@ -641,7 +641,7 @@ export function DetailsTab({
                 <div className="flex flex-col gap-1.5">
                   <SectionHeader>Endpoint URL (HTTP/SSE)</SectionHeader>
                   <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                    <code className="flex-1 text-xs text-foreground break-all">
+                    <code className="flex-1 text-sm text-foreground break-all">
                       {endpointUrl}
                     </code>
                     <CopyButton value={endpointUrl} label="endpoint URL" />
@@ -649,12 +649,12 @@ export function DetailsTab({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground">
                     <Wifi className="size-3" />
                     WebSocket URL
                   </span>
                   <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                    <code className="flex-1 text-xs text-foreground break-all">
+                    <code className="flex-1 text-sm text-foreground break-all">
                       {websocketUrl}
                     </code>
                     <CopyButton value={websocketUrl} label="WebSocket URL" />
@@ -667,7 +667,7 @@ export function DetailsTab({
               <div className="flex flex-col gap-1.5">
                 <SectionHeader>Agent ID</SectionHeader>
                 <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                  <code className="flex-1 text-xs text-foreground break-all">
+                  <code className="flex-1 text-sm text-foreground break-all">
                     {agentConfig.agentId}
                   </code>
                   <CopyButton
@@ -675,7 +675,7 @@ export function DetailsTab({
                     label="agent ID"
                   />
                 </div>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-sm text-muted-foreground">
                   Pass this as <code>agentId</code> in the invoke payload.
                 </span>
               </div>
@@ -685,7 +685,7 @@ export function DetailsTab({
               <SectionHeader>Runtime key</SectionHeader>
               {deploymentApiKey && (
                 <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                  <code className="flex-1 text-xs text-foreground break-all">
+                  <code className="flex-1 text-sm text-foreground break-all">
                     {showApiKey ? deploymentApiKey : "\u2022".repeat(20)}
                   </code>
                   <Button
@@ -707,7 +707,7 @@ export function DetailsTab({
                   <CopyButton value={deploymentApiKey} label="runtime key" />
                 </div>
               )}
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {deploymentApiKey
                   ? "Copy it now. "
                   : "One per stage, shared by its agents. "}
@@ -791,14 +791,14 @@ export function DetailsTab({
                 <div className="flex flex-col gap-0.5">
                   <span
                     id={`${fieldId}-output-label`}
-                    className="flex items-center gap-1 text-xs font-medium text-foreground"
+                    className="flex items-center gap-1 text-sm font-medium text-foreground"
                   >
                     Structured output
                     {locked && <CodeSetLock />}
                   </span>
                   <span
                     id={`${fieldId}-output-description`}
-                    className="text-xs text-muted-foreground"
+                    className="text-sm text-muted-foreground"
                   >
                     Import a JSON schema or write one manually
                   </span>
@@ -874,7 +874,7 @@ export function DetailsTab({
                     <p
                       id={`${fieldId}-output-error`}
                       role="alert"
-                      className="text-xs text-destructive"
+                      className="text-sm text-destructive"
                     >
                       {outputSchemaError}
                     </p>
@@ -910,7 +910,7 @@ function ModelKeyHint({
 }): React.JSX.Element {
   if (gap.names.length === 0) {
     return (
-      <p className="text-xs text-warning">
+      <p className="text-sm text-warning">
         The config sets no <code>apiKey</code> for this provider, so the agent
         cannot run.
       </p>
@@ -924,12 +924,12 @@ function ModelKeyHint({
   ));
 
   return gap.scope === "account" ? (
-    <p className="text-xs text-warning">
+    <p className="text-sm text-warning">
       Set {names} as an account env var (<code>PUT /v1/env</code>) before
       running the agent.
     </p>
   ) : (
-    <p className="text-xs text-warning">
+    <p className="text-sm text-warning">
       Set {names} in{" "}
       <Link
         href={variablesHref}
@@ -982,7 +982,7 @@ function UserTokenToggle({
         }}
       />
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}

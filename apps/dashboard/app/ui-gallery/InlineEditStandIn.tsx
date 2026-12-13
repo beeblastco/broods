@@ -109,7 +109,7 @@ export function InlineEditStandIn(): React.JSX.Element {
         <PressLinks />
       </section>
 
-      <ol data-renamed className="font-mono text-2xs text-muted-foreground">
+      <ol data-renamed className="font-mono text-xs text-muted-foreground">
         {renamed.map(({ id, entry }) => (
           <li key={id} data-renamed-entry>
             {entry}
@@ -315,7 +315,7 @@ function PressLinks(): React.JSX.Element {
       >
         Reset
       </Link>
-      <span data-opened className="font-mono text-xs">
+      <span data-opened className="font-mono text-mono">
         {opened ?? "none"}
       </span>
     </nav>

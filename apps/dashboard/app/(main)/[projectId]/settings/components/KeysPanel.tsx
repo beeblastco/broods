@@ -101,7 +101,7 @@ export function KeysPanel({ projectId, stageId }: Props): React.JSX.Element {
   const keys = useQuery(api.apiKeys.listForProject, { projectId: projectId });
 
   if (keys === undefined) {
-    return <p className="text-xs text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   if (keys === null) {
     return <NoPermission permission="keys.read" scope="this project" />;
@@ -165,8 +165,8 @@ function RuntimeKeysTable({
   return (
     <section className="grid gap-2">
       <div>
-        <h2 className="text-sm font-semibold">Runtime keys</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <h2 className="text-base font-semibold">Runtime keys</h2>
+        <p className="mt-0.5 text-sm text-muted-foreground">
           One per stage. Agents and the SDK run with these.
         </p>
       </div>
@@ -309,8 +309,8 @@ function ApiKeysTable({
   return (
     <section className="grid gap-2">
       <div>
-        <h2 className="text-sm font-semibold">API keys</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <h2 className="text-base font-semibold">API keys</h2>
+        <p className="mt-0.5 text-sm text-muted-foreground">
           Made by people, for deploys and integrations. Each reaches one stage.
         </p>
       </div>
@@ -560,7 +560,7 @@ function NewKeyDialog({
             </Select>
           </div>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}
@@ -612,11 +612,11 @@ function RevealedKeyDialog({
     >
       {command && (
         <div className="grid gap-1">
-          <span className="text-xs text-muted-foreground">
+          <span className="text-sm text-muted-foreground">
             Deploy from CI or a shell with it
           </span>
           <div className="flex items-start gap-1">
-            <code className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1 font-mono text-xs break-all">
+            <code className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1 font-mono text-mono break-all">
               {command}
             </code>
             <CopyButton value={command} label="deploy command" />

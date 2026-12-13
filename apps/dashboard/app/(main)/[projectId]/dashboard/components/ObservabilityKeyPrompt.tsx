@@ -20,8 +20,8 @@ export function ObservabilityKeyPrompt({
         <KeyRound className="size-5 text-muted-foreground" />
       </div>
       <div className="flex flex-col gap-1">
-        <p className="text-xs font-medium">Generate a runtime key</p>
-        <p className="max-w-sm text-xs text-muted-foreground">
+        <p className="text-sm font-medium">Generate a runtime key</p>
+        <p className="max-w-sm text-sm text-muted-foreground">
           Logs and traces stream with this stage&apos;s runtime key. Generate
           one to view them.
         </p>
@@ -37,7 +37,7 @@ export function ObservabilityKeyPrompt({
       </Button>
 
       {error ? (
-        <p role="alert" className="max-w-sm text-xs text-destructive">
+        <p role="alert" className="max-w-sm text-sm text-destructive">
           {error}
         </p>
       ) : null}

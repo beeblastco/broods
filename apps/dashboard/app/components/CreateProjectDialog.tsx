@@ -259,7 +259,7 @@ export function CreateProjectDialog({
               />
             )}
             {error ? (
-              <p role="alert" className="text-xs text-destructive">
+              <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
             ) : null}

@@ -26,7 +26,7 @@ export default function ProjectsPage(): React.JSX.Element {
   if (projects === undefined) {
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-xs text-muted-foreground">Loading projects…</p>
+        <p className="text-sm text-muted-foreground">Loading projects…</p>
       </div>
     );
   }
@@ -36,8 +36,10 @@ export default function ProjectsPage(): React.JSX.Element {
       <div className="mx-auto w-full max-w-6xl px-6 pt-6 pb-12">
         <div className="mb-4 flex items-center justify-between gap-4">
           <div>
-            <h1 className="text-sm font-semibold text-foreground">Projects</h1>
-            <p className="mt-0.5 text-xs text-muted-foreground">
+            <h1 className="text-base font-semibold text-foreground">
+              Projects
+            </h1>
+            <p className="mt-0.5 text-sm text-muted-foreground">
               Select a project to open, or create a new one.
             </p>
           </div>
@@ -57,10 +59,10 @@ export default function ProjectsPage(): React.JSX.Element {
           <div className="flex flex-col items-center justify-center gap-4 rounded-lg border border-dashed border-border py-20 text-center">
             <Folder className="size-8 text-muted-foreground" />
             <div className="flex flex-col gap-1">
-              <p className="text-xs font-medium text-foreground">
+              <p className="text-sm font-medium text-foreground">
                 No projects yet
               </p>
-              <p className="max-w-sm text-xs text-muted-foreground">
+              <p className="max-w-sm text-sm text-muted-foreground">
                 A project holds your agents, stages, and project keys.
               </p>
             </div>

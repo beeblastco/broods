@@ -254,7 +254,7 @@ export function CronDialog({
                 Agent
               </Label>
               {agents.length === 0 ? (
-                <p className="text-xs text-destructive">
+                <p className="text-sm text-destructive">
                   No agents available. Create one before scheduling jobs.
                 </p>
               ) : (
@@ -369,7 +369,7 @@ export function CronDialog({
               {showScheduleError && (
                 <p
                   id={`${fieldId}-schedule-error`}
-                  className="text-xs text-destructive"
+                  className="text-sm text-destructive"
                 >
                   Must match cron(...), rate(...), or at(...).
                 </p>
@@ -409,7 +409,7 @@ export function CronDialog({
                 <p
                   id={`${fieldId}-tz-hint`}
                   className={cn(
-                    "text-xs",
+                    "text-sm",
                     showTimezoneError
                       ? "text-destructive"
                       : "text-muted-foreground",
@@ -454,7 +454,7 @@ export function CronDialog({
             </div>
 
             {error && (
-              <p role="alert" className="text-xs text-destructive">
+              <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
             )}

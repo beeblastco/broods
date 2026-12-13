@@ -13,7 +13,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 `bun run check` runs types, then `bun run lint`: oxlint with the root `.oxlintrc.json`, which loads [`@shadcn/lint`](https://github.com/shadcn-ui/lint) for this app. CI runs it in `ci.yaml` (app-surfaces) and `build-dashboard.yaml`. Every `shadcn/*` rule is an error, and each finding names the variant, size, or token to use instead.
 
 - Colors come from tokens in `app/globals.css`, never the Tailwind palette. `success`, `warning`, `info`, `destructive`, `folder`, `run-*` and `canvas-edge`, `canvas-grid`, `canvas-bg` switch between light and dark; `stage-*`, the other `canvas-*`, `usage-*`, `code-*`, `terminal-*` and `brand-*` read the same in both. A new color is a new `--color-*` token.
-- Text below `text-xs` is `text-2xs` (11px) or `text-3xs` (10px). No arbitrary values: add a theme token instead.
+- `text-xs` (12px) is the smallest text. Canvas cards (`components/node`, drop preview, mount labels) keep the old scale, `text-xs` titles over `text-2xs` (11px) and `text-3xs` (10px): their box sizes are fixed by the saved layout. No arbitrary values: add a theme token instead.
 - `style` carries only CSS custom properties that a class reads: `style={{ "--bar-width": `${pct}%` }}` with `w-(--bar-width)`. `global.d.ts` types them.
 - Components own color, spacing and shape; use their props. Button `tone` (`muted`, `muted-destructive`, `destructive`); Button `variant="nav"` with `data-active` for header switchers; SidebarMenuButton and SidebarMenuSubButton `isActive` (sub button `variant="destructive"` for a Danger zone tab) for sidebar sections and tabs; `variant="muted"` on Label, DropdownMenuLabel and ContextMenuLabel; Textarea `variant="code"`; DropdownMenuItem `data-active` for the current item.
 - What a page may still set on a component (the `no-restyle` contracts): layout everywhere; typography on text components (Button, Input, Label, Badge, dialog and menu labels, select parts); `gap` on dialog and sheet titles; `pl` on Input for a leading icon; spacing on DialogContent, DialogHeader and TabsList; color and shape on Skeleton; anything on unstyled primitives (Collapsible parts, triggers, close buttons, ResizablePanel, TabsContent).
@@ -25,17 +25,15 @@ Every text picks a role. The `ui` primitives already carry theirs (Input, Textar
 
 | Role           | Classes                               | Where                                                                                            |
 | -------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Heading        | `text-sm font-semibold`               | page, panel, dialog and auth titles                                                              |
-| Nav            | `text-sm`                             | sidebar, header switchers (Button `variant="nav"`), menus                                        |
-| Content        | `text-xs`                             | body, inputs, table cells, key hints                                                             |
-| Content strong | `text-xs font-medium`                 | labels, buttons, segmented tabs, row titles; table headers and group labels muted, sentence case |
-| Helper         | `text-xs text-muted-foreground`       | descriptions, field errors, success notes                                                        |
-| Meta           | `text-2xs`                            | canvas node status, timestamps, counts, sizes, file paths                                        |
-| Micro          | `text-3xs`                            | badges                                                                                           |
+| Heading        | `text-base font-semibold`             | page, panel, dialog and auth titles                                                              |
+| Content        | `text-sm`                             | body, inputs, table cells, key hints, sidebar, header switchers, menus                           |
+| Content strong | `text-sm font-medium`                 | labels, buttons, segmented tabs, row titles; table headers and group labels muted, sentence case |
+| Helper         | `text-sm text-muted-foreground`       | descriptions, field errors, success notes                                                        |
+| Meta           | `text-xs`                             | canvas node status, timestamps, counts, sizes, file paths, badges                                |
 | Display        | `text-2xl font-semibold tabular-nums` | stat numbers                                                                                     |
-| Code           | `font-mono text-xs`                   | ids, commands, schemas                                                                           |
+| Code           | `font-mono` (`text-mono`, 13px)       | ids, commands, schemas, terminals; `font-mono` alone already sets the size                       |
 
-Exceptions: Reading `text-sm` for the Test tab and Copilot dock chat and the file preview's rendered Markdown; inputs are `text-base` below `md` so mobile browsers do not zoom (never force `text-xs` on an Input or Textarea); the CLI device code (`text-2xl tracking-widest`).
+Body is 14px and nothing is below 12px: people read this all day on laptop screens. Exceptions: inputs are `text-base` below `md` so mobile browsers do not zoom (never force a size on an Input or Textarea); the CLI device code (`text-2xl tracking-widest`).
 
 # Taste
 
@@ -90,3 +88,11 @@ Performance
     - `improved` asks for a re-record, so the next regression is measured from the gain. A regression is fixed or explained in its PR; the allowance is changed in the spec, in a commit that says why, never widened to pass.
   - CI runs them twice. On a pull request, at the end of `app-surfaces` in `ci.yaml`: the standalone build that job just made, served on the runner against the dev backend (`E2E_SERVER_COMMAND` hands Playwright's `webServer` the `server.js`). That run is the `app` project only, and skips tests tagged `@rollout` (they need Convex functions only the merge deploys) and `@post-rollout` (they time the shared dev backend or a CSS transition, and flaked there). The `local-stack` job runs the `perf` project and the `@rollout` tests on the stack, which deploys the PR's own Convex. So the cold render budget (`PAGE_RENDER_BUDGET_MS`) and the collapsed-sidebar hover are checked only after a rollout. After each rollout, `e2e-dashboard.yaml` runs every spec against the deployment. The pull request path needs, in the GitHub `development` environment: secrets `DASHBOARD_E2E_EMAIL`, `DASHBOARD_E2E_PASSWORD`, `WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, `WORKOS_COOKIE_PASSWORD`; the existing var `NEXT_PUBLIC_CONVEX_URL`; and `http://localhost:3000/auth/callback` allowed as a redirect URI on the WorkOS app. `production` needs the two login secrets and `DASHBOARD_E2E_PROJECT_ID`, for the same user made in the production WorkOS environment, and that email on the Radar allow list (Radar > Restrictions): production AuthKit shows CI runners a bot check the probe cannot pass. `scripts/setup-dashboard-e2e.sh` at the repo root walks through creating the probe user and writing all of it.
   - The probe user is `cloud-agent@beeblast.co`, in both WorkOS environments (Staging for dev, Production for prod); it replaced `e2e-probe@beeblast.co`. Its staging login is saved as `E2E_EMAIL` / `E2E_PASSWORD` in the main checkout's `apps/dashboard/.env.local`. Production has its own password, only in the `production` secret: cloud sessions get the staging one and must not sign in to prod. A worktree has no `.env.local`: copy it from the main checkout, then `bun --env-file=.env.local x playwright test --project=setup` signs in and every signed-in suite can run. Nobody needs to know the staging password: `bun run probe:rotate` sets a new one on the Staging user, in `.env.local` and in the `development` secrets, then rerun `scripts/cloud-setup.sh` for cloud sessions. Never reset a probe password by hand without also running `gh secret set DASHBOARD_E2E_PASSWORD` for that environment (`--env development` or `--env production`): CI signs in as the same user, and every PR's `app-surfaces` fails until the secret matches. CI pins its project with the `DASHBOARD_E2E_PROJECT_ID` variable (a Convex document id, not a name), and a spec must not assume the home route opens that one: home opens the most recently updated project.
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

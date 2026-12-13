@@ -93,7 +93,7 @@ export function BranchEditor({
         />
       </CodeSetRow>
       {error && (
-        <p id={errorId} role="alert" className="text-xs text-destructive">
+        <p id={errorId} role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
@@ -110,7 +110,7 @@ export function BranchEditor({
           </Button>
         )}
         {saved && (
-          <span className="flex items-center gap-1 text-xs text-success">
+          <span className="flex items-center gap-1 text-sm text-success">
             <Check className="size-3" /> Saved
           </span>
         )}

@@ -150,7 +150,7 @@ export function SandboxPolicyTable({
           noun={["instance", "instances"]}
         />
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">{note}</p>
+      <p className="mt-2 text-sm text-muted-foreground">{note}</p>
     </div>
   );
 }

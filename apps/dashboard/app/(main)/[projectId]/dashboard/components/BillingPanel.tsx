@@ -212,7 +212,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
           }
         />
         {actionError && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {actionError}
           </p>
         )}
@@ -299,7 +299,7 @@ function PlanTable({
           </TableBody>
         </Table>
       </div>
-      <div className="grid divide-y divide-border text-xs sm:hidden">
+      <div className="grid divide-y divide-border text-sm sm:hidden">
         {PLANS.map((plan) => (
           <div key={plan}>
             <h3 className="px-2 py-2.5 font-medium">
@@ -475,10 +475,10 @@ function YourSeat({ seats }: { seats: OrgSeats }): React.JSX.Element {
   return (
     <Section title="Your seat">
       <div className="grid gap-0.5 rounded-lg border border-border bg-card px-4 py-3">
-        <span className="text-sm font-semibold text-foreground">
+        <span className="text-base font-semibold text-foreground">
           Developer seat in {seats.org.name}
         </span>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {paidBy} {own}
         </p>
       </div>
@@ -548,7 +548,7 @@ function ClosestCap({
       {budget && used != null && (
         <span
           className={cn(
-            "text-xs tabular-nums",
+            "text-sm tabular-nums",
             BUDGET_LEVEL_TEXT[budget.level],
           )}
         >
@@ -613,7 +613,7 @@ function NoticeBar({
         notice.tone === "info" && "border-info/40 bg-info/5",
       )}
     >
-      <p className="text-xs text-foreground">{notice.text}</p>
+      <p className="text-sm text-foreground">{notice.text}</p>
       {notice.action && actionable && (
         <Button
           size="sm"

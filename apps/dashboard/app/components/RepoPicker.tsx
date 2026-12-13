@@ -113,11 +113,11 @@ export function RepoPicker({
   }
 
   if (status === undefined) {
-    return <p className="text-xs text-muted-foreground">Loading...</p>;
+    return <p className="text-sm text-muted-foreground">Loading...</p>;
   }
   if (!canLink) {
     return (
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Linking a repo needs the keys:write permission on this project.
       </p>
     );
@@ -125,7 +125,7 @@ export function RepoPicker({
   if (installationCount === 0) {
     return (
       <div className="grid gap-2">
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Connect a GitHub account to import its repos.
         </p>
         <ConnectGitHubButton disabled={!status.canConnect} />
@@ -172,7 +172,7 @@ export function RepoPicker({
         </Select>
       </div>
       {picked && roots === null && !error && (
-        <p className="text-xs text-muted-foreground">Scanning for broods/...</p>
+        <p className="text-sm text-muted-foreground">Scanning for broods/...</p>
       )}
       {roots !== null && (
         <RootField value={value} roots={roots} onChange={onChange} />
@@ -183,7 +183,7 @@ export function RepoPicker({
       />
       {status.canConnect && <ConnectGitHubButton label="Add GitHub account" />}
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
@@ -228,12 +228,12 @@ export function ConnectGitHubButton({
         {label}
       </Button>
       {disabled && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Ask an org admin to connect GitHub.
         </p>
       )}
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
@@ -250,7 +250,7 @@ function RepoAccess({
   webUrl: string;
 }): React.JSX.Element {
   return (
-    <p className="text-xs text-muted-foreground">
+    <p className="text-sm text-muted-foreground">
       Repo missing? Choose which repos Broods can reach on GitHub:{" "}
       {installations.map((installation, index) => (
         <span key={installation.installationId}>
@@ -285,7 +285,7 @@ function RootField({
 }): React.JSX.Element | null {
   if (roots.length === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         No broods/ folder on its default branch. Add one and pick the repo
         again, or start with New repo.
       </p>
@@ -294,7 +294,7 @@ function RootField({
   if (!value) return null;
   if (roots.length === 1) {
     return (
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Found broods/ in {roots[0]?.rootDirectory || "the repo root"}.
       </p>
     );

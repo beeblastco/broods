@@ -48,7 +48,7 @@ export function DataTable({
 }: ComponentProps<"table">): React.JSX.Element {
   return (
     <table
-      className={cn("w-full text-xs whitespace-nowrap", className)}
+      className={cn("w-full text-sm whitespace-nowrap", className)}
       {...props}
     />
   );
@@ -281,7 +281,7 @@ export function DataTableSub({
 }: ComponentProps<"div">): React.JSX.Element {
   return (
     <div
-      className={cn("truncate text-2xs text-muted-foreground", className)}
+      className={cn("truncate text-xs text-muted-foreground", className)}
       {...props}
     />
   );
@@ -306,7 +306,7 @@ export function DataTableFooter({
       : total.toLocaleString();
 
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-3 py-1.5 text-2xs text-muted-foreground tabular-nums">
+    <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-3 py-1.5 text-xs text-muted-foreground tabular-nums">
       <span>
         {count} {total === 1 ? noun[0] : noun[1]}
         {detail}

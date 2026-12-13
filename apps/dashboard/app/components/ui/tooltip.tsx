@@ -58,7 +58,7 @@ function TooltipContent({
           data-slot="tooltip-content"
           // Pretty, not balanced: balance keeps the box at its cap width.
           className={cn(
-            "bg-foreground text-background w-fit origin-(--transform-origin) rounded-md px-2 py-1 text-xs text-pretty motion-pop duration-fast data-instant:duration-0",
+            "bg-foreground text-background w-fit origin-(--transform-origin) rounded-md px-2 py-1 text-sm text-pretty motion-pop duration-fast data-instant:duration-0",
             className,
           )}
           {...props}

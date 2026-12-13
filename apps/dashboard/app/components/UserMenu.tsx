@@ -143,7 +143,7 @@ export function UserMenu(): React.JSX.Element | null {
               <span className="truncate font-medium" data-private="">
                 {name}
               </span>
-              <span className="truncate text-xs text-muted-foreground">
+              <span className="truncate text-sm text-muted-foreground">
                 {PLAN_CONFIGS[plan].label} plan
               </span>
             </div>
@@ -162,7 +162,7 @@ export function UserMenu(): React.JSX.Element | null {
                     <Private>{name}</Private>
                   </p>
                   {email && (
-                    <p className="text-xs leading-none text-muted-foreground">
+                    <p className="text-sm leading-none text-muted-foreground">
                       <Private>{email}</Private>
                     </p>
                   )}

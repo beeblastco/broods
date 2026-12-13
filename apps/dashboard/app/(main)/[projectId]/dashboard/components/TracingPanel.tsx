@@ -1064,14 +1064,14 @@ export function TracingPanel({
         </Button>
       )}
       {error && history === "failed" && entries.length > 0 && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
 
       <div aria-live="polite" className="shrink-0">
         {missingTrace && (
-          <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-xs text-destructive">
+          <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-destructive">
             <span className="min-w-0 flex-1 font-mono wrap-anywhere">
               Trace {missingTrace} is not available
               {error ? `: ${error}` : " in this stage's history."}
@@ -2145,7 +2145,7 @@ function NoteRow({
       onClick={onClick}
     >
       <FoldTrigger isOpen={isOpen} onToggle={onToggle}>
-        <TraceLine size="xs">
+        <TraceLine>
           <TraceIcon>
             <Icon />
           </TraceIcon>
@@ -2239,7 +2239,7 @@ function PayloadRow({
 }: Omit<React.ComponentProps<typeof WideRow>, "onClick">): React.JSX.Element {
   return (
     <WideRow {...row}>
-      <div className="ml-2 grid min-w-0 gap-2 border-l pr-1 pl-4 text-xs leading-relaxed text-muted-foreground">
+      <div className="ml-2 grid min-w-0 gap-2 border-l pr-1 pl-4 text-sm leading-relaxed text-muted-foreground">
         {children}
       </div>
     </WideRow>
@@ -2255,7 +2255,7 @@ function PayloadText({
 }): React.JSX.Element {
   return (
     <div className="grid min-w-0 gap-1">
-      <span className="flex items-center gap-2 text-2xs text-muted-foreground">
+      <span className="flex items-center gap-2 text-xs text-muted-foreground">
         {label}
         <span className="font-mono tabular-nums">
           {formatNumber(value.length)} chars
@@ -2330,7 +2330,7 @@ function SpanDetails({
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <SpanTimings span={span} />
       {span.error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {span.error}
         </div>
       )}
@@ -2378,7 +2378,7 @@ function PhaseLine({
     numericAttribute(span, "compaction.message_count");
   const tokens = spanTokens(span);
   const line = (
-    <TraceLine size="xs">
+    <TraceLine>
       <TraceIcon>
         <Icon />
       </TraceIcon>
@@ -2471,7 +2471,7 @@ function StepLine({
   const tokens = spanTokens(span);
 
   return (
-    <TraceLine size="xs">
+    <TraceLine>
       <TraceTitle strong>{name}</TraceTitle>
       {cost !== undefined && tokens !== undefined && (
         <TraceDescription>{cost}</TraceDescription>
@@ -2519,7 +2519,7 @@ function SubagentLine({
       title="Open the subagent's run"
       className="max-w-full cursor-pointer"
     >
-      <TraceLine size="xs">
+      <TraceLine>
         <TraceIcon>
           <DitherAvatarSVG seed={name} size={16} />
         </TraceIcon>
@@ -2548,10 +2548,7 @@ function ToolLine({
 
   return (
     <FoldTrigger isOpen={isOpen} onToggle={onToggle}>
-      <TraceLine
-        size="xs"
-        status={span.status === "error" ? "error" : undefined}
-      >
+      <TraceLine status={span.status === "error" ? "error" : undefined}>
         <TraceIcon>
           <Icon />
         </TraceIcon>
@@ -2728,7 +2725,7 @@ function SpanTimings({
   const historyRows = numericAttribute(span, "prepare.history_rows");
   if (historyRows !== undefined) {
     return (
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
         {PREPARE_TIMINGS.map(({ key, label }) => (
           <TimingChip
             key={key}
@@ -2754,7 +2751,7 @@ function SpanTimings({
   const toolInputMs = numericAttribute(span, "model.tool_input_stream_ms") ?? 0;
 
   return (
-    <div className="grid gap-1.5 text-xs text-muted-foreground">
+    <div className="grid gap-1.5 text-sm text-muted-foreground">
       {/* "streaming" is token generation only; tool execution is "tool wait". */}
       <div className="flex flex-wrap gap-x-4 gap-y-1">
         <TimingChip label="first token" ms={ttftMs} />
@@ -2851,7 +2848,7 @@ function TaskListPane({
             return rail ? (
               <span
                 key={tab.label}
-                className="flex gap-1 px-2 text-xs font-medium"
+                className="flex gap-1 px-2 text-sm font-medium"
               >
                 {tab.label} {count}
               </span>
@@ -2872,7 +2869,7 @@ function TaskListPane({
             );
           })}
           {rail && !STATUS_TABS.some((tab) => tab.status === statusFilter) && (
-            <span className="px-2 text-xs font-medium">Filtered</span>
+            <span className="px-2 text-sm font-medium">Filtered</span>
           )}
         </div>
         {rows.length > 0 && <TaskListFold rail={rail} onToggle={onFold} />}
@@ -2898,7 +2895,7 @@ function TaskListPane({
         />
       ))}
       {rows.length === 0 && (
-        <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+        <p className="px-3 py-8 text-center text-sm text-muted-foreground">
           {emptyMessage}
         </p>
       )}
@@ -2939,7 +2936,7 @@ const TaskListRow = memo(function TaskListRow({
   return (
     <div
       className={cn(
-        "flex h-7.5 items-center border-b border-border/40 text-xs transition-colors",
+        "flex h-7.5 items-center border-b border-border/40 text-sm transition-colors",
         isSelected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
@@ -3003,7 +3000,7 @@ const TaskListRow = memo(function TaskListRow({
           aria-label={`${stackOpen ? "Hide" : "Show"} subagents (${subagents.length})`}
           title={subagents.join(", ")}
           className={cn(
-            "h-full w-6 shrink-0 cursor-pointer text-3xs tabular-nums transition-colors hover:text-foreground",
+            "h-full w-6 shrink-0 cursor-pointer text-xs tabular-nums transition-colors hover:text-foreground",
             stackOpen ? "text-foreground" : "text-muted-foreground",
           )}
         >
@@ -3082,7 +3079,7 @@ function TaskWaterfall({
 
   return (
     <>
-      <div className="flex min-h-9.5 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1 text-xs">
+      <div className="flex min-h-9.5 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1 text-sm">
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           {ancestors.map((ancestor) => (
             <span
@@ -3198,7 +3195,7 @@ function TaskWaterfall({
             className="@container relative min-w-xl"
             style={{ "--timeline-width": TIMELINE_WIDTH }}
           >
-            <table className="w-full table-fixed text-xs">
+            <table className="w-full table-fixed text-sm">
               <colgroup>
                 <col className="w-22" />
                 <col />

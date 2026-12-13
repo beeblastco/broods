@@ -92,7 +92,7 @@ function SourcePickerDialog<K extends string>({
       <DialogContent className="sm:max-w-xs gap-0 p-1">
         <DialogHeader className="px-3 pb-1 pt-3">
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className="text-xs">
+          <DialogDescription className="text-sm">
             {description}
           </DialogDescription>
         </DialogHeader>

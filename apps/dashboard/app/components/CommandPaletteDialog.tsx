@@ -116,7 +116,7 @@ export function CommandPaletteDialog({
               >
                 <span className="truncate">{item.title}</span>
                 {item.detail && (
-                  <span className="ml-auto pl-2 text-2xs text-muted-foreground">
+                  <span className="ml-auto pl-2 text-xs text-muted-foreground">
                     {item.detail}
                   </span>
                 )}

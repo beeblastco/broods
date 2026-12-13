@@ -31,7 +31,7 @@ export function ShortcutOverlay(): React.JSX.Element {
         <div className="grid grid-cols-2 gap-x-8 gap-y-5">
           {SHORTCUT_SCOPES.map((scope) => (
             <section key={scope} className="flex flex-col gap-1">
-              <h3 className="text-xs font-medium text-muted-foreground">
+              <h3 className="text-sm font-medium text-muted-foreground">
                 {scopeTitle(scope)}
               </h3>
               {SHORTCUTS.filter((shortcut) => shortcut.scope === scope).map(
@@ -44,7 +44,7 @@ export function ShortcutOverlay(): React.JSX.Element {
                       data-shortcut-row={shortcut.id}
                       data-live={isLive}
                       className={cn(
-                        "flex items-center gap-3 text-xs",
+                        "flex items-center gap-3 text-sm",
                         isLive ? "text-foreground" : "text-muted-foreground",
                       )}
                     >
@@ -62,7 +62,7 @@ export function ShortcutOverlay(): React.JSX.Element {
           ))}
         </div>
 
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Dimmed rows belong to a surface that is not open right now.
         </p>
       </DialogContent>

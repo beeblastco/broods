@@ -41,7 +41,7 @@ export function TestTab({
   if (!activeDeployment) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           No runtime key for this stage yet. Generate one in Details to test
           this agent.
         </p>
@@ -51,7 +51,7 @@ export function TestTab({
   if (!agentId) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Save this agent before testing it.
         </p>
       </div>
@@ -60,7 +60,7 @@ export function TestTab({
   if (!deploymentApiKey) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Loading the encrypted runtime key…
         </p>
       </div>
@@ -194,7 +194,7 @@ const ChatWindow = memo(function ChatWindow({
         className="flex-1 overflow-y-auto p-4 space-y-4"
       >
         {messages.length === 0 && (
-          <p className="text-center text-xs text-muted-foreground pt-8">
+          <p className="text-center text-sm text-muted-foreground pt-8">
             Send a message to test the agent.
           </p>
         )}
@@ -223,7 +223,7 @@ const ChatWindow = memo(function ChatWindow({
           <QuestionCard prompts={pendingQuestions} onAnswer={answerQuestions} />
         )}
         {error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {error.message}
           </p>
         )}
@@ -305,7 +305,7 @@ function AgentAvatar({
       style={{ "--avatar-color": color ?? "var(--color-canvas-agent)" }}
     >
       {label && (
-        <span className="text-3xs font-semibold leading-none text-white">
+        <span className="text-xs font-semibold leading-none text-white">
           {label}
         </span>
       )}
@@ -353,7 +353,7 @@ const MessageBubble = memo(function MessageBubble({
       <AgentAvatar color={avatarColor} label={avatarLabel} />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         {subagentSpeaker && (
-          <p className="text-xs font-medium text-muted-foreground">
+          <p className="text-sm font-medium text-muted-foreground">
             Subagent {subagentSpeaker.agentName}
           </p>
         )}
@@ -376,7 +376,7 @@ const MessageBubble = memo(function MessageBubble({
           <Link
             href={traceHref}
             prefetch={false}
-            className="w-fit cursor-pointer text-xs text-muted-foreground hover:text-foreground hover:underline"
+            className="w-fit cursor-pointer text-sm text-muted-foreground hover:text-foreground hover:underline"
           >
             Open trace
           </Link>

@@ -64,10 +64,12 @@
 
 /* Tokens that read the same in light and dark. */
 @theme {
-  /* Dense panels sit below text-xs. No line-height token, so the text keeps its parent's. */
+  /* Mono reads a step larger than sans, so code and terminals sit one below text-sm. */
+  --text-mono: 0.8125rem;
+  --text-mono--line-height: 1.25rem;
+  /* Canvas cards only: their box sizes are fixed by the saved layout, so their text cannot grow. */
   --text-2xs: 0.6875rem;
   --text-3xs: 0.625rem;
-  --text-terminal: 0.8125rem;
 
   --color-stage-development: oklch(0.696 0.17 162.48);
   --color-stage-production: oklch(0.606 0.25 292.717);
@@ -390,6 +392,11 @@ body {
 
   body {
     @apply bg-background text-foreground;
+  }
+
+  /* Code is one size everywhere; a size utility on the same element still wins. */
+  .font-mono {
+    font-size: var(--text-mono);
   }
 
   /* Chrome, not content. A press that started in the gap beside a tab or a

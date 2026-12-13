@@ -118,15 +118,15 @@ export function PoliciesPanel({
   }
 
   if (policies === undefined && stageId) {
-    return <p className="text-xs text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   const total = policies?.length ?? 0;
 
   return (
     <section className="grid gap-2">
       <div>
-        <h2 className="text-sm font-semibold">Policies</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <h2 className="text-base font-semibold">Policies</h2>
+        <p className="mt-0.5 text-sm text-muted-foreground">
           Reusable runtime authorization policies for agents.
         </p>
       </div>
@@ -170,7 +170,7 @@ export function PoliciesPanel({
                   <span className="inline-flex items-center gap-1.5">
                     {policy.name}
                     {policy.managedBy === "cli" && (
-                      <span className="rounded border border-border px-1 text-3xs text-muted-foreground">
+                      <span className="rounded border border-border px-1 text-xs text-muted-foreground">
                         CLI
                       </span>
                     )}
@@ -367,7 +367,7 @@ function PolicyDialog({
             />
           </div>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}

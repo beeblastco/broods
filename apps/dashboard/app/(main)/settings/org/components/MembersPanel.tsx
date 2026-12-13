@@ -162,7 +162,7 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
   useShortcut("table.create", () => canChange && setInviting(true));
 
   if (members === undefined) {
-    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -369,7 +369,7 @@ function MemberPanel({
     >
       <DetailRows rows={facts} />
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
@@ -440,7 +440,7 @@ function PendingInvitations({
 
   return (
     <>
-      <h3 className="flex items-center gap-2 border-t border-border px-3 pt-2.5 pb-1.5 text-xs font-medium">
+      <h3 className="flex items-center gap-2 border-t border-border px-3 pt-2.5 pb-1.5 text-sm font-medium">
         Pending invitations
         <span className="text-muted-foreground">{invitations.length}</span>
       </h3>
@@ -617,7 +617,7 @@ function RoleItem({
       <span className="flex min-w-0 flex-col">
         <span className="truncate">{option.label}</span>
         {option.description && (
-          <span className="truncate text-2xs text-muted-foreground">
+          <span className="truncate text-xs text-muted-foreground">
             {option.description}
           </span>
         )}
@@ -744,7 +744,7 @@ function InviteDialog({
             <SeatNotice seats={seats} step={step} />
           )}
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}
@@ -804,7 +804,7 @@ function SeatNotice({
 }): React.JSX.Element {
   return (
     <div
-      className="grid gap-1 rounded-md bg-muted px-3 py-2.5 text-xs"
+      className="grid gap-1 rounded-md bg-muted px-3 py-2.5 text-sm"
       data-testid="invite-seat-notice"
     >
       <p className="font-medium text-foreground">

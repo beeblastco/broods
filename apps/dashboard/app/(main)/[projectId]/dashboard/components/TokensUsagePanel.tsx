@@ -365,7 +365,7 @@ export function TokensUsagePanel({
     <div className="grid gap-8">
       <AllowanceUsage view={{ scope: "project", projectId: projectId }} />
       <section className="@container grid gap-4">
-        <h2 className="text-sm font-semibold text-foreground">Tokens</h2>
+        <h2 className="text-base font-semibold text-foreground">Tokens</h2>
         <UsageToolbar
           range={range}
           onRangeChange={(id) => void setView({ range: id, bin: null })}
@@ -454,7 +454,7 @@ function ModelMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs">
+      <DropdownMenuTrigger className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-sm">
         <span className="flex gap-0.5">
           {shown.map((key) => (
             <span
@@ -667,7 +667,7 @@ function UsageStats({
             key={column.label}
             className="grid min-w-0 gap-1 border-border px-4 py-3 @2xl:border-l @2xl:first:border-l-0"
           >
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
               {column.label}
               {column.help && <HelpMark text={column.help} />}
             </div>
@@ -679,7 +679,7 @@ function UsageStats({
               selected={selected}
               color={column.color}
             />
-            <div className="truncate text-2xs text-muted-foreground">
+            <div className="truncate text-xs text-muted-foreground">
               {column.detail}
             </div>
           </div>
@@ -700,7 +700,7 @@ function UsageStats({
             >
               <div
                 className={cn(
-                  "flex items-center gap-2 text-xs",
+                  "flex items-center gap-2 text-sm",
                   active ? "text-foreground" : "text-muted-foreground",
                 )}
               >
@@ -722,7 +722,7 @@ function UsageStats({
                   selected={selected}
                   color={series.color}
                 />
-                <div className="truncate text-2xs text-muted-foreground">
+                <div className="truncate text-xs text-muted-foreground">
                   {column.detail}
                 </div>
               </button>
@@ -762,7 +762,7 @@ function UsageToolbar({
         <button
           type="button"
           onClick={onClearSelection}
-          className="cursor-pointer rounded-md border border-border px-2.5 py-1 text-xs tabular-nums"
+          className="cursor-pointer rounded-md border border-border px-2.5 py-1 text-sm tabular-nums"
         >
           {formatBucketLabel(selectedStart, binSeconds, true)}{" "}
           <span className="text-muted-foreground">✕</span>

@@ -85,7 +85,7 @@ export function UsageTraceRail({
     <Rail>
       <div className="sticky top-0 z-10 grid gap-2 border-b border-border bg-card px-3 py-2">
         <div className="flex min-w-0 items-center justify-between gap-2">
-          <span className="truncate text-xs font-medium tabular-nums">
+          <span className="truncate text-sm font-medium tabular-nums">
             {formatBucketLabel(bin.startMs, bin.binSeconds, true)}
             {result
               ? needle
@@ -115,12 +115,12 @@ export function UsageTraceRail({
         </div>
       </div>
       {result === undefined && (
-        <p className="px-4 py-10 text-center text-xs text-muted-foreground">
+        <p className="px-4 py-10 text-center text-sm text-muted-foreground">
           Loading traces…
         </p>
       )}
       {result && shown.length === 0 && (
-        <p className="px-4 py-10 text-center text-xs text-muted-foreground">
+        <p className="px-4 py-10 text-center text-sm text-muted-foreground">
           {needle ? "No traces match." : "No traces listed for this time."}
         </p>
       )}
@@ -136,7 +136,7 @@ export function UsageTraceRail({
         />
       ))}
       {result?.truncated && (
-        <p className="px-3 py-2 text-xs text-muted-foreground">
+        <p className="px-3 py-2 text-sm text-muted-foreground">
           Some tasks in this bin are not listed.
         </p>
       )}
@@ -172,7 +172,7 @@ function UsageTraceRow({
           <span className="font-medium">{formatNumber(totalTokens)}</span>
         </span>
       </span>
-      <span className="flex min-w-0 items-baseline justify-between gap-3 text-2xs text-muted-foreground">
+      <span className="flex min-w-0 items-baseline justify-between gap-3 text-xs text-muted-foreground">
         <span className={cn("min-w-0 truncate font-mono", href && "text-info")}>
           {traceId}
         </span>
@@ -183,7 +183,7 @@ function UsageTraceRow({
     </>
   );
   const rowClass =
-    "grid min-w-0 gap-0.5 border-b border-border px-3 py-2 text-xs";
+    "grid min-w-0 gap-0.5 border-b border-border px-3 py-2 text-sm";
 
   return href ? (
     <Link

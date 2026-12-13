@@ -181,7 +181,7 @@ export function CreateAgentConfigDialog({
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {keyVariable ? (
                   <>
                     Reads its key from the stage variable{" "}
@@ -232,7 +232,7 @@ export function CreateAgentConfigDialog({
                 />
               </div>
             )}
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Agents are private by default. Enable public access later in the
               Details tab when you are ready to deploy.
             </p>
@@ -255,7 +255,7 @@ export function CreateAgentConfigDialog({
               />
             </div>
             {error ? (
-              <p role="alert" className="text-xs text-destructive">
+              <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
             ) : null}

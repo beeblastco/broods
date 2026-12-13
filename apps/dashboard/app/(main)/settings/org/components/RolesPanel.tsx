@@ -100,7 +100,7 @@ export function RolesPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (roles === undefined || policies === undefined) {
-    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -276,13 +276,13 @@ function RolePanel({
     >
       <DetailRows rows={facts} />
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-xs font-medium text-muted-foreground">Policies</h4>
+        <h4 className="text-sm font-medium text-muted-foreground">Policies</h4>
         {editable && (
           <AttachPolicy
             policies={policies}
@@ -292,11 +292,11 @@ function RolePanel({
         )}
       </div>
       {role.kind === "built-in" ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           A built-in role holds every permission of its tier.
         </p>
       ) : attached.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {policies.length === 0 ? (
             <>
               No policies in the organization yet. Make one under{" "}
@@ -348,10 +348,10 @@ function RolePanel({
         </DataTable>
       )}
 
-      <h4 className="mt-5 mb-1.5 text-xs font-medium text-muted-foreground">
+      <h4 className="mt-5 mb-1.5 text-sm font-medium text-muted-foreground">
         Pages
       </h4>
-      <p className="mb-1.5 text-xs text-muted-foreground">
+      <p className="mb-1.5 text-sm text-muted-foreground">
         What a member with this role may do in the dashboard.
       </p>
       <DataTable>
@@ -520,7 +520,7 @@ function RoleDialog({
           <div className="grid gap-1">
             <Label variant="muted">Policies</Label>
             {policies.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 No policies yet. Make one under{" "}
                 <PageLink href="/settings/org?tab=policies">Policies</PageLink>{" "}
                 first.
@@ -530,7 +530,7 @@ function RoleDialog({
                 {policies.map((policy) => (
                   <label
                     key={policy._id}
-                    className="flex cursor-pointer items-center justify-between gap-2 text-xs"
+                    className="flex cursor-pointer items-center justify-between gap-2 text-sm"
                   >
                     <span>
                       {policy.name}
@@ -556,7 +556,7 @@ function RoleDialog({
             )}
           </div>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}

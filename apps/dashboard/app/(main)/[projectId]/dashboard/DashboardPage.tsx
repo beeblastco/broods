@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "@/app/components/EmptyState";
 import { lazyComponent } from "@/app/components/LazyComponent";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
 import { useStage } from "@/app/hooks/useStage";
@@ -28,13 +29,13 @@ import { toErrorMessage } from "@/app/lib/errors";
 function ObservabilityLoading(): React.JSX.Element {
   return (
     <div className="flex h-full min-h-64 items-center justify-center">
-      <p className="text-xs text-muted-foreground">Loading…</p>
+      <p className="text-sm text-muted-foreground">Loading…</p>
     </div>
   );
 }
 
 function ColumnLoading(): React.JSX.Element {
-  return <p className="text-xs text-muted-foreground">Loading…</p>;
+  return <p className="text-sm text-muted-foreground">Loading…</p>;
 }
 
 const TracingPanel = lazyComponent(loadTracingPanel, ObservabilityLoading);
@@ -146,7 +147,7 @@ export function DashboardPage(): React.JSX.Element {
   if (project === null) {
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-xs text-muted-foreground">Project not found.</p>
+        <p className="text-sm text-muted-foreground">Project not found.</p>
       </div>
     );
   }
@@ -154,7 +155,7 @@ export function DashboardPage(): React.JSX.Element {
   const isObservabilityTab =
     activeTab === "monitoring" || activeTab === "tracing";
   const contentMaxWidth =
-    activeTab === "billing" || activeTab === "api-key"
+    activeTab === "billing"
       ? "max-w-2xl"
       : isObservabilityTab
         ? "max-w-none"
@@ -222,9 +223,10 @@ export function DashboardPage(): React.JSX.Element {
         ) : activeStageId && revealedKey === undefined ? (
           <ColumnLoading />
         ) : observabilityApiKey ? (
-          <p className="text-xs text-muted-foreground">
-            Only an org admin can reveal the runtime key.
-          </p>
+          <EmptyState
+            title="No permission"
+            detail="Only an org admin can reveal the runtime key."
+          />
         ) : (
           observabilityFallback
         );

@@ -124,7 +124,7 @@ export function OrgPoliciesPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (policies === undefined) {
-    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -281,18 +281,18 @@ function PolicyPanel({
     >
       <DetailRows rows={facts} />
       {policy.managedBy === "cli" && (
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-2 text-sm text-muted-foreground">
           Managed by code. Change it in the project and deploy.
         </p>
       )}
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-xs font-medium text-muted-foreground">Rules</h4>
+        <h4 className="text-sm font-medium text-muted-foreground">Rules</h4>
         {editable && (
           <Button
             variant="outline"
@@ -306,7 +306,7 @@ function PolicyPanel({
         )}
       </div>
       {policy.rules.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           No rules yet. A rule is one permission in one scope.
         </p>
       ) : (
@@ -471,7 +471,7 @@ function PolicyDialog({
             </Select>
           </div>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}
@@ -590,7 +590,7 @@ function AddRuleDialog({
                   <SelectItem
                     key={item.value}
                     value={item.value}
-                    className="cursor-pointer font-mono text-xs"
+                    className="cursor-pointer font-mono text-mono"
                   >
                     {item.label}
                   </SelectItem>
@@ -707,13 +707,13 @@ function AddRuleDialog({
                 className="font-mono"
               />
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Attributes available: agent.public, agent.name, stage.kind,
               sandbox.provider.
             </p>
           </div>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}

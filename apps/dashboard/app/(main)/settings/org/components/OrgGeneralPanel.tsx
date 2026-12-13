@@ -83,16 +83,16 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
               </Button>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Slug: <code className="font-mono">{org.slug}</code>
           </p>
           {saveError && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {saveError}
             </p>
           )}
           {saveNotice && (
-            <p className="text-xs text-muted-foreground">{saveNotice}</p>
+            <p className="text-sm text-muted-foreground">{saveNotice}</p>
           )}
         </div>
 

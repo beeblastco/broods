@@ -189,14 +189,14 @@ export function WebhooksPanel({
   }
 
   if (agents === undefined && stageId) {
-    return <p className="text-xs text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
     <section className="grid gap-2">
       <div>
-        <h2 className="text-sm font-semibold">Webhooks</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <h2 className="text-base font-semibold">Webhooks</h2>
+        <p className="mt-0.5 text-sm text-muted-foreground">
           Outbound events delivered to your services. Webhooks defined in the
           SDK read their URL and secret from environment variables.
         </p>
@@ -284,7 +284,7 @@ export function WebhooksPanel({
                       )
                     }
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
+                      "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-sm font-medium transition-colors",
                       canWrite ? "cursor-pointer" : "cursor-not-allowed",
                       webhook.enabled
                         ? "bg-success/15 text-success hover:bg-success/25"
@@ -365,7 +365,7 @@ export function WebhooksPanel({
       </div>
       {/* The pill flips optimistically and snaps back on rejection; this says why. */}
       {toggleError && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {toggleError}
         </p>
       )}
@@ -454,7 +454,7 @@ function AddWebhookDialog({
             <Label
               htmlFor={`${fieldId}-agent`}
               variant="muted"
-              className="text-xs"
+              className="text-sm"
             >
               Agent
             </Label>
@@ -494,7 +494,7 @@ function AddWebhookDialog({
             <Label
               htmlFor={`${fieldId}-url`}
               variant="muted"
-              className="text-xs"
+              className="text-sm"
             >
               Webhook URL{" "}
               <span aria-hidden="true" className="text-destructive">
@@ -514,7 +514,7 @@ function AddWebhookDialog({
             <Label
               htmlFor={`${fieldId}-secret`}
               variant="muted"
-              className="text-xs"
+              className="text-sm"
             >
               Signing secret{" "}
               <span aria-hidden="true" className="text-destructive">
@@ -535,7 +535,7 @@ function AddWebhookDialog({
             <Label
               htmlFor={`${fieldId}-events`}
               variant="muted"
-              className="text-xs"
+              className="text-sm"
             >
               Events
             </Label>
@@ -547,7 +547,7 @@ function AddWebhookDialog({
             />
           </div>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}

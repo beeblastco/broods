@@ -38,7 +38,7 @@ export function DockApplyBar(): React.JSX.Element | null {
       data-apply-bar={apply.phase}
       aria-label="Proposed change"
       aria-live="off"
-      className="pointer-events-auto w-full max-w-lg rounded-md border border-border bg-card text-xs text-card-foreground shadow-sm"
+      className="pointer-events-auto w-full max-w-lg rounded-md border border-border bg-card text-sm text-card-foreground shadow-sm"
     >
       <div className="flex h-8 items-center gap-2 pr-1 pl-2.5">
         <span className="min-w-0 flex-1 truncate font-medium">
@@ -50,7 +50,7 @@ export function DockApplyBar(): React.JSX.Element | null {
             data-apply-code
             aria-expanded={isOpen}
             onClick={() => setOpenFor(isOpen ? null : messageId)}
-            className="shrink-0 cursor-pointer text-2xs text-muted-foreground underline"
+            className="shrink-0 cursor-pointer text-xs text-muted-foreground underline"
           >
             <ChangeCount proposal={proposal} />
           </button>
@@ -133,7 +133,7 @@ function StepDetail({
         {change && (
           <div
             data-plan-change
-            className="flex flex-wrap items-center gap-1.5 font-mono text-2xs"
+            className="flex flex-wrap items-center gap-1.5 font-mono text-xs"
           >
             <span className="text-muted-foreground">{change.field}</span>
             <span className="text-destructive line-through">
@@ -161,7 +161,7 @@ function StepDetail({
           />
           <pre
             data-plan-diff
-            className="overflow-x-auto rounded-sm border border-border p-2 font-mono text-2xs"
+            className="overflow-x-auto rounded-sm border border-border p-2 font-mono text-xs"
           >
             {file.patch.map((line, index) => (
               // oxlint-disable-next-line react/no-array-index-key -- a patch never reorders
@@ -196,7 +196,7 @@ function DriftBar({
     <section
       data-apply-bar="out-of-sync"
       aria-label="Stage out of sync"
-      className="pointer-events-auto w-full max-w-lg rounded-md border border-border bg-card text-xs text-card-foreground shadow-sm"
+      className="pointer-events-auto w-full max-w-lg rounded-md border border-border bg-card text-sm text-card-foreground shadow-sm"
     >
       <div className="flex h-8 items-center gap-2 pr-1 pl-2.5">
         <span className="min-w-0 flex-1 truncate">
@@ -261,7 +261,7 @@ function ChangeHeader({
   onDrop: () => void;
 }): React.JSX.Element {
   return (
-    <div className="flex items-center gap-1 text-2xs text-muted-foreground">
+    <div className="flex items-center gap-1 text-xs text-muted-foreground">
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <Button
         size="icon-xs"
@@ -327,7 +327,7 @@ function RunLink({ href }: { href?: string }): React.JSX.Element | null {
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="shrink-0 cursor-pointer text-2xs text-muted-foreground underline"
+      className="shrink-0 cursor-pointer text-xs text-muted-foreground underline"
     >
       Run
     </a>

@@ -107,7 +107,7 @@ function ActorAvatar({ actor }: { actor: Actor }): React.JSX.Element {
   return (
     <Avatar size="xs" data-private="">
       {actor.avatarUrl && <AvatarImage src={actor.avatarUrl} alt="" />}
-      <AvatarFallback className="text-3xs font-medium">
+      <AvatarFallback className="text-xs font-medium">
         {initials(actor.name)}
       </AvatarFallback>
     </Avatar>

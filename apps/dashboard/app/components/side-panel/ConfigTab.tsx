@@ -44,7 +44,7 @@ export function ConfigTab({
   if (!agentConfig) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           {agentConfig === null
             ? "This agent's configuration is gone."
             : "Loading agent configuration…"}

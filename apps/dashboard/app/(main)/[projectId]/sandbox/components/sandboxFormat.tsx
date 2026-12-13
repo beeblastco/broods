@@ -94,8 +94,8 @@ export function DetailField({
 }): React.JSX.Element {
   return (
     <div className="flex items-start justify-between gap-4 border-b border-border py-2 last:border-0">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-right text-xs text-foreground">{value}</span>
+      <span className="text-sm text-muted-foreground">{label}</span>
+      <span className="text-right text-sm text-foreground">{value}</span>
     </div>
   );
 }
@@ -108,7 +108,7 @@ export function egressBadge(
     return <Badge variant="secondary">restricted</Badge>;
   if (egress === "allow-all") return <Badge variant="warning">allow-all</Badge>;
 
-  return <span className="text-xs text-muted-foreground">—</span>;
+  return <span className="text-sm text-muted-foreground">—</span>;
 }
 
 export function formatProvider(provider: string): string {
@@ -128,7 +128,7 @@ export function permissionModeBadge(
   if (mode === "edit") return <Badge variant="warning">edit</Badge>;
   if (mode === "bypass") return <Badge variant="destructive">bypass</Badge>;
 
-  return <span className="text-xs text-muted-foreground">—</span>;
+  return <span className="text-sm text-muted-foreground">—</span>;
 }
 
 // Minutes past the hour ("3h 07m ago"): a sandbox's age tells idle from abandoned.

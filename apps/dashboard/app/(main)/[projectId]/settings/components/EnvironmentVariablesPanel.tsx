@@ -169,15 +169,15 @@ export function EnvironmentVariablesPanel({
   }
 
   if (variables === undefined && stageId) {
-    return <p className="text-xs text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   const total = variables?.length ?? 0;
 
   return (
     <section className="grid gap-2">
       <div>
-        <h2 className="text-sm font-semibold">Environment variables</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <h2 className="text-base font-semibold">Environment variables</h2>
+        <p className="mt-0.5 text-sm text-muted-foreground">
           Set per stage. Values stay masked until revealed.
         </p>
       </div>
@@ -362,7 +362,7 @@ export function EnvironmentVariablesPanel({
         />
       </div>
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}

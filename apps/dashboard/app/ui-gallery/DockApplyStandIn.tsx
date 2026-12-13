@@ -254,7 +254,7 @@ export function DockApplyStandIn(): React.JSX.Element {
               key={name}
               type="button"
               data-set-phase={name}
-              className="cursor-pointer rounded-md border border-border px-2 py-1 text-xs"
+              className="cursor-pointer rounded-md border border-border px-2 py-1 text-sm"
               onClick={() => {
                 setOutOfSync(name === "out-of-sync");
                 if (next) record(next);

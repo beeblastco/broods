@@ -74,10 +74,10 @@ export function DangerPanel({ projectId, stageId }: Props): React.JSX.Element {
         >
           <div className="flex items-center justify-between gap-6">
             <div>
-              <p className="text-xs font-medium text-foreground">
+              <p className="text-sm font-medium text-foreground">
                 Delete {activeStage ? `"${activeStage.name}"` : "this stage"}
               </p>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {activeStage?.isDefault
                   ? "The default stage can't be deleted."
                   : "All agents, services, variables, project keys, and webhooks in this stage will be removed."}
@@ -104,10 +104,10 @@ export function DangerPanel({ projectId, stageId }: Props): React.JSX.Element {
         >
           <div className="flex items-center justify-between gap-6">
             <div>
-              <p className="text-xs font-medium text-foreground">
+              <p className="text-sm font-medium text-foreground">
                 Delete this project
               </p>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 All stages, agent configs, canvas layouts, and variables will be
                 permanently removed.
               </p>

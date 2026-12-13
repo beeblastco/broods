@@ -168,7 +168,7 @@ export function LiveSandboxTerminal({
       {status === "connecting" ? "Connecting" : "Connect"}
     </Button>
   ) : (
-    <p className="text-xs text-terminal-muted">
+    <p className="text-sm text-terminal-muted">
       Your role cannot open a shell.
     </p>
   );
@@ -184,13 +184,13 @@ export function LiveSandboxTerminal({
       <div className="flex min-h-0 flex-1 py-2 pl-3">
         <div
           ref={containerRef}
-          className="h-full min-h-40 w-full font-mono text-terminal"
+          className="h-full min-h-40 w-full font-mono text-mono"
         />
       </div>
       {overlay && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-terminal-background">
           {connect}
-          <p className="text-2xs text-terminal-muted">
+          <p className="text-xs text-terminal-muted">
             {disabled ? `${label} · waiting for the sandbox` : label}
           </p>
         </div>

@@ -41,7 +41,7 @@ export function ProjectCard({
         className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         {...handlers(href)}
       />
-      <div className="flex w-full items-center gap-2 text-xs font-medium text-foreground">
+      <div className="flex w-full items-center gap-2 text-sm font-medium text-foreground">
         <Folder className="size-4 shrink-0 text-muted-foreground" />
         {renaming ? (
           <InlineEdit
@@ -76,11 +76,11 @@ export function ProjectCard({
         )}
       </div>
       {error ? (
-        <p role="alert" className="line-clamp-2 text-xs text-destructive">
+        <p role="alert" className="line-clamp-2 text-sm text-destructive">
           {error}
         </p>
       ) : (
-        <p className="line-clamp-2 text-xs text-muted-foreground">
+        <p className="line-clamp-2 text-sm text-muted-foreground">
           {description || "No description"}
         </p>
       )}

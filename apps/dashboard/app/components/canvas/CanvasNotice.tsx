@@ -14,7 +14,7 @@ export function CanvasNotice({
     <div className="pointer-events-auto rounded-lg bg-background shadow-sm">
       <div
         data-slot="canvas-notice"
-        className="flex max-w-xl items-center gap-2 rounded-lg bg-destructive px-2 py-1 text-xs text-white dark:bg-destructive/60"
+        className="flex max-w-xl items-center gap-2 rounded-lg bg-destructive px-2 py-1 text-sm text-white dark:bg-destructive/60"
       >
         <span className="min-w-0">{message}</span>
         {trailing}
@@ -33,7 +33,7 @@ export function CanvasPill({
   return (
     <div
       data-slot={slot}
-      className="pointer-events-auto flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1 text-xs text-muted-foreground"
+      className="pointer-events-auto flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1 text-sm text-muted-foreground"
     >
       {children}
     </div>

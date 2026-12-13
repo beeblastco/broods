@@ -128,7 +128,7 @@ export function WorkspaceFilesStandIn({
           }}
         />
       </div>
-      <ol data-files-log className="text-2xs">
+      <ol data-files-log className="text-xs">
         {log.map(({ seq, entry }) => (
           <li key={seq}>{entry}</li>
         ))}

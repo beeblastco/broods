@@ -39,7 +39,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
   if (!project) {
     return (
       <Section description="Rename this project or update its description.">
-        <p className="text-xs text-muted-foreground">Loading...</p>
+        <p className="text-sm text-muted-foreground">Loading...</p>
       </Section>
     );
   }
@@ -87,7 +87,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
               setSaveError(null);
             }}
           />
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Slug: <code className="font-mono">{project.slug}</code>
           </p>
         </div>
@@ -111,7 +111,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
 
         <div className="flex items-center justify-between gap-4">
           {saveError && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {saveError}
             </p>
           )}

@@ -53,7 +53,7 @@ export function SearchInput({
     <label
       htmlFor={inputId}
       className={cn(
-        "flex h-8 min-w-50 flex-1 cursor-text items-center gap-1 overflow-x-auto rounded-md border border-input bg-transparent px-2 text-xs dark:bg-input/30",
+        "flex h-8 min-w-50 flex-1 cursor-text items-center gap-1 overflow-x-auto rounded-md border border-input bg-transparent px-2 text-sm dark:bg-input/30",
         "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50",
       )}
     >
@@ -62,7 +62,7 @@ export function SearchInput({
         <span
           // oxlint-disable-next-line react/no-array-index-key -- chips may repeat in a query
           key={`${chip}-${index}`}
-          className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 font-mono text-2xs text-foreground"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 font-mono text-xs text-foreground"
         >
           {chip}
           <button
