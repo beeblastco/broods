@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
 
+import workosTest from "@convex-dev/workos-authkit/test";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { internal } from "../_generated/api";
+import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ResourceUsage } from "../model/resourceUsage";
 import { budgetUsage, projectUsage } from "../model/usageMeter";
@@ -33,6 +34,35 @@ afterEach(() => {
 });
 
 describe("a project's usage splits by agent and service", () => {
+  test("the dashboard reads a month as the org's owner, and no one else does", async () => {
+    vi.useFakeTimers({ now: NOW });
+    const t = meterTest();
+    workosTest.register(t);
+    const seeded = await seed(t);
+    await record(
+      t,
+      seeded,
+      { hostedMcpGbSeconds: 1800, hostedMcpRequests: 12 },
+      {
+        projectId: seeded.projectId,
+        agentId: seeded.agents[0],
+        mcpServerId: seeded.mcpId,
+      },
+    );
+    for (const id of ["auth_acme", "auth_stranger"]) await signUp(t, id);
+    const args = { projectId: seeded.projectId, month: DAY.slice(0, 7) };
+
+    const own = await t
+      .withIdentity({ subject: "auth_acme" })
+      .query(api.account.resourceUsage.forMonth, args);
+    const other = await t
+      .withIdentity({ subject: "auth_stranger" })
+      .query(api.account.resourceUsage.forMonth, args);
+
+    expect(own?.rows.map((row) => row.totals.hostedMcpRequests)).toEqual([12]);
+    expect(other).toBeNull();
+  });
+
   test("the rows add up to what the project was billed", async () => {
     vi.useFakeTimers({ now: NOW - 1000 });
     const t = meterTest();
@@ -304,6 +334,25 @@ function row(
   if (!found) throw new Error(`no row ${name}`);
 
   return found;
+}
+
+async function signUp(t: T, authId: string): Promise<void> {
+  const now = new Date(NOW).toISOString();
+  await t.mutation(components.workOSAuthKit.lib.onWebhookEvent, {
+    event: {
+      id: `evt_${authId}`,
+      event: "user.created",
+      createdAt: now,
+      data: {
+        id: authId,
+        email: `${authId}@example.invalid`,
+        emailVerified: true,
+        metadata: {},
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+  });
 }
 
 async function seed(t: T): Promise<Seeded> {
