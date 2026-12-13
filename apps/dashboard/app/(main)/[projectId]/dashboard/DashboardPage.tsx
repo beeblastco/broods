@@ -7,12 +7,13 @@ import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
 import { useWarmPanel } from "@/app/hooks/useWarmPanel";
 import { DASHBOARD_TABS, pickTab } from "@/app/lib/navigation";
+import type { AgentName } from "@/app/lib/queryTokens";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import { useParams, useSearchParams } from "next/navigation";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { MonitoringPanel } from "./components/MonitoringPanel";
 import { ObservabilityKeyPrompt } from "./components/ObservabilityKeyPrompt";
 import { DashboardLoading } from "./DashboardLoading";
@@ -57,6 +58,8 @@ function TracingTab({
   stageSlug: string | undefined;
   apiKey: string;
   revealKey: string | undefined;
+  agents: readonly AgentName[] | undefined;
+  onAgentsWanted: () => void;
   projectId: Id<"projects">;
   stageId: Id<"stages"> | undefined;
 }): React.JSX.Element {
@@ -83,6 +86,26 @@ export function DashboardPage(): React.JSX.Element {
   const activeDeployment = useQuery(
     api.agent.deployments.getForStage,
     activeStageId ? { projectId: projectId, stageId: activeStageId } : "skip",
+  );
+
+  // Not on a cold load: only once the picker opens or the link names an agent.
+  const [agentsOpened, setAgentsOpened] = useState(false);
+  const wantAgents = useCallback((): void => setAgentsOpened(true), []);
+  const agentRows = useQuery(
+    api.agent.agents.listForProject,
+    activeStageId &&
+      (activeTab === "monitoring" || activeTab === "tracing") &&
+      (agentsOpened || /(^|\s)agent:/i.test(searchParams.get("q") ?? ""))
+      ? { projectId: projectId, stageId: activeStageId }
+      : "skip",
+  );
+  const stageAgents = useMemo(
+    () =>
+      agentRows?.map((agent): AgentName => ({
+        id: agent._id,
+        name: agent.name,
+      })),
+    [agentRows],
   );
 
   const ensureKey = useMutation(api.agent.deployments.ensureForStage);
@@ -206,6 +229,8 @@ export function DashboardPage(): React.JSX.Element {
             projectSlug={projectSlug}
             stageSlug={stageSlug}
             apiKey={observabilityApiKey}
+            agents={stageAgents}
+            onAgentsWanted={wantAgents}
           />
         ) : (
           observabilityFallback
@@ -217,6 +242,8 @@ export function DashboardPage(): React.JSX.Element {
             stageSlug={stageSlug}
             apiKey={observabilityApiKey}
             revealKey={stageSession ?? undefined}
+            agents={stageAgents}
+            onAgentsWanted={wantAgents}
             projectId={projectId}
             stageId={activeStageId ?? undefined}
           />
@@ -263,6 +290,8 @@ export function DashboardPage(): React.JSX.Element {
             projectSlug={projectSlug}
             stageSlug={stageSlug}
             apiKey={observabilityApiKey}
+            agents={stageAgents}
+            onAgentsWanted={wantAgents}
           />
         ) : (
           observabilityFallback

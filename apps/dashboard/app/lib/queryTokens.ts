@@ -15,6 +15,11 @@ export interface Query<F extends string> {
   text: string;
 }
 
+export interface AgentName {
+  id: string;
+  name: string;
+}
+
 export interface VolumeBin {
   start: number;
   total: number;
@@ -46,6 +51,79 @@ export function parseQuery<F extends string>(
   parsed.text = words.join(" ");
 
   return parsed;
+}
+
+// Rows carry an agent's id, so an `agent:` value that is a name becomes that agent's id.
+export function agentIdsFor<F extends string>(
+  query: Query<F>,
+  agents: readonly AgentName[],
+): Query<F> {
+  return {
+    ...query,
+    fields: query.fields.map((entry) =>
+      entry.field === "agent"
+        ? {
+            field: entry.field,
+            value: (
+              agents.find((agent) => agent.name.toLowerCase() === entry.value)
+                ?.id ?? entry.value
+            ).toLowerCase(),
+          }
+        : entry,
+    ),
+  };
+}
+
+/** What an `agent:` token says to pick this agent: its name, or its id when the name would
+ * not read back as this agent (another agent shares it but for case, or it holds a quote). */
+export function agentTokenValue(
+  agent: AgentName,
+  agents: readonly AgentName[],
+): string {
+  return namedAgent(chipFor("agent", agent.name), agents)?.id === agent.id
+    ? agent.name
+    : agent.id;
+}
+
+/** The agent a search's one `agent:` token names in full, by name or by id. */
+export function namedAgent(
+  filter: string,
+  agents: readonly AgentName[],
+): AgentName | null {
+  const named = parseQuery(filter, ["agent"]).fields;
+  const value = named.length === 1 ? named[0]?.value : undefined;
+
+  return (
+    agents.find(
+      (agent) =>
+        agent.name.toLowerCase() === value || agent.id.toLowerCase() === value,
+    ) ?? null
+  );
+}
+
+/** The search with its `field:` tokens swapped for this value, or dropped for null. */
+export function withField(
+  filter: string,
+  field: string,
+  value: string | null,
+): string {
+  const tokens = splitTokens(filter);
+  const kept = tokens.filter(
+    (word) => !word.toLowerCase().startsWith(`${field}:`),
+  );
+  // First, since the search box stops making chips at the first free word.
+  const text = (value === null ? kept : [chipFor(field, value), ...kept]).join(
+    " ",
+  );
+  // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
+  // ending, which an unfinished quote already carries inside its last token; a token
+  // taken from the end leaves the one before it finished.
+  const finished =
+    kept.length === 0
+      ? value !== null
+      : /\s$/.test(filter) || tokens.at(-1) !== kept.at(-1);
+
+  return finished && !/\s$/.test(text) ? `${text} ` : text;
 }
 
 export function splitTokens(input: string): string[] {

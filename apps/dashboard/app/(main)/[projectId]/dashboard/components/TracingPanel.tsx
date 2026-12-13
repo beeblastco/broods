@@ -42,10 +42,13 @@ import {
   formatTime,
 } from "@/app/lib/formatTime";
 import {
+  type AgentName,
+  agentIdsFor,
   effectiveWindow,
+  namedAgent,
   parseQuery,
   rangeMs,
-  splitTokens,
+  withField,
   type Query,
   type RangePreset,
   type TimeWindow,
@@ -126,6 +129,8 @@ interface Props {
   revealKey?: string;
   // The viewer holds "See sensitive trace content" in this stage.
   canReveal?: boolean;
+  agents?: readonly AgentName[];
+  onAgentsWanted?: () => void;
 }
 
 // What a sensitive section needs to ask core for its text.
@@ -424,6 +429,8 @@ const AXIS_STEPS_MS = [
 ];
 const AXIS_MAX_STEPS = 3;
 
+const NO_AGENTS: readonly AgentName[] = [];
+
 const AXIS_LAST_TICK_PCT = 94;
 
 // Span keeps 18rem beside Started, Status and Duration (15.25rem); 22–40% of the width.
@@ -608,6 +615,8 @@ export function TracingPanel({
   apiKey,
   revealKey,
   canReveal = false,
+  agents: stageAgents,
+  onAgentsWanted,
 }: Props): React.JSX.Element {
   const [focusTraceId, setFocusTraceId] = useQueryState(
     "trace",
@@ -662,6 +671,12 @@ export function TracingPanel({
     ReadonlyMap<string, ContinueAttempt>
   >(new Map());
 
+  const agents = stageAgents ?? NO_AGENTS;
+  // A link with an `agent:` token waits for the stage's agents, so history is asked for once.
+  const awaitingAgents =
+    stageAgents === undefined &&
+    parseQuery(filter, ["agent"]).fields.length > 0;
+
   const {
     entries,
     status,
@@ -678,10 +693,11 @@ export function TracingPanel({
     stream: "traces",
     projectSlug: projectSlug,
     stageSlug: stageSlug,
-    apiKey: apiKey,
+    apiKey: awaitingAgents ? undefined : apiKey,
     backfill: 50,
     rangeMs: rangeMs(range),
     window: timeWindow,
+    agentId: namedAgent(filter, agents)?.id,
   });
 
   const bounds = useMemo(
@@ -691,8 +707,8 @@ export function TracingPanel({
 
   const deferredFilter = useDeferredValue(filter);
   const query = useMemo(
-    () => parseQuery(deferredFilter, TASK_QUERY_FIELDS),
-    [deferredFilter],
+    () => agentIdsFor(parseQuery(deferredFilter, TASK_QUERY_FIELDS), agents),
+    [deferredFilter, agents],
   );
   // A task: link names one run, often one that ended after the list loaded.
   const taskSearch = query.fields.some(({ field }) => field === "task");
@@ -857,6 +873,8 @@ export function TracingPanel({
     if (index === -1) {
       const hidden = allGroups.find((group) => hasTrace(group, focusTraceId));
       if (hidden) {
+        // Dropping a picked agent reloads the list without the trace just fetched by id.
+        fetchedRef.current = null;
         setFilter("");
         setRange("30d");
         // A trace fetched by id can predate the widest preset: open a window from its start.
@@ -1072,6 +1090,8 @@ export function TracingPanel({
         onSearchChange={narrowSearch}
         searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv: task:"
         searchFields={TASK_QUERY_FIELDS}
+        agents={agents}
+        onAgentsWanted={onAgentsWanted}
         range={range}
         onRangeChange={narrowRange}
         window={timeWindow}
@@ -1135,7 +1155,7 @@ export function TracingPanel({
           }}
           onStatus={(token) => {
             setSelectedTaskKey(null);
-            narrowSearch(withStatusFilter(filter, token));
+            narrowSearch(withField(filter, "status", token));
           }}
           onSelect={pickTask}
           onToggleStack={toggleStack}
@@ -1355,24 +1375,6 @@ export function matchesTaskQuery(
 }
 
 /** The search with its `status:` token swapped for `token`; null clears it. */
-export function withStatusFilter(filter: string, token: string | null): string {
-  const tokens = splitTokens(filter);
-  const kept = tokens.filter(
-    (word) => !word.toLowerCase().startsWith("status:"),
-  );
-  // First, since the search box stops making chips at the first free word.
-  const text = (token === null ? kept : [`status:${token}`, ...kept]).join(" ");
-  // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
-  // ending, which an unfinished quote already carries inside its last token; a status token
-  // taken from the end leaves the one before it finished.
-  const finished =
-    kept.length === 0
-      ? token !== null
-      : /\s$/.test(filter) || tokens.at(-1) !== kept.at(-1);
-
-  return finished && !/\s$/.test(text) ? `${text} ` : text;
-}
-
 export function taskChannel(root: ObservabilitySpanRow): string {
   if (root.kind === "cron") return "Cron";
   const key = unscopedConversationKey(root.conversationKey ?? "");
