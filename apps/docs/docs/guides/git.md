@@ -123,4 +123,4 @@ Every push and every commit through the API sends one `git.push` event to each w
 | Webhooks per account | 20                                         |
 | Repo storage         | counts against the account's storage limit |
 
-On the local stack, a warm `ls-remote` takes about 140 ms at p50, a fetch about 145 ms and a one-commit push about 220 ms; your deployment's network adds to that.
+On the local stack, a warm `ls-remote` takes about 140 ms at p50, a fetch about 145 ms and a one-commit push about 220 ms when nothing else runs, and about three times that while the whole test suite runs beside it; your deployment's network adds to that.
