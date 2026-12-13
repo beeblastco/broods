@@ -33,7 +33,7 @@ test("this project leads each resource, and its piece of the bar is its share of
   expect(own.width / used.width).toBeCloseTo(28.9 / 129.8, 1);
 });
 
-test("a project's Resources links to the organization's Usage page", async ({
+test("a project's Limits links to the organization's Usage page", async ({
   page,
 }) => {
   await openGallery(page);
