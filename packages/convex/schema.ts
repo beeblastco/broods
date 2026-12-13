@@ -1029,6 +1029,40 @@ export const workspaceMountTokensFields = {
   revokedAt: v.optional(v.number()),
 };
 
+export const githubRunnersFields = {
+  orgId: v.id("orgs"),
+  // The account whose sandbox config runs the jobs and pays for them.
+  accountId: v.id("accounts"),
+  label: v.string(),
+  sandboxId: v.string(),
+  createdAt: v.number(),
+};
+
+export const githubRunnerJobsFields = {
+  orgId: v.id("orgs"),
+  accountId: v.id("accounts"),
+  installationId: v.number(),
+  owner: v.string(),
+  repo: v.string(),
+  jobId: v.number(),
+  runId: v.number(),
+  name: v.string(),
+  label: v.string(),
+  labels: v.array(v.string()),
+  runnerId: v.optional(v.number()),
+  status: v.union(
+    v.literal("queued"),
+    v.literal("starting"),
+    v.literal("running"),
+    v.literal("completed"),
+    v.literal("failed"),
+  ),
+  conclusion: v.optional(v.string()),
+  error: v.optional(v.string()),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+};
+
 export const gitReposFields = {
   accountId: v.id("accounts"),
   name: v.string(),
@@ -1839,6 +1873,14 @@ export default defineSchema({
     "by_accountId_and_workspaceId",
     ["accountId", "workspaceId"],
   ),
+  githubRunners: defineTable(githubRunnersFields).index("by_orgId_and_label", [
+    "orgId",
+    "label",
+  ]),
+  githubRunnerJobs: defineTable(githubRunnerJobsFields)
+    .index("by_jobId", ["jobId"])
+    .index("by_orgId", ["orgId"])
+    .index("by_accountId", ["accountId"]),
   gitRepos: defineTable(gitReposFields)
     .index("by_accountId_and_name", ["accountId", "name"])
     .index("by_forkOf", ["forkOf"]),

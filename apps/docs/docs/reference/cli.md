@@ -582,6 +582,9 @@ broods github link acme/web              # main deploys Development, or Producti
 broods github link acme/web --production-branch main --development-branch dev
 broods github unlink [--yes]
 broods github connect                    # install the Broods GitHub App on another account
+broods github runners                    # Actions runner labels and the latest jobs they ran
+broods github runners add broods-linux --sandbox <sandbox-id>
+broods github runners remove broods-linux
 ```
 
 | Flag                                | Description                                                                                                           |

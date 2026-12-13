@@ -192,7 +192,7 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   agent: ["list", "get"],
   completion: COMPLETION_SHELLS,
   env: ["set", "get", "list", "rm", "sync"],
-  github: ["status", "repos", "link", "unlink", "connect"],
+  github: ["status", "repos", "link", "unlink", "connect", "runners"],
   keys: KEYS_VERBS,
   machine: ["setup", "status", "start", "stop", "uninstall", "agents"],
   org: ["list", "use", "create"],
@@ -431,7 +431,7 @@ A prompt is sent as the first turn; redirected output streams plain text and
 therefore requires a prompt.
 
 ${GLOBAL_OPTIONS}`,
-  github: `Usage: broods github <status|repos|link|unlink|connect> [owner/repo]
+  github: `Usage: broods github <status|repos|link|unlink|connect|runners> [owner/repo]
 
 Links the project to a GitHub repo, so a push deploys its stage from your own
 GitHub Actions: Broods seals a project key per stage into the repo and commits
@@ -446,9 +446,17 @@ Subcommands:
   unlink               Unlink and revoke the keys; the repo keeps its workflow
   connect              Open the page that installs the Broods GitHub App on an
                        account (org admins)
+  runners              Runner labels and the latest Actions jobs they ran
+  runners add <label> --sandbox <sandbox-id>
+                       Run each job whose runs-on names <label> on a fresh
+                       sandbox of that config (org admins; the deployment
+                       turns runners on)
+  runners remove <label>
+                       Stop taking jobs for <label>
 
 Options:
   --folder <path>                The folder holding broods/, when there are several
+  --sandbox <sandbox-id>         With runners add: the sandbox config jobs run on
   --production-branch <name|none>   Branch Production deploys from; none for no
                                  Production deploys
   --development-branch <name|none>  Branch Development deploys from; none for
@@ -1309,8 +1317,8 @@ async function projectCommand(args: string[]): Promise<void> {
 
 /** `broods github`: link the project to a repo and read how its pushes deploy. */
 async function githubCommand(args: string[]): Promise<void> {
-  const [subcommand, repo] = positionalArgs(args);
-  const known = ["status", "repos", "link", "unlink", "connect"];
+  const [subcommand, repo, label] = positionalArgs(args);
+  const known = ["status", "repos", "link", "unlink", "connect", "runners"];
   if (!subcommand) {
     console.log(renderCommandHelp("github", args));
 
@@ -1333,12 +1341,52 @@ async function githubCommand(args: string[]): Promise<void> {
     baseUrl: auth.baseUrl,
     token: auth.token,
   });
-  const { project } = targetScope(args);
   const json = hasFlag(args, "--json");
   const print = (value: unknown, text: () => void): void => {
     if (json) console.log(JSON.stringify(value, null, 2));
     else text();
   };
+  if (subcommand === "runners") {
+    if (repo === "add" || repo === "remove") {
+      if (!label)
+        throw new Error(
+          "Usage: broods github runners add <label> --sandbox <sandbox-id> | remove <label>",
+        );
+      if (repo === "remove") {
+        const { removed } = await client.githubRemoveRunner(label);
+        print({ removed: removed }, (): void =>
+          printSuccess(removed ? `Removed ${label}` : `No label ${label}`),
+        );
+
+        return;
+      }
+      const sandbox = optionValue(args, "--sandbox");
+      if (!sandbox) throw new Error("runners add needs --sandbox <sandbox-id>");
+      await client.githubAddRunner(label, sandbox);
+      print({ label: label, sandbox: sandbox }, (): void =>
+        printSuccess(`Jobs with runs-on: ${label} now run on ${sandbox}`),
+      );
+
+      return;
+    }
+    const status = await client.githubRunners();
+    print(status, (): void => {
+      if (!status.enabled)
+        console.log(`GitHub Actions runners are off on ${auth.baseUrl}.`);
+      for (const runner of status.runners)
+        console.log(
+          `runs-on: ${runner.label}  ->  sandbox ${runner.sandboxId}`,
+        );
+      for (const job of status.jobs)
+        console.log(
+          `${new Date(job.createdAt).toISOString()}  ${job.owner}/${job.repo}  ${job.name}  ${job.label}  ${job.status}${job.conclusion ? ` ${job.conclusion}` : ""}${job.error ? `  ${job.error}` : ""}`,
+        );
+      if (status.jobs.length === 0) console.log("No jobs yet.");
+    });
+
+    return;
+  }
+  const { project } = targetScope(args);
 
   if (subcommand === "connect") {
     const { url } = await client.githubConnect();

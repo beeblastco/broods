@@ -155,6 +155,11 @@ const accountScopedReads: ReadonlyArray<
       .take(ACCOUNT_DELETE_BATCH_SIZE),
   (ctx, accountId) =>
     ctx.db
+      .query("githubRunnerJobs")
+      .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
       .query("gitRepos")
       .withIndex("by_accountId_and_name", (q) => q.eq("accountId", accountId))
       .take(ACCOUNT_DELETE_BATCH_SIZE),
@@ -423,6 +428,11 @@ export async function purgeOrg(
   for (const installation of installations) {
     await ctx.db.delete(installation._id);
   }
+  const runners = await ctx.db
+    .query("githubRunners")
+    .withIndex("by_orgId_and_label", (q) => q.eq("orgId", orgId))
+    .collect();
+  for (const runner of runners) await ctx.db.delete(runner._id);
 
   // An org gets its settings row with its first connection, so only then is there more to drop.
   const sso = await ctx.db

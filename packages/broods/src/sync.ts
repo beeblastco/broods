@@ -126,6 +126,31 @@ export interface CliGitHubLink {
   setupPullRequestUrl?: string;
 }
 
+/** What `broods github runners` shows: the org's labels and its latest jobs. */
+export interface CliGitHubRunners {
+  /** False until the operator turns runners on. */
+  enabled: boolean;
+  runners: {
+    label: string;
+    sandboxId: string;
+    accountId: string;
+    createdAt: number;
+  }[];
+  jobs: {
+    owner: string;
+    repo: string;
+    jobId: number;
+    runId: number;
+    name: string;
+    label: string;
+    status: "queued" | "starting" | "running" | "completed" | "failed";
+    conclusion?: string;
+    error?: string;
+    createdAt: number;
+    updatedAt: number;
+  }[];
+}
+
 /** What `broods github` shows: the org's GitHub accounts, the project's link and latest runs. */
 export interface CliGitHubStatus {
   /** False when the server has no GitHub App. */
@@ -704,6 +729,27 @@ export class BroodsSyncClient {
   /** Unlinks the project's repo and revokes its keys; the repo keeps its workflow. */
   async githubUnlink(project: string): Promise<void> {
     await this.github("DELETE", "/link", project);
+  }
+
+  async githubRunners(): Promise<CliGitHubRunners> {
+    return await this.github<CliGitHubRunners>("GET", "/runners");
+  }
+
+  /** Jobs whose `runs-on` names `label` run on that sandbox config, one fresh sandbox each. */
+  async githubAddRunner(label: string, sandbox: string): Promise<void> {
+    await this.github("POST", "/runners", undefined, {
+      label: label,
+      sandbox: sandbox,
+    });
+  }
+
+  async githubRemoveRunner(label: string): Promise<{ removed: boolean }> {
+    return await this.github<{ removed: boolean }>(
+      "DELETE",
+      "/runners",
+      undefined,
+      { label: label },
+    );
   }
 
   /** Page that installs the Broods GitHub App on another account; it returns to the dashboard. */

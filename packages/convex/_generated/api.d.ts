@@ -7314,6 +7314,124 @@ export declare const internal: {
       null
     >;
   };
+  githubRunners: {
+    addRunner: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        accountId: Id<"accounts">;
+        authId: string;
+        label: string;
+        orgId: Id<"orgs">;
+        sandboxId: string;
+      },
+      {
+        accountId: Id<"accounts">;
+        createdAt: number;
+        label: string;
+        sandboxId: string;
+      }
+    >;
+    deleteRunner: FunctionReference<
+      "action",
+      "internal",
+      { installationId: number; owner: string; repo: string; runnerId: number },
+      null
+    >;
+    dispatch: FunctionReference<
+      "action",
+      "internal",
+      { jobRowId: Id<"githubRunnerJobs">; sandboxId: string },
+      null
+    >;
+    finish: FunctionReference<
+      "mutation",
+      "internal",
+      { error?: string; jobRowId: Id<"githubRunnerJobs"> },
+      null
+    >;
+    job: FunctionReference<
+      "query",
+      "internal",
+      { jobRowId: Id<"githubRunnerJobs"> },
+      {
+        _creationTime: number;
+        _id: Id<"githubRunnerJobs">;
+        accountId: Id<"accounts">;
+        conclusion?: string;
+        createdAt: number;
+        error?: string;
+        installationId: number;
+        jobId: number;
+        label: string;
+        labels: Array<string>;
+        name: string;
+        orgId: Id<"orgs">;
+        owner: string;
+        repo: string;
+        runId: number;
+        runnerId?: number;
+        status: "queued" | "starting" | "running" | "completed" | "failed";
+        updatedAt: number;
+      } | null
+    >;
+    jobEvent: FunctionReference<
+      "mutation",
+      "internal",
+      { payload: string },
+      null
+    >;
+    removeRunner: FunctionReference<
+      "mutation",
+      "internal",
+      { authId: string; label: string; orgId: Id<"orgs"> },
+      boolean
+    >;
+    status: FunctionReference<
+      "query",
+      "internal",
+      { orgId: Id<"orgs"> },
+      {
+        enabled: boolean;
+        jobs: Array<{
+          _creationTime: number;
+          _id: Id<"githubRunnerJobs">;
+          accountId: Id<"accounts">;
+          conclusion?: string;
+          createdAt: number;
+          error?: string;
+          installationId: number;
+          jobId: number;
+          label: string;
+          labels: Array<string>;
+          name: string;
+          orgId: Id<"orgs">;
+          owner: string;
+          repo: string;
+          runId: number;
+          runnerId?: number;
+          status: "queued" | "starting" | "running" | "completed" | "failed";
+          updatedAt: number;
+        }>;
+        runners: Array<{
+          accountId: Id<"accounts">;
+          createdAt: number;
+          label: string;
+          sandboxId: string;
+        }>;
+      }
+    >;
+    update: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        jobRowId: Id<"githubRunnerJobs">;
+        runnerId?: number;
+        status: "queued" | "starting" | "running" | "completed" | "failed";
+      },
+      null
+    >;
+  };
   logs: {
     usageForAccountStage: FunctionReference<
       "query",

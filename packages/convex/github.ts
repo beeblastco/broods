@@ -746,6 +746,8 @@ export const cli = httpAction(async (ctx, request): Promise<Response> => {
         }),
       );
     }
+    if (url.pathname === "/v1/account/github/runners")
+      return await runnersRoute(ctx, request, caller);
     const projectId = await ctx.runQuery(internal.github.cliProject, {
       orgId: caller.orgId,
       slug: url.searchParams.get("project") ?? "",
@@ -794,7 +796,40 @@ export const cli = httpAction(async (ctx, request): Promise<Response> => {
   }
 });
 
-/** GitHub's webhook: deploy results, uninstalls, removed and renamed repos. */
+// `broods github runners`: the org's labels and jobs (GET), add a label (POST), drop one (DELETE).
+async function runnersRoute(
+  ctx: ActionCtx,
+  request: Request,
+  caller: { authId: string; orgId: Id<"orgs">; accountId: Id<"accounts"> },
+): Promise<Response> {
+  if (request.method === "GET")
+    return json(
+      await ctx.runQuery(internal.githubRunners.status, {
+        orgId: caller.orgId,
+      }),
+    );
+  const body = (await request.json()) as { label?: string; sandbox?: string };
+  if (request.method === "POST")
+    return json(
+      await ctx.runMutation(internal.githubRunners.addRunner, {
+        authId: caller.authId,
+        orgId: caller.orgId,
+        accountId: caller.accountId,
+        label: body.label ?? "",
+        sandboxId: body.sandbox ?? "",
+      }),
+    );
+
+  return json({
+    removed: await ctx.runMutation(internal.githubRunners.removeRunner, {
+      authId: caller.authId,
+      orgId: caller.orgId,
+      label: body.label ?? "",
+    }),
+  });
+}
+
+/** GitHub's webhook: deploy results, runner jobs, uninstalls, removed and renamed repos. */
 export const webhook = httpAction(async (ctx, request): Promise<Response> => {
   const app = githubApp();
   if (!app) return new Response("GitHub is not configured", { status: 404 });
@@ -842,6 +877,8 @@ export const webhook = httpAction(async (ctx, request): Promise<Response> => {
           startedAt: Date.parse(run.run_started_at ?? "") || 0,
         });
     }
+  } else if (event === "workflow_job") {
+    await ctx.runMutation(internal.githubRunners.jobEvent, { payload: body });
   } else if (event === "installation") {
     const payload = JSON.parse(body) as InstallationEvent;
     // A suspend is reversible on GitHub, so only an uninstall drops the links and keys.
@@ -1306,7 +1343,7 @@ async function isOrgMember(
 }
 
 // The org's owner, or a member with the admin role.
-async function isOrgAdmin(
+export async function isOrgAdmin(
   ctx: QueryCtx,
   org: Doc<"orgs">,
   member: Doc<"users">,

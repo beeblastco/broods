@@ -54,6 +54,33 @@ A repo deploys one project. Linking a repo another project already deploys from 
 
 **Settings > Git** shows the latest run on each branch: deploying, deployed or failed, with its commit and a link to the run on GitHub.
 
+## Actions runners
+
+Jobs from your GitHub Actions workflows can run on Broods sandboxes. Map a `runs-on` label to one of your sandbox configs, and every job of a private repo the App reaches that asks for that label runs on a fresh sandbox of that config, which is gone when the job ends.
+
+```sh
+broods github runners add broods-linux --sandbox <sandbox id>
+```
+
+```yaml title=".github/workflows/ci.yml"
+jobs:
+  test:
+    runs-on: [self-hosted, broods-linux]
+    steps:
+      - uses: actions/checkout@v4
+      - run: bun test
+```
+
+| Command                                                 | What it does                                            |
+| ------------------------------------------------------- | ------------------------------------------------------- |
+| `broods github runners`                                 | Your labels and the latest jobs, with status and errors |
+| `broods github runners add <label> --sandbox <sandbox>` | Jobs asking for `<label>` run on that sandbox config    |
+| `broods github runners remove <label>`                  | Stop taking jobs for `<label>`                          |
+
+Each job gets its own one-time runner, registered on the repo for that job only and removed after. The sandbox config decides the size, image and time limit, and needs egress to GitHub (`network: { mode: "allow-all" }`); the image needs `curl` and `tar`. Jobs bill as sandbox time. Only an org admin changes labels. A public repo's jobs never run here, since anyone can open a pull request that runs one.
+
+Runners are off unless the deployment turns them on; on your own deployment see [self-hosting](../internals/self-hosting.md#github-app).
+
 ## Gotchas
 
 - The repo is the source of truth for what `broods/` defines. `--prune` removes a resource from the stage when you delete it from code. Resources made on the dashboard stay, and so do cron jobs your agents schedule at runtime; code-managed nodes are locked there.

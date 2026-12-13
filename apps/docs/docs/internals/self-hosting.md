@@ -212,6 +212,8 @@ Repo links ([GitHub](../guides/github.md)) need a GitHub App of your own. Withou
 | Organization permissions                               | Members: read, so Broods connects only orgs the user is an admin of                                                |
 | Subscribe to events                                    | Workflow run, Repository                                                                                           |
 
+Actions runners ([GitHub](../guides/github.md#actions-runners)) are off until you set `GITHUB_ACTIONS_RUNNERS=true` on Convex and subscribe the App to **Workflow job** events. They need no new permission: the repository Administration (read and write) permission above already registers a just-in-time runner per job (`POST /repos/{owner}/{repo}/actions/runners/generate-jitconfig`) and deletes it after, and Actions: read already carries the event. Convex mints the runner and hands it to core in-cluster (`POST /v1/runner-jobs`, service token), which runs it once on the label's sandbox config and reports back when the sandbox is gone. A job that outlives core's shutdown grace ends with its pod.
+
 The App receives installation events without a subscription. Generate a private key and a client secret, then set the six `GITHUB_APP_*` variables. `GITHUB_APP_PRIVATE_KEY` takes the PEM as GitHub hands it, newlines escaped as `\n` or not. `GITHUB_API_URL` and `GITHUB_WEB_URL` point at GitHub Enterprise Server instead of github.com. The code is in `packages/convex/github.ts`.
 
 ## 3. Shared services
