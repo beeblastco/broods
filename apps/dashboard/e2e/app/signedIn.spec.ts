@@ -4,6 +4,7 @@ import {
   hasProbe,
   MISSING_PROBE,
   PROJECT_PATH,
+  probeAccount,
   readProjectId,
 } from "../lib/session";
 
@@ -160,4 +161,31 @@ test("the API access panel shows the gateway it reaches as the base URL @rollout
   await expect(page.getByText(/Set NEXT_PUBLIC_BROODS_BASE_URL/)).toHaveCount(
     0,
   );
+});
+
+// A stack's admin only: a rename of the shared dev probe would race other runs.
+test("a saved display name shows in the sidebar user menu @rollout", async ({
+  page,
+}) => {
+  test.skip(
+    !probeAccount.adminKey,
+    "Renames the stack's admin; set E2E_ADMIN_KEY",
+  );
+  await page.goto("/settings/account");
+  const nameInput = page.getByLabel("Display name");
+  const before = await nameInput.inputValue();
+  const renamed = `Renamed ${Date.now().toString(36)}`;
+  const userMenu = page.locator(
+    '[data-slot="sidebar-container"][data-hydrated="true"] [data-slot="sidebar-footer"]',
+  );
+
+  try {
+    await nameInput.fill(renamed);
+    await nameInput.press("Enter");
+    await expect(userMenu).toContainText(renamed);
+  } finally {
+    await nameInput.fill(before);
+    await nameInput.press("Enter");
+    await expect(userMenu).toContainText(before);
+  }
 });
