@@ -90,15 +90,29 @@ export function namedAgent(
   );
 }
 
-/** The search with its `agent:` tokens swapped for this agent's name, or dropped for null. */
-export function withAgent(filter: string, name: string | null): string {
-  const rest = splitTokens(filter).filter(
-    (token) => !token.toLowerCase().startsWith("agent:"),
+/** The search with its `field:` tokens swapped for this value, or dropped for null. */
+export function withField(
+  filter: string,
+  field: string,
+  value: string | null,
+): string {
+  const tokens = splitTokens(filter);
+  const kept = tokens.filter(
+    (word) => !word.toLowerCase().startsWith(`${field}:`),
   );
-
-  return [...rest, ...(name === null ? [] : [chipFor("agent", name)])].join(
+  // First, since the search box stops making chips at the first free word.
+  const text = (value === null ? kept : [chipFor(field, value), ...kept]).join(
     " ",
   );
+  // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
+  // ending, which an unfinished quote already carries inside its last token; a token
+  // taken from the end leaves the one before it finished.
+  const finished =
+    kept.length === 0
+      ? value !== null
+      : /\s$/.test(filter) || tokens.at(-1) !== kept.at(-1);
+
+  return finished && !/\s$/.test(text) ? `${text} ` : text;
 }
 
 export function splitTokens(input: string): string[] {

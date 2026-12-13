@@ -6,7 +6,7 @@ import {
   parseQuery,
   splitQueryChips,
   volumeBins,
-  withAgent,
+  withField,
 } from "../app/lib/queryTokens";
 
 const FIELDS = ["level", "source"] as const;
@@ -127,10 +127,11 @@ describe("agent tokens", () => {
     ]);
   });
 
-  test("picking an agent replaces the token and keeps the rest of the search", () => {
-    expect(withAgent("agent:intake timeout level:error", "Support")).toBe(
-      "timeout level:error agent:Support",
-    );
-    expect(withAgent("timeout agent:intake", null)).toBe("timeout");
+  test("picking an agent puts its token first, where the search box makes it a chip", () => {
+    expect(withField("", "agent", "support")).toBe("agent:support ");
+    expect(
+      withField("level:error agent:intake timeout", "agent", "Support"),
+    ).toBe("agent:Support level:error timeout");
+    expect(withField("timeout agent:intake", "agent", null)).toBe("timeout ");
   });
 });

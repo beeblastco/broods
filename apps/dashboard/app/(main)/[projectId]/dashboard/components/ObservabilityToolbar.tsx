@@ -12,7 +12,7 @@ import {
   RANGE_PRESETS,
   rangeMs,
   volumeBins,
-  withAgent,
+  withField,
   type RangePreset,
   type TimeWindow,
 } from "@/app/lib/queryTokens";
@@ -120,8 +120,9 @@ export function ObservabilityToolbar({
             agentId={namedAgent(search, agents)?.id ?? null}
             onPick={(id) =>
               onSearchChange(
-                withAgent(
+                withField(
                   search,
+                  "agent",
                   agents.find((agent) => agent.id === id)?.name ?? null,
                 ),
               )

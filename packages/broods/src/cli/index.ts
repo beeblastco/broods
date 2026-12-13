@@ -2813,13 +2813,7 @@ async function openStageSession(
   target?: { project: string; stage: string },
 ): Promise<ObservabilityClientOptions> {
   const configured = target ?? (await resolveProjectStage(args));
-  const runtime = loadBroodsRuntimeConfig();
-  const auth = await requireAuthOrLogin(
-    optionValue(args, "--dashboard-url") ??
-      runtime.dashboardUrl ??
-      DEFAULT_DASHBOARD_URL,
-    optionValue(args, "--base-url"),
-  );
+  const auth = await loginAuth(args);
   const client = new BroodsSyncClient({
     baseUrl: auth.baseUrl,
     token: auth.token,
@@ -3099,18 +3093,23 @@ async function logs(args: string[]): Promise<void> {
 }
 
 async function accountClient(args: string[]): Promise<BroodsAccountClient> {
-  const runtime = loadBroodsRuntimeConfig();
-  const auth = await requireAuthOrLogin(
-    optionValue(args, "--dashboard-url") ??
-      runtime.dashboardUrl ??
-      DEFAULT_DASHBOARD_URL,
-    optionValue(args, "--base-url"),
-  );
+  const auth = await loginAuth(args);
 
   return new BroodsAccountClient({
     baseUrl: auth.baseUrl,
     sessionToken: auth.token,
   });
+}
+
+async function loginAuth(
+  args: string[],
+): Promise<{ baseUrl: string; token: string }> {
+  return await requireAuthOrLogin(
+    optionValue(args, "--dashboard-url") ??
+      loadBroodsRuntimeConfig().dashboardUrl ??
+      DEFAULT_DASHBOARD_URL,
+    optionValue(args, "--base-url"),
+  );
 }
 
 function limitOption(args: string[]): { limit?: number } {
@@ -3147,12 +3146,14 @@ async function runs(args: string[]): Promise<void> {
   const configured = await resolveProjectStage(args);
   const agent = optionValue(args, "--agent");
   const status = optionValue(args, "--status");
-  const { incomplete, runs: found } = await (
-    await accountClient(args)
-  ).listRuns(configured, {
+  const auth = await loginAuth(args);
+  const { incomplete, runs: found } = await new BroodsAccountClient({
+    baseUrl: auth.baseUrl,
+    sessionToken: auth.token,
+  }).listRuns(configured, {
     ...limitOption(args),
     ...(agent
-      ? { agentId: await deployedAgentId(args, configured, agent) }
+      ? { agentId: await deployedAgentId(auth, configured, agent) }
       : {}),
     ...(status ? { status: status } : {}),
   });
@@ -3174,24 +3175,19 @@ async function runs(args: string[]): Promise<void> {
     );
 }
 
-// The stage's manifest maps an agent's name to its deployed id; anything else is an id already.
+// The stage's manifest maps an agent's name to its deployed id; anything else is an id already,
+// and so is every value when the manifest cannot be read.
 async function deployedAgentId(
-  args: string[],
+  auth: { baseUrl: string; token: string },
   scope: { project: string; stage: string },
   agent: string,
 ): Promise<string> {
-  const auth = await requireAuthOrLogin(
-    optionValue(args, "--dashboard-url") ??
-      loadBroodsRuntimeConfig().dashboardUrl ??
-      DEFAULT_DASHBOARD_URL,
-    optionValue(args, "--base-url"),
-  );
-  const remote = await new BroodsSyncClient({
-    baseUrl: auth.baseUrl,
-    token: auth.token,
-  }).getManifest(scope.project, scope.stage);
+  const remote = await new BroodsSyncClient(auth)
+    .getManifest(scope.project, scope.stage)
+    .catch((): null => null);
+  const agents = remote?.ids.agents ?? {};
 
-  return remote?.ids.agents[agent] ?? agent;
+  return Object.hasOwn(agents, agent) ? (agents[agent] ?? agent) : agent;
 }
 
 async function keysCommand(args: string[]): Promise<void> {
