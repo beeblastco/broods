@@ -36,6 +36,7 @@ import {
   machineStartCommand,
   machineState,
 } from "@/app/lib/machineConnection";
+import { SANDBOX_PROVIDER_OPTIONS } from "@/app/lib/sandboxProviderOptions";
 import { snapshotImage, snapshotOptions } from "@/app/lib/sandboxSnapshots";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { api } from "@broods/convex/_generated/api";
@@ -190,14 +191,7 @@ export function SandboxResourceDetailsTab({
           locked={managedByCode}
           value={provider}
           onValueChange={setProvider}
-          options={[
-            { value: "sandbox", label: "Sandbox" },
-            { value: "lambda", label: "Lambda" },
-            { value: "e2b", label: "e2b" },
-            { value: "daytona", label: "Daytona" },
-            { value: "worker", label: "Fast Cloudflare V8 Worker" },
-            { value: "machine", label: "Your computer" },
-          ]}
+          options={SANDBOX_PROVIDER_OPTIONS}
         />
         {provider === "lambda" && (
           <SelectField
