@@ -20,6 +20,7 @@ import { DashboardLoading } from "./DashboardLoading";
 import {
   DASHBOARD_PANELS,
   loadBillingPanel,
+  loadResourcesPanel,
   loadRuntimeKeyDialog,
   loadRuntimeKeyView,
   loadTokensUsagePanel,
@@ -43,6 +44,7 @@ const TracingPanel = lazyComponent(loadTracingPanel, ObservabilityLoading);
 
 const TokensUsagePanel = lazyComponent(loadTokensUsagePanel, ColumnLoading);
 const BillingPanel = lazyComponent(loadBillingPanel, ColumnLoading);
+const ResourcesPanel = lazyComponent(loadResourcesPanel, ColumnLoading);
 const RuntimeKeyView = lazyComponent(loadRuntimeKeyView, ColumnLoading);
 const RuntimeKeyDialog = lazyComponent(loadRuntimeKeyDialog, (): null => null);
 
@@ -188,10 +190,12 @@ export function DashboardPage(): React.JSX.Element {
 
   const isObservabilityTab =
     activeTab === "monitoring" || activeTab === "tracing";
+  // These tabs fill the page and scroll inside themselves.
+  const fillsPage = isObservabilityTab || activeTab === "resources";
   const contentMaxWidth =
     activeTab === "billing" || activeTab === "api-key"
       ? "max-w-2xl"
-      : isObservabilityTab
+      : fillsPage
         ? "max-w-none"
         : "max-w-6xl";
 
@@ -244,6 +248,8 @@ export function DashboardPage(): React.JSX.Element {
             apiKey={observabilityApiKey ?? undefined}
           />
         );
+      case "resources":
+        return <ResourcesPanel projectId={projectId} />;
       case "billing":
         return <BillingPanel projectId={projectId} />;
       case "api-key":
@@ -284,7 +290,7 @@ export function DashboardPage(): React.JSX.Element {
       <div
         className={cn(
           "flex flex-1 flex-col",
-          isObservabilityTab ? "overflow-hidden" : "overflow-auto",
+          fillsPage ? "overflow-hidden" : "overflow-auto",
         )}
       >
         <h1 className="sr-only">{tab.label}</h1>
@@ -292,9 +298,7 @@ export function DashboardPage(): React.JSX.Element {
           className={cn(
             "mx-auto w-full",
             contentMaxWidth,
-            isObservabilityTab
-              ? "flex min-h-0 flex-1 flex-col"
-              : "px-6 pt-6 pb-12",
+            fillsPage ? "flex min-h-0 flex-1 flex-col" : "px-6 pt-6 pb-12",
           )}
         >
           {renderPanel()}

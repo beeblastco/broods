@@ -112,6 +112,7 @@ import { DockApplyStandIn } from "./DockApplyStandIn";
 import { InlineEditStandIn } from "./InlineEditStandIn";
 import { UsageChartStandIn } from "./UsageChartStandIn";
 import { AllowanceStandIn } from "./AllowanceStandIn";
+import { ResourceLedgerStandIn, ResourcesStandIn } from "./ResourcesStandIn";
 import { CodeSetStandIn } from "./CodeSetStandIn";
 import { WorkspaceFilesStandIn } from "./WorkspaceFilesStandIn";
 
@@ -430,6 +431,10 @@ export function UiGallery(): React.JSX.Element {
       </main>
     );
   }
+
+  if (dashboardTab === "resources") return <ResourcesStandIn />;
+
+  if (dashboardTab === "resource-ledger") return <ResourceLedgerStandIn />;
 
   if (dashboardTab === "sandbox") {
     return <SandboxInstancesStandIn />;

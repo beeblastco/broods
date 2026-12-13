@@ -304,6 +304,54 @@ export declare const api: {
         }>
       >;
     };
+    resourceUsage: {
+      forMonth: FunctionReference<
+        "query",
+        "public",
+        { month: string; projectId: Id<"projects"> },
+        {
+          from: string;
+          project: string;
+          rows: Array<{
+            agent: { deleted: boolean; id: string; name: string } | null;
+            days: Array<{
+              day: string;
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            }>;
+            service: {
+              deleted: boolean;
+              id: string;
+              kind: "sandbox" | "mcp" | "workspace";
+              name: string;
+            } | null;
+            shared: boolean;
+            totals: {
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            };
+          }>;
+          to: string;
+          totals: {
+            egressGb: number;
+            hostedMcpHours: number;
+            hostedMcpRequests: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
+          trackedFrom: string | null;
+        } | null
+      >;
+    };
     storageTrust: {
       getForActiveOrg: FunctionReference<
         "mutation",
@@ -2807,6 +2855,7 @@ export declare const internal: {
           }>;
         }
       >;
+      pruneSourceDays: FunctionReference<"mutation", "internal", {}, null>;
       pruneUsageWrites: FunctionReference<"mutation", "internal", {}, null>;
       record: FunctionReference<
         "mutation",
@@ -2814,13 +2863,33 @@ export declare const internal: {
         {
           accountId: string;
           at?: number;
+          others?: Array<{
+            source?: {
+              agentId?: string;
+              mcpServerId?: string;
+              projectId?: string;
+              sandboxConfigId?: string;
+              workspaceId?: string;
+            };
+            usage: {
+              egressGb?: number;
+              hostedMcpGbSeconds?: number;
+              hostedMcpRequests?: number;
+              ingressGb?: number;
+              storageGbMonths?: number;
+              workerMs?: number;
+              workerRequests?: number;
+            };
+          }>;
           projectStorage?: Array<{
             projectId: Id<"projects">;
             storageGbMonths: number;
           }>;
           source?: {
             agentId?: string;
+            mcpServerId?: string;
             projectId?: string;
+            sandboxConfigId?: string;
             workspaceId?: string;
           };
           usage: {
@@ -2832,6 +2901,11 @@ export declare const internal: {
             workerMs?: number;
             workerRequests?: number;
           };
+          workspaceStorage?: Array<{
+            projectId: Id<"projects">;
+            storageGbMonths: number;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
           writeId?: string;
         },
         null
@@ -3652,6 +3726,62 @@ export declare const internal: {
           workersCompatible?: boolean;
         },
         null
+      >;
+    };
+    resourceUsage: {
+      forProject: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          agent?: string;
+          from: string;
+          project: string;
+          resource?: "sandbox" | "mcp" | "storage" | "egress" | "ingress";
+          service?: string;
+          to: string;
+        },
+        {
+          from: string;
+          project: string;
+          rows: Array<{
+            agent: { deleted: boolean; id: string; name: string } | null;
+            days: Array<{
+              day: string;
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            }>;
+            service: {
+              deleted: boolean;
+              id: string;
+              kind: "sandbox" | "mcp" | "workspace";
+              name: string;
+            } | null;
+            shared: boolean;
+            totals: {
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            };
+          }>;
+          to: string;
+          totals: {
+            egressGb: number;
+            hostedMcpHours: number;
+            hostedMcpRequests: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
+          trackedFrom: string | null;
+        } | null
       >;
     };
     roles: {

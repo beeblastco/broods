@@ -321,23 +321,33 @@ export interface UsageSource {
   projectId?: string;
   agentId?: string;
   workspaceId?: string;
+  mcpServerId?: string;
+  sandboxConfigId?: string;
+}
+
+export type MeterUsage = Pick<
+  Partial<UsageQuantities>,
+  | "hostedMcpGbSeconds"
+  | "hostedMcpRequests"
+  | "workerMs"
+  | "workerRequests"
+  | "egressGb"
+  | "ingressGb"
+>;
+
+export interface SourcedUsage {
+  usage: MeterUsage;
+  source?: UsageSource;
 }
 
 interface BudgetStore {
   get(accountId: string): Promise<BudgetStatus | null>;
-  /** Never throws: a failed write is retried, then logged with its usage. */
+  /** Never throws: a failed write is retried, then logged. `others` ride the same write. */
   record(
     accountId: string,
-    usage: Pick<
-      Partial<UsageQuantities>,
-      | "hostedMcpGbSeconds"
-      | "hostedMcpRequests"
-      | "workerMs"
-      | "workerRequests"
-      | "egressGb"
-      | "ingressGb"
-    >,
+    usage: MeterUsage,
     source?: UsageSource,
+    others?: SourcedUsage[],
   ): Promise<void>;
   claimWarning(accountId: string): Promise<boolean>;
 }

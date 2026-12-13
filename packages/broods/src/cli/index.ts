@@ -89,7 +89,13 @@ import {
   type ObservabilityLogEntry,
   type ObservabilitySpanRow,
 } from "../observability-contracts.ts";
-import { BroodsAccountApiError, BroodsAccountClient } from "../account.ts";
+import {
+  BroodsAccountApiError,
+  BroodsAccountClient,
+  type ResourceAmounts,
+  type ResourceUsageOptions,
+  type UsageResource,
+} from "../account.ts";
 import {
   CONNECTION_TYPES,
   CONNECTION_TYPE_NAMES,
@@ -158,6 +164,14 @@ const GLOBAL_OPTIONS = `Global options:
   --base-url <url>      broods API base URL for sync/env calls (default: discovered at login)
   --dashboard-url <url> Dashboard base URL for login and deep links (default: ${DEFAULT_DASHBOARD_URL})
   -h, --help            Show this help`;
+
+const USAGE_RESOURCES: UsageResource[] = [
+  "sandbox",
+  "mcp",
+  "storage",
+  "egress",
+  "ingress",
+];
 
 const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
@@ -487,11 +501,19 @@ Options:
 
 ${GLOBAL_OPTIONS}`,
   usage: `Usage: broods usage [--range <range>] [--json]
+       broods usage resources [--from <day>] [--to <day>] [--resource <name>]
+                              [--agent <id|name>] [--service <id|name>] [--json]
 
 Prints the stage's tokens, invocations, model calls, run time and sandbox CPU.
+"resources" prints the project's sandbox, hosted MCP, storage and transfer usage by agent
+and service instead. Its rows add up to what the project was billed.
 
 Options:
   --range <range>       1h, 3h, 1d, 7d, 30d or 1y. Default 7d
+  --from, --to <day>    UTC days like 2026-01-31. Default: the 30 days ending today
+  --resource <name>     Only rows that used sandbox, mcp, storage, egress or ingress
+  --agent <id|name>     Only this agent's rows
+  --service <id|name>   Only this sandbox's, MCP server's or workspace's rows
   --json                Print it as JSON
 
 ${GLOBAL_OPTIONS}`,
@@ -3191,6 +3213,11 @@ function expirySeconds(value: string): number {
 }
 
 async function usage(args: string[]): Promise<void> {
+  if (positionalArgs(args)[0] === "resources") {
+    await resourceUsage(args);
+
+    return;
+  }
   const configured = await resolveProjectStage(args);
   const result = await (
     await accountClient(args)
@@ -3217,6 +3244,84 @@ async function usage(args: string[]): Promise<void> {
   console.log(
     `  sandbox CPU   ${formatDuration((totals.agentSandboxCpuUsec + totals.toolSandboxCpuUsec) / 1000)}`,
   );
+}
+
+async function resourceUsage(args: string[]): Promise<void> {
+  loadBroodsRuntimeConfig();
+  const project = optionValue(args, "--project") ?? process.env.BROODS_PROJECT;
+  if (!project) {
+    throw new Error(
+      "Project name is required. Pass --project <name> or set BROODS_PROJECT in .env.local.",
+    );
+  }
+  const options: ResourceUsageOptions = {};
+  for (const name of ["from", "to", "agent", "service"] as const) {
+    const value = optionValue(args, `--${name}`);
+    if (value !== undefined) options[name] = value;
+  }
+  const asked = optionValue(args, "--resource");
+  const resource = USAGE_RESOURCES.find((name): boolean => name === asked);
+  if (asked !== undefined && !resource) {
+    throw new Error(`--resource takes one of ${USAGE_RESOURCES.join(", ")}`);
+  }
+  const result = await (
+    await accountClient(args)
+  ).readResourceUsage(project, {
+    ...options,
+    ...(resource ? { resource: resource } : {}),
+  });
+  if (!result) throw new Error(`No project ${project}.`);
+  if (hasFlag(args, "--json")) {
+    console.log(JSON.stringify(result, null, 2));
+
+    return;
+  }
+  console.log(
+    `Resource usage for ${result.project}, ${result.from} to ${result.to}`,
+  );
+  const table = [
+    [
+      "agent",
+      "service",
+      "sandbox",
+      "hosted MCP",
+      "calls",
+      "storage",
+      "egress",
+      "ingress",
+    ],
+    ...result.rows.map((row): string[] => [
+      row.agent
+        ? `${row.agent.name}${row.agent.deleted ? " (deleted)" : ""}`
+        : "-",
+      row.service
+        ? `${row.service.kind} ${row.service.name}${row.service.deleted ? " (deleted)" : ""}${row.shared ? " (shared)" : ""}`
+        : row.agent
+          ? "-"
+          : "unattributed",
+      ...resourceCells(row.totals),
+    ]),
+    ["total", "", ...resourceCells(result.totals)],
+  ];
+  const widths = table[0]?.map((_, column): number =>
+    Math.max(...table.map((cells): number => cells[column]?.length ?? 0)),
+  );
+  for (const cells of table) {
+    console.log(
+      `  ${cells.map((cell, column): string => cell.padEnd(widths?.[column] ?? 0)).join("  ")}`.trimEnd(),
+    );
+  }
+}
+
+function resourceCells(amounts: ResourceAmounts): string[] {
+  return [
+    `${amounts.sandboxHours.toFixed(2)} h`,
+    `${amounts.hostedMcpHours.toFixed(2)} h`,
+    String(amounts.hostedMcpRequests),
+    amounts.storageGb === null ? "-" : `${amounts.storageGb.toFixed(2)} GB`,
+    `${amounts.egressGb.toFixed(2)} GB`,
+    `${amounts.ingressGb.toFixed(2)} GB`,
+  ];
 }
 
 async function trace(args: string[]): Promise<void> {

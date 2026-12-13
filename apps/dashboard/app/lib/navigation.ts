@@ -31,6 +31,7 @@ export const DASHBOARD_TABS = [
   { id: "monitoring", label: "Monitoring" },
   { id: "tracing", label: "Tracing" },
   { id: "usage", label: "Usage" },
+  { id: "resources", label: "Resources" },
   { id: "billing", label: "Billing & plan" },
   { id: "api-key", label: "Runtime key" },
 ] as const;
