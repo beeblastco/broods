@@ -371,8 +371,10 @@ export const mcpFields = {
   connectionIv: v.optional(v.string()),
   connectionTag: v.optional(v.string()),
   allowedTools: v.optional(v.array(v.string())),
-  // Traces keep no content of these tools: true for all, or the tool names listed.
-  sensitive: v.optional(v.union(v.boolean(), v.array(v.string()))),
+  // Traces seal these tools' content: true for all, or the names listed; "hash-only" keeps a hash.
+  sensitive: v.optional(
+    v.union(v.boolean(), v.literal("hash-only"), v.array(v.string())),
+  ),
   disabled: v.optional(v.boolean()),
   nodeId: v.optional(v.string()),
   sourceCode: v.optional(v.string()),
@@ -1454,6 +1456,28 @@ export const usageProjectDaysFields = {
   updatedAt: v.number(),
 };
 
+export const usageServiceKindValidator = v.union(
+  v.literal("sandbox"),
+  v.literal("mcp"),
+  v.literal("workspace"),
+);
+
+// One project day split by who used it. Names are the ones at the row's first write, kept for
+// when the agent or service is deleted; `serviceId` is an id of the table `serviceKind` names.
+export const usageSourceDaysFields = {
+  accountId: v.id("accounts"),
+  projectId: v.id("projects"),
+  day: v.string(),
+  agent: v.optional(v.id("agents")),
+  agentName: v.optional(v.string()),
+  serviceKind: v.optional(usageServiceKindValidator),
+  serviceId: v.optional(v.string()),
+  serviceName: v.optional(v.string()),
+  ...usageQuantityFields,
+  storageGb: v.optional(v.number()),
+  updatedAt: v.number(),
+};
+
 export const usageWritesFields = {
   writeId: v.string(),
   createdAt: v.number(),
@@ -1883,10 +1907,23 @@ export default defineSchema({
     "accountId",
     "day",
   ]),
-  usageProjectDays: defineTable(usageProjectDaysFields).index(
-    "by_accountId_and_day_and_projectId",
-    ["accountId", "day", "projectId"],
-  ),
+  usageProjectDays: defineTable(usageProjectDaysFields)
+    .index("by_accountId_and_day_and_projectId", [
+      "accountId",
+      "day",
+      "projectId",
+    ])
+    .index("by_projectId_and_day", ["projectId", "day"]),
+  usageSourceDays: defineTable(usageSourceDaysFields)
+    .index("by_accountId_projectId_day_and_source", [
+      "accountId",
+      "projectId",
+      "day",
+      "agent",
+      "serviceKind",
+      "serviceId",
+    ])
+    .index("by_day", ["day"]),
   usageWrites: defineTable(usageWritesFields)
     .index("by_writeId", ["writeId"])
     .index("by_createdAt", ["createdAt"]),

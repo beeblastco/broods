@@ -262,7 +262,7 @@ export async function handleHandChangesRoute(
     stage: route.stage,
   });
 
-  return json(result ?? { syncedAt: null, changes: [] });
+  return json(result ?? { syncedAt: null, changes: [], unchecked: null });
 }
 
 export function handleLogsRoute(req: Request): Response {

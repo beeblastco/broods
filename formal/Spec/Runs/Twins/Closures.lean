@@ -76,17 +76,31 @@ private def requireCarried (identity : Json) : Prog Unit :=
     Prog.unsupported "a tracer that keeps finished spans changes state the recorder cannot carry"
   else pure ()
 
-/-- `start`: opens an OpenTelemetry span under `parentContext` and describes it. -/
+/-- The attribute names of a recorded object, without the recorder's `$keys` bookkeeping. -/
+private def attributeKeys (value : Json) : List String :=
+  (Access.Js.entries value).filterMap fun entry => if entry.1 == "$keys" then none else some entry.1
+
+/-- `seal`: the identity's port (`harness.ts` passes `sealContent`) adds `<key>.sealed` siblings, the
+error's too, once the span has its id. Without a port the attributes pass through unchanged. -/
+private def sealWith (identity spanId attributes error : Json) : Prog Json :=
+  if undef (field identity "seal") then pure attributes
+  else Prog.effect "identity.seal" [spanId, attributes, error]
+
+/-- `start`: opens an OpenTelemetry span under `parentContext`, seals its attributes once it has
+an id (setting them again only when a sibling was added) and describes it. -/
 private def start (identity : Json) (name : Json) (startMs parentContext parentSpanId attributes : Json) :
     Prog Json := do
   let span ← Prog.effect "identity.tracer.startSpan"
     [name, obj [("startTime", startMs),
       ("attributes", merge (scopeAttributes (field identity "scope")) attributes)], parentContext]
-  let otelContext ← Prog.effect "otelTraceApi.setSpan" [parentContext, span]
   let (traceId, spanId) ← rowIds identity
+  let sealed ← sealWith identity spanId attributes Twin.undefinedJson
+  if (attributeKeys sealed).length > (attributeKeys attributes).length then
+    let _ ← Prog.effect "otelSpan.setAttributes" [sealed]
+  let otelContext ← Prog.effect "otelTraceApi.setSpan" [parentContext, span]
   return obj [("otelSpan", span), ("otelContext", otelContext), ("name", name), ("traceId", traceId),
     ("spanId", spanId), ("parentSpanId", parentSpanId), ("startTimeMs", startMs),
-    ("attributes", attributes)]
+    ("attributes", sealed)]
 
 /-- The row `close`, `closeOrphans` and `open` publish. -/
 private def row (tracked : Json) (extra : List (String × Json)) : Json :=
@@ -94,7 +108,8 @@ private def row (tracked : Json) (extra : List (String × Json)) : Json :=
         ("parentSpanId", field tracked "parentSpanId"), ("name", field tracked "name"),
         ("kind", field tracked "name")] ++ extra)
 
-/-- `createRunSpanTracker`'s `close`: ends the span, publishes its row and forgets it. -/
+/-- `createRunSpanTracker`'s `close`: seals the closing attributes and the error, ends the span,
+publishes its row and forgets it. -/
 def close (call : Json) : Prog Json := do
   let identity := Twin.moduleValue call "identity"
   requireCarried identity
@@ -104,7 +119,8 @@ def close (call : Json) : Prog Json := do
   let attributes := Twin.callArg call 3
   let error := Twin.callArg call 4
   let durationMs := Access.Js.floatJson (minus endMs (field tracked "startTimeMs"))
-  let closed := merge (field tracked "attributes") attributes
+  let closed ← sealWith identity (field tracked "spanId") (merge (field tracked "attributes") attributes)
+    error
   let isTool := field tracked "name" == toJson "tool.call"
   let _ ← Prog.effect "tracked.otelSpan.setAttributes"
     [if isTool then
@@ -129,7 +145,8 @@ def close (call : Json) : Prog Json := do
     Waveruns8a.changed "module.kept" kept (Waveruns8a.mapDelete kept key)
   return Twin.undefinedJson
 
-/-- `closeOrphans`: ends every span still kept, tool calls before the steps that parent them. -/
+/-- `closeOrphans`: ends every span still kept, tool calls before the steps that parent them, each
+with its step's attempt attributes and the run's error sealed. -/
 def closeOrphans (call : Json) : Prog Json := do
   let identity := Twin.moduleValue call "identity"
   let kept := Twin.moduleValue call "kept"
@@ -144,14 +161,14 @@ def closeOrphans (call : Json) : Prog Json := do
   for entry in orphans do
     let key := Twin.arg entry 0
     let tracked := Twin.arg entry 1
-    let extra ← match key with
+    let unsealed ← match key with
       | .num _ => Prog.effect "stepAttributes" [key]
-      | _ => pure Twin.undefinedJson
+      | _ => pure (obj [])
+    let extra ← sealWith identity (field tracked "spanId") unsealed error
     if status == "failed" then
       let _ ← Prog.effect "tracked.otelSpan.setStatus"
         [obj [("code", toJson 2), ("message", error)]]
-    if !undef extra && Access.Js.truthy extra then
-      let _ ← Prog.effect "tracked.otelSpan.setAttributes" [extra]
+    let _ ← Prog.effect "tracked.otelSpan.setAttributes" [extra]
     let _ ← Prog.effect "tracked.otelSpan.end" [endMs]
     let stateKey := match key with | .num _ => "step.state" | _ => "tool.state"
     Prog.spawn "identity.publish"
@@ -181,7 +198,8 @@ def late (call : Json) : Prog Json := do
   start identity (Twin.callArg call 0) (Twin.callArg call 1) (field identity "rootOtelContext")
     (field identity "rootSpanId") (Twin.callArg call 2)
 
-/-- `open`: starts a span under its parent (or the root), keeps it and publishes a running row. -/
+/-- `open`: starts a span under its parent (or the root), keeps it and publishes a running row with
+its sealed attributes. -/
 def open_ (call : Json) : Prog Json := do
   let identity := Twin.moduleValue call "identity"
   if !(mapEntries (Twin.moduleValue call "kept")).isEmpty then requireCarried identity
@@ -200,7 +218,8 @@ def open_ (call : Json) : Prog Json := do
   Prog.spawn "identity.publish"
     [row tracked
       ([("startTimeMs", startMs), ("endTimeMs", startMs), ("durationMs", toJson 0),
-        ("status", toJson "running")] ++ sessionFields identity ++ [("attributes", attributes)])]
+        ("status", toJson "running")] ++ sessionFields identity ++
+       [("attributes", field tracked "attributes")])]
   return tracked
 
 /-- `phase`: a finished phase span and its row; any failure is swallowed. -/

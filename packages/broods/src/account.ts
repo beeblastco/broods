@@ -26,6 +26,7 @@ import {
   type LogLine,
   runSummaries,
   type RunSummary,
+  TRACE_STEP_FIELDS,
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
@@ -301,7 +302,7 @@ export interface AccountMcp {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
   disabled: boolean;
   status: string;
   createdAt: string;
@@ -322,7 +323,7 @@ export interface CreateMcpInput {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
   runtime?: McpRuntime;
 }
 
@@ -338,7 +339,7 @@ export interface UpdateMcpInput {
   headers?: Record<string, string>;
   oauth?: McpOauthInput;
   allowedTools?: string[];
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
   runtime?: McpRuntime;
   disabled?: boolean;
 }
@@ -422,6 +423,63 @@ export function envPlaceholder(name: string): string {
 /** The constructor's env fallback, for callers that must not throw without one. */
 export function resolveEnvCredential(): string | undefined {
   return envVar("BROODS_SESSION_TOKEN") ?? envVar("BROODS_ACCOUNT_SECRET");
+}
+
+export type UsageResource =
+  | "sandbox"
+  | "mcp"
+  | "storage"
+  | "egress"
+  | "ingress";
+
+export interface ResourceAmounts {
+  sandboxHours: number;
+  hostedMcpHours: number;
+  hostedMcpRequests: number;
+  /** A size, not a sum: the last daily snapshot in the range. Null before the first one. */
+  storageGb: number | null;
+  egressGb: number;
+  ingressGb: number;
+}
+
+export interface ResourceUsageRow {
+  /** Null: the meter knew no agent. */
+  agent: { id: string; name: string; deleted: boolean } | null;
+  /** More than one agent used this service in the range; each has its own row. */
+  shared: boolean;
+  service: {
+    kind: "sandbox" | "mcp" | "workspace";
+    id: string;
+    name: string;
+    deleted: boolean;
+  } | null;
+  totals: ResourceAmounts;
+  days: Array<ResourceAmounts & { day: string }>;
+}
+
+/**
+ * A project's metered resources per UTC day, split by agent and service. With no filter the
+ * rows add up to what the project was billed: the row with no agent and no service holds
+ * what none of the others claims.
+ */
+export interface ResourceUsage {
+  project: string;
+  from: string;
+  to: string;
+  /** The first day in the range that has a split; earlier days are all unattributed. */
+  trackedFrom: string | null;
+  totals: ResourceAmounts;
+  rows: ResourceUsageRow[];
+}
+
+export interface ResourceUsageOptions {
+  /** UTC days like 2026-01-31. Default: the 30 days ending today. */
+  from?: string;
+  to?: string;
+  resource?: UsageResource;
+  /** An id or a name. */
+  agent?: string;
+  service?: string;
 }
 
 export interface StageUsage {
@@ -551,15 +609,47 @@ export class BroodsAccountClient {
     return entries.map(logLine);
   }
 
-  async readTrace(scope: StageScope, traceId: string): Promise<TraceStep[]> {
-    const { fetchObservabilityTrace } = await observabilityClient();
-
-    return traceSteps(
-      await fetchObservabilityTrace(
-        await this.openObservabilitySession(scope.project, scope.stage),
-        traceId,
-      ),
+  /** With `reveal`, core opens sensitive content for a permitted login and audits each step. */
+  async readTrace(
+    scope: StageScope,
+    traceId: string,
+    options: { reveal?: boolean } = {},
+  ): Promise<TraceStep[]> {
+    const {
+      fetchObservabilityTrace,
+      revealObservabilityTrace,
+      TraceRevealRefusedError,
+    } = await observabilityClient();
+    const spans = await fetchObservabilityTrace(
+      await this.openObservabilitySession(scope.project, scope.stage),
+      traceId,
     );
+    if (!options.reveal) return traceSteps(spans);
+    // A lent or role credential cannot open a stage session, so it cannot reveal either.
+    const session = await this.request<{ token: string }>(
+      "POST",
+      "/v1/account/stage-session",
+      { project: scope.project, stage: scope.stage },
+    ).catch((error: unknown): never => {
+      if (error instanceof BroodsAccountApiError && error.status === 401)
+        throw new TraceRevealRefusedError(
+          `You can't see sensitive trace content in project ${scope.project} (stage ${scope.stage}). Ask an owner or admin for "See sensitive trace content".`,
+        );
+      throw error;
+    });
+    if (!session)
+      throw new Error("This Broods server cannot open a stage session.");
+    const opened = await revealObservabilityTrace(
+      {
+        baseUrl: this.baseUrl,
+        credential: async (): Promise<string> => session.token,
+      },
+      traceId,
+      spans,
+      TRACE_STEP_FIELDS,
+    );
+
+    return traceSteps(opened.spans);
   }
 
   async listRuns(
@@ -640,6 +730,22 @@ export class BroodsAccountClient {
     return await this.request<StageUsage>(
       "GET",
       `/v1/usage${stageScopeQuery(scope)}&range=${encodeURIComponent(range)}`,
+    );
+  }
+
+  /** Null when the account has no such project. */
+  async readResourceUsage(
+    project: string,
+    options: ResourceUsageOptions = {},
+  ): Promise<ResourceUsage | null> {
+    const query = new URLSearchParams({ view: "resources", project: project });
+    for (const [name, value] of Object.entries(options)) {
+      if (typeof value === "string") query.set(name, value);
+    }
+
+    return await this.request<ResourceUsage>(
+      "GET",
+      `/v1/usage?${query.toString()}`,
     );
   }
 

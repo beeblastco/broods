@@ -103,7 +103,10 @@ import {
   type VolumePoint,
 } from "../(main)/[projectId]/dashboard/components/ObservabilityToolbar";
 import type { RangePreset, TimeWindow } from "@/app/lib/queryTokens";
-import { ObservabilityPageStandIn } from "./ObservabilityPageStandIn";
+import {
+  GALLERY_AGENTS,
+  ObservabilityPageStandIn,
+} from "./ObservabilityPageStandIn";
 import { SandboxInstancesStandIn } from "./SandboxInstancesStandIn";
 import { DataTableStandIn } from "./DataTableStandIn";
 import { MotionStandIn } from "./MotionStandIn";
@@ -112,6 +115,7 @@ import { DockApplyStandIn } from "./DockApplyStandIn";
 import { InlineEditStandIn } from "./InlineEditStandIn";
 import { UsageChartStandIn } from "./UsageChartStandIn";
 import { AllowanceStandIn } from "./AllowanceStandIn";
+import { ResourceLedgerStandIn, ResourcesStandIn } from "./ResourcesStandIn";
 import { CodeSetStandIn } from "./CodeSetStandIn";
 import { WorkspaceFilesStandIn } from "./WorkspaceFilesStandIn";
 
@@ -431,6 +435,10 @@ export function UiGallery(): React.JSX.Element {
     );
   }
 
+  if (dashboardTab === "resources") return <ResourcesStandIn />;
+
+  if (dashboardTab === "resource-ledger") return <ResourceLedgerStandIn />;
+
   if (dashboardTab === "sandbox") {
     return <SandboxInstancesStandIn />;
   }
@@ -474,6 +482,7 @@ export function UiGallery(): React.JSX.Element {
           onSearchChange={setSearch}
           searchPlaceholder="Search logs · level: source: agent: trace: event:"
           searchFields={LOG_FIELDS}
+          agents={GALLERY_AGENTS}
           range={range}
           onRangeChange={setRange}
           window={timeWindow}
@@ -510,14 +519,14 @@ export function UiGallery(): React.JSX.Element {
       </section>
 
       <section data-fixture="allowance" className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium">Resources, one project</h2>
+        <h2 className="text-sm font-medium">Limits, one project</h2>
         <AllowanceStandIn
           view={{ scope: "project", projectId: "support-bot" }}
         />
       </section>
 
       <section data-fixture="allowance-org" className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium">Resources, the organization</h2>
+        <h2 className="text-sm font-medium">Limits, the organization</h2>
         <AllowanceStandIn view={{ scope: "all" }} />
       </section>
 

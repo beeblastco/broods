@@ -182,7 +182,6 @@ export interface CliGitHubLinkInput {
   developmentBranch?: string | null;
 }
 
-/** A stored environment variable as listed by the CLI (name only; value is write-only). */
 export interface CliHandChange {
   change: "added" | "changed" | "removed";
   kind: "agent" | "sandbox" | "workspace";
@@ -215,8 +214,11 @@ export interface CliHandChanges {
   /** When the stage last took a sync; `null` when it never has. */
   syncedAt: number | null;
   changes: CliHandChange[];
+  /** Set when the list may miss changes: too many records since the last sync, or too old. */
+  unchecked: "busy" | "old" | null;
 }
 
+/** A stored environment variable as listed by the CLI (name only; value is write-only). */
 export interface CliEnvVar {
   name: string;
   updatedAt: number;
@@ -588,6 +590,7 @@ export class BroodsSyncClient {
     return {
       syncedAt: payload.syncedAt ?? null,
       changes: payload.changes ?? [],
+      unchecked: payload.unchecked ?? null,
     };
   }
 

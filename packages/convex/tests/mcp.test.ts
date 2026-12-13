@@ -243,8 +243,9 @@ describe("normalizeMcpInput", () => {
     expect(await sensitive(true)).toBe(true);
     expect(await sensitive(false)).toBe(false);
     expect(await sensitive(["get_balance"])).toEqual(["get_balance"]);
+    expect(await sensitive("hash-only")).toBe("hash-only");
     await expect(sensitive("yes")).rejects.toThrow(
-      "sensitive must be a boolean or an array of tool names",
+      'sensitive must be a boolean, "hash-only" or an array of tool names',
     );
     await expect(sensitive(["a b"])).rejects.toThrow("sensitive entries");
   });

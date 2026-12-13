@@ -3,6 +3,7 @@ import { statfsSync } from "node:fs";
 import { availableParallelism, homedir, hostname, totalmem } from "node:os";
 import { performance } from "node:perf_hooks";
 import {
+  COMPUTER_ACTIONS,
   MACHINE_CLOSE,
   machineSocketUrl,
   parseCoreFrame,
@@ -442,6 +443,7 @@ function serveOnce(
         hostname: hostname(),
         platform: process.platform,
         computer: desktop !== null,
+        computerActions: desktop ? [...COMPUTER_ACTIONS] : undefined,
         mcp: mcp?.names(),
         instance: instance,
         force: options.force,

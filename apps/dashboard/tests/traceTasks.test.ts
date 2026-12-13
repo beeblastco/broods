@@ -12,9 +12,8 @@ import {
   taskChannel,
   taskCosts,
   type TaskQuery,
-  withStatusFilter,
 } from "../app/(main)/[projectId]/dashboard/components/TracingPanel";
-import { parseQuery } from "../app/lib/queryTokens";
+import { parseQuery, withField } from "../app/lib/queryTokens";
 
 const parseTaskQuery = (input: string): TaskQuery =>
   parseQuery(input, TASK_QUERY_FIELDS);
@@ -284,23 +283,23 @@ describe("task list line", () => {
   });
 
   test("a status tab swaps the search's status token and keeps the rest", () => {
-    expect(withStatusFilter("", "failed")).toBe("status:failed ");
+    expect(withField("", "status", "failed")).toBe("status:failed ");
     expect(
-      withStatusFilter("agent:support status:running refund", "failed"),
+      withField("agent:support status:running refund", "status", "failed"),
     ).toBe("status:failed agent:support refund");
     expect(
-      withStatusFilter('tool:bash STATUS:failed error:"rate limit" ', null),
+      withField('tool:bash STATUS:failed error:"rate limit" ', "status", null),
     ).toBe('tool:bash error:"rate limit" ');
-    expect(withStatusFilter('error:"quota exhausted', "failed")).toBe(
+    expect(withField('error:"quota exhausted', "status", "failed")).toBe(
       'status:failed error:"quota exhausted',
     );
-    expect(withStatusFilter("agent:support status:running", "failed")).toBe(
+    expect(withField("agent:support status:running", "status", "failed")).toBe(
       "status:failed agent:support ",
     );
-    expect(withStatusFilter('error:"quota ', "failed")).toBe(
+    expect(withField('error:"quota ', "status", "failed")).toBe(
       'status:failed error:"quota ',
     );
-    expect(withStatusFilter("status:failed", null)).toBe("");
+    expect(withField("status:failed", "status", null)).toBe("");
   });
 
   test("shortens the failure cause", () => {

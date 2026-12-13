@@ -8,6 +8,12 @@ export const STAGE_SESSION_TICKET_PREFIX = "bdts_";
 // Bearer-only, so short: a removed member keeps access until older tickets expire.
 export const STAGE_SESSION_TICKET_TTL_MS = 15 * 60 * 1000;
 
+// The signed-in person who asked for the ticket: core audits a trace reveal as them.
+export interface TicketViewer {
+  kind: "dashboardUser" | "cli";
+  authId: string;
+}
+
 export interface StageSessionTicket {
   accountId: string;
   endpointId: string;
@@ -17,6 +23,7 @@ export interface StageSessionTicket {
   stageSlug: string;
   // Owner/admin only: a claimed machine gets every exec frame, env secrets included.
   sandboxWrite?: true;
+  viewer?: TicketViewer;
   expiresAt: number;
 }
 
@@ -125,8 +132,11 @@ function parseTicket(decoded: unknown): StageSessionTicket | null {
     stageId,
     stageSlug,
     sandboxWrite,
+    viewer,
     expiresAt,
   } = record;
+  const { authId: viewerAuthId, kind: viewerKind }: Record<string, unknown> =
+    viewer !== null && typeof viewer === "object" ? { ...viewer } : {};
   if (
     typeof accountId !== "string" ||
     typeof endpointId !== "string" ||
@@ -148,6 +158,10 @@ function parseTicket(decoded: unknown): StageSessionTicket | null {
     stageId: stageId,
     stageSlug: stageSlug,
     ...(sandboxWrite === true ? { sandboxWrite: true } : {}),
+    ...((viewerKind === "dashboardUser" || viewerKind === "cli") &&
+    typeof viewerAuthId === "string"
+      ? { viewer: { kind: viewerKind, authId: viewerAuthId } }
+      : {}),
     expiresAt: expiresAt,
   };
 }
