@@ -336,7 +336,8 @@ service: run setup again to change what it serves.
   --agents <ids>        Comma-separated agent ids to serve, replacing the list
   --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
   --computer            macOS: also let agents see and control the screen. It asks you
-                        to allow Screen Recording and Accessibility for Broods
+                        to allow Screen Recording and Accessibility for Broods.
+                        The menu-bar item switches it later without setup
   --lid-closed          macOS: also stay awake with the lid closed, on power only.
                         Asks for your password once to install the sleep rule
   --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
