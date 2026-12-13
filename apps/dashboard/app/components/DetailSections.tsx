@@ -65,7 +65,12 @@ export function DetailRows({
             {row.control}
           </div>
         ) : (
-          <CopyRow key={row.key} value={row.value} className={ROW_GRID}>
+          <CopyRow
+            key={row.key}
+            value={row.value}
+            hideValue={row.private}
+            className={ROW_GRID}
+          >
             {label}
             <span
               className={cn(

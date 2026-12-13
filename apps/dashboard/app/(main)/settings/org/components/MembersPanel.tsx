@@ -339,6 +339,7 @@ function MemberPanel({
       label: "Invited by",
       value: member.invitedBy ? actorName(member.invitedBy) : "—",
       words: true,
+      private: true,
     },
   ];
 
