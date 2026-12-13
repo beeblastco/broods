@@ -18,6 +18,7 @@ import {
 } from "./s3";
 import { ClientError } from "./clientError";
 import { MAX_SKILL_BUNDLE_BYTES, MAX_SKILL_FILE_BYTES } from "./skillLimits";
+import { tarEntries } from "./tar";
 
 const MAX_SKILL_ARCHIVE_BYTES = 2 * MAX_SKILL_BUNDLE_BYTES;
 const CONTENT_HASH_KEY = "content-sha256";
@@ -163,7 +164,10 @@ export async function fetchGitHubSkillFiles(
   const archive = await readCapped(decompressed, MAX_SKILL_ARCHIVE_BYTES);
   const subdirPrefix = parsed.subdir ? `${parsed.subdir}/` : "";
   const files: SkillBundleFile[] = [];
-  for (const entry of parseTarFiles(archive)) {
+  for await (const entry of tarEntries(
+    new Blob([archive.slice()]).stream(),
+    MAX_SKILL_ARCHIVE_BYTES,
+  )) {
     // Drop the archive's `<repo>-<ref>/` root directory.
     const relative = entry.path.split("/").slice(1).join("/");
     if (!relative || (subdirPrefix && !relative.startsWith(subdirPrefix))) {
@@ -344,75 +348,4 @@ function isSupportedTextFile(filePath: string, bytes: Uint8Array): boolean {
   }
 
   return !bytes.includes(0);
-}
-
-function parsePaxPath(content: string): string | null {
-  let rest = content;
-  while (rest.length > 0) {
-    const space = rest.indexOf(" ");
-    if (space < 0) {
-      break;
-    }
-    const length = Number(rest.slice(0, space));
-    if (!Number.isInteger(length) || length <= space + 1) {
-      break;
-    }
-    const record = rest.slice(space + 1, length - 1);
-    const equals = record.indexOf("=");
-    if (equals >= 0 && record.slice(0, equals) === "path") {
-      return record.slice(equals + 1);
-    }
-    rest = rest.slice(length);
-  }
-
-  return null;
-}
-
-// Tar typeflag "x" is a pax header whose `path` renames the next entry; "L" a GNU long name.
-function parseTarFiles(
-  archive: Uint8Array,
-): Array<{ path: string; bytes: Uint8Array }> {
-  const decoder = new TextDecoder();
-  const entries: Array<{ path: string; bytes: Uint8Array }> = [];
-  let overridePath: string | null = null;
-  let offset = 0;
-  while (offset + 512 <= archive.length) {
-    const header = archive.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) {
-      break;
-    }
-    const size = parseInt(readTarString(decoder, header, 124, 12) || "0", 8);
-    const typeflag = String.fromCharCode(header[156] ?? 0);
-    const body = archive.subarray(offset + 512, offset + 512 + size);
-    if (typeflag === "x") {
-      overridePath = parsePaxPath(decoder.decode(body)) ?? overridePath;
-    } else if (typeflag === "L") {
-      overridePath = readTarString(decoder, body, 0, body.length);
-    } else {
-      if (typeflag === "0" || typeflag === "\0" || typeflag === "") {
-        const name = readTarString(decoder, header, 0, 100);
-        const prefix = readTarString(decoder, header, 345, 155);
-        entries.push({
-          path: overridePath ?? (prefix ? `${prefix}/${name}` : name),
-          bytes: body.slice(),
-        });
-      }
-      overridePath = null;
-    }
-    offset += 512 + Math.ceil(size / 512) * 512;
-  }
-
-  return entries;
-}
-
-function readTarString(
-  decoder: TextDecoder,
-  bytes: Uint8Array,
-  start: number,
-  length: number,
-): string {
-  const raw = decoder.decode(bytes.subarray(start, start + length));
-  const nul = raw.indexOf("\0");
-
-  return (nul >= 0 ? raw.slice(0, nul) : raw).trim();
 }

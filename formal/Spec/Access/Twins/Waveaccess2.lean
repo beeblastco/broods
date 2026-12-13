@@ -172,7 +172,10 @@ private def deleteAccountAttachments (call : Json) : Prog Json := do
   let pre ← Prog.effect "attachmentStorePrefix" [Twin.callArg call 0]
   Prog.effect "deleteS3Prefix" [bucket, pre]
 private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
-  let mut total : JsonNumber := natNum 0
+  let repos ← Prog.effect "destroyAccountRepoDisks" [Twin.callArg call 0]
+  let mut total : JsonNumber ← match repos with
+    | .num n => pure n
+    | _ => return ← Prog.unsupported "non-numeric repo deletion count"
   for workspace in items (Twin.callArg call 1) do
     let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
     let deleted ← Prog.effect "destroyByeolWorkspace" [ns]
@@ -728,6 +731,7 @@ private def routers : List Json :=
      rule "/v1/env" ["GET"], rule s!"/v1/env/{segment}" ["PUT", "DELETE"],
      rule s!"/v1/workspaces/{segment}/(?:download|upload)-links" ["POST"],
      rule s!"/v1/workspaces/{segment}/(?:undelete|relist)" ["POST"],
+     rule s!"/v1/workspaces/{segment}/search" ["GET"],
      rule "/v1/audit(?:/verify)?" ["GET"], rule "/v1/usage" ["GET"],
      rule "/v1/sandbox-instances" ["GET"],
      rule "/v1/audit/sink" ["GET", "PUT", "DELETE"],

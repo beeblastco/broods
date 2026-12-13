@@ -222,6 +222,37 @@ test("sso: settings, connections and the portal link hit the account sso paths",
   expect(calls[4]?.body).toBe(JSON.stringify({ intent: "dsync" }));
 });
 
+test("github runners: list, add and remove hit the account runner route", async (): Promise<void> => {
+  const runner = {
+    label: "broods",
+    sandboxId: "sb-1",
+    accountId: "acc-1",
+    createdAt: 1,
+  };
+  const runners = { enabled: true, runners: [runner], jobs: [] };
+  const { client, calls } = mockClient([
+    { status: 200, body: runners },
+    { status: 200, body: runner },
+    { status: 200, body: { removed: false } },
+  ]);
+
+  expect(await client.githubRunners()).toEqual(runners);
+  expect(await client.addGitHubRunner("broods", "sb-1")).toEqual(runner);
+  expect(await client.removeGitHubRunner("gone")).toBe(false);
+  expect(
+    calls.map((call): string => `${call.method} ${new URL(call.url).pathname}`),
+  ).toEqual([
+    "GET /v1/account/github/runners",
+    "POST /v1/account/github/runners",
+    "DELETE /v1/account/github/runners",
+  ]);
+  expect(calls[0]?.body).toBeUndefined();
+  expect(calls[1]?.body).toBe(
+    JSON.stringify({ label: "broods", sandbox: "sb-1" }),
+  );
+  expect(calls[2]?.body).toBe(JSON.stringify({ label: "gone" }));
+});
+
 test("removeSsoConnection is true on the 204 a removed connection answers", async (): Promise<void> => {
   const client = new BroodsAccountClient({
     baseUrl: "https://gateway.example.com",

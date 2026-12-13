@@ -22,6 +22,9 @@ private def same (a b : Json) : Bool := a.compress == b.compress
 private def isUndef (value : Json) : Bool := same value undef
 private def str (value : Json) : String := value.getStr?.toOption.getD ""
 private def items (value : Json) : List Json := value.getArr?.toOption.getD #[] |>.toList
+private def jsString (value : Json) : String :=
+  if isUndef value then "undefined" else
+  match value with | .str s => s | other => other.compress
 
 private def truthy (value : Json) : Bool :=
   match value with
@@ -251,7 +254,8 @@ def entries (call : Json) : Prog Json := do
        ("isFolder", .bool (same (field entry "kind") (.str "dir"))),
        ("executable", .bool (mode &&& 0o111 != 0)),
        ("size", field entry "size"),
-       ("updatedAt", .str updatedAt)])
+       ("updatedAt", .str updatedAt),
+       ("stamp", .str s!"{jsString (field entry "ino")}-{jsString (field entry "ctime_ns")}-{jsString (field entry "size")}")])
   return .arr found
 
 /-- `ByeolDisk.list`: every file and folder under `path`, each folder followed by what it holds. -/

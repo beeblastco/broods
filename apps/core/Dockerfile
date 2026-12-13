@@ -62,7 +62,7 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0 \
     PORT=3000 \
     ISOLATE_RUNNER_PATH=/app/isolate-runner/runner.mjs
-RUN apk add --no-cache ca-certificates libgcc libstdc++ \
+RUN apk add --no-cache ca-certificates git libgcc libstdc++ \
     && addgroup --system --gid 1001 core \
     && adduser --system --uid 1001 core
 COPY --from=builder --chown=1001:1001 /out/core-server /out/photon_rs_bg.wasm ./

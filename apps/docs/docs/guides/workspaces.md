@@ -480,6 +480,91 @@ Gotchas:
 - A workspace in your own bucket has no checkpoints: its files are plain objects in that bucket, and every checkpoint call answers 409.
 - A fork shares the stored data of the workspace it came from, so that workspace's files stay stored until its forks are deleted too. A fork made over the API or CLI belongs to the account, not to a project's canvas.
 
+## Sources
+
+A source pulls files from outside into one folder of the workspace, now and then on a schedule. The folder then mirrors the source: a file the source drops is deleted there, and the rest of the workspace is left alone.
+
+```ts
+await account.setEnvVar("HF_TOKEN", "hf_...");
+await account.updateWorkspace(workspaceId, {
+  config: {
+    sources: [
+      {
+        name: "docs",
+        kind: "http",
+        url: "https://example.com/docs.tar.gz",
+        folder: "docs",
+      },
+      {
+        name: "app",
+        kind: "github",
+        repo: "acme/app",
+        ref: "main",
+        folder: "code",
+        everyMinutes: 15,
+      },
+      {
+        name: "weights",
+        kind: "huggingface",
+        repo: "acme/model",
+        folder: "models/acme",
+        token: "${HF_TOKEN}",
+      },
+    ],
+  },
+});
+(await account.getWorkspace(workspaceId))?.sources; // [{ name: "docs", syncedAt, files: 42 }, ...]
+```
+
+| Kind          | Pulls                                                              | Skips the download when           |
+| ------------- | ------------------------------------------------------------------ | --------------------------------- |
+| `http`        | One file, or a `.tar` / `.tar.gz` archive unpacked into the folder | the URL answers the same ETag     |
+| `github`      | A repo at `ref` (default branch), without its `.git`               | the ref points at the same commit |
+| `huggingface` | A model, dataset or space (`repoType`) at `ref` (default `main`)   | the ref points at the same commit |
+
+A config write syncs every source at once; after that each syncs every `everyMinutes` (default 60, 5 to 10,080). `broods workspace get` and `getWorkspace` show each source's last sync and its error, if any.
+
+Gotchas:
+
+- `token` is one `${NAME}` env reference: an account env var, or the stage's for a workspace a project deploys. Broods sends it as a bearer token to the source's own host only, never on a redirect to another host. A token written out is refused.
+- URLs must be public https. A self-hosted deployment that sets `ALLOW_PRIVATE_STORAGE_ENDPOINTS` may also pull from its own network.
+- At most 8 sources, each in its own folder (not the root, not inside another source's). A sync takes at most 10,000 files and 1 GiB, each file at most 64 MiB; past that it fails and the folder keeps what the last good sync left.
+- Removing a source stops its syncs and leaves its folder as it was.
+- An operator can point `github` at GitHub Enterprise with `GITHUB_API_URL` and `huggingface` at a mirror with `HF_ENDPOINT` (Convex env).
+- S3, GCS, R2 and Azure buckets are not sources: a workspace in [your own bucket](#bring-your-own-bucket) reads and writes the bucket itself.
+
+## Search
+
+Set `config.search` and Broods indexes the workspace's folders, then follows every change within a few seconds: a write from a sandbox, a mount or the files API is found by its words almost at once.
+
+```ts
+await account.updateWorkspace(workspaceId, {
+  config: { search: { folders: ["docs", "notes"], vectors: true } },
+});
+const { results, index } = await account.searchWorkspace(
+  workspaceId,
+  "refund policy",
+);
+// results: [{ path: "docs/billing.md", line: 41, text: "..." }], index.upToDate: true
+```
+
+`folders` defaults to `["/"]`, the whole workspace. `text` search (the default) matches words. With `vectors: true` each chunk is also embedded, and `mode: "vector"` finds text by meaning, words it never spells. Vectors need an embedding model the deployment's operator sets (`BROODS_EMBEDDING_URL` and `BROODS_EMBEDDING_MODEL`, any OpenAI-compatible `/embeddings` API); without one Broods never calls a model and only text search works.
+
+| Where | How                                                                                                              |
+| ----- | ---------------------------------------------------------------------------------------------------------------- |
+| CLI   | `broods workspace search <workspace> <query> [--vector] [--folder <path>] [--limit <n>]`, printed as `path:line` |
+| SDK   | `searchWorkspace(id, query, { mode, folder, limit })`; Python `search_workspace`                                 |
+| MCP   | the `workspace-files` tool of `broods mcp`, action `search`                                                      |
+| HTTP  | `GET /v1/workspaces/{id}/search?query=&mode=text\|vector&folder=&limit=`                                         |
+
+Gotchas:
+
+- Files up to 1 MiB of UTF-8 text are indexed, at most 10,000 per workspace; binary files are skipped. `index.error` says when the folders hold more.
+- Each match is a chunk of about 1,500 characters with the line it starts at. A phrase split across two chunks is not found as one.
+- With `isolation` set, only the shared files are indexed, not each agent's or conversation's own folder.
+- Changing `search` walks the folders again. Turning `vectors` on embeds every indexed file once, which the operator's model bills.
+- `index.upToDate` is false while the index catches up with the latest change.
+
 ## Deleted workspaces
 
 Deleting a workspace moves it to the trash for 7 days. It reads as not found and no sandbox mounts it, but its files are kept, and restoring it brings back the same workspace id, config and files, so agents that list it mount it again. After 7 days the workspace and its files are gone for good. Delete with purge to skip the trash.

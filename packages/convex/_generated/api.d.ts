@@ -3340,7 +3340,8 @@ export declare const internal: {
             | "connections"
             | "mcp"
             | "auditSinks"
-            | "ssoSecrets";
+            | "ssoSecrets"
+            | "gitWebhooks";
           target?: string;
         },
         { isDone: boolean; patched: number }
@@ -5287,6 +5288,7 @@ export declare const internal: {
               | "tool"
               | "auditSink"
               | "sso"
+              | "repo"
               | "unknown";
             name?: string;
           };
@@ -5359,6 +5361,7 @@ export declare const internal: {
               | "tool"
               | "auditSink"
               | "sso"
+              | "repo"
               | "unknown";
             name?: string;
           };
@@ -6902,6 +6905,256 @@ export declare const internal: {
       null
     >;
   };
+  git: {
+    repos: {
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          now: number;
+        },
+        {
+          createdAt: number;
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          repoId: Id<"gitRepos">;
+        }
+      >;
+      createToken: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          expiresAt: number;
+          name: string;
+          now: number;
+          repoId: Id<"gitRepos">;
+          sub: string;
+          write: boolean;
+        },
+        {
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"gitRepoTokens">;
+          write: boolean;
+        }
+      >;
+      forks: FunctionReference<
+        "query",
+        "internal",
+        { repoId: Id<"gitRepos"> },
+        Array<{
+          createdAt: number;
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          repoId: Id<"gitRepos">;
+        }>
+      >;
+      get: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; repo: string },
+        {
+          createdAt: number;
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          repoId: Id<"gitRepos">;
+        } | null
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<{
+          createdAt: number;
+          defaultBranch: string;
+          diskId: string;
+          forkOf?: Id<"gitRepos">;
+          name: string;
+          repoId: Id<"gitRepos">;
+        }>
+      >;
+      listDiskIdsPage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        { continueCursor: string; isDone: boolean; page: Array<string> }
+      >;
+      listTokens: FunctionReference<
+        "query",
+        "internal",
+        { now: number; repoId: Id<"gitRepos"> },
+        Array<{
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"gitRepoTokens">;
+          write: boolean;
+        }>
+      >;
+      remove: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          repoId: Id<"gitRepos">;
+        },
+        boolean
+      >;
+      revokeToken: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          now: number;
+          repoId: Id<"gitRepos">;
+          tokenId: string;
+        },
+        {
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"gitRepoTokens">;
+          write: boolean;
+        } | null
+      >;
+      tokenSession: FunctionReference<
+        "query",
+        "internal",
+        { now: number; sub: string },
+        null | { repoId: Id<"gitRepos">; write: boolean }
+      >;
+    };
+    webhooks: {
+      claimNext: FunctionReference<
+        "mutation",
+        "internal",
+        { now: number; repoId: Id<"gitRepos"> },
+        {
+          accountId: Id<"accounts">;
+          eventId: Id<"gitPushEvents">;
+          hooks: Array<{
+            encryptedSecret: string;
+            secretIv: string;
+            secretTag: string;
+            url: string;
+            webhookId: Id<"gitWebhooks">;
+          }>;
+          pushedAt: number;
+          repoId: Id<"gitRepos">;
+          repoName: string;
+          updates: Array<{ after: string; before: string; ref: string }>;
+        } | null
+      >;
+      createWebhook: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          encryptedSecret: string;
+          now: number;
+          repoIds?: Array<Id<"gitRepos">>;
+          secretIv: string;
+          secretTag: string;
+          url: string;
+        },
+        {
+          createdAt: number;
+          lastDeliveredAt?: number;
+          lastError?: string;
+          repoIds?: Array<Id<"gitRepos">>;
+          url: string;
+          webhookId: Id<"gitWebhooks">;
+        }
+      >;
+      dueRepos: FunctionReference<
+        "query",
+        "internal",
+        { now: number },
+        Array<Id<"gitRepos">>
+      >;
+      listWebhooks: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<{
+          createdAt: number;
+          lastDeliveredAt?: number;
+          lastError?: string;
+          repoIds?: Array<Id<"gitRepos">>;
+          url: string;
+          webhookId: Id<"gitWebhooks">;
+        }>
+      >;
+      recordPush: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          pushedAt: number;
+          repoId: Id<"gitRepos">;
+          repoName: string;
+          updates: Array<{ after: string; before: string; ref: string }>;
+        },
+        Id<"gitPushEvents"> | null
+      >;
+      removeWebhook: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          webhookId: string;
+        },
+        boolean
+      >;
+      settle: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          eventId: Id<"gitPushEvents">;
+          now: number;
+          outcomes: Array<{
+            error: string | null;
+            webhookId: Id<"gitWebhooks">;
+          }>;
+        },
+        number | null
+      >;
+    };
+  };
   github: {
     beginFor: FunctionReference<
       "mutation",
@@ -7080,6 +7333,124 @@ export declare const internal: {
       "mutation",
       "internal",
       { repoIds: Array<number> },
+      null
+    >;
+  };
+  githubRunners: {
+    addRunner: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        accountId: Id<"accounts">;
+        authId: string;
+        label: string;
+        orgId: Id<"orgs">;
+        sandboxId: string;
+      },
+      {
+        accountId: Id<"accounts">;
+        createdAt: number;
+        label: string;
+        sandboxId: string;
+      }
+    >;
+    deleteRunner: FunctionReference<
+      "action",
+      "internal",
+      { installationId: number; owner: string; repo: string; runnerId: number },
+      null
+    >;
+    dispatch: FunctionReference<
+      "action",
+      "internal",
+      { jobRowId: Id<"githubRunnerJobs">; sandboxId: string },
+      null
+    >;
+    finish: FunctionReference<
+      "mutation",
+      "internal",
+      { error?: string; jobRowId: Id<"githubRunnerJobs"> },
+      null
+    >;
+    job: FunctionReference<
+      "query",
+      "internal",
+      { jobRowId: Id<"githubRunnerJobs"> },
+      {
+        _creationTime: number;
+        _id: Id<"githubRunnerJobs">;
+        accountId: Id<"accounts">;
+        conclusion?: string;
+        createdAt: number;
+        error?: string;
+        installationId: number;
+        jobId: number;
+        label: string;
+        labels: Array<string>;
+        name: string;
+        orgId: Id<"orgs">;
+        owner: string;
+        repo: string;
+        runId: number;
+        runnerId?: number;
+        status: "queued" | "starting" | "running" | "completed" | "failed";
+        updatedAt: number;
+      } | null
+    >;
+    jobEvent: FunctionReference<
+      "mutation",
+      "internal",
+      { payload: string },
+      null
+    >;
+    removeRunner: FunctionReference<
+      "mutation",
+      "internal",
+      { authId: string; label: string; orgId: Id<"orgs"> },
+      boolean
+    >;
+    status: FunctionReference<
+      "query",
+      "internal",
+      { orgId: Id<"orgs"> },
+      {
+        enabled: boolean;
+        jobs: Array<{
+          _creationTime: number;
+          _id: Id<"githubRunnerJobs">;
+          accountId: Id<"accounts">;
+          conclusion?: string;
+          createdAt: number;
+          error?: string;
+          installationId: number;
+          jobId: number;
+          label: string;
+          labels: Array<string>;
+          name: string;
+          orgId: Id<"orgs">;
+          owner: string;
+          repo: string;
+          runId: number;
+          runnerId?: number;
+          status: "queued" | "starting" | "running" | "completed" | "failed";
+          updatedAt: number;
+        }>;
+        runners: Array<{
+          accountId: Id<"accounts">;
+          createdAt: number;
+          label: string;
+          sandboxId: string;
+        }>;
+      }
+    >;
+    update: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        jobRowId: Id<"githubRunnerJobs">;
+        runnerId?: number;
+        status: "queued" | "starting" | "running" | "completed" | "failed";
+      },
       null
     >;
   };
@@ -10430,6 +10801,200 @@ export declare const internal: {
             tokenId: Id<"workspaceMountTokens">;
           };
         }
+      >;
+    };
+    search: {
+      chunksById: FunctionReference<
+        "query",
+        "internal",
+        { ids: Array<Id<"workspaceSearchChunks">> },
+        Array<{ line: number; path: string; score?: number; text: string }>
+      >;
+      dropBatch: FunctionReference<
+        "mutation",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        boolean
+      >;
+      finishTick: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          delayMs: number;
+          error?: string;
+          files?: number;
+          fromSeq: number;
+          indexed: boolean;
+          seq: number;
+          vectors: boolean;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
+      indexedFiles: FunctionReference<
+        "query",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        Array<{ path: string; stamp: string }>
+      >;
+      removeFiles: FunctionReference<
+        "mutation",
+        "internal",
+        { paths: Array<string>; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+      saveFile: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          chunks: Array<{
+            embedding?: Array<number>;
+            line: number;
+            text: string;
+          }>;
+          path: string;
+          stamp: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
+      searchText: FunctionReference<
+        "query",
+        "internal",
+        {
+          folder?: string;
+          limit: number;
+          query: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{ line: number; path: string; score?: number; text: string }>
+      >;
+      searchVectors: FunctionReference<
+        "action",
+        "internal",
+        {
+          folder?: string;
+          limit: number;
+          query: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{ line: number; path: string; score?: number; text: string }>
+      >;
+      state: FunctionReference<
+        "query",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        null | {
+          _creationTime: number;
+          _id: Id<"workspaceSearchStates">;
+          accountId: Id<"accounts">;
+          error?: string;
+          files: number;
+          indexedAt?: number;
+          seq: number;
+          tick?: Id<"_scheduled_functions">;
+          vectors: boolean;
+          workspaceId: Id<"workspaceConfigs">;
+        }
+      >;
+      target: FunctionReference<
+        "query",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        null | {
+          accountId: Id<"accounts">;
+          search: null | { folders: Array<string>; vectors?: true };
+          state: null | {
+            _creationTime: number;
+            _id: Id<"workspaceSearchStates">;
+            accountId: Id<"accounts">;
+            error?: string;
+            files: number;
+            indexedAt?: number;
+            seq: number;
+            tick?: Id<"_scheduled_functions">;
+            vectors: boolean;
+            workspaceId: Id<"workspaceConfigs">;
+          };
+        }
+      >;
+      tick: FunctionReference<
+        "action",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+    };
+    sources: {
+      drop: FunctionReference<
+        "mutation",
+        "internal",
+        { name: string; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+      finish: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          error?: string;
+          etag?: string;
+          files?: number;
+          name: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
+      statuses: FunctionReference<
+        "query",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        Array<{
+          _creationTime: number;
+          _id: Id<"workspaceSourceStates">;
+          accountId: Id<"accounts">;
+          error?: string;
+          etag?: string;
+          files?: number;
+          name: string;
+          syncedAt?: number;
+          tick?: Id<"_scheduled_functions">;
+          workspaceId: Id<"workspaceConfigs">;
+        }>
+      >;
+      target: FunctionReference<
+        "query",
+        "internal",
+        { name: string; workspaceId: Id<"workspaceConfigs"> },
+        null | {
+          config: null | any;
+          state: {
+            _creationTime: number;
+            _id: Id<"workspaceSourceStates">;
+            accountId: Id<"accounts">;
+            error?: string;
+            etag?: string;
+            files?: number;
+            name: string;
+            syncedAt?: number;
+            tick?: Id<"_scheduled_functions">;
+            workspaceId: Id<"workspaceConfigs">;
+          };
+        }
+      >;
+      token: FunctionReference<
+        "query",
+        "internal",
+        { reference: string; workspaceId: Id<"workspaceConfigs"> },
+        string
+      >;
+    };
+    sourceSync: {
+      sync: FunctionReference<
+        "action",
+        "internal",
+        { name: string; workspaceId: Id<"workspaceConfigs"> },
+        null
       >;
     };
     usage: {

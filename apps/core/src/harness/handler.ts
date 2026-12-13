@@ -1,4 +1,5 @@
 import { APPLY_RUN_PATH, handleApplyRunRequest } from "./apply-runs.ts";
+import { RUNNER_JOB_PATH, handleRunnerJobRequest } from "./runner-jobs.ts";
 import type {
   JSONValue,
   SystemModelMessage,
@@ -364,6 +365,9 @@ async function handleRequest(
   }
   if (event.path === APPLY_RUN_PATH) {
     return handleApplyRunRequest(event);
+  }
+  if (event.path === RUNNER_JOB_PATH) {
+    return handleRunnerJobRequest(event);
   }
   if (routesToMcpConnection(event.path)) {
     return handleMcpConnectionRequest(event);

@@ -89,6 +89,7 @@ where
       shape [.lit "v1", .lit "workspaces", .any, .lit "upload-links"] p) && m == .post) ||
     (shape [.lit "v1", .lit "workspaces", .any, .lit "undelete"] p && m == .post) ||
     (shape [.lit "v1", .lit "workspaces", .any, .lit "relist"] p && m == .post) ||
+    (shape [.lit "v1", .lit "workspaces", .any, .lit "search"] p && m == .get) ||
     ((p == ["v1", "audit"] || p == ["v1", "audit", "verify"]) && m == .get) ||
     (p == ["v1", "usage"] && m == .get) ||
     (p == ["v1", "sandbox-instances"] && m == .get) ||

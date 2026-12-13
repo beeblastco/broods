@@ -6,6 +6,11 @@ import {
   type KeyObject,
 } from "node:crypto";
 
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { blake2b } from "@noble/hashes/blake2.js";
 import nacl from "tweetnacl";
 
@@ -47,6 +52,8 @@ export interface FakeInstallation {
 /** The fake's state and helpers a case reads and seeds. */
 export interface FakeGitHub {
   url: string;
+  /** JIT runners minted, what each runner was started with, and runners deleted. */
+  runners: { minted: FakeRunner[]; started: string[]; deleted: number[] };
   repos: Map<number, FakeRepo>;
   /** Adds a repo with one commit holding `files` on `defaultBranch`. */
   addRepo: (repo: NewRepo) => FakeRepo;
@@ -60,6 +67,13 @@ export interface FakeGitHub {
     secret?: string,
   ) => Promise<number>;
   stop: () => void;
+}
+
+export interface FakeRunner {
+  id: number;
+  org: string;
+  labels: string[];
+  jitConfig: string;
 }
 
 interface NewRepo {
@@ -164,8 +178,69 @@ export function startFakeGitHub(options: FakeOptions): FakeGitHub {
   };
   const userOf = (call: Call): string | undefined => userTokens.get(call.auth);
   let policyIds = 0;
+  const runners: FakeGitHub["runners"] = {
+    minted: [],
+    started: [],
+    deleted: [],
+  };
+  const runnerTarball = fakeRunnerTarball(options.port);
 
   const routes: Route[] = [
+    [
+      "POST",
+      /^\/repos\/([^/]+)\/([^/]+)\/actions\/runners\/generate-jitconfig$/,
+      (call): Response => {
+        const installation = installations.get(
+          installationTokens.get(call.auth) ?? -1,
+        );
+        if (!installation || installation.login !== call.match[1])
+          return notFound();
+        const runner: FakeRunner = {
+          id: runners.minted.length + 1,
+          org: installation.login,
+          labels: call.body.labels as string[],
+          jitConfig: randomBytes(12).toString("base64url"),
+        };
+        runners.minted.push(runner);
+
+        return json(201, {
+          runner: { id: runner.id },
+          encoded_jit_config: runner.jitConfig,
+        });
+      },
+    ],
+    [
+      "DELETE",
+      /^\/repos\/([^/]+)\/([^/]+)\/actions\/runners\/(\d+)$/,
+      (call): Response => {
+        runners.deleted.push(Number(call.match[3]));
+
+        return new Response(null, { status: 204 });
+      },
+    ],
+    [
+      "GET",
+      /^\/repos\/actions\/runner\/releases\/latest$/,
+      (): Response =>
+        json(200, {
+          assets: [
+            {
+              name: "actions-runner-linux-x64-2.330.0.tar.gz",
+              browser_download_url: `http://127.0.0.1:${options.port}/runner.tar.gz`,
+            },
+          ],
+        }),
+    ],
+    ["GET", /^\/runner\.tar\.gz$/, (): Response => new Response(runnerTarball)],
+    [
+      "POST",
+      /^\/runner-started$/,
+      (call): Response => {
+        runners.started.push(String(call.body.jit));
+
+        return new Response(null, { status: 204 });
+      },
+    ],
     [
       "POST",
       /^\/login\/oauth\/access_token$/,
@@ -641,6 +716,7 @@ export function startFakeGitHub(options: FakeOptions): FakeGitHub {
 
   return {
     url: `http://127.0.0.1:${server.port}`,
+    runners: runners,
     repos: repos,
     addRepo: addRepo,
     filesAt: filesAt,
@@ -667,6 +743,26 @@ export function startFakeGitHub(options: FakeOptions): FakeGitHub {
       void server.stop(true);
     },
   };
+}
+
+// The runner a job's sandbox downloads: its run.sh reports the JIT config it got and exits.
+function fakeRunnerTarball(port: number): Uint8Array {
+  const dir = mkdtempSync(join(tmpdir(), "fake-runner-"));
+  writeFileSync(
+    join(dir, "run.sh"),
+    [
+      "#!/bin/sh",
+      'curl -fsS -X POST -H "Content-Type: application/json" \\',
+      `  --data "{\\"jit\\":\\"$2\\"}" "http://127.0.0.1:${port}/runner-started"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  spawnSync("tar", ["czf", "runner.tar.gz", "run.sh"], { cwd: dir });
+  const tarball = new Uint8Array(readFileSync(join(dir, "runner.tar.gz")));
+  rmSync(dir, { recursive: true, force: true });
+
+  return tarball;
 }
 
 function badCredentials(): Response {

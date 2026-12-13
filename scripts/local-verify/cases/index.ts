@@ -71,7 +71,11 @@ import { workspaceStatus } from "./workspace-status.ts";
 import { workspaceDurability } from "./workspace-durability.ts";
 import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
 import { agentSignup } from "./agent-signup.ts";
+import { eveProvider } from "./eve-provider.ts";
 import { workspaceExec } from "./workspace-exec.ts";
+import { gitCommitApi } from "./git-commit-api.ts";
+import { gitFork } from "./git-fork.ts";
+import { gitHosting } from "./git-hosting.ts";
 import { workspaceMountToken } from "./workspace-mount-token.ts";
 import { workspaceSqliteCase } from "./workspace-sqlite.ts";
 import { workspaceToolsCase } from "./workspace-tools.ts";
@@ -83,6 +87,8 @@ import { workspaceAccess } from "./workspace-access.ts";
 import { workspaceGrep } from "./workspace-grep.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
 import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
+import { workspaceSearch } from "./workspace-search.ts";
+import { workspaceSourceHttp } from "./workspace-source-http.ts";
 import { workspaceSharing } from "./workspace-sharing.ts";
 import { workspaceTrash } from "./workspace-trash.ts";
 import { workspaceTurnCheckpoints } from "./workspace-turn-checkpoints.ts";
@@ -151,6 +157,8 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceSharing,
   workspaceCheckpoints,
   workspaceTrash,
+  workspaceSearch,
+  workspaceSourceHttp,
   workspaceTurnCheckpoints,
   cliWorkspaceSandbox,
   accountKeys,
@@ -168,7 +176,11 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceToolsCase,
   workspaceSqliteCase,
   workspaceExec,
+  eveProvider,
   workspaceMountToken,
+  gitHosting,
+  gitCommitApi,
+  gitFork,
   workspaceSharedLogs,
   workspaceRevoke,
   workspaceFull,

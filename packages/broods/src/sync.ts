@@ -17,6 +17,7 @@ import type { StageSource } from "../../convex/model/stageSource.ts";
 import { stableJson } from "../../convex/model/objects.ts";
 import { MAX_CLI_SKILL_SYNC_BYTES } from "../../convex/model/skillLimits.ts";
 import { StageSessionRefusedError } from "./observability-client.ts";
+import type { GitHubRunners } from "./account.ts";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -704,6 +705,27 @@ export class BroodsSyncClient {
   /** Unlinks the project's repo and revokes its keys; the repo keeps its workflow. */
   async githubUnlink(project: string): Promise<void> {
     await this.github("DELETE", "/link", project);
+  }
+
+  async githubRunners(): Promise<GitHubRunners> {
+    return await this.github<GitHubRunners>("GET", "/runners");
+  }
+
+  /** Jobs whose `runs-on` names `label` run on that sandbox config, one fresh sandbox each. */
+  async githubAddRunner(label: string, sandbox: string): Promise<void> {
+    await this.github("POST", "/runners", undefined, {
+      label: label,
+      sandbox: sandbox,
+    });
+  }
+
+  async githubRemoveRunner(label: string): Promise<{ removed: boolean }> {
+    return await this.github<{ removed: boolean }>(
+      "DELETE",
+      "/runners",
+      undefined,
+      { label: label },
+    );
   }
 
   /** Page that installs the Broods GitHub App on another account; it returns to the dashboard. */

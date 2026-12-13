@@ -6,7 +6,7 @@ import {
 } from "@broods/convex/model/envelope";
 import { requireSecretsEnv } from "../env.ts";
 import { NODE_CRYPTO } from "../node-aead.ts";
-import { adminQuery, internal } from "./client.ts";
+import { adminMutation, adminQuery, internal } from "./client.ts";
 
 const KEYRING_TTL_MS = 5 * 60_000;
 const SECRETS_ENV = "ACCOUNT_CONFIG_ENCRYPTION_SECRET";
@@ -34,6 +34,19 @@ export async function decryptAccountBlob(
   }
 
   return value;
+}
+
+/** Seals a value under the account's current key, making the account's first key if it has none. */
+export async function encryptAccountBlob(
+  accountId: string,
+  scope: BlobScope,
+  value: Record<string, unknown>,
+): Promise<EncryptedBlob> {
+  const keys = await adminMutation(internal.account.keys.ensure, {
+    accountId: accountId,
+  });
+
+  return await cipherFromKeys(accountId, keys).encrypt(scope, value);
 }
 
 export function resetAccountKeysForTests(

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { BroodsAccountClient } from "../../../packages/broods/src/account.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import type { Doc } from "../../../packages/convex/_generated/dataModel.ts";
 import { WORKFLOW_PATH } from "../../../packages/convex/model/github.ts";
@@ -15,7 +16,9 @@ import {
   adminRun,
   assertStep,
   cliLogin,
+  connectMachine,
   convexOutputJson,
+  pollUntil,
   type VerifyContext,
 } from "../harness.ts";
 
@@ -133,6 +136,7 @@ export async function githubRepo(context: VerifyContext): Promise<void> {
     );
     const imported = await importRepo(run);
     await deployFromRepo(run, imported);
+    await actionsRunner(run);
     const created = await createRepo(run);
     await uninstall(run, created);
   } finally {
@@ -144,6 +148,98 @@ export async function githubRepo(context: VerifyContext): Promise<void> {
     rmSync(run.workspace, { recursive: true, force: true });
     if (previous) await asAdmin("org/orgs:setActive", { orgId: previous._id });
     await asAdmin("org/orgs:remove", { orgId: orgId });
+  }
+}
+
+// A queued job whose runs-on names a mapped label gets a JIT runner, run once on a fresh
+// sandbox of the label's config; the runner is deleted from GitHub when its sandbox is done.
+async function actionsRunner(run: Run): Promise<void> {
+  const { context, github } = run;
+  const token = await cliLogin(context);
+  const cli = new BroodsSyncClient({ baseUrl: context.edgeUrl, token: token });
+  const account = new BroodsAccountClient({
+    baseUrl: context.edgeUrl,
+    sessionToken: token,
+  });
+  const name = `runner-${context.runId}`;
+  const { sandboxId } = await account.createSandbox({
+    name: name,
+    config: {
+      provider: "machine",
+      permissionMode: "bypass",
+      network: { mode: "allow-all" },
+    },
+  });
+  // A machine on the account key serves any caller; a registered one only listed agents.
+  const { accountId } = await account.getAccount();
+  const rotated = await fetch(
+    `${context.edgeUrl}/v1/accounts/${accountId}/rotate-secret`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${context.adminSecret}` },
+    },
+  );
+  const { secret } = (await rotated.json()) as { secret: string };
+  const machine = await connectMachine(context, {
+    computer: false,
+    name: name,
+    sandboxId: sandboxId,
+    credential: async (): Promise<string> => secret,
+  });
+  try {
+    await cli.githubAddRunner("broods-linux", sandboxId);
+    const hook = `${context.configPlaneUrl}/github/webhook`;
+    const job = (
+      action: string,
+      id = 5001,
+      labels = ["self-hosted", "broods-linux"],
+    ): Record<string, unknown> => ({
+      action: action,
+      installation: { id: ORG_INSTALLATION },
+      repository: { name: "web", private: true, owner: { login: "acme" } },
+      workflow_job: {
+        id: id,
+        run_id: 500,
+        name: "build",
+        labels: labels,
+        conclusion: action === "completed" ? "success" : null,
+      },
+    });
+    await github.deliver(
+      hook,
+      "workflow_job",
+      job("queued", 5000, ["ubuntu-latest"]),
+    );
+    await github.deliver(hook, "workflow_job", job("queued"));
+    const deleted = await pollUntil(
+      { initialIntervalMs: 250, maxIntervalMs: 1_000, timeoutMs: 60_000 },
+      async (): Promise<true | null> =>
+        github.runners.deleted.length > 0 ? true : null,
+    );
+    const minted = github.runners.minted;
+    assertStep(
+      "a queued job with a mapped label runs one JIT runner on its sandbox, then the runner goes",
+      deleted === true &&
+        minted.length === 1 &&
+        minted[0]?.labels.includes("broods-linux") === true &&
+        github.runners.started.length === 1 &&
+        github.runners.started[0] === minted[0].jitConfig &&
+        github.runners.deleted[0] === minted[0].id,
+      `${JSON.stringify(github.runners)}\n${JSON.stringify((await cli.githubRunners()).jobs)}\n${machine.output().slice(-500)}`,
+    );
+    await github.deliver(hook, "workflow_job", job("completed"));
+    const status = await cli.githubRunners();
+    assertStep(
+      "broods github runners lists the job, completed",
+      status.runners.some((runner) => runner.label === "broods-linux") &&
+        status.jobs.length === 1 &&
+        status.jobs[0]?.status === "completed" &&
+        status.jobs[0].conclusion === "success",
+      JSON.stringify(status),
+    );
+    await cli.githubRemoveRunner("broods-linux");
+  } finally {
+    await machine.stop();
   }
 }
 
@@ -725,6 +821,7 @@ function githubAppEnv(context: VerifyContext): Record<string, string> {
   const github = `http://host.docker.internal:${context.github.port}`;
 
   return {
+    GITHUB_ACTIONS_RUNNERS: "true",
     GITHUB_API_URL: github,
     GITHUB_APP_CLIENT_ID: context.github.clientId,
     GITHUB_APP_CLIENT_SECRET: context.github.clientSecret,

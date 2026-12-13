@@ -1,0 +1,47 @@
+{
+  "name": "@broods/eve",
+  "version": "0.0.1",
+  "description": "eve sandbox provider on Broods workspaces: a template per build, a fork per session.",
+  "homepage": "https://github.com/beeblastco/broods#readme",
+  "bugs": {
+    "url": "https://github.com/beeblastco/broods/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/beeblastco/broods.git",
+    "directory": "packages/eve"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "rm -rf dist && bun build src/index.ts --outdir dist --target node --format esm --packages external && bunx tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "broods": "workspace:*",
+    "eve": "1.11.0",
+    "typescript": "^7.0.2"
+  },
+  "peerDependencies": {
+    "broods": "*",
+    "eve": "^1.11.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

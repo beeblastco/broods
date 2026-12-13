@@ -11,6 +11,7 @@ import { policyDocumentValidator } from "./model/policyDocument";
 import { principalLinkValidator } from "./model/principal";
 import { SANDBOX_PROVIDERS } from "./model/sandboxProviders";
 import { STAGE_SOURCE_ORIGINS } from "./model/stageSource";
+import { WORKSPACE_SEARCH_DIMENSIONS } from "./model/workspaceSearch";
 import { handbackValidator } from "./model/subagentResults";
 
 export const planValidator = v.union(v.literal("free"), v.literal("pro"));
@@ -916,6 +917,7 @@ export const auditResourceKindValidator = v.union(
   v.literal("tool"),
   v.literal("auditSink"),
   v.literal("sso"),
+  v.literal("repo"),
   v.literal("unknown"),
 );
 
@@ -1033,6 +1035,134 @@ export const workspaceMountTokensFields = {
   expiresAt: v.number(),
   createdAt: v.number(),
   revokedAt: v.optional(v.number()),
+};
+
+export const githubRunnersFields = {
+  orgId: v.id("orgs"),
+  // The account whose sandbox config runs the jobs and pays for them.
+  accountId: v.id("accounts"),
+  label: v.string(),
+  sandboxId: v.string(),
+  createdAt: v.number(),
+};
+
+export const githubRunnerJobsFields = {
+  orgId: v.id("orgs"),
+  accountId: v.id("accounts"),
+  installationId: v.number(),
+  owner: v.string(),
+  repo: v.string(),
+  jobId: v.number(),
+  runId: v.number(),
+  name: v.string(),
+  label: v.string(),
+  labels: v.array(v.string()),
+  runnerId: v.optional(v.number()),
+  status: v.union(
+    v.literal("queued"),
+    v.literal("starting"),
+    v.literal("running"),
+    v.literal("completed"),
+    v.literal("failed"),
+  ),
+  conclusion: v.optional(v.string()),
+  error: v.optional(v.string()),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+};
+
+/** One workspace's search index: the disk seq it reached, and the tick that keeps it there. */
+export const workspaceSearchStatesFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  seq: v.number(),
+  files: v.number(),
+  vectors: v.boolean(),
+  indexedAt: v.optional(v.number()),
+  error: v.optional(v.string()),
+  tick: v.optional(v.id("_scheduled_functions")),
+};
+
+export const workspaceSearchFilesFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  path: v.string(),
+  stamp: v.string(),
+};
+
+// Vectors are zero-padded to WORKSPACE_SEARCH_DIMENSIONS, which keeps their cosine similarity.
+export const workspaceSearchChunksFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  path: v.string(),
+  line: v.number(),
+  text: v.string(),
+  embedding: v.optional(v.array(v.float64())),
+};
+
+/** A workspace source's last sync and the tick that runs the next. */
+export const workspaceSourceStatesFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  name: v.string(),
+  // What the source answered last: an HTTP ETag, or the commit a repo was at.
+  etag: v.optional(v.string()),
+  syncedAt: v.optional(v.number()),
+  files: v.optional(v.number()),
+  error: v.optional(v.string()),
+  tick: v.optional(v.id("_scheduled_functions")),
+};
+
+export const gitReposFields = {
+  accountId: v.id("accounts"),
+  name: v.string(),
+  diskId: v.string(),
+  defaultBranch: v.string(),
+  forkOf: v.optional(v.id("gitRepos")),
+  createdAt: v.number(),
+};
+
+export const gitRepoTokensFields = {
+  accountId: v.id("accounts"),
+  repoId: v.id("gitRepos"),
+  name: v.string(),
+  sub: v.string(),
+  write: v.boolean(),
+  expiresAt: v.number(),
+  createdAt: v.number(),
+  revokedAt: v.optional(v.number()),
+};
+
+export const gitWebhooksFields = {
+  accountId: v.id("accounts"),
+  url: v.string(),
+  // Unset: every repo of the account.
+  repoIds: v.optional(v.array(v.id("gitRepos"))),
+  encryptedSecret: v.string(),
+  secretIv: v.string(),
+  secretTag: v.string(),
+  createdAt: v.number(),
+  lastError: v.optional(v.string()),
+  lastDeliveredAt: v.optional(v.number()),
+};
+
+export const gitRefUpdateValidator = v.object({
+  ref: v.string(),
+  before: v.string(),
+  after: v.string(),
+});
+
+// A row lives until every webhook it names took it or it aged out.
+export const gitPushEventsFields = {
+  accountId: v.id("accounts"),
+  repoId: v.id("gitRepos"),
+  repoName: v.string(),
+  updates: v.array(gitRefUpdateValidator),
+  pushedAt: v.number(),
+  pending: v.array(v.id("gitWebhooks")),
+  attempts: v.number(),
+  nextAttemptAt: v.number(),
+  leaseUntil: v.number(),
 };
 
 export const runtimeConversationEventsFields = {
@@ -1793,6 +1923,49 @@ export default defineSchema({
     "by_accountId_and_workspaceId",
     ["accountId", "workspaceId"],
   ),
+  githubRunners: defineTable(githubRunnersFields).index("by_orgId_and_label", [
+    "orgId",
+    "label",
+  ]),
+  githubRunnerJobs: defineTable(githubRunnerJobsFields)
+    .index("by_jobId", ["jobId"])
+    .index("by_orgId", ["orgId"])
+    .index("by_accountId", ["accountId"]),
+  gitRepos: defineTable(gitReposFields)
+    .index("by_accountId_and_name", ["accountId", "name"])
+    .index("by_forkOf", ["forkOf"]),
+  gitRepoTokens: defineTable(gitRepoTokensFields)
+    .index("by_repoId", ["repoId"])
+    .index("by_sub", ["sub"])
+    .index("by_accountId", ["accountId"]),
+  gitWebhooks: defineTable(gitWebhooksFields).index("by_accountId", [
+    "accountId",
+  ]),
+  gitPushEvents: defineTable(gitPushEventsFields)
+    .index("by_repoId", ["repoId"])
+    .index("by_nextAttemptAt", ["nextAttemptAt"])
+    .index("by_accountId", ["accountId"]),
+  workspaceSourceStates: defineTable(workspaceSourceStatesFields)
+    .index("by_workspaceId_and_name", ["workspaceId", "name"])
+    .index("by_accountId", ["accountId"]),
+  workspaceSearchStates: defineTable(workspaceSearchStatesFields)
+    .index("by_workspaceId", ["workspaceId"])
+    .index("by_accountId", ["accountId"]),
+  workspaceSearchFiles: defineTable(workspaceSearchFilesFields)
+    .index("by_workspaceId_and_path", ["workspaceId", "path"])
+    .index("by_accountId", ["accountId"]),
+  workspaceSearchChunks: defineTable(workspaceSearchChunksFields)
+    .index("by_workspaceId_and_path", ["workspaceId", "path"])
+    .index("by_accountId", ["accountId"])
+    .searchIndex("search_text", {
+      searchField: "text",
+      filterFields: ["workspaceId"],
+    })
+    .vectorIndex("by_embedding", {
+      vectorField: "embedding",
+      dimensions: WORKSPACE_SEARCH_DIMENSIONS,
+      filterFields: ["workspaceId"],
+    }),
   uploadGrants: defineTable(uploadGrantsFields)
     .index("by_accountId_and_expiresAt", ["accountId", "expiresAt"])
     .index("by_expiresAt", ["expiresAt"]),

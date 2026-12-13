@@ -102,6 +102,64 @@ test("the sweep deletes a deleted workspace's disks only when it sees them orpha
   ]);
 });
 
+test("the sweep deletes a repo disk no repo row names only on its second sighting", async () => {
+  vi.stubEnv("BYEOL_URL", "http://byeol.test");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  const kept = `git-${"a".repeat(32)}`;
+  const gone = `git-${"b".repeat(32)}`;
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    const orgId = await ctx.db.insert("orgs", {
+      name: "repos",
+      slug: "repos",
+      ownerAuthId: "auth_owner",
+      plan: "free",
+      createdAt: now,
+    });
+    const accountId = await ctx.db.insert("accounts", {
+      orgId: orgId,
+      username: "repos",
+      secretHash: "hash",
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert("gitRepos", {
+      accountId: accountId,
+      name: "kept",
+      diskId: kept,
+      defaultBranch: "main",
+      createdAt: now,
+    });
+  });
+  const disks = new Set([kept, gone, "git-not-a-repo"]);
+  const deletes: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    async (url: string, init?: RequestInit): Promise<Response> => {
+      const parsed = new URL(url);
+      const id = parsed.pathname.split("/")[3];
+      if (!id) return Response.json({ disks: [...disks] });
+      if (init?.method === "DELETE") {
+        deletes.push(`${id}${parsed.search}`);
+        disks.delete(id);
+      }
+
+      return Response.json({});
+    },
+  );
+  const sweep = internal.aws.workspaceFiles.sweepOrphanDisks;
+
+  expect(await t.action(sweep, {})).toBe(0);
+  expect(deletes).toEqual([]);
+  expect(
+    await t.action(sweep, { confirm: [gone, kept, "git-not-a-repo"] }),
+  ).toBe(1);
+  expect(deletes).toEqual([gone]);
+  expect([...disks]).toEqual([kept, "git-not-a-repo"]);
+});
+
 test("the first sighting schedules the confirming sweep a day out", async () => {
   vi.useFakeTimers();
   vi.stubEnv("BYEOL_URL", "http://byeol.test");

@@ -132,9 +132,19 @@ export interface AccountWorkspace {
   deletedAt?: string;
   /** On `getWorkspace` only: the disk now, or null before anything wrote it. */
   status?: WorkspaceStatus | null;
+  /** On `getWorkspace` only, when `config.sources` names any: each one's last sync. */
+  sources?: WorkspaceSourceStatus[];
 }
 
 export type WorkspaceStatus = ByeolDiskSummary;
+
+/** `error` is why the last sync failed; the folder keeps what the last good sync left. */
+export interface WorkspaceSourceStatus {
+  name: string;
+  syncedAt?: string;
+  files?: number;
+  error?: string;
+}
 
 /** The bytes the workspace held at each daily storage snapshot in the range, oldest first. */
 export interface WorkspaceUsage {
@@ -227,6 +237,153 @@ export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
   once?: boolean;
   /** The networks the workspace's outside mounts dial from, set with this token. */
   allowedIps?: string[];
+}
+
+/** A git repo on its own disk, served over HTTPS at `remoteUrl` to repo tokens only. */
+export interface Repo {
+  repoId: string;
+  name: string;
+  defaultBranch: string;
+  diskId: string;
+  createdAt: number;
+  /** The repo this one was forked from. */
+  forkOf?: string;
+  remoteUrl: string;
+}
+
+export interface RepoToken {
+  tokenId: string;
+  name: string;
+  /** False: clone and fetch only. */
+  write: boolean;
+  status: "active" | "expired" | "revoked";
+  expiresAt: number;
+  createdAt: number;
+  revokedAt?: number;
+}
+
+/** The token is shown once. git takes it as the password, any username. */
+export interface CreatedRepoToken extends RepoToken {
+  token: string;
+  username: string;
+  remoteUrl: string;
+}
+
+export interface RepoRefs {
+  /** The ref HEAD points at, like `refs/heads/main`. */
+  head: string | null;
+  refs: { name: string; sha: string }[];
+}
+
+export interface RepoTreeEntry {
+  name: string;
+  path: string;
+  type: "blob" | "tree" | "commit";
+  mode: string;
+  sha: string;
+  size?: number;
+}
+
+export interface RepoCommit {
+  sha: string;
+  parents: string[];
+  author: { name: string; email: string; date: string };
+  committer: { name: string; email: string; date: string };
+  message: string;
+}
+
+export interface RepoComparison {
+  base: string;
+  head: string;
+  /** Null when the two share no history. */
+  mergeBase: string | null;
+  ahead: number;
+  behind: number;
+  /** Status letters as `git diff --name-status` prints them: A, M, D, T. */
+  files: { path: string; status: string }[];
+  patch?: string;
+  patchTruncated?: boolean;
+}
+
+/** A write (content, UTF-8 or base64) or a delete of one file. */
+export type RepoFileChange =
+  | {
+      path: string;
+      content: string;
+      encoding?: "utf-8" | "base64";
+      mode?: "100644" | "100755" | "120000";
+    }
+  | { path: string; delete: true };
+
+export interface RepoCommitInput {
+  branch: string;
+  message: string;
+  author: { name: string; email: string };
+  committer?: { name: string; email: string };
+  files: RepoFileChange[];
+  /** Where a branch that does not exist yet starts. */
+  baseRef?: string;
+  /** The branch head the commit expects; 40 zeros: the branch must not exist yet. */
+  expectedHead?: string;
+}
+
+export interface GitWebhook {
+  webhookId: string;
+  url: string;
+  /** Unset: every repo in the account. */
+  repoIds?: string[];
+  createdAt: number;
+  lastError?: string;
+  lastDeliveredAt?: number;
+}
+
+/** One indexed chunk that matched: `line` is where it starts; `score` is a vector search's. */
+export interface WorkspaceSearchHit {
+  path: string;
+  line: number;
+  text: string;
+  score?: number;
+}
+
+/** Matches, best first, and how far the index has come: `upToDate` once it reached every change. */
+export interface WorkspaceSearchResult {
+  results: WorkspaceSearchHit[];
+  index: {
+    folders: string[];
+    vectors: boolean;
+    files: number;
+    upToDate: boolean;
+    indexedAt?: string;
+    error?: string;
+  };
+}
+
+/** A `runs-on` label whose GitHub Actions jobs run on a Broods sandbox config. */
+export interface GitHubRunner {
+  label: string;
+  sandboxId: string;
+  accountId: string;
+  createdAt: number;
+}
+
+/** What `broods github runners` shows: the org's labels and its latest jobs. */
+export interface GitHubRunners {
+  /** False until the operator turns runners on. */
+  enabled: boolean;
+  runners: GitHubRunner[];
+  jobs: {
+    owner: string;
+    repo: string;
+    jobId: number;
+    runId: number;
+    name: string;
+    label: string;
+    status: "queued" | "starting" | "running" | "completed" | "failed";
+    conclusion?: string;
+    error?: string;
+    createdAt: number;
+    updatedAt: number;
+  }[];
 }
 
 export interface AgentSignup {
@@ -721,6 +878,24 @@ export class BroodsAccountApiError extends BroodsApiError {
   }
 }
 
+/**
+ * A repo call the server refused. `code` names why (`head_mismatch`, `has_forks`,
+ * `branch_not_found`, `base_ref_not_found`, `path_conflict`, `path_not_found`,
+ * `payload_too_large`, ...); `currentHead` and `forks` come with the first two.
+ */
+export class BroodsGitError extends BroodsAccountApiError {
+  readonly currentHead?: string;
+  readonly forks?: { repoId: string; name: string }[];
+
+  constructor(cause: BroodsAccountApiError, method: string, path: string) {
+    super(method, path, cause.status, cause.body);
+    this.name = "BroodsGitError";
+    const extra = gitErrorExtra(cause.body);
+    if (extra.currentHead !== undefined) this.currentHead = extra.currentHead;
+    if (extra.forks !== undefined) this.forks = extra.forks;
+  }
+}
+
 declare const process: { env?: Record<string, string | undefined> } | undefined;
 
 export function envPlaceholder(name: string): string {
@@ -1068,6 +1243,34 @@ export class BroodsAccountClient {
       throw new BroodsAccountApiError("POST", path, 404, "No organization");
 
     return result.url;
+  }
+
+  /** Needs a `broods login` token: the runners belong to the org the login acts in. */
+  async githubRunners(): Promise<GitHubRunners> {
+    return await this.githubRunnersRequest("GET");
+  }
+
+  /** Jobs whose `runs-on` names `label` run on that sandbox config, one fresh sandbox each. */
+  async addGitHubRunner(
+    label: string,
+    sandboxId: string,
+  ): Promise<GitHubRunner> {
+    return await this.githubRunnersRequest("POST", {
+      label: label,
+      sandbox: sandboxId,
+    });
+  }
+
+  /** False when the org had no such label. */
+  async removeGitHubRunner(label: string): Promise<boolean> {
+    const result = await this.githubRunnersRequest<{ removed: boolean }>(
+      "DELETE",
+      {
+        label: label,
+      },
+    );
+
+    return result.removed;
   }
 
   async getStorageTrust(): Promise<StorageTrust> {
@@ -1521,6 +1724,30 @@ export class BroodsAccountClient {
     return result;
   }
 
+  /**
+   * Searches the folders `config.search` indexes. `text` matches words; `vector` matches meaning
+   * and needs `config.search.vectors` and the deployment's embedding model. 409 when search is off.
+   */
+  async searchWorkspace(
+    workspaceId: string,
+    query: string,
+    options: { mode?: "text" | "vector"; folder?: string; limit?: number } = {},
+  ): Promise<WorkspaceSearchResult> {
+    const params = new URLSearchParams({ query: query });
+    if (options.mode) params.set("mode", options.mode);
+    if (options.folder) params.set("folder", options.folder);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/search`;
+    const result = await this.request<WorkspaceSearchResult>(
+      "GET",
+      `${path}?${params.toString()}`,
+    );
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Workspace not found");
+
+    return result;
+  }
+
   /** Brings a workspace back from the trash with its files; 409 when its name is taken. */
   async undeleteWorkspace(workspaceId: string): Promise<AccountWorkspace> {
     const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/undelete`;
@@ -1821,6 +2048,187 @@ export class BroodsAccountClient {
     return await this.request<WorkspaceMountToken>(
       "DELETE",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens/${encodeURIComponent(tokenId)}`,
+    );
+  }
+
+  async listRepos(): Promise<Repo[]> {
+    return (
+      (await this.repoRequest<{ repos: Repo[] }>("GET", "/v1/repos"))?.repos ??
+      []
+    );
+  }
+
+  /** A new empty repo with HEAD on `defaultBranch` (default `main`). */
+  async createRepo(input: {
+    name: string;
+    defaultBranch?: string;
+  }): Promise<Repo> {
+    return await this.requiredRepoRequest<Repo>("POST", "/v1/repos", input);
+  }
+
+  /** A repo by id or name. */
+  async getRepo(repo: string): Promise<Repo | null> {
+    return await this.repoRequest<Repo>("GET", repoPath(repo));
+  }
+
+  /** Deletes the repo, its disk and its LFS objects now. `cascade` deletes its forks first. */
+  async deleteRepo(
+    repo: string,
+    options: { cascade?: boolean } = {},
+  ): Promise<{ deleted: string[] } | null> {
+    return await this.repoRequest<{ deleted: string[] }>(
+      "DELETE",
+      `${repoPath(repo)}${options.cascade ? "?cascade=1" : ""}`,
+    );
+  }
+
+  /** A copy-on-write copy of every branch, tag and LFS object, ready at once whatever the size. */
+  async forkRepo(
+    repo: string,
+    input: { name: string; ref?: string },
+  ): Promise<Repo> {
+    return await this.requiredRepoRequest<Repo>(
+      "POST",
+      `${repoPath(repo)}/fork`,
+      input,
+    );
+  }
+
+  /**
+   * A token for git and Git LFS on this repo only: read unless `write`, for 1 hour unless
+   * `ttlSeconds` (up to 24 h).
+   */
+  async createRepoToken(
+    repo: string,
+    options: { name?: string; write?: boolean; ttlSeconds?: number } = {},
+  ): Promise<CreatedRepoToken> {
+    return await this.requiredRepoRequest<CreatedRepoToken>(
+      "POST",
+      `${repoPath(repo)}/tokens`,
+      options,
+    );
+  }
+
+  async listRepoTokens(repo: string): Promise<RepoToken[]> {
+    return (
+      (
+        await this.repoRequest<{ tokens: RepoToken[] }>(
+          "GET",
+          `${repoPath(repo)}/tokens`,
+        )
+      )?.tokens ?? []
+    );
+  }
+
+  /** git refuses the token within seconds. Null when unknown. */
+  async revokeRepoToken(
+    repo: string,
+    tokenId: string,
+  ): Promise<RepoToken | null> {
+    return await this.repoRequest<RepoToken>(
+      "DELETE",
+      `${repoPath(repo)}/tokens/${encodeURIComponent(tokenId)}`,
+    );
+  }
+
+  async repoRefs(repo: string): Promise<RepoRefs> {
+    return await this.requiredRepoRequest<RepoRefs>(
+      "GET",
+      `${repoPath(repo)}/refs`,
+    );
+  }
+
+  /** One folder at a ref (default: the default branch), without a clone. */
+  async repoTree(
+    repo: string,
+    options: { ref?: string; path?: string } = {},
+  ): Promise<{ commit: string; path: string; entries: RepoTreeEntry[] }> {
+    return await this.requiredRepoRequest(
+      "GET",
+      `${repoPath(repo)}/tree${optionalQuery(options)}`,
+    );
+  }
+
+  /** One file's bytes at a ref; `lfs: "resolve"` answers an LFS file's content, not its pointer. */
+  async readRepoFile(
+    repo: string,
+    path: string,
+    options: { ref?: string; lfs?: "resolve" } = {},
+  ): Promise<Response | null> {
+    const route = `${repoPath(repo)}/blob${optionalQuery({ ...options, path: path })}`;
+
+    return await rawFileResponse("GET", path, await this.send("GET", route));
+  }
+
+  /** Commits newest first; pass `nextCursor` back for the next page. */
+  async repoLog(
+    repo: string,
+    options: {
+      ref?: string;
+      path?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ): Promise<{ commits: RepoCommit[]; nextCursor: string | null }> {
+    return await this.requiredRepoRequest(
+      "GET",
+      `${repoPath(repo)}/log${optionalQuery(options)}`,
+    );
+  }
+
+  /** How `head` differs from `base` since they parted: counts, files, and the diff with `patch`. */
+  async compareRepo(
+    repo: string,
+    base: string,
+    head: string,
+    options: { patch?: boolean } = {},
+  ): Promise<RepoComparison> {
+    return await this.requiredRepoRequest(
+      "GET",
+      `${repoPath(repo)}/compare${optionalQuery({ base: base, head: head, patch: options.patch ? "1" : undefined })}`,
+    );
+  }
+
+  /** One commit from file changes, without git; it moves the branch and sends a push event. */
+  async commitRepo(
+    repo: string,
+    input: RepoCommitInput,
+  ): Promise<{ commit: string; parent: string | null; branch: string }> {
+    return await this.requiredRepoRequest(
+      "POST",
+      `${repoPath(repo)}/commits`,
+      input,
+    );
+  }
+
+  async listGitWebhooks(): Promise<GitWebhook[]> {
+    return (
+      (
+        await this.repoRequest<{ webhooks: GitWebhook[] }>(
+          "GET",
+          "/v1/git/webhooks",
+        )
+      )?.webhooks ?? []
+    );
+  }
+
+  /**
+   * POSTs a signed `git.push` event per push to `url`, for `repos` (ids or names) or all. The
+   * signing secret is shown once.
+   */
+  async createGitWebhook(input: {
+    url: string;
+    repos?: string[];
+  }): Promise<GitWebhook & { secret: string }> {
+    return await this.requiredRepoRequest("POST", "/v1/git/webhooks", input);
+  }
+
+  async deleteGitWebhook(webhookId: string): Promise<boolean> {
+    return (
+      (await this.repoRequest<{ deleted: boolean }>(
+        "DELETE",
+        `/v1/git/webhooks/${encodeURIComponent(webhookId)}`,
+      )) !== null
     );
   }
 
@@ -2777,6 +3185,44 @@ export class BroodsAccountClient {
     return (await response.json()) as WorkspaceExecResult;
   }
 
+  private async repoRequest<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T | null> {
+    try {
+      return await this.request<T>(method, path, body);
+    } catch (err) {
+      throw err instanceof BroodsAccountApiError
+        ? new BroodsGitError(err, method, path)
+        : err;
+    }
+  }
+
+  private async githubRunnersRequest<T>(
+    method: "GET" | "POST" | "DELETE",
+    body?: Record<string, string>,
+  ): Promise<T> {
+    const path = "/v1/account/github/runners";
+    const result = await this.request<T>(method, path, body);
+    if (!result)
+      throw new BroodsAccountApiError(method, path, 404, "Not found");
+
+    return result;
+  }
+
+  private async requiredRepoRequest<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const result = await this.repoRequest<T>(method, path, body);
+    if (result === null)
+      throw new BroodsAccountApiError(method, path, 404, "Repo not found");
+
+    return result;
+  }
+
   private async request<T>(
     method: string,
     path: string,
@@ -2872,17 +3318,43 @@ function checkpointsPath(
   return `${base}/${encodeURIComponent(name)}${leaf ? `/${leaf}` : ""}`;
 }
 
+function gitErrorExtra(body: string): {
+  currentHead?: string;
+  forks?: { repoId: string; name: string }[];
+} {
+  try {
+    return (
+      (
+        JSON.parse(body) as {
+          error?: {
+            currentHead?: string;
+            forks?: { repoId: string; name: string }[];
+          };
+        }
+      ).error ?? {}
+    );
+  } catch {
+    return {};
+  }
+}
+
 function envVar(name: string): string | undefined {
   return typeof process !== "undefined" ? process?.env?.[name] : undefined;
 }
 
-function optionalQuery(params: Record<string, number | undefined>): string {
+function optionalQuery(
+  params: Record<string, number | string | undefined>,
+): string {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(params)) {
     if (value !== undefined) query.set(name, String(value));
   }
 
   return query.size > 0 ? `?${query.toString()}` : "";
+}
+
+function repoPath(repo: string): string {
+  return `/v1/repos/${encodeURIComponent(repo)}`;
 }
 
 function stageScopeQuery(scope: StageScope): string {

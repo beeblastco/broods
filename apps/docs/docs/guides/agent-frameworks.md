@@ -1,6 +1,6 @@
 # Workspace tools for other agent frameworks
 
-An agent you build with the AI SDK, Mastra, LangChain.js or LangGraph.js, outside Broods, can work on a Broods workspace with the same kind of file tools a Broods agent gets. `broods/tools` gives you the tools; each call goes to the workspace over the API with your account key.
+An agent you build with the AI SDK, Mastra, LangChain.js or LangGraph.js, outside Broods, can work on a Broods workspace with the same kind of file tools a Broods agent gets. `broods/tools` gives you the tools; each call goes to the workspace over the API with your account key. An [eve](#eve) agent uses a Broods workspace as its sandbox instead.
 
 | Tool          | What it does                                                               |
 | ------------- | -------------------------------------------------------------------------- |
@@ -71,6 +71,37 @@ const tools = langchainTools(
 ```
 
 The result works anywhere LangChain tools do, such as a LangGraph `ToolNode` or `createReactAgent`.
+
+## eve
+
+[eve](https://github.com/vercel/eve), Vercel's agent framework, runs its built-in tools in a sandbox. `@broods/eve` is an eve sandbox provider whose sandbox is a Broods workspace, so eve's own `bash`, `read_file`, `write_file`, `glob` and `grep` work on Broods files.
+
+```bash
+npm install eve@1 broods @broods/eve
+```
+
+```ts title="agent/sandbox.ts"
+import { BroodsSandbox } from "@broods/eve";
+import { defineSandbox } from "eve/sandbox";
+
+export const environment = BroodsSandbox.environment({
+  sandbox: process.env.BROODS_SANDBOX_ID, // a sandbox config that mounts workspaces
+  prepare: async (sandbox) => {
+    await sandbox.run({ command: "npm ci" });
+  },
+});
+
+export default defineSandbox(() => environment.open());
+```
+
+Set `BROODS_ACCOUNT_SECRET` (and `BROODS_BASE_URL` for a self-hosted Broods), or pass `client`.
+
+- `eve build` fills a template workspace, `<namespace>-template-<key>`, with the agent's workspace and skill files, runs `prepare`, and checkpoints it. A later build with the same files reuses it.
+- Each session forks its own workspace, `<namespace>-<hash of the session id>`, from that checkpoint. A fork is copy-on-write, so it is ready at once whatever the template's size.
+- Ending the session deletes its workspace to the trash, where it stays 7 days.
+- `namespace` (default `eve`) keeps several apps on one account apart.
+
+Each command runs on a fresh sandbox of the `sandbox` config with the workspace mounted, the same as [`POST /v1/exec`](workspaces.md#run-a-command-on-a-workspace), so files persist between commands and processes do not. The workspace appears at `/tmp/broods-eve/<workspace id>`, and `$HOME` is `.home` inside it, so skills and tool caches persist too. A command takes no stdin, its output arrives when it ends, and stopping one early stops waiting for it, not the command. eve never has to pause an idle session: nothing runs between commands.
 
 ## Any other framework
 

@@ -30,6 +30,7 @@ import {
   type WorkspaceExecOptions,
   type WorkspaceExecResult,
   type WorkspaceGrepResult,
+  type WorkspaceSearchResult,
 } from "./account.ts";
 import type { CreateCronInput } from "./contracts.ts";
 import type {
@@ -94,6 +95,68 @@ const SSO_ROLE = z.enum(["admin", "member"]);
 const CONFIRM_FIELD = z
   .boolean()
   .describe("Must be true, after the owner has agreed to this delete.");
+
+const REPO_TOOL_INPUT = {
+  action: z.enum([
+    "list",
+    "get",
+    "create",
+    "delete",
+    "fork",
+    "token-create",
+    "token-list",
+    "token-revoke",
+    "refs",
+    "tree",
+    "read",
+    "log",
+    "compare",
+    "commit",
+    "webhook-list",
+    "webhook-create",
+    "webhook-delete",
+  ]),
+  repo: z.string().min(1).optional(),
+  name: z.string().min(1).optional(),
+  defaultBranch: z.string().min(1).optional(),
+  cascade: z.boolean().optional(),
+  ref: z.string().min(1).optional(),
+  write: z.boolean().optional(),
+  expiresInSeconds: z.number().int().positive().optional(),
+  tokenId: z.string().min(1).optional(),
+  path: z.string().min(1).optional(),
+  lfs: z.boolean().optional(),
+  limit: z.number().int().positive().max(500).optional(),
+  cursor: z.string().optional(),
+  base: z.string().min(1).optional(),
+  head: z.string().min(1).optional(),
+  patch: z.boolean().optional(),
+  branch: z.string().min(1).optional(),
+  message: z.string().min(1).optional(),
+  author: z
+    .object({ name: z.string().min(1), email: z.string().min(1) })
+    .optional(),
+  files: z
+    .array(
+      z.union([
+        z.object({
+          path: z.string().min(1),
+          content: z.string(),
+          encoding: z.enum(["utf-8", "base64"]).optional(),
+          mode: z.enum(["100644", "100755", "120000"]).optional(),
+        }),
+        z.object({ path: z.string().min(1), delete: z.literal(true) }),
+      ]),
+    )
+    .max(10_000)
+    .optional(),
+  baseRef: z.string().min(1).optional(),
+  expectedHead: z.string().optional(),
+  url: z.string().min(1).optional(),
+  repos: z.array(z.string().min(1)).optional(),
+  webhookId: z.string().min(1).optional(),
+  confirm: CONFIRM_FIELD.optional(),
+};
 
 const SECRET_MERGE_HINT =
   "'********' keeps a stored secret and null deletes a field: never send a placeholder you did not read from a get.";
@@ -760,7 +823,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "workspace-files",
     {
       description:
-        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to), grep (pattern, a ripgrep regex, on the file server so read-only workspaces too; path is the directory, default the root; globs as rg -g, ignoreCase, contextLines up to 10). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default; once lets only the first mount in; allowedIps sets the workspace's outside-mount address list) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too. exec runs one bash command on a fresh sandbox with this workspace as the working directory (readOnly refuses writes), or with workspaces (a relative path to a workspace id or {workspace, readOnly}) mounted instead, all or none; only workspace writes last, saved before it answers. sandbox picks a sandbox config (default: the deployment's own, no network), network only narrows its egress, listChanges returns the files it changed. immutable (immutable true or false) makes the workspace read-only for every writer, or writable again.",
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to), grep (pattern, a ripgrep regex, on the file server so read-only workspaces too; path is the directory, default the root; globs as rg -g, ignoreCase, contextLines up to 10). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default; once lets only the first mount in; allowedIps sets the workspace's outside-mount address list) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too. search (query, vector, folder, limit up to 100) answers the chunks of the folders config.search indexes that match, as path and starting line, best first, with the index state (upToDate false while it catches up); vector matches meaning and needs config.search.vectors and the deployment's embedding model; 409 when search is off. exec runs one bash command on a fresh sandbox with this workspace as the working directory (readOnly refuses writes), or with workspaces (a relative path to a workspace id or {workspace, readOnly}) mounted instead, all or none; only workspace writes last, saved before it answers. sandbox picks a sandbox config (default: the deployment's own, no network), network only narrows its egress, listChanges returns the files it changed. immutable (immutable true or false) makes the workspace read-only for every writer, or writable again.",
       inputSchema: {
         action: z.enum([
           "list",
@@ -778,6 +841,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "relist",
           "grep",
           "immutable",
+          "search",
         ]),
         immutable: z.boolean().optional(),
         once: z.boolean().optional(),
@@ -787,6 +851,9 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
         ignoreCase: z.boolean().optional(),
         contextLines: z.number().int().min(0).max(10).optional(),
         workspaceId: z.string().min(1).optional(),
+        query: z.string().min(1).max(500).optional(),
+        vector: z.boolean().optional(),
+        folder: z.string().min(1).optional(),
         command: z.string().min(1).max(20_000).optional(),
         workspaces: z
           .record(
@@ -838,6 +905,8 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
         if (!workspaceId) throw new Error(`${input.action} needs workspaceId`);
         if (input.action === "relist")
           return await client.relistWorkspace(workspaceId);
+        if (input.action === "search")
+          return await workspaceSearch(client, workspaceId, input);
         if (input.action === "list")
           return await client.listWorkspaceFilesPage(workspaceId, {
             ...(input.prefix ? { prefix: input.prefix } : {}),
@@ -929,6 +998,19 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
             );
         }
       }),
+  );
+
+  server.registerTool(
+    "repos",
+    {
+      description:
+        "Git repos Broods hosts, each on its own disk; git and Git LFS reach one at its remoteUrl with a repo token, never an account key. list, get (repo: id or name), create (name, defaultBranch), delete (requires confirm:true; cascade deletes forks first, else 409 has_forks), fork (name, ref: a copy of every branch, tag and LFS object, ready at once). token-create (write, name, expiresInSeconds up to 86400, default 3600) answers the token once; token-list; token-revoke (tokenId). Read without a clone: refs, tree (ref, path), read (path, ref; UTF-8 text up to 256 KiB, lfs resolves an LFS pointer), log (ref, path, limit, cursor), compare (base, head, patch). commit (branch, message, author {name,email}, files [{path, content, encoding utf-8|base64, mode} or {path, delete:true}], baseRef, expectedHead: 409 head_mismatch when the branch moved). webhook-list, webhook-create (url, repos) answers its signing secret once, webhook-delete (webhookId).",
+      inputSchema: REPO_TOOL_INPUT,
+    },
+    async (input): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<unknown> => await repoAction(client, input),
+      ),
   );
 
   server.registerTool(
@@ -1579,6 +1661,118 @@ function downloadedFile(
 }
 
 // The workspace-files tool's exec: one workspace as the working directory, or a map of them.
+async function repoAction(
+  client: BroodsAccountClient,
+  input: z.infer<z.ZodObject<typeof REPO_TOOL_INPUT>>,
+): Promise<unknown> {
+  switch (input.action) {
+    case "list":
+      return await client.listRepos();
+    case "create":
+      if (!input.name) throw new Error("create needs name");
+
+      return await client.createRepo({
+        name: input.name,
+        ...(input.defaultBranch ? { defaultBranch: input.defaultBranch } : {}),
+      });
+    case "webhook-list":
+      return await client.listGitWebhooks();
+    case "webhook-create":
+      if (!input.url) throw new Error("webhook-create needs url");
+
+      return await client.createGitWebhook({
+        url: input.url,
+        ...(input.repos ? { repos: input.repos } : {}),
+      });
+    case "webhook-delete":
+      if (!input.webhookId) throw new Error("webhook-delete needs webhookId");
+
+      return { deleted: await client.deleteGitWebhook(input.webhookId) };
+  }
+  const repo = input.repo;
+  if (!repo) throw new Error(`${input.action} needs repo`);
+  const ref = input.ref ? { ref: input.ref } : {};
+  switch (input.action) {
+    case "get":
+      return await client.getRepo(repo);
+    case "delete":
+      assertConfirmed(
+        input.confirm,
+        "The repo, its branches and its LFS objects are deleted now.",
+      );
+
+      return await client.deleteRepo(repo, { cascade: input.cascade === true });
+    case "fork":
+      if (!input.name) throw new Error("fork needs name");
+
+      return await client.forkRepo(repo, { name: input.name, ...ref });
+    case "token-create":
+      return await client.createRepoToken(repo, {
+        write: input.write === true,
+        ...(input.name ? { name: input.name } : {}),
+        ...(input.expiresInSeconds
+          ? { ttlSeconds: input.expiresInSeconds }
+          : {}),
+      });
+    case "token-list":
+      return await client.listRepoTokens(repo);
+    case "token-revoke":
+      if (!input.tokenId) throw new Error("token-revoke needs tokenId");
+
+      return await client.revokeRepoToken(repo, input.tokenId);
+    case "refs":
+      return await client.repoRefs(repo);
+    case "tree":
+      return await client.repoTree(repo, {
+        ...ref,
+        ...(input.path ? { path: input.path } : {}),
+      });
+    case "read": {
+      if (!input.path) throw new Error("read needs path");
+      const file = await client.readRepoFile(repo, input.path, {
+        ...ref,
+        ...(input.lfs ? { lfs: "resolve" as const } : {}),
+      });
+      if (!file) return null;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+
+      return {
+        text: new TextDecoder().decode(bytes.slice(0, MAX_READ_BYTES)),
+        bytes: bytes.byteLength,
+        truncated: bytes.byteLength > MAX_READ_BYTES,
+      };
+    }
+    case "log":
+      return await client.repoLog(repo, {
+        ...ref,
+        ...(input.path ? { path: input.path } : {}),
+        ...(input.limit ? { limit: input.limit } : {}),
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+      });
+    case "compare":
+      if (!input.base || !input.head)
+        throw new Error("compare needs base and head");
+
+      return await client.compareRepo(repo, input.base, input.head, {
+        patch: input.patch === true,
+      });
+    case "commit":
+      if (!input.branch || !input.message || !input.author || !input.files)
+        throw new Error("commit needs branch, message, author and files");
+
+      return await client.commitRepo(repo, {
+        branch: input.branch,
+        message: input.message,
+        author: input.author,
+        files: input.files,
+        ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+        ...(input.expectedHead !== undefined
+          ? { expectedHead: input.expectedHead }
+          : {}),
+      });
+  }
+}
+
 async function workspaceExec(
   client: BroodsAccountClient,
   input: {
@@ -1603,5 +1797,20 @@ async function workspaceExec(
   return await client.execWorkspace(workspaceId, command, {
     ...options,
     ...(readOnly ? { readOnly: true } : {}),
+  });
+}
+
+// The `search` action of `workspace-files`.
+async function workspaceSearch(
+  client: BroodsAccountClient,
+  workspaceId: string,
+  input: { query?: string; vector?: boolean; folder?: string; limit?: number },
+): Promise<WorkspaceSearchResult> {
+  if (!input.query) throw new Error("search needs query");
+
+  return await client.searchWorkspace(workspaceId, input.query, {
+    ...(input.vector ? { mode: "vector" as const } : {}),
+    ...(input.folder ? { folder: input.folder } : {}),
+    ...(input.limit ? { limit: input.limit } : {}),
   });
 }

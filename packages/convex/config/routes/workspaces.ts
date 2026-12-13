@@ -112,9 +112,25 @@ export async function handleWorkspaceConfigRoute(
       await workspaceNamespace(accountId, record._id),
     );
 
+    const sources = await ctx.runQuery(internal.workspace.sources.statuses, {
+      workspaceId: record._id,
+    });
+
     return json({
       ...toPublicWorkspaceConfigResponse(record),
       status: await disk.summary(),
+      ...(sources.length > 0
+        ? {
+            sources: sources.map((source) => ({
+              name: source.name,
+              ...(source.syncedAt !== undefined
+                ? { syncedAt: new Date(source.syncedAt).toISOString() }
+                : {}),
+              ...(source.files !== undefined ? { files: source.files } : {}),
+              ...(source.error !== undefined ? { error: source.error } : {}),
+            })),
+          }
+        : {}),
     });
   }
   if (req.method === "PATCH") {

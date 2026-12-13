@@ -47,6 +47,7 @@ export const WORKSPACE_VERBS = [
   "trash",
   "undelete",
   "relist",
+  "search",
 ] as const;
 export const WORKSPACE_HELP = `Usage: broods workspace <verb> [workspace] [args]
 
@@ -66,6 +67,8 @@ Workspaces:
 
 Files:
   ls <workspace> [prefix]                Files and folders, optionally under a prefix
+  search <workspace> <query>             Indexed files that match, as path:line (config.search turns the
+                                         index on; --vector matches meaning, --folder <path>, --limit <n>)
   put <workspace> <path> [file]          Write a local file, or stdin when the file is - or left out (up to 64 MiB)
   append <workspace> <path> [file]       Append a local file or stdin to the end, creating the file
   cat <workspace> <path>                 Print a file to stdout
@@ -111,6 +114,7 @@ Options:
   --to <name>           With checkpoint changes: up to this checkpoint instead of now
   --purge               With delete: delete the files now instead of the 7-day trash
   --read-only           With exec, token create and mount: the mount refuses writes (EROFS)
+  --vector              With search: match meaning, not words (needs config.search.vectors)
   --sandbox <id>        With exec: run on this sandbox config (default: the deployment's own, no network)
   --timeout <seconds>   With exec: the command's timeout
   --changes             With exec: list the files the command created or changed
@@ -167,6 +171,10 @@ export async function workspaceCommand(args: string[]): Promise<void> {
       return await getWorkspace(args, client, workspaceId);
     case "relist":
       return printWorkspace(args, await client.relistWorkspace(workspaceId));
+    case "search":
+      if (!path) throw new Error(`Missing query.\n\n${WORKSPACE_HELP}`);
+
+      return await searchWorkspace(args, client, workspaceId, path);
     case "delete":
       return await deleteWorkspace(args, client, workspaceId, needle);
     case "ls":
@@ -499,6 +507,10 @@ function printWorkspace(args: string[], workspace: AccountWorkspace): void {
             `import ${copy.state}: ${copy.filesDone} of ${copy.files} files, ${copy.bytesDone} of ${copy.bytes} bytes copied${copy.errorCount ? `, ${copy.errorCount} cannot be copied` : ""}`,
           ]
         : []),
+      ...(workspace.sources ?? []).map(
+        (source): string =>
+          `source ${source.name}: ${source.syncedAt ? `${source.files ?? 0} files at ${source.syncedAt}` : "not synced yet"}${source.error ? `, last sync failed: ${source.error}` : ""}`,
+      ),
       JSON.stringify(workspace.config, null, 2),
     ].join("\n"),
   );
@@ -667,6 +679,37 @@ async function putFile(
     { path: target, bytes: content.length },
     `${verb === "append" ? "Appended to" : "Wrote"} ${target} (${content.length} bytes)`,
   );
+}
+
+async function searchWorkspace(
+  args: string[],
+  client: BroodsAccountClient,
+  workspaceId: string,
+  query: string,
+): Promise<void> {
+  const folder = optionValue(args, "--folder");
+  const limit = optionValue(args, "--limit");
+  const found = await client.searchWorkspace(workspaceId, query, {
+    ...(hasFlag(args, "--vector") ? { mode: "vector" as const } : {}),
+    ...(folder ? { folder: folder } : {}),
+    ...(limit ? { limit: Number(limit) } : {}),
+  });
+  const words = query.toLowerCase().split(/\s+/);
+  const lines = found.results.map((hit): string => {
+    const text = hit.text.split("\n");
+    const at = Math.max(
+      0,
+      text.findIndex((line): boolean =>
+        words.some((word): boolean => line.toLowerCase().includes(word)),
+      ),
+    );
+
+    return `${hit.path}:${hit.line + at}  ${text[at]}`;
+  });
+  if (!found.index.upToDate)
+    lines.push("(the index is catching up with the latest changes)");
+  if (found.index.error) lines.push(`(index: ${found.index.error})`);
+  printResult(args, found, lines.join("\n") || "No match.");
 }
 
 async function tokenCommand(args: string[]): Promise<void> {

@@ -92,6 +92,7 @@ export const ROUTERS: readonly EdgeRouter[] = [
         path: `/v1/workspaces/${SEGMENT}/(?:undelete|relist)`,
         methods: ["POST"],
       },
+      { path: `/v1/workspaces/${SEGMENT}/search`, methods: ["GET"] },
       { path: "/v1/audit(?:/verify)?", methods: ["GET"] },
       { path: "/v1/usage", methods: ["GET"] },
       { path: "/v1/sandbox-instances", methods: ["GET"] },

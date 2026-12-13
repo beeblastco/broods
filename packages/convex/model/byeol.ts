@@ -18,6 +18,7 @@ const DESTROY_RETRY_MS = 500;
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const VERSION_HEADER = "x-byeol-version";
 const WORKSPACE_DISK_ID = /^(fs-[0-9a-f]{40})(?:-[0-9a-f]{20})?$/;
+const REPO_DISK_ID = /^git-[0-9a-f]{32}$/;
 // An isolated namespace's suffix is pairs of `<folder>/fs-<hash>`: `agent/…`, `users/…`, an alias.
 const NAMESPACE_SEGMENT = /^fs-[0-9a-f]{40}$/;
 
@@ -60,6 +61,8 @@ export interface ByeolFile {
   executable: boolean;
   size: number;
   updatedAt: string;
+  /** Changes whenever the file does, unlike a write's version; set by `entries`. */
+  stamp?: string;
 }
 
 /** A disk as an API caller sees it: what it holds, who writes it, what its bucket still lacks. */
@@ -182,6 +185,7 @@ interface ByeolAppended {
 }
 
 interface ByeolDiskStatus {
+  head_seq: number;
   bytes: number;
   inodes: number;
   in_store: boolean;
@@ -230,10 +234,12 @@ interface ByeolPlainKeys {
 interface ByeolListing {
   files: {
     name: string;
+    ino: number;
     kind: "file" | "dir" | "symlink";
     mode: number;
     size: number;
     mtime_ns: number;
+    ctime_ns: number;
   }[];
 }
 
@@ -420,6 +426,7 @@ export class ByeolDisk {
       executable: (entry.mode & 0o111) !== 0,
       size: entry.size,
       updatedAt: new Date(entry.mtime_ns / 1e6).toISOString(),
+      stamp: `${entry.ino}-${entry.ctime_ns}-${entry.size}`,
     }));
   }
 
@@ -883,6 +890,11 @@ export class ByeolDisk {
   }
 
   /** Null for a disk that was never made. */
+  /** The seq of the disk's latest commit, which moves on every change; null for a missing disk. */
+  async headSeq(): Promise<number | null> {
+    return (await this.#status())?.head_seq ?? null;
+  }
+
   async summary(): Promise<ByeolDiskSummary | null> {
     const status = await this.#status();
 
@@ -1182,6 +1194,16 @@ export async function isolatedFolders(
 /** The workspace namespace a disk belongs to: `fs-<hash>` for its own and its isolated disks. */
 export function workspaceDiskBase(diskId: string): string | null {
   return WORKSPACE_DISK_ID.exec(diskId)?.[1] ?? null;
+}
+
+/** Git repo disks no repo row names. Any other disk is never one. */
+export function orphanRepoDisks(
+  diskIds: readonly string[],
+  liveDiskIds: ReadonlySet<string>,
+): string[] {
+  return diskIds.filter(
+    (id): boolean => REPO_DISK_ID.test(id) && !liveDiskIds.has(id),
+  );
 }
 
 /** Workspace disks whose namespace no live workspace has. Any other disk is never one. */

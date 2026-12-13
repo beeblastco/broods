@@ -110,6 +110,13 @@ export const ENVELOPE_COLUMNS = [
     iv: "secretIv",
     tag: "secretTag",
   },
+  {
+    table: "gitWebhooks",
+    scope: "gitWebhooks:encryptedSecret",
+    ciphertext: "encryptedSecret",
+    iv: "secretIv",
+    tag: "secretTag",
+  },
 ] as const;
 
 export const ENVELOPE_TABLES = [

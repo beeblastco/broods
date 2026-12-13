@@ -93,7 +93,7 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).toContain("list-resources");
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
-  expect(names.length).toBeLessThanOrEqual(25);
+  expect(names.length).toBeLessThanOrEqual(26);
   expect(names).toContain("upload-skill");
   expect(names).toContain("assume-role");
   expect(names).toContain("get-account");
@@ -173,6 +173,42 @@ test("workspace-trash lists the trash and restores through the undelete route", 
   expect(seen).toEqual([
     "GET /v1/workspaces?deleted=1",
     "POST /v1/workspaces/ws_1/undelete",
+  ]);
+});
+
+test("workspace-files search sends the query, mode, folder and limit to the search route", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string): Promise<Response> => {
+    const parsed = new URL(url);
+    seen.push(`${parsed.pathname}${parsed.search}`);
+
+    return Response.json({
+      results: [{ path: "docs/a.md", line: 3, text: "zebras", score: 0.9 }],
+      index: { folders: ["docs"], vectors: true, files: 1, upToDate: true },
+    });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const found = await client.callTool({
+      name: "workspace-files",
+      arguments: {
+        action: "search",
+        workspaceId: "ws_1",
+        query: "striped horses",
+        vector: true,
+        folder: "docs",
+        limit: 5,
+      },
+    });
+
+    expect(resultText(found)).toContain("docs/a.md");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual([
+    "/v1/workspaces/ws_1/search?query=striped+horses&mode=vector&folder=docs&limit=5",
   ]);
 });
 

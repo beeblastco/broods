@@ -144,18 +144,26 @@ export async function billingCommand(args: string[]): Promise<void> {
 export async function accountClient(
   args: string[],
 ): Promise<BroodsAccountClient> {
-  const runtime = loadBroodsRuntimeConfig();
-  const auth = await requireAuthOrLogin(
-    optionValue(args, "--dashboard-url") ??
-      runtime.dashboardUrl ??
-      DEFAULT_DASHBOARD_URL,
-    optionValue(args, "--base-url"),
-  );
+  const auth = await accountAuth(args);
 
   return new BroodsAccountClient({
     baseUrl: auth.baseUrl,
     sessionToken: auth.token,
   });
+}
+
+/** The server and token `accountClient` uses. */
+export async function accountAuth(
+  args: string[],
+): Promise<{ baseUrl: string; token: string }> {
+  const runtime = loadBroodsRuntimeConfig();
+
+  return await requireAuthOrLogin(
+    optionValue(args, "--dashboard-url") ??
+      runtime.dashboardUrl ??
+      DEFAULT_DASHBOARD_URL,
+    optionValue(args, "--base-url"),
+  );
 }
 
 export function expirySeconds(value: string): number {

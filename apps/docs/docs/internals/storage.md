@@ -201,6 +201,18 @@ A checkpoint is a Byeol snapshot of the workspace's base disk (`packages/convex/
 - A daily sweep (`sweepOrphanDisks`) finds every `fs-` disk whose workspace record is gone, which also catches a CLI delete or prune that removed only the record, and schedules itself 24 hours later with those ids; that run moves to the trash only the ids it finds orphaned again. So a disk goes only after two sightings at least a day apart, and stays undoable 7 days after. It lists the disks before the records, and a disk is only ever made for a workspace that exists, so a workspace made during the sweep is in the second list. It assumes the Byeol server serves this deployment alone.
 - Not there yet: the dashboard browses the base disk only; Byeol branches are not called.
 
+## Git repos
+
+A repo (`apps/core/src/git/`, rows in `gitRepos`) is a bare git directory on a managed Byeol disk of its own, `git-<random>`, outside the `fs-` prefix, so the orphan sweep never sees it. Core serves smart HTTP and Git LFS from it with the `git` binary in its image (`upload-pack` and `receive-pack --stateless-rpc`, `fast-import` for an API commit), never hand-written pack code.
+
+- git needs a local directory, so core keeps a copy of each repo under `GIT_CACHE_DIR` (default the OS temp dir; give it a writable volume). Only `HEAD`, `packed-refs`, `refs/` and `objects/` cross between disk and copy; core writes its own `config`, with no hooks and `receive.fsckObjects`. A `broods-generation` file on the disk changes with every write; a request whose copy names another generation lists the disk and fetches what differs, so a restart or a lost copy costs one sync.
+- Core runs one replica, so an in-process lock per repo serializes every write: readers share it, a push or commit holds it alone. A write uploads its new packs before their indexes and objects before the refs that name them, then a new generation; a failed upload drops the copy so the next request reads the disk again. Over 32 packs, core repacks before the upload.
+- LFS objects sit at `lfs/objects/<2>/<2>/<sha256>` on the disk, written in chunks and hashed as they stream; a body that is not its oid is deleted. They never enter the copy.
+- Tokens (`bgt_`) are HMAC-signed by core with a key HKDF-derived from `STAGE_TICKET_SECRET` (info `broods-git-token`) and carry `{sub, repoId, write, exp}`. Convex keeps the session row (`gitRepoTokens`, by `sub`), which a revoke marks; core rechecks it every 5 s.
+- A fork checkpoints the source disk under its lock and branches it (`POST /v1/disks/{id}/branches`), then gives the fork a new generation. Byeol refuses to delete a disk a branch reads, which `has_forks` and `cascade` mirror; an account delete deletes forks first.
+- A push or API commit writes one `gitPushEvents` row per push for the webhooks that watch the repo before it answers, then core delivers it with the same signature and public-address check as lifecycle webhooks. A repo's events go oldest first; a failure retries with backoff for 24 hours, and a 30-second sweep picks up what a restart left. `ALLOW_PRIVATE_WEBHOOK_URLS=true` on core lets a receiver sit on a private address (the local stack sets it).
+- `GIT_MAX_PUSH_BYTES` (default 2 GiB) caps one push body and one LFS object.
+
 ## Future external storage
 
 Other S3-compatible stores (MinIO, Wasabi, B2) need scoped credentials Broods can mint, as R2 has; `endpoint` is already in the contract. Any of them would be another plain disk store, behind Byeol, never a second path to workspace files.

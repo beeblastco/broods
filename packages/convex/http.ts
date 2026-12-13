@@ -57,6 +57,7 @@ for (const [path, methods] of [
   ["/v1/account/github/repos", ["GET"]],
   ["/v1/account/github/link", ["POST", "DELETE"]],
   ["/v1/account/github/connect", ["POST"]],
+  ["/v1/account/github/runners", ["GET", "POST", "DELETE"]],
 ] as const) {
   for (const method of methods) {
     http.route({ path: path, method: method, handler: githubCli });

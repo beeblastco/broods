@@ -8,6 +8,7 @@ import {
   ByeolDisk,
   byeolServer,
   listByeolDisks,
+  orphanRepoDisks,
   orphanWorkspaceDisks,
   type ByeolDiskSummary,
 } from "../model/byeol";
@@ -209,9 +210,9 @@ export const purgeDeleted = internalAction({
   },
 });
 
-// Disks are listed before workspaces: a disk is made only for a workspace that exists, so one
-// made during the sweep has its record in the second list. A disk is deleted, to Byeol's trash,
-// only when the sweep `confirm` names it, scheduled a day after the sweep that first saw it.
+// Disks are listed before workspaces and repos: a disk is made only for a row that exists, so one
+// made during the sweep has its row in the second list. A disk is deleted, to Byeol's trash, only
+// when the sweep `confirm` names it, scheduled a day after the sweep that first saw it.
 export const sweepOrphanDisks = internalAction({
   args: { confirm: v.optional(v.array(v.string())) },
   returns: v.number(),
@@ -237,7 +238,25 @@ export const sweepOrphanDisks = internalAction({
       cursor = result.continueCursor;
       isDone = result.isDone;
     }
-    const orphans = orphanWorkspaceDisks(diskIds, live);
+    const repoDisks = new Set<string>();
+    cursor = null;
+    isDone = false;
+    while (!isDone) {
+      const result: {
+        page: string[];
+        isDone: boolean;
+        continueCursor: string;
+      } = await ctx.runQuery(internal.git.repos.listDiskIdsPage, {
+        paginationOpts: { numItems: WORKSPACE_PAGE_SIZE, cursor: cursor },
+      });
+      for (const diskId of result.page) repoDisks.add(diskId);
+      cursor = result.continueCursor;
+      isDone = result.isDone;
+    }
+    const orphans = [
+      ...orphanWorkspaceDisks(diskIds, live),
+      ...orphanRepoDisks(diskIds, repoDisks),
+    ];
     if (confirm === undefined) {
       if (orphans.length > 0)
         await ctx.scheduler.runAfter(
@@ -255,7 +274,7 @@ export const sweepOrphanDisks = internalAction({
         await new ByeolDisk(server, id).destroy();
         deleted++;
       } catch (error) {
-        console.warn(`orphan workspace disk ${id} was not deleted`, error);
+        console.warn(`orphan disk ${id} was not deleted`, error);
       }
     }
 

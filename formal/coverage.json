@@ -1963,10 +1963,7 @@
     "packages/convex/model/workspaceRules.ts#disabledFeature",
     "packages/convex/model/workspaceRules.ts#envReference",
     "packages/convex/model/workspaceRules.ts#isClusterEndpoint",
-    "packages/convex/model/workspaceRules.ts#normalizeCreateWorkspaceConfigInput",
     "packages/convex/model/workspaceRules.ts#normalizeFilePath",
-    "packages/convex/model/workspaceRules.ts#normalizeUpdateWorkspaceConfigInput",
-    "packages/convex/model/workspaceRules.ts#normalizeWorkspaceConfig",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspacePrefix",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspaceStorage",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspaceStorageAuth",
@@ -2062,6 +2059,10 @@
       "count": 58
     },
     {
+      "source": "apps/core/src/git/api.ts#handleRepoApi",
+      "count": 56
+    },
+    {
       "source": "apps/core/src/harness/handler.ts#handleAsyncWorkerRequest",
       "count": 53
     },
@@ -2080,6 +2081,10 @@
     {
       "source": "apps/core/src/harness/sandbox/machine-executor.ts#claimSandbox",
       "count": 47
+    },
+    {
+      "source": "apps/core/src/git/protocol.ts#handleGitProtocol",
+      "count": 46
     },
     {
       "source": "apps/core/src/harness/handler.ts#directTurnResponse",
@@ -2123,7 +2128,7 @@
     },
     {
       "source": "apps/core/src/server.ts#<unlisted>",
-      "count": 35
+      "count": 36
     },
     {
       "source": "apps/core/src/harness/sandbox/index.ts#createSandboxExecutor",
@@ -2146,7 +2151,15 @@
       "count": 33
     },
     {
+      "source": "apps/core/src/server.ts#createRoute",
+      "count": 33
+    },
+    {
       "source": "apps/gateway/src/observability.ts#handleObservabilityMessage",
+      "count": 33
+    },
+    {
+      "source": "apps/core/src/git/protocol.ts#lfsUpload",
       "count": 33
     },
     {
@@ -2242,6 +2255,10 @@
       "count": 28
     },
     {
+      "source": "apps/core/src/git/store.ts#syncDown",
+      "count": 28
+    },
+    {
       "source": "apps/core/src/harness/channel-media.ts#ingestInboundAttachments",
       "count": 28
     },
@@ -2295,6 +2312,14 @@
     },
     {
       "source": "apps/gateway/src/terminal.ts#openTerminalUpstream",
+      "count": 26
+    },
+    {
+      "source": "apps/core/src/git/api.ts#checkPaths",
+      "count": 26
+    },
+    {
+      "source": "apps/core/src/git/api.ts#webhooks",
       "count": 26
     },
     {
@@ -2366,7 +2391,15 @@
       "count": 24
     },
     {
+      "source": "apps/core/src/git/store.ts#syncUp",
+      "count": 24
+    },
+    {
       "source": "apps/core/src/harness/compaction.ts#summarizeConversation",
+      "count": 24
+    },
+    {
+      "source": "apps/core/src/harness/handler.ts#handleRequest",
       "count": 24
     },
     {
@@ -2426,6 +2459,10 @@
       "count": 23
     },
     {
+      "source": "apps/core/src/harness/runner-jobs.ts#handleRunnerJobRequest",
+      "count": 23
+    },
+    {
       "source": "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.run",
       "count": 23
     },
@@ -2442,11 +2479,15 @@
       "count": 23
     },
     {
-      "source": "apps/core/src/harness/mcp-tasks.ts#continueRun",
+      "source": "packages/convex/model/workspaceRules.ts#workspaceSources",
+      "count": 23
+    },
+    {
+      "source": "apps/core/src/git/api.ts#commitFiles",
       "count": 22
     },
     {
-      "source": "apps/core/src/harness/handler.ts#handleRequest",
+      "source": "apps/core/src/harness/mcp-tasks.ts#continueRun",
       "count": 22
     },
     {
@@ -2542,6 +2583,14 @@
       "count": 19
     },
     {
+      "source": "apps/core/src/git/store.ts#localFiles",
+      "count": 19
+    },
+    {
+      "source": "apps/core/src/git/tokens.ts#openGitToken",
+      "count": 19
+    },
+    {
       "source": "apps/core/src/harness/session.ts#Session.constructor",
       "count": 19
     },
@@ -2591,6 +2640,14 @@
     },
     {
       "source": "apps/core/src/workspace-files.ts#byeolFile",
+      "count": 18
+    },
+    {
+      "source": "apps/core/src/git/api.ts#compare",
+      "count": 18
+    },
+    {
+      "source": "apps/core/src/git/api.ts#tokens",
       "count": 18
     },
     {
@@ -2715,6 +2772,14 @@
     },
     {
       "source": "apps/core/src/workspace-files.ts#handleWorkspaceFilesRequest",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/git/api.ts#forkRepo",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/git/protocol.ts#receivePack",
       "count": 16
     },
     {

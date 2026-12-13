@@ -1,6 +1,6 @@
 # broods
 
-Python SDK for [Broods](https://docs.broods.app): workspaces, files, checkpoints, sandboxes, agents, runs, keys and usage, with a sync and an async client and file tools for OpenAI Agents and LangChain.
+Python SDK for [Broods](https://docs.broods.app): workspaces, files, checkpoints, sandboxes, agents, runs, git repos, logs, traces and every account resource, with a sync and an async client and file tools for OpenAI Agents and LangChain.
 
 ```bash
 pip install broods

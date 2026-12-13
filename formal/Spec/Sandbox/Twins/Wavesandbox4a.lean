@@ -428,9 +428,12 @@ def awsClient (call : Json) : Prog Json := do
             [("credentials", field access "credentials")] else []))]
     let _ ← Prog.effect "accessClients.set" [access, client]
     return client
+  let endpoint ← Prog.effect "optionalEnv" [toJson "AWS_ENDPOINT_URL_S3"]
   let existing := Twin.moduleValue call "defaultClient"
   if !isNullish existing then return existing
-  let client ← Prog.effect "new AwsS3Client" [options envRegion []]
+  let client ← Prog.effect "new AwsS3Client"
+    [options envRegion
+      (if truthy endpoint then [("endpoint", endpoint), ("forcePathStyle", toJson true)] else [])]
   Prog.setState "module.defaultClient" client
   return client
 
@@ -750,10 +753,15 @@ def normalizeWorkspaceConfig (call : Json) : Prog Json := do
   if !checkpointKeys.isEmpty && truthy (field storage "bucket") then
     return (← clientError "config.checkpoints is not available on a workspace in your own bucket: its files are plain objects, with no checkpoints")
   let isolation := field config "isolation"
+  let sources ← Prog.effect "sourcesSetting" [field config "sources"]
+  let search ← Prog.effect "searchSetting" [field config "search"]
+  let spreadOf (value : Json) : List (String × Json) :=
+    match value with | .obj kvs => kvs.toList | _ => []
   return Json.mkObj ([("storage", storage)] ++
     (if truthy isolation then [("isolation", isolation)] else []) ++
     (if harnessKeys.isEmpty then [] else [("harness", Json.mkObj harnessKeys)]) ++
-    (if checkpointKeys.isEmpty then [] else [("checkpoints", Json.mkObj checkpointKeys)]))
+    (if checkpointKeys.isEmpty then [] else [("checkpoints", Json.mkObj checkpointKeys)]) ++
+    spreadOf sources ++ spreadOf search)
 
 private def throwIfAborted (options : Json) : Prog Unit := do
   if truthy (field options "abortSignal") then

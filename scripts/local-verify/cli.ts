@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import type { VerifyContext } from "./harness.ts";
 
-const CLI = join(
+export const BROODS_CLI_PATH = join(
   import.meta.dir,
   "..",
   "..",
@@ -44,7 +44,7 @@ export function startBroodsCli(
   args: string[],
   input?: string,
 ): Bun.Subprocess<"ignore" | Uint8Array, "pipe", "pipe"> {
-  return Bun.spawn(["bun", CLI, ...args], {
+  return Bun.spawn(["bun", BROODS_CLI_PATH, ...args], {
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",
