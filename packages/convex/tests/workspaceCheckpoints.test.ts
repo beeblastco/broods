@@ -92,6 +92,17 @@ beforeEach(() => {
           in_store: true,
         })),
       });
+    if (route === "branches") {
+      const body = JSON.parse(await new Response(init?.body).text()) as {
+        new_disk: string;
+        from_snapshot: string;
+      };
+      if (!checkpoints.has(body.from_snapshot))
+        return Response.json({ error: "no such snapshot" }, { status: 404 });
+      disks.set(body.new_disk, new Map());
+
+      return Response.json({ id: body.new_disk }, { status: 201 });
+    }
     if (!checkpoints.has(name))
       return Response.json({ error: "no such snapshot" }, { status: 404 });
     if (leaf === "restore") {
@@ -318,6 +329,59 @@ test("the checkpoint routes map to the model and an own bucket answers 409", asy
   expect(
     ((await refused.json()) as { error: { message: string } }).error.message,
   ).toBe(CHECKPOINTS_UNAVAILABLE);
+});
+
+test("a fork is a new workspace with the source's config on a Byeol branch at the checkpoint", async () => {
+  const t = convexTest(schema, modules);
+  await seedAccount(t);
+  const send = async (
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<Response> =>
+    await t.fetch(path, {
+      method: method,
+      headers: {
+        Authorization: `Bearer ${ACCOUNT_SECRET}`,
+        "Content-Type": "application/json",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const source = (await (
+    await send("POST", "/v1/workspaces", { name: "docs" })
+  ).json()) as { workspaceId: string; accountId: string };
+  const base = `/v1/workspaces/${source.workspaceId}/checkpoints`;
+  await send("POST", base, { name: "v1" });
+
+  const named = await send("POST", `${base}/v1/fork`, { name: "docs-try" });
+  const unnamed = await send("POST", `${base}/v1/fork`);
+  const missing = await send("POST", `${base}/v9/fork`);
+  const fork = (await named.json()) as {
+    workspace: { workspaceId: string; name: string };
+    forkedFrom: { workspaceId: string; checkpoint: string };
+  };
+  const listed = (await (await send("GET", "/v1/workspaces")).json()) as {
+    workspaces: { name: string }[];
+  };
+
+  expect(named.status).toBe(201);
+  expect(fork.workspace.name).toBe("docs-try");
+  expect(fork.forkedFrom).toEqual({
+    workspaceId: source.workspaceId,
+    checkpoint: "v1",
+  });
+  expect(
+    ((await unnamed.json()) as { workspace: { name: string } }).workspace.name,
+  ).toBe("docs-v1");
+  // A refused branch takes its new workspace row back.
+  expect(missing.status).toBe(404);
+  expect(listed.workspaces.map((workspace) => workspace.name).sort()).toEqual([
+    "docs",
+    "docs-try",
+    "docs-v1",
+  ]);
+  const branches = requests.filter((call) => call.includes("/branches"));
+  expect(branches).toHaveLength(3);
 });
 
 async function seedAccount(t: ReturnType<typeof convexTest>): Promise<void> {

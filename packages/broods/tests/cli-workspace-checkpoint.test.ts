@@ -57,6 +57,14 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
           ],
           truncated: false,
         });
+      if (leaf === "checkpoints/before-merge/fork")
+        return Response.json(
+          {
+            workspace: { workspaceId: "ws_try", name: "docs-try" },
+            forkedFrom: { workspaceId: "ws_docs", checkpoint: "before-merge" },
+          },
+          { status: 201 },
+        );
       if (leaf === "checkpoints/before-merge/restore")
         return Response.json({
           restored: "before-merge",
@@ -71,12 +79,12 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
   return { baseUrl: `http://127.0.0.1:${server.port}`, calls: calls };
 }
 
-async function runCheckpoint(
+async function runWorkspace(
   baseUrl: string,
   args: string[],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, "workspace", "checkpoint", ...args],
+    cmd: [process.execPath, CLI, "workspace", ...args],
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -100,8 +108,9 @@ async function runCheckpoint(
 test("list and create find the workspace by name and hit its checkpoints", async (): Promise<void> => {
   const { baseUrl, calls } = serveBackend();
 
-  const listed = await runCheckpoint(baseUrl, ["list", "docs"]);
-  const created = await runCheckpoint(baseUrl, [
+  const listed = await runWorkspace(baseUrl, ["checkpoint", "list", "docs"]);
+  const created = await runWorkspace(baseUrl, [
+    "checkpoint",
     "create",
     "ws_docs",
     "before-deploy",
@@ -120,7 +129,8 @@ test("list and create find the workspace by name and hit its checkpoints", async
 test("changes prints A, M and D per file and passes --to", async (): Promise<void> => {
   const { baseUrl, calls } = serveBackend();
 
-  const result = await runCheckpoint(baseUrl, [
+  const result = await runWorkspace(baseUrl, [
+    "checkpoint",
     "changes",
     "docs",
     "before-merge",
@@ -141,18 +151,21 @@ test("changes prints A, M and D per file and passes --to", async (): Promise<voi
 test("restore and delete need --yes without a terminal", async (): Promise<void> => {
   const { baseUrl, calls } = serveBackend();
 
-  const unconfirmed = await runCheckpoint(baseUrl, [
+  const unconfirmed = await runWorkspace(baseUrl, [
+    "checkpoint",
     "restore",
     "docs",
     "before-merge",
   ]);
-  const restored = await runCheckpoint(baseUrl, [
+  const restored = await runWorkspace(baseUrl, [
+    "checkpoint",
     "restore",
     "docs",
     "before-merge",
     "--yes",
   ]);
-  const deleted = await runCheckpoint(baseUrl, [
+  const deleted = await runWorkspace(baseUrl, [
+    "checkpoint",
     "delete",
     "docs",
     "before-merge",
@@ -175,9 +188,28 @@ test("restore and delete need --yes without a terminal", async (): Promise<void>
 test("a workspace in its own bucket reports the server's 409", async (): Promise<void> => {
   const { baseUrl } = serveBackend();
 
-  const result = await runCheckpoint(baseUrl, ["list", "byo"]);
+  const result = await runWorkspace(baseUrl, ["checkpoint", "list", "byo"]);
 
   expect(result.exitCode).not.toBe(0);
   expect(result.stderr).toContain("409");
   expect(result.stderr).toContain(OWN_BUCKET);
+});
+
+test("fork posts the new name to the checkpoint's fork path and names the new workspace", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const forked = await runWorkspace(baseUrl, [
+    "fork",
+    "docs",
+    "before-merge",
+    "docs-try",
+  ]);
+
+  expect(forked.exitCode).toBe(0);
+  expect(forked.stdout).toContain(
+    "Forked docs at before-merge as docs-try (ws_try)",
+  );
+  expect(calls).toContain(
+    'POST /v1/workspaces/ws_docs/checkpoints/before-merge/fork {"name":"docs-try"}',
+  );
 });
