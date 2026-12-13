@@ -107,14 +107,12 @@ structure Ctx where
   parentContext : Json
   /-- `session.holdsSensitiveContent` at entry. -/
   holds : Bool
+  /-- The held mark is `true`: content is hashed and its text kept until a span seals it. -/
+  revealable : Bool
 
 private def handleCallback (c : Ctx) (occupied : Bool) (label : String) (args : Json) :
     Prog Bool := do
   match label with
-  | "traceAttribute" =>
-    let _ ← Prog.effect "redactSerialized"
-      [Twin.arg args 0, c.secrets, toJson maxTraceAttributeChars]
-    pure occupied
   | "applySteering" =>
     let _ ← Prog.effect "applyHarnessSteeringBeforeTurn" [c.session, c.turnContext, c.agentConfig]
     pure occupied
@@ -128,6 +126,14 @@ private def handleCallback (c : Ctx) (occupied : Bool) (label : String) (args : 
   | "contentAttribute" =>
     if c.holds then
       let _ ← Prog.effect "hashTraceContent" [sessionField c.session "accountId", Twin.arg args 0]
+    if !c.holds || c.revealable then
+      let _ ← Prog.effect "redactSerialized"
+        [Twin.arg args 0, c.secrets, toJson maxTraceAttributeChars]
+    pure occupied
+  | "seal" | "arg4" =>
+    -- `sealContent`: a run that is not revealable clears its pending text and seals nothing.
+    if c.revealable then
+      Prog.unsupported "the text a revealable run kept since the prefix is not carried here"
     pure occupied
   | "recordedError" =>
     if c.holds then
@@ -151,20 +157,46 @@ private def drainCallbacks (c : Ctx) : Nat → Bool → Prog Bool
       | some (label, args) =>
         (handleCallback c occupied label args).bind (drainCallbacks c limit)
 
-/-- `traceAttribute` called from the function's own body. -/
+/-- `traceAttribute`, which the function calls inline and no longer hands out. -/
 private def trace (c : Ctx) (value : Json) : Prog Json :=
-  .input fun
-    | some ("traceAttribute", _) =>
-      Prog.effect "redactSerialized" [value, c.secrets, toJson maxTraceAttributeChars]
-    | _ => Prog.throwError "Twin" "traceAttribute was not entered"
+  Prog.effect "redactSerialized" [value, c.secrets, toJson maxTraceAttributeChars]
 
-/-- `contentAttribute`: a hash once the run holds sensitive content, else `traceAttribute`. -/
-private def content (c : Ctx) (value : Json) : Prog Json :=
+/-- `contentAttribute`: a hash once the run holds sensitive content, else `traceAttribute`. A
+revealable run also keeps the text under its hash, returned here as `pendingContent`'s entry. -/
+private def contentKept (c : Ctx) (value : Json) : Prog (Json × List (Json × Json)) :=
   .input fun
     | some ("contentAttribute", _) =>
-      if c.holds then Prog.effect "hashTraceContent" [sessionField c.session "accountId", value]
-      else trace c value
+      if c.holds then do
+        let hash ← Prog.effect "hashTraceContent" [sessionField c.session "accountId", value]
+        if c.revealable then
+          let text ← trace c value
+          pure (hash, [(hash, text)])
+        else pure (hash, [])
+      else do
+        pure (← trace c value, [])
     | _ => Prog.throwError "Twin" "contentAttribute was not entered"
+
+private def content (c : Ctx) (value : Json) : Prog Json := do
+  pure (← contentKept c value).1
+
+/-- `pendingContent.set(hash, text)` for each entry: a known hash keeps its place. -/
+private def keep (pending entries : List (Json × Json)) : List (Json × Json) :=
+  entries.foldl (fun held entry =>
+    if held.any (·.1 == entry.1) then held.map fun pair => if pair.1 == entry.1 then entry else pair
+    else held ++ [entry]) pending
+
+private def pendingMap (pending : List (Json × Json)) : Json :=
+  Json.mkObj [("$map", Json.arr (pending.map fun pair => Json.arr #[pair.1, pair.2]).toArray)]
+
+/-- `sealContent` on the root span: a revealable run hands its kept text to `sealHashedAttributes`,
+which seals each hash it holds and forgets every string value it was given. -/
+private def sealRoot (c : Ctx) (scope attributes : Json) (pending : List (Json × Json)) :
+    Prog (Json × List (Json × Json)) := do
+  if !c.revealable then return (attributes, [])
+  let sealed ← Prog.effect "sealHashedAttributes"
+    [scope, attributes, pendingMap pending, undef]
+  let given := (entries attributes).map (·.2)
+  return (sealed, pending.filter fun pair => !given.contains pair.1)
 
 /-- `recordedError` and `recordedErrorDetails` called from a callback, for what the run logs. -/
 private def recordError (c : Ctx) (error message : Json) : Prog Unit := do
@@ -179,16 +211,20 @@ private def errorDetails (c : Ctx) (error : Json) : Prog Unit := do
   if !c.holds then
     let _ ← Prog.effect "serializeError" [error]
 
-private def systemAttributes (c : Ctx) (nested : Bool := false) : Prog Json := do
+private def systemAttributesKept (c : Ctx) (nested : Bool := false) :
+    Prog (Json × List (Json × Json)) := do
   let system := get c.turnContext "system"
   let text := "\n\n".intercalate ((system.getArr?.toOption.getD #[]).toList.map
     fun part => (get part "content").getStr?.toOption.getD "")
   if nested then
     let attributes ← Prog.effect "systemTraceAttributes" [system, fn "contentAttribute"]
-    let _ ← content c (toJson text)
-    return attributes
-  let _ ← content c (toJson text)
-  Prog.effect "systemTraceAttributes" [system, fn "contentAttribute"]
+    let (_, kept) ← contentKept c (toJson text)
+    return (attributes, kept)
+  let (_, kept) ← contentKept c (toJson text)
+  return (← Prog.effect "systemTraceAttributes" [system, fn "contentAttribute"], kept)
+
+private def systemAttributes (c : Ctx) (nested : Bool := false) : Prog Json := do
+  pure (← systemAttributesKept c nested).1
 
 /-- `.slice(0, n)` counts UTF-16 units, which equal characters unless a long text is astral. -/
 private def sliceText (value : Json) (limit : Nat) : Prog Json :=
@@ -364,6 +400,16 @@ private def onError (r : Run) (st : St) (args : Json) : Prog (St × Option Resum
   errorDetails r.c error
   failedReply r { st with didFail := true } message
 
+/-- The tracker's `identity.seal` runs the arrow `startRunRoot` was handed (`arg4`) inside
+`spans.open`, which the recording shows right after it: `sealContent`, which seals nothing in a
+run that is not revealable. -/
+private def drainSpanSeal (c : Ctx) : Prog Unit :=
+  Prog.drain (fun label _ =>
+    if label != "arg4" then Prog.unsupported s!"callback {label}"
+    else if c.revealable then
+      Prog.unsupported "the text a revealable run kept since the prefix is not carried here"
+    else pure ()) 1
+
 /-- `onStepStart`, which has no `await` of its own. -/
 private def onStepStart (r : Run) (st : St) (args : Json) : Prog (St × Option Resume) := do
   let stepNumber := Twin.arg args 0
@@ -377,6 +423,7 @@ private def onStepStart (r : Run) (st : St) (args : Json) : Prog (St × Option R
     [toJson "model.step", stepNumber, now, undef,
      obj ([("agent.step_number", stepNumber), ("step.state", toJson "running"),
            ("model.input", input)] ++ entries system)]
+  drainSpanSeal r.c
   pure (st, none)
 
 /-- `onStepEnd`, up to the `await` of its lifecycle event. -/
@@ -436,6 +483,7 @@ private def onToolStart (r : Run) (st : St) (args : Json) : Prog (St × Option R
      obj ([("tool.name", get toolCall "toolName"), ("tool.call_id", toolCallId),
            ("tool.state", toJson "running"), ("tool.input", input)] ++
           (if hasStep then [("agent.step_number", stepNumber)] else []))]
+  drainSpanSeal r.c
   if st.summaries then
     Prog.unsupported "a tool summary map with entries"
   let _ ← Prog.effect "recordToolCallSummary"
@@ -508,7 +556,8 @@ private def setupStep (c : Ctx) (startedAt : Json) (label : String) (args : List
   | .threw error _ => failSetup c startedAt error
   | other => outcomeValue other
 
-/-- `runAgentLoop`, from entry to its second `publishSpan`. -/
+/-- `runAgentLoop`, from entry to its second `publishSpan`. A revealable run seals the root's hashed
+content beside it, in both publishes, from the text `contentAttribute` kept. -/
 def runAgentLoop (call : Json) : Prog Json := do
   let session := Twin.param call 0
   let turnContext := Twin.param call 1
@@ -545,7 +594,8 @@ def runAgentLoop (call : Json) : Prog Json := do
     if truthy subagentParent then toJson "subtask"
     else if nullish trigger then toJson "task" else trigger
   let rootName := toJson ("agent." ++ (rootKind.getStr?.toOption.getD ""))
-  let root ← Prog.effect "startRunRoot" [session, rootName, startedAt]
+  let active ← Prog.effect "otelContextApi.active"
+  let root ← Prog.effect "startRunRoot" [session, rootName, startedAt, active, fn ""]
   let traceId := get root "traceId"
   let rootSpanId := get root "spanId"
   let spans := get root "spans"
@@ -561,7 +611,8 @@ def runAgentLoop (call : Json) : Prog Json := do
   let c : Ctx :=
     { session := session, turnContext := turnContext, agentConfig := agentConfig, reply := reply,
       options := options, secrets := secrets, parentContext := Twin.observabilityContext call,
-      holds := truthy (sessionField session "holdsSensitiveContent") }
+      holds := truthy (sessionField session "holdsSensitiveContent"),
+      revealable := sessionField session "holdsSensitiveContent" == toJson true }
   let usesHarness := !isUndefined (get agentConfig "harness")
   let firstSandbox := firstOf sandboxes
   let agentMachine ←
@@ -574,7 +625,7 @@ def runAgentLoop (call : Json) : Prog Json := do
     Prog.unsupported "a live agent machine status"
   let environment ← Prog.effect "session.environmentText" [Json.arr #[]]
   let latest ← Prog.effect "latestUserText" [messages]
-  let tracedLatest ← content c latest
+  let (tracedLatest, keptLatest) ← contentKept c latest
   let taskInput ← sliceText tracedLatest maxTaskInputChars
   let principal := sessionField session "principal"
   let principalChain ←
@@ -582,8 +633,8 @@ def runAgentLoop (call : Json) : Prog Json := do
   let tracedEnvironment ← trace c environment
   let scheduled ← Prog.effect "scheduleAttributes" [session]
   let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [messages]
-  let tracedMessages ← content c mediaFree
-  let system1 ← systemAttributes c
+  let (tracedMessages, keptMessages) ← contentKept c mediaFree
+  let (system1, keptSystem1) ← systemAttributesKept c
   let rootId ← Prog.effect "rootEventId" [eventId]
   let rootIdEntries ←
     if rootId.compress != eventId.compress then do
@@ -607,6 +658,12 @@ def runAgentLoop (call : Json) : Prog Json := do
         [("parent.task_id", get subagentParent "parentTaskId"),
          ("parent.trace_id", get subagentParent "parentTraceId")]
       else []))
+  let nonEmpty (value : Json) : Json := if nullish value then toJson "" else value
+  let sealScope := obj
+    [("accountId", nonEmpty accountId), ("endpointId", nonEmpty endpointId),
+     ("traceId", traceId), ("spanId", rootSpanId)]
+  let (running, pending) ←
+    sealRoot c sealScope running (keep [] (keptLatest ++ keptMessages ++ keptSystem1))
   let runningRow (attributes : Json) : Json := obj
     [("traceId", traceId), ("spanId", rootSpanId), ("name", rootName), ("kind", rootKind),
      ("startTimeMs", startedAt), ("endTimeMs", startedAt), ("durationMs", toJson (0 : Nat)),
@@ -616,7 +673,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   Prog.spawn "publishSpan" [runningRow running]
   if truthy (get turnContext "timings") then
     Prog.unsupported "prepared context timings"
-  let stepTiming ← Prog.effect "createStepTimingTracker" [fn "traceAttribute"]
+  let stepTiming ← Prog.effect "createStepTimingTracker" [fn "contentAttribute"]
   let abortSignal := get options "abortSignal"
   if truthy abortSignal then
     if (get abortSignal "$signal").compress == (toJson true).compress then
@@ -632,7 +689,7 @@ def runAgentLoop (call : Json) : Prog Json := do
           ("name", rootName), ("kind", rootKind), ("startTimeMs", startedAt)]),
        ("rootAttributes", fn "rootAttributes"), ("modelProvider", providerName),
        ("modelId", modelId), ("taskInput", taskInput), ("serialize", fn "contentAttribute"),
-       ("recordError", fn "recordedError"),
+       ("seal", fn "seal"), ("recordError", fn "recordedError"),
        ("spans", spans), ("stepTiming", stepTiming), ("taskTotals", taskTotals),
        ("sandboxCpu", sandboxCpu), ("openWork", fn "openWork"), ("publish", fn "publishSpan"),
        ("recordUsage", fn "recordTaskUsage"), ("release", fn "release"),
@@ -650,7 +707,7 @@ def runAgentLoop (call : Json) : Prog Json := do
       ("onBlockingQuestion", fn "onBlockingQuestion"),
       ("onDetachedResult", fn "onDetachedResult"), ("approvalRequirements", emptyMap),
       ("sandboxStandIns", emptyMap), ("policyMcpIdsByName", emptyMap),
-      ("sensitiveTools", Json.mkObj [("$set", Json.arr #[])]),
+      ("sensitiveTools", emptyMap),
       ("sandboxMetadata", sandboxMetadata)] ++
      (if channelDelivery && truthy channelActions then
         [("channel", obj
@@ -705,12 +762,14 @@ def runAgentLoop (call : Json) : Prog Json := do
   let startedHooks ← Prog.effect "hooks.hasHooksFor" [toJson "agent.started"]
   if truthy startedHooks then
     Prog.unsupported "an agent.started hook"
-  let system2 ← systemAttributes c
+  let (system2, keptSystem2) ← systemAttributesKept c
   let toolNames := keysOf tools
   let tracedTools ← trace c (Json.arr toolNames.toArray)
-  let runningWithTools := Json.mkObj
-    (entries running ++ entries system2 ++
-     [("agent.tools", tracedTools), ("agent.tool_count", toJson toolNames.length)])
+  let (runningWithTools, _) ← sealRoot c sealScope
+    (Json.mkObj
+      (entries running ++ entries system2 ++
+       [("agent.tools", tracedTools), ("agent.tool_count", toJson toolNames.length)]))
+    (keep pending keptSystem2)
   let _ ← Prog.effect "otelRootSpan.setAttributes" [runningWithTools]
   Prog.spawn "publishSpan" [runningRow runningWithTools]
   let middleware ← Prog.effect "attemptRecordingMiddleware" [get stepTiming "recordAttempt", fn ""]

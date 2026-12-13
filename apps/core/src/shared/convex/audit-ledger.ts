@@ -28,4 +28,7 @@ export const auditLedger: Storage["auditLedger"] = {
       });
     }
   },
+  recordTraceReveal: async function (input): Promise<boolean> {
+    return await adminMutation(internal.audit.ledger.recordTraceReveal, input);
+  },
 };

@@ -3,6 +3,7 @@ import { statfsSync } from "node:fs";
 import { availableParallelism, homedir, hostname, totalmem } from "node:os";
 import { performance } from "node:perf_hooks";
 import {
+  COMPUTER_ACTIONS,
   MACHINE_CLOSE,
   machineSocketUrl,
   parseCoreFrame,
@@ -442,6 +443,7 @@ function serveOnce(
         hostname: hostname(),
         platform: process.platform,
         computer: desktop !== null,
+        computerActions: desktop ? [...COMPUTER_ACTIONS] : undefined,
         mcp: mcp?.names(),
         instance: instance,
         force: options.force,
@@ -514,5 +516,5 @@ function serveOnce(
 
 // Why a login cannot connect a computer registered with setup, and what to run on it instead.
 function registeredRefusal(sandbox: string): string {
-  return `${sandbox} is registered with \`broods machine setup\`, so only its background service connects, not \`broods machine ${sandbox}\`. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it. To change what it serves, such as --computer, run \`broods machine setup ${sandbox}\` there again: it resets every option you leave out, except --agents.`;
+  return `${sandbox} is registered with \`broods machine setup\`, so only its background service connects, not \`broods machine ${sandbox}\`. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it. To switch screen control, use "Let agents control the screen" in its Broods menu. To change anything else it serves, run \`broods machine setup ${sandbox}\` there again: it resets every option you leave out, except --agents.`;
 }

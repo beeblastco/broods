@@ -2,6 +2,7 @@
 
 import { lazyComponent } from "@/app/components/LazyComponent";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
+import { usePermissions } from "@/app/hooks/usePermissions";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
 import { useWarmPanel } from "@/app/hooks/useWarmPanel";
@@ -38,10 +39,29 @@ function ColumnLoading(): React.JSX.Element {
 }
 
 const TracingPanel = lazyComponent(loadTracingPanel, ObservabilityLoading);
+
 const TokensUsagePanel = lazyComponent(loadTokensUsagePanel, ColumnLoading);
 const BillingPanel = lazyComponent(loadBillingPanel, ColumnLoading);
 const RuntimeKeyView = lazyComponent(loadRuntimeKeyView, ColumnLoading);
 const RuntimeKeyDialog = lazyComponent(loadRuntimeKeyDialog, (): null => null);
+
+// Reads the viewer's reveal permission only while the Tracing tab is open.
+function TracingTab({
+  projectId,
+  stageId,
+  ...panel
+}: {
+  projectSlug: string | undefined;
+  stageSlug: string | undefined;
+  apiKey: string;
+  revealKey: string | undefined;
+  projectId: Id<"projects">;
+  stageId: Id<"stages"> | undefined;
+}): React.JSX.Element {
+  const { can } = usePermissions(projectId, stageId);
+
+  return <TracingPanel {...panel} canReveal={can("traces:reveal")} />;
+}
 
 export function DashboardPage(): React.JSX.Element {
   const params = useParams<{ projectId: string }>();
@@ -188,10 +208,13 @@ export function DashboardPage(): React.JSX.Element {
         );
       case "tracing":
         return observabilityApiKey ? (
-          <TracingPanel
+          <TracingTab
             projectSlug={projectSlug}
             stageSlug={stageSlug}
             apiKey={observabilityApiKey}
+            revealKey={stageSession ?? undefined}
+            projectId={projectId}
+            stageId={activeStageId ?? undefined}
           />
         ) : (
           observabilityFallback
