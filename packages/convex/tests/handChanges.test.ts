@@ -309,7 +309,8 @@ test("an agent code owns that the API deleted is listed as removed", async (): P
 
     return id;
   });
-  vi.useRealTimers();
+  // The route needs real timers; the clock stays after the sync.
+  vi.useFakeTimers({ now: T0 + 10, toFake: ["Date"] });
 
   const response = await t.fetch(`/v1/agents/${agentId}`, {
     method: "DELETE",

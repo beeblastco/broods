@@ -459,7 +459,9 @@ test("deploy stops on a hand change and sends nothing; --overwrite deploys", asy
   expect(stopped.output).toContain(
     "  changed   agent     support   Ann, yesterday          code owns this: deploy puts the code's version back",
   );
-  expect(stopped.output).toContain("broods deploy --overwrite");
+  expect(stopped.output).toContain(
+    "run the same command again with --overwrite",
+  );
   expect(backend.regions).toEqual([]);
 
   const forced = await runDeploy(cwd, backend.baseUrl, {}, ["--overwrite"]);

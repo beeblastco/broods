@@ -244,7 +244,7 @@ Before it sends anything, `deploy` asks the stage what people changed outside a 
 
 Nothing was deployed.
   To keep a change to something code owns, copy it into broods/ first.
-  To go ahead, run: broods deploy --overwrite
+  To go ahead, run the same command again with --overwrite.
 ```
 
 - A change counts when an agent, sandbox or workspace was added, edited or removed through the dashboard or the API. Environment variables, an agent's own secrets and moving cards on Architecture do not count. Neither does an agent, sandbox or workspace the API made, which belongs to the account and not to a stage's code.

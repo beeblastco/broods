@@ -210,7 +210,7 @@ export function formatHandChanges(
     "",
     "Nothing was deployed.",
     "  To keep a change to something code owns, copy it into broods/ first.",
-    "  To go ahead, run: broods deploy --overwrite",
+    "  To go ahead, run the same command again with --overwrite.",
   ].join("\n");
 }
 
