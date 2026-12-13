@@ -68,6 +68,62 @@ private def readHarnessStream (_call : Json) : Prog Json := do
   | .ok value => pure value
   | .error err => .fail err
 
+/-- `Number(part)` for an IPv4 part: digits, or `""` as 0; none for any other spelling. -/
+private def ipv4Part (part : String) : Option Nat :=
+  if part.isEmpty then some 0
+  else if part.toList.all Char.isDigit then part.toNat? else none
+
+/-- `ipv4Number`: four parts each 0 to 255 as one number, or NaN. -/
+private def ipv4Number (args : Json) : Json :=
+  match Twin.arg args 0 with
+  | .str address =>
+    let parts := address.splitOn "."
+    match parts.mapM ipv4Part with
+    | none => Twin.unsupported "an IPv4 part Number() would read as other than digits"
+    | some values =>
+      if parts.length != 4 || values.any (· > 255) then Json.mkObj [("$number", toJson "NaN")]
+      else toJson (values.foldl (fun sum part => sum * 256 + part) 0)
+  | _ => Twin.unsupported "an address that is not a string"
+
+private def natOf (value : Json) : Option Nat := value.getNat?.toOption
+
+/-- `splitAround`: the range itself when `ip` is outside it, else its two halves split again. -/
+private def splitAround (call : Json) : Prog Json := do
+  let range := Twin.callArg call 0
+  let ip := Twin.callArg call 1
+  let (some base, some prefix_, some at_) := (natOf (Twin.arg range 0), natOf (Twin.arg range 1), natOf ip)
+    | Prog.unsupported "a range or address that is not a whole number"
+  let size := 2 ^ (32 - prefix_)
+  if at_ < base || at_ ≥ base + size then return toJson [range]
+  if prefix_ == 32 then return toJson ([] : List Json)
+  let low ← Prog.effect "splitAround" [toJson [toJson base, toJson (prefix_ + 1)], ip]
+  let high ← Prog.effect "splitAround" [toJson [toJson (base + size / 2), toJson (prefix_ + 1)], ip]
+  return toJson (items low ++ items high)
+
+/-- `cidrsWithout`: IPv4 `cidrs` with each address of `cut` taken out, as the fewest CIDRs left. -/
+private def cidrsWithout (call : Json) : Prog Json := do
+  let mut ranges : List Json := []
+  for cidr in items (Twin.callArg call 0) do
+    let pieces := (text cidr).splitOn "/"
+    let address := pieces.headD ""
+    let prefix_ := (pieces.drop 1).headD "32"
+    let base ← Prog.effect "ipv4Number" [toJson address]
+    let some bits := ipv4Part prefix_ | Prog.unsupported "a prefix that is not digits"
+    ranges := ranges ++ [toJson [base, toJson bits]]
+  for address in items (Twin.callArg call 1) do
+    let ip ← Prog.effect "ipv4Number" [toJson ((text address).splitOn "/" |>.headD "")]
+    if natOf ip |>.isNone then continue
+    let mut next : List Json := []
+    for range in ranges do
+      next := next ++ items (← Prog.effect "splitAround" [range, ip])
+    ranges := next
+  let render (range : Json) : Prog String := do
+    let (some base, some bits) := (natOf (Twin.arg range 0), natOf (Twin.arg range 1))
+      | Prog.unsupported "a range that is not whole numbers"
+    let octets := [24, 16, 8, 0].map fun shift => toString ((base >>> shift) % 256)
+    return s!"{".".intercalate octets}/{bits}"
+  return toJson (← ranges.mapM render)
+
 /-- `ALWAYS_DENIED_CIDRS`, `packages/convex/model/sandboxRules.ts:52`. -/
 private def alwaysDeniedCidrs : List String :=
   ["10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]
@@ -1801,6 +1857,9 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    plain "apps/core/src/harness/tools/run-subagent.tool.ts#normalizeOptionalString" normalizeOptionalString,
    plain (sandbox "utils" "truncateText") truncateText,
    plain (sandbox "utils" "workspacePath") workspacePath,
+   plain (sandbox "utils" "ipv4Number") ipv4Number,
+   Twin.traced (sandbox "utils" "splitAround") splitAround,
+   Twin.traced (sandbox "utils" "cidrsWithout") cidrsWithout,
    plain (sandbox "utils" "isExecResponse") isExecResponse,
    Twin.traced (sandbox "daytona-executor" "daytonaNetworkPolicy") daytonaNetworkPolicy,
    plain (sandbox "daytona-executor" "exitedCleanly") exitedCleanly,

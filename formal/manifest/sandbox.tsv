@@ -17,6 +17,7 @@ apps/core/src/harness/sandbox/byeol-mount.ts	adapter	open			Byeol mount script, 
 apps/core/src/harness/sandbox/cloudflare-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/daytona-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/e2b-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/sandbox/file-transfer.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/harness-shell-process.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/http-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/index.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
