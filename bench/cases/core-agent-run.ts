@@ -280,7 +280,10 @@ function fakeStorage(): Storage {
       touchLastUsed: async () => undefined,
     },
     taskUsage: { record: async () => undefined },
-    auditLedger: { append: async () => undefined },
+    auditLedger: {
+      append: async () => undefined,
+      recordTraceReveal: async () => false,
+    },
   };
 }
 

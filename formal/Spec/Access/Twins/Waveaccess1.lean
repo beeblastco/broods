@@ -98,12 +98,22 @@ private def positiveInt (args : Json) : Json :=
   then Twin.arg args 1
   else let parsed := n v
        if Js.isSafeInteger parsed && parsed > 0 then Js.floatJson parsed else Twin.arg args 1
+/-- `parseTicket`: the signed fields, `sandboxWrite` when true, and the viewer when it names a
+dashboard user or a CLI login by a string `authId`. -/
 private def parseTicket (args : Json) : Json :=
   let v := Twin.arg args 0
   let keys := ["accountId", "endpointId", "projectId", "projectSlug", "stageId", "stageSlug"]
+  let viewer := f v "viewer"
+  let viewerKind := f viewer "kind"
+  let viewerAuthId := f viewer "authId"
+  let isObject := match viewer with | .obj _ => true | .arr _ => true | _ => false
+  let named := isObject && (viewerKind == j "dashboardUser" || viewerKind == j "cli") &&
+    viewerAuthId.getStr?.isOk
   if !(keys.all fun k => (f v k).getStr?.isOk) || !(f v "expiresAt").getNum?.isOk then Json.null
   else Json.mkObj ((keys.map fun k => (k, f v k)) ++
     (if f v "sandboxWrite" == toJson true then [("sandboxWrite", toJson true)] else []) ++
+    (if named then [("viewer", Json.mkObj [("kind", viewerKind), ("authId", viewerAuthId)])]
+     else []) ++
     [("expiresAt", f v "expiresAt")])
 private def ruleMatches (args : Json) : Json :=
   let rule := Twin.arg args 0
@@ -820,9 +830,10 @@ private def stageSessionAuth (call : Json) : Prog Json := do
   pure (Json.mkObj [("kind", j "deployment"), ("account", account),
     ("endpointId", f ticket "endpointId"), ("projectSlug", f ticket "projectSlug"),
     ("stageSlug", f ticket "stageSlug"), ("stageTicket", Json.mkObj
-      [("projectId", f ticket "projectId"), ("stageId", f ticket "stageId"),
-       ("sandboxWrite", toJson (f ticket "sandboxWrite" == toJson true)),
-       ("expiresAt", f ticket "expiresAt")])])
+      ([("projectId", f ticket "projectId"), ("stageId", f ticket "stageId"),
+        ("sandboxWrite", toJson (f ticket "sandboxWrite" == toJson true))] ++
+       (if truth (f ticket "viewer") then [("viewer", f ticket "viewer")] else []) ++
+       [("expiresAt", f ticket "expiresAt")]))])
 
 private def serviceAccount (headers : Json) : Prog Json := do
   let accountId := orElse (f headers "x-account-id") (f headers "X-Account-Id")

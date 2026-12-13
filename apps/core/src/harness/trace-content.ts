@@ -1,21 +1,52 @@
-import { createHmac, hkdfSync } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  hkdfSync,
+  randomBytes,
+} from "node:crypto";
+import {
+  SEALED_ERROR,
+  SEALED_SUFFIX,
+} from "../../../../packages/broods/src/observability-contracts.ts";
 import { requireEnv } from "../shared/env.ts";
 
 const CONTENT_HASH_PREFIX = "hmac-sha256:";
+const SEALED_PREFIX = "aes-256-gcm:";
 const ERROR_TYPE = /^[A-Za-z0-9_.-]+$/;
 const MAX_ERROR_TYPE_CHARS = 64;
 
-const HKDF_INFO = "broods-trace-content";
+const HASH_INFO = "broods-trace-content";
+const SEAL_INFO = "broods-trace-content-seal";
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
 const KEY_BYTES = 32;
 
 const keys = new Map<string, { secret: string; key: Buffer }>();
+
+// `true` is revealable by a permitted reader; `"hash-only"` keeps only the hash, and wins.
+export type SensitiveContent = true | "hash-only";
+
+export type TraceAttributes = Record<
+  string,
+  string | number | boolean | undefined
+>;
+
+// Where one sealed attribute lives: its ciphertext opens nowhere else.
+export interface TraceSealScope {
+  accountId: string;
+  // `stage-<stage id>`: a renamed stage keeps it, a recreated one never gets it back.
+  endpointId: string;
+  traceId: string;
+  spanId: string;
+}
 
 // Keyed per account, so a short value such as a balance cannot be guessed from its hash.
 export function hashTraceContent(
   accountId: string | undefined,
   value: unknown,
 ): string {
-  const digest = createHmac("sha256", accountKey(accountId ?? ""))
+  const digest = createHmac("sha256", accountKey(accountId ?? "", HASH_INFO))
     .update(canonicalJson(value))
     .digest("hex");
 
@@ -31,14 +62,103 @@ export function hashedErrorText(
   return `${errorType(error)}: ${hashTraceContent(accountId, message)}`;
 }
 
-function accountKey(accountId: string): Buffer {
+// Null when it cannot open: cut short by storage, another scope, or sealed under a rotated key.
+export function openTraceContent(
+  scope: TraceSealScope,
+  attribute: string,
+  sealed: string,
+): string | null {
+  if (!sealed.startsWith(SEALED_PREFIX)) return null;
+  const [iv, body, ...rest] = sealed.slice(SEALED_PREFIX.length).split(".");
+  if (!iv || !body || rest.length > 0) return null;
+  const ciphertext = Buffer.from(body, "base64url");
+  try {
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      accountKey(scope.accountId, SEAL_INFO),
+      Buffer.from(iv, "base64url"),
+    );
+    decipher.setAAD(sealAad(scope, attribute));
+    decipher.setAuthTag(ciphertext.subarray(ciphertext.length - TAG_BYTES));
+
+    return Buffer.concat([
+      decipher.update(ciphertext.subarray(0, ciphertext.length - TAG_BYTES)),
+      decipher.final(),
+    ]).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+// Adds `<key>.sealed` beside each hash whose text the run kept, then forgets that text. A
+// recorded `error` seals as `error.sealed`; its text is kept, as orphaned spans share it.
+export function sealHashedAttributes<T extends TraceAttributes>(
+  scope: TraceSealScope,
+  attributes: T,
+  pending: Map<string, string>,
+  error?: string,
+): T {
+  const sealed: Record<string, string> = {};
+  for (const [key, value] of [
+    ...Object.entries(attributes),
+    ...(error === undefined ? [] : [[SEALED_ERROR, error] as const]),
+  ]) {
+    const plaintext =
+      typeof value === "string" ? pending.get(value) : undefined;
+    if (plaintext !== undefined) {
+      sealed[`${key}${SEALED_SUFFIX}`] = sealTraceContent(
+        scope,
+        key,
+        plaintext,
+      );
+    }
+  }
+  for (const value of Object.values(attributes)) {
+    if (typeof value === "string") pending.delete(value);
+  }
+
+  return { ...attributes, ...sealed };
+}
+
+export function sealTraceContent(
+  scope: TraceSealScope,
+  attribute: string,
+  plaintext: string,
+): string {
+  const iv = randomBytes(IV_BYTES);
+  const cipher = createCipheriv(
+    "aes-256-gcm",
+    accountKey(scope.accountId, SEAL_INFO),
+    iv,
+  );
+  cipher.setAAD(sealAad(scope, attribute));
+  const sealed = Buffer.concat([
+    cipher.update(plaintext, "utf8"),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+
+  return `${SEALED_PREFIX}${iv.toString("base64url")}.${sealed.toString("base64url")}`;
+}
+
+// Hash-only wins: once a run held such content, nothing it records is revealable again.
+export function strictestSensitive(
+  held: SensitiveContent | false,
+  next: SensitiveContent | false | undefined,
+): SensitiveContent | false {
+  return held === "hash-only" || !next ? held : next;
+}
+
+// A different HKDF info per purpose, so the hash key never opens a sealed value.
+function accountKey(accountId: string, info: string): Buffer {
   const secret = requireEnv("STAGE_TICKET_SECRET");
-  const cached = keys.get(accountId);
+  const cacheKey = `${info}:${accountId}`;
+  const cached = keys.get(cacheKey);
   if (cached?.secret === secret) return cached.key;
   const key = Buffer.from(
-    hkdfSync("sha256", secret, accountId, HKDF_INFO, KEY_BYTES),
+    hkdfSync("sha256", secret, accountId, info, KEY_BYTES),
   );
-  keys.set(accountId, { secret: secret, key: key });
+  keys.set(cacheKey, { secret: secret, key: key });
 
   return key;
 }
@@ -52,6 +172,19 @@ function canonicalJson(value: unknown): string {
           )
         : item,
     ) ?? "null"
+  );
+}
+
+function sealAad(scope: TraceSealScope, attribute: string): Buffer {
+  return Buffer.from(
+    JSON.stringify([
+      scope.accountId,
+      scope.endpointId,
+      scope.traceId,
+      scope.spanId,
+      attribute,
+    ]),
+    "utf8",
   );
 }
 

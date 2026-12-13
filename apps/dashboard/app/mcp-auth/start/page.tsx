@@ -1,6 +1,7 @@
 // MCP sign-in's browser step: WorkOS sends an MCP client's sign-in here (its Login URI), and
 // the org picked here goes into the client's token, so dashboard switching never moves it.
 
+import { Private } from "@/app/components/Private";
 import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { connectMcpClient } from "@/app/mcp-auth/start/actions";
@@ -150,7 +151,7 @@ function OrgPicker({
         Connect only if you started this from your MCP client. It works in the
         organization you pick until you connect again.
       </p>
-      <StatusFacts facts={[["Account", email]]} />
+      <StatusFacts facts={[["Account", <Private>{email}</Private>]]} />
       <fieldset className="flex max-h-52 flex-col overflow-y-auto rounded-md border text-left">
         <legend className="sr-only">Organization</legend>
         {orgs.map((org, index) => (

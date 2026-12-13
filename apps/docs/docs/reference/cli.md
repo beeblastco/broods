@@ -334,12 +334,13 @@ The CLI trades your login token for a 15-minute stage session ticket and refresh
 Prints one run's trace by id and exits: every model step and tool call with its status, duration and error. Needs a `broods login` token and a deployed stage, like `logs`.
 
 ```bash
-broods trace <trace-id> [--json]
+broods trace <trace-id> [--json] [--reveal]
 ```
 
-| Flag     | Description                                                                                                                                       |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--json` | Print every span as a JSON array, with its full attributes: system prompt, model input, reasoning, response, tool input and output, and the error |
+| Flag       | Description                                                                                                                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--json`   | Print every span as a JSON array, with its full attributes: system prompt, model input, reasoning, response, tool input and output, and the error                                                                    |
+| `--reveal` | With `--json`, print a [sensitive run](../guides/observability.md#sensitive-tools)'s content in place of its hash. Needs "See sensitive trace content" (owners and admins have it) and writes one audit row per step |
 
 The trace id is the 32-character id on the run in the dashboard Tracing tab. Its **Copy prompt for agent** button copies the ids plus this command, so a coding agent can read the run and fix or audit it. Traces are kept 30 days, so one older than the seven-day search window still opens by id until then.
 

@@ -3487,7 +3487,10 @@ function usageStorage(writes: TaskUsageInput[]): Storage {
         writes.push(input);
       },
     },
-    auditLedger: { append: async (): Promise<void> => {} },
+    auditLedger: {
+      append: async (): Promise<void> => {},
+      recordTraceReveal: async (): Promise<boolean> => false,
+    },
   };
 }
 

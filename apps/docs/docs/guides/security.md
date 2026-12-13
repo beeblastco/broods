@@ -8,21 +8,22 @@ Access follows organization membership. A member reads, an admin or owner writes
 
 Nobody joins an organization without saying yes. Someone with `members:write` invites an email under Organization settings, Members; no email is sent, so tell the person. The invitation shows as Pending invitations under the members table and gives no access of any kind until it is accepted. An email that has never signed in to Broods can be invited too: the invitation waits on that address and appears once its owner signs in with it, verified. The invited person sees a line under the header on every page and accepts or declines it there, once their email is verified. Only the address an invitation went to accepts it: if the invited person's sign-in email changes, they can still decline but no longer accept, and an admin revokes it and invites the new address. An invitation and its seat go when its sender leaves, is removed or deletes their account; it lapses at accept when its sender can no longer grant its role. Revoke on a pending row withdraws it. Any member except the owner leaves from their own row in Members; the owner deletes the organization instead.
 
-A custom role, made under Organization settings, Roles, sits on the member tier and adds what its policies allow: seeing or changing keys, changing members, changing access. A policy or a rule scoped to a project or a stage counts only there, and only an enforce-mode policy counts. A member grants no more than they hold: `members:write` cannot hand out the admin tier or a role with a permission the caller lacks, nor change or remove a member whose role holds one, and `access:write` can still attach any policy to any role, including one's own, so give it as you would admin. Policies and permissions are the organization's, under the tabs beside it, so one policy can serve a role, an agent or a key. Roles and policies are read with the same deny-wins order OPA uses for agents at run time.
+A custom role, made under Organization settings, Roles, sits on the member tier and adds what its policies allow: seeing or changing keys, changing members, changing access, seeing sensitive trace content. A policy or a rule scoped to a project or a stage counts only there, and only an enforce-mode policy counts. A member grants no more than they hold: `members:write` cannot hand out the admin tier or a role with a permission the caller lacks, nor change or remove a member whose role holds one, and `access:write` can still attach any policy to any role, including one's own, so give it as you would admin. Policies and permissions are the organization's, under the tabs beside it, so one policy can serve a role, an agent or a key. Roles and policies are read with the same deny-wins order OPA uses for agents at run time.
 
-| Operation                                                                    | Member | Admin, owner |
-| ---------------------------------------------------------------------------- | ------ | ------------ |
-| Read agents, stages, canvas, files, logs, traces, usage                      | yes    | yes          |
-| Test an agent in the dashboard chat                                          | yes    | yes          |
-| Create or edit agents, the canvas, workspace files, MCP servers              | no     | yes          |
-| Reveal, set or delete an environment variable                                | no     | yes          |
-| Reveal or rotate the runtime key                                             | no     | yes          |
-| Generate or rotate the user token signing secret                             | no     | yes          |
-| Turn an agent's user token requirement on or off                             | no     | yes          |
-| Create, clone or promote a stage. Create or delete a project.                | no     | yes          |
-| Manage agent webhooks and scheduled jobs                                     | no     | yes          |
-| Exec, open a terminal, snapshot, suspend or terminate a sandbox              | no     | yes          |
-| Call an MCP tool from the explorer. Create or revoke project keys and roles. | no     | yes          |
+| Operation                                                                               | Member | Admin, owner |
+| --------------------------------------------------------------------------------------- | ------ | ------------ |
+| Read agents, stages, canvas, files, logs, traces, usage                                 | yes    | yes          |
+| Test an agent in the dashboard chat                                                     | yes    | yes          |
+| Create or edit agents, the canvas, workspace files, MCP servers                         | no     | yes          |
+| Reveal, set or delete an environment variable                                           | no     | yes          |
+| Reveal or rotate the runtime key                                                        | no     | yes          |
+| Generate or rotate the user token signing secret                                        | no     | yes          |
+| Turn an agent's user token requirement on or off                                        | no     | yes          |
+| Create, clone or promote a stage. Create or delete a project.                           | no     | yes          |
+| Manage agent webhooks and scheduled jobs                                                | no     | yes          |
+| Exec, open a terminal, snapshot, suspend or terminate a sandbox                         | no     | yes          |
+| Call an MCP tool from the explorer. Create or revoke project keys and roles.            | no     | yes          |
+| Reveal a sensitive trace step (see [Sensitive tools](observability.md#sensitive-tools)) | no     | yes          |
 
 The CLI only works for owners and admins.
 
