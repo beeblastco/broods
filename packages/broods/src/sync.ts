@@ -17,6 +17,7 @@ import type { StageSource } from "../../convex/model/stageSource.ts";
 import { stableJson } from "../../convex/model/objects.ts";
 import { MAX_CLI_SKILL_SYNC_BYTES } from "../../convex/model/skillLimits.ts";
 import { StageSessionRefusedError } from "./observability-client.ts";
+import type { GitHubRunners } from "./account.ts";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -124,31 +125,6 @@ export interface CliGitHubLink {
   protectedSecrets: boolean;
   /** The PR carrying the workflow, when a protected branch refused a direct commit. */
   setupPullRequestUrl?: string;
-}
-
-/** What `broods github runners` shows: the org's labels and its latest jobs. */
-export interface CliGitHubRunners {
-  /** False until the operator turns runners on. */
-  enabled: boolean;
-  runners: {
-    label: string;
-    sandboxId: string;
-    accountId: string;
-    createdAt: number;
-  }[];
-  jobs: {
-    owner: string;
-    repo: string;
-    jobId: number;
-    runId: number;
-    name: string;
-    label: string;
-    status: "queued" | "starting" | "running" | "completed" | "failed";
-    conclusion?: string;
-    error?: string;
-    createdAt: number;
-    updatedAt: number;
-  }[];
 }
 
 /** What `broods github` shows: the org's GitHub accounts, the project's link and latest runs. */
@@ -731,8 +707,8 @@ export class BroodsSyncClient {
     await this.github("DELETE", "/link", project);
   }
 
-  async githubRunners(): Promise<CliGitHubRunners> {
-    return await this.github<CliGitHubRunners>("GET", "/runners");
+  async githubRunners(): Promise<GitHubRunners> {
+    return await this.github<GitHubRunners>("GET", "/runners");
   }
 
   /** Jobs whose `runs-on` names `label` run on that sandbox config, one fresh sandbox each. */

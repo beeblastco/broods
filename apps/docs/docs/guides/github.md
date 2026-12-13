@@ -79,6 +79,8 @@ jobs:
 
 Each job gets its own one-time runner, registered on the repo for that job only and removed after. The sandbox config decides the size, image and time limit, and needs egress to GitHub (`network: { mode: "allow-all" }`); the image needs `curl` and `tar`. Jobs bill as sandbox time. Only an org admin changes labels. A public repo's jobs never run here, since anyone can open a pull request that runs one.
 
+The SDK (`githubRunners`, `addGitHubRunner`, `removeGitHubRunner`), the Python SDK and `/v1/account/github/runners` do the same with a `broods login` token.
+
 Runners are off unless the deployment turns them on; on your own deployment see [self-hosting](../internals/self-hosting.md#github-app).
 
 ## Gotchas

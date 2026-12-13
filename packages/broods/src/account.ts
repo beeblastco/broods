@@ -320,6 +320,34 @@ export interface GitWebhook {
   lastDeliveredAt?: number;
 }
 
+/** A `runs-on` label whose GitHub Actions jobs run on a Broods sandbox config. */
+export interface GitHubRunner {
+  label: string;
+  sandboxId: string;
+  accountId: string;
+  createdAt: number;
+}
+
+/** What `broods github runners` shows: the org's labels and its latest jobs. */
+export interface GitHubRunners {
+  /** False until the operator turns runners on. */
+  enabled: boolean;
+  runners: GitHubRunner[];
+  jobs: {
+    owner: string;
+    repo: string;
+    jobId: number;
+    runId: number;
+    name: string;
+    label: string;
+    status: "queued" | "starting" | "running" | "completed" | "failed";
+    conclusion?: string;
+    error?: string;
+    createdAt: number;
+    updatedAt: number;
+  }[];
+}
+
 export interface AgentSignup {
   accountId: string;
   /** The account key, shown once. */
@@ -1155,6 +1183,34 @@ export class BroodsAccountClient {
       throw new BroodsAccountApiError("POST", path, 404, "No organization");
 
     return result.url;
+  }
+
+  /** Needs a `broods login` token: the runners belong to the org the login acts in. */
+  async githubRunners(): Promise<GitHubRunners> {
+    return await this.githubRunnersRequest("GET");
+  }
+
+  /** Jobs whose `runs-on` names `label` run on that sandbox config, one fresh sandbox each. */
+  async addGitHubRunner(
+    label: string,
+    sandboxId: string,
+  ): Promise<GitHubRunner> {
+    return await this.githubRunnersRequest("POST", {
+      label: label,
+      sandbox: sandboxId,
+    });
+  }
+
+  /** False when the org had no such label. */
+  async removeGitHubRunner(label: string): Promise<boolean> {
+    const result = await this.githubRunnersRequest<{ removed: boolean }>(
+      "DELETE",
+      {
+        label: label,
+      },
+    );
+
+    return result.removed;
   }
 
   async getStorageTrust(): Promise<StorageTrust> {
@@ -2927,6 +2983,18 @@ export class BroodsAccountClient {
         ? new BroodsGitError(err, method, path)
         : err;
     }
+  }
+
+  private async githubRunnersRequest<T>(
+    method: "GET" | "POST" | "DELETE",
+    body?: Record<string, string>,
+  ): Promise<T> {
+    const path = "/v1/account/github/runners";
+    const result = await this.request<T>(method, path, body);
+    if (!result)
+      throw new BroodsAccountApiError(method, path, 404, "Not found");
+
+    return result;
   }
 
   private async requiredRepoRequest<T>(

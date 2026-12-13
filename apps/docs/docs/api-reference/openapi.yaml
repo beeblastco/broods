@@ -1706,6 +1706,261 @@ paths:
         "403":
           description: Not a member's own CLI login, or its role lacks `members:write`
 
+  /v1/account/github:
+    get:
+      tags:
+        - Accounts
+      summary: Read a project's GitHub link
+      description: >-
+        What `broods github` shows: whether the server has a GitHub App, the
+        org's connected GitHub accounts, the project's linked repo and its
+        latest deploy runs. Needs a `broods login` token; an account key gets
+        401.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/GitHubProject"
+      responses:
+        "200":
+          description: The GitHub status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GitHubStatus"
+        "401":
+          description: Not a `broods login` token
+        "404":
+          description: No such project in the login's org
+  /v1/account/github/repos:
+    get:
+      tags:
+        - Accounts
+      summary: List repos a project may link
+      description: >-
+        The repos the org's connected GitHub accounts let it link. Same callers
+        as the status.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/GitHubProject"
+      responses:
+        "200":
+          description: The repos
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [repos]
+                properties:
+                  repos:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/GitHubRepo"
+        "401":
+          description: Not a `broods login` token
+        "404":
+          description: No such project in the login's org
+  /v1/account/github/link:
+    post:
+      tags:
+        - Accounts
+      summary: Link a project to a repo
+      description: >-
+        Links the project to `owner/name`: mints a deploy key per stage with a
+        branch, writes them as repo secrets and commits the deploy workflow
+        (or opens a PR when the branch is protected). Each linked branch then
+        deploys on push. Needs `keys:write`.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/GitHubProject"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo]
+              properties:
+                repo:
+                  type: string
+                  description: "`owner/name`"
+                folder:
+                  type: string
+                  description: The folder holding `broods/` when the repo has several; "" is the root.
+                baseUrl:
+                  type: string
+                  format: uri
+                  description: The Broods URL the workflow deploys to.
+                productionBranch:
+                  type: [string, "null"]
+                developmentBranch:
+                  type: [string, "null"]
+      responses:
+        "200":
+          description: The link
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [repo]
+                properties:
+                  repo:
+                    $ref: "#/components/schemas/GitHubLink"
+        "400":
+          description: An invalid repo, folder or branch
+        "401":
+          description: Not a `broods login` token
+        "403":
+          description: The login's role lacks `keys:write`
+        "404":
+          description: No such project, or the repo is not reachable through a connected account
+    delete:
+      tags:
+        - Accounts
+      summary: Unlink a project's repo
+      description: >-
+        Unlinks the repo and revokes the link's deploy keys. The repo keeps its
+        workflow. Needs `keys:write`.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/GitHubProject"
+      responses:
+        "200":
+          description: Unlinked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [unlinked]
+                properties:
+                  unlinked:
+                    type: boolean
+                    const: true
+        "401":
+          description: Not a `broods login` token
+        "404":
+          description: No such project, or it has no linked repo
+  /v1/account/github/connect:
+    post:
+      tags:
+        - Accounts
+      summary: Connect a GitHub account
+      description: >-
+        The page that installs the Broods GitHub App on another GitHub account;
+        it returns to the dashboard. Needs an org admin's login.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The install page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+        "401":
+          description: Not a `broods login` token
+  /v1/account/github/runners:
+    get:
+      tags:
+        - Accounts
+      summary: List GitHub Actions runners
+      description: >-
+        The org's `runs-on` labels and their latest jobs. Each job whose
+        `runs-on` names a label runs on a fresh sandbox from the label's
+        sandbox config. `enabled` is false until the operator sets
+        `GITHUB_ACTIONS_RUNNERS=true`. Needs a `broods login` token.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The runners and jobs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GitHubRunners"
+        "401":
+          description: Not a `broods login` token
+    post:
+      tags:
+        - Accounts
+      summary: Add a GitHub Actions runner label
+      description: >-
+        Jobs whose `runs-on` names `label` run on `sandbox`, a sandbox config of
+        the login's account, one fresh sandbox per job. Replaces the label when
+        it exists. Needs an org admin's login.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, sandbox]
+              properties:
+                label:
+                  type: string
+                  pattern: "^[A-Za-z0-9._-]{1,100}$"
+                sandbox:
+                  type: string
+                  description: A sandbox config id
+      responses:
+        "200":
+          description: The runner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GitHubRunner"
+        "400":
+          description: An invalid label
+        "401":
+          description: Not a `broods login` token
+        "403":
+          description: Not an org admin
+        "404":
+          description: No such sandbox config in the account
+        "409":
+          description: Runners are off on this deployment
+    delete:
+      tags:
+        - Accounts
+      summary: Remove a GitHub Actions runner label
+      description: Needs an org admin's login.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              properties:
+                label:
+                  type: string
+      responses:
+        "200":
+          description: Whether the label existed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed:
+                    type: boolean
+        "401":
+          description: Not a `broods login` token
+        "403":
+          description: Not an org admin
+
   /v1/account/storage-trust:
     get:
       tags:
@@ -6316,6 +6571,13 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/ConnectionType"
+    GitHubProject:
+      name: project
+      in: query
+      required: true
+      description: The project's slug, in the org the login acts in.
+      schema:
+        type: string
     PageLimit:
       name: limit
       in: query
@@ -7256,6 +7518,156 @@ components:
               description: The attribute that lists the person's groups. Defaults to `groups`.
       discriminator:
         propertyName: type
+    GitHubLink:
+      type: object
+      required: [fullName, rootDirectory, protectedSecrets]
+      properties:
+        fullName:
+          type: string
+        rootDirectory:
+          type: string
+          description: The folder holding `broods/`; "" is the repo root.
+        productionBranch:
+          type: string
+        developmentBranch:
+          type: string
+        protectedSecrets:
+          type: boolean
+          description: False on a plan without environments, where the keys are repo secrets any branch can read.
+        setupPullRequestUrl:
+          type: string
+          format: uri
+          description: The PR carrying the workflow, when a protected branch refused a direct commit.
+    GitHubRepo:
+      type: object
+      required: [installationId, repoId, fullName, private, defaultBranch]
+      properties:
+        installationId:
+          type: integer
+        repoId:
+          type: integer
+        fullName:
+          type: string
+        private:
+          type: boolean
+        defaultBranch:
+          type: string
+    GitHubRunner:
+      type: object
+      required: [label, sandboxId, accountId, createdAt]
+      properties:
+        label:
+          type: string
+        sandboxId:
+          type: string
+        accountId:
+          type: string
+        createdAt:
+          type: integer
+          description: Unix ms
+    GitHubRunners:
+      type: object
+      required: [enabled, runners, jobs]
+      properties:
+        enabled:
+          type: boolean
+          description: False until the operator turns runners on.
+        runners:
+          type: array
+          items:
+            $ref: "#/components/schemas/GitHubRunner"
+        jobs:
+          type: array
+          items:
+            type: object
+            required:
+              [
+                owner,
+                repo,
+                jobId,
+                runId,
+                name,
+                label,
+                status,
+                createdAt,
+                updatedAt,
+              ]
+            properties:
+              owner:
+                type: string
+              repo:
+                type: string
+              jobId:
+                type: integer
+              runId:
+                type: integer
+              name:
+                type: string
+              label:
+                type: string
+              status:
+                type: string
+                enum: [queued, starting, running, completed, failed]
+              conclusion:
+                type: string
+              error:
+                type: string
+              createdAt:
+                type: integer
+              updatedAt:
+                type: integer
+    GitHubStatus:
+      type: object
+      required: [configured, canConnect, canLink, installations, deploys]
+      properties:
+        configured:
+          type: boolean
+          description: False when the server has no GitHub App.
+        canConnect:
+          type: boolean
+          description: Whether the caller may connect accounts (an org admin).
+        canLink:
+          type: boolean
+          description: Whether the caller may link or unlink this project (`keys:write`).
+        webUrl:
+          type: string
+          format: uri
+        installations:
+          type: array
+          items:
+            type: object
+            required: [installationId, login, accountType]
+            properties:
+              installationId:
+                type: integer
+              login:
+                type: string
+              accountType:
+                type: string
+                enum: [User, Organization]
+        repo:
+          $ref: "#/components/schemas/GitHubLink"
+        deploys:
+          type: array
+          items:
+            type: object
+            required: [branch, runId, sha, status, url, updatedAt]
+            properties:
+              branch:
+                type: string
+              runId:
+                type: integer
+              sha:
+                type: string
+              status:
+                type: string
+              conclusion:
+                type: string
+              url:
+                type: string
+                format: uri
+              updatedAt:
+                type: integer
     SsoSettings:
       type: object
       required:
