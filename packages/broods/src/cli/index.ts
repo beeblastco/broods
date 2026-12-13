@@ -159,7 +159,7 @@ const GLOBAL_OPTIONS = `Global options:
 
 const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
-  Ship      deploy  env  stage  github
+  Ship      deploy  env  sandbox  stage  github
   Inspect   agent  runs  trace  audit  usage  whoami
   Account   login  logout  connect  disconnect  org  project  keys
   Tools     init  machine  mcp  update`;
@@ -179,6 +179,7 @@ const STAGE_SCOPED_COMMANDS = new Set([
   "machine",
   "run",
   "runs",
+  "sandbox",
   "stage",
   "stream",
   "trace",
@@ -295,6 +296,17 @@ ${GLOBAL_OPTIONS}`,
 Revokes the stored login on the server and removes it from
 ~/.broods/config.json. Other servers' logins stay. A BROODS_TOKEN
 in the environment is not touched: unset it yourself.
+
+${GLOBAL_OPTIONS}`,
+  sandbox: `Usage: broods sandbox add <name> [--agent <name>]
+
+Adds a sandbox to the stage without writing code. It appears on the dashboard's
+Architecture as a card and stays editable and deletable there: \`deploy\` never
+changes or removes it. A sandbox declared in broods/ is the one \`deploy\` owns.
+
+Options:
+  --agent <name>       Connect it to an agent built in the dashboard. An agent
+                       defined in code takes its sandboxes from its code.
 
 ${GLOBAL_OPTIONS}`,
   logs: `Usage: broods logs [options]
@@ -620,6 +632,10 @@ async function main(): Promise<void> {
       return;
     case "env":
       await envCommand(args);
+
+      return;
+    case "sandbox":
+      await sandboxCommand(args);
 
       return;
     case "stream":
@@ -2698,6 +2714,36 @@ async function envCommand(args: string[]): Promise<void> {
   const value = await promptSecret(name!);
   await client.setEnv(manifest.project, manifest.stage, name!, value);
   printSuccess(`Stored ${name} for ${target}`);
+}
+
+async function sandboxCommand(args: string[]): Promise<void> {
+  const [subcommand, name] = positionalArgs(args);
+  if (!subcommand) {
+    console.log(renderCommandHelp("sandbox", args));
+
+    return;
+  }
+  if (subcommand !== "add") {
+    throw new Error(
+      `Unknown sandbox subcommand: ${subcommand}\n\n${commandHelp("sandbox")}`,
+    );
+  }
+  if (!name) {
+    throw new Error(
+      `broods sandbox add needs a name.\n\n${commandHelp("sandbox")}`,
+    );
+  }
+  const scope = targetScope(args);
+  const auth = await requireAuth(optionValue(args, "--base-url"));
+  const agent = optionValue(args, "--agent");
+  const added = await new BroodsSyncClient({
+    baseUrl: auth.baseUrl,
+    token: auth.token,
+  }).addSandbox(scope.project, scope.stage, { name: name, agent: agent });
+  printSuccess(
+    `Added sandbox ${added.name} to ${scope.project}/${scope.stage}` +
+      (agent ? `, connected to ${agent}` : ""),
+  );
 }
 
 async function syncEnvFromLocal(

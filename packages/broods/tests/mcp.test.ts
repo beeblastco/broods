@@ -118,6 +118,7 @@ test("a stored login alone serves only the org, project and stage tools", async 
   const client = await connect({ cli: syncClient() });
 
   expect(await toolNames(client)).toEqual([
+    "add-sandbox",
     "create-org",
     "create-stage",
     "list-orgs",
