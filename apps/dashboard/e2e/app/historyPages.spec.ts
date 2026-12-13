@@ -7,7 +7,10 @@ import type {
 
 test.skip(!hasProbe(), MISSING_PROBE);
 
-test("history pages keep rows on failure and buffer live arrivals", async ({
+// @rollout: the Tracing tab reads access.viewerPermissions with a stageId, which dev has only
+// after the merge.
+
+test("history pages keep rows on failure and buffer live arrivals @rollout", async ({
   page,
 }) => {
   const now = Date.now();
@@ -103,7 +106,7 @@ test("history pages keep rows on failure and buffer live arrivals", async ({
   ).toBeVisible();
 });
 
-test("an open-ended history window sends finite protocol bounds", async ({
+test("an open-ended history window sends finite protocol bounds @rollout", async ({
   page,
 }) => {
   const requests: ObservabilityClientMessage[] = [];
@@ -154,7 +157,7 @@ test("an open-ended history window sends finite protocol bounds", async ({
   ).toBeVisible();
 });
 
-test("a history response without a matching range is not accepted as a page", async ({
+test("a history response without a matching range is not accepted as a page @rollout", async ({
   page,
 }) => {
   let attempt = 0;
@@ -217,7 +220,7 @@ test("a history response without a matching range is not accepted as a page", as
   ).toBeVisible();
 });
 
-test("a fetched trace survives widening its selected range", async ({
+test("a fetched trace survives widening its selected range @rollout", async ({
   page,
 }) => {
   const traceId = "c".repeat(32);
@@ -268,7 +271,7 @@ test("a fetched trace survives widening its selected range", async ({
   expect(fetches).toBe(1);
 });
 
-test("a new span in a loaded trace does not evict its root", async ({
+test("a new span in a loaded trace does not evict its root @rollout", async ({
   page,
 }) => {
   const traceId = "d".repeat(32);
@@ -328,7 +331,7 @@ test("a new span in a loaded trace does not evict its root", async ({
   );
 });
 
-test("a loaded trace keeps live details beyond its finite history end", async ({
+test("a loaded trace keeps live details beyond its finite history end @rollout", async ({
   page,
 }) => {
   const now = Date.now();
@@ -386,7 +389,7 @@ test("a loaded trace keeps live details beyond its finite history end", async ({
   ).toBeVisible();
 });
 
-test("a live span between history chunks keeps its loaded trace", async ({
+test("a live span between history chunks keeps its loaded trace @rollout", async ({
   page,
 }) => {
   const now = Date.now();
@@ -451,7 +454,7 @@ test("a live span between history chunks keeps its loaded trace", async ({
   ).toBeVisible();
 });
 
-test("the task list walks back empty history pages by itself and retries a failed one", async ({
+test("the task list walks back empty history pages by itself and retries a failed one @rollout", async ({
   page,
 }) => {
   const traceId = "f".repeat(32);
@@ -498,7 +501,7 @@ test("the task list walks back empty history pages by itself and retries a faile
   expect(pages[2]).toEqual(pages[1]);
 });
 
-test("the task list keeps its height while older pages load", async ({
+test("the task list keeps its height while older pages load @rollout", async ({
   page,
 }) => {
   let requests = 0;
