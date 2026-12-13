@@ -706,7 +706,7 @@ export class BroodsSyncClient {
     await this.github("DELETE", "/link", project);
   }
 
-  /** Page that installs the Broods GitHub App on another account; it returns to the dashboard. */
+  /** GitHub sign-in that connects accounts with the App, or its install page when none is new. */
   async githubConnect(): Promise<{ url: string }> {
     return await this.github<{ url: string }>("POST", "/connect");
   }
