@@ -243,7 +243,7 @@ export async function runMachineComputerAction(
   const connection = connectedMachine(config);
   if (!connection.computer) {
     throw new ClientError(
-      `computer use is off on machine sandbox "${connection.name}". Restart it with \`broods machine ${connection.name} --computer\`.`,
+      `computer use is off on machine sandbox "${connection.name}". On that computer, turn on "Let agents control the screen" in the Broods menu, or restart a terminal session with \`broods machine ${connection.name} --computer\`.`,
       "conflict",
     );
   }

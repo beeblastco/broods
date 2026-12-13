@@ -556,6 +556,7 @@ function installService(menu: boolean): void {
       buildSwiftHelper(DISPLAY_NAME, menuSource),
       STATUS_FILE,
       PAUSED_FILE,
+      CONFIG_FILE,
       serviceTarget(),
       menu ? "menu" : "headless",
       LOG_FILE,
