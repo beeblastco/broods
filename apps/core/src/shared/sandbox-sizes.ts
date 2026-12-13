@@ -4,7 +4,15 @@ import type {
   SandboxProvider,
 } from "./domain/sandbox-config.ts";
 
-export type SandboxSize = "tiny" | "xsmall" | "small" | "medium" | "large";
+export type SandboxSize =
+  | "tiny"
+  | "xsmall"
+  | "small"
+  | "medium"
+  | "large"
+  | "xlarge"
+  | "2xlarge"
+  | "4xlarge";
 
 export interface SandboxSpecs {
   vcpu: number;
@@ -46,6 +54,15 @@ export const SANDBOX_SIZES: Record<SandboxSize, Required<SandboxSpecs>> = {
   small: { vcpu: 1, memoryMb: 2048, storageGb: 8 },
   medium: { vcpu: 2, memoryMb: 4096, storageGb: 16 },
   large: { vcpu: 4, memoryMb: 8192, storageGb: 32 },
+  xlarge: { vcpu: 8, memoryMb: 16384, storageGb: 64 },
+  "2xlarge": { vcpu: 16, memoryMb: 32768, storageGb: 64 },
+  "4xlarge": { vcpu: 32, memoryMb: 65536, storageGb: 64 },
+};
+
+// Config validation keeps the sizes above `large` on the `sandbox` provider.
+const CLOUDFLARE_LARGEST = {
+  name: "standard-4",
+  specs: { vcpu: 4, memoryMb: 12288, storageGb: 20 },
 };
 
 // A custom Cloudflare type needs a whole vCPU, so the small sizes take `standard-1`.
@@ -69,10 +86,10 @@ export const CLOUDFLARE_INSTANCE_TYPES: Record<
     name: "standard-3",
     specs: { vcpu: 2, memoryMb: 8192, storageGb: 16 },
   },
-  large: {
-    name: "standard-4",
-    specs: { vcpu: 4, memoryMb: 12288, storageGb: 20 },
-  },
+  large: CLOUDFLARE_LARGEST,
+  xlarge: CLOUDFLARE_LARGEST,
+  "2xlarge": CLOUDFLARE_LARGEST,
+  "4xlarge": CLOUDFLARE_LARGEST,
 };
 
 // The images ask AWS for no size: the default is a 2 GB baseline bursting to 4 vCPU / 8 GB.
@@ -89,7 +106,7 @@ export const CONFIGURED_SIZE_PROVIDERS: ReadonlySet<SandboxProvider> = new Set([
 
 const DEFAULT_SIZE: SandboxSize = "xsmall";
 
-const WORKDIR_CPU_CHOICES: readonly number[] = [0.5, 1, 2, 4];
+const WORKDIR_CPU_CHOICES: readonly number[] = [0.5, 1, 2, 4, 8, 16, 32];
 
 // For daytona, e2b and vercel this is a guess: their executors mirror what the provider reports.
 export function resolveSandboxSpecs(input: {

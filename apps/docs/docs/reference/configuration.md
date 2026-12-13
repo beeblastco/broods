@@ -238,7 +238,7 @@ Compute where `bash` and the file tools run. See [Sandboxes](../guides/sandboxes
 | `permissionMode`       | `ask`      | `ask`, `edit` or `bypass`                                                                                                                                 |
 | `network`              | `deny-all` | `{ mode, allowDomains?, allowCidrs? }`, mode `allow-all`, `deny-all` or `restricted`                                                                      |
 | `timeout`              | 30         | Seconds per call, max 600, or 60 on `worker`                                                                                                              |
-| `size`                 | provider   | `tiny`, `xsmall`, `small`, `medium`, `large`                                                                                                              |
+| `size`                 | provider   | `tiny`, `xsmall`, `small`, `medium`, `large`; `xlarge`, `2xlarge`, `4xlarge` on `sandbox` when the operator allows them                                   |
 | `image`                |            | `lambda` only: `obscura` or `browser` platform image variant. With `snapshot`, the variant it was built from. Not with `fallbackProvider`                 |
 | `snapshot`             | provider   | Image or snapshot to boot from, in the provider's format. See [Images](../guides/sandboxes/index.md#images)                                               |
 | `persistent`           | `false`    | Keep one long-lived machine per workspace or agent                                                                                                        |

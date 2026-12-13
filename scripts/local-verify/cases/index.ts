@@ -10,6 +10,7 @@ import { bodyBudget } from "./body-budget.ts";
 import { browserSandbox } from "./browser-sandbox.ts";
 import { cloudflareSandbox } from "./cloudflare-sandbox.ts";
 import { connections } from "./connections.ts";
+import { countCaps } from "./count-caps.ts";
 import { conversationFiles } from "./conversation-files.ts";
 import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
@@ -138,6 +139,7 @@ export const verifyCases: readonly VerifyCase[] = [
   billing,
   workspaceFilesApi,
   workspaceStatus,
+  countCaps,
   workspaceRevoke,
   workspaceFull,
   orgSeatBilling,

@@ -48,6 +48,7 @@ import {
 import { storedRefList } from "./agentRules";
 import { parseOr } from "./storedJson";
 import { stableJson } from "./objects";
+import { assertWorkspaceCap } from "./planLimits";
 import {
   assertPolicyUnreferenced,
   loadPolicyReferenceRows,
@@ -55,6 +56,7 @@ import {
 } from "./policyReferences";
 import {
   DEFAULT_SANDBOX_PROVIDER,
+  assertOperatorSandboxSize,
   normalizeSandboxConfig,
 } from "./sandboxRules";
 import {
@@ -612,6 +614,9 @@ export async function syncSandboxResources(
       { provider: DEFAULT_SANDBOX_PROVIDER, ...asObject(resource.config) },
       envNames,
     );
+    assertOperatorSandboxSize(
+      typeof sourceConfig.size === "string" ? sourceConfig.size : undefined,
+    );
     // Validated on the source form, where custom-server credential headers are still refs.
     if (
       sourceConfig.provider === "custom" ||
@@ -786,6 +791,7 @@ export async function syncWorkspaceResources(
         accountId: accountId,
         name: name,
       });
+      await assertWorkspaceCap(ctx, accountId);
       const now = Date.now();
       const id = await ctx.db.insert("workspaceConfigs", {
         accountId: accountId,

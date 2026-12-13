@@ -15,6 +15,7 @@ import {
   type CanvasNode,
 } from "./model/canvasShapes";
 import { stableJson } from "./model/objects";
+import { assertWorkspaceCap } from "./model/planLimits";
 import { assertNoAccountScopedResourceConflict } from "./model/cliSync";
 import { hasReservation } from "./model/cliSyncResources";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
@@ -553,6 +554,7 @@ async function materializeWorkspaceNode(
     accountId: account._id,
     name: name,
   });
+  await assertWorkspaceCap(ctx, account._id);
   const createdId = await ctx.db.insert("workspaceConfigs", {
     accountId: account._id,
     projectId: projectId,

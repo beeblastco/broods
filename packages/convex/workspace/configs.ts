@@ -20,6 +20,7 @@ import {
 } from "../model/workspaceRules";
 import { workspaceConfigsFields, paginationCursorFields } from "../schema";
 import { ClientError } from "../model/clientError";
+import { assertWorkspaceCap } from "../model/planLimits";
 import { SNAPSHOT_RETENTION_DAYS } from "./usage";
 
 const workspaceConfigDoc = v.object({
@@ -185,6 +186,7 @@ export const create = internalMutation({
     if (!account) {
       throw new Error(`Account not found: ${args.accountId}`);
     }
+    await assertWorkspaceCap(ctx, args.accountId);
 
     const now = Date.now();
 

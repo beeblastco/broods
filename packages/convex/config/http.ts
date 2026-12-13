@@ -209,7 +209,9 @@ async function handleConfigRequest(
           ? `${POLICY_STILL_REFERENCED} an agent or a channel record still lists this policy. Detach it before deleting it.`
           : clientError.message;
 
-      return jsonError(CLIENT_ERROR_STATUS[clientError.code], message);
+      return jsonError(CLIENT_ERROR_STATUS[clientError.code], message, {
+        code: clientError.code,
+      });
     }
     if (err instanceof SyntaxError) return jsonError(400, err.message);
     console.error("config HTTP request failed", err);

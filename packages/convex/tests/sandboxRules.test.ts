@@ -22,6 +22,32 @@ describe("sandbox config", () => {
     ).toThrow("config.size must be one of");
   });
 
+  it("keeps the sizes above large on sandbox, up to the operator's largest", () => {
+    expect(
+      normalizeSandboxConfig({ provider: "sandbox", size: "xlarge" }).size,
+    ).toBe("xlarge");
+    expect(() =>
+      normalizeSandboxConfig({ provider: "lambda", size: "xlarge" }),
+    ).toThrow(
+      "config.size xlarge needs the sandbox provider; the largest size on lambda is large",
+    );
+    const create = (size: string): unknown =>
+      normalizeCreateSandboxConfigInput({
+        name: "big",
+        config: { provider: "sandbox", size: size },
+      }).config.size;
+    expect(() => create("xlarge")).toThrow(
+      "config.size xlarge is larger than this deployment allows; the largest size is large",
+    );
+    process.env.BROODS_MAX_SANDBOX_SIZE = "xlarge";
+    try {
+      expect(create("xlarge")).toBe("xlarge");
+      expect(() => create("2xlarge")).toThrow("the largest size is xlarge");
+    } finally {
+      delete process.env.BROODS_MAX_SANDBOX_SIZE;
+    }
+  });
+
   it("accepts a snapshot/image pin and rejects a non-string one", () => {
     expect(
       normalizeSandboxConfig({ provider: "sandbox", snapshot: "img_curated" })

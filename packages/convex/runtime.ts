@@ -33,6 +33,8 @@ import {
   parseHandbackDedupeKey,
   sweptHandbackValidator,
 } from "./model/subagentResults";
+import { assertRunningSandboxCap } from "./model/planLimits";
+import { STATELESS_SANDBOX_PROVIDERS } from "./model/sandboxProviders";
 
 const CONVERSATION_CLEAR_BATCH_SIZE = 100;
 // The per-query read limit counts bytes, and one tool result can outweigh 1000 text rows.
@@ -1273,6 +1275,9 @@ export const claimSandboxReservation = internalMutation({
       .unique();
     if (row) {
       return false;
+    }
+    if (!STATELESS_SANDBOX_PROVIDERS.has(args.provider)) {
+      await assertRunningSandboxCap(ctx, args.accountId, args.reservationKey);
     }
     await ctx.db.insert("sandboxReservations", {
       accountId: args.accountId,

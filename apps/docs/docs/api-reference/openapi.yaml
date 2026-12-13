@@ -2335,8 +2335,18 @@ paths:
                     size:
                       {
                         type: string,
-                        enum: [tiny, xsmall, small, medium, large],
-                        description: "Predefined compute size (vcpu/memory/disk). Sizes the machine on sandbox (workdir create-time resources) and cloudflare (nearest instance type, standard-1 to standard-4). Ignored on lambda, where every MicroVM is 4 vCPU, 8 GB and an 8 GB disk, and on daytona/e2b/vercel, which size themselves; the dashboard shows the size those providers report, and `?` when they report none (a size is shown only when known to be true). Ignored on worker too, where every command gets the same 128 MB. Rejected on machine and custom. Defaults to the provider's own default when unset. tiny and xsmall are the free-tier size names; usage counts at the machine a name starts, so on cloudflare both start a 0.5 vCPU / 4 GB instance.",
+                        enum:
+                          [
+                            tiny,
+                            xsmall,
+                            small,
+                            medium,
+                            large,
+                            xlarge,
+                            2xlarge,
+                            4xlarge,
+                          ],
+                        description: "Predefined compute size (vcpu/memory/disk). xlarge (8 vCPU, 16 GB), 2xlarge (16, 32 GB) and 4xlarge (32, 64 GB) run on sandbox only, up to the deployment's BROODS_MAX_SANDBOX_SIZE (default large); every other provider refuses them. Sizes the machine on sandbox (workdir create-time resources) and cloudflare (nearest instance type, standard-1 to standard-4). Ignored on lambda, where every MicroVM is 4 vCPU, 8 GB and an 8 GB disk, and on daytona/e2b/vercel, which size themselves; the dashboard shows the size those providers report, and `?` when they report none (a size is shown only when known to be true). Ignored on worker too, where every command gets the same 128 MB. Rejected on machine and custom. Defaults to the provider's own default when unset. tiny and xsmall are the free-tier size names; usage counts at the machine a name starts, so on cloudflare both start a 0.5 vCPU / 4 GB instance.",
                       }
                     image:
                       {
@@ -3000,6 +3010,10 @@ paths:
         "400":
           {
             description: "Invalid config, including a named bucket without its own credentials, or a role session naming an env var (`${NAME}`) it may not read with `env:read`",
+          }
+        "403":
+          {
+            description: "`plan_limit_exceeded`: the account already has the most workspaces the deployment allows (`BROODS_MAX_WORKSPACES`, unset by default)",
           }
     get:
       tags: [Workspaces]
@@ -5757,6 +5771,7 @@ components:
                 | `payload_too_large` | 413 | Default for a 413: the body is over the size limit. |
                 | `payment_required` | 402 | The plan does not cover this: creating another organization needs Pro, or every developer seat of the organization's owner is taken. The owner upgrades or adds a seat. |
                 | `plan_limit_exceeded` | 429 | Runs per minute are over the plan's limit. Retry after `Retry-After`. |
+                | `plan_limit_exceeded` | 403 | A count cap the operator set: workspaces per account (`BROODS_MAX_WORKSPACES`). Delete one first. |
                 | `public_access_disabled` | 403 | The agent does not allow runtime-key access (`publicAccess` is off). |
                 | `question_already_answered` | 409 | An `ask_questions` question was already answered. |
                 | `question_not_found` | 404 | No open question with this `statusId` on the conversation. |

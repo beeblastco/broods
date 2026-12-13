@@ -50,7 +50,12 @@ export const SANDBOX_SIZE_NAMES = [
   "small",
   "medium",
   "large",
+  "xlarge",
+  "2xlarge",
+  "4xlarge",
 ] as const;
+// Above it only on `sandbox`, and only up to the operator's BROODS_MAX_SANDBOX_SIZE.
+const STANDARD_LARGEST_SIZE = "large";
 
 export const DEFAULT_MAX_OUTPUT_LIMIT_BYTES = 256 * 1024;
 export const LAMBDA_MAX_TIMEOUT_SECONDS = 600;
@@ -288,6 +293,7 @@ export function normalizeCreateSandboxConfigInput(value: unknown): {
   const name = input.name.trim();
   const description = input.description?.trim() || undefined;
   const config = normalizeSandboxConfig(input.config);
+  assertOperatorSandboxSize(config.size);
 
   return {
     name: name,
@@ -375,6 +381,9 @@ export function normalizeUpdateSandboxConfigInput(
           existingConfig,
         )
       : existingConfig;
+  if (config.size !== existingConfig.size) {
+    assertOperatorSandboxSize(config.size);
+  }
 
   return {
     ...(input.name !== undefined ? { name: input.name.trim() } : {}),
@@ -478,10 +487,29 @@ function assertNetworkEnforceable(
   }
 }
 
+// Every write path calls it; a stored config keeps working after the operator lowers the size.
+export function assertOperatorSandboxSize(size: string | undefined): void {
+  const largest = operatorLargestSandboxSize();
+  if (size !== undefined && sizeRank(size) > sizeRank(largest)) {
+    throw new ClientError(
+      `config.size ${size} is larger than this deployment allows; the largest size is ${largest}`,
+    );
+  }
+}
+
 function assertResourceLimits(
   config: SandboxConfigInput,
   provider: SandboxProvider,
 ): void {
+  if (
+    config.size !== undefined &&
+    provider !== "sandbox" &&
+    sizeRank(config.size) > sizeRank(STANDARD_LARGEST_SIZE)
+  ) {
+    throw new ClientError(
+      `config.size ${config.size} needs the sandbox provider; the largest size on ${provider} is ${STANDARD_LARGEST_SIZE}`,
+    );
+  }
   const limits = workspaceSandboxLimits(provider);
   for (const [name, value, max] of [
     ["timeout", config.timeout, limits.maxTimeoutSeconds],
@@ -713,4 +741,21 @@ function boundedPositiveInteger(max: number): z.ZodMiniNumber {
       error: `must be an integer from 1 to ${max}`,
     }),
   );
+}
+
+function operatorLargestSandboxSize(): SandboxSize {
+  const value = process.env.BROODS_MAX_SANDBOX_SIZE?.trim();
+  if (!value) return STANDARD_LARGEST_SIZE;
+  const size = SANDBOX_SIZE_NAMES.find((name) => name === value);
+  if (!size) {
+    throw new Error(
+      `BROODS_MAX_SANDBOX_SIZE must be one of: ${SANDBOX_SIZE_NAMES.join(", ")}`,
+    );
+  }
+
+  return size;
+}
+
+function sizeRank(size: string): number {
+  return SANDBOX_SIZE_NAMES.findIndex((name) => name === size);
 }
