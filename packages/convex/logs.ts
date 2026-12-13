@@ -192,10 +192,12 @@ export const usageForAccountStage = internalQuery({
 });
 
 // The Usage tab's "Cost this month": model tokens at public rates, carried to the month's end.
+// Convex reruns a query on writes, not as time passes, so the client sends the hour.
 export const fetchMonthCost = query({
   args: {
     projectId: v.id("projects"),
     stageId: v.optional(v.id("stages")),
+    nowMs: v.number(),
   },
   returns: monthCost,
   handler: async (ctx, args) => {
@@ -207,7 +209,7 @@ export const fetchMonthCost = query({
     return await monthCostForEndpoints(
       ctx,
       await projectEndpoints(ctx, authUser.id, args.projectId, args.stageId),
-      Date.now(),
+      args.nowMs,
     );
   },
 });

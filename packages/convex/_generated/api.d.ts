@@ -1598,7 +1598,7 @@ export declare const api: {
     fetchMonthCost: FunctionReference<
       "query",
       "public",
-      { projectId: Id<"projects">; stageId?: Id<"stages"> },
+      { nowMs: number; projectId: Id<"projects">; stageId?: Id<"stages"> },
       {
         days: Array<{ day: string; usd: number }>;
         forecastUsd: number;
@@ -2776,8 +2776,8 @@ export declare const internal: {
         null
       >;
     };
-    budget: {
-      billForStage: FunctionReference<
+    bill: {
+      forStage: FunctionReference<
         "query",
         "internal",
         { accountId: Id<"accounts">; project: string; stage: string },
@@ -2801,6 +2801,8 @@ export declare const internal: {
           planEur: number;
         } | null
       >;
+    };
+    budget: {
       claimWarning: FunctionReference<
         "mutation",
         "internal",

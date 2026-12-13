@@ -12,7 +12,7 @@ test("a month-to-date amount carries to the month's end at its daily pace", () =
   expect(forecastAmount(6, pace)).toBe(15.5);
 });
 
-test("a cap runs out on the day the pace reaches it, and not past the month", () => {
+test("a cap runs out on the day the pace reaches it, or reached it, and not past the month", () => {
   const pace = monthPace(Date.UTC(2026, 11, 13));
 
   const runsOut = (used: number, cap: number | null): string | null =>
@@ -20,7 +20,8 @@ test("a cap runs out on the day the pace reaches it, and not past the month", ()
 
   expect(runsOut(6, 9)).toBe("2026-12-19");
   expect(runsOut(6, 100)).toBeNull();
-  expect(runsOut(9, 9)).toBeNull();
+  expect(runsOut(9, 9)).toBe("2026-12-13");
+  expect(runsOut(12, 9)).toBe("2026-12-10");
   expect(runsOut(0, 9)).toBeNull();
   expect(runsOut(6, null)).toBeNull();
   expect(limitForecast("storageGb", 6, 9, pace)).toEqual({

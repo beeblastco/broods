@@ -19,8 +19,10 @@ const FOCUS_MS = 2000;
 
 const DAY_SECONDS = 24 * 60 * 60;
 
+const HOUR_MS = 60 * 60 * 1000;
+
 const HELP =
-  "This stage's model tokens at each model's public per-million USD rate. Your model provider bills them, not Broods. The forecast carries this month's daily pace to its last day.";
+  "Model tokens of this stage, or of every stage when none is picked, at each model's public per-million USD rate. Your model provider bills them, not Broods. The forecast carries this month's daily pace to its last day.";
 
 const SERIES: UsageChartSeries[] = [
   { key: "soFar", label: "So far", color: "var(--color-usage-output)" },
@@ -42,16 +44,18 @@ export function CostThisMonth({
   projectId,
   stageId,
 }: Props): React.JSX.Element {
+  const nowMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
   const cost = useQuery(api.logs.fetchMonthCost, {
     projectId: projectId,
     stageId: stageId ?? undefined,
+    nowMs: nowMs,
   });
   const [focus, setFocus] = useQueryState("focus");
   const focused = focus === COST_FOCUS;
   const section = useRef<HTMLElement>(null);
   const chart = useMemo(
-    () => (cost ? monthCostRows(cost, Date.now()) : null),
-    [cost],
+    () => (cost ? monthCostRows(cost, nowMs) : null),
+    [cost, nowMs],
   );
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- scrolls the DOM, clears on a timer
@@ -67,6 +71,8 @@ export function CostThisMonth({
   }, [focused, setFocus]);
 
   const unpriced = cost && cost.unpricedModels.length > 0 ? "+" : "";
+  // Whole dollars hide a few cents' worth of ticks as "<$1".
+  const axisDigits = cost && cost.forecastUsd < 10 ? 2 : 0;
   const lastDay = chart?.bucketStarts.at(-1);
 
   return (
@@ -107,7 +113,7 @@ export function CostThisMonth({
               bucketStarts={chart.bucketStarts}
               binSeconds={DAY_SECONDS}
               selected={null}
-              formatAxis={(value) => formatUsd(value, 0)}
+              formatAxis={(value) => formatUsd(value, axisDigits)}
               formatValue={(value) => formatUsd(value, 2)}
             />
           </div>

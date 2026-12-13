@@ -31,7 +31,7 @@ export function forecastAmount(amount: number, pace: MonthPace): number {
 
 export interface LimitForecast {
   forecast: number | null;
-  /** The UTC day the cap is reached at this pace; null when it holds to the month's end. */
+  /** The UTC day the cap is reached at this pace, past when used up; null when it holds. */
   runsOut: string | null;
 }
 
@@ -57,7 +57,7 @@ function runsOutDay(
   cap: number,
   pace: MonthPace,
 ): string | null {
-  if (amount <= 0 || amount >= cap) return null;
+  if (amount <= 0) return null;
   const atMs = pace.startMs + (cap / amount) * pace.elapsedDays * DAY_MS;
 
   return atMs < pace.startMs + pace.days * DAY_MS
