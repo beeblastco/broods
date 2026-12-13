@@ -1163,6 +1163,7 @@ export declare const api: {
           position: { x: number; y: number };
           type: "agent" | "sandbox" | "workspace" | "mcp" | "skill";
         }>;
+        updatedAt: number;
       }
     >;
     resourceOwnership: FunctionReference<
@@ -1188,6 +1189,7 @@ export declare const api: {
           type: "agent" | "sandbox" | "workspace" | "mcp" | "skill";
         }>;
         projectId: Id<"projects">;
+        seen?: number;
         stageId: Id<"stages">;
       },
       {

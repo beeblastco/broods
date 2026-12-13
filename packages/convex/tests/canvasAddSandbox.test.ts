@@ -203,6 +203,47 @@ test("POST .../sandboxes adds a default sandbox and refuses a bad body", async (
   expect(rows).toHaveLength(1);
 });
 
+test("a canvas save from before the add keeps the new card, a later one can delete it", async () => {
+  const t = convexTest(schema, modules);
+  const scope = await seed(t);
+  const caller = t.withIdentity({ subject: AUTH_ID });
+  await caller.mutation(api.canvas.addSandbox, {
+    ...scope,
+    name: "first",
+    config: CONFIG,
+  });
+  const stale = (await caller.query(api.canvas.getByProject, scope))!;
+  vi.useFakeTimers({ now: Date.now() + 1000 });
+  const added = await caller.mutation(api.canvas.addSandbox, {
+    ...scope,
+    name: "second",
+    config: CONFIG,
+  });
+  vi.useRealTimers();
+  const ids = async (): Promise<Id<"sandboxConfigs">[]> =>
+    await t.run(async (ctx) =>
+      (await ctx.db.query("sandboxConfigs").collect()).map((row) => row._id),
+    );
+
+  const kept = await caller.mutation(api.canvas.saveLayout, {
+    ...scope,
+    nodes: stale.nodes,
+    edges: stale.edges,
+    seen: stale.updatedAt,
+  });
+  expect(kept.nodes.map((node) => node.id)).toContain(added.nodeId);
+  expect(await ids()).toContain(added.sandboxId);
+
+  const fresh = (await caller.query(api.canvas.getByProject, scope))!;
+  await caller.mutation(api.canvas.saveLayout, {
+    ...scope,
+    nodes: stale.nodes,
+    edges: stale.edges,
+    seen: fresh.updatedAt,
+  });
+  expect(await ids()).not.toContain(added.sandboxId);
+});
+
 async function seed(t: T): Promise<Scope> {
   workosTest.register(t);
   cronsComponent.register(t);

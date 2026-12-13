@@ -145,12 +145,17 @@ export const getByProject = query({
     v.object({
       nodes: v.array(canvasNodeValidator),
       edges: v.array(canvasEdgeValidator),
+      updatedAt: v.number(),
     }),
   ),
   handler: async (
     ctx,
     { projectId, stageId },
-  ): Promise<{ nodes: CanvasNode[]; edges: CanvasEdge[] } | null> => {
+  ): Promise<{
+    nodes: CanvasNode[];
+    edges: CanvasEdge[];
+    updatedAt: number;
+  } | null> => {
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
@@ -165,7 +170,13 @@ export const getByProject = query({
       )
       .unique();
 
-    return layout ? { nodes: layout.nodes, edges: layout.edges } : null;
+    return layout
+      ? {
+          nodes: layout.nodes,
+          edges: layout.edges,
+          updatedAt: layout.updatedAt,
+        }
+      : null;
   },
 });
 
@@ -226,11 +237,13 @@ export const saveLayout = mutation({
     stageId: v.id("stages"),
     nodes: v.array(canvasNodeValidator),
     edges: v.array(canvasEdgeValidator),
+    // `updatedAt` of the layout this canvas last drew: cards added since are kept.
+    seen: v.optional(v.number()),
   },
   returns: saveLayoutResult,
   handler: async (
     ctx,
-    { projectId, stageId, nodes, edges },
+    { projectId, stageId, seen, ...sent },
   ): Promise<{
     layoutId: Id<"canvasLayouts">;
     nodes: CanvasNode[];
@@ -241,6 +254,7 @@ export const saveLayout = mutation({
       projectId,
       stageId,
     );
+    const { nodes, edges } = withUnseenCards(sent, existing, seen);
     const now = Date.now();
     const persistedNodes = await materializeRuntimeNodes(
       ctx,
@@ -469,9 +483,11 @@ async function addSandboxCard(
       ]
     : [];
 
+  const card = { ...node, data: { ...node.data, addedAt: now } };
+
   if (layout) {
     await ctx.db.patch(layout._id, {
-      nodes: [...nodes, node],
+      nodes: [...nodes, card],
       edges: [...layout.edges, ...edges],
       updatedAt: now,
     });
@@ -480,7 +496,7 @@ async function addSandboxCard(
       authId: options.authId,
       projectId: projectId,
       stageId: stageId,
-      nodes: [node],
+      nodes: [card],
       edges: edges,
       updatedAt: now,
     });
@@ -553,6 +569,37 @@ async function connectSandboxToAgent(
     id: `xy-edge__${card.id}-${options.sandboxNodeId}`,
     source: card.id,
     target: options.sandboxNodeId,
+  };
+}
+
+// A canvas with unsaved edits never drew a card added elsewhere: its save must not drop it.
+function withUnseenCards(
+  sent: { nodes: CanvasNode[]; edges: CanvasEdge[] },
+  existing: Doc<"canvasLayouts"> | null,
+  seen: number | undefined,
+): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
+  if (!existing || seen === undefined) return sent;
+  const sentIds = new Set(sent.nodes.map((node) => node.id));
+  const unseen = (existing.nodes as CanvasNode[]).filter(
+    (node) =>
+      !sentIds.has(node.id) &&
+      typeof node.data.addedAt === "number" &&
+      node.data.addedAt > seen,
+  );
+  if (unseen.length === 0) return sent;
+  const unseenIds = new Set(unseen.map((node) => node.id));
+  const sentEdgeIds = new Set(sent.edges.map((edge) => edge.id));
+
+  return {
+    nodes: [...sent.nodes, ...unseen],
+    edges: [
+      ...sent.edges,
+      ...existing.edges.filter(
+        (edge) =>
+          !sentEdgeIds.has(edge.id) &&
+          (unseenIds.has(edge.source) || unseenIds.has(edge.target)),
+      ),
+    ],
   };
 }
 
