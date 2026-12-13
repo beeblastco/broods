@@ -3910,7 +3910,10 @@ paths:
                   pattern: "^[0-9a-f]{16}$"
                 sealed:
                   type: object
+                  minProperties: 1
                   maxProperties: 16
+                  propertyNames:
+                    pattern: "^[a-z][a-z0-9_.]{0,127}$"
                   description: Attribute key (without `.sealed`) to its `aes-256-gcm:` value.
                   additionalProperties:
                     type: string

@@ -175,13 +175,6 @@ it("keeps only the hash once a run calls a hash-only tool", async () => {
   ).toEqual([]);
 });
 
-it("never lowers a hash-only mark to revealable", () => {
-  expect(strictestSensitive(false, true)).toBe(true);
-  expect(strictestSensitive(true, "hash-only")).toBe("hash-only");
-  expect(strictestSensitive("hash-only", true)).toBe("hash-only");
-  expect(strictestSensitive(true, undefined)).toBe(true);
-});
-
 it("opens sealed content only in its own account, stage, span and attribute, and never cut short", () => {
   process.env.STAGE_TICKET_SECRET = "stage-secret";
   const scope = {

@@ -19,10 +19,15 @@ const MAX_FIELDS = 16;
 const REVEAL_BODY = z.object({
   spanId: z.string().regex(/^[0-9a-f]{16}$/),
   sealed: z
-    .record(z.string().min(1).max(128), z.string())
-    .refine((sealed) => Object.keys(sealed).length <= MAX_FIELDS, {
-      message: `sealed holds at most ${MAX_FIELDS} fields`,
-    }),
+    .record(z.string().regex(/^[a-z][a-z0-9_.]{0,127}$/), z.string())
+    .refine(
+      (sealed) => {
+        const count = Object.keys(sealed).length;
+
+        return count >= 1 && count <= MAX_FIELDS;
+      },
+      { message: `sealed holds 1 to ${MAX_FIELDS} fields` },
+    ),
 });
 
 interface RevealScope {

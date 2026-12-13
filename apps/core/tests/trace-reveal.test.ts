@@ -1,18 +1,19 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
-import { sealTraceContent } from "../../../../apps/core/src/harness/trace-content.ts";
-import { handleTraceRevealRequest } from "../../../../apps/core/src/harness/trace-reveal.ts";
-import * as auth from "../../../../apps/core/src/shared/auth.ts";
-import type { CoreRequest } from "../../../../apps/core/src/shared/http.ts";
-import { sealStageSessionTicket } from "../../../../packages/convex/model/stageSessionTicket.ts";
+import { sealTraceContent } from "../src/harness/trace-content.ts";
+import { handleTraceRevealRequest } from "../src/harness/trace-reveal.ts";
+import * as auth from "../src/shared/auth.ts";
+import type { CoreRequest } from "../src/shared/http.ts";
+import { sealStageSessionTicket } from "@broods/convex/model/stageSessionTicket";
 import {
   resetStorageForTests,
   setStorageForTests,
   type TraceRevealInput,
-} from "../../../../apps/core/src/shared/storage.ts";
+} from "../src/shared/storage.ts";
 
 type StorageArg = Parameters<typeof setStorageForTests>[0];
 type Context = NonNullable<Awaited<ReturnType<typeof auth.resolveBearerAuth>>>;
+type Account = Extract<Context, { kind: "deployment" }>["account"];
 
 const TRACE_ID = "a".repeat(32);
 const SPAN_ID = "b".repeat(16);
@@ -25,7 +26,7 @@ const SCOPE = {
 };
 const TICKET: Context = {
   kind: "deployment",
-  account: ACCOUNT as unknown as Context["account"],
+  account: ACCOUNT as unknown as Account,
   endpointId: "stage-0000abcd",
   projectSlug: "tracy",
   stageSlug: "development",
@@ -186,7 +187,7 @@ describe("handleTraceRevealRequest", (): void => {
   });
 
   test("refuses and logs credentials that name no person", async (): Promise<void> => {
-    const account = ACCOUNT as unknown as Context["account"];
+    const account = ACCOUNT as unknown as Account;
     const contexts: Context[] = [
       { ...TICKET, stageTicket: undefined },
       {
@@ -247,8 +248,11 @@ describe("handleTraceRevealRequest", (): void => {
   test("refuses the admin key with no audit row, a missing credential, a bad body and a GET", async (): Promise<void> => {
     bearer = "admin-secret";
     expect(
-      (await handleTraceRevealRequest(request({ spanId: SPAN_ID, sealed: {} })))
-        .status,
+      (
+        await handleTraceRevealRequest(
+          request({ spanId: SPAN_ID, sealed: { "tool.output": "x" } }),
+        )
+      ).status,
     ).toBe(403);
     bearer = undefined;
     expect(
