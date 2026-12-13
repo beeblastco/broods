@@ -167,7 +167,7 @@ private def create (call : Json) (createOpts : Json) : Prog Json := do
   let _ ← Prog.effect "assertSnapshotBootable" [field (config call) "controlPlane", field createOpts "image"]
   createOutcome (← Prog.attempt "this.#client.sandboxes.create" [createOpts])
 
-/-- `RECONNECT_BUDGET_MS`, workdir-executor.ts:92. -/
+/-- `RECONNECT_BUDGET_MS` in workdir-executor.ts. -/
 private def reconnectBudgetMs : Nat := 60000
 
 private def isUnsupported (error : Json) : Bool := (error.getObjVal? "$unsupported").toOption.isSome
@@ -177,7 +177,7 @@ private def resumeInFlight (call externalId : Json) : Option Json :=
   let pairs := (field (Twin.moduleValue call "resumesInFlight") "$map").getArr?.toOption.getD #[]
   (pairs.toList.find? (fun pair => same (Twin.arg pair 0) externalId)).map (Twin.arg · 1)
 
-/-- An awaited effect: `none` when the recording never saw it settle, so the budget ran out first. -/
+/-- An awaited effect: `none` when the recording never saw it settle: the budget ran out. -/
 private def awaitEffect (fn : String) (args : List Json) : Prog (Option Json) := do
   match ← Prog.attempt fn args with
   | .ok value => return some value
@@ -191,7 +191,7 @@ private def reconnectStored (call externalId : Json) : Prog (Option Json) := do
   | some promise =>
     let settled := ((field promise "$fields").getObjVal? "$resolved").toOption.isSome
     if !settled then
-      Prog.unsupported "a resume in flight the recording does not show settling"
+      Prog.unsupported "a resume in flight the recording does not show resolved"
   let some sandbox ← awaitEffect "this.#client.sandboxes.get" [externalId] | return none
   let rawState := sandboxState sandbox
   let state ← Prog.effect "mapWorkdirState" [rawState]
