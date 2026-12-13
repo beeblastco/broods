@@ -26,7 +26,7 @@ beforeEach(() => {
   requests = [];
   failOnce = new Set();
   vi.stubEnv("BYEOL_URL", BYEOL_URL);
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const { pathname, searchParams } = new URL(url);
     const method = init?.method ?? "GET";

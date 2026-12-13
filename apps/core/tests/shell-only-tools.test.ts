@@ -12,7 +12,10 @@ import writeTool from "../src/harness/tools/write.tool.ts";
 import type { SandboxToolContext } from "../src/harness/tools/filesystem-utils.ts";
 
 const ORIGINAL_ENV = { ...process.env };
-const byeol: FakeByeol = fakeByeol("fs-test", "admin-secret");
+const byeol: FakeByeol = fakeByeol(
+  "fs-test",
+  "admin-secret-0123456789abcdef0123456789",
+);
 const server = Bun.serve({
   port: 0,
   fetch: (request): Promise<Response> => byeol.handle(request),
@@ -22,7 +25,7 @@ const server = Bun.serve({
 beforeAll((): void => {
   delete process.env.CLOUDFLARE_WORKER_URL;
   process.env.BYEOL_URL = server.url.origin;
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret";
+  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
 });
 
 afterAll(async (): Promise<void> => {

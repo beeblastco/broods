@@ -44,7 +44,7 @@ test("bills each project its own workspaces and the account everything, listing 
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "fs");
   vi.stubEnv("SKILLS_BUCKET_NAME", "skills");
   vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
   vi.stubGlobal("fetch", async (url: string): Promise<Response> => {
     const id = new URL(url).pathname.split("/")[3];
     if (!id) listings++;

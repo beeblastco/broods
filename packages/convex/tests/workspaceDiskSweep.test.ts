@@ -15,7 +15,7 @@ afterEach(() => {
 
 test("the sweep deletes the disks of a deleted workspace and keeps a live one's", async () => {
   vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
   const t = convexTest(schema, modules);
   const { live, deleted } = await t.run(async (ctx) => {
     const now = Date.now();

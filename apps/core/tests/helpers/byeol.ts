@@ -25,8 +25,8 @@ export function startFakeByeol(): FakeByeol {
       answer(request, disks, plain, requests),
   });
   process.env.BYEOL_URL = server.url.href.replace(/\/$/, "");
-  process.env.BYEOL_ADMIN_SECRET = "test-admin-secret";
-  process.env.BYEOL_TOKEN_SECRET = "test-token-secret";
+  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+  process.env.BYEOL_TOKEN_SECRET = "token-secret-0123456789abcdef0123456789";
   process.env.BYEOL_MOUNT_ADDRESS = "127.0.0.1:7001";
 
   return {

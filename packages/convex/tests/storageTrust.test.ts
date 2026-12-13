@@ -32,7 +32,7 @@ const ROLE_ARN = "arn:aws:iam::111122223333:role/broods-mount";
 
 beforeEach(() => {
   vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
   vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
   vi.stubEnv("SERVICE_AUTH_SECRET", "test-service-secret");
 });

@@ -267,8 +267,8 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
     CLOUDFLARE_WORKER_API_KEY: "offline",
     PUBLIC_BASE_URL: "https://core.test",
     BYEOL_URL: "https://byeol.test",
-    BYEOL_ADMIN_SECRET: "offline",
-    BYEOL_TOKEN_SECRET: "offline",
+    BYEOL_ADMIN_SECRET: "offline-admin-secret-0123456789abcdef",
+    BYEOL_TOKEN_SECRET: "offline-token-secret-0123456789abcdef",
   };
   const oldEnv = Object.fromEntries(
     Object.keys(offlineEnv).map((name) => [name, process.env[name]]),

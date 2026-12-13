@@ -322,8 +322,8 @@ it("reports stored files as a kept sandbox and drops them on release", async ():
 
 it("mounts a workspace's disk through core with a token for that disk that dies with the call", async (): Promise<void> => {
   process.env.BYEOL_URL = "http://byeol.test:7002";
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret";
-  process.env.BYEOL_TOKEN_SECRET = "token-secret";
+  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+  process.env.BYEOL_TOKEN_SECRET = "token-secret-0123456789abcdef0123456789";
   process.env.PUBLIC_BASE_URL = "https://api.example.com/";
   try {
     await new WorkerSandboxExecutor(config).run({
@@ -349,7 +349,10 @@ it("mounts a workspace's disk through core with a token for that disk that dies 
     url: "https://api.example.com/v1/byeol",
     disk: "fs-0123abcd",
   });
-  const claims = verifyByeolToken("token-secret", workspace.token ?? "");
+  const claims = verifyByeolToken(
+    "token-secret-0123456789abcdef0123456789",
+    workspace.token ?? "",
+  );
   // A files token for the run's account, which core's pass-through takes and a mount never gets.
   expect(claims).toMatchObject({
     disk: "fs-0123abcd",

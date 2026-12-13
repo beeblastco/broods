@@ -319,7 +319,7 @@ describe("account management HTTP handler", () => {
   it("revokes the account's workspace tokens right after the disable, and a failed revoke does not stop the delete", async () => {
     stubAccountDeletionDependencies();
     process.env.BYEOL_URL = "http://byeol.test";
-    process.env.BYEOL_ADMIN_SECRET = "byeol-admin";
+    process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
     const accountSecret = "bask_revoke";
     const account = {
       ...fakeAccount(),

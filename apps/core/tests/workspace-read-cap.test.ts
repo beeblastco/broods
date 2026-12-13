@@ -46,7 +46,7 @@ test.each([
   "refuses a 2 GB workspace file on the %s path before buffering it",
   async (_path, rel, read, refusal): Promise<void> => {
     process.env.BYEOL_URL = "http://byeol.test";
-    process.env.BYEOL_ADMIN_SECRET = "admin-secret";
+    process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
     let buffered = false;
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (): Promise<Response> =>
