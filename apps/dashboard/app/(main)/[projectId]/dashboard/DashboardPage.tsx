@@ -2,7 +2,9 @@
 
 import { lazyComponent } from "@/app/components/LazyComponent";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
+import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { usePermissions } from "@/app/hooks/usePermissions";
+import { useRunWindow } from "@/app/hooks/useRunWindow";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
 import { useWarmPanel } from "@/app/hooks/useWarmPanel";
@@ -12,7 +14,7 @@ import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import { useParams, useSearchParams } from "next/navigation";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { MonitoringPanel } from "./components/MonitoringPanel";
 import { ObservabilityKeyPrompt } from "./components/ObservabilityKeyPrompt";
 import { DashboardLoading } from "./DashboardLoading";
@@ -59,8 +61,28 @@ function TracingTab({
   stageId: Id<"stages"> | undefined;
 }): React.JSX.Element {
   const { can } = usePermissions(projectId, stageId);
+  const since = useRunWindow();
+  const agents = useOptionalQuery(
+    api.logs.fetchAgentRuns,
+    stageId ? { projectId: projectId, stageId: stageId, since: since } : "skip",
+  );
+  const agentNames = useMemo(
+    () =>
+      new Map(
+        (agents ?? []).flatMap((agent) =>
+          agent.agentId === null ? [] : [[agent.agentId, agent.name] as const],
+        ),
+      ),
+    [agents],
+  );
 
-  return <TracingPanel {...panel} canReveal={can("traces:reveal")} />;
+  return (
+    <TracingPanel
+      {...panel}
+      canReveal={can("traces:reveal")}
+      agentNames={agentNames}
+    />
+  );
 }
 
 export function DashboardPage(): React.JSX.Element {

@@ -4,9 +4,11 @@ import { expect, test } from "vitest";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
+  collectAgentRunHours,
   collectUsageRollups,
   collectUsageTasks,
   parseModelKeys,
+  sumRunHours,
   usageGrainForBinSeconds,
 } from "../logs";
 import schema from "../schema";
@@ -114,6 +116,48 @@ test("recordTaskUsage folds each sample into 5m, hour, and day buckets", async (
       invocations: 2,
     },
   ]);
+});
+
+test("recordTaskUsage counts finished runs per agent per hour, once per task", async () => {
+  const tt = t();
+  const accountId = await seedAccount(tt);
+  const record = async (
+    taskId: string,
+    finishedAt: number,
+    fields: { agentId?: string; status?: "completed" | "failed" } = {},
+  ): Promise<null> =>
+    await tt.mutation(internal.usage.recordTaskUsage, {
+      ...taskUsageArgs(accountId, taskId, finishedAt),
+      ...fields,
+    });
+
+  await record("task-1", FINISHED_AT);
+  await record("task-1", FINISHED_AT);
+  await record("task-2", FINISHED_AT + 60_000, { status: "failed" });
+  await record("task-3", FINISHED_AT + HOUR_MS);
+  await record("task-4", FINISHED_AT, { agentId: "agent-2" });
+
+  const hour = Math.floor(FINISHED_AT / HOUR_MS) * HOUR_MS;
+  const endpoint = { accountId: accountId, endpointId: ENDPOINT_ID };
+  const rows = await tt.run(
+    async (ctx) => await collectAgentRunHours(ctx, endpoint, hour),
+  );
+  const own = rows.filter((row) => row.agentId === "agent-1");
+
+  expect(sumRunHours(own)).toEqual([
+    { start: hour, completed: 1, failed: 1 },
+    { start: hour + HOUR_MS, completed: 1, failed: 0 },
+  ]);
+  expect(sumRunHours(rows)[0]).toEqual({
+    start: hour,
+    completed: 2,
+    failed: 1,
+  });
+  expect(
+    await tt.run(
+      async (ctx) => await collectAgentRunHours(ctx, endpoint, hour + HOUR_MS),
+    ),
+  ).toHaveLength(1);
 });
 
 test("each range reads only its own grain", async () => {

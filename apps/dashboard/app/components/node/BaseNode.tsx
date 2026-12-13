@@ -5,7 +5,9 @@ import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
 import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
+import { RunStrip, runTotals, type RunHour } from "@/app/components/RunStrip";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
+import { formatDateTime } from "@/app/lib/formatTime";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
 import {
   nodeStatus,
@@ -71,6 +73,7 @@ export function BaseNode({
   liveStatus,
   subtitle,
   featureRows,
+  runs,
   showSideHandles,
 }: {
   id: string;
@@ -81,6 +84,12 @@ export function BaseNode({
   liveStatus?: StatusLabel;
   subtitle?: React.ReactNode;
   featureRows?: { key: string; icon?: React.ReactNode; label: string }[];
+  /** An agent's finished runs of the last 24 hours, drawn beside its status. */
+  runs?: {
+    hours: readonly RunHour[];
+    since: number;
+    lastFinishedAt: number | null;
+  };
   showSideHandles?: boolean;
 }): React.JSX.Element {
   const scale = useStore(scaleSelector);
@@ -289,6 +298,19 @@ export function BaseNode({
         className="mt-auto px-3 pt-2 pb-2.5 flex items-center gap-1.5"
       >
         {status && <NodeStatusLabel status={status} />}
+        {runs && runs.hours.length > 0 && (
+          <span
+            className="ml-auto flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground tabular-nums"
+            title={
+              runs.lastFinishedAt === null
+                ? undefined
+                : `Last run ${formatDateTime(runs.lastFinishedAt)}`
+            }
+          >
+            <RunStrip hours={runs.hours} since={runs.since} className="w-10" />
+            {runTotals(runs.hours).runs}
+          </span>
+        )}
         {showNetwork && (
           <NetworkBadge nodeType={nodeType} on={isNetworkOn(nodeType, data)} />
         )}

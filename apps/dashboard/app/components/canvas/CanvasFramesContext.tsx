@@ -3,11 +3,20 @@
 import type { StageMcpServer } from "@/app/lib/canvasFrameNodes";
 import type { WorkspaceMountTarget } from "@/app/lib/canvasFrameEdits";
 import type { MachineConnection } from "@/app/lib/machineConnection";
+import type { RunHour } from "@/app/components/RunStrip";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { createContext, useContext } from "react";
 
+export interface AgentRuns {
+  hours: readonly RunHour[];
+  lastFinishedAt: number | null;
+}
+
 export type CanvasFramesValue = {
+  /** Finished runs of the last 24 hours, counted from `runsSince`. */
+  agentRuns?: ReadonlyMap<Id<"agentConfigs">, AgentRuns>;
+  runsSince?: number;
   agentBadges:
     | Readonly<Record<Id<"agentConfigs">, AgentCanvasBadge>>
     | undefined;

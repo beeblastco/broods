@@ -53,6 +53,17 @@ const CARD_NODES: Node[] = [
 
 const NO_STAGES: readonly never[] = [];
 
+const HOUR_MS = 60 * 60 * 1000;
+
+// Counted from `runsSince` 0: a quiet night, a busy day, one hour with failures.
+const ALPHA_RUNS = [9, 10, 11, 12, 13, 14, 15, 16, 20, 23].map(
+  (hour, index) => ({
+    start: hour * HOUR_MS,
+    completed: 2 + ((index * 5) % 9),
+    failed: hour === 14 ? 2 : 0,
+  }),
+);
+
 const CARD_ANALYSIS = analyzeCanvasInfra(CARD_NODES, []);
 
 export function InlineEditStandIn(): React.JSX.Element {
@@ -260,6 +271,8 @@ function ProjectCardStandIn({
       description={`The ${initialName} project`}
       href={href}
       stages={NO_STAGES}
+      runs={initialName === "alpha" ? ALPHA_RUNS : NO_STAGES}
+      runsSince={0}
       updated="2h"
       canWrite={canWrite}
       onRename={(next) => {

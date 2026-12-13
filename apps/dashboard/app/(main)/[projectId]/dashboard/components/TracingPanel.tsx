@@ -127,6 +127,8 @@ interface Props {
   revealKey?: string;
   // The viewer holds "See sensitive trace content" in this stage.
   canReveal?: boolean;
+  /** Agent names by the id a run carries; a run of an unknown agent shows no name. */
+  agentNames?: ReadonlyMap<string, string>;
 }
 
 // What a sensitive section needs to ask core for its text.
@@ -565,6 +567,7 @@ interface ListRow {
 interface TaskListPaneProps {
   rail: boolean;
   rows: ListRow[];
+  agentNames: ReadonlyMap<string, string> | undefined;
   now: number;
   selectedGroup: SpanGroup | null;
   stackChoices: ReadonlyMap<string, boolean>;
@@ -593,6 +596,7 @@ interface TaskListRowProps {
   tone: StatusTone;
   taskDurationMs: number;
   cause: string | null;
+  agent: string | null;
   age: string;
   isSubagent: boolean;
   subagentNames: string;
@@ -609,6 +613,7 @@ export function TracingPanel({
   apiKey,
   revealKey,
   canReveal = false,
+  agentNames,
 }: Props): React.JSX.Element {
   const [focusTraceId, setFocusTraceId] = useQueryState(
     "trace",
@@ -1124,6 +1129,7 @@ export function TracingPanel({
           // Never narrow while empty: the empty message needs the width.
           rail={rail && listRows.length > 0}
           rows={listRows}
+          agentNames={agentNames}
           now={now}
           selectedGroup={selectedGroup}
           stackChoices={stackChoices}
@@ -3168,6 +3174,7 @@ function TaskListFold({
 function TaskListPane({
   rail,
   rows,
+  agentNames,
   now,
   selectedGroup,
   stackChoices,
@@ -3244,6 +3251,11 @@ function TaskListPane({
           tone={groupTone(group, now)}
           taskDurationMs={group.taskDurationMs}
           cause={failureCause(group)}
+          agent={
+            parent === null
+              ? (agentNames?.get(group.root.agentId ?? "") ?? null)
+              : null
+          }
           age={rail ? "" : formatAge(group.root.startTimeMs, now)}
           isSubagent={parent !== null}
           subagentNames={group.subagents
@@ -3279,6 +3291,7 @@ const TaskListRow = memo(function TaskListRow({
   tone,
   taskDurationMs,
   cause,
+  agent,
   age,
   isSubagent,
   subagentNames,
@@ -3334,9 +3347,9 @@ const TaskListRow = memo(function TaskListRow({
         <span className="min-w-0 flex-1 truncate">{request}</span>
         {!rail && (
           <>
-            {!isSubagent && root.agentId && (
+            {agent && (
               <span className="max-w-24 shrink-0 truncate text-muted-foreground">
-                {root.agentId}
+                {agent}
               </span>
             )}
             <span

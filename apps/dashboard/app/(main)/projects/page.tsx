@@ -10,12 +10,15 @@ import { EmptyState } from "@/app/components/EmptyState";
 import { LazyCreateProjectDialog } from "@/app/components/LazyCreateProjectDialog";
 import { ListTitle } from "@/app/components/ListTitle";
 import { ProjectRow } from "@/app/components/ProjectRow";
+import type { RunHour } from "@/app/components/RunStrip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import { useNow } from "@/app/hooks/useNow";
+import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { useRunWindow } from "@/app/hooks/useRunWindow";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
 import { formatAge } from "@/app/lib/formatTime";
 import { applyProjectRename } from "@/app/lib/projectOptimistic";
@@ -28,6 +31,7 @@ import { useState } from "react";
 const NO_FIELDS: readonly never[] = [];
 const NO_PROJECTS: Doc<"projects">[] = [];
 const NO_STAGES: readonly never[] = [];
+const NO_RUNS: readonly never[] = [];
 
 export default function ProjectsPage(): React.JSX.Element {
   const { canWrite } = useOrgRole();
@@ -36,6 +40,11 @@ export default function ProjectsPage(): React.JSX.Element {
     api.dashboardReads.projects,
     signedIn ? {} : "skip",
   ) as Doc<"projects">[] | undefined;
+  const runsSince = useRunWindow();
+  const projectRuns = useOptionalQuery(
+    api.logs.fetchProjectRuns,
+    signedIn ? { since: runsSince } : "skip",
+  );
   const rename = useMutation(api.project.update).withOptimisticUpdate(
     applyProjectRename,
   );
@@ -93,6 +102,7 @@ export default function ProjectsPage(): React.JSX.Element {
             <tr>
               <DataTableHead>Project</DataTableHead>
               <DataTableHead>Open a stage</DataTableHead>
+              <DataTableHead>Runs, 24h</DataTableHead>
               <DataTableHead align="right">Updated</DataTableHead>
             </tr>
           </DataTableHeader>
@@ -101,6 +111,11 @@ export default function ProjectsPage(): React.JSX.Element {
               <LiveProjectRow
                 key={project._id}
                 project={project}
+                runs={
+                  projectRuns?.find((runs) => runs.projectId === project._id)
+                    ?.hours ?? NO_RUNS
+                }
+                runsSince={runsSince}
                 updated={formatAge(project.updatedAt, now)}
                 canWrite={canWrite}
                 onRename={(name) =>
@@ -120,11 +135,15 @@ export default function ProjectsPage(): React.JSX.Element {
 // The stage list is the same query the project's own pages read, so opening one finds it loaded.
 function LiveProjectRow({
   project,
+  runs,
+  runsSince,
   updated,
   canWrite,
   onRename,
 }: {
   project: Doc<"projects">;
+  runs: readonly RunHour[];
+  runsSince: number;
   updated: string;
   canWrite: boolean;
   onRename: (name: string) => Promise<unknown>;
@@ -139,6 +158,8 @@ function LiveProjectRow({
       description={project.description}
       href={`/${project._id}`}
       stages={stages ?? NO_STAGES}
+      runs={runs}
+      runsSince={runsSince}
       updated={updated}
       canWrite={canWrite}
       onRename={onRename}

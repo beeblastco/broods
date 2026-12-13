@@ -32,7 +32,9 @@ import { useProposedNodes } from "@/app/components/copilot/CopilotProvider";
 import { DockApplyBar } from "@/app/components/copilot/DockApplyBar";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
 import { useLatestRef } from "@/app/hooks/useLatestRef";
+import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { useRunWindow } from "@/app/hooks/useRunWindow";
 import { InfraAnalysisProvider } from "@/app/components/canvas/InfraAnalysisContext";
 import { MountEdge } from "@/app/components/canvas/MountEdge";
 import {
@@ -248,6 +250,8 @@ type StageData = {
   agentBadges:
     | FunctionReturnType<typeof api.agent.config.canvasBadges>
     | undefined;
+  agentRuns: FunctionReturnType<typeof api.logs.fetchAgentRuns> | undefined;
+  runsSince: number;
   canvasLayout: FunctionReturnType<typeof api.canvas.getByProject> | undefined;
   mcpServers: FunctionReturnType<typeof api.mcp.listByStage> | undefined;
   machineConnections:
@@ -263,6 +267,11 @@ export function Canvas({
   const { stageId, stageArgs } = useStage();
   const canvasLayout = useQuery(api.canvas.getByProject, stageArgs);
   const agentBadges = useQuery(api.agent.config.canvasBadges, stageArgs);
+  const runsSince = useRunWindow();
+  const agentRuns = useOptionalQuery(
+    api.logs.fetchAgentRuns,
+    stageArgs === "skip" ? "skip" : { ...stageArgs, since: runsSince },
+  );
   const mcpServers = useQuery(api.mcp.listByStage, stageArgs);
   const machineConnections = useQuery(
     api.sandbox.machines.listForActiveOrg,
@@ -277,6 +286,8 @@ export function Canvas({
         key={`${projectId}:${stageId ?? "loading"}`}
         projectId={projectId}
         agentBadges={stageId ? agentBadges : undefined}
+        agentRuns={stageId ? agentRuns : undefined}
+        runsSince={runsSince}
         canvasLayout={stageId ? canvasLayout : undefined}
         mcpServers={stageId ? mcpServers : undefined}
         machineConnections={stageId ? machineConnections : undefined}
@@ -486,12 +497,18 @@ function findNearestAgentNode(
 function CanvasInner({
   projectId,
   agentBadges,
+  agentRuns,
+  runsSince,
   canvasLayout,
   mcpServers,
   machineConnections,
 }: {
   projectId: Id<"projects">;
 } & StageData): React.JSX.Element {
+  const runsByAgent = useMemo(
+    () => new Map((agentRuns ?? []).map((runs) => [runs.agentConfigId, runs])),
+    [agentRuns],
+  );
   const { stageId } = useStage();
   const mcpServersByNode = useMemo(
     () => serversByNode(mcpServers ?? []),
@@ -1534,6 +1551,8 @@ function CanvasInner({
   const framesContext = useMemo(
     () => ({
       agentBadges: agentBadges,
+      agentRuns: runsByAgent,
+      runsSince: runsSince,
       canWrite: canWrite,
       expandedMemberId: expandedMemberId,
       machineConnections: machineConnections,
@@ -1549,6 +1568,8 @@ function CanvasInner({
     }),
     [
       agentBadges,
+      runsByAgent,
+      runsSince,
       canWrite,
       expandedMemberId,
       machineConnections,

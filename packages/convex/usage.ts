@@ -9,6 +9,7 @@ import { principalLinkValidator } from "./model/principal";
 
 const TASK_USAGE_PRUNE_BATCH_SIZE = 100;
 const TASK_USAGE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+const AGENT_RUN_HOURS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const USAGE_BIN_MS = 5 * 60 * 1000;
 
@@ -60,6 +61,28 @@ export const pruneExpiredTaskUsage = internalMutation({
     for (const row of rows) await ctx.db.delete(row._id);
     if (rows.length === TASK_USAGE_PRUNE_BATCH_SIZE) {
       await ctx.scheduler.runAfter(0, internal.usage.pruneExpiredTaskUsage, {});
+    }
+
+    return rows.length;
+  },
+});
+
+export const pruneExpiredAgentRunHours = internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx): Promise<number> => {
+    const cutoff = Date.now() - AGENT_RUN_HOURS_RETENTION_MS;
+    const rows = await ctx.db
+      .query("agentRunHours")
+      .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
+      .take(TASK_USAGE_PRUNE_BATCH_SIZE);
+    for (const row of rows) await ctx.db.delete(row._id);
+    if (rows.length === TASK_USAGE_PRUNE_BATCH_SIZE) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.usage.pruneExpiredAgentRunHours,
+        {},
+      );
     }
 
     return rows.length;
@@ -177,6 +200,8 @@ export const recordTaskUsage = internalMutation({
       });
     }
 
+    await foldAgentRunHour(ctx, args);
+
     // Same transaction as the usage: one mutation per turn. Input and preview stay off it.
     const { eventId, traceId } = taskIdParts(args.taskId);
     await appendAuditEvent(ctx.db, {
@@ -207,6 +232,50 @@ export const recordTaskUsage = internalMutation({
     return null;
   },
 });
+
+async function foldAgentRunHour(
+  ctx: MutationCtx,
+  run: {
+    accountId: Id<"accounts">;
+    endpointId: string;
+    agentId: string;
+    finishedAt: number;
+    status: "completed" | "failed";
+  },
+): Promise<void> {
+  const bucketStart =
+    Math.floor(run.finishedAt / USAGE_GRAIN_MS.hour) * USAGE_GRAIN_MS.hour;
+  const existing = await ctx.db
+    .query("agentRunHours")
+    .withIndex("by_accountId_endpointId_bucketStart_agentId", (q) =>
+      q
+        .eq("accountId", run.accountId)
+        .eq("endpointId", run.endpointId)
+        .eq("bucketStart", bucketStart)
+        .eq("agentId", run.agentId),
+    )
+    .unique();
+  const completed = run.status === "completed" ? 1 : 0;
+  const failed = run.status === "failed" ? 1 : 0;
+
+  if (existing) {
+    await ctx.db.patch(existing._id, {
+      completed: existing.completed + completed,
+      failed: existing.failed + failed,
+      lastFinishedAt: Math.max(existing.lastFinishedAt, run.finishedAt),
+    });
+  } else {
+    await ctx.db.insert("agentRunHours", {
+      accountId: run.accountId,
+      endpointId: run.endpointId,
+      agentId: run.agentId,
+      bucketStart: bucketStart,
+      completed: completed,
+      failed: failed,
+      lastFinishedAt: run.finishedAt,
+    });
+  }
+}
 
 export async function foldRollupBucket(
   ctx: MutationCtx,

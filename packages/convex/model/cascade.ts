@@ -293,6 +293,18 @@ export async function deleteAccountContentsBatch(
     return false;
   }
 
+  const agentRunHours = await ctx.db
+    .query("agentRunHours")
+    .withIndex("by_accountId_endpointId_bucketStart_agentId", (q) =>
+      q.eq("accountId", accountId),
+    )
+    .take(ACCOUNT_DELETE_BATCH_SIZE);
+  if (agentRunHours.length > 0) {
+    for (const hour of agentRunHours) await ctx.db.delete(hour._id);
+
+    return false;
+  }
+
   await ctx.db.delete(accountId);
 
   return true;

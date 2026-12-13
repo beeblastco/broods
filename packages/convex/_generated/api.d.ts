@@ -424,6 +424,7 @@ export declare const api: {
         Record<
           Id<"agentConfigs">,
           {
+            modelId: string | null;
             modelKeyMissing: null | {
               names: Array<string>;
               scope: "account" | "stage";
@@ -1533,6 +1534,18 @@ export declare const api: {
     >;
   };
   logs: {
+    fetchAgentRuns: FunctionReference<
+      "query",
+      "public",
+      { projectId: Id<"projects">; since: number; stageId?: Id<"stages"> },
+      Array<{
+        agentConfigId: Id<"agentConfigs">;
+        agentId: string | null;
+        hours: Array<{ completed: number; failed: number; start: number }>;
+        lastFinishedAt: number | null;
+        name: string;
+      }>
+    >;
     fetchModelRates: FunctionReference<
       "query",
       "public",
@@ -1544,6 +1557,15 @@ export declare const api: {
         modelId: string;
         modelProvider: string;
         output: number;
+      }>
+    >;
+    fetchProjectRuns: FunctionReference<
+      "query",
+      "public",
+      { since: number },
+      Array<{
+        hours: Array<{ completed: number; failed: number; start: number }>;
+        projectId: Id<"projects">;
       }>
     >;
     fetchUsageStats: FunctionReference<
@@ -9171,6 +9193,12 @@ export declare const internal: {
     >;
   };
   usage: {
+    pruneExpiredAgentRunHours: FunctionReference<
+      "mutation",
+      "internal",
+      {},
+      number
+    >;
     pruneExpiredTaskUsage: FunctionReference<
       "mutation",
       "internal",

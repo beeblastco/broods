@@ -15,6 +15,12 @@ import { NAV_ITEMS } from "@/app/lib/navigation";
 import { MonitoringPanel } from "../(main)/[projectId]/dashboard/components/MonitoringPanel";
 import { TracingPanel } from "../(main)/[projectId]/dashboard/components/TracingPanel";
 
+const AGENT_NAMES = new Map([
+  ["agent-1", "support"],
+  ["agent-2", "researcher"],
+  ["agent-3", "triage"],
+]);
+
 export function ObservabilityPageStandIn({
   tab,
 }: {
@@ -53,6 +59,7 @@ export function ObservabilityPageStandIn({
                   projectSlug="gallery"
                   stageSlug="dev"
                   apiKey="gallery-viewing-key"
+                  agentNames={AGENT_NAMES}
                 />
               ) : (
                 <MonitoringPanel

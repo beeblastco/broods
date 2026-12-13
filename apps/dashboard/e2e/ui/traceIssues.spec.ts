@@ -14,6 +14,10 @@ test("a live run shows its failures and retries on the row and the time axis", a
     page.getByText("2 tests failed: coupon applied twice"),
   ).toBeVisible();
   await expect(page.getByText("Retried 1×")).toBeVisible();
+  // The row names the agent; the id a run carries stays off it.
+  const row = page.locator(`#task-${TRACE_ID}`);
+  await expect(row).toContainText("support");
+  await expect(row).not.toContainText("agent-1");
   await expect(page.getByRole("button", { name: "1 failed" })).toBeVisible();
   await expect(page.getByRole("button", { name: "1 retried" })).toBeVisible();
 
@@ -107,6 +111,7 @@ function liveRun(): ObservabilitySpanRow[] {
       name: "agent.task",
       kind: "task",
       status: "running",
+      agentId: "agent-1",
       attributes: { "task.input": "Launch the new pricing page" },
     }),
     span("0000000000000002", {

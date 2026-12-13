@@ -1,6 +1,7 @@
 "use client";
 
 import { DataTableCell, DataTableSub } from "@/app/components/DataTable";
+import { RunStrip, runTotals, type RunHour } from "@/app/components/RunStrip";
 import { StageDot } from "@/app/components/StageDot";
 import { Button } from "@/app/components/ui/button";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
@@ -18,6 +19,8 @@ export function ProjectRow({
   description,
   href,
   stages,
+  runs,
+  runsSince,
   updated,
   canWrite,
   onRename,
@@ -26,6 +29,8 @@ export function ProjectRow({
   description?: string;
   href: string;
   stages: readonly RowStage[];
+  runs: readonly RunHour[];
+  runsSince: number;
   updated: string;
   canWrite: boolean;
   /** Must update optimistically: the field closes before the save lands. */
@@ -105,6 +110,14 @@ export function ProjectRow({
             </Button>
           ))}
         </span>
+      </DataTableCell>
+      <DataTableCell muted className="tabular-nums">
+        {runs.length > 0 && (
+          <span className="flex items-center gap-2">
+            <RunStrip hours={runs} since={runsSince} className="w-24" />
+            {runTotals(runs).runs}
+          </span>
+        )}
       </DataTableCell>
       <DataTableCell muted align="right" className="tabular-nums">
         {updated}
