@@ -1,13 +1,16 @@
 // Convex calls per turn are exact on any machine, so they gate; timings drift, so they warn.
 
 import { appendFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 import { percentile } from "./percentile.ts";
 import {
   assertStep,
   connectMachine,
+  mountsUnder,
   pollUntil,
+  unmountWorkspace,
   type VerifyContext,
 } from "./harness.ts";
 
@@ -15,6 +18,7 @@ const BASELINE_PATH = join(import.meta.dir, "perf-baseline.json");
 const BURST_ROUNDS = 3;
 const BURST_SIZE = 10;
 const ITERATIONS = 20;
+const MACHINE_MOUNTS = join(homedir(), ".broods", "workspaces");
 const QUIET_MS = 150;
 const QUIET_TIMEOUT_MS = 3_000;
 const TIMING_DRIFT_WARN = 1.3;
@@ -36,11 +40,18 @@ export async function runPerf(
   context: VerifyContext,
   options: { record: boolean; tracePath: string },
 ): Promise<boolean> {
+  const mountsBefore = new Set(mountsUnder(MACHINE_MOUNTS));
+  const path = process.env.PATH;
+  // The daemon runs in this process, so its shell finds `byeol` for the exec scenario's mount.
+  process.env.PATH = `${dirname(context.byeol.bin)}:${path}`;
   const machine = await connectMachine(context, {
     computer: false,
     name: `perf-machine-${context.runId}`,
   });
   try {
+    const { workspaceId } = await context.account.createWorkspace({
+      name: `perf-exec-${context.runId}`,
+    });
     const textAgent = await context.account.createAgent({
       name: `perf-text-${context.runId}`,
       config: { ...context.model, agent: { system: "Reply OK." } },
@@ -99,9 +110,20 @@ export async function runPerf(
 
         return performance.now() - startedAt;
       }),
+      await timed("workspace exec", async (index): Promise<number> => {
+        const startedAt = performance.now();
+        const result = await context.account.execWorkspace(
+          workspaceId,
+          `echo ${index} > exec.txt`,
+          { sandbox: machine.sandboxId },
+        );
+        if (!result.ok) failedRuns.push(JSON.stringify(result));
+
+        return performance.now() - startedAt;
+      }),
     ];
     assertStep(
-      "every async run completed",
+      "every async run and workspace exec completed",
       failedRuns.length === 0,
       failedRuns.join("\n"),
     );
@@ -147,7 +169,10 @@ export async function runPerf(
 
     return report(results, options.record);
   } finally {
+    process.env.PATH = path;
     await machine.stop();
+    for (const mount of mountsUnder(MACHINE_MOUNTS))
+      if (!mountsBefore.has(mount)) unmountWorkspace(mount);
   }
 }
 

@@ -376,6 +376,8 @@ broods workspace link <workspace> <path> [--expires <n>d|<n>h] [--inline]
 broods workspace upload-link <workspace> <path> [--expires <n>d|<n>h]
 broods workspace mv <workspace> <path> <new-path>
 broods workspace rm <workspace> <path>...
+broods workspace exec <workspace> [--read-only] [--sandbox <id>] [--timeout <s>] [--changes] -- <command>
+broods workspace exec --mount <path>=<workspace>[:ro]... [--sandbox <id>] -- <command>
 broods workspace checkpoint list <workspace> [--json]
 broods workspace checkpoint create <workspace> [name] [--json]
 broods workspace checkpoint changes <workspace> <name> [--to <name>] [--json]
@@ -391,16 +393,17 @@ broods workspace cat notes docs/hello.txt
 curl "$(broods workspace link notes docs/hello.txt --output text)"
 ```
 
-| Verb          | What it does                                                                                                                                                                 |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, where an operator can bring them back. `--purge` deletes them now                                             |
-| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                 |
-| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                  |
-| `cat`         | Writes the file's bytes to stdout                                                                                                                                            |
-| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file |
-| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                |
-| `rm`          | Deletes each path given and says which were missing                                                                                                                          |
-| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                |
+| Verb          | What it does                                                                                                                                                                  |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, where an operator can bring them back. `--purge` deletes them now                                              |
+| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                  |
+| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                   |
+| `cat`         | Writes the file's bytes to stdout                                                                                                                                             |
+| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file  |
+| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                 |
+| `rm`          | Deletes each path given and says which were missing                                                                                                                           |
+| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                 |
+| `exec`        | Runs a bash command on a fresh sandbox with the workspace as its working directory, or with each `--mount` at its path, and exits with its code. Quote a pipeline as one word |
 
 - `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
 - `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.

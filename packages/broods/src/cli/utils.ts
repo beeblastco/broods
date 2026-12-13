@@ -57,6 +57,7 @@ const VALUE_OPTIONS = new Set([
   "--level",
   "--limit",
   "--mcp",
+  "--mount",
   "--name",
   "--output",
   "--project",
@@ -64,6 +65,7 @@ const VALUE_OPTIONS = new Set([
   "--region",
   "--sandbox",
   "--sso-url",
+  "--timeout",
   "--to",
   "-n",
 ]);

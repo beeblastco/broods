@@ -50,6 +50,8 @@ export type { ApiPolicyAction };
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
 const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+// The longest default command timeout of any provider; the server answers for a shorter one.
+const EXEC_DEFAULT_SECONDS = 300;
 
 type FileBody = NonNullable<RequestInit["body"]>;
 
@@ -166,6 +168,39 @@ export interface WorkspaceDeleteResult {
   path: string;
   deleted: boolean;
   error?: string;
+}
+
+export interface WorkspaceExecMount {
+  workspace: string;
+  /** Mounted read-only: a write fails with EROFS. */
+  readOnly?: boolean;
+}
+
+export interface WorkspaceExecOptions {
+  /** A sandbox config id to run on; by default the deployment's own provider, egress denied. */
+  sandbox?: string;
+  timeoutSeconds?: number;
+  outputLimitBytes?: number;
+  /** Narrows the sandbox's egress for this call; it can never open more than the config. */
+  network?: {
+    mode: "allow-all" | "deny-all" | "restricted";
+    allowDomains?: string[];
+    allowCidrs?: string[];
+  };
+  /** Lists the files the command created or changed, up to 200. */
+  listChanges?: boolean;
+}
+
+export interface WorkspaceExecResult {
+  ok: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  truncated: boolean;
+  provider: string;
+  changedPaths?: string[];
+  timing: { totalMs: number; mountMs?: number; commandMs?: number };
 }
 
 export interface WorkspaceCheckpoint {
@@ -1555,6 +1590,41 @@ export class BroodsAccountClient {
   }
 
   /**
+   * Runs one command on a fresh sandbox with the workspace mounted as its working directory.
+   * Its writes are saved before this returns, so the next call reads them.
+   */
+  async execWorkspace(
+    workspaceId: string,
+    command: string,
+    options: WorkspaceExecOptions & { readOnly?: boolean } = {},
+  ): Promise<WorkspaceExecResult> {
+    const { readOnly, ...rest } = options;
+
+    return await this.postExec({
+      command: command,
+      workspace: workspaceId,
+      ...(readOnly ? { readOnly: true } : {}),
+      ...rest,
+    });
+  }
+
+  /**
+   * `execWorkspace` with several workspaces, each mounted at its key under the working
+   * directory. Every one mounts or none do.
+   */
+  async execWorkspaces(
+    command: string,
+    workspaces: Record<string, string | WorkspaceExecMount>,
+    options: WorkspaceExecOptions = {},
+  ): Promise<WorkspaceExecResult> {
+    return await this.postExec({
+      command: command,
+      workspaces: workspaces,
+      ...options,
+    });
+  }
+
+  /**
    * A link to one file that anyone holding it can download, Range included, until it expires
    * (default a day, at most 30). `inline` shows it in the browser, sandboxed. Null when the
    * workspace or file does not exist.
@@ -2358,6 +2428,42 @@ export class BroodsAccountClient {
       throw new BroodsAccountApiError("POST", path, 404, "Sandbox not found");
 
     return result;
+  }
+
+  // Waits past the command's own timeout: the default request timeout would cut a long command.
+  private async postExec(
+    body: WorkspaceExecOptions & {
+      command: string;
+      workspace?: string;
+      readOnly?: boolean;
+      workspaces?: Record<string, string | WorkspaceExecMount>;
+    },
+  ): Promise<WorkspaceExecResult> {
+    const response = await sendWithRetry(
+      this.fetchImpl,
+      `${this.baseUrl}/v1/exec`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.bearerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      },
+      {
+        ...this.transport,
+        timeoutMs: ((body.timeoutSeconds ?? EXEC_DEFAULT_SECONDS) + 120) * 1000,
+      },
+    );
+    if (!response.ok)
+      throw new BroodsAccountApiError(
+        "POST",
+        "/v1/exec",
+        response.status,
+        await response.text(),
+      );
+
+    return (await response.json()) as WorkspaceExecResult;
   }
 
   private async request<T>(

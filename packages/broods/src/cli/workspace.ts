@@ -3,12 +3,17 @@ import { basename } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
-import type { BroodsAccountClient } from "../account.ts";
+import type {
+  BroodsAccountClient,
+  WorkspaceExecMount,
+  WorkspaceExecResult,
+} from "../account.ts";
 import { accountClient, expirySeconds } from "./account.ts";
 import {
   GLOBAL_OPTIONS,
   hasFlag,
   optionValue,
+  optionValues,
   pickId,
   confirmed,
   printResult,
@@ -33,6 +38,7 @@ export const WORKSPACE_VERBS = [
   "rm",
   "checkpoint",
   "fork",
+  "exec",
 ] as const;
 export const WORKSPACE_HELP = `Usage: broods workspace <verb> [workspace] [args]
 
@@ -57,6 +63,14 @@ Files:
   mv <workspace> <path> <new-path>       Rename a file or folder
   rm <workspace> <path>...               Delete files or folders
 
+Run:
+  exec <workspace> -- <command>          Run a bash command on a fresh sandbox standing in the workspace;
+                                         its writes are saved before it returns. Prints the command's
+                                         own output and exits with its code
+  exec --mount <path>=<workspace>[:ro]... -- <command>
+                                         The same with several workspaces, each at <path>; all mount or
+                                         none do, and :ro ones refuse writes
+
 Checkpoints:
   checkpoint list <workspace>            Checkpoints, newest first, and how many mounts write now
   checkpoint create <workspace> [name]   Checkpoint the files now (default name checkpoint-<UTC time>)
@@ -76,6 +90,10 @@ Options:
   --inline              With link: the browser shows the file instead of saving it
   --to <name>           With checkpoint changes: up to this checkpoint instead of now
   --purge               With delete: delete the files now instead of the 7-day trash
+  --read-only           With exec: mount the workspace read-only
+  --sandbox <id>        With exec: run on this sandbox config (default: the deployment's own, no network)
+  --timeout <seconds>   With exec: the command's timeout
+  --changes             With exec: list the files the command created or changed
   --yes                 Skip the delete, restore and checkpoint delete confirmation
 
 ${GLOBAL_OPTIONS}`;
@@ -91,6 +109,8 @@ export async function workspaceCommand(args: string[]): Promise<void> {
       return await listWorkspaces(args);
     case "create":
       return await createWorkspace(args, needle);
+    case "exec":
+      return await execCommand(args);
     case undefined:
       console.log(WORKSPACE_HELP);
 
@@ -303,6 +323,59 @@ async function deleteWorkspace(
 }
 
 // An id, or a name only one of the account's workspaces has.
+// `--` ends the options; the rest is the command. Output goes to stdout as the command wrote it.
+async function execCommand(args: string[]): Promise<void> {
+  const dash = args.indexOf("--");
+  if (dash < 0 || dash === args.length - 1)
+    throw new Error(`Missing -- <command>.\n\n${WORKSPACE_HELP}`);
+  const own = args.slice(0, dash);
+  const command = args.slice(dash + 1).join(" ");
+  const [, needle] = positionalArgs(own);
+  const mounts = optionValues(own, "--mount");
+  if ((needle === undefined) === (mounts.length === 0))
+    throw new Error(
+      `Give <workspace> or --mount, one of them.\n\n${WORKSPACE_HELP}`,
+    );
+  const client = await accountClient(own);
+  const timeout = optionValue(own, "--timeout");
+  const options = {
+    ...(optionValue(own, "--sandbox")
+      ? { sandbox: optionValue(own, "--sandbox") }
+      : {}),
+    ...(timeout ? { timeoutSeconds: Number(timeout) } : {}),
+    listChanges: hasFlag(own, "--changes"),
+  };
+  let result: WorkspaceExecResult;
+  if (needle) {
+    result = await client.execWorkspace(
+      await findWorkspaceId(client, needle),
+      command,
+      { ...options, readOnly: hasFlag(own, "--read-only") },
+    );
+  } else {
+    const workspaces: Record<string, WorkspaceExecMount> = {};
+    for (const mount of mounts) {
+      const match = /^([^=]+)=(.+?)(:ro)?$/.exec(mount);
+      if (!match?.[1] || !match[2])
+        throw new Error(`--mount takes <path>=<workspace>[:ro], not ${mount}`);
+      workspaces[match[1]] = {
+        workspace: await findWorkspaceId(client, match[2]),
+        readOnly: match[3] !== undefined,
+      };
+    }
+    result = await client.execWorkspaces(command, workspaces, options);
+  }
+  if (hasFlag(own, "--json") || optionValue(own, "--output") === "json") {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    for (const path of result.changedPaths ?? [])
+      process.stderr.write(`changed: ${path}\n`);
+  }
+  process.exitCode = result.exitCode ?? 1;
+}
+
 async function findWorkspaceId(
   client: BroodsAccountClient,
   needle: string,

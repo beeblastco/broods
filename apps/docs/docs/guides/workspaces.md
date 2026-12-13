@@ -292,6 +292,28 @@ It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to th
 
 `GET /v1/workspaces/{id}` (`broods workspace get`, the SDK's `getWorkspace`, MCP `get-resource`) carries the disk now: its bytes and entries, how many mounts write it, whether every change is in the store, and for your own bucket how many changes it does not hold yet. `GET /v1/usage?workspaceId={id}&range=30d` (`broods workspace usage`, `readWorkspaceUsage`, MCP `read-usage`) answers its size at each daily storage snapshot.
 
+## Run a command on a workspace
+
+`POST /v1/exec` runs one bash command on a sandbox made for that call, with workspaces mounted, then throws the sandbox away. Only what the command writes to a workspace lasts, and it is saved before the call answers, so the next call reads it at once. Calls run in parallel on the same workspace.
+
+```bash
+broods workspace exec notes -- 'wc -l docs/*.txt'
+broods workspace exec --mount out=notes --mount ref=handbook:ro -- 'cp ref/policy.md out/'
+```
+
+| Interface | Workspace exec                            |
+| --------- | ----------------------------------------- |
+| SDK       | `execWorkspace`, `execWorkspaces`         |
+| CLI       | `broods workspace exec`                   |
+| MCP       | the `workspace-exec` tool of `broods mcp` |
+
+- One workspace is the working directory. Several each mount at their own path under it; all mount or none do.
+- A read-only workspace (`:ro`, `readOnly`) answers `EROFS` to a write. Byeol refuses it, not the sandbox.
+- Several workspaces, or a read-only one, mount on a `machine` sandbox, or on another provider whose sandbox config allows all egress. One writable workspace mounts on any provider that holds workspaces.
+- `--sandbox` (`sandbox`) picks the sandbox config that runs it, so its size, image and network apply. Without it, the deployment's default provider runs it with no network. `network` per call can only narrow what the config allows.
+- The answer has `exitCode`, `stdout`, `stderr` and `timing` (`mountMs`, `commandMs`, `totalMs`); `--changes` (`listChanges`) adds the files the command created or changed, up to 200.
+- A save that fails makes the exit code non-zero and says so in `stderr`.
+
 ## Checkpoints
 
 A checkpoint keeps the workspace's files as they are, so you can see what changed since and put them back. Take one before you let agents loose on a big change.

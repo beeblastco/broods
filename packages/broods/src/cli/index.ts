@@ -568,12 +568,16 @@ ${GLOBAL_OPTIONS}`,
 
 async function main(): Promise<void> {
   assertSupportedRuntime();
-  const argv = process.argv.slice(2);
+  const all = process.argv.slice(2);
+  // After `--` comes a command to run elsewhere (`workspace exec`); none of it is ours.
+  const end = all.includes("--") ? all.indexOf("--") : all.length;
+  const argv = all.slice(0, end);
   if (argv.includes("--quiet")) silenceNotices();
   if (argv.includes("--verbose")) traceRequests();
-  const [command, ...args] = argv.filter(
-    (arg): boolean => !GLOBAL_FLAGS.has(arg),
-  );
+  const [command, ...args] = [
+    ...argv.filter((arg): boolean => !GLOBAL_FLAGS.has(arg)),
+    ...all.slice(end),
+  ];
 
   switch (command) {
     case undefined:
@@ -592,7 +596,8 @@ async function main(): Promise<void> {
   assertNoPreRenameConfig(command, args);
 
   const help = COMMAND_HELP[command];
-  if (help && (hasFlag(args, "--help") || hasFlag(args, "-h"))) {
+  const own = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+  if (help && (hasFlag(own, "--help") || hasFlag(own, "-h"))) {
     console.log(renderCommandHelp(command, args));
 
     return;

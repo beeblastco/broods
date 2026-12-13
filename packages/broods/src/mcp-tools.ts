@@ -695,6 +695,58 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
+    "workspace-exec",
+    {
+      description:
+        "Run one bash command on a fresh sandbox with workspaces mounted, then throw the sandbox away; only workspace writes last, saved before it answers. workspaceId mounts one as the working directory (readOnly to refuse writes), or workspaces maps a relative path to a workspace id or {workspace, readOnly}: all mount or none do. sandbox picks a sandbox config (default: the deployment's own, no network); network only narrows its egress. listChanges returns the files it created or changed. Answers exitCode, stdout, stderr and timing.",
+      inputSchema: {
+        command: z.string().min(1).max(20_000),
+        workspaceId: z.string().min(1).optional(),
+        readOnly: z.boolean().optional(),
+        workspaces: z
+          .record(
+            z.string(),
+            z.union([
+              z.string().min(1),
+              z.object({
+                workspace: z.string().min(1),
+                readOnly: z.boolean().optional(),
+              }),
+            ]),
+          )
+          .optional(),
+        sandbox: z.string().min(1).optional(),
+        timeoutSeconds: z.number().int().positive().optional(),
+        network: z
+          .object({
+            mode: z.enum(["allow-all", "deny-all", "restricted"]),
+            allowDomains: z.array(z.string()).optional(),
+            allowCidrs: z.array(z.string()).optional(),
+          })
+          .optional(),
+        listChanges: z.boolean().optional(),
+      },
+    },
+    async ({
+      command,
+      workspaceId,
+      readOnly,
+      workspaces,
+      ...options
+    }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        if (workspaceId)
+          return await client.execWorkspace(workspaceId, command, {
+            ...options,
+            ...(readOnly ? { readOnly: true } : {}),
+          });
+        if (!workspaces) throw new Error("Give workspaceId or workspaces");
+
+        return await client.execWorkspaces(command, workspaces, options);
+      }),
+  );
+
+  server.registerTool(
     "workspace-files",
     {
       description:

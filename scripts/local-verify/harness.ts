@@ -488,6 +488,14 @@ export function startedChildLog(
   );
 }
 
+/** FUSE and other mounts under `root`, as `mount` lists them. */
+export function mountsUnder(root: string): string[] {
+  return spawnSync("mount", [], { encoding: "utf8" })
+    .stdout.split("\n")
+    .map((line) => line.split(" on ")[1]?.split(" type ")[0] ?? "")
+    .filter((mount) => mount.startsWith(`${root}/`));
+}
+
 // Waits for the mount's daemon to exit before deleting its folder and files, so a late cache
 // write does not leave them behind. Never deletes under a live mount.
 export function unmountWorkspace(mountPath: string): void {

@@ -172,6 +172,11 @@ describe("createRoute", () => {
 
           return new Response("media");
         },
+        handleWorkspaceExecRequest: async () => {
+          calls.push("exec");
+
+          return new Response("exec");
+        },
         handleWorkspaceFilesRequest: async (request) => {
           calls.push(`files ${await request.text()}`);
 
@@ -186,6 +191,7 @@ describe("createRoute", () => {
         readiness: async () => ({ convex: "ok" }),
         routesToByeolFiles: () => false,
         routesToMedia: () => false,
+        routesToWorkspaceExec: () => false,
         routesToWorkspaceFiles: () => false,
         ...overrides,
       },

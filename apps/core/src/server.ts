@@ -58,6 +58,7 @@ type BufferedBody =
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
   handleByeolFilesRequest: (request: Request) => Promise<Response>;
+  handleWorkspaceExecRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
   harnessHandler: (
@@ -66,6 +67,7 @@ export interface CoreRouteHandlers {
   ) => Promise<Response>;
   readiness: () => Promise<Checks>;
   routesToByeolFiles: (pathname: string) => boolean;
+  routesToWorkspaceExec: (pathname: string) => boolean;
   routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
 }
@@ -104,6 +106,12 @@ export function createRoute(
 
       return withRequestId(
         response,
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToWorkspaceExec(url.pathname)) {
+      return withRequestId(
+        await handlers.handleWorkspaceExecRequest(request),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -271,6 +279,8 @@ if (import.meta.main) {
     await import("./byeol-files.ts");
   const { handleWorkspaceFilesRequest, routesToWorkspaceFiles } =
     await import("./workspace-files.ts");
+  const { handleWorkspaceExecRequest, routesToWorkspaceExec } =
+    await import("./workspace-exec.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
   const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
@@ -303,11 +313,13 @@ if (import.meta.main) {
       accountHandler: accountHandler,
       handleByeolFilesRequest: handleByeolFilesRequest,
       handleMediaRequest: handleMediaRequest,
+      handleWorkspaceExecRequest: handleWorkspaceExecRequest,
       handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
       readiness: coreReadiness,
       routesToByeolFiles: routesToByeolFiles,
       routesToMedia: routesToMedia,
+      routesToWorkspaceExec: routesToWorkspaceExec,
       routesToWorkspaceFiles: routesToWorkspaceFiles,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),

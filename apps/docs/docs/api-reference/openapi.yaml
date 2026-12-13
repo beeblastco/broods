@@ -3467,6 +3467,117 @@ paths:
             description: "Neither `path` nor `paths`, or more than 2,000 paths",
           }
 
+  /v1/exec:
+    post:
+      tags: [Workspaces]
+      summary: Run one command on a fresh sandbox with workspaces mounted
+      description: |
+        Runs `command` with bash on a sandbox made for this call and thrown away after it. Only what the command writes to a mounted workspace lasts, and those writes are saved before the answer returns, so the next call reads them. A save that fails makes `exitCode` non-zero and says so in `stderr`.
+
+        `workspace` mounts one workspace as the working directory. `workspaces` mounts several, each at its key under the working directory; every one mounts or none do, and a missing one answers 404 with nothing mounted. A read-only workspace answers `EROFS` to any write. Several workspaces, or a read-only one, mount on a `machine` sandbox, or on another provider whose sandbox config allows all egress; one writable workspace mounts on any provider that holds workspaces.
+
+        `sandbox` names a sandbox config whose provider, size, image and network run the command; without it the deployment's default provider runs it with egress denied. `network` may only narrow the config's egress. A scoped key or role session needs `workspaces:write` on each writable workspace, `workspaces:read` on each read-only one, and `sandboxes:write` on the named sandbox.
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command]
+              properties:
+                command: { type: string, maxLength: 20000 }
+                workspace:
+                  {
+                    type: string,
+                    description: "A workspace id, mounted as the working directory. Not with `workspaces`.",
+                  }
+                readOnly:
+                  {
+                    type: boolean,
+                    description: "With `workspace`: mount it read-only.",
+                  }
+                workspaces:
+                  type: object
+                  description: "Relative mount path to a workspace id, or to `{ workspace, readOnly }`. At most 8, and no path inside another."
+                  additionalProperties:
+                    oneOf:
+                      - { type: string }
+                      - type: object
+                        required: [workspace]
+                        properties:
+                          workspace: { type: string }
+                          readOnly: { type: boolean }
+                sandbox:
+                  {
+                    type: string,
+                    description: "A sandbox config id. Default: the deployment's own provider, egress denied.",
+                  }
+                timeoutSeconds:
+                  {
+                    type: integer,
+                    minimum: 1,
+                    description: "The command's own timeout. Defaults to the sandbox config's `timeout`; a value above the provider's cap uses the cap.",
+                  }
+                outputLimitBytes: { type: integer, minimum: 1 }
+                network:
+                  type: object
+                  description: "This call's egress. `deny-all` always; `restricted` only within what the config allows."
+                  required: [mode]
+                  properties:
+                    mode:
+                      { type: string, enum: [allow-all, deny-all, restricted] }
+                    allowDomains: { type: array, items: { type: string } }
+                    allowCidrs: { type: array, items: { type: string } }
+                listChanges:
+                  {
+                    type: boolean,
+                    description: "Answer `changedPaths`: files the command created or changed, up to 200.",
+                  }
+      responses:
+        "200":
+          description: The command ran; `ok` is false when it exited non-zero
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  exitCode: { type: [integer, "null"] }
+                  stdout: { type: string }
+                  stderr: { type: string }
+                  timedOut: { type: boolean }
+                  truncated: { type: boolean }
+                  provider: { type: string }
+                  changedPaths:
+                    {
+                      type: array,
+                      items: { type: string },
+                      description: "With `listChanges`: paths relative to the working directory.",
+                    }
+                  timing:
+                    type: object
+                    properties:
+                      totalMs: { type: number }
+                      mountMs: { type: number }
+                      commandMs: { type: number }
+        "400":
+          {
+            description: "The body is invalid, or the sandbox cannot mount these workspaces",
+          }
+        "402":
+          {
+            description: "The account has reached one of its monthly resource caps (`budget_exhausted`).",
+          }
+        "403":
+          {
+            description: "A role may not use a workspace or the sandbox, or `network` widens the config's egress",
+          }
+        "404":
+          {
+            description: "A workspace or the sandbox config does not exist; nothing was mounted",
+          }
+
   /v1/workspaces/{workspaceId}/file:
     parameters:
       - {
