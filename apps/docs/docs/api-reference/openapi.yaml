@@ -3904,6 +3904,7 @@ paths:
               schema:
                 oneOf:
                   - type: object
+                    required: [range, startTimeMs, endTimeMs, totals]
                     properties:
                       range: { type: string }
                       startTimeMs: { type: integer }

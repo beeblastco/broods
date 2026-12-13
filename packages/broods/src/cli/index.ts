@@ -3291,7 +3291,9 @@ async function resourceUsage(args: string[]): Promise<void> {
       "ingress",
     ],
     ...result.rows.map((row): string[] => [
-      row.agent?.name ?? "-",
+      row.agent
+        ? `${row.agent.name}${row.agent.deleted ? " (deleted)" : ""}`
+        : "-",
       row.service
         ? `${row.service.kind} ${row.service.name}${row.service.deleted ? " (deleted)" : ""}${row.shared ? " (shared)" : ""}`
         : row.agent

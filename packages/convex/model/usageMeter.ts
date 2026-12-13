@@ -247,7 +247,7 @@ export async function addSourceUsage(
   }
   const agent = origin.agent ? await ctx.db.get(origin.agent) : null;
   const serviceName = origin.service
-    ? await serviceNameOf(ctx, origin.service)
+    ? ((await serviceOf(ctx, origin.service))?.name ?? null)
     : null;
   await ctx.db.insert("usageSourceDays", {
     accountId: accountId,
@@ -794,13 +794,17 @@ export function toAmounts(
   };
 }
 
-export async function serviceNameOf(
+/** Null once the row is gone. An MCP server is kept as a tombstone, so it reads as deleted. */
+export async function serviceOf(
   ctx: QueryCtx,
   service: NonNullable<UsageOrigin["service"]>,
-): Promise<string | null> {
+): Promise<{ name: string; deleted: boolean } | null> {
   const id = ctx.db.normalizeId(SERVICE_TABLES[service.kind], service.id);
+  const doc = id ? await ctx.db.get(id) : null;
 
-  return id ? ((await ctx.db.get(id))?.name ?? null) : null;
+  return doc
+    ? { name: doc.name, deleted: "status" in doc && doc.status === "deleted" }
+    : null;
 }
 
 function hasUsage(usage: Partial<UsageQuantities>): boolean {
