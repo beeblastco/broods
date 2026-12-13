@@ -1,5 +1,6 @@
 "use client";
 
+import { Private } from "@/app/components/Private";
 import { ChatGPTLogo } from "@/app/components/ChatGPTLogo";
 import { CopyRow } from "@/app/components/CopyButton";
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
@@ -118,9 +119,16 @@ export function ConnectionsView({
                   {meta.label}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">
-                  {connection
-                    ? `Signed in as ${connection.email ?? connection.clientId}`
-                    : meta.description}
+                  {connection ? (
+                    <>
+                      Signed in as{" "}
+                      <Private>
+                        {connection.email ?? connection.clientId}
+                      </Private>
+                    </>
+                  ) : (
+                    meta.description
+                  )}
                 </p>
               </div>
               {/* Nothing while loading, so a connected type never flashes Connect. */}

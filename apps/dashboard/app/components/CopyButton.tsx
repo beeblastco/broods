@@ -24,6 +24,8 @@ interface RowProps {
   value: string;
   /** Sets the display (`flex`, `grid …`) and padding; the row has none of its own. */
   className: string;
+  // A private value: no tooltip spells it out, since streamer mode blurs only the row text.
+  hideValue?: true;
   children: ReactNode;
 }
 
@@ -98,6 +100,7 @@ export function CopyTextButton({
 export function CopyRow({
   value,
   className,
+  hideValue,
   children,
 }: RowProps): React.JSX.Element {
   const { copied, failed, copy } = useCopied(value);
@@ -106,7 +109,7 @@ export function CopyRow({
     <>
       <button
         type="button"
-        title={failed ? REFUSED : value}
+        title={failed ? REFUSED : hideValue ? undefined : value}
         onClick={copy}
         className={cn(
           "group/copy min-w-0 max-w-full cursor-pointer items-center gap-2 rounded text-left transition-colors hover:bg-accent/40",
