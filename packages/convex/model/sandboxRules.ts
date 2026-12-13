@@ -71,6 +71,12 @@ const PROVIDER_MAX_IDLE_TIMEOUT_SECONDS: Partial<
 };
 // Must match MAX_TIMEOUT_MS in apps/cloudflare-worker/src/limits.ts.
 export const WORKER_MAX_TIMEOUT_SECONDS = 60;
+export const MAX_SANDBOX_LABELS = 32;
+export const MAX_SANDBOX_LABEL_VALUE_BYTES = 256;
+// A new name through the API; names stored before this rule stay as they are.
+export const SANDBOX_NAME = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
+// No dot: a list filter reads a label as the field path `labels.<key>`.
+export const SANDBOX_LABEL_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 const PLATFORM_OPTION_KEYS: ReadonlySet<string> = new Set([
   "reservationKey",
   "workspaceRoot",
@@ -107,6 +113,16 @@ const HOOK_LIST = wholeValue(
   z.array(nonEmptyString).check(z.minLength(1)),
   "must be a non-empty array of non-empty strings",
 );
+const SANDBOX_CREATE_INPUT = z.extend(resourceCreateInput, {
+  name: z.optional(nonEmptyString),
+  labels: z.optional(stringRecord("labels must map label keys to strings")),
+});
+const SANDBOX_UPDATE_INPUT = z.extend(resourceUpdateInput, {
+  labels: z.optional(
+    z.nullable(stringRecord("labels must map label keys to strings")),
+  ),
+});
+
 const SANDBOX_CONFIG_INPUT = z.looseObject({
   provider: z.optional(z.enum(SANDBOX_PROVIDERS)),
   fallbackProvider: z.optional(z.enum(SANDBOX_PROVIDERS)),
@@ -186,6 +202,13 @@ export interface SandboxConfig {
   outputLimitBytes?: number;
   envVars?: Record<string, undefined | string>;
   options?: Record<string, unknown>;
+}
+
+/** `GET /v1/sandboxes` filters; a sandbox must match every one given. */
+export interface SandboxListFilter {
+  name?: string;
+  namePrefix?: string;
+  labels?: Record<string, string>;
 }
 
 export interface WorkspaceSandboxLimits {
@@ -284,13 +307,18 @@ export function normalizeSandboxConfig(
   );
 }
 
+/** A create body. Without a name the sandbox gets a generated one, `sandbox-<8 letters>`. */
 export function normalizeCreateSandboxConfigInput(value: unknown): {
   name: string;
   description?: string;
+  labels?: Record<string, string>;
   config: SandboxConfig;
 } {
-  const input = parseInput(resourceCreateInput, value, "");
-  const name = input.name.trim();
+  const input = parseInput(SANDBOX_CREATE_INPUT, value, "");
+  const name =
+    input.name === undefined
+      ? generatedSandboxName()
+      : sandboxName(input.name.trim());
   const description = input.description?.trim() || undefined;
   const config = normalizeSandboxConfig(input.config);
   assertOperatorSandboxSize(config.size);
@@ -298,8 +326,68 @@ export function normalizeCreateSandboxConfigInput(value: unknown): {
   return {
     name: name,
     ...(description ? { description: description } : {}),
+    ...(input.labels ? { labels: normalizeSandboxLabels(input.labels) } : {}),
     config: config,
   };
+}
+
+export function generatedSandboxName(): string {
+  const letters = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+
+  return `sandbox-${Array.from(bytes, (byte): string => letters[byte % letters.length]!).join("")}`;
+}
+
+export function normalizeSandboxLabels(
+  labels: Record<string, string>,
+): Record<string, string> {
+  const entries = Object.entries(labels);
+  if (entries.length > MAX_SANDBOX_LABELS)
+    throw new ClientError(
+      `A sandbox has at most ${MAX_SANDBOX_LABELS} labels, not ${entries.length}`,
+    );
+  for (const [key, value] of entries) {
+    if (!SANDBOX_LABEL_KEY.test(key))
+      throw new ClientError(
+        `Label key "${key}" must be 1 to 63 of A-Z, a-z, 0-9, _ and -, starting with a letter or digit`,
+      );
+    if (new TextEncoder().encode(value).length > MAX_SANDBOX_LABEL_VALUE_BYTES)
+      throw new ClientError(
+        `Label "${key}" is over ${MAX_SANDBOX_LABEL_VALUE_BYTES} bytes`,
+      );
+  }
+
+  return labels;
+}
+
+/** `?name=`, `?namePrefix=` and each `?label=key=value` of a list request. */
+export function parseSandboxListFilter(
+  params: URLSearchParams,
+): SandboxListFilter {
+  const name = params.get("name") ?? undefined;
+  const namePrefix = params.get("namePrefix") ?? undefined;
+  const labels: Record<string, string> = {};
+  for (const pair of params.getAll("label")) {
+    const at = pair.indexOf("=");
+    if (at < 1) throw new ClientError("label must be key=value");
+    labels[pair.slice(0, at)] = pair.slice(at + 1);
+  }
+  if (Object.keys(labels).length > 0) normalizeSandboxLabels(labels);
+
+  return {
+    ...(name ? { name: name } : {}),
+    ...(namePrefix ? { namePrefix: namePrefix } : {}),
+    ...(Object.keys(labels).length > 0 ? { labels: labels } : {}),
+  };
+}
+
+export function sandboxName(name: string): string {
+  if (!SANDBOX_NAME.test(name))
+    throw new ClientError(
+      `Sandbox name "${name}" must be 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit`,
+    );
+
+  return name;
 }
 
 export function assertNoRetiredOptions(
@@ -369,8 +457,13 @@ export function snapshotBootRefusal(
 export function normalizeUpdateSandboxConfigInput(
   existingConfig: SandboxConfig,
   value: unknown,
-): { name?: string; description?: string | null; config: SandboxConfig } {
-  const input = parseInput(resourceUpdateInput, value, "");
+): {
+  name?: string;
+  description?: string | null;
+  labels?: Record<string, string> | null;
+  config: SandboxConfig;
+} {
+  const input = parseInput(SANDBOX_UPDATE_INPUT, value, "");
   const config =
     "config" in input
       ? normalizeSandboxConfig(
@@ -393,6 +486,12 @@ export function normalizeUpdateSandboxConfigInput(
             input.description === null
               ? null
               : input.description.trim() || undefined,
+        }
+      : {}),
+    ...(input.labels !== undefined
+      ? {
+          labels:
+            input.labels === null ? null : normalizeSandboxLabels(input.labels),
         }
       : {}),
     config: config,

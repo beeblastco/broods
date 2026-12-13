@@ -12,6 +12,7 @@ apps/cloudflare-worker/src/limits.ts	decision	open			Whole-file model and replay
 apps/cloudflare-worker/src/modules.d.ts	glue	excluded			Ambient module types only.
 apps/cloudflare-worker/src/runtime.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/src/vfs-state.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/git-credentials.ts	protocol	open			git_remote's clone and push commands and the credential helper's env; no model yet, covered by tests/git-credentials.test.ts.
 apps/core/src/harness/sandbox/byeol-mount.ts	adapter	open			Byeol mount script, token and plain-disk keys; no model yet, covered by tests/byeol-mount.test.ts and the workspace-sharing verify case.
 apps/core/src/harness/sandbox/cloudflare-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/daytona-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
@@ -27,6 +28,7 @@ apps/core/src/harness/sandbox/microvm-executor.ts	adapter	open			Whole-file mode
 apps/core/src/harness/sandbox/microvm-harness-driver.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/microvm-snapshot.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/microvm-websocket-proxy.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/sandbox/mirror-writes.ts	decision	open			Added after #1438. No model yet: the per-account queue of sandbox row writes, its lanes, merging of upserts and the send timer remain.
 apps/core/src/harness/sandbox/platform-worker.ts	decision	open	Spec.Sandbox.instanceStep	formal/replay/sandbox.test.ts	Cached physical-id release race proved and replayed (G401); full reserve/claim/transport model open.
 apps/core/src/harness/sandbox/s3-mount.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/types.ts	glue	excluded			Executor and request/result types only; external provider isolation is A5.
@@ -44,6 +46,7 @@ apps/core/src/harness/tools/computer.tool.ts	decision	open			Whole-file model an
 apps/core/src/harness/tools/edit.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/file-operation.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/filesystem-utils.ts	decision	open	Spec.Sandbox.lexicalPath; Spec.Sandbox.select; Spec.Sandbox.selectBash; Spec.Sandbox.selectComputer; Spec.Sandbox.tool_attachment	formal/replay/sandbox.test.ts	Lexical path and computer selection kernels replayed; remaining helpers, approval inputs, and full attachment/account composition open (L400,L403).
+apps/core/src/harness/tools/git-remote.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/glob.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/grep.tool.ts	decision	open		formal/replay/sandbox.test.ts	Offline real-tool test checks the glob-derived search root like an explicit path; full search behavior unmodelled.
 apps/core/src/harness/tools/index.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
@@ -58,7 +61,9 @@ apps/core/src/harness/tools/sandbox-stand-in.ts	decision	open			Whole-file model
 apps/core/src/harness/tools/schedule.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/stop-subagent.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/utils.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/tools/workspace-checkpoint.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/tools/write.tool.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/workspace-checkpoints.ts	decision	open			Checkpoint names and the turn checkpoints of opted-in workspaces; no model yet; twins are credited separately in coverage.json.
 apps/core/src/shared/convex/sandbox-audit-events.ts	glue	excluded			Best-effort audit formatting and forwarding; outside the abstract cleanup observation.
 apps/core/src/shared/convex/sandbox-instances.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/shared/convex/sandbox-snapshots.ts	glue	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
@@ -70,8 +75,8 @@ apps/core/src/shared/sandbox-snapshot-builds.ts	decision	open			Whole-file model
 apps/core/src/shared/sandbox-sweeper.ts	decision	open	Spec.Sandbox.cleanupSystem		Abstract sweep of one machine, reached through a reservation or an orphaned mirror row (replayed by the sandbox cleanup vectors); lease/pages/deferral/clock completeness open.
 apps/core/src/shared/workspaces.ts	decision	open			Account-scoped loading and reservation key preimages read; full resolver and isolation model/proofs remain open (L403,L404).
 packages/convex/model/byeol.ts	adapter	open			Byeol admin API client; no model yet, covered by tests/workspaceFs.test.ts and the workspace-sharing verify case.
+packages/convex/model/platformSandboxes.ts	decision	open			Whether a sandbox instance row belongs on the project's Sandboxes list (Apply's own compile sandbox does not); no file-level model claimed.
 packages/convex/model/sandboxProviders.ts	decision	replayed	Spec.Sandbox.providers; capabilities; mountsWorkspace	formal/replay/sandbox.test.ts	All providers; constants compared as sets.
 packages/convex/model/sandboxRules.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 packages/convex/model/workspaceIsolation.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 packages/convex/model/workspaceRules.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
-apps/core/src/harness/sandbox/mirror-writes.ts	decision	open			Added after #1438. No model yet: the per-account queue of sandbox row writes, its lanes, merging of upserts and the send timer remain.

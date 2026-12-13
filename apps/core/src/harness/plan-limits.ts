@@ -1,4 +1,5 @@
 import type { ByeolDiskLimits } from "@broods/convex/model/byeol";
+import { ClientError } from "@broods/convex/model/clientError";
 import { rateLimitHeaders } from "@broods/convex/model/httpJson";
 import {
   BUDGET_EXHAUSTED,
@@ -10,6 +11,7 @@ import {
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { positiveIntegerEnv } from "../shared/env.ts";
 import { errorResponse } from "../shared/http.ts";
+import { runtime } from "../shared/convex/runtime.ts";
 import { waitUntil } from "../shared/in-flight.ts";
 import { logWarn } from "../shared/log.ts";
 import {
@@ -24,6 +26,7 @@ const BUDGET_TTL_MS = 30_000;
 // One write per account and source every few seconds: a Convex write costs the same CPU
 // whatever it adds, and parallel writes on one account collide on its usage rows.
 const USAGE_FLUSH_MS = 5_000;
+const RUNNING_CAP_TTL_MS = 60_000;
 
 export interface PlanRefusal {
   kind: "budget" | "rate";
@@ -68,6 +71,7 @@ const budgets = new Map<string, CachedBudget>();
 // Per account, then per source.
 const pendingUsage = new Map<string, Map<string, PendingUsage>>();
 let scheduledFlush: ScheduledFlush | null = null;
+let runningCap: { cap: number | null; expiresAt: number } | undefined;
 // Each account's last queued write: its next one waits for it, other accounts do not.
 const accountWrites = new Map<string, Promise<void>>();
 
@@ -119,6 +123,40 @@ export async function assertSandboxBudget(accountId: string): Promise<void> {
   if (status?.enforced && status.usedPercent >= 100) {
     throw new BudgetExhaustedError(budgetRefusal(status).message);
   }
+}
+
+/**
+ * Refuses a launch past the operator's BROODS_MAX_RUNNING_SANDBOXES before any provider makes a
+ * machine. Uncapped deployments ask Convex for the setting once a minute and nothing more; a
+ * failed lookup admits, as the budget's does, and the reservation claim still counts.
+ */
+export async function assertRunningSandboxCap(
+  accountId: string,
+  reservationKey: string | undefined,
+): Promise<void> {
+  let refusal: string | null;
+  try {
+    const now = Date.now();
+    if (!runningCap || runningCap.expiresAt <= now)
+      runningCap = {
+        cap: await runtime.query("runningSandboxCapSetting", {}),
+        expiresAt: now + RUNNING_CAP_TTL_MS,
+      };
+    if (runningCap.cap === null) return;
+    refusal = await runtime.query("runningSandboxCapCheck", {
+      accountId: accountId,
+      ...(reservationKey ? { reservationKey: reservationKey } : {}),
+    });
+  } catch (err) {
+    logWarn("Running sandbox cap lookup failed; admitting", {
+      accountId: accountId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+
+    return;
+  }
+  // A 403 plan_limit_exceeded on the sandbox API; a tool error with the reason in a run.
+  if (refusal) throw new ClientError(refusal, "plan_limit_exceeded");
 }
 
 // 402, not 429 or 403, for a budget: waiting a minute will not help and the key is fine.

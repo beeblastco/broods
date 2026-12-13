@@ -129,6 +129,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           ...(cwd ? { cwd: cwd } : {}),
           env: mergeSandboxEnv(this.#config.envVars, {
             principal: request.principal,
+            ...(request.env ? { requestEnv: request.env } : {}),
           }),
           timeoutMs: request.timeoutSeconds * 1000,
         });

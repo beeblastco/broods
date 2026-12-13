@@ -106,7 +106,8 @@ export function compatibilityApprovalStatus(
     typeof record.workspace === "string" ? record.workspace : undefined;
   const onSandbox = bashSandboxTarget(record.sandbox);
 
-  if (toolName === "bash") {
+  // git_remote runs git in the workspace's sandbox, so it asks as bash there does.
+  if (toolName === "bash" || toolName === "git_remote") {
     if (record.sandbox !== undefined && onSandbox === undefined) {
       return "user-approval";
     }
@@ -502,7 +503,8 @@ export function policyInputForTool(
       filePath: `${MEMORY_DIR}/${memorySlug(title)}.md`,
     };
   }
-  if (toolName === "bash") return { action: "workspace.exec", ...base };
+  if (toolName === "bash" || toolName === "git_remote")
+    return { action: "workspace.exec", ...base };
   if (toolName === "load_skill") {
     const skillPath = typeof record.path === "string" ? record.path : undefined;
 

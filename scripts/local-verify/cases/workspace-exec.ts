@@ -116,7 +116,8 @@ export async function workspaceExec(context: VerifyContext): Promise<void> {
     ]);
     const tools = await broodsMcpTools(context);
     try {
-      const mcp = await tools.call("workspace-exec", {
+      const mcp = await tools.call("workspace-files", {
+        action: "exec",
         command: "cat note.txt",
         workspaceId: notes,
         ...sandbox,

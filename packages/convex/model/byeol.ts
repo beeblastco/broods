@@ -73,6 +73,8 @@ export interface ByeolDiskListing {
   disks: string[];
   /** Disk id to the folder an isolated disk holds. */
   labels: Record<string, string>;
+  /** Disks in the trash, which `disks` leaves out, with when each was deleted (Unix seconds). */
+  trash: Record<string, { deleted_at: number }>;
 }
 
 export interface ByeolServer {
@@ -702,17 +704,42 @@ export function byeolServer(): ByeolServer {
   return { url: url.replace(/\/+$/, ""), bearer: adminSecret };
 }
 
-/** Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash. */
+/**
+ * Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash.
+ * `purge` deletes them now, those already in the trash too.
+ */
 export async function destroyByeolWorkspace(
   baseNamespace: string,
   options: { purge?: boolean } = {},
 ): Promise<number> {
   const server = byeolServer();
+  const { disks, trash } = await listByeolDisks(server);
   const owned = workspaceDiskIds(
     baseNamespace,
-    (await listByeolDisks(server)).disks,
+    options.purge ? [...disks, ...Object.keys(trash)] : disks,
   );
   for (const id of owned) await new ByeolDisk(server, id).destroy(options);
+
+  return owned.length;
+}
+
+/** Takes a workspace's disks out of Byeol's trash; tokens issued before the delete stay dead. */
+export async function undeleteByeolWorkspace(
+  baseNamespace: string,
+): Promise<number> {
+  const server = byeolServer();
+  const owned = workspaceDiskIds(
+    baseNamespace,
+    Object.keys((await listByeolDisks(server)).trash),
+  );
+  for (const id of owned)
+    await settled(
+      await fetch(`${server.url}/v1/disks/${id}/undelete`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${server.bearer}` },
+      }),
+      "undelete disk",
+    );
 
   return owned.length;
 }
@@ -741,7 +768,11 @@ export async function listByeolDisks(
   await settled(response, "list disks");
   const listing = (await response.json()) as Partial<ByeolDiskListing>;
 
-  return { disks: listing.disks ?? [], labels: listing.labels ?? {} };
+  return {
+    disks: listing.disks ?? [],
+    labels: listing.labels ?? {},
+    trash: listing.trash ?? {},
+  };
 }
 
 /** An isolated namespace's folder as its disk's label: `agent/fs-…/`. Undefined for a base one. */

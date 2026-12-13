@@ -80,7 +80,7 @@ type ConfigRoute =
     }
   | ({ kind: "workspaceCheckpoints" } & CheckpointRoute)
   | { kind: "crons"; cronId?: string; runs: boolean }
-  | { kind: "workspaces"; workspaceId?: string }
+  | { kind: "workspaces"; workspaceId?: string; undelete?: true }
   | { kind: "sandboxes"; sandboxId?: string }
   | { kind: "sandboxInstances" }
   | { kind: "policies"; policyId?: string }
@@ -370,6 +370,7 @@ async function dispatchResourceRoute(
         actor,
         role,
         route.workspaceId,
+        route.undelete,
       );
     case "sandboxes":
       return await handleSandboxConfigRoute(
@@ -607,6 +608,14 @@ function parseWorkspaceRoute(pathname: string): ConfigRoute | null {
       kind: "workspaceLinks",
       workspaceId: decodeURIComponent(links[1]),
       link: links[2],
+    };
+
+  const undelete = pathname.match(/^\/v1\/workspaces\/([^/]+)\/undelete$/);
+  if (undelete?.[1])
+    return {
+      kind: "workspaces",
+      workspaceId: decodeURIComponent(undelete[1]),
+      undelete: true,
     };
 
   const workspaces = pathname.match(/^\/v1\/workspaces(?:\/([^/]+))?$/);

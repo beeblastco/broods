@@ -430,6 +430,22 @@ def attachKeys (call : Json) : Prog Json := do
     | some ms => toJson ms
     | none => Json.mkObj [("$number", .str "Infinity")]
 
+/-- `revokeSandboxTokens`: ends the tokens a sandbox was given on its workspace's disk. Best effort:
+a failure is logged, and a key that names no workspace has nothing to revoke. -/
+def revokeSandboxTokens (call : Json) : Prog Json := do
+  let ns := Twin.callArg call 0
+  if !truthy ns then return undef
+  Prog.catchFail
+    (do
+      let disk ← Prog.effect "byeolDisk" [ns]
+      let base ← Prog.effect "workspaceDiskBase" [Twin.field disk "id"]
+      if !truthy base then return undef
+      let _ ← Prog.effect "disk.revokeSub" [Twin.callArg call 1]
+      return undef)
+    fun error => do
+      let _ ← Prog.effect "toErrorMessage" [error]
+      return undef
+
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced (source "byeolMountHost") byeolMountHost,
@@ -445,6 +461,7 @@ def twins : List Spec.Twin :=
    Twin.traced (source "byeolMount") byeolMount,
    Twin.traced (source "workspaceDisk") workspaceDisk,
    Twin.traced (source "plainDiskKey") plainDiskKey,
-   Twin.traced (source "attachKeys") attachKeys]
+   Twin.traced (source "attachKeys") attachKeys,
+   Twin.traced (source "revokeSandboxTokens") revokeSandboxTokens]
 
 end Spec.Sandbox.ByeolMount

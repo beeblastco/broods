@@ -18,6 +18,7 @@ const GITHUB_API_VERSION = "2022-11-28";
 const MAX_CONTEXT_BODY_CHARS = 8000;
 const MAX_CONTEXT_COMMENTS = 50;
 const MAX_CONTEXT_COMMENT_CHARS = 2000;
+const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 interface GitHubCommentRef {
   id?: number;
@@ -243,6 +244,59 @@ export function createGitHubChannel(
       );
     },
   };
+}
+
+/**
+ * A GitHub App installation token for one repository with contents read or write and nothing
+ * else, for one git command. GitHub ends it after an hour.
+ */
+export async function mintRepoToken(options: {
+  apiUrl?: string;
+  appId: string;
+  privateKey: string;
+  repo: string;
+  access: "read" | "write";
+}): Promise<string> {
+  const [owner, name] = options.repo.split("/");
+  if (!owner || !name || !REPO_NAME.test(options.repo))
+    throw new Error(`repo must be owner/name, not ${options.repo}`);
+  const baseApiUrl = (options.apiUrl ?? "https://api.github.com").replace(
+    /\/+$/,
+    "",
+  );
+  const request = channelApiFetch(options.apiUrl);
+  const headers = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${createGitHubAppJwt(options.appId, options.privateKey)}`,
+    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+  };
+  const installation = await request(
+    `${baseApiUrl}/repos/${owner}/${name}/installation`,
+    { headers: headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) },
+  );
+  if (!installation.ok)
+    throw new Error(
+      `the GitHub App is not installed on ${options.repo} (${installation.status})`,
+    );
+  const { id } = (await installation.json()) as { id: number };
+  const minted = await request(
+    `${baseApiUrl}/app/installations/${id}/access_tokens`,
+    {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        repositories: [name],
+        permissions: { contents: options.access },
+      }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    },
+  );
+  if (!minted.ok)
+    throw new Error(`repository token request failed (${minted.status})`);
+  const { token } = (await minted.json()) as { token?: string };
+  if (!token) throw new Error("repository token response had no token");
+
+  return token;
 }
 
 async function buildCommentMessage(options: {

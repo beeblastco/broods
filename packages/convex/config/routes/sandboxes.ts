@@ -8,6 +8,8 @@ import {
   DEFAULT_SANDBOX_PROVIDER,
   normalizeCreateSandboxConfigInput,
   normalizeUpdateSandboxConfigInput,
+  parseSandboxListFilter,
+  sandboxName,
   sandboxScope,
   type SandboxConfig,
 } from "../../model/sandboxRules";
@@ -31,11 +33,13 @@ export async function handleSandboxConfigRoute(
   if (!sandboxId) {
     if (req.method === "GET") {
       const cipher = await accountCipherForAction(ctx, accountId, "read");
+      const filter = parseSandboxListFilter(new URL(req.url).searchParams);
 
       return collectionPage("sandboxes", req, {
         all: () =>
           ctx.runQuery(internal.sandbox.configs.list, {
             accountId: accountId,
+            ...filter,
           }),
         item: async (record) =>
           toPublicSandboxConfigResponse(
@@ -45,6 +49,7 @@ export async function handleSandboxConfigRoute(
         page: (options) =>
           ctx.runQuery(internal.sandbox.configs.listPage, {
             accountId: accountId,
+            ...filter,
             paginationOpts: options,
           }),
       });
@@ -65,6 +70,7 @@ export async function handleSandboxConfigRoute(
           accountId: accountId,
           name: input.name,
           description: input.description,
+          ...(input.labels ? { labels: input.labels } : {}),
           encryptedConfig: encrypted.ciphertext,
           encryptionIv: encrypted.iv,
           encryptionTag: encrypted.tag,
@@ -122,83 +128,8 @@ export async function handleSandboxConfigRoute(
         )
       : jsonError(404, "Sandbox not found");
   }
-  if (req.method === "PATCH") {
-    const existing: Doc<"sandboxConfigs"> | null = await ctx.runQuery(
-      internal.runtimeLookups.sandboxConfigById,
-      {
-        accountId: accountId,
-        sandboxId: sandboxId,
-      },
-    );
-    if (!existing) return jsonError(404, "Sandbox not found");
-    const cipher = await accountCipherForAction(ctx, accountId, "write");
-    const existingConfig = await decryptSandboxConfig(cipher, existing);
-    const patch = normalizeUpdateSandboxConfigInput(
-      existingConfig,
-      await req.json(),
-    );
-    // Any sandboxes:write caller reaches here; only the account key may end a registration.
-    if (
-      existingConfig.provider === "machine" &&
-      patch.config.provider !== "machine" &&
-      (await ctx.runQuery(internal.account.machineKeys.registered, {
-        sandboxId: existing._id,
-      }))
-    ) {
-      return jsonError(
-        409,
-        "This sandbox is a registered computer. Revoke it with DELETE /v1/machines/{sandboxId} first.",
-      );
-    }
-    // A snapshot copies another sandbox's disk: one from another scope is refused for anyone.
-    if (patch.config.snapshot !== existingConfig.snapshot) {
-      await ctx.runQuery(internal.sandbox.snapshots.assertInScope, {
-        accountId: accountId,
-        scope: sandboxScope(existing),
-        snapshot: patch.config.snapshot,
-      });
-    }
-    const encrypted = await encryptSandboxConfig(cipher, patch.config);
-    await ctx.runMutation(internal.sandbox.configs.update, {
-      accountId: accountId,
-      sandboxId: sandboxId,
-      ...(patch.name !== undefined ? { name: patch.name } : {}),
-      ...(patch.description !== undefined
-        ? { description: patch.description ?? undefined }
-        : {}),
-      encryptedConfig: encrypted.ciphertext,
-      encryptionIv: encrypted.iv,
-      encryptionTag: encrypted.tag,
-    });
-    const updated: Doc<"sandboxConfigs"> | null = await ctx.runQuery(
-      internal.runtimeLookups.sandboxConfigById,
-      {
-        accountId: accountId,
-        sandboxId: sandboxId,
-      },
-    );
-    if (updated) {
-      await writeAudit(ctx, {
-        accountId: accountId,
-        projectId: updated.projectId,
-        stageId: updated.stageId,
-        actor: actor,
-        action: "updated",
-        resource: { kind: "sandbox", id: updated._id, name: updated.name },
-        summary: "Sandbox config updated",
-        detailsJson: auditDetailsJson({ sandboxId: updated._id }),
-      });
-    }
-
-    return updated
-      ? json(
-          toPublicSandboxConfigResponse(
-            updated,
-            await decryptSandboxConfig(cipher, updated),
-          ),
-        )
-      : jsonError(404, "Sandbox not found");
-  }
+  if (req.method === "PATCH")
+    return await updateSandbox(ctx, req, accountId, actor, sandboxId);
   if (req.method === "DELETE") {
     const existing: Doc<"sandboxConfigs"> | null = await ctx.runQuery(
       internal.runtimeLookups.sandboxConfigById,
@@ -283,4 +214,91 @@ async function encryptSandboxConfig(
     "sandboxConfigs:encryptedConfig",
     config as unknown as Record<string, unknown>,
   );
+}
+
+async function updateSandbox(
+  ctx: ActionCtx,
+  req: Request,
+  accountId: Id<"accounts">,
+  actor: AuditActor,
+  sandboxId: string,
+): Promise<Response> {
+  const existing: Doc<"sandboxConfigs"> | null = await ctx.runQuery(
+    internal.runtimeLookups.sandboxConfigById,
+    {
+      accountId: accountId,
+      sandboxId: sandboxId,
+    },
+  );
+  if (!existing) return jsonError(404, "Sandbox not found");
+  const cipher = await accountCipherForAction(ctx, accountId, "write");
+  const existingConfig = await decryptSandboxConfig(cipher, existing);
+  const patch = normalizeUpdateSandboxConfigInput(
+    existingConfig,
+    await req.json(),
+  );
+  if (patch.name !== undefined && patch.name !== existing.name)
+    sandboxName(patch.name);
+  // Any sandboxes:write caller reaches here; only the account key may end a registration.
+  if (
+    existingConfig.provider === "machine" &&
+    patch.config.provider !== "machine" &&
+    (await ctx.runQuery(internal.account.machineKeys.registered, {
+      sandboxId: existing._id,
+    }))
+  ) {
+    return jsonError(
+      409,
+      "This sandbox is a registered computer. Revoke it with DELETE /v1/machines/{sandboxId} first.",
+    );
+  }
+  // A snapshot copies another sandbox's disk: one from another scope is refused for anyone.
+  if (patch.config.snapshot !== existingConfig.snapshot) {
+    await ctx.runQuery(internal.sandbox.snapshots.assertInScope, {
+      accountId: accountId,
+      scope: sandboxScope(existing),
+      snapshot: patch.config.snapshot,
+    });
+  }
+  const encrypted = await encryptSandboxConfig(cipher, patch.config);
+  await ctx.runMutation(internal.sandbox.configs.update, {
+    accountId: accountId,
+    sandboxId: sandboxId,
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    ...(patch.description !== undefined
+      ? { description: patch.description ?? undefined }
+      : {}),
+    ...(patch.labels !== undefined ? { labels: patch.labels } : {}),
+    encryptedConfig: encrypted.ciphertext,
+    encryptionIv: encrypted.iv,
+    encryptionTag: encrypted.tag,
+  });
+  const updated: Doc<"sandboxConfigs"> | null = await ctx.runQuery(
+    internal.runtimeLookups.sandboxConfigById,
+    {
+      accountId: accountId,
+      sandboxId: sandboxId,
+    },
+  );
+  if (updated) {
+    await writeAudit(ctx, {
+      accountId: accountId,
+      projectId: updated.projectId,
+      stageId: updated.stageId,
+      actor: actor,
+      action: "updated",
+      resource: { kind: "sandbox", id: updated._id, name: updated.name },
+      summary: "Sandbox config updated",
+      detailsJson: auditDetailsJson({ sandboxId: updated._id }),
+    });
+  }
+
+  return updated
+    ? json(
+        toPublicSandboxConfigResponse(
+          updated,
+          await decryptSandboxConfig(cipher, updated),
+        ),
+      )
+    : jsonError(404, "Sandbox not found");
 }

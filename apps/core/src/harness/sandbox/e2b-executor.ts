@@ -1,6 +1,7 @@
 import { ClientError } from "@broods/convex/model/clientError";
 import type { CommandResult, Sandbox } from "e2b";
 import { Buffer } from "node:buffer";
+import { posix } from "node:path";
 import { setSandboxInstanceSpecs } from "../../shared/convex/sandbox-instances.ts";
 import { optionalEnv } from "../../shared/env.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
@@ -14,7 +15,14 @@ import {
   getSandboxExternalId,
   saveSandboxInstance,
 } from "./instance-store.ts";
+import {
+  byeolDrainAllScript,
+  byeolMount,
+  revokeSandboxTokens,
+  withDrain,
+} from "./byeol-mount.ts";
 import { callbackEnv, callbackSnippet } from "./jobs.ts";
+import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -36,6 +44,7 @@ import {
   sandboxReservationKey,
   shellQuote,
   truncateText,
+  workspacePath,
 } from "./utils.ts";
 
 const SPECS_READ_TIMEOUT_MS = 3_000;
@@ -62,37 +71,46 @@ export class E2BSandboxExecutor implements SandboxExecutor {
         );
 
     try {
-      const { CommandExitError } = await e2bModule();
-      const result = await sandbox.commands
-        .run(request.code, {
+      return await withDrain(async (drainWith) => {
+        const drain = await this.#mountWorkspace(sandbox, request);
+        // The sandbox is killed next, so what the mount holds must reach Byeol first.
+        if (!persistent && drain)
+          drainWith(async (): Promise<void> => {
+            const drained = await e2bExec(sandbox, drain, {});
+            if (drained.exitCode !== 0)
+              throw new Error(
+                `E2B workspace drain failed\n${e2bOutput(drained)}`,
+              );
+          });
+        const cwd = workspacePath(request);
+        const result = await e2bExec(sandbox, request.code, {
           timeoutMs: request.timeoutSeconds * 1000,
+          ...(cwd ? { cwd: cwd } : {}),
           envs: mergeSandboxEnv(this.#config.envVars, {
             principal: request.principal,
+            ...(request.env ? { requestEnv: request.env } : {}),
           }),
-        })
-        .catch((error: unknown): CommandResult => {
-          if (error instanceof CommandExitError) return error;
-          throw error;
         });
-      const stdout = truncateText(
-        result.stdout ?? "",
-        request.outputLimitBytes,
-      );
-      const stderr = truncateText(
-        [result.stderr, result.error].filter(Boolean).join("\n"),
-        request.outputLimitBytes,
-      );
+        const stdout = truncateText(
+          result.stdout ?? "",
+          request.outputLimitBytes,
+        );
+        const stderr = truncateText(
+          e2bOutput(result),
+          request.outputLimitBytes,
+        );
 
-      return {
-        ok: (result.exitCode ?? null) === 0,
-        runtime: "bash",
-        exitCode: result.exitCode ?? null,
-        stdout: stdout.value,
-        stderr: stderr.value,
-        durationMs: Date.now() - startedAt,
-        truncated: stdout.truncated || stderr.truncated,
-        provider: "e2b",
-      };
+        return {
+          ok: (result.exitCode ?? null) === 0,
+          runtime: "bash",
+          exitCode: result.exitCode ?? null,
+          stdout: stdout.value,
+          stderr: stderr.value,
+          durationMs: Date.now() - startedAt,
+          truncated: stdout.truncated || stderr.truncated,
+          provider: "e2b",
+        };
+      });
     } finally {
       if (!persistent) {
         waitUntil(
@@ -106,6 +124,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
             },
           ),
         );
+        waitUntil(revokeSandboxTokens(request.namespace, sandbox.sandboxId));
       }
     }
   }
@@ -115,6 +134,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxJobHandle> {
     this.#requirePersistent(request);
     const sandbox = await this.#acquire(request);
+    await this.#mountWorkspace(sandbox, request);
     const jobId = request.jobId;
     const handle = await sandbox.commands.run(
       e2bBackgroundCommand(request, jobId),
@@ -139,6 +159,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
       request.expectedExternalId ?? (await getSandboxExternalId("e2b", key));
     if (!externalId) return;
     const { Sandbox } = await e2bModule();
+    await this.#drainBeforeRelease(externalId);
     try {
       await Sandbox.kill(externalId, e2bApiOptions(this.#config));
     } catch (err) {
@@ -151,6 +172,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
       this.#config.controlPlane?.accountId,
       externalId,
     ).catch(() => {});
+    await revokeSandboxTokens(request.namespace ?? key, externalId);
   }
 
   async snapshot(
@@ -171,6 +193,57 @@ export class E2BSandboxExecutor implements SandboxExecutor {
     );
 
     return { snapshotId: snapshot.snapshotId };
+  }
+
+  // A paused sandbox's mounts ship what they hold before the kill; a failure only logs.
+  async #drainBeforeRelease(externalId: string): Promise<void> {
+    try {
+      const { Sandbox } = await e2bModule();
+      const sandbox = await Sandbox.connect(
+        externalId,
+        e2bApiOptions(this.#config),
+      );
+      const drained = await e2bExec(sandbox, byeolDrainAllScript(), {});
+      if (drained.exitCode !== 0) throw new Error(e2bOutput(drained));
+    } catch (error) {
+      if (isSandboxGoneError(error)) return;
+      logWarn("e2b workspace drain before release failed", {
+        externalId: externalId,
+        error: toErrorMessage(error),
+      });
+    }
+  }
+
+  // Every call: a resumed sandbox loses its FUSE mounts. The token rides only this setup
+  // command's env, never the agent's. Answers the drain script.
+  async #mountWorkspace(
+    sandbox: Sandbox,
+    request: SandboxRunRequest,
+  ): Promise<string | undefined> {
+    const path = workspacePath(request);
+    if (!request.namespace || !path) return undefined;
+    const mountPath = shellQuote(path);
+    const parent = shellQuote(posix.dirname(path));
+    const mount = await byeolMount(
+      this.#config.storage,
+      request.namespace,
+      (): string => mountPath,
+      mountAttribution(this.#config, request),
+      sandbox.sandboxId,
+    );
+    const ready = await e2bExec(
+      sandbox,
+      `sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}`,
+      {},
+    );
+    const mounted =
+      ready.exitCode === 0
+        ? await e2bExec(sandbox, mount.script, { envs: mount.env })
+        : ready;
+    if (mounted.exitCode !== 0)
+      throw new Error(`E2B workspace mount failed\n${e2bOutput(mounted)}`);
+
+    return mount.drain;
   }
 
   #persistent(request: {
@@ -353,6 +426,26 @@ function e2bCreateOptions(
         }
       : {}),
   };
+}
+
+// A non-zero exit is a result, not an error: E2B throws it as CommandExitError.
+async function e2bExec(
+  sandbox: Sandbox,
+  code: string,
+  options: { timeoutMs?: number; cwd?: string; envs?: Record<string, string> },
+): Promise<CommandResult> {
+  const { CommandExitError } = await e2bModule();
+
+  return await sandbox.commands
+    .run(code, options)
+    .catch((error: unknown): CommandResult => {
+      if (error instanceof CommandExitError) return error;
+      throw error;
+    });
+}
+
+function e2bOutput(result: CommandResult): string {
+  return [result.stderr, result.error].filter(Boolean).join("\n");
 }
 
 // Lazy: e2b require()s the chalk the pi harness imports as ESM; one eager graph with both races.

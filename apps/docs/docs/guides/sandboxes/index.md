@@ -133,6 +133,19 @@ network: {
 
 A provider that cannot enforce a mode rejects the config instead of quietly granting more access. Background jobs report back to the platform over the network, so under `deny-all` a job still runs but its result has to be polled. See [Persistent sandboxes](persistent.md#background-jobs).
 
+## Names and labels
+
+A sandbox created through the API takes a name of 1 to 63 lowercase letters, digits or hyphens, starting and ending with a letter or digit, and unique in the account: a taken name answers 409. Leave it out and the sandbox gets `sandbox-<8 letters>`. A rename follows the same rule. Names stored before the rule stay as they are, and a sandbox from `broods deploy` or the dashboard keeps its own name.
+
+`labels` are up to 32 key-value pairs to find sandboxes by. Keys are 1 to 63 of A-Z, a-z, 0-9, `_` and `-`; values are at most 256 bytes. A PATCH replaces them all, `null` clears them.
+
+```ts
+await client.createSandbox({ name: "ci-42", labels: { team: "ml" } });
+await client.listSandboxes({ namePrefix: "ci-", labels: { team: "ml" } });
+```
+
+The list API takes `name`, `namePrefix` and repeated `label=key=value`, and a sandbox must match every one. The MCP `list-resources` tool takes `namePrefix` and `labels` for sandboxes.
+
 ## Sizes
 
 | Size      | vCPU | Memory | Disk  | Tier             |

@@ -58,6 +58,8 @@ export interface SandboxRunRequest {
   outputLimitBytes: number;
   // Blocking execs only: a background job outlives the run and its token.
   principal?: SandboxRunPrincipal;
+  // This exec's own variables, such as a short-lived credential no other command may see.
+  env?: Record<string, string>;
   metadata?: SandboxRunMetadata;
   callback?: SandboxJobCallback;
 }

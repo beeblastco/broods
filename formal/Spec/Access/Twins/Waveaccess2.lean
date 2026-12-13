@@ -727,6 +727,7 @@ private def routers : List Json :=
      rule s!"/v1/agents/{segment}/channels/{segment}/directory" ["GET"],
      rule "/v1/env" ["GET"], rule s!"/v1/env/{segment}" ["PUT", "DELETE"],
      rule s!"/v1/workspaces/{segment}/(?:download|upload)-links" ["POST"],
+     rule s!"/v1/workspaces/{segment}/undelete" ["POST"],
      rule "/v1/audit(?:/verify)?" ["GET"], rule "/v1/usage" ["GET"],
      rule "/v1/sandbox-instances" ["GET"],
      rule "/v1/audit/sink" ["GET", "PUT", "DELETE"],

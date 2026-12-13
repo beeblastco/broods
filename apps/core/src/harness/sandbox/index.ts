@@ -4,13 +4,18 @@ import { E2BSandboxExecutor } from "./e2b-executor.ts";
 import { HttpSandboxExecutor } from "./http-executor.ts";
 import { WorkerSandboxExecutor } from "./worker-executor.ts";
 import { MachineSandboxExecutor } from "./machine-executor.ts";
-import { assertSandboxBudget } from "../plan-limits.ts";
+import { STATELESS_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
+import {
+  assertRunningSandboxCap,
+  assertSandboxBudget,
+} from "../plan-limits.ts";
 import { MicrovmSandboxExecutor } from "./microvm-executor.ts";
 import type {
   SandboxExecutor,
   SandboxExecutorConfig,
   SandboxProvider,
 } from "./types.ts";
+import { sandboxReservationKey } from "./utils.ts";
 import { VercelSandboxExecutor } from "./vercel-executor.ts";
 import { WorkdirSandboxExecutor } from "./workdir-executor.ts";
 
@@ -32,12 +37,22 @@ const EXECUTORS: Record<SandboxProvider, SandboxExecutorFactory> = {
 };
 
 // Budget checked per call: a run admitted just before it ran out cannot keep launching machines.
+// The running-sandbox cap too, before any provider makes one; a computer or server is no machine.
 export function createSandboxExecutor(
   config: SandboxExecutorConfig,
 ): SandboxExecutor {
   const executor = providerExecutor(config);
   const accountId = config.controlPlane?.accountId;
-  if (!accountId || config.controlPlane?.ownCredentials) return executor;
+  if (!accountId) return executor;
+  if (!STATELESS_SANDBOX_PROVIDERS.has(config.provider)) {
+    executor.run = capped(accountId, executor.run.bind(executor));
+    if (executor.runBackground)
+      executor.runBackground = capped(
+        accountId,
+        executor.runBackground.bind(executor),
+      );
+  }
+  if (config.controlPlane?.ownCredentials) return executor;
   executor.run = budgeted(accountId, executor.run.bind(executor));
   if (executor.runBackground) {
     executor.runBackground = budgeted(
@@ -99,6 +114,20 @@ function budgeted<Request, Result>(
 ): (request: Request) => Promise<Result> {
   return async (request: Request): Promise<Result> => {
     await assertSandboxBudget(accountId);
+
+    return call(request);
+  };
+}
+
+function capped<
+  Request extends { reservationKey?: string; namespace?: string },
+  Result,
+>(
+  accountId: string,
+  call: (request: Request) => Promise<Result>,
+): (request: Request) => Promise<Result> {
+  return async (request: Request): Promise<Result> => {
+    await assertRunningSandboxCap(accountId, sandboxReservationKey(request));
 
     return call(request);
   };

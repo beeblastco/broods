@@ -19,6 +19,8 @@ export const runtimeQueries = {
   listOrphanedSandboxInstances: internal.runtime.listOrphanedSandboxInstances,
   listPendingAsyncToolResults: internal.runtime.listPendingAsyncToolResults,
   readHarnessSessionEntries: internal.runtime.readHarnessSessionEntries,
+  runningSandboxCapCheck: internal.runtime.runningSandboxCapCheck,
+  runningSandboxCapSetting: internal.runtime.runningSandboxCapSetting,
   listOwedAsyncAgentResults: internal.runtime.listOwedAsyncAgentResults,
   listOwedAsyncToolResults: internal.runtime.listOwedAsyncToolResults,
   getIngressStatus: internal.runtimeIngress.getStatus,

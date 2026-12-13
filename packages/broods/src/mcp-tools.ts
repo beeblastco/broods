@@ -26,6 +26,9 @@ import {
   type SandboxInstance,
   type SsoConnection,
   type SsoSettings,
+  type WorkspaceExecMount,
+  type WorkspaceExecOptions,
+  type WorkspaceExecResult,
 } from "./account.ts";
 import type { CreateCronInput } from "./contracts.ts";
 import type {
@@ -75,6 +78,7 @@ const SUMMARY_FIELDS: ReadonlySet<string> = new Set([
   "agentId",
   "description",
   "disabled",
+  "labels",
   "name",
   "scheduleExpression",
   "status",
@@ -652,6 +656,25 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
+    "workspace-trash",
+    {
+      description:
+        "Deleted workspaces, kept with their files for 7 days. list, or restore workspaceId: back with its files and agent attachments (409 when a live workspace took its name).",
+      inputSchema: {
+        action: z.enum(["list", "restore"]),
+        workspaceId: z.string().min(1).optional(),
+      },
+    },
+    async ({ action, workspaceId }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        if (action === "list") return await client.listDeletedWorkspaces();
+        if (!workspaceId) throw new Error("restore needs the workspaceId");
+
+        return await client.undeleteWorkspace(workspaceId);
+      }),
+  );
+
+  server.registerTool(
     "account-key",
     {
       description:
@@ -695,14 +718,27 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
-    "workspace-exec",
+    "workspace-files",
     {
       description:
-        "Run one bash command on a fresh sandbox with workspaces mounted, then throw the sandbox away; only workspace writes last, saved before it answers. workspaceId mounts one as the working directory (readOnly to refuse writes), or workspaces maps a relative path to a workspace id or {workspace, readOnly}: all mount or none do. sandbox picks a sandbox config (default: the deployment's own, no network); network only narrows its egress. listChanges returns the files it created or changed. Answers exitCode, stdout, stderr and timing.",
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. exec runs one bash command on a fresh sandbox with this workspace as the working directory (readOnly refuses writes), or with workspaces (a relative path to a workspace id or {workspace, readOnly}) mounted instead, all or none; only workspace writes last, saved before it answers. sandbox picks a sandbox config (default: the deployment's own, no network), network only narrows its egress, listChanges returns the files it changed.",
       inputSchema: {
-        command: z.string().min(1).max(20_000),
+        action: z.enum([
+          "list",
+          "stat",
+          "read",
+          "write",
+          "append",
+          "delete",
+          "link",
+          "upload-link",
+          "mount-token-create",
+          "mount-token-list",
+          "mount-token-revoke",
+          "exec",
+        ]),
         workspaceId: z.string().min(1).optional(),
-        readOnly: z.boolean().optional(),
+        command: z.string().min(1).max(20_000).optional(),
         workspaces: z
           .record(
             z.string(),
@@ -725,47 +761,6 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           })
           .optional(),
         listChanges: z.boolean().optional(),
-      },
-    },
-    async ({
-      command,
-      workspaceId,
-      readOnly,
-      workspaces,
-      ...options
-    }): Promise<CallToolResult> =>
-      await attempt(async (): Promise<unknown> => {
-        if (workspaceId)
-          return await client.execWorkspace(workspaceId, command, {
-            ...options,
-            ...(readOnly ? { readOnly: true } : {}),
-          });
-        if (!workspaces) throw new Error("Give workspaceId or workspaces");
-
-        return await client.execWorkspaces(command, workspaces, options);
-      }),
-  );
-
-  server.registerTool(
-    "workspace-files",
-    {
-      description:
-        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds.",
-      inputSchema: {
-        action: z.enum([
-          "list",
-          "stat",
-          "read",
-          "write",
-          "append",
-          "delete",
-          "link",
-          "upload-link",
-          "mount-token-create",
-          "mount-token-list",
-          "mount-token-revoke",
-        ]),
-        workspaceId: z.string().min(1),
         tokenId: z.string().min(1).optional(),
         name: z.string().min(1).optional(),
         readOnly: z.boolean().optional(),
@@ -789,7 +784,9 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     },
     async (input): Promise<CallToolResult> =>
       await attempt(async (): Promise<unknown> => {
+        if (input.action === "exec") return await workspaceExec(client, input);
         const { workspaceId } = input;
+        if (!workspaceId) throw new Error(`${input.action} needs workspaceId`);
         if (input.action === "list")
           return await client.listWorkspaceFilesPage(workspaceId, {
             ...(input.prefix ? { prefix: input.prefix } : {}),
@@ -1319,17 +1316,36 @@ function registerResources(
   server.registerTool(
     "list-resources",
     {
-      description: `List one kind of record, with only the fields that pick one. Use get-resource for the rest. ${scopeNote}`,
+      description: `List one kind of record, with only the fields that pick one. Use get-resource for the rest. Sandboxes filter by namePrefix and labels (every one must match). ${scopeNote}`,
       annotations: READ_ONLY,
-      inputSchema: { resource: RESOURCE_FIELD, ...SCOPE_FIELDS },
+      inputSchema: {
+        resource: RESOURCE_FIELD,
+        ...SCOPE_FIELDS,
+        namePrefix: z.string().min(1).optional(),
+        labels: z.record(z.string(), z.string()).optional(),
+      },
     },
-    async ({ project, resource, stage }): Promise<CallToolResult> =>
+    async ({
+      labels,
+      namePrefix,
+      project,
+      resource,
+      stage,
+    }): Promise<CallToolResult> =>
       await attempt(async (): Promise<object[]> => {
         const spec = RESOURCES[resource];
-        const items = await spec.list(
-          client,
-          requireScope(resource, defaults, project, stage),
-        );
+        const filtered = namePrefix !== undefined || labels !== undefined;
+        if (filtered && resource !== "sandbox")
+          throw new Error("namePrefix and labels filter sandboxes only");
+        const items = filtered
+          ? await client.listSandboxes({
+              ...(namePrefix ? { namePrefix: namePrefix } : {}),
+              ...(labels ? { labels: labels } : {}),
+            })
+          : await spec.list(
+              client,
+              requireScope(resource, defaults, project, stage),
+            );
 
         return items.map((item): object =>
           Object.fromEntries(
@@ -1419,4 +1435,32 @@ function registerResources(
         };
       }),
   );
+}
+
+// The workspace-files tool's exec: one workspace as the working directory, or a map of them.
+async function workspaceExec(
+  client: BroodsAccountClient,
+  input: {
+    command?: string;
+    workspaceId?: string;
+    readOnly?: boolean;
+    workspaces?: Record<string, string | WorkspaceExecMount>;
+  } & WorkspaceExecOptions,
+): Promise<WorkspaceExecResult> {
+  const { command, workspaceId, readOnly, workspaces } = input;
+  if (!command) throw new Error("exec needs command");
+  const options = {
+    ...(input.sandbox ? { sandbox: input.sandbox } : {}),
+    ...(input.timeoutSeconds ? { timeoutSeconds: input.timeoutSeconds } : {}),
+    ...(input.network ? { network: input.network } : {}),
+    ...(input.listChanges ? { listChanges: true } : {}),
+  };
+  if (workspaces)
+    return await client.execWorkspaces(command, workspaces, options);
+  if (!workspaceId) throw new Error("exec needs workspaceId or workspaces");
+
+  return await client.execWorkspace(workspaceId, command, {
+    ...options,
+    ...(readOnly ? { readOnly: true } : {}),
+  });
 }

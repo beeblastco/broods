@@ -213,6 +213,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             ...(cwd ? { cwd: cwd } : {}),
             env: mergeSandboxEnv(this.#config.envVars, {
               principal: request.principal,
+              ...(request.env ? { requestEnv: request.env } : {}),
             }),
           },
         );

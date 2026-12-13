@@ -53,7 +53,6 @@ test("a stored login alone still reads logs, traces, runs, audit and usage", asy
     "list-runs",
     "read-audit",
     "read-usage",
-    "get-sso",
   ])
     expect(names).toContain(tool);
   expect(names).not.toContain("list-resources");
@@ -101,7 +100,6 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).not.toContain("rotate-secret");
   expect(names).not.toContain("delete-project");
   expect(names).not.toContain("list-orgs");
-  expect(names).not.toContain("get-sso");
 });
 
 test("workspace-checkpoint restores through the checkpoint route and needs a name", async (): Promise<void> => {
@@ -136,7 +134,87 @@ test("workspace-checkpoint restores through the checkpoint route and needs a nam
   expect(seen).toEqual(["POST /v1/workspaces/ws_1/checkpoints/v1/restore"]);
 });
 
-test("workspace-exec posts one call to /v1/exec with every workspace in it", async (): Promise<void> => {
+test("workspace-trash lists the trash and restores through the undelete route", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> => {
+    const parsed = new URL(url);
+    seen.push(`${init.method} ${parsed.pathname}${parsed.search}`);
+
+    return parsed.pathname.endsWith("/undelete")
+      ? Response.json({ workspaceId: "ws_1", name: "notes" })
+      : Response.json({ workspaces: [{ workspaceId: "ws_1" }] });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const listed = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "list" },
+    });
+    const restored = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "restore", workspaceId: "ws_1" },
+    });
+    const unnamed = await client.callTool({
+      name: "workspace-trash",
+      arguments: { action: "restore" },
+    });
+
+    expect(resultText(listed)).toContain("ws_1");
+    expect(resultText(restored)).toContain("notes");
+    expect(unnamed.isError).toBe(true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual([
+    "GET /v1/workspaces?deleted=1",
+    "POST /v1/workspaces/ws_1/undelete",
+  ]);
+});
+
+test("list-resources filters sandboxes by name prefix and labels and keeps their labels", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string): Promise<Response> => {
+    const parsed = new URL(url);
+    seen.push(`${parsed.pathname}${parsed.search}`);
+
+    return Response.json({
+      sandboxes: [
+        { sandboxId: "sb_1", name: "ci-1", labels: { team: "ml" }, config: {} },
+      ],
+    });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const listed = await client.callTool({
+      name: "list-resources",
+      arguments: {
+        resource: "sandbox",
+        namePrefix: "ci-",
+        labels: { team: "ml" },
+      },
+    });
+    const refused = await client.callTool({
+      name: "list-resources",
+      arguments: { resource: "workspace", labels: { team: "ml" } },
+    });
+
+    expect(resultText(listed)).toContain('"team":"ml"');
+    expect(resultText(listed)).not.toContain("config");
+    expect(refused.isError).toBe(true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual(["/v1/sandboxes?namePrefix=ci-&label=team%3Dml"]);
+});
+
+test("workspace-files exec posts one call to /v1/exec with every workspace in it", async (): Promise<void> => {
   const bodies: unknown[] = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (
@@ -153,8 +231,9 @@ test("workspace-exec posts one call to /v1/exec with every workspace in it", asy
   try {
     const client = await connectWithSecret({});
     const result = await client.callTool({
-      name: "workspace-exec",
+      name: "workspace-files",
       arguments: {
+        action: "exec",
         command: "cat ref/a > out/b",
         workspaces: { out: "ws_1", ref: { workspace: "ws_2", readOnly: true } },
       },

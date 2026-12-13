@@ -16,7 +16,9 @@ export async function countCaps(context: VerifyContext): Promise<void> {
   );
   const { accountId } = await context.account.getAccount();
   const created: string[] = [];
+  const sandboxes: string[] = [];
   const keys = [`caps-a-${context.runId}`, `caps-b-${context.runId}`];
+  const e2bKey = `caps-e2b-${context.runId}`;
   try {
     const existing = (await context.account.listWorkspaces()).length;
     created.push(
@@ -39,6 +41,41 @@ export async function countCaps(context: VerifyContext): Promise<void> {
         refused.code === "plan_limit_exceeded",
       String(refused),
     );
+
+    // A paused e2b machine of the account; resuming it would make a second running one.
+    const e2b = await context.account.createSandbox({
+      name: `caps-e2b-${context.runId}`,
+      config: { provider: "e2b", network: { mode: "allow-all" } },
+    });
+    sandboxes.push(e2b.sandboxId);
+    for (const [fn, args] of [
+      [
+        "runtime:claimSandboxReservation",
+        {
+          accountId: accountId,
+          provider: "e2b",
+          reservationKey: e2bKey,
+          externalId: `machine-${e2bKey}`,
+        },
+      ],
+      [
+        "sandbox/instances:upsert",
+        {
+          accountId: accountId,
+          provider: "e2b",
+          reservationKey: e2bKey,
+          externalId: `machine-${e2bKey}`,
+          name: e2bKey,
+          specs: { vcpu: 1, memoryMb: 1024 },
+          sandboxConfigId: e2b.sandboxId,
+        },
+      ],
+      [
+        "sandbox/instances:setStatus",
+        { accountId: accountId, reservationKey: e2bKey, status: "suspended" },
+      ],
+    ] as const)
+      convexResult(context, fn, args, `seed ${fn}`);
 
     setEnv(context, "BROODS_MAX_RUNNING_SANDBOXES", "1");
     const claim = (key: string): ConvexCall =>
@@ -75,6 +112,19 @@ export async function countCaps(context: VerifyContext): Promise<void> {
       still.ok && still.output.trim().endsWith("false"),
       still.output.slice(-300),
     );
+
+    // Core asks before the provider is called, so this deployment needs no E2B key.
+    const launch = await context.account
+      .execSandbox(e2b.sandboxId, e2bKey, "true")
+      .catch((error: unknown): unknown => error);
+    assertStep(
+      "resuming an e2b machine past the cap is refused before the provider is called: 403 plan_limit_exceeded",
+      launch instanceof BroodsApiError &&
+        launch.status === 403 &&
+        launch.code === "plan_limit_exceeded" &&
+        launch.message.includes("the most this deployment allows"),
+      String(launch),
+    );
   } finally {
     for (const name of CAPS) {
       const value = before.get(name);
@@ -95,6 +145,17 @@ export async function countCaps(context: VerifyContext): Promise<void> {
         }),
       ]);
     }
+    context.convex([
+      "run",
+      "runtime:deleteSandboxReservation",
+      JSON.stringify({
+        accountId: accountId,
+        provider: "e2b",
+        reservationKey: e2bKey,
+      }),
+    ]);
+    for (const sandboxId of sandboxes)
+      await context.account.deleteSandbox(sandboxId);
     for (const workspaceId of created) {
       await context.account.deleteWorkspace(workspaceId, { purge: true });
     }

@@ -44,6 +44,8 @@ const R2_HOSTNAME_PATTERN =
 export const DOWNLOAD_ROUTE_PREFIX = "/v1/downloads/";
 export const UPLOAD_ROUTE_PREFIX = "/v1/uploads/";
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
+// Byeol's default `--trash-days`: a deleted workspace can come back for this long.
+export const WORKSPACE_TRASH_MS = 7 * 24 * 60 * 60 * 1000;
 export const WORKSPACE_STORAGE_PROVIDERS = ["s3"] as const;
 
 const optionalString = z.optional(z.string());
@@ -105,6 +107,12 @@ const WORKSPACE_CONFIG = z.looseObject({
   harness: z.optional(
     z.looseObject({ workspace: HARNESS_FEATURE, memory: HARNESS_FEATURE }),
   ),
+  checkpoints: z.optional(
+    z.looseObject({
+      tool: z.optional(z.boolean()),
+      eachTurn: z.optional(z.boolean()),
+    }),
+  ),
 });
 
 export type WorkspaceStorageProvider =
@@ -141,6 +149,8 @@ export interface WorkspaceConfig {
     workspace?: { enabled?: boolean };
     memory?: { enabled?: boolean };
   };
+  // tool = the agent's checkpoint tool, eachTurn = a checkpoint before every turn; each off.
+  checkpoints?: { tool?: true; eachTurn?: true };
 }
 
 // Disks are keyed by workspace, not by store: a changed store would leave the disk on the old one.
@@ -234,11 +244,21 @@ export function normalizeWorkspaceConfig(value: unknown): WorkspaceConfig {
           ...(memory ? { memory: memory } : {}),
         }
       : undefined;
+  const checkpoints = {
+    ...(config.checkpoints?.tool ? { tool: true as const } : {}),
+    ...(config.checkpoints?.eachTurn ? { eachTurn: true as const } : {}),
+  };
+  const checkpointed = Object.keys(checkpoints).length > 0;
+  if (checkpointed && storage.bucket)
+    throw new ClientError(
+      "config.checkpoints is not available on a workspace in your own bucket: its files are plain objects, with no checkpoints",
+    );
 
   return {
     storage: storage,
     ...(config.isolation ? { isolation: config.isolation } : {}),
     ...(harness ? { harness: harness } : {}),
+    ...(checkpointed ? { checkpoints: checkpoints } : {}),
   };
 }
 

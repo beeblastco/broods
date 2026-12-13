@@ -13,6 +13,7 @@ import {
   destroyByeolWorkspace,
   isolatedFolderCandidates,
   isolatedFolders,
+  undeleteByeolWorkspace,
   type ByeolDisk,
   type ByeolFile,
   type ByeolPlainStore,
@@ -102,6 +103,14 @@ export async function purgeWorkspaceFilesystem(
   return await destroyByeolWorkspace(
     await workspaceNamespace(ref.accountId, ref.workspaceId),
     options,
+  );
+}
+
+export async function undeleteWorkspaceFilesystem(
+  ref: WorkspaceFsRef,
+): Promise<number> {
+  return await undeleteByeolWorkspace(
+    await workspaceNamespace(ref.accountId, ref.workspaceId),
   );
 }
 

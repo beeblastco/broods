@@ -92,6 +92,7 @@ export const cliManagedResourceNames = query({
     const workspaces = await ctx.db
       .query("workspaceConfigs")
       .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+      .filter((q) => q.eq(q.field("deletedAt"), undefined))
       .collect();
     const sandboxes = await ctx.db
       .query("sandboxConfigs")
@@ -183,6 +184,7 @@ export const resourceOwnership = query({
     const workspaces = await ctx.db
       .query("workspaceConfigs")
       .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+      .filter((q) => q.eq(q.field("deletedAt"), undefined))
       .collect();
     const sandboxes = await ctx.db
       .query("sandboxConfigs")
@@ -507,7 +509,8 @@ async function materializeWorkspaceNode(
   const normalized = resourceId
     ? ctx.db.normalizeId("workspaceConfigs", resourceId)
     : null;
-  const byId = normalized ? await ctx.db.get(normalized) : null;
+  const found = normalized ? await ctx.db.get(normalized) : null;
+  const byId = found?.deletedAt === undefined ? found : null;
   if (
     byId &&
     byId.accountId === account._id &&
@@ -526,6 +529,7 @@ async function materializeWorkspaceNode(
           .withIndex("by_stageId_and_name", (q) =>
             q.eq("stageId", stageId).eq("name", name),
           )
+          .filter((q) => q.eq(q.field("deletedAt"), undefined))
           .first();
   if (existing && existing.accountId === account._id) {
     if (
@@ -603,6 +607,7 @@ export async function pruneOrphanedDashboardRows(
   const workspaces = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .collect();
   const sandboxes = await ctx.db
     .query("sandboxConfigs")

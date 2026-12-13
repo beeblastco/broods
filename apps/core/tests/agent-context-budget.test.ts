@@ -73,7 +73,10 @@ const workspace: WorkspaceConfigRecord = {
   accountId: ACCOUNT_ID,
   workspaceId: "ws_default",
   name: "default",
-  config: normalizeWorkspaceConfig({ storage: { provider: "s3" } }),
+  config: normalizeWorkspaceConfig({
+    storage: { provider: "s3" },
+    checkpoints: { tool: true },
+  }),
   createdAt: CREATED_AT,
   updatedAt: CREATED_AT,
 };

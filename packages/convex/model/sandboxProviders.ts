@@ -33,6 +33,8 @@ export const WORKSPACE_MOUNT_SANDBOX_PROVIDERS: ReadonlySet<string> =
     "vercel",
     "worker",
     "lambda",
+    "e2b",
+    "cloudflare",
   ]);
 
 export const WORKSPACE_SANDBOX_HINT = `a workspace mounts only on a sandbox whose provider is one of ${[...WORKSPACE_MOUNT_SANDBOX_PROVIDERS].join(", ")}: give it one, or set sandbox: null to reach its files without a sandbox`;

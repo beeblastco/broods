@@ -105,7 +105,7 @@ export const box = defineSandbox({
 
 ## `e2b`
 
-Runs on an [E2B](https://e2b.dev/docs) template. Use it for compute without a workspace.
+Runs on an [E2B](https://e2b.dev/docs) template and mounts any workspace attached to it, on a template that has `byeol`.
 
 ```ts
 export const box = defineSandbox({
@@ -118,7 +118,7 @@ export const box = defineSandbox({
 ```
 
 - `network.mode` must be `allow-all`, set explicitly. E2B cannot enforce egress limits, so `deny-all`, the default, and `restricted` are rejected.
-- Workspaces are not supported. Attaching one fails.
+- An attached workspace is mounted on every call at `/mnt/workspaces/<namespace>`, in setup commands of their own, with a short-lived token only the mount command sees. The template needs `byeol` and `fusermount3` on its `PATH`, FUSE (E2B's [bucket guide](https://e2b.dev/docs/sandbox/connect-bucket) installs FUSE tools the same way), and `sudo` to make the mount folder. A throwaway sandbox ships the mount's writes before it is killed; a reserved one does at release.
 - `onCreate` and `onResume` are rejected. Put setup in the template.
 - The template sets the machine size, and `size` does nothing. The dashboard shows the vCPU and memory E2B reports, and `?` for disk, which E2B does not report.
 - Set your E2B key in `options.apiKey`. A self-hosted deployment can set a fallback for every account, see [Self-hosting](../../internals/self-hosting.md).
@@ -172,7 +172,7 @@ export const box = defineSandbox({
 
 ## `cloudflare`
 
-Runs `bash` in a [Cloudflare Container](https://developers.cloudflare.com/sandbox/) with `bash`, `python3`, Node 24, `git` and `ripgrep`. Use it for compute without a workspace.
+Runs `bash` in a [Cloudflare Container](https://developers.cloudflare.com/sandbox/) with `bash`, `python3`, Node 24, `git`, `ripgrep` and FUSE, and mounts any workspace attached to it.
 
 ```ts
 export const box = defineSandbox({
@@ -196,7 +196,7 @@ export const box = defineSandbox({
 
 - A Container that sleeps loses its files. Persistence keeps installs and files only while it stays warm, so keep setup in a step the agent can rerun.
 - Changing `network.mode` or `size` replaces a warm Container.
-- Workspaces are not supported. Attaching one fails.
+- An attached workspace is mounted on every call at `/workspace/<namespace>`, in a setup exec of its own with the token only there. It needs `network.mode` `allow-all`: a Container has no allow-list, and the mount dials the deployment's file server. The platform image needs the `byeol` binary for it; until the image ships one, a workspace call fails saying so.
 - `onCreate`, `onResume`, `snapshot` and `lifecycle.maxLifetimeSeconds` are rejected. Background jobs, suspend, resume and the Snapshot action are not available.
 - `config.harness` agents cannot run here. Use `sandbox` or `lambda`.
 - A `persistent` sandbox gets the live dashboard terminal, a login shell in `/workspace`. It opens only on a running Container, so run a command first to wake one that slept.

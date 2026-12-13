@@ -67,6 +67,7 @@ export class HttpSandboxExecutor implements SandboxExecutor {
       timeout_ms: request.timeoutSeconds * 1000,
       env: mergeSandboxEnv(this.#config.envVars, {
         principal: request.principal,
+        ...(request.env ? { requestEnv: request.env } : {}),
       }),
     };
     // No redirects: the token reaches the public address guardedFetch pinned, or nowhere.

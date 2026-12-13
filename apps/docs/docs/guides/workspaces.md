@@ -301,11 +301,11 @@ broods workspace exec notes -- 'wc -l docs/*.txt'
 broods workspace exec --mount out=notes --mount ref=handbook:ro -- 'cp ref/policy.md out/'
 ```
 
-| Interface | Workspace exec                            |
-| --------- | ----------------------------------------- |
-| SDK       | `execWorkspace`, `execWorkspaces`         |
-| CLI       | `broods workspace exec`                   |
-| MCP       | the `workspace-exec` tool of `broods mcp` |
+| Interface | Workspace exec                             |
+| --------- | ------------------------------------------ |
+| SDK       | `execWorkspace`, `execWorkspaces`          |
+| CLI       | `broods workspace exec`                    |
+| MCP       | the `workspace-files` tool's `exec` action |
 
 - One workspace is the working directory. Several each mount at their own path under it; all mount or none do.
 - A read-only workspace (`:ro`, `readOnly`) answers `EROFS` to a write. Byeol refuses it, not the sandbox.
@@ -358,6 +358,22 @@ broods workspace fork docs before-refactor docs-experiment
 | MCP       | the `workspace-checkpoint` tool of `broods mcp`                                                                                                                       |
 | HTTP      | `/v1/workspaces/{id}/checkpoints`, see the [API reference](/api-reference)                                                                                            |
 
+### From inside a run
+
+Two workspace settings, both off by default, take checkpoints from the agent's side:
+
+```ts
+export const docs = defineWorkspace({
+  name: "docs",
+  checkpoints: { tool: true, eachTurn: true },
+});
+```
+
+- `tool` gives the agent a `workspace_checkpoint` tool that checkpoints the workspace now, under a name it picks or `agent-<UTC time>-<random>`. Restoring stays outside the run.
+- `eachTurn` checkpoints the workspace before each turn, as `turn-<UTC time>-<random>`, so every turn can be undone with a restore. A checkpoint that fails is logged and the turn goes on. Turn checkpoints are kept until you delete them.
+
+A workspace in your own bucket refuses both (400).
+
 Gotchas:
 
 - A restore works while sandboxes have the workspace mounted: they send their writes first and see the restored files within about a second. The list shows how many write now (`writers`).
@@ -365,6 +381,23 @@ Gotchas:
 - `changes` compares to now, or with `--to <name>` (`to` in the API) to another checkpoint.
 - A workspace in your own bucket has no checkpoints: its files are plain objects in that bucket, and every checkpoint call answers 409.
 - A fork shares the stored data of the workspace it came from, so that workspace's files stay stored until its forks are deleted too. A fork made over the API or CLI belongs to the account, not to a project's canvas.
+
+## Deleted workspaces
+
+Deleting a workspace moves it to the trash for 7 days. It reads as not found and no sandbox mounts it, but its files are kept, and restoring it brings back the same workspace id, config and files, so agents that list it mount it again. After 7 days the workspace and its files are gone for good. Delete with purge to skip the trash.
+
+| Where | How                                                                                                       |
+| ----- | --------------------------------------------------------------------------------------------------------- |
+| CLI   | `broods workspace trash`, `broods workspace undelete <id>`                                                |
+| SDK   | `listDeletedWorkspaces`, `undeleteWorkspace`, `deleteWorkspace(id, { purge: true })`                      |
+| MCP   | the `workspace-trash` tool of `broods mcp` (list, restore)                                                |
+| HTTP  | `GET /v1/workspaces?deleted=1`, `POST /v1/workspaces/{id}/undelete`, `DELETE /v1/workspaces/{id}?purge=1` |
+
+Gotchas:
+
+- A restore answers 409 when a live workspace in the same stage took the name meanwhile: rename that one first.
+- Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
+- A purge works on a workspace in the trash too. Files in your own bucket are never deleted: Broods forgets the disk, the objects stay yours.
 
 ## Freshness
 

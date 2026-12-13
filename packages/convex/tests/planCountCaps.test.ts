@@ -83,6 +83,40 @@ test("a sandbox launch past the operator's cap is refused; the running one stays
   expect(await claim("third")).toBe(true);
 });
 
+test("a running lambda or e2b machine counts though it claimed no reservation", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const accountId = await seedAccount(t);
+  const check = async (reservationKey?: string): Promise<string | null> =>
+    await t.query(internal.runtime.runningSandboxCapCheck, {
+      accountId: accountId,
+      ...(reservationKey ? { reservationKey: reservationKey } : {}),
+    });
+  await t.run(async (ctx): Promise<void> => {
+    const now = Date.now();
+    await ctx.db.insert("sandboxInstances", {
+      accountId: accountId,
+      provider: "lambda",
+      reservationKey: "vm-1",
+      externalId: "vm-1",
+      name: "vm",
+      status: "running",
+      specs: { vcpu: 1, memoryMb: 1024 },
+      createdAt: now,
+      lastUsedAt: now,
+    });
+  });
+
+  expect(await t.query(internal.runtime.runningSandboxCapSetting, {})).toBe(
+    null,
+  );
+  expect(await check()).toBeNull();
+  vi.stubEnv("BROODS_MAX_RUNNING_SANDBOXES", "1");
+  expect(await t.query(internal.runtime.runningSandboxCapSetting, {})).toBe(1);
+  expect(await check()).toContain("This account already runs 1 sandboxes");
+  // Reconnecting to the machine that runs is not a second one.
+  expect(await check("vm-1")).toBeNull();
+});
+
 async function seedAccount(
   t: ReturnType<typeof convexTest>,
 ): Promise<Id<"accounts">> {

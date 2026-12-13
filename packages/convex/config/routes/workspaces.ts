@@ -27,18 +27,24 @@ export async function handleWorkspaceConfigRoute(
   actor: AuditActor,
   role: RolePrincipal | undefined,
   workspaceId?: string,
+  undelete?: true,
 ): Promise<Response> {
   if (!workspaceId) {
     if (req.method === "GET") {
+      // `?deleted=1` lists the trash instead.
+      const deleted = new URL(req.url).searchParams.get("deleted") === "1";
+
       return collectionPage("workspaces", req, {
         all: () =>
           ctx.runQuery(internal.workspace.configs.list, {
             accountId: accountId,
+            deleted: deleted,
           }),
         item: (record) => toPublicWorkspaceConfigResponse(record),
         page: (options) =>
           ctx.runQuery(internal.workspace.configs.listPage, {
             accountId: accountId,
+            deleted: deleted,
             paginationOpts: options,
           }),
       });
@@ -79,6 +85,11 @@ export async function handleWorkspaceConfigRoute(
     }
 
     return methodNotAllowed(["GET", "POST"]);
+  }
+  if (undelete) {
+    if (req.method !== "POST") return methodNotAllowed(["POST"]);
+
+    return await undeleteWorkspace(ctx, accountId, actor, workspaceId);
   }
 
   if (req.method === "GET") {
@@ -147,15 +158,39 @@ export async function handleWorkspaceConfigRoute(
       ? json(toPublicWorkspaceConfigResponse(updated))
       : jsonError(404, "Workspace not found");
   }
-  if (req.method === "DELETE") {
-    const existing: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
-      {
-        accountId: accountId,
-        workspaceId: workspaceId,
-      },
+  if (req.method === "DELETE")
+    return await deleteWorkspace(
+      ctx,
+      accountId,
+      actor,
+      workspaceId,
+      new URL(req.url).searchParams.get("purge") === "1",
     );
-    if (!existing) return jsonError(404, "Workspace not found");
+
+  return methodNotAllowed(["GET", "PATCH", "DELETE"]);
+}
+
+// To the trash, where the record reads as gone and Byeol keeps the disks for 7 days, or with
+// `purge` gone for good now, a workspace already in the trash too. An own bucket's files stay
+// the customer's either way. A failed disk delete fails the DELETE, so the record is never
+// removed while its disks linger.
+async function deleteWorkspace(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  actor: AuditActor,
+  workspaceId: string,
+  purge: boolean,
+): Promise<Response> {
+  const lookup = (deleted: boolean): Promise<Doc<"workspaceConfigs"> | null> =>
+    ctx.runQuery(internal.workspace.configs.getById, {
+      accountId: accountId,
+      workspaceId: workspaceId,
+      deleted: deleted,
+    });
+  const live = await lookup(false);
+  const existing = live ?? (purge ? await lookup(true) : null);
+  if (!existing) return jsonError(404, "Workspace not found");
+  if (live) {
     // Sandboxes first: Byeol refuses to delete a disk a mount still writes.
     const namespace = await workspaceNamespace(accountId, existing._id);
     await terminateReservedInstances(
@@ -165,37 +200,73 @@ export async function handleWorkspaceConfigRoute(
         instance.reservationKey === namespace ||
         instance.reservationKey.startsWith(`${namespace}/`),
     ).catch(() => undefined);
-    // A failed purge fails the DELETE, so the record is never removed while its disks linger.
-    // The disks go to Byeol's trash for 7 days unless `?purge=1`; an own bucket's files stay
-    // the customer's either way.
-    const purge = new URL(req.url).searchParams.get("purge") === "1";
-    await ctx.runAction(internal.aws.workspaceFiles.purge, {
-      accountId: accountId,
-      workspaceId: existing._id,
-      purge: purge,
-    });
-    await ctx.runMutation(internal.workspace.configs.remove, {
-      accountId: accountId,
-      workspaceId: workspaceId,
-    });
-    await writeAudit(ctx, {
-      accountId: accountId,
-      projectId: existing.projectId,
-      stageId: existing.stageId,
-      actor: actor,
-      action: "deleted",
-      resource: { kind: "workspace", id: existing._id, name: existing.name },
-      summary: purge
-        ? "Workspace deleted and its files purged"
-        : "Workspace deleted",
-      detailsJson: auditDetailsJson({
-        workspaceId: existing._id,
-        ...(purge ? { purged: true } : {}),
-      }),
-    });
-
-    return json({ deleted: true });
   }
+  await ctx.runAction(internal.aws.workspaceFiles.purge, {
+    accountId: accountId,
+    workspaceId: existing._id,
+    purge: purge,
+  });
+  await ctx.runMutation(
+    purge
+      ? internal.workspace.configs.remove
+      : internal.workspace.configs.trash,
+    { accountId: accountId, workspaceId: existing._id },
+  );
+  await writeAudit(ctx, {
+    accountId: accountId,
+    projectId: existing.projectId,
+    stageId: existing.stageId,
+    actor: actor,
+    action: "deleted",
+    resource: { kind: "workspace", id: existing._id, name: existing.name },
+    summary: purge
+      ? "Workspace deleted and its files purged"
+      : "Workspace moved to the trash",
+    detailsJson: auditDetailsJson({
+      workspaceId: existing._id,
+      ...(purge ? { purged: true } : {}),
+    }),
+  });
 
-  return methodNotAllowed(["GET", "PATCH", "DELETE"]);
+  return json({ deleted: true });
+}
+
+// The record first, which refuses a name taken meanwhile; then the disks, putting the record
+// back in the trash when Byeol fails.
+async function undeleteWorkspace(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  actor: AuditActor,
+  workspaceId: string,
+): Promise<Response> {
+  const trashed: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
+    internal.workspace.configs.getById,
+    { accountId: accountId, workspaceId: workspaceId, deleted: true },
+  );
+  if (!trashed) return jsonError(404, "Workspace is not in the trash");
+  const ref = { accountId: accountId, workspaceId: trashed._id };
+  await ctx.runMutation(internal.workspace.configs.untrash, ref);
+  try {
+    await ctx.runAction(internal.aws.workspaceFiles.undelete, ref);
+  } catch (error) {
+    await ctx.runMutation(internal.workspace.configs.trash, ref);
+    throw error;
+  }
+  const restored: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
+    internal.workspace.configs.getById,
+    ref,
+  );
+  if (!restored) return jsonError(404, "Workspace not found");
+  await writeAudit(ctx, {
+    accountId: accountId,
+    projectId: restored.projectId,
+    stageId: restored.stageId,
+    actor: actor,
+    action: "restored",
+    resource: { kind: "workspace", id: restored._id, name: restored.name },
+    summary: "Workspace restored from the trash",
+    detailsJson: auditDetailsJson({ workspaceId: restored._id }),
+  });
+
+  return json(toPublicWorkspaceConfigResponse(restored));
 }

@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { drainInFlight } from "../src/shared/in-flight.ts";
+import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import * as instanceStore from "../src/harness/sandbox/instance-store.ts";
 import * as sandboxInstances from "../src/shared/convex/sandbox-instances.ts";
 import {
@@ -255,12 +256,121 @@ it("keeps the result when the ephemeral destroy fails", async (): Promise<void> 
   expect(result.ok).toBe(true);
 });
 
+it("mounts the workspace in a setup exec of its own, with only the token in its env, then drains it", async (): Promise<void> => {
+  const restore = stubMount();
+  const result = await new CloudflareSandboxExecutor({
+    ...config,
+    network: { mode: "allow-all" },
+  }).run({
+    code: "echo hi > notes.txt",
+    namespace: "fs-disk",
+    workspaceRoot: "/workspace",
+    timeoutSeconds: 10,
+    outputLimitBytes: 1024,
+    principal: { accountId: "acct", agentId: "agent", runToken: "tok" },
+  });
+  restore();
+  await drainInFlight();
+
+  expect(result.ok).toBe(true);
+  const execs = calls.filter((call): boolean => call.url.endsWith("/exec"));
+  const script = (call: BridgeCall | undefined): string =>
+    String((call?.body?.argv as string[] | undefined)?.at(-1));
+  expect(script(execs[0])).toBe(
+    "mkdir -p '/workspace' '/workspace/fs-disk'\nMOUNT-SCRIPT",
+  );
+  expect(execs[0]?.body?.env).toEqual({ BYEOL_TOKEN: "mount-token" });
+  expect(execs[1]?.body?.env).toMatchObject({ BROODS_AGENT_ID: "agent" });
+  expect(execs[1]?.body?.env).not.toHaveProperty("BYEOL_TOKEN");
+  expect(execs[1]?.body?.enableInternet).toBe(true);
+  expect(script(execs[2])).toBe("DRAIN");
+  expect(calls.at(-1)?.method).toBe("DELETE");
+});
+
+it("drains the mount after a failed command and keeps that command's error", async (): Promise<void> => {
+  const restore = stubMount();
+  const lostExec = async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const body =
+      typeof init?.body === "string" ? JSON.parse(init.body) : { argv: [] };
+    calls.push({
+      method: init?.method ?? "GET",
+      url: urlOf(input),
+      authorization: null,
+      body: body,
+    });
+    const last = String((body.argv as string[]).at(-1));
+    if (last === "echo boom") return new Response("lost", { status: 502 });
+
+    return urlOf(input).endsWith("/exec")
+      ? Response.json(
+          last === "DRAIN"
+            ? { ...EXEC_OK, exit_code: 1, stderr: "NOT SHIPPED" }
+            : EXEC_OK,
+        )
+      : new Response(null, { status: 204 });
+  };
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(lostExec, { preconnect: (): void => {} }),
+  );
+  restores.unshift((): void => fetchSpy.mockRestore());
+
+  const error = await new CloudflareSandboxExecutor({
+    ...config,
+    network: { mode: "allow-all" },
+  })
+    .run({
+      code: "echo boom",
+      namespace: "fs-disk",
+      timeoutSeconds: 10,
+      outputLimitBytes: 1024,
+    })
+    .catch((caught: unknown): unknown => caught);
+  restore();
+  await drainInFlight();
+
+  expect(String(error)).toContain("failed (502)");
+  expect(String(error)).toContain(
+    "the workspace's last writes may not be saved: Cloudflare workspace drain failed",
+  );
+  expect(calls.at(-1)?.method).toBe("DELETE");
+});
+
+it("refuses a workspace unless the network is allow-all: a Container has no allow-list", async (): Promise<void> => {
+  const refused = await new CloudflareSandboxExecutor(config)
+    .run({ ...request, namespace: "fs-disk" })
+    .catch((caught: unknown): string => String(caught));
+
+  expect(refused).toContain("only with network allow-all");
+  expect(calls).toEqual([]);
+});
+
 it("refuses a plain-HTTP bridge outside loopback, since every call carries the key", (): void => {
   process.env.CLOUDFLARE_SANDBOX_URL = "http://bridge.example.com";
   expect(cloudflareConnection).toThrow("must be https outside loopback");
   process.env.CLOUDFLARE_SANDBOX_URL = "http://127.0.0.1:8795/";
   expect(cloudflareConnection().baseURL).toBe("http://127.0.0.1:8795");
 });
+
+function stubMount(): () => void {
+  const mountSpy = spyOn(byeolMounts, "byeolMount").mockResolvedValue({
+    env: { BYEOL_TOKEN: "mount-token" },
+    script: "MOUNT-SCRIPT",
+    path: "'MOUNT'",
+    drain: "DRAIN",
+  });
+  const revokeSpy = spyOn(
+    byeolMounts,
+    "revokeSandboxTokens",
+  ).mockResolvedValue();
+
+  return (): void => {
+    mountSpy.mockRestore();
+    revokeSpy.mockRestore();
+  };
+}
 
 async function settled(): Promise<void> {
   await new Promise((resolve): void => {
