@@ -223,7 +223,7 @@ test("workspace-files exec posts one call to /v1/exec with every workspace in it
   ): Promise<Response> => {
     bodies.push({
       path: `${init.method} ${new URL(url).pathname}`,
-      body: JSON.parse(String(init.body)),
+      body: JSON.parse(typeof init.body === "string" ? init.body : "null"),
     });
 
     return Response.json({ ok: true, exitCode: 0, stdout: "hi\n" });
