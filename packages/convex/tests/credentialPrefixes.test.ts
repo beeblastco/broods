@@ -273,6 +273,12 @@ describe("a lent login on the projects route", () => {
     });
 
     expect((await get(t, "/v1/account/projects", lent)).status).toBe(200);
+    const nullBody = await t.fetch("/v1/account/projects", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${lent}` },
+      body: "null",
+    });
+    expect(nullBody.status).toBe(400);
     const created = await createProject(t, lent, "sandbox-test");
     expect(created.status).toBe(201);
     const body = (await created.json()) as {

@@ -149,6 +149,9 @@
     }
   },
   "LentObservability": {
+    "packages/convex/cli/projects.ts": {
+      "listOrCreate": "64d5b4ccff01c66b"
+    },
     "packages/convex/cli/stages.ts": {
       "mintObservabilityByLogin": "5540f23ba1c62d0f"
     },

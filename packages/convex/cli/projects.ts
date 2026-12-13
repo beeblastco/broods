@@ -271,13 +271,14 @@ async function listOrCreate(
       : jsonError(403, "Account is not active");
   }
   if (login.observed) return readOnlyAfterLogs();
-  const body = (await req.json()) as { name?: unknown };
-  if (typeof body.name !== "string" || !body.name.trim()) {
+  const body = (await req.json()) as { name?: unknown } | null;
+  const name = body?.name;
+  if (typeof name !== "string" || !name.trim()) {
     return jsonError(400, "Request body must include a name");
   }
   const created = await ctx.runMutation(internal.cli.projects.createByAccount, {
     accountId: login.account._id,
-    name: body.name,
+    name: name,
   });
 
   return created
