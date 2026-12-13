@@ -15,6 +15,7 @@ from broods import _operations as ops
 from broods._errors import BroodsTimeoutError
 from broods.agent_tools import AgentTools, build_agent_tools
 from broods.types import (
+    WorkspaceSearchResult,
     AccountAgent,
     AccountChannel,
     AccountEnvVar,
@@ -192,6 +193,20 @@ class Broods:
     def relist_workspace(self, workspace_id: str) -> AccountWorkspace:
         """List an own-bucket workspace's bucket now and answer it with its disk status."""
         return self._call(ops.relist_workspace(workspace_id=workspace_id))
+
+    def search_workspace(
+        self,
+        workspace_id: str,
+        query: str,
+        *,
+        mode: Literal["text", "vector"] | None = None,
+        folder: str | None = None,
+        limit: int | None = None,
+    ) -> WorkspaceSearchResult:
+        """Search the folders `config.search` indexes; `vector` matches meaning. 409 when search is off."""
+        return self._call(
+            ops.search_workspace(workspace_id=workspace_id, query=query, mode=mode, folder=folder, limit=limit)
+        )
 
     def update_workspace(self, workspace_id: str, patch: UpdateWorkspaceInput) -> AccountWorkspace | None:
         """Change a workspace's name, description or config."""
@@ -1256,6 +1271,20 @@ class AsyncBroods:
     async def relist_workspace(self, workspace_id: str) -> AccountWorkspace:
         """List an own-bucket workspace's bucket now and answer it with its disk status."""
         return await self._call(ops.relist_workspace(workspace_id=workspace_id))
+
+    async def search_workspace(
+        self,
+        workspace_id: str,
+        query: str,
+        *,
+        mode: Literal["text", "vector"] | None = None,
+        folder: str | None = None,
+        limit: int | None = None,
+    ) -> WorkspaceSearchResult:
+        """Search the folders `config.search` indexes; `vector` matches meaning. 409 when search is off."""
+        return await self._call(
+            ops.search_workspace(workspace_id=workspace_id, query=query, mode=mode, folder=folder, limit=limit)
+        )
 
     async def update_workspace(self, workspace_id: str, patch: UpdateWorkspaceInput) -> AccountWorkspace | None:
         """Change a workspace's name, description or config."""

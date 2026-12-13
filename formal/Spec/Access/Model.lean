@@ -47,6 +47,7 @@ def configPath (m : String) (p : List String) : Bool :=
   | ["", "v1", "workspaces", a, "upload-links"] => segment a && m == "POST"
   | ["", "v1", "workspaces", a, "undelete"] => segment a && m == "POST"
   | ["", "v1", "workspaces", a, "relist"] => segment a && m == "POST"
+  | ["", "v1", "workspaces", a, "search"] => segment a && m == "GET"
   | ["", "v1", "audit"] | ["", "v1", "audit", "verify"] => m == "GET"
   | ["", "v1", "usage"] | ["", "v1", "sandbox-instances"] => m == "GET"
   | ["", "v1", "audit", "sink"] => ["GET", "PUT", "DELETE"].contains m

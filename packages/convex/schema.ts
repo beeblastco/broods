@@ -11,6 +11,7 @@ import { policyDocumentValidator } from "./model/policyDocument";
 import { principalLinkValidator } from "./model/principal";
 import { SANDBOX_PROVIDERS } from "./model/sandboxProviders";
 import { STAGE_SOURCE_ORIGINS } from "./model/stageSource";
+import { WORKSPACE_SEARCH_DIMENSIONS } from "./model/workspaceSearch";
 import { handbackValidator } from "./model/subagentResults";
 
 export const planValidator = v.union(v.literal("free"), v.literal("pro"));
@@ -1063,6 +1064,35 @@ export const githubRunnerJobsFields = {
   updatedAt: v.number(),
 };
 
+/** One workspace's search index: the disk seq it reached, and the tick that keeps it there. */
+export const workspaceSearchStatesFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  seq: v.number(),
+  files: v.number(),
+  vectors: v.boolean(),
+  indexedAt: v.optional(v.number()),
+  error: v.optional(v.string()),
+  tick: v.optional(v.id("_scheduled_functions")),
+};
+
+export const workspaceSearchFilesFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  path: v.string(),
+  stamp: v.string(),
+};
+
+// Vectors are zero-padded to WORKSPACE_SEARCH_DIMENSIONS, which keeps their cosine similarity.
+export const workspaceSearchChunksFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  path: v.string(),
+  line: v.number(),
+  text: v.string(),
+  embedding: v.optional(v.array(v.float64())),
+};
+
 export const gitReposFields = {
   accountId: v.id("accounts"),
   name: v.string(),
@@ -1895,6 +1925,24 @@ export default defineSchema({
     .index("by_repoId", ["repoId"])
     .index("by_nextAttemptAt", ["nextAttemptAt"])
     .index("by_accountId", ["accountId"]),
+  workspaceSearchStates: defineTable(workspaceSearchStatesFields)
+    .index("by_workspaceId", ["workspaceId"])
+    .index("by_accountId", ["accountId"]),
+  workspaceSearchFiles: defineTable(workspaceSearchFilesFields)
+    .index("by_workspaceId_and_path", ["workspaceId", "path"])
+    .index("by_accountId", ["accountId"]),
+  workspaceSearchChunks: defineTable(workspaceSearchChunksFields)
+    .index("by_workspaceId_and_path", ["workspaceId", "path"])
+    .index("by_accountId", ["accountId"])
+    .searchIndex("search_text", {
+      searchField: "text",
+      filterFields: ["workspaceId"],
+    })
+    .vectorIndex("by_embedding", {
+      vectorField: "embedding",
+      dimensions: WORKSPACE_SEARCH_DIMENSIONS,
+      filterFields: ["workspaceId"],
+    }),
   uploadGrants: defineTable(uploadGrantsFields)
     .index("by_accountId_and_expiresAt", ["accountId", "expiresAt"])
     .index("by_expiresAt", ["expiresAt"]),

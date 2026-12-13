@@ -59,6 +59,8 @@ export interface ByeolFile {
   executable: boolean;
   size: number;
   updatedAt: string;
+  /** Changes whenever the file does; not the version a conditional write names. */
+  stamp: string;
 }
 
 /** A disk as an API caller sees it: what it holds, who writes it, what its bucket still lacks. */
@@ -179,6 +181,7 @@ interface ByeolAppended {
 }
 
 interface ByeolDiskStatus {
+  head_seq: number;
   bytes: number;
   inodes: number;
   in_store: boolean;
@@ -226,10 +229,12 @@ interface ByeolPlainKeys {
 interface ByeolListing {
   files: {
     name: string;
+    ino: number;
     kind: "file" | "dir" | "symlink";
     mode: number;
     size: number;
     mtime_ns: number;
+    ctime_ns: number;
   }[];
 }
 
@@ -333,6 +338,7 @@ export class ByeolDisk {
       executable: (entry.mode & 0o111) !== 0,
       size: entry.size,
       updatedAt: new Date(entry.mtime_ns / 1e6).toISOString(),
+      stamp: `${entry.ino}-${entry.ctime_ns}-${entry.size}`,
     }));
   }
 
@@ -771,6 +777,11 @@ export class ByeolDisk {
   }
 
   /** Null for a disk that was never made. */
+  /** The seq of the disk's latest commit, which moves on every change; null for a missing disk. */
+  async headSeq(): Promise<number | null> {
+    return (await this.#status())?.head_seq ?? null;
+  }
+
   async summary(): Promise<ByeolDiskSummary | null> {
     const status = await this.#status();
 

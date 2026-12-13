@@ -320,6 +320,27 @@ export interface GitWebhook {
   lastDeliveredAt?: number;
 }
 
+/** One indexed chunk that matched: `line` is where it starts; `score` is a vector search's. */
+export interface WorkspaceSearchHit {
+  path: string;
+  line: number;
+  text: string;
+  score?: number;
+}
+
+/** Matches, best first, and how far the index has come: `upToDate` once it reached every change. */
+export interface WorkspaceSearchResult {
+  results: WorkspaceSearchHit[];
+  index: {
+    folders: string[];
+    vectors: boolean;
+    files: number;
+    upToDate: boolean;
+    indexedAt?: string;
+    error?: string;
+  };
+}
+
 /** A `runs-on` label whose GitHub Actions jobs run on a Broods sandbox config. */
 export interface GitHubRunner {
   label: string;
@@ -1660,6 +1681,30 @@ export class BroodsAccountClient {
     const result = await this.request<AccountWorkspace>("POST", path);
     if (!result)
       throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return result;
+  }
+
+  /**
+   * Searches the folders `config.search` indexes. `text` matches words; `vector` matches meaning
+   * and needs `config.search.vectors` and the deployment's embedding model. 409 when search is off.
+   */
+  async searchWorkspace(
+    workspaceId: string,
+    query: string,
+    options: { mode?: "text" | "vector"; folder?: string; limit?: number } = {},
+  ): Promise<WorkspaceSearchResult> {
+    const params = new URLSearchParams({ query: query });
+    if (options.mode) params.set("mode", options.mode);
+    if (options.folder) params.set("folder", options.folder);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/search`;
+    const result = await this.request<WorkspaceSearchResult>(
+      "GET",
+      `${path}?${params.toString()}`,
+    );
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Workspace not found");
 
     return result;
   }

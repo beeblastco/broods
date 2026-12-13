@@ -220,3 +220,14 @@ def test_skill_upload_and_account_basics(api: FakeApi, client: Broods) -> None:
     assert client.assume_role("role1", ttl_seconds=60)["token"] == "rs_1"
     assert body_of(api.last) == {"roleId": "role1", "ttlSeconds": 60}
     assert client.webhook_url("acc 1", "slack") == "https://api.test/v1/webhooks/acc%201/slack"
+
+
+def test_search_workspace(api: FakeApi, client: Broods) -> None:
+    hit = {"path": "docs/a.md", "line": 3, "text": "zebras"}
+    index = {"folders": ["docs"], "vectors": False, "files": 1, "upToDate": True}
+    api.on("GET /v1/workspaces/ws1/search", ok({"results": [hit], "index": index}))
+
+    found = client.search_workspace("ws1", "striped horses", mode="vector", folder="docs", limit=5)
+
+    assert found["results"][0]["path"] == "docs/a.md"
+    assert api.last.url.query == b"query=striped+horses&mode=vector&folder=docs&limit=5"

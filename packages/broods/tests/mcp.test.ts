@@ -176,6 +176,42 @@ test("workspace-trash lists the trash and restores through the undelete route", 
   ]);
 });
 
+test("workspace-files search sends the query, mode, folder and limit to the search route", async (): Promise<void> => {
+  const seen: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string): Promise<Response> => {
+    const parsed = new URL(url);
+    seen.push(`${parsed.pathname}${parsed.search}`);
+
+    return Response.json({
+      results: [{ path: "docs/a.md", line: 3, text: "zebras", score: 0.9 }],
+      index: { folders: ["docs"], vectors: true, files: 1, upToDate: true },
+    });
+  }) as typeof fetch;
+  try {
+    const client = await connectWithSecret({});
+    const found = await client.callTool({
+      name: "workspace-files",
+      arguments: {
+        action: "search",
+        workspaceId: "ws_1",
+        query: "striped horses",
+        vector: true,
+        folder: "docs",
+        limit: 5,
+      },
+    });
+
+    expect(resultText(found)).toContain("docs/a.md");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  expect(seen).toEqual([
+    "/v1/workspaces/ws_1/search?query=striped+horses&mode=vector&folder=docs&limit=5",
+  ]);
+});
+
 test("list-resources filters sandboxes by name prefix and labels and keeps their labels", async (): Promise<void> => {
   const seen: string[] = [];
   const realFetch = globalThis.fetch;

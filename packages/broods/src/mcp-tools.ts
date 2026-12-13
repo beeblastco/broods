@@ -29,6 +29,7 @@ import {
   type WorkspaceExecMount,
   type WorkspaceExecOptions,
   type WorkspaceExecResult,
+  type WorkspaceSearchResult,
 } from "./account.ts";
 import type { CreateCronInput } from "./contracts.ts";
 import type {
@@ -783,7 +784,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "workspace-files",
     {
       description:
-        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too. exec runs one bash command on a fresh sandbox with this workspace as the working directory (readOnly refuses writes), or with workspaces (a relative path to a workspace id or {workspace, readOnly}) mounted instead, all or none; only workspace writes last, saved before it answers. sandbox picks a sandbox config (default: the deployment's own, no network), network only narrows its egress, listChanges returns the files it changed.",
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too. search (query, vector, folder, limit up to 100) answers the chunks of the folders config.search indexes that match, as path and starting line, best first, with the index state (upToDate false while it catches up); vector matches meaning and needs config.search.vectors and the deployment's embedding model; 409 when search is off. exec runs one bash command on a fresh sandbox with this workspace as the working directory (readOnly refuses writes), or with workspaces (a relative path to a workspace id or {workspace, readOnly}) mounted instead, all or none; only workspace writes last, saved before it answers. sandbox picks a sandbox config (default: the deployment's own, no network), network only narrows its egress, listChanges returns the files it changed.",
       inputSchema: {
         action: z.enum([
           "list",
@@ -799,8 +800,12 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "mount-token-revoke",
           "exec",
           "relist",
+          "search",
         ]),
         workspaceId: z.string().min(1).optional(),
+        query: z.string().min(1).max(500).optional(),
+        vector: z.boolean().optional(),
+        folder: z.string().min(1).optional(),
         command: z.string().min(1).max(20_000).optional(),
         workspaces: z
           .record(
@@ -852,6 +857,8 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
         if (!workspaceId) throw new Error(`${input.action} needs workspaceId`);
         if (input.action === "relist")
           return await client.relistWorkspace(workspaceId);
+        if (input.action === "search")
+          return await workspaceSearch(client, workspaceId, input);
         if (input.action === "list")
           return await client.listWorkspaceFilesPage(workspaceId, {
             ...(input.prefix ? { prefix: input.prefix } : {}),
@@ -1652,5 +1659,20 @@ async function workspaceExec(
   return await client.execWorkspace(workspaceId, command, {
     ...options,
     ...(readOnly ? { readOnly: true } : {}),
+  });
+}
+
+// The `search` action of `workspace-files`.
+async function workspaceSearch(
+  client: BroodsAccountClient,
+  workspaceId: string,
+  input: { query?: string; vector?: boolean; folder?: string; limit?: number },
+): Promise<WorkspaceSearchResult> {
+  if (!input.query) throw new Error("search needs query");
+
+  return await client.searchWorkspace(workspaceId, input.query, {
+    ...(input.vector ? { mode: "vector" as const } : {}),
+    ...(input.folder ? { folder: input.folder } : {}),
+    ...(input.limit ? { limit: input.limit } : {}),
   });
 }

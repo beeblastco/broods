@@ -139,6 +139,14 @@ const WORKSPACE_CONFIG = z.looseObject({
       eachTurn: z.optional(z.boolean()),
     }),
   ),
+  search: z.optional(
+    z.looseObject({
+      folders: z.optional(
+        z.array(z.string()).check(z.minLength(1), z.maxLength(16)),
+      ),
+      vectors: z.optional(z.boolean()),
+    }),
+  ),
 });
 
 export type WorkspaceStorageProvider =
@@ -195,6 +203,8 @@ export interface WorkspaceConfig {
   };
   // tool = the agent's checkpoint tool, eachTurn = a checkpoint before every turn; each off.
   checkpoints?: { tool?: true; eachTurn?: true };
+  // Indexes these folders ("/" = all) for search; vectors needs the operator's embedding model.
+  search?: { folders: string[]; vectors?: true };
 }
 
 // Disks are keyed by workspace, not by store: a changed store would leave the disk on the old one.
@@ -345,6 +355,14 @@ export function normalizeWorkspaceConfig(value: unknown): WorkspaceConfig {
     ...(config.isolation ? { isolation: config.isolation } : {}),
     ...(harness ? { harness: harness } : {}),
     ...(checkpointed ? { checkpoints: checkpoints } : {}),
+    ...(config.search
+      ? {
+          search: {
+            folders: searchFolders(config.search.folders),
+            ...(config.search.vectors ? { vectors: true as const } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -581,6 +599,14 @@ function disabledFeature(
   feature: { enabled?: boolean } | undefined,
 ): { enabled: false } | undefined {
   return feature?.enabled === false ? { enabled: false } : undefined;
+}
+
+function searchFolders(folders: string[] | undefined): string[] {
+  const paths = (folders ?? ["/"]).map((folder): string =>
+    folder.trim().replace(/^\/+|\/+$/g, "") ? normalizeFilePath(folder) : "/",
+  );
+
+  return paths.includes("/") ? ["/"] : [...new Set(paths)].sort();
 }
 
 function normalizeWorkspaceStorage(

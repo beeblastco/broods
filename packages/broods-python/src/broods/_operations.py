@@ -49,6 +49,7 @@ from broods.types import (
     GitHubRunners,
     GitWebhook,
     JsonObject,
+    WorkspaceSearchResult,
     McpBundleUpload,
     ObservabilitySession,
     PolicyDocument,
@@ -178,6 +179,15 @@ def get_workspace(*, workspace_id: str) -> Call[AccountWorkspace | None]:
 
 def relist_workspace(*, workspace_id: str) -> Call[AccountWorkspace]:
     return Call(method="POST", path=_workspace(workspace_id=workspace_id, leaf="relist"), decode=_expect)
+
+
+def search_workspace(
+    *, workspace_id: str, query: str, mode: str | None, folder: str | None, limit: int | None
+) -> Call[WorkspaceSearchResult]:
+    values = {"query": query, "mode": mode, "folder": folder, "limit": limit}
+    path = _workspace(workspace_id=workspace_id, leaf="search") + _query(values=values)
+
+    return Call(method="GET", path=path, decode=_expect)
 
 
 def update_workspace(*, workspace_id: str, patch: UpdateWorkspaceInput) -> Call[AccountWorkspace | None]:

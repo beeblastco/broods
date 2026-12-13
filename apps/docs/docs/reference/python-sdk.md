@@ -64,6 +64,8 @@ client.list_workspace_files_page(workspace_id, prefix="notes/", delimiter="/")
 client.delete_workspace_file(workspace_id, path="notes/todo.md")
 ```
 
+With `config.search` set, `client.search_workspace(workspace_id, "refund policy")` finds indexed files by their words, and `mode="vector"` by meaning; see [Search](../guides/workspaces.md#search).
+
 `write_workspace_file` takes `bytes` or `str` and writes up to 64 MiB a call. `upload_workspace_file` sends a small file in one JSON call and returns its entry. `stat_workspace_file` returns the size and `etag`; pass the etag as `if_match` to write only over that version.
 
 ## Checkpoints

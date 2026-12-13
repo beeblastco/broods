@@ -457,6 +457,38 @@ Gotchas:
 - A workspace in your own bucket has no checkpoints: its files are plain objects in that bucket, and every checkpoint call answers 409.
 - A fork shares the stored data of the workspace it came from, so that workspace's files stay stored until its forks are deleted too. A fork made over the API or CLI belongs to the account, not to a project's canvas.
 
+## Search
+
+Set `config.search` and Broods indexes the workspace's folders, then follows every change within a few seconds: a write from a sandbox, a mount or the files API is found by its words almost at once.
+
+```ts
+await account.updateWorkspace(workspaceId, {
+  config: { search: { folders: ["docs", "notes"], vectors: true } },
+});
+const { results, index } = await account.searchWorkspace(
+  workspaceId,
+  "refund policy",
+);
+// results: [{ path: "docs/billing.md", line: 41, text: "..." }], index.upToDate: true
+```
+
+`folders` defaults to `["/"]`, the whole workspace. `text` search (the default) matches words. With `vectors: true` each chunk is also embedded, and `mode: "vector"` finds text by meaning, words it never spells. Vectors need an embedding model the deployment's operator sets (`BROODS_EMBEDDING_URL` and `BROODS_EMBEDDING_MODEL`, any OpenAI-compatible `/embeddings` API); without one Broods never calls a model and only text search works.
+
+| Where | How                                                                                                              |
+| ----- | ---------------------------------------------------------------------------------------------------------------- |
+| CLI   | `broods workspace search <workspace> <query> [--vector] [--folder <path>] [--limit <n>]`, printed as `path:line` |
+| SDK   | `searchWorkspace(id, query, { mode, folder, limit })`; Python `search_workspace`                                 |
+| MCP   | the `workspace-files` tool of `broods mcp`, action `search`                                                      |
+| HTTP  | `GET /v1/workspaces/{id}/search?query=&mode=text\|vector&folder=&limit=`                                         |
+
+Gotchas:
+
+- Files up to 1 MiB of UTF-8 text are indexed, at most 10,000 per workspace; binary files are skipped. `index.error` says when the folders hold more.
+- Each match is a chunk of about 1,500 characters with the line it starts at. A phrase split across two chunks is not found as one.
+- With `isolation` set, only the shared files are indexed, not each agent's or conversation's own folder.
+- Changing `search` walks the folders again. Turning `vectors` on embeds every indexed file once, which the operator's model bills.
+- `index.upToDate` is false while the index catches up with the latest change.
+
 ## Deleted workspaces
 
 Deleting a workspace moves it to the trash for 7 days. It reads as not found and no sandbox mounts it, but its files are kept, and restoring it brings back the same workspace id, config and files, so agents that list it mount it again. After 7 days the workspace and its files are gone for good. Delete with purge to skip the trash.

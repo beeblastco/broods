@@ -10789,6 +10789,129 @@ export declare const internal: {
         }
       >;
     };
+    search: {
+      chunksById: FunctionReference<
+        "query",
+        "internal",
+        { ids: Array<Id<"workspaceSearchChunks">> },
+        Array<{ line: number; path: string; score?: number; text: string }>
+      >;
+      dropBatch: FunctionReference<
+        "mutation",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        boolean
+      >;
+      finishTick: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          delayMs: number;
+          error?: string;
+          files?: number;
+          fromSeq: number;
+          indexed: boolean;
+          seq: number;
+          vectors: boolean;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
+      indexedFiles: FunctionReference<
+        "query",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        Array<{ path: string; stamp: string }>
+      >;
+      removeFiles: FunctionReference<
+        "mutation",
+        "internal",
+        { paths: Array<string>; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+      saveFile: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          chunks: Array<{
+            embedding?: Array<number>;
+            line: number;
+            text: string;
+          }>;
+          path: string;
+          stamp: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
+      searchText: FunctionReference<
+        "query",
+        "internal",
+        {
+          folder?: string;
+          limit: number;
+          query: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{ line: number; path: string; score?: number; text: string }>
+      >;
+      searchVectors: FunctionReference<
+        "action",
+        "internal",
+        {
+          folder?: string;
+          limit: number;
+          query: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{ line: number; path: string; score?: number; text: string }>
+      >;
+      state: FunctionReference<
+        "query",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        null | {
+          _creationTime: number;
+          _id: Id<"workspaceSearchStates">;
+          accountId: Id<"accounts">;
+          error?: string;
+          files: number;
+          indexedAt?: number;
+          seq: number;
+          tick?: Id<"_scheduled_functions">;
+          vectors: boolean;
+          workspaceId: Id<"workspaceConfigs">;
+        }
+      >;
+      target: FunctionReference<
+        "query",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        null | {
+          accountId: Id<"accounts">;
+          search: null | { folders: Array<string>; vectors?: true };
+          state: null | {
+            _creationTime: number;
+            _id: Id<"workspaceSearchStates">;
+            accountId: Id<"accounts">;
+            error?: string;
+            files: number;
+            indexedAt?: number;
+            seq: number;
+            tick?: Id<"_scheduled_functions">;
+            vectors: boolean;
+            workspaceId: Id<"workspaceConfigs">;
+          };
+        }
+      >;
+      tick: FunctionReference<
+        "action",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+    };
     usage: {
       forWorkspace: FunctionReference<
         "query",

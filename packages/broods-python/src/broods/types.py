@@ -574,6 +574,33 @@ class CreatedGitWebhook(GitWebhook):
     secret: str
 
 
+class WorkspaceSearchHit(TypedDict):
+    """One indexed chunk that matched: `line` is where it starts; `score` is a vector search's."""
+
+    path: str
+    line: int
+    text: str
+    score: NotRequired[float]
+
+
+class WorkspaceSearchIndex(TypedDict):
+    """How far a workspace's search index has come: `upToDate` once it reached every change."""
+
+    folders: list[str]
+    vectors: bool
+    files: int
+    upToDate: bool
+    indexedAt: NotRequired[str]
+    error: NotRequired[str]
+
+
+class WorkspaceSearchResult(TypedDict):
+    """Matches, best first, and the index state."""
+
+    results: list[WorkspaceSearchHit]
+    index: WorkspaceSearchIndex
+
+
 class GitHubRunner(TypedDict):
     """A `runs-on` label that runs GitHub Actions jobs on a Broods sandbox config."""
 

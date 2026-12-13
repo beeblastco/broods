@@ -386,6 +386,7 @@ broods workspace trash
 broods workspace undelete <workspace-id>
 broods workspace relist <workspace>
 broods workspace ls <workspace> [prefix]
+broods workspace search <workspace> <query> [--vector] [--folder <path>] [--limit <n>]
 broods workspace put <workspace> <path> [file]
 broods workspace append <workspace> <path> [file]
 broods workspace cat <workspace> <path>

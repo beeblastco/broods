@@ -84,6 +84,7 @@ import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
 import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
+import { workspaceSearch } from "./workspace-search.ts";
 import { workspaceSharing } from "./workspace-sharing.ts";
 import { workspaceTrash } from "./workspace-trash.ts";
 import { workspaceTurnCheckpoints } from "./workspace-turn-checkpoints.ts";
@@ -152,6 +153,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceSharing,
   workspaceCheckpoints,
   workspaceTrash,
+  workspaceSearch,
   workspaceTurnCheckpoints,
   cliWorkspaceSandbox,
   accountKeys,

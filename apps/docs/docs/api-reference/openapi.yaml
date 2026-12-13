@@ -3553,6 +3553,19 @@ paths:
                         eachTurn:
                           type: boolean
                           description: A `turn-<UTC time>-<random>` checkpoint before each turn.
+                    search:
+                      type: object
+                      description: "Indexes these folders for `GET /v1/workspaces/{workspaceId}/search`, within seconds of each change. Files up to 1 MiB of UTF-8 text, at most 10,000. Off by default."
+                      properties:
+                        folders:
+                          type: array
+                          minItems: 1
+                          maxItems: 16
+                          items: { type: string }
+                          description: Folders to index; `/` (the default) is the whole workspace.
+                        vectors:
+                          type: boolean
+                          description: Also embed each chunk for search by meaning. Needs the deployment's embedding model (`BROODS_EMBEDDING_URL`, `BROODS_EMBEDDING_MODEL`); without one, no model is called and only text search works.
                     harness:
                       type: object
                       description: Named harness features, each defaulting to enabled. No top-level enabled flag.
@@ -4120,6 +4133,91 @@ paths:
             description: "A workspace or the sandbox config does not exist; nothing was mounted",
           }
 
+  /v1/workspaces/{workspaceId}/search:
+    get:
+      tags:
+        - Workspaces
+      summary: Search a workspace's indexed folders
+      description: >-
+        The chunks of the folders `config.search` indexes that match, best
+        first, each with its file path and the line it starts at. `text`
+        matches words; `vector` matches meaning and needs
+        `config.search.vectors` and the deployment's embedding model. The
+        index follows the workspace's changes within seconds; `index.upToDate`
+        is false while it catches up. Agents read it through the SDK
+        (`searchWorkspace`), `broods workspace search`, and the
+        `workspace-files` MCP tool's `search` action.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: query
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 500 }
+        - name: mode
+          in: query
+          required: false
+          schema: { type: string, enum: [text, vector], default: text }
+        - name: folder
+          in: query
+          required: false
+          description: Only matches under this folder.
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: The matches and the index state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results, index]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, line, text]
+                      properties:
+                        path: { type: string }
+                        line:
+                          type: integer
+                          description: The line the chunk starts at, from 1.
+                        text: { type: string }
+                        score:
+                          type: number
+                          description: Cosine similarity, on a vector search only.
+                  index:
+                    type: object
+                    required: [folders, vectors, files, upToDate]
+                    properties:
+                      folders:
+                        type: array
+                        items: { type: string }
+                      vectors: { type: boolean }
+                      files:
+                        type: integer
+                        description: Files indexed.
+                      upToDate:
+                        type: boolean
+                        description: The index has every change the workspace's disk holds now.
+                      indexedAt: { type: string, format: date-time }
+                      error:
+                        type: string
+                        description: Why the last indexing pass fell short; it tries again.
+        "400":
+          description: A missing or too long query, or a bad mode, folder or limit
+        "404":
+          description: Workspace not found
+        "409":
+          description: Search is off for the workspace, or a vector search without vectors
   /v1/workspaces/{workspaceId}/mount-tokens:
     parameters:
       - {

@@ -31,6 +31,7 @@ import {
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
 } from "./model/workspaceRules";
+import { scheduleWorkspaceSearch } from "./workspace/search";
 
 const saveLayoutResult = v.object({
   layoutId: v.id("canvasLayouts"),
@@ -548,6 +549,7 @@ async function materializeWorkspaceNode(
         managedBy: "dashboard",
         updatedAt: now,
       });
+      await scheduleWorkspaceSearch(ctx, account._id, existing._id, config);
     }
 
     return { ...node, data: { ...data, resourceId: existing._id } };
@@ -571,6 +573,7 @@ async function materializeWorkspaceNode(
     createdAt: now,
     updatedAt: now,
   });
+  await scheduleWorkspaceSearch(ctx, account._id, createdId, config);
 
   return { ...node, data: { ...data, resourceId: createdId } };
 }

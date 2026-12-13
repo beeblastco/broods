@@ -70,6 +70,7 @@ import {
   handleWorkspaceConfigRoute,
   type WorkspaceAction,
 } from "./routes/workspaces";
+import { handleWorkspaceSearchRoute } from "./routes/workspaceSearch";
 
 type ConfigRoute =
   | { kind: "skills"; skillName?: string }
@@ -83,6 +84,7 @@ type ConfigRoute =
       link: "download" | "upload";
     }
   | ({ kind: "workspaceCheckpoints" } & CheckpointRoute)
+  | { kind: "workspaceSearch"; workspaceId: string }
   | { kind: "crons"; cronId?: string; runs: boolean }
   | {
       kind: "workspaces";
@@ -256,6 +258,7 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
     case "workspaceFiles":
     case "workspaceLinks":
     case "workspaceCheckpoints":
+    case "workspaceSearch":
     case "workspaces":
       return apiResource("workspaces", route.workspaceId);
     case "crons":
@@ -362,6 +365,13 @@ async function dispatchResourceRoute(
         accountId,
         actor,
         route,
+      );
+    case "workspaceSearch":
+      return await handleWorkspaceSearchRoute(
+        ctx,
+        req,
+        accountId,
+        route.workspaceId,
       );
     case "crons":
       return await handleCronRoute(
@@ -590,10 +600,10 @@ function parseRoute(pathname: string): ConfigRoute | null {
 }
 
 function parseWorkspaceRoute(pathname: string): ConfigRoute | null {
-  const files = pathname.match(/^\/v1\/workspaces\/([^/]+)\/files$/);
+  const files = pathname.match(/^\/v1\/workspaces\/([^/]+)\/(files|search)$/);
   if (files?.[1])
     return {
-      kind: "workspaceFiles",
+      kind: files[2] === "files" ? "workspaceFiles" : "workspaceSearch",
       workspaceId: decodeURIComponent(files[1]),
     };
 
