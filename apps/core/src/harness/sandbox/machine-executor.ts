@@ -11,6 +11,7 @@ import type { McpRecord } from "../../shared/domain/mcp.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logInfo, logWarn } from "../../shared/log.ts";
 import {
+  COMPUTER_ACTIONS,
   MACHINE_CLOSE,
   MACHINE_MAX_FRAME_BYTES,
   MACHINE_WEBSOCKET_PATH,
@@ -64,6 +65,7 @@ type MachineRequest =
 
 interface MachineConnection {
   computer: boolean;
+  computerActions: ReadonlySet<string>;
   hostname?: string;
   instance?: string;
   mcp: ReadonlySet<string>;
@@ -244,6 +246,12 @@ export async function runMachineComputerAction(
   if (!connection.computer) {
     throw new ClientError(
       `computer use is off on machine sandbox "${connection.name}". Restart it with \`broods machine ${connection.name} --computer\`.`,
+      "conflict",
+    );
+  }
+  if (!connection.computerActions.has(input.action)) {
+    throw new ClientError(
+      `the broods CLI on machine sandbox "${connection.name}" is too old for ${input.action}. Update it there with \`bun add -g broods\`, then restart \`broods machine\`.`,
       "conflict",
     );
   }
@@ -492,6 +500,11 @@ async function claimSandbox(
   };
   connections.set(key, {
     computer: hello.computer === true,
+    // A CLI that lists no actions predates open_application and drops it unanswered.
+    computerActions: new Set<string>(
+      hello.computerActions ??
+        COMPUTER_ACTIONS.filter((action) => action !== "open_application"),
+    ),
     ...(hello.hostname ? { hostname: hello.hostname } : {}),
     ...(hello.instance ? { instance: hello.instance } : {}),
     mcp: new Set(hello.mcp),

@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 
-const COMPUTER_ACTIONS = [
+export const COMPUTER_ACTIONS = [
   "cursor_position",
   "double_click",
   "hold_key",
@@ -132,6 +132,8 @@ const helloFrame = z.object({
   hostname: z.string().optional(),
   platform: z.string().optional(),
   computer: z.boolean().optional(),
+  // Plain strings: a newer CLI's action must not make an older core refuse the hello.
+  computerActions: z.array(z.string()).optional(),
   mcp: z.array(z.string()).optional(),
   // Per process: a reconnect after a network drop reclaims its record, another daemon does not.
   instance: z.string().optional(),

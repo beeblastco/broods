@@ -256,11 +256,13 @@ func scroll(_ request: Request) throws {
   }
 }
 
-// Reused, so each action renews one user-activity assertion instead of adding another.
+// Reused, so each wake renews one user-activity assertion instead of adding another.
 var wakeAssertion: IOPMAssertionID = 0
 
 // A display that went to sleep captures as black and ignores the mouse until it wakes.
+// Only then: declaring activity on every action would keep an unattended Mac from locking.
 func wakeDisplay() {
+  guard CGDisplayIsAsleep(CGMainDisplayID()) != 0 else { return }
   IOPMAssertionDeclareUserActivity("Broods computer use" as CFString, kIOPMUserActiveLocal, &wakeAssertion)
   for _ in 0..<30 where CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
     usleep(100_000)
@@ -304,7 +306,8 @@ func openApplication(_ name: String) throws -> String {
 // A bundle id, a running app's name, or an app bundle's name in the usual folders.
 func applicationURL(_ name: String) -> URL? {
   if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return url }
-  let wanted = (name.lowercased() as NSString).deletingPathExtension
+  let lowered = name.lowercased()
+  let wanted = lowered.hasSuffix(".app") ? String(lowered.dropLast(4)) : lowered
   if let app = NSWorkspace.shared.runningApplications.first(where: {
     $0.localizedName?.lowercased() == wanted
   }), let url = app.bundleURL {
@@ -315,7 +318,7 @@ func applicationURL(_ name: String) -> URL? {
   for folder in folders {
     let entries = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
     if let entry = entries.first(where: {
-      $0.hasSuffix(".app") && ($0.lowercased() as NSString).deletingPathExtension == wanted
+      $0.lowercased() == wanted + ".app"
     }) {
       return URL(fileURLWithPath: folder).appendingPathComponent(entry)
     }
