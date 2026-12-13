@@ -46,7 +46,7 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
   });
   const manifest = (
     project: string,
-    provider: "machine" | "e2b",
+    provider: "machine" | "custom",
   ): Parameters<BroodsSyncClient["putManifest"]>[0] => ({
     version: 1,
     project: project,
@@ -59,6 +59,9 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
           provider: provider,
           permissionMode: "bypass",
           network: { mode: "allow-all" },
+          ...(provider === "custom"
+            ? { options: { endpoint: "https://exec.example.com" } }
+            : {}),
         },
       },
       { kind: "workspace", name: "shared", config: {} },
@@ -82,13 +85,13 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
   });
 
   const refused = await sync
-    .putManifest(manifest(`${name}-e2b`, "e2b"), true)
+    .putManifest(manifest(`${name}-custom`, "custom"), true)
     .then(
-      (): string => "e2b accepted",
+      (): string => "custom accepted",
       (error: unknown): string => String(error),
     );
   assertStep(
-    "a workspace on an e2b sandbox is refused with the hint",
+    "a workspace on a custom sandbox is refused with the hint",
     refused.includes(WORKSPACE_SANDBOX_HINT),
     refused,
   );
