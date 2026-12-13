@@ -151,7 +151,7 @@ function OrgPicker({
         organization you pick until you connect again.
       </p>
       <StatusFacts facts={[["Account", email]]} />
-      <fieldset className="flex max-h-52 flex-col fade-block overflow-y-auto rounded-md border text-left">
+      <fieldset className="flex max-h-52 flex-col overflow-y-auto rounded-md border text-left">
         <legend className="sr-only">Organization</legend>
         {orgs.map((org, index) => (
           <label
