@@ -97,7 +97,7 @@ export function MountStateLabel({
           <DropdownMenuGroup>
             <DropdownMenuLabel variant="muted">Mounts on</DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <div className="max-h-48 overflow-y-auto">
+            <div className="max-h-48 fade-block overflow-y-auto">
               {targets.map((target) => {
                 const row =
                   target.kind === "sandbox"

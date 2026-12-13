@@ -1,5 +1,6 @@
 "use client";
 
+import { Private } from "@/app/components/Private";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
 import {
   Avatar,
@@ -134,12 +135,14 @@ export function UserMenu(): React.JSX.Element | null {
             disabled={isLoading}
             render={<SidebarMenuButton size="lg" />}
           >
-            <Avatar>
+            <Avatar data-private="">
               {picture && <AvatarImage src={picture} alt={name} />}
               <AvatarFallback>{isLoading ? "..." : initials}</AvatarFallback>
             </Avatar>
             <div className="grid flex-1 text-left text-sm leading-tight">
-              <span className="truncate font-medium">{name}</span>
+              <span className="truncate font-medium" data-private="">
+                {name}
+              </span>
               <span className="truncate text-xs text-muted-foreground">
                 {PLAN_CONFIGS[plan].label} plan
               </span>
@@ -155,10 +158,12 @@ export function UserMenu(): React.JSX.Element | null {
             <DropdownMenuGroup>
               <DropdownMenuLabel className="font-normal">
                 <div className="flex flex-col gap-1">
-                  <p className="text-sm font-medium leading-none">{name}</p>
+                  <p className="text-sm font-medium leading-none">
+                    <Private>{name}</Private>
+                  </p>
                   {email && (
                     <p className="text-xs leading-none text-muted-foreground">
-                      {email}
+                      <Private>{email}</Private>
                     </p>
                   )}
                 </div>

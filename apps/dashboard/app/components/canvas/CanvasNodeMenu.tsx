@@ -29,7 +29,7 @@ import {
 const CODE_MANAGED = "managed through code";
 
 // Only the rows that grow scroll, so Open, Rename and Delete stay put.
-const SCROLLING_GROUP = "max-h-48 overflow-y-auto";
+const SCROLLING_GROUP = "max-h-48 fade-block overflow-y-auto";
 
 export type CanvasNodeMenuEntries = {
   nodeId: string;

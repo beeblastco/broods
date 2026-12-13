@@ -17,6 +17,7 @@ import {
   sandboxLaunchUsage,
 } from "../model/usageMeter";
 import { getActiveAccountForUser } from "../model/activeCaller";
+import { isProjectSandboxInstance } from "../model/platformSandboxes";
 import {
   SANDBOX_RESERVATION_TTL_SECONDS,
   sandboxStillReserved,
@@ -88,8 +89,7 @@ export const listForActiveOrg = query({
   handler: async (ctx, args): Promise<Doc<"sandboxInstances">[]> => {
     const account = await getActiveAccountForUser(ctx);
     if (!account) return [];
-
-    return await ctx.db
+    const rows = await ctx.db
       .query("sandboxInstances")
       .withIndex("by_accountId_projectId_and_stageId", (q) =>
         q
@@ -98,6 +98,8 @@ export const listForActiveOrg = query({
           .eq("stageId", args.stageId),
       )
       .take(100);
+
+    return rows.filter(isProjectSandboxInstance);
   },
 });
 
