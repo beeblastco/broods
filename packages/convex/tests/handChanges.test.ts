@@ -91,15 +91,7 @@ test("only what people changed after the last sync is listed", async (): Promise
   await audit(t, scope, ANN, "deleted", "workspace", "gone-again");
   await audit(t, scope, ANN, "set", "environmentVariable", "OPENAI_KEY");
   await t.run(async (ctx) => {
-    // Secrets set in the agent editor, and an agent the API parked in this stage.
-    await appendAuditEvent(ctx.db, {
-      ...scope,
-      actor: ANN,
-      action: "updated",
-      resource: { kind: "agent", name: "keyed" },
-      summary: "Agent configuration updated",
-      detailsJson: JSON.stringify({ changedFields: ["runtimeVariables"] }),
-    });
+    // An agent the API parked in this stage.
     await ctx.db.insert("agentConfigs", {
       authId: "auth_owner",
       name: "sdk-made",
@@ -279,6 +271,14 @@ test("what the API made never counts, edited in the dashboard or deleted", async
       action: "updated",
       resource: { kind: "agent", id: "agent_sdk", name: "sdk-made" },
       summary: "Agent configuration updated",
+    });
+    await appendAuditEvent(ctx.db, {
+      ...scope,
+      actor: ANN,
+      action: "deleted",
+      resource: { kind: "agent", id: "agent_gone", name: "sdk-gone" },
+      summary: "Agent configuration deleted",
+      detailsJson: JSON.stringify({ managedBy: "api" }),
     });
   });
 

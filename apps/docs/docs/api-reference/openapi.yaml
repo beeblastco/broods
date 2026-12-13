@@ -1839,7 +1839,7 @@ paths:
                           type: string
                         by:
                           type: string
-                          description: The person's name or email when recorded, else `dashboard` or `API`
+                          description: The person's name when recorded, else where the change came from, such as `dashboard` or `API`
                         at:
                           type: integer
                           description: Milliseconds since the epoch
