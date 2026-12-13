@@ -54,6 +54,7 @@ import { subagentModel } from "./subagent-model.ts";
 import { subagentResume } from "./subagent-resume.ts";
 import { subagentStop } from "./subagent-stop.ts";
 import { traceFetch } from "./trace-fetch.ts";
+import { traceReveal } from "./trace-reveal.ts";
 import { trailingSlash } from "./trailing-slash.ts";
 import { userToken } from "./user-token.ts";
 import { vercelSandbox } from "./vercel-sandbox.ts";
@@ -116,6 +117,7 @@ export const verifyCases: readonly VerifyCase[] = [
   refusedKeys,
   mcpHeaderEnv,
   sensitiveMcp,
+  traceReveal,
   workToolWebhooks,
   webhookHandshake,
   bodyBudget,

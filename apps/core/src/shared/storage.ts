@@ -321,23 +321,33 @@ export interface UsageSource {
   projectId?: string;
   agentId?: string;
   workspaceId?: string;
+  mcpServerId?: string;
+  sandboxConfigId?: string;
+}
+
+export type MeterUsage = Pick<
+  Partial<UsageQuantities>,
+  | "hostedMcpGbSeconds"
+  | "hostedMcpRequests"
+  | "workerMs"
+  | "workerRequests"
+  | "egressGb"
+  | "ingressGb"
+>;
+
+export interface SourcedUsage {
+  usage: MeterUsage;
+  source?: UsageSource;
 }
 
 interface BudgetStore {
   get(accountId: string): Promise<BudgetStatus | null>;
-  /** Never throws: a failed write is retried, then logged with its usage. */
+  /** Never throws: a failed write is retried, then logged. `others` ride the same write. */
   record(
     accountId: string,
-    usage: Pick<
-      Partial<UsageQuantities>,
-      | "hostedMcpGbSeconds"
-      | "hostedMcpRequests"
-      | "workerMs"
-      | "workerRequests"
-      | "egressGb"
-      | "ingressGb"
-    >,
+    usage: MeterUsage,
     source?: UsageSource,
+    others?: SourcedUsage[],
   ): Promise<void>;
   claimWarning(accountId: string): Promise<boolean>;
 }
@@ -366,8 +376,33 @@ export type AuditLedgerInput = {
     }
 );
 
+export interface TraceRevealInput {
+  accountId: string;
+  projectId?: string;
+  stageId?: string;
+  traceId: string;
+  spanId: string;
+  fields: string[];
+  // The fields that opened; written only on an allowed reveal.
+  opened: string[];
+  actor: {
+    kind:
+      | "dashboardUser"
+      | "cli"
+      | "role"
+      | "deployKey"
+      | "apiAccountSecret"
+      | "agent";
+    id?: string;
+  };
+  // Set for a signed-in person: their current permission decides, not the ticket's age.
+  viewerAuthId?: string;
+}
+
 interface AuditLedgerStore {
   append(input: AuditLedgerInput): Promise<void>;
+  // Writes the reveal's audit row and answers whether it is allowed; throws when it could not.
+  recordTraceReveal(input: TraceRevealInput): Promise<boolean>;
 }
 
 export interface Storage {

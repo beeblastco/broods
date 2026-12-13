@@ -360,21 +360,22 @@ The CLI trades your login token for a 15-minute stage session ticket and refresh
 Prints one run's trace by id and exits: every model step and tool call with its status, duration and error. Needs a `broods login` token and a deployed stage, like `logs`.
 
 ```bash
-broods trace <trace-id> [--json]
+broods trace <trace-id> [--json] [--reveal]
 ```
 
-| Flag     | Description                                                                                                                                       |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--json` | Print every span as a JSON array, with its full attributes: system prompt, model input, reasoning, response, tool input and output, and the error |
+| Flag       | Description                                                                                                                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--json`   | Print every span as a JSON array, with its full attributes: system prompt, model input, reasoning, response, tool input and output, and the error                                                                    |
+| `--reveal` | With `--json`, print a [sensitive run](../guides/observability.md#sensitive-tools)'s content in place of its hash. Needs "See sensitive trace content" (owners and admins have it) and writes one audit row per step |
 
 The trace id is the 32-character id on the run in the dashboard Tracing tab. Its **Copy prompt for agent** button copies the ids plus this command, so a coding agent can read the run and fix or audit it. Traces are kept 30 days, so one older than the seven-day search window still opens by id until then.
 
 ## runs
 
-Prints the stage's recent runs, newest first, with the trace id `broods trace` takes. Needs a `broods login` token and a deployed stage. `--agent` asks the gateway for that agent's runs only. `--status` filters the newest 500 runs. Both search the last seven days.
+Prints the stage's recent runs, newest first, with the trace id `broods trace` takes. Needs a `broods login` token and a deployed stage. `--agent` takes the agent's name or id and asks the gateway for that agent's runs only. `--status` filters the newest 500 runs. Both search the last seven days.
 
 ```bash
-broods runs [--limit <n>] [--agent <id>] [--status <status>] [--json]
+broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
 ```
 
 ## audit
@@ -392,6 +393,19 @@ Prints the stage's tokens, invocations, model calls and run time.
 ```bash
 broods usage [--range <1h|3h|1d|7d|30d|1y>] [--json]
 ```
+
+`broods usage resources` prints what the project's bill is made of instead: sandbox hours, hosted MCP hours and calls, storage, egress and ingress, one row per agent and service (a sandbox, an MCP server or a workspace).
+
+```bash
+broods usage resources [--from <day>] [--to <day>] [--resource <sandbox|mcp|storage|egress|ingress>] [--agent <id|name>] [--service <id|name>] [--json]
+```
+
+- Days are UTC, like `2026-01-31`. The default is the 30 days ending today, and a range holds at most 366 days.
+- With no filter the rows add up to what the project was billed. The `unattributed` row is the usage no agent or service claims, and all of it for days before the split was recorded.
+- A sandbox's time goes to the agent that last used it. When more than one agent used a service in the range, each agent has its own row, marked `(shared)`.
+- Storage is a size, measured once a day, so its figure is the last measurement in the range, not a sum.
+- Egress and ingress count the media and files that pass through channels, not a sandbox's own network traffic.
+- The split is kept for a year. There is no per-tool split.
 
 ## keys
 
@@ -533,7 +547,7 @@ The server enforces these guards itself.
 - A delete needs `confirm: true` and takes one id.
 - There is no tool that reads env values.
 - `list-runs` and `read-logs` default to the last hour. Supply epoch-millisecond `from` and `to` for an older range; follow `nextTo` with the same `from` to continue. Empty pages may have older results. `incomplete` means retry the same page.
-- `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit` and `read-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
+- `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit`, `read-usage` and `read-resource-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
 - A stage-scoped resource refuses a call with no scope.
 - `rotate-secret`, `delete-project` and `delete-stage` stay unregistered unless `BROODS_MCP_ALLOW_DESTRUCTIVE=1` is exported in the shell that starts the server. A value in `.env` or `.env.local` is ignored, since the agent can write those files.
 

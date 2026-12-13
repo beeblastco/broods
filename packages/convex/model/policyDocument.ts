@@ -55,6 +55,7 @@ export const DASHBOARD_POLICY_ACTIONS = [
   "keys:write",
   "members:write",
   "access:write",
+  "traces:reveal",
 ] as const;
 
 export const DASHBOARD_DESCRIPTIONS: Record<DashboardPolicyAction, string> = {
@@ -62,6 +63,7 @@ export const DASHBOARD_DESCRIPTIONS: Record<DashboardPolicyAction, string> = {
   "keys:write": "Make, rotate and revoke keys",
   "members:write": "Change members and their roles",
   "access:write": "Change permissions, policies and roles",
+  "traces:reveal": "See sensitive trace content",
 };
 
 export type PolicyConditionOperator =

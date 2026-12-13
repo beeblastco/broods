@@ -116,7 +116,11 @@ export declare const api: {
             members: Array<{ avatarUrl?: string; name: string }>;
             name: string;
             permissions: Array<
-              "keys:read" | "keys:write" | "members:write" | "access:write"
+              | "keys:read"
+              | "keys:write"
+              | "members:write"
+              | "access:write"
+              | "traces:reveal"
             >;
             policyIds: Array<Id<"agentPolicies">>;
             tier: "owner" | "admin" | "member";
@@ -130,7 +134,11 @@ export declare const api: {
             members: Array<{ avatarUrl?: string; name: string }>;
             name: string;
             permissions: Array<
-              "keys:read" | "keys:write" | "members:write" | "access:write"
+              | "keys:read"
+              | "keys:write"
+              | "members:write"
+              | "access:write"
+              | "traces:reveal"
             >;
             policyIds: Array<Id<"agentPolicies">>;
           }
@@ -185,8 +193,14 @@ export declare const api: {
     viewerPermissions: FunctionReference<
       "query",
       "public",
-      { projectId?: Id<"projects"> },
-      Array<"keys:read" | "keys:write" | "members:write" | "access:write">
+      { projectId?: Id<"projects">; stageId?: Id<"stages"> },
+      Array<
+        | "keys:read"
+        | "keys:write"
+        | "members:write"
+        | "access:write"
+        | "traces:reveal"
+      >
     >;
   };
   account: {
@@ -288,6 +302,54 @@ export declare const api: {
           type: "chatgpt";
           updatedAt: number;
         }>
+      >;
+    };
+    resourceUsage: {
+      forMonth: FunctionReference<
+        "query",
+        "public",
+        { month: string; projectId: Id<"projects"> },
+        {
+          from: string;
+          project: string;
+          rows: Array<{
+            agent: { deleted: boolean; id: string; name: string } | null;
+            days: Array<{
+              day: string;
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            }>;
+            service: {
+              deleted: boolean;
+              id: string;
+              kind: "sandbox" | "mcp" | "workspace";
+              name: string;
+            } | null;
+            shared: boolean;
+            totals: {
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            };
+          }>;
+          to: string;
+          totals: {
+            egressGb: number;
+            hostedMcpHours: number;
+            hostedMcpRequests: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
+          trackedFrom: string | null;
+        } | null
       >;
     };
     storageTrust: {
@@ -398,7 +460,7 @@ export declare const api: {
       listForProject: FunctionReference<
         "query",
         "public",
-        { projectId: Id<"projects"> },
+        { projectId: Id<"projects">; stageId?: Id<"stages"> },
         Array<{ _id: Id<"agents">; name: string }>
       >;
     };
@@ -1666,7 +1728,7 @@ export declare const api: {
         projectId: Id<"projects">;
         runtime?: "auto" | "lambda";
         sandbox?: string;
-        sensitive?: boolean | Array<string>;
+        sensitive?: boolean | "hash-only" | Array<string>;
         sha256?: string;
         sourceCode?: string;
         stageId: Id<"stages">;
@@ -2765,6 +2827,7 @@ export declare const internal: {
           }>;
         }
       >;
+      pruneSourceDays: FunctionReference<"mutation", "internal", {}, null>;
       pruneUsageWrites: FunctionReference<"mutation", "internal", {}, null>;
       record: FunctionReference<
         "mutation",
@@ -2772,13 +2835,33 @@ export declare const internal: {
         {
           accountId: string;
           at?: number;
+          others?: Array<{
+            source?: {
+              agentId?: string;
+              mcpServerId?: string;
+              projectId?: string;
+              sandboxConfigId?: string;
+              workspaceId?: string;
+            };
+            usage: {
+              egressGb?: number;
+              hostedMcpGbSeconds?: number;
+              hostedMcpRequests?: number;
+              ingressGb?: number;
+              storageGbMonths?: number;
+              workerMs?: number;
+              workerRequests?: number;
+            };
+          }>;
           projectStorage?: Array<{
             projectId: Id<"projects">;
             storageGbMonths: number;
           }>;
           source?: {
             agentId?: string;
+            mcpServerId?: string;
             projectId?: string;
+            sandboxConfigId?: string;
             workspaceId?: string;
           };
           usage: {
@@ -2790,6 +2873,11 @@ export declare const internal: {
             workerMs?: number;
             workerRequests?: number;
           };
+          workspaceStorage?: Array<{
+            projectId: Id<"projects">;
+            storageGbMonths: number;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
           writeId?: string;
         },
         null
@@ -3291,7 +3379,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3344,7 +3432,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3392,7 +3480,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3440,7 +3528,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3501,7 +3589,7 @@ export declare const internal: {
             projectId: Id<"projects">;
             runtime?: "auto" | "lambda";
             sandbox?: string;
-            sensitive?: boolean | Array<string>;
+            sensitive?: boolean | "hash-only" | Array<string>;
             sha256?: string;
             sourceCode?: string;
             stageId: Id<"stages">;
@@ -3601,7 +3689,7 @@ export declare const internal: {
           };
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           serverId: string;
           sha256?: string;
           sourceCode?: string;
@@ -3610,6 +3698,62 @@ export declare const internal: {
           workersCompatible?: boolean;
         },
         null
+      >;
+    };
+    resourceUsage: {
+      forProject: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          agent?: string;
+          from: string;
+          project: string;
+          resource?: "sandbox" | "mcp" | "storage" | "egress" | "ingress";
+          service?: string;
+          to: string;
+        },
+        {
+          from: string;
+          project: string;
+          rows: Array<{
+            agent: { deleted: boolean; id: string; name: string } | null;
+            days: Array<{
+              day: string;
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            }>;
+            service: {
+              deleted: boolean;
+              id: string;
+              kind: "sandbox" | "mcp" | "workspace";
+              name: string;
+            } | null;
+            shared: boolean;
+            totals: {
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            };
+          }>;
+          to: string;
+          totals: {
+            egressGb: number;
+            hostedMcpHours: number;
+            hostedMcpRequests: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
+          trackedFrom: string | null;
+        } | null
       >;
     };
     roles: {
@@ -5025,6 +5169,45 @@ export declare const internal: {
         },
         Id<"auditEvents">
       >;
+      recordTraceReveal: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: {
+            agentId?: string;
+            chain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
+            email?: string;
+            id?: string;
+            kind:
+              | "dashboardUser"
+              | "apiAccountSecret"
+              | "accountApiKey"
+              | "admin"
+              | "service"
+              | "cli"
+              | "deployKey"
+              | "role"
+              | "agent";
+            name?: string;
+          };
+          fields: Array<string>;
+          opened: Array<string>;
+          projectId?: Id<"projects">;
+          spanId: string;
+          stageId?: Id<"stages">;
+          traceId: string;
+          viewerAuthId?: string;
+        },
+        boolean
+      >;
       verifyChain: FunctionReference<
         "query",
         "internal",
@@ -5851,7 +6034,12 @@ export declare const internal: {
       mintSessionByAccount: FunctionReference<
         "mutation",
         "internal",
-        { accountId: Id<"accounts">; project: string; stage: string },
+        {
+          accountId: Id<"accounts">;
+          authId: string;
+          project: string;
+          stage: string;
+        },
         null | {
           expiresAt: number;
           projectSlug: string;
@@ -6587,7 +6775,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;

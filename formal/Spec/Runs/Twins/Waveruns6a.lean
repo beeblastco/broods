@@ -93,7 +93,8 @@ private def usageInputPreviewChars : Nat := 160
 private def roundedMb (rss : Nat) : Nat :=
   (rss * 2 + 1048576) / 2097152
 
-/-- `settleRun`: the root span and the usage row of a finished run. -/
+/-- `settleRun`: the root span, sealed through `inputs.seal` when the run passes one, and the usage
+row of a finished run. -/
 def settleRun (call : Json) : Prog Json := do
   let inputs := Twin.callArg call 0
   let status := Twin.callArg call 1
@@ -133,7 +134,7 @@ def settleRun (call : Json) : Prog Json := do
       pure [("task.questions", serialized)]
   let cpuAttributes ← Prog.effect "inputs.sandboxCpu.typeAttributes"
   let tokenField := fun (key : String) => field tokens key
-  let attributes := merge [entriesOf rootAttributes,
+  let unsealed := merge [entriesOf rootAttributes,
     if truthy waitingOn then [("task.state", rootStatus), ("task.waiting_on", waitingOn)]
     else [("task.state", status)],
     questionAttributes,
@@ -146,6 +147,9 @@ def settleRun (call : Json) : Prog Json := do
      ("usage.cached_input_tokens", tokenField "cachedInputTokens"),
      ("usage.total_tokens", tokenField "totalTokens")],
     entriesOf cpuAttributes]
+  -- A sensitive run's port seals the root's hashed content and its error beside the hashes.
+  let attributes ← if nullish (field inputs "seal") then pure unsealed
+    else Prog.effect "inputs.seal" [unsealed, if hasError then sanitized else Twin.undefinedJson]
   let row := obj ([("traceId", field root "traceId"), ("spanId", field root "spanId"),
     ("name", field root "name"), ("kind", field root "kind"),
     ("startTimeMs", field root "startTimeMs"), ("endTimeMs", endTimeMs),

@@ -2,3 +2,4 @@ kind	name	reason
 external	^this\.#client\.sandboxes\.create$	Workdir SDK call over the network; the trace checks the exact create options the twin builds.
 external	^sandbox\.resume$	Workdir SDK call over the network; the twin reads nothing from its answer.
 external	^created\.delete$	Workdir SDK call over the network; the trace checks it runs when a claim is lost or rejected.
+external	^reject$	The reject the runtime hands a Promise executor; the trace checks the exact timeout error passed to it.

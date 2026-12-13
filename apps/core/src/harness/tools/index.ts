@@ -33,6 +33,7 @@ import type {
   SandboxRunPrincipal,
 } from "../sandbox/types.ts";
 import type { Session } from "../session.ts";
+import type { SensitiveContent } from "../trace-content.ts";
 import {
   listMcpTools,
   mcpConnection,
@@ -122,8 +123,8 @@ export interface ToolContext {
   approvalRequirements?: Map<string, true>;
   sandboxStandIns?: Map<string, SandboxStandIn>;
   policyMcpIdsByName?: Map<string, string>;
-  // Filled with the model-facing names of every sensitive MCP tool.
-  sensitiveTools?: Set<string>;
+  // Filled with the model-facing name of every sensitive MCP tool and how its content is kept.
+  sensitiveTools?: Map<string, SensitiveContent>;
   channel?: ChannelToolContext;
 }
 
@@ -534,8 +535,9 @@ async function registerMcpTools(
         context.approvalRequirements?.set(name, true);
       context.policyMcpIdsByName?.set(name, server.serverId);
     }
+    const mark = server.record.sensitive === "hash-only" ? "hash-only" : true;
     for (const name of sensitiveMcpToolNames(server)) {
-      context.sensitiveTools?.add(name);
+      context.sensitiveTools?.set(name, mark);
     }
     Object.assign(tools, serverTools);
   }
@@ -622,7 +624,10 @@ function sensitiveMcpToolNames(server: ResolvedMcpServer): string[] {
       },
     );
   }
-  const hidesAll = record.sensitive === true || unknown.length > 0;
+  const hidesAll =
+    record.sensitive === true ||
+    record.sensitive === "hash-only" ||
+    unknown.length > 0;
 
   return remoteTools
     .filter((remote) => hidesAll || listed.includes(remote.name))

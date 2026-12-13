@@ -53,6 +53,7 @@ test("a stored login alone still reads logs, traces, runs, audit and usage", asy
     "list-runs",
     "read-audit",
     "read-usage",
+    "read-resource-usage",
   ])
     expect(names).toContain(tool);
   expect(names).not.toContain("list-resources");

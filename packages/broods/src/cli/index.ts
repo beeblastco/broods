@@ -75,8 +75,10 @@ import {
 } from "../runtime-config.ts";
 import {
   fetchObservabilityTrace,
+  revealObservabilityTrace,
   StageSessionRefusedError,
   subscribeObservabilityLogs,
+  withoutSealedFields,
   type ObservabilityClientOptions,
 } from "../observability-client.ts";
 import {
@@ -87,7 +89,13 @@ import {
   type ObservabilityLogEntry,
   type ObservabilitySpanRow,
 } from "../observability-contracts.ts";
-import { BroodsAccountApiError, BroodsAccountClient } from "../account.ts";
+import {
+  BroodsAccountApiError,
+  BroodsAccountClient,
+  type ResourceAmounts,
+  type ResourceUsageOptions,
+  type UsageResource,
+} from "../account.ts";
 import {
   CONNECTION_TYPES,
   CONNECTION_TYPE_NAMES,
@@ -157,6 +165,14 @@ const GLOBAL_OPTIONS = `Global options:
   --base-url <url>      broods API base URL for sync/env calls (default: discovered at login)
   --dashboard-url <url> Dashboard base URL for login and deep links (default: ${DEFAULT_DASHBOARD_URL})
   -h, --help            Show this help`;
+
+const USAGE_RESOURCES: UsageResource[] = [
+  "sandbox",
+  "mcp",
+  "storage",
+  "egress",
+  "ingress",
+];
 
 const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
@@ -476,38 +492,51 @@ Options:
   --json                Print them as JSON
 
 ${GLOBAL_OPTIONS}`,
-  runs: `Usage: broods runs [--limit <n>] [--agent <id>] [--status <status>] [--json]
+  runs: `Usage: broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
 
 Prints the stage's recent runs, newest first, with the trace id \`broods trace\`
 takes. Authenticates with your \`broods login\`.
 
 Options:
   --limit <n>           How many to print. Default 20
-  --agent <id>          Only this agent's runs, from the last seven days
+  --agent <id|name>     Only this agent's runs, from the last seven days
   --status <status>     waiting, needs_input, ok or error, among the newest 500
   --json                Print them as JSON
 
 ${GLOBAL_OPTIONS}`,
   usage: `Usage: broods usage [--range <range>] [--json]
+       broods usage resources [--from <day>] [--to <day>] [--resource <name>]
+                              [--agent <id|name>] [--service <id|name>] [--json]
 
 Prints the stage's tokens, invocations, model calls, run time and sandbox CPU.
+"resources" prints the project's sandbox, hosted MCP, storage and transfer usage by agent
+and service instead. Its rows add up to what the project was billed.
 
 Options:
   --range <range>       1h, 3h, 1d, 7d, 30d or 1y. Default 7d
+  --from, --to <day>    UTC days like 2026-01-31. Default: the 30 days ending today
+  --resource <name>     Only rows that used sandbox, mcp, storage, egress or ingress
+  --agent <id|name>     Only this agent's rows
+  --service <id|name>   Only this sandbox's, MCP server's or workspace's rows
   --json                Print it as JSON
 
 ${GLOBAL_OPTIONS}`,
-  trace: `Usage: broods trace <trace-id> [--json]
+  trace: `Usage: broods trace <trace-id> [--json] [--reveal]
 
 Prints one run's trace: every model step and tool call with its status,
 duration and error. --json prints every span with its full attributes (system
 prompt, model input, reasoning, response, tool input and output), which is what
 a coding agent should read. The dashboard's Tracing tab copies the id.
 
+A run that called a sensitive MCP tool records each input and output as a
+hash. --reveal prints the text instead, for people allowed "See sensitive trace
+content" (owners and admins), and writes one audit log row per step.
+
 Authenticates with your \`broods login\`, like \`broods logs\`.
 
 Options:
   --json                Print the spans as a JSON array
+  --reveal              With --json, print sensitive content in place of its hash
 
 ${GLOBAL_OPTIONS}`,
   mcp: `Usage: broods mcp
@@ -2808,13 +2837,7 @@ async function openStageSession(
   target?: { project: string; stage: string },
 ): Promise<ObservabilityClientOptions> {
   const configured = target ?? (await resolveProjectStage(args));
-  const runtime = loadBroodsRuntimeConfig();
-  const auth = await requireAuthOrLogin(
-    optionValue(args, "--dashboard-url") ??
-      runtime.dashboardUrl ??
-      DEFAULT_DASHBOARD_URL,
-    optionValue(args, "--base-url"),
-  );
+  const auth = await loginAuth(args);
   const client = new BroodsSyncClient({
     baseUrl: auth.baseUrl,
     token: auth.token,
@@ -3094,18 +3117,23 @@ async function logs(args: string[]): Promise<void> {
 }
 
 async function accountClient(args: string[]): Promise<BroodsAccountClient> {
-  const runtime = loadBroodsRuntimeConfig();
-  const auth = await requireAuthOrLogin(
-    optionValue(args, "--dashboard-url") ??
-      runtime.dashboardUrl ??
-      DEFAULT_DASHBOARD_URL,
-    optionValue(args, "--base-url"),
-  );
+  const auth = await loginAuth(args);
 
   return new BroodsAccountClient({
     baseUrl: auth.baseUrl,
     sessionToken: auth.token,
   });
+}
+
+async function loginAuth(
+  args: string[],
+): Promise<{ baseUrl: string; token: string }> {
+  return await requireAuthOrLogin(
+    optionValue(args, "--dashboard-url") ??
+      loadBroodsRuntimeConfig().dashboardUrl ??
+      DEFAULT_DASHBOARD_URL,
+    optionValue(args, "--base-url"),
+  );
 }
 
 function limitOption(args: string[]): { limit?: number } {
@@ -3142,11 +3170,15 @@ async function runs(args: string[]): Promise<void> {
   const configured = await resolveProjectStage(args);
   const agent = optionValue(args, "--agent");
   const status = optionValue(args, "--status");
-  const { incomplete, runs: found } = await (
-    await accountClient(args)
-  ).listRuns(configured, {
+  const auth = await loginAuth(args);
+  const { incomplete, runs: found } = await new BroodsAccountClient({
+    baseUrl: auth.baseUrl,
+    sessionToken: auth.token,
+  }).listRuns(configured, {
     ...limitOption(args),
-    ...(agent ? { agentId: agent } : {}),
+    ...(agent
+      ? { agentId: await deployedAgentId(auth, configured, agent) }
+      : {}),
     ...(status ? { status: status } : {}),
   });
   if (hasFlag(args, "--json")) {
@@ -3165,6 +3197,21 @@ async function runs(args: string[]): Promise<void> {
           ?.trimEnd() ?? "",
       ),
     );
+}
+
+// The stage's manifest maps an agent's name to its deployed id; anything else is an id already,
+// and so is every value when the manifest cannot be read.
+async function deployedAgentId(
+  auth: { baseUrl: string; token: string },
+  scope: { project: string; stage: string },
+  agent: string,
+): Promise<string> {
+  const remote = await new BroodsSyncClient(auth)
+    .getManifest(scope.project, scope.stage)
+    .catch((): null => null);
+  const agents = remote?.ids.agents ?? {};
+
+  return Object.hasOwn(agents, agent) ? (agents[agent] ?? agent) : agent;
 }
 
 async function keysCommand(args: string[]): Promise<void> {
@@ -3208,6 +3255,11 @@ function expirySeconds(value: string): number {
 }
 
 async function usage(args: string[]): Promise<void> {
+  if (positionalArgs(args)[0] === "resources") {
+    await resourceUsage(args);
+
+    return;
+  }
   const configured = await resolveProjectStage(args);
   const result = await (
     await accountClient(args)
@@ -3236,18 +3288,110 @@ async function usage(args: string[]): Promise<void> {
   );
 }
 
+async function resourceUsage(args: string[]): Promise<void> {
+  loadBroodsRuntimeConfig();
+  const project = optionValue(args, "--project") ?? process.env.BROODS_PROJECT;
+  if (!project) {
+    throw new Error(
+      "Project name is required. Pass --project <name> or set BROODS_PROJECT in .env.local.",
+    );
+  }
+  const options: ResourceUsageOptions = {};
+  for (const name of ["from", "to", "agent", "service"] as const) {
+    const value = optionValue(args, `--${name}`);
+    if (value !== undefined) options[name] = value;
+  }
+  const asked = optionValue(args, "--resource");
+  const resource = USAGE_RESOURCES.find((name): boolean => name === asked);
+  if (asked !== undefined && !resource) {
+    throw new Error(`--resource takes one of ${USAGE_RESOURCES.join(", ")}`);
+  }
+  const result = await (
+    await accountClient(args)
+  ).readResourceUsage(project, {
+    ...options,
+    ...(resource ? { resource: resource } : {}),
+  });
+  if (!result) throw new Error(`No project ${project}.`);
+  if (hasFlag(args, "--json")) {
+    console.log(JSON.stringify(result, null, 2));
+
+    return;
+  }
+  console.log(
+    `Resource usage for ${result.project}, ${result.from} to ${result.to}`,
+  );
+  const table = [
+    [
+      "agent",
+      "service",
+      "sandbox",
+      "hosted MCP",
+      "calls",
+      "storage",
+      "egress",
+      "ingress",
+    ],
+    ...result.rows.map((row): string[] => [
+      row.agent
+        ? `${row.agent.name}${row.agent.deleted ? " (deleted)" : ""}`
+        : "-",
+      row.service
+        ? `${row.service.kind} ${row.service.name}${row.service.deleted ? " (deleted)" : ""}${row.shared ? " (shared)" : ""}`
+        : row.agent
+          ? "-"
+          : "unattributed",
+      ...resourceCells(row.totals),
+    ]),
+    ["total", "", ...resourceCells(result.totals)],
+  ];
+  const widths = table[0]?.map((_, column): number =>
+    Math.max(...table.map((cells): number => cells[column]?.length ?? 0)),
+  );
+  for (const cells of table) {
+    console.log(
+      `  ${cells.map((cell, column): string => cell.padEnd(widths?.[column] ?? 0)).join("  ")}`.trimEnd(),
+    );
+  }
+}
+
+function resourceCells(amounts: ResourceAmounts): string[] {
+  return [
+    `${amounts.sandboxHours.toFixed(2)} h`,
+    `${amounts.hostedMcpHours.toFixed(2)} h`,
+    String(amounts.hostedMcpRequests),
+    amounts.storageGb === null ? "-" : `${amounts.storageGb.toFixed(2)} GB`,
+    `${amounts.egressGb.toFixed(2)} GB`,
+    `${amounts.ingressGb.toFixed(2)} GB`,
+  ];
+}
+
 async function trace(args: string[]): Promise<void> {
   const [traceId] = positionalArgs(args);
   if (!isTraceId(traceId))
     throw new Error(
       `Missing or malformed trace id: 32 lowercase hex characters, as the dashboard copies it.\n\n${commandHelp("trace")}`,
     );
+  const reveal = hasFlag(args, "--reveal");
+  if (reveal && !hasFlag(args, "--json"))
+    throw new Error("--reveal prints content, so it needs --json.");
   const session = await openStageSession(args);
   const spans = (await fetchObservabilityTrace(session, traceId)).toSorted(
     (a, b): number => a.startTimeMs - b.startTimeMs,
   );
+  if (reveal) {
+    const opened = await revealObservabilityTrace(session, traceId, spans);
+    console.log(JSON.stringify(opened.spans, null, 2));
+    console.error(
+      opened.revealed === 0
+        ? "nothing to reveal: no step of this run kept a sealed copy (hash-only, or recorded before reveal)"
+        : `revealed ${opened.revealed} step${opened.revealed === 1 ? "" : "s"} · logged in the audit log as you${opened.unreadable > 0 ? `; ${opened.unreadable} field${opened.unreadable === 1 ? "" : "s"} could not be opened (cut short by trace storage, or sealed under an older key) and keep their hash` : ""}`,
+    );
+
+    return;
+  }
   if (hasFlag(args, "--json")) {
-    console.log(JSON.stringify(spans, null, 2));
+    console.log(JSON.stringify(spans.map(withoutSealedFields), null, 2));
 
     return;
   }
