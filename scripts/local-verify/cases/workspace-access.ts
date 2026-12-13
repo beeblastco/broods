@@ -66,7 +66,7 @@ async function immutable(
     assertStep(
       "an immutable workspace (set over MCP) refuses a write and shows it, and writes again once unset",
       !frozen.isError &&
-        refused.includes("409") &&
+        refused.includes("immutable") &&
         status?.immutable === true &&
         (await read?.text()) === "after\n",
       `${frozen.text} | ${refused} | ${JSON.stringify(status)}`,

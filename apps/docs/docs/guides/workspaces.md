@@ -433,7 +433,7 @@ broods workspace token revoke notes <token-id>
 
 ### Read-only workspaces
 
-`PUT /v1/workspaces/{id}/immutable` with `{"immutable": true}` (SDK `setWorkspaceImmutable`, MCP `workspace-files` action `immutable`) makes a workspace read-only for every writer: mounts answer `EROFS`, the files API 409. Reads, grep and checkpoints go on, and `false` lets writes in again. The workspace's status shows `immutable`.
+`PUT /v1/workspaces/{id}/immutable` with `{"immutable": true}` (SDK `setWorkspaceImmutable`, MCP `workspace-files` action `immutable`) makes a workspace read-only for every writer: mounts answer `EROFS`, the files API 403. Reads, grep and checkpoints go on, and `false` lets writes in again. The workspace's status shows `immutable`.
 
 ## Checkpoints
 

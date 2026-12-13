@@ -4148,7 +4148,7 @@ paths:
     put:
       tags: [Workspaces]
       summary: Make a workspace read-only for every writer
-      description: "With `immutable: true` every writer ships what it holds and turns read-only: mounts answer `EROFS`, the files API 409, S3 `AccessDenied`. Reads, grep and checkpoints go on. `false` lets changes in again for mounts made from then on. The flag lives on the workspace's disk; `GET /v1/workspaces/{workspaceId}` shows it as `status.immutable`. A scoped key or role session needs `workspaces:write`."
+      description: "With `immutable: true` every writer ships what it holds and turns read-only: mounts answer `EROFS`, the files API 403, S3 `AccessDenied`. Reads, grep and checkpoints go on. `false` lets changes in again for mounts made from then on. The flag lives on the workspace's disk; `GET /v1/workspaces/{workspaceId}` shows it as `status.immutable`. A scoped key or role session needs `workspaces:write`."
       security: [{ BearerAuth: [] }]
       parameters:
         - {

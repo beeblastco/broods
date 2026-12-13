@@ -388,12 +388,20 @@ export async function cliLogin(context: VerifyContext): Promise<string> {
 
     return convexOutputJson(cli.output);
   };
-  const org = (await asAdmin("dashboardReads:activeOrg", {})) as {
+  // A case before may have removed the admin's active org (sso-sign-in on a fresh stack).
+  const active = (await asAdmin("dashboardReads:activeOrg", {})) as {
     _id: string;
-  };
+  } | null;
+  const orgId =
+    active?._id ??
+    String(await asAdmin("org/orgs:create", { name: "verify-cli-login" }));
+  if (!active) {
+    await asAdmin("org/orgs:setActive", { orgId: orgId });
+    await asAdmin("org/lifecycle:provision", { orgId: orgId });
+  }
   await asAdmin("cli/auth:approveLogin", {
     codeChallenge: challenge,
-    orgId: org._id,
+    orgId: orgId,
   });
   const response = await fetch(`${context.edgeUrl}/v1/account/auth/exchange`, {
     method: "POST",
