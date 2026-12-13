@@ -68,6 +68,7 @@ import { billing } from "./billing.ts";
 import { ssoSignIn } from "./sso-sign-in.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { workspaceStatus } from "./workspace-status.ts";
+import { workspaceDurability } from "./workspace-durability.ts";
 import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
 import { agentSignup } from "./agent-signup.ts";
 import { workspaceExec } from "./workspace-exec.ts";
@@ -156,6 +157,7 @@ export const verifyCases: readonly VerifyCase[] = [
   agentSignup,
   workspaceFilesApi,
   workspaceStatus,
+  workspaceDurability,
   countCaps,
   workspaceToolsCase,
   workspaceSqliteCase,

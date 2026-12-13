@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { percentile } from "./percentile.ts";
+import { storageBench } from "./storage-bench.ts";
 import {
   assertStep,
   connectMachine,
@@ -167,7 +168,16 @@ export async function runPerf(
       `${persistedRuns}/${expectedRuns} run.completed rows`,
     );
 
-    return report(results, options.record);
+    const passed = report(results, options.record);
+    // Only the machine provider runs on the local stack; the others need a cloud account.
+    const storage = await storageBench(context, [
+      { name: "machine", sandboxId: machine.sandboxId },
+    ]);
+    console.log(`\n${storage}`);
+    const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+    if (summaryPath) appendFileSync(summaryPath, `${storage}\n`);
+
+    return passed;
   } finally {
     process.env.PATH = path;
     await machine.stop();
