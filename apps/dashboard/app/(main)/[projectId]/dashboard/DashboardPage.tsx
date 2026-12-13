@@ -49,6 +49,7 @@ function TracingTab({
   projectSlug: string | undefined;
   stageSlug: string | undefined;
   apiKey: string;
+  revealKey: string | undefined;
   projectId: Id<"projects">;
   stageId: Id<"stages"> | undefined;
 }): React.JSX.Element {
@@ -210,6 +211,7 @@ export function DashboardPage(): React.JSX.Element {
             projectSlug={projectSlug}
             stageSlug={stageSlug}
             apiKey={observabilityApiKey}
+            revealKey={stageSession ?? undefined}
             projectId={projectId}
             stageId={activeStageId ?? undefined}
           />

@@ -121,6 +121,8 @@ interface Props {
   projectSlug: string | undefined;
   stageSlug: string | undefined;
   apiKey: string | undefined;
+  // The viewer's own stage ticket: core refuses a reveal on any key that names no viewer.
+  revealKey?: string;
   // The viewer holds "See sensitive trace content" in this stage.
   canReveal?: boolean;
 }
@@ -131,7 +133,6 @@ interface RevealAccess {
   canReveal: boolean;
 }
 
-// A step's opened sections by attribute key; null for one stored but no longer readable.
 // A step's opened fields by attribute key (`error` for the span's error); null for one that
 // no longer opens. A field sealed after a reveal is absent, so it can be revealed in turn.
 interface RevealState {
@@ -207,6 +208,7 @@ const PAYLOAD_SECTIONS: ReadonlyArray<{
   { key: "model.reasoning", label: "Reasoning" },
   { key: "model.response", label: "Response", open: true },
   { key: "model.tool_calls", label: "Tool calls" },
+  { key: "model.attempt_errors", label: "Retry errors" },
   { key: "tool.input", label: "Tool input", open: true },
   { key: "tool.output", label: "Tool output", open: true },
   { key: "task.questions", label: "Questions" },
@@ -603,6 +605,7 @@ export function TracingPanel({
   projectSlug,
   stageSlug,
   apiKey,
+  revealKey,
   canReveal = false,
 }: Props): React.JSX.Element {
   const [focusTraceId, setFocusTraceId] = useQueryState(
@@ -1166,7 +1169,7 @@ export function TracingPanel({
                   >
                     <SpanDetails
                       span={selectedSpan}
-                      access={{ apiKey: apiKey, canReveal: canReveal }}
+                      access={{ apiKey: revealKey, canReveal: canReveal }}
                     />
                   </div>
                 )
@@ -2455,6 +2458,8 @@ function useStepReveal(
   const request = async (): Promise<void> => {
     const endpoint = resolveCoreEndpoint();
     if (!endpoint.ok) return fail(endpoint.message);
+    if (!access.apiKey)
+      return fail("Still signing in to this stage. Try again.");
     setReveal((held) => ({ ...held, opening: true, failure: null }));
     try {
       const response = await fetch(
@@ -2462,7 +2467,7 @@ function useStepReveal(
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${access.apiKey ?? ""}`,
+            Authorization: `Bearer ${access.apiKey}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
