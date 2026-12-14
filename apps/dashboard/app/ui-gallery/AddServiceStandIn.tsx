@@ -26,7 +26,7 @@ export function AddServiceStandIn(): React.JSX.Element {
 
   async function add(draft: ServiceDraft): Promise<AddedService> {
     await Promise.resolve();
-    if (draft.url.includes("down.example.com")) {
+    if (URL.parse(draft.url)?.hostname === "down.example.com") {
       throw new Error("The server did not answer at that URL.");
     }
 
