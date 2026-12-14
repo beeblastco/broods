@@ -19,7 +19,7 @@ export const budgets: Storage["budgets"] = {
       accountId: accountId,
     });
   },
-  record: async function (accountId, usage, source): Promise<void> {
+  record: async function (accountId, usage, source, others): Promise<void> {
     // One id for every attempt: a retry after a lost response is applied once.
     const writeId = crypto.randomUUID();
     for (const [attempt, delayMs] of RECORD_RETRY_DELAYS_MS.entries()) {
@@ -32,6 +32,7 @@ export const budgets: Storage["budgets"] = {
             usage: usage,
             writeId: writeId,
             ...(source ? { source: source } : {}),
+            ...(others?.length ? { others: others } : {}),
           },
           { skipQueue: true },
         );
@@ -44,6 +45,7 @@ export const budgets: Storage["budgets"] = {
           accountId: accountId,
           usage: usage,
           ...(source ? { source: source } : {}),
+          ...(others?.length ? { others: others } : {}),
           error: err instanceof Error ? err.message : String(err),
         });
       }

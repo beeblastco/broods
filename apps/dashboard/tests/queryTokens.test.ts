@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  agentIdsFor,
+  agentTokenValue,
   effectiveWindow,
+  namedAgent,
   parseQuery,
   splitQueryChips,
   volumeBins,
+  withField,
 } from "../app/lib/queryTokens";
 
 const FIELDS = ["level", "source"] as const;
@@ -92,5 +96,59 @@ describe("effectiveWindow", () => {
       from: 3_600_000,
       to: Number.POSITIVE_INFINITY,
     });
+  });
+});
+
+describe("agent tokens", () => {
+  const agents = [
+    { id: "k17aSupport", name: "Support" },
+    { id: "k17bIntake", name: "intake" },
+  ];
+
+  test("a name or a whole id names one agent, a prefix or two tokens none", () => {
+    expect(namedAgent("status:error agent:support", agents)?.id).toBe(
+      "k17aSupport",
+    );
+    expect(namedAgent("agent:k17bintake", agents)?.name).toBe("intake");
+    expect(namedAgent("agent:k17", agents)).toBeNull();
+    expect(namedAgent("agent:support agent:intake", agents)).toBeNull();
+    expect(namedAgent("support", agents)).toBeNull();
+  });
+
+  test("a name matches rows by its agent's id, anything else stays as typed", () => {
+    const query = parseQuery("agent:support agent:k17b level:error", [
+      "agent",
+      "level",
+    ]);
+
+    expect(agentIdsFor(query, agents).fields).toEqual([
+      { field: "agent", value: "k17asupport" },
+      { field: "agent", value: "k17b" },
+      { field: "level", value: "error" },
+    ]);
+  });
+
+  test("a picked agent is named by id when its name would read back as another agent", () => {
+    const twins = [
+      { id: "k17a", name: "Support" },
+      { id: "k17b", name: "support" },
+      { id: "k17c", name: 'Sales "EU" Team' },
+      { id: "k17d", name: "Order Desk" },
+    ];
+
+    expect(twins.map((agent) => agentTokenValue(agent, twins))).toEqual([
+      "Support",
+      "k17b",
+      "k17c",
+      "Order Desk",
+    ]);
+  });
+
+  test("picking an agent puts its token first, where the search box makes it a chip", () => {
+    expect(withField("", "agent", "support")).toBe("agent:support ");
+    expect(
+      withField("level:error agent:intake timeout", "agent", "Support"),
+    ).toBe("agent:Support level:error timeout");
+    expect(withField("timeout agent:intake", "agent", null)).toBe("timeout ");
   });
 });

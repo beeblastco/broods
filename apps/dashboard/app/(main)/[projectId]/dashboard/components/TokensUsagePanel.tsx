@@ -58,6 +58,7 @@ import {
   type UsageChartSeries,
 } from "./UsageChart";
 import { AllowanceUsage } from "./AllowanceUsage";
+import { ResourceLedger } from "./ResourceLedger";
 import { UsageTraceRail } from "./UsageTraceRail";
 
 type UsageStats = FunctionReturnType<typeof api.logs.fetchUsageStats>;
@@ -364,6 +365,7 @@ export function TokensUsagePanel({
   return (
     <div className="grid gap-8">
       <AllowanceUsage view={{ scope: "project", projectId: projectId }} />
+      <ResourceLedger projectId={projectId} />
       <section className="@container grid gap-4">
         <h2 className="text-base font-semibold text-foreground">Tokens</h2>
         <UsageToolbar

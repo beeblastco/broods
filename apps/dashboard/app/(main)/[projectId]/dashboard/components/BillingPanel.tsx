@@ -49,7 +49,6 @@ import {
   capsReached,
   PLAN_LIMITS,
 } from "@broods/convex/model/planLimits";
-import type { Id } from "@broods/convex/_generated/dataModel";
 import { useAction, useQuery } from "convex/react";
 import { ArrowRight, ArrowUpRight, CreditCard, Plus } from "lucide-react";
 import Link from "next/link";
@@ -112,7 +111,8 @@ interface Notice {
 }
 
 interface Props {
-  projectId: Id<"projects">;
+  // The page that hosts the billing and usage tabs, e.g. /settings/org.
+  basePath: string;
 }
 
 // Checkout returns with success=true before Stripe's webhook updates the plan.
@@ -121,7 +121,7 @@ const ACTIVATING_NOTICE: Notice = {
   text: "Payment received. Activating Pro…",
 };
 
-export function BillingPanel({ projectId }: Props): React.JSX.Element {
+export function BillingPanel({ basePath }: Props): React.JSX.Element {
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -155,7 +155,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
     setActionError(null);
     try {
       const origin = window.location.origin;
-      const returnPath = `/${projectId}/dashboard?tab=billing`;
+      const returnPath = `${basePath}?tab=billing`;
       const { url } = await createCheckoutSession({
         successUrl: `${origin}${returnPath}&success=true`,
         cancelUrl: `${origin}${returnPath}`,
@@ -174,7 +174,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
     try {
       const origin = window.location.origin;
       const { url } = await createPortalSession({
-        returnUrl: `${origin}/${projectId}/dashboard?tab=billing`,
+        returnUrl: `${origin}${basePath}?tab=billing`,
       });
       window.location.href = url;
     } catch (err) {
@@ -195,11 +195,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
           budget={budget}
           current={shown}
           status={seats?.status}
-          usageHref={tabHref(
-            `/${projectId}/dashboard`,
-            "usage",
-            searchParams.toString(),
-          )}
+          usageHref={tabHref(basePath, "usage", searchParams.toString())}
           actions={
             <PlanActions
               seats={seats}

@@ -19,6 +19,7 @@ export async function storeStageSync(
     return await ctx.runMutation(internal.stageSources.recordSync, {
       stageId: stageId,
       manifestHash: manifestHash,
+      uploaded: origin === "cli",
     });
   const hash = await stageSourceHash(source.files);
   const body = JSON.stringify({ files: source.files });
@@ -30,6 +31,7 @@ export async function storeStageSync(
   return await ctx.runMutation(internal.stageSources.recordSync, {
     stageId: stageId,
     manifestHash: manifestHash,
+    uploaded: origin === "cli",
     source: {
       hash: hash,
       ...(unchanged

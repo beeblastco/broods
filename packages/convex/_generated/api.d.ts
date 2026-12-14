@@ -101,6 +101,7 @@ export declare const api: {
           id: string;
           permissions: Array<string>;
           scope: string;
+          target?: string;
         }>;
         scope: string;
       }>
@@ -116,7 +117,11 @@ export declare const api: {
             members: Array<{ avatarUrl?: string; name: string }>;
             name: string;
             permissions: Array<
-              "keys:read" | "keys:write" | "members:write" | "access:write"
+              | "keys:read"
+              | "keys:write"
+              | "members:write"
+              | "access:write"
+              | "traces:reveal"
             >;
             policyIds: Array<Id<"agentPolicies">>;
             tier: "owner" | "admin" | "member";
@@ -130,7 +135,11 @@ export declare const api: {
             members: Array<{ avatarUrl?: string; name: string }>;
             name: string;
             permissions: Array<
-              "keys:read" | "keys:write" | "members:write" | "access:write"
+              | "keys:read"
+              | "keys:write"
+              | "members:write"
+              | "access:write"
+              | "traces:reveal"
             >;
             policyIds: Array<Id<"agentPolicies">>;
           }
@@ -185,8 +194,14 @@ export declare const api: {
     viewerPermissions: FunctionReference<
       "query",
       "public",
-      { projectId?: Id<"projects"> },
-      Array<"keys:read" | "keys:write" | "members:write" | "access:write">
+      { projectId?: Id<"projects">; stageId?: Id<"stages"> },
+      Array<
+        | "keys:read"
+        | "keys:write"
+        | "members:write"
+        | "access:write"
+        | "traces:reveal"
+      >
     >;
   };
   account: {
@@ -288,6 +303,54 @@ export declare const api: {
           type: "chatgpt";
           updatedAt: number;
         }>
+      >;
+    };
+    resourceUsage: {
+      forMonth: FunctionReference<
+        "query",
+        "public",
+        { month: string; projectId: Id<"projects"> },
+        {
+          from: string;
+          project: string;
+          rows: Array<{
+            agent: { deleted: boolean; id: string; name: string } | null;
+            days: Array<{
+              day: string;
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            }>;
+            service: {
+              deleted: boolean;
+              id: string;
+              kind: "sandbox" | "mcp" | "workspace";
+              name: string;
+            } | null;
+            shared: boolean;
+            totals: {
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            };
+          }>;
+          to: string;
+          totals: {
+            egressGb: number;
+            hostedMcpHours: number;
+            hostedMcpRequests: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
+          trackedFrom: string | null;
+        } | null
       >;
     };
     storageTrust: {
@@ -398,7 +461,7 @@ export declare const api: {
       listForProject: FunctionReference<
         "query",
         "public",
-        { projectId: Id<"projects"> },
+        { projectId: Id<"projects">; stageId?: Id<"stages"> },
         Array<{ _id: Id<"agents">; name: string }>
       >;
     };
@@ -1426,7 +1489,7 @@ export declare const api: {
       "action",
       "public",
       { code: string; installationId?: number; state: string },
-      { projectId?: Id<"projects">; returnTo?: string }
+      { installUrl?: string; projectId?: Id<"projects">; returnTo?: string }
     >;
     inspectRepo: FunctionReference<
       "action",
@@ -1679,7 +1742,7 @@ export declare const api: {
         projectId: Id<"projects">;
         runtime?: "auto" | "lambda";
         sandbox?: string;
-        sensitive?: boolean | Array<string>;
+        sensitive?: boolean | "hash-only" | Array<string>;
         sha256?: string;
         sourceCode?: string;
         stageId: Id<"stages">;
@@ -2207,6 +2270,67 @@ export declare const api: {
       "public",
       { stageId: Id<"stages"> },
       Id<"stages">
+    >;
+  };
+  stageDeploys: {
+    canvas: FunctionReference<
+      "query",
+      "public",
+      { deployId: Id<"stageDeploys"> },
+      {
+        edges: Array<{
+          animated?: boolean;
+          id: string;
+          source: string;
+          target: string;
+        }>;
+        nodes: Array<{
+          data: any;
+          id: string;
+          position: { x: number; y: number };
+          type: "agent" | "sandbox" | "workspace" | "mcp" | "skill";
+        }>;
+      } | null
+    >;
+    handChanges: FunctionReference<
+      "query",
+      "public",
+      { stageId: Id<"stages"> },
+      {
+        changes: Array<{
+          at: number;
+          by: string;
+          change: "added" | "changed" | "removed";
+          kind: "agent" | "sandbox" | "workspace";
+          name: string;
+        }>;
+        syncedAt: number;
+        unchecked: null | "busy" | "old";
+      } | null
+    >;
+    list: FunctionReference<
+      "query",
+      "public",
+      { stageId: Id<"stages"> },
+      Array<{
+        branch?: string;
+        by: string;
+        changes: Array<{
+          change: "added" | "changed" | "removed";
+          fields?: Array<string>;
+          kind: string;
+          name: string;
+        }>;
+        commitSha?: string;
+        createdAt: number;
+        dirty?: boolean;
+        error?: string;
+        id: Id<"stageDeploys">;
+        number: number;
+        origin: "cli" | "apply" | "github";
+        status: "live" | "replaced" | "failed";
+        title?: string;
+      }>
     >;
   };
   stageSources: {
@@ -2778,6 +2902,7 @@ export declare const internal: {
           }>;
         }
       >;
+      pruneSourceDays: FunctionReference<"mutation", "internal", {}, null>;
       pruneUsageWrites: FunctionReference<"mutation", "internal", {}, null>;
       record: FunctionReference<
         "mutation",
@@ -2785,13 +2910,33 @@ export declare const internal: {
         {
           accountId: string;
           at?: number;
+          others?: Array<{
+            source?: {
+              agentId?: string;
+              mcpServerId?: string;
+              projectId?: string;
+              sandboxConfigId?: string;
+              workspaceId?: string;
+            };
+            usage: {
+              egressGb?: number;
+              hostedMcpGbSeconds?: number;
+              hostedMcpRequests?: number;
+              ingressGb?: number;
+              storageGbMonths?: number;
+              workerMs?: number;
+              workerRequests?: number;
+            };
+          }>;
           projectStorage?: Array<{
             projectId: Id<"projects">;
             storageGbMonths: number;
           }>;
           source?: {
             agentId?: string;
+            mcpServerId?: string;
             projectId?: string;
+            sandboxConfigId?: string;
             workspaceId?: string;
           };
           usage: {
@@ -2803,6 +2948,11 @@ export declare const internal: {
             workerMs?: number;
             workerRequests?: number;
           };
+          workspaceStorage?: Array<{
+            projectId: Id<"projects">;
+            storageGbMonths: number;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
           writeId?: string;
         },
         null
@@ -3304,7 +3454,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3357,7 +3507,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3405,7 +3555,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3453,7 +3603,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -3514,7 +3664,7 @@ export declare const internal: {
             projectId: Id<"projects">;
             runtime?: "auto" | "lambda";
             sandbox?: string;
-            sensitive?: boolean | Array<string>;
+            sensitive?: boolean | "hash-only" | Array<string>;
             sha256?: string;
             sourceCode?: string;
             stageId: Id<"stages">;
@@ -3614,7 +3764,7 @@ export declare const internal: {
           };
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           serverId: string;
           sha256?: string;
           sourceCode?: string;
@@ -3623,6 +3773,62 @@ export declare const internal: {
           workersCompatible?: boolean;
         },
         null
+      >;
+    };
+    resourceUsage: {
+      forProject: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          agent?: string;
+          from: string;
+          project: string;
+          resource?: "sandbox" | "mcp" | "storage" | "egress" | "ingress";
+          service?: string;
+          to: string;
+        },
+        {
+          from: string;
+          project: string;
+          rows: Array<{
+            agent: { deleted: boolean; id: string; name: string } | null;
+            days: Array<{
+              day: string;
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            }>;
+            service: {
+              deleted: boolean;
+              id: string;
+              kind: "sandbox" | "mcp" | "workspace";
+              name: string;
+            } | null;
+            shared: boolean;
+            totals: {
+              egressGb: number;
+              hostedMcpHours: number;
+              hostedMcpRequests: number;
+              ingressGb: number;
+              sandboxHours: number;
+              storageGb: number | null;
+            };
+          }>;
+          to: string;
+          totals: {
+            egressGb: number;
+            hostedMcpHours: number;
+            hostedMcpRequests: number;
+            ingressGb: number;
+            sandboxHours: number;
+            storageGb: number | null;
+          };
+          trackedFrom: string | null;
+        } | null
       >;
     };
     roles: {
@@ -4313,7 +4519,11 @@ export declare const internal: {
         "mutation",
         "internal",
         { accountId: Id<"accounts">; agentId: string },
-        null
+        null | {
+          managedBy?: string;
+          projectId: Id<"projects">;
+          stageId: Id<"stages">;
+        }
       >;
       scopes: FunctionReference<
         "query",
@@ -5037,6 +5247,45 @@ export declare const internal: {
           traceId?: string;
         },
         Id<"auditEvents">
+      >;
+      recordTraceReveal: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: {
+            agentId?: string;
+            chain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
+            email?: string;
+            id?: string;
+            kind:
+              | "dashboardUser"
+              | "apiAccountSecret"
+              | "accountApiKey"
+              | "admin"
+              | "service"
+              | "cli"
+              | "deployKey"
+              | "role"
+              | "agent";
+            name?: string;
+          };
+          fields: Array<string>;
+          opened: Array<string>;
+          projectId?: Id<"projects">;
+          spanId: string;
+          stageId?: Id<"stages">;
+          traceId: string;
+          viewerAuthId?: string;
+        },
+        boolean
       >;
       verifyChain: FunctionReference<
         "query",
@@ -5774,6 +6023,27 @@ export declare const internal: {
       >;
     };
     projects: {
+      createByAccount: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; name: string },
+        null | {
+          created: boolean;
+          project: {
+            agentCount: number;
+            deploymentCount: number;
+            empty: boolean;
+            fileCount: number;
+            id: Id<"projects">;
+            name: string;
+            slug: string;
+            stageCount: number;
+            updatedAt: number;
+            variableCount: number;
+          };
+          stageId: null | Id<"stages">;
+        }
+      >;
       listByAccount: FunctionReference<
         "query",
         "internal",
@@ -5864,7 +6134,12 @@ export declare const internal: {
       mintSessionByAccount: FunctionReference<
         "mutation",
         "internal",
-        { accountId: Id<"accounts">; project: string; stage: string },
+        {
+          accountId: Id<"accounts">;
+          authId: string;
+          project: string;
+          stage: string;
+        },
         null | {
           expiresAt: number;
           projectSlug: string;
@@ -5932,6 +6207,30 @@ export declare const internal: {
             | { kind: "workspace" | "sandbox"; name: string };
         },
         Array<{ sandboxConfigId: Id<"sandboxConfigs"> } | { namespace: string }>
+      >;
+      deploysBySecretHash: FunctionReference<
+        "query",
+        "internal",
+        { project: string; secretHash: string; stage: string },
+        null | Array<{
+          branch?: string;
+          by: string;
+          changes: Array<{
+            change: "added" | "changed" | "removed";
+            fields?: Array<string>;
+            kind: string;
+            name: string;
+          }>;
+          commitSha?: string;
+          createdAt: number;
+          dirty?: boolean;
+          error?: string;
+          id: Id<"stageDeploys">;
+          number: number;
+          origin: "cli" | "apply" | "github";
+          status: "live" | "replaced" | "failed";
+          title?: string;
+        }>
       >;
       ensureRuntimeKeyBySecretHash: FunctionReference<
         "mutation",
@@ -6010,6 +6309,22 @@ export declare const internal: {
           };
           manifest: any;
           revision: number;
+        }
+      >;
+      handChangesBySecretHash: FunctionReference<
+        "query",
+        "internal",
+        { project: string; secretHash: string; stage: string },
+        null | {
+          changes: Array<{
+            at: number;
+            by: string;
+            change: "added" | "changed" | "removed";
+            kind: "agent" | "sandbox" | "workspace";
+            name: string;
+          }>;
+          syncedAt: number;
+          unchecked: null | "busy" | "old";
         }
       >;
       listEnvBySecretHash: FunctionReference<
@@ -6308,7 +6623,12 @@ export declare const internal: {
     beginFor: FunctionReference<
       "mutation",
       "internal",
-      { authId: string; orgId: Id<"orgs"> },
+      {
+        authId: string;
+        install?: boolean;
+        orgId: Id<"orgs">;
+        returnTo?: string;
+      },
       { url: string }
     >;
     cliProject: FunctionReference<
@@ -6454,7 +6774,7 @@ export declare const internal: {
         }>;
         orgId: Id<"orgs">;
       },
-      null
+      number | null
     >;
     takeSignIn: FunctionReference<
       "mutation",
@@ -6468,6 +6788,7 @@ export declare const internal: {
           private: boolean;
           projectId: Id<"projects">;
         };
+        install?: boolean;
         orgId: Id<"orgs">;
         returnTo?: string;
       }
@@ -6585,7 +6906,7 @@ export declare const internal: {
           projectId: Id<"projects">;
           runtime?: "auto" | "lambda";
           sandbox?: string;
-          sensitive?: boolean | Array<string>;
+          sensitive?: boolean | "hash-only" | Array<string>;
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
@@ -9018,6 +9339,31 @@ export declare const internal: {
       >;
     };
   };
+  stageDeploys: {
+    record: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        authId?: string;
+        branch?: string;
+        changes: Array<{
+          change: "added" | "changed" | "removed";
+          fields?: Array<string>;
+          kind: string;
+          name: string;
+        }>;
+        commitSha?: string;
+        deployKeyId?: Id<"deployKeys">;
+        dirty?: boolean;
+        error?: string;
+        manifestHash?: string;
+        origin: "cli" | "apply" | "github";
+        stageId: Id<"stages">;
+        title?: string;
+      },
+      number
+    >;
+  };
   stageSources: {
     latestHash: FunctionReference<
       "query",
@@ -9039,6 +9385,7 @@ export declare const internal: {
           storageId?: Id<"_storage">;
         };
         stageId: Id<"stages">;
+        uploaded: boolean;
       },
       number | null
     >;

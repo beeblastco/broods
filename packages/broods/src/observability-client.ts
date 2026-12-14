@@ -1,11 +1,14 @@
 import { toWebSocketBaseUrl, webSocketSubprotocols } from "./websocket.ts";
-import type {
-  LogLevel,
-  ObservabilityHistoryRange,
-  ObservabilityClientMessage,
-  ObservabilityLogEntry,
-  ObservabilityServerMessage,
-  ObservabilitySpanRow,
+import {
+  SEALED_ERROR,
+  SEALED_SUFFIX,
+  type LogLevel,
+  type ObservabilityHistoryRange,
+  type ObservabilityClientMessage,
+  type ObservabilityLogEntry,
+  type ObservabilityServerMessage,
+  type ObservabilitySpanRow,
+  type TraceRevealResponse,
 } from "./observability-contracts.ts";
 
 export interface ObservabilityClientOptions {
@@ -74,6 +77,9 @@ export function resolveWebSocket(): new (
 }
 
 export class StageSessionRefusedError extends Error {}
+
+/** The caller may not see sensitive trace content in this stage. The message says whom to ask. */
+export class TraceRevealRefusedError extends Error {}
 
 export async function* subscribeObservabilityLogs(
   options: ObservabilityClientOptions,
@@ -276,6 +282,97 @@ export async function fetchObservabilityTrace(
   if (error) throw new Error(error);
 
   return rows;
+}
+
+/**
+ * Opens each step's sealed fields in place through core, which checks "See sensitive trace
+ * content" and writes one audit row per step. A field that no longer opens keeps its hash and
+ * counts in `unreadable`.
+ */
+export async function revealObservabilityTrace(
+  options: Pick<ObservabilityClientOptions, "baseUrl" | "credential">,
+  traceId: string,
+  spans: readonly ObservabilitySpanRow[],
+  // Only these fields are opened (and audited); `error` is the span's error. Default: every one.
+  fields?: readonly string[],
+): Promise<{
+  spans: ObservabilitySpanRow[];
+  revealed: number;
+  unreadable: number;
+}> {
+  const token = await options.credential();
+  let revealed = 0;
+  let unreadable = 0;
+  const opened: ObservabilitySpanRow[] = [];
+  for (const span of spans) {
+    const sealed = Object.fromEntries(
+      Object.entries(sealedFields(span)).filter(
+        ([key]): boolean => fields === undefined || fields.includes(key),
+      ),
+    );
+    if (Object.keys(sealed).length === 0) {
+      opened.push(withoutSealedFields(span));
+      continue;
+    }
+    const response = await fetch(
+      `${options.baseUrl.replace(/\/+$/, "")}/v1/traces/${traceId}/reveal`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ spanId: span.spanId, sealed: sealed }),
+      },
+    );
+    if (response.status === 403) {
+      const body = (await response.json().catch((): object => ({}))) as {
+        error?: { message?: string };
+      };
+      throw new TraceRevealRefusedError(
+        body.error?.message ?? "You can't see sensitive trace content here.",
+      );
+    }
+    if (!response.ok)
+      throw new Error(`Trace reveal failed with HTTP ${response.status}`);
+    const answer = (await response.json()) as TraceRevealResponse;
+    revealed += 1;
+    unreadable += Object.values(answer.revealed).filter(
+      (text): boolean => text === null,
+    ).length;
+    const plain = withoutSealedFields(span);
+    const { [SEALED_ERROR]: error, ...texts } = answer.revealed;
+    opened.push({
+      ...plain,
+      ...(typeof error === "string" ? { error: error } : {}),
+      attributes: {
+        ...plain.attributes,
+        ...Object.fromEntries(
+          Object.entries(texts).flatMap(([key, text]): [string, string][] =>
+            text === null ? [] : [[key, text]],
+          ),
+        ),
+      },
+    });
+  }
+
+  return { spans: opened, revealed: revealed, unreadable: unreadable };
+}
+
+/** The span without its `.sealed` fields, which only core can read. */
+export function withoutSealedFields(
+  span: ObservabilitySpanRow,
+): ObservabilitySpanRow {
+  if (!span.attributes) return span;
+
+  return {
+    ...span,
+    attributes: Object.fromEntries(
+      Object.entries(span.attributes).filter(
+        ([key]): boolean => !key.endsWith(SEALED_SUFFIX),
+      ),
+    ),
+  };
 }
 
 /** One page of history with no live tail: what a tool or a one-shot command wants. */
@@ -486,4 +583,15 @@ function parseServerMessage(data: unknown): ObservabilityServerMessage | null {
   } catch {
     return null;
   }
+}
+
+function sealedFields(span: ObservabilitySpanRow): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(span.attributes ?? {}).flatMap(
+      ([key, value]): [string, string][] =>
+        key.endsWith(SEALED_SUFFIX) && typeof value === "string"
+          ? [[key.slice(0, -SEALED_SUFFIX.length), value]]
+          : [],
+    ),
+  );
 }

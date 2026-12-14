@@ -5,6 +5,7 @@ import {
   SELF_HOST_ADMIN,
   SELF_HOST_ISSUER,
 } from "../../../packages/convex/model/selfHostAuth.ts";
+import type { ResourceUsage } from "../../../packages/convex/model/resourceUsage.ts";
 import { assertStep, convexResult, type VerifyContext } from "../harness.ts";
 
 interface ProjectAmounts {
@@ -172,6 +173,43 @@ export async function projectUsage(context: VerifyContext): Promise<void> {
           salesTotals?.egressGb === 0 &&
           salesTotals?.sandboxHours === 0,
         JSON.stringify({ support: supportTotals, sales: salesTotals }),
+      );
+      const mcpServerId = `mcp-${context.runId}`;
+      // Twice: the second write must find the first one's row, not add a second.
+      for (let write = 0; write < 2; write += 1) {
+        record(
+          { hostedMcpGbSeconds: 180, hostedMcpRequests: 2 },
+          { projectId: support, mcpServerId: mcpServerId },
+        );
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const sources = convexResult<ResourceUsage | null>(
+        context,
+        "account/resourceUsage:forProject",
+        {
+          accountId: accountId,
+          project: `usage-support-${context.runId}`,
+          from: today,
+          to: today,
+        },
+        "the project's usage is read by source",
+      );
+      const server = sources?.rows.find(
+        (row) => row.service?.id === mcpServerId,
+      );
+      const unclaimed = sources?.rows.find((row) => !row.agent && !row.service);
+      assertStep(
+        "the sources add up to the project: the server's time is its own, the rest unattributed",
+        sources?.rows.length === 2 &&
+          server?.totals.hostedMcpRequests === 4 &&
+          (server?.totals.hostedMcpHours ?? 0) > 0 &&
+          server?.totals.egressGb === 0 &&
+          unclaimed?.totals.egressGb === 0.25 &&
+          unclaimed?.totals.hostedMcpRequests === 0 &&
+          unclaimed?.totals.sandboxHours === supportTotals?.sandboxHours &&
+          sources.totals.sandboxHours === supportTotals?.sandboxHours &&
+          sources.totals.egressGb === 0.25,
+        JSON.stringify(sources),
       );
       const after = orgTotals();
       assertStep(

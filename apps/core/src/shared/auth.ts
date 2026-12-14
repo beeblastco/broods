@@ -10,6 +10,7 @@ import { OBSERVABILITY_TICKET_PREFIX } from "@broods/convex/model/observabilityT
 import {
   openStageSessionTicket,
   STAGE_SESSION_TICKET_PREFIX,
+  type TicketViewer,
 } from "@broods/convex/model/stageSessionTicket";
 import {
   openUserToken,
@@ -60,6 +61,7 @@ export interface StageTicketScope {
   projectId: string;
   stageId: string;
   sandboxWrite: boolean;
+  viewer?: TicketViewer;
   expiresAt: number;
 }
 
@@ -278,6 +280,7 @@ async function resolveStageSessionAuth(
       projectId: ticket.projectId,
       stageId: ticket.stageId,
       sandboxWrite: ticket.sandboxWrite === true,
+      ...(ticket.viewer ? { viewer: ticket.viewer } : {}),
       expiresAt: ticket.expiresAt,
     },
   };

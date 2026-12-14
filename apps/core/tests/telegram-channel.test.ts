@@ -1,12 +1,80 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { ChannelAdapter, InboundMessage } from "../src/shared/channels.ts";
 import { MAX_ATTACHMENT_BYTES } from "../src/shared/media-types.ts";
-import { createTelegramChannel } from "../src/shared/telegram-channel.ts";
+import {
+  createTelegramChannel,
+  telegramDraftSteps,
+} from "../src/shared/telegram-channel.ts";
 import { stubPublicDns } from "./helpers/http.ts";
+import { finishStep, streamParts, textDelta } from "./helpers/stream.ts";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 
 const GROUP_CHAT = { id: 123, type: "supergroup" };
+
+describe("telegram draft steps", () => {
+  it("shows a tool step's text as a draft and replies with the final step only", async (): Promise<void> => {
+    const drafts: string[] = [];
+    const reply = await telegramDraftSteps(
+      streamParts([
+        textDelta("Opening Edge."),
+        finishStep("tool-calls"),
+        textDelta("The first post is from jason."),
+        finishStep("stop"),
+      ]),
+      async (text): Promise<void> => {
+        drafts.push(text);
+      },
+    );
+
+    expect(reply).toBe("The first post is from jason.");
+    expect(drafts[0]).toBe("Opening Edge.");
+    expect(
+      drafts.some(
+        (text) => text.includes("Opening Edge.") && text.includes("jason"),
+      ),
+    ).toBe(false);
+  });
+
+  it("sends a step past Telegram's limit once, not again for text it cannot show", async (): Promise<void> => {
+    const drafts: string[] = [];
+    await telegramDraftSteps(
+      streamParts([
+        textDelta("a".repeat(4096)),
+        textDelta("more"),
+        finishStep("tool-calls"),
+      ]),
+      async (text): Promise<void> => {
+        drafts.push(text);
+      },
+    );
+
+    expect(drafts).toEqual(["a".repeat(4096)]);
+  });
+
+  it("replies with the last tool step's text when no step answers alone", async (): Promise<void> => {
+    const reply = await telegramDraftSteps(
+      streamParts([
+        textDelta("Waiting for your approval."),
+        finishStep("tool-calls"),
+      ]),
+      async (): Promise<void> => {},
+    );
+
+    expect(reply).toBe("Waiting for your approval.");
+  });
+
+  it("still replies when Telegram refuses the draft", async (): Promise<void> => {
+    const reply = await telegramDraftSteps(
+      streamParts([textDelta("Done."), finishStep("stop")]),
+      async (): Promise<void> => {
+        throw new Error("Bad Request: method not found");
+      },
+    );
+
+    expect(reply).toBe("Done.");
+  });
+});
 
 describe("telegram channel adapter", () => {
   it("authenticates matching webhook secrets and rejects mismatches", () => {

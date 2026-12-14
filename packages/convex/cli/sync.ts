@@ -82,7 +82,17 @@ import {
   upsertEnvironmentVariable,
 } from "../model/environmentWrites";
 import { deleteWorkspaceFile } from "../model/cascade";
+import {
+  handChangesForStage,
+  handChangesValidator,
+  type HandChanges,
+} from "../model/handChanges";
 import { resolveProjectStage } from "../model/projectScope";
+import {
+  listStageDeploys,
+  stageDeployValidator,
+  type StageDeploy,
+} from "../stageDeploys";
 import { base64UrlToBytes } from "../model/stageSessionTicket";
 import { refreshSandboxConfigsForEnvironmentVariable } from "../model/sandboxConfigSync";
 import { ClientError } from "../model/clientError";
@@ -560,6 +570,56 @@ export const getManifestBySecretHash = internalQuery({
       ids: ids,
       revision: await manifestRevision(ctx, stageDoc._id),
     };
+  },
+});
+
+/** A stage's deploys, newest first; `null` when the token cannot see the stage. */
+export const deploysBySecretHash = internalQuery({
+  args: {
+    secretHash: v.string(),
+    project: v.string(),
+    stage: v.string(),
+  },
+  returns: v.union(v.null(), v.array(stageDeployValidator)),
+  handler: async (ctx, args): Promise<StageDeploy[] | null> => {
+    const account = await accountFromSecretHash(ctx, args.secretHash);
+    if (!account) return null;
+    const resolved = await resolveProjectStage(
+      ctx,
+      account,
+      args.project,
+      args.stage,
+    );
+
+    return resolved ? await listStageDeploys(ctx, resolved.stageDoc._id) : null;
+  },
+});
+
+/** What changed in a stage outside a sync since its last one; `null` when it never synced. */
+export const handChangesBySecretHash = internalQuery({
+  args: {
+    secretHash: v.string(),
+    project: v.string(),
+    stage: v.string(),
+  },
+  returns: v.union(v.null(), handChangesValidator),
+  handler: async (ctx, args): Promise<HandChanges | null> => {
+    const account = await accountFromSecretHash(ctx, args.secretHash);
+    if (!account) return null;
+    const resolved = await resolveProjectStage(
+      ctx,
+      account,
+      args.project,
+      args.stage,
+    );
+    if (!resolved) return null;
+    const { projectDoc, stageDoc } = resolved;
+
+    return await handChangesForStage(ctx, {
+      accountId: account._id,
+      projectId: projectDoc._id,
+      stageId: stageDoc._id,
+    });
   },
 });
 

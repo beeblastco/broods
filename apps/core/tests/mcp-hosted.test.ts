@@ -218,7 +218,10 @@ describe("hosted MCP metering", () => {
       {
         accountId: "acct_test",
         usage: { hostedMcpGbSeconds: expect.any(Number), hostedMcpRequests: 1 },
-        source: { projectId: "proj" },
+        source: {
+          projectId: "proj",
+          mcpServerId: "k57hosted00000000000000000000000",
+        },
       },
     ]);
   });
@@ -309,7 +312,11 @@ describe("hosted MCP metering", () => {
       {
         accountId: "acct_test",
         usage: { hostedMcpGbSeconds: expect.any(Number), hostedMcpRequests: 2 },
-        source: { projectId: "proj" },
+        source: {
+          projectId: "proj",
+          mcpServerId: "k57hosted00000000000000000000000",
+          agentId: "agent_1",
+        },
       },
     ]);
   });

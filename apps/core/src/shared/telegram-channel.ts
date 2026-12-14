@@ -3,12 +3,12 @@ import {
   type TelegramMessage,
   type TelegramUpdate,
 } from "@chat-adapter/telegram";
+import type { TextStreamPart, ToolSet } from "ai";
 import {
   ConsoleLogger,
-  fromFullStream,
+  markdownToPlainText,
   type Attachment,
   type Message,
-  type StreamChunk,
 } from "chat";
 import { timingSafeStringEqual } from "./auth.ts";
 import { channelApiFetch, publicHostFetch, readCappedBody } from "./http.ts";
@@ -37,6 +37,8 @@ const MENTION_ENTITY = "mention";
 const TELEGRAM_SAFE_RAW_CHUNK_SIZE = 3500;
 const TELEGRAM_REQUEST_TIMEOUT_MS = 10_000;
 const TELEGRAM_API_URL = "https://api.telegram.org";
+const TELEGRAM_DRAFT_INTERVAL_MS = 250;
+const TELEGRAM_TEXT_LIMIT = 4096;
 // Telegram rejects an album of more than ten.
 const TELEGRAM_MEDIA_GROUP_MAX = 10;
 // Telegram serves every static sticker as WebP whatever the set was built from.
@@ -80,6 +82,20 @@ interface TelegramApiAnswer<TResult> {
 class BroodsTelegramAdapter extends TelegramAdapter {
   private get tenantApiUrl(): boolean {
     return this.apiBaseUrl !== TELEGRAM_API_URL;
+  }
+
+  /** One plain-text draft bubble in a private chat: each call replaces the text it shows. */
+  draftWriter(threadId: string): (text: string) => Promise<void> {
+    const target = this.buildChatTargetParams(this.resolveThreadId(threadId));
+    const draftId = this.createDraftId();
+
+    return async (text: string): Promise<void> => {
+      await this.telegramFetch("sendMessageDraft", {
+        ...target,
+        draft_id: draftId,
+        text: markdownToPlainText(text),
+      });
+    };
   }
 
   protected override async downloadFile(
@@ -318,6 +334,16 @@ export function createTelegramChannel(
           caption,
         );
       };
+      const postChunks = async function (text: string): Promise<string | null> {
+        let posted: string | null = null;
+        for (const chunk of splitTelegramRawText(text)) {
+          posted = (
+            await transport.postMessage(source.threadId, { markdown: chunk })
+          ).id;
+        }
+
+        return posted;
+      };
 
       return {
         sendFiles: sendAttachments,
@@ -378,9 +404,7 @@ export function createTelegramChannel(
           });
         },
         sendText: async function (text) {
-          for (const chunk of splitTelegramRawText(text)) {
-            await transport.postMessage(source.threadId, { markdown: chunk });
-          }
+          await postChunks(text);
         },
         sendTyping: () => transport.startTyping(source.threadId),
         supportsReactions: true,
@@ -392,37 +416,64 @@ export function createTelegramChannel(
           ),
         ...(source.chatId > 0
           ? {
-              // Telegram refuses a stream with no text, which a run that fails early leaves.
-              // Nothing was posted then, so null hands the reply back as plain text.
-              stream: async (textStream, options) => {
-                let sawText = false;
-                const chunks = (async function* (): AsyncGenerator<
-                  string | StreamChunk
-                > {
-                  for await (const chunk of fromFullStream(textStream)) {
-                    if (typeof chunk === "string") {
-                      sawText ||= chunk.trim() !== "";
-                    } else if (chunk.type === "markdown_text") {
-                      sawText ||= chunk.text.trim() !== "";
-                    }
-                    yield chunk;
-                  }
-                })();
-                const result = await transport
-                  .stream(source.threadId, chunks, options)
-                  .catch((err: unknown): null => {
-                    if (sawText) throw err;
+              // Nothing is posted before the stream ends, so on a failed or empty run null hands
+              // the reply back to the handler.
+              stream: async (events) => {
+                const answer = await telegramDraftSteps(
+                  events,
+                  transport.draftWriter(source.threadId),
+                ).catch((): string => "");
 
-                    return null;
-                  });
-
-                return result?.id ?? null;
+                return answer ? postChunks(answer) : null;
               },
             }
           : {}),
       };
     },
   };
+}
+
+// Each step's text shows live in the draft and the next step replaces it. Returns the reply:
+// the text of steps without tool calls, or the last tool step's text when there is none.
+export async function telegramDraftSteps(
+  events: AsyncIterable<TextStreamPart<ToolSet>>,
+  showDraft: (text: string) => Promise<void>,
+): Promise<string> {
+  const answer: string[] = [];
+  let drafting = true;
+  let lastDraftAt = 0;
+  let lastToolStep = "";
+  let shown = "";
+  let step = "";
+  const draft = async (force: boolean): Promise<void> => {
+    const due = force || Date.now() - lastDraftAt >= TELEGRAM_DRAFT_INTERVAL_MS;
+    const text = step.slice(0, TELEGRAM_TEXT_LIMIT);
+    if (!drafting || !due || !text.trim() || text === shown) return;
+    lastDraftAt = Date.now();
+    shown = text;
+    // A draft is only a preview: the reply still posts when Telegram refuses one.
+    await showDraft(text).catch((error: unknown): void => {
+      drafting = false;
+      logWarn("Telegram draft failed", { error: String(error) });
+    });
+  };
+  for await (const event of events) {
+    if (event.type === "text-delta") {
+      step += event.text;
+      await draft(false);
+    } else if (event.type === "finish-step") {
+      if (event.finishReason === "tool-calls") {
+        await draft(true);
+        if (step.trim()) lastToolStep = step;
+      } else if (step.trim()) {
+        answer.push(step);
+      }
+      step = "";
+    }
+  }
+  if (step.trim()) answer.push(step);
+
+  return answer.join("\n\n") || lastToolStep;
 }
 
 // Never another bot, so two bots in one group can not mention each other into a loop.

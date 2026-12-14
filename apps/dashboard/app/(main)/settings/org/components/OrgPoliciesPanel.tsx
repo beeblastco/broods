@@ -292,7 +292,9 @@ function PolicyPanel({
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium text-muted-foreground">Rules</h4>
+        <h4 className="text-sm font-medium text-muted-foreground">
+          Rules · {policy.rules.length}
+        </h4>
         {editable && (
           <Button
             variant="outline"
@@ -310,52 +312,53 @@ function PolicyPanel({
           No rules yet. A rule is one permission in one scope.
         </p>
       ) : (
-        <DataTable>
-          <DataTableHeader className="static bg-transparent">
-            <tr>
-              <DataTableHead>Permission</DataTableHead>
-              <DataTableHead>Effect</DataTableHead>
-              <DataTableHead>Scope</DataTableHead>
-              <DataTableHead>Condition</DataTableHead>
-              <DataTableHead align="right" />
-            </tr>
-          </DataTableHeader>
-          <DataTableBody>
-            {policy.rules.map((rule) => (
-              <DataTableRow key={rule.id}>
-                <DataTableCell className="font-mono">
-                  {rule.permissions.join(", ")}
-                </DataTableCell>
-                <DataTableCell>
-                  <StatusWord tone={rule.effect === "allow" ? "ok" : "error"}>
-                    {rule.effect}
-                  </StatusWord>
-                </DataTableCell>
-                <DataTableCell muted>{rule.scope}</DataTableCell>
-                <DataTableCell muted className="font-mono">
-                  {rule.condition ?? "—"}
-                </DataTableCell>
-                <DataTableCell align="right">
-                  {editable && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      tone="muted"
-                      className="cursor-pointer"
-                      onClick={() =>
-                        run(() =>
-                          removeRule({ policyId: policy._id, ruleId: rule.id }),
-                        )
-                      }
-                    >
-                      Remove
-                    </Button>
-                  )}
-                </DataTableCell>
-              </DataTableRow>
-            ))}
-          </DataTableBody>
-        </DataTable>
+        <ul className="text-xs">
+          {policy.rules.map((rule) => (
+            <li
+              key={rule.id}
+              className="grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-baseline gap-2 border-b border-border/60 py-1.5"
+            >
+              <StatusWord tone={rule.effect === "allow" ? "ok" : "error"}>
+                {rule.effect}
+              </StatusWord>
+              <div className="min-w-0 font-mono break-words">
+                {rule.permissions.join(", ")}
+                {rule.target && (
+                  <>
+                    <span className="text-muted-foreground"> on </span>
+                    {rule.target}
+                  </>
+                )}
+                {rule.scope !== "organization" && (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    in {rule.scope}
+                  </span>
+                )}
+                {rule.condition && (
+                  <div className="text-muted-foreground">
+                    if {rule.condition}
+                  </div>
+                )}
+              </div>
+              {editable && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  tone="muted"
+                  className="cursor-pointer"
+                  onClick={() =>
+                    run(() =>
+                      removeRule({ policyId: policy._id, ruleId: rule.id }),
+                    )
+                  }
+                >
+                  Remove
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
 
       {editable && (
