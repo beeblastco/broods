@@ -31,7 +31,9 @@ test("a server that does not answer is refused under its URL, then added once it
     "true",
   );
 
-  await dialog.getByLabel("URL").fill("https://mcp.example.com/mcp");
+  await dialog
+    .getByLabel("URL")
+    .fill("https://mcp.example.com/down.example.com");
   await dialog.getByLabel("Token (optional)").fill("s3cret");
   await dialog.getByRole("button", { name: "Add server" }).click();
   await expect(dialog).toContainText("search is connected");
