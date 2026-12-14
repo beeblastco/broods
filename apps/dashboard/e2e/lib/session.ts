@@ -63,8 +63,9 @@ export async function resolveProjectId(page: Page): Promise<string> {
     await card.or(empty).first().waitFor({ timeout: AUTH_TIMEOUT_MS });
     if (await card.isVisible()) {
       // A click before hydration does nothing, so click until the project opens.
+      // At the row's left edge: a stage button sits over its centre.
       await expect(async () => {
-        await card.click();
+        await card.click({ position: { x: 16, y: 12 } });
         await page.waitForURL((url) => PROJECT_PATH.test(url.pathname), {
           timeout: 5_000,
         });

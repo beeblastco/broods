@@ -69,6 +69,6 @@ export function useOpenBilling(): (orgId: Id<"orgs">) => Promise<void> {
 
   return async (orgId) => {
     await setActive({ orgId: orgId });
-    router.push("/?tab=billing");
+    router.push("/settings/org?tab=billing");
   };
 }

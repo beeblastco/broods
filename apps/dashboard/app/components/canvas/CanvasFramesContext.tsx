@@ -2,16 +2,31 @@
 
 import type { StageMcpServer } from "@/app/lib/canvasFrameNodes";
 import type { WorkspaceMountTarget } from "@/app/lib/canvasFrameEdits";
+import type { StageDeploy } from "@/app/lib/deploys";
 import type { MachineConnection } from "@/app/lib/machineConnection";
+import type { RunHour } from "@/app/components/RunStrip";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { createContext, useContext } from "react";
+
+export interface AgentRuns {
+  hours: readonly RunHour[];
+  lastFinishedAt: number | null;
+}
+
+/** Finished runs of the last 24 hours, counted from `since`. */
+export interface AgentRunsValue {
+  byAgent: ReadonlyMap<Id<"agentConfigs">, AgentRuns>;
+  since: number;
+}
 
 export type CanvasFramesValue = {
   agentBadges:
     | Readonly<Record<Id<"agentConfigs">, AgentCanvasBadge>>
     | undefined;
   canWrite: boolean;
+  /** The newest deploy that worked and changed this card's resource. */
+  lastDeployOf?: (kind: string, name: string) => StageDeploy | undefined;
   expandedMemberId: string | null;
   machineConnections: readonly MachineConnection[] | undefined;
   mcpServers: ReadonlyMap<string, StageMcpServer>;
@@ -21,6 +36,8 @@ export type CanvasFramesValue = {
     workspaceId: string,
     target: WorkspaceMountTarget,
   ) => void;
+  /** Opens the deploy list on the deploys that changed one resource. */
+  onOpenDeploys?: (resource: { kind: string; name: string }) => void;
   onRenameNode?: (nodeId: string, label: string) => void;
   /** Opens (an id) or closes (null) the inline name field on one card. */
   onRenaming?: (nodeId: string | null) => void;
@@ -46,7 +63,16 @@ const EMPTY_VALUE: CanvasFramesValue = {
 
 const CanvasFramesContext = createContext<CanvasFramesValue>(EMPTY_VALUE);
 
+// Apart from the frames: a finished run must redraw agent cards only.
+const AgentRunsContext = createContext<AgentRunsValue | null>(null);
+
+export const AgentRunsProvider = AgentRunsContext.Provider;
+
 export const CanvasFramesProvider = CanvasFramesContext.Provider;
+
+export function useAgentRuns(): AgentRunsValue | null {
+  return useContext(AgentRunsContext);
+}
 
 export function useCanvasFrames(): CanvasFramesValue {
   return useContext(CanvasFramesContext);

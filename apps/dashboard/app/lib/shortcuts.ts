@@ -110,6 +110,13 @@ const SHORTCUT_DEFS = [
   { combos: ["f"], id: "canvas.fitView", label: "Fit view", scope: "canvas" },
   { combos: ["t"], id: "canvas.tidy", label: "Tidy up", scope: "canvas" },
   {
+    combos: ["h"],
+    id: "canvas.deploys",
+    keywords: ["history", "deploy", "rollback"],
+    label: "Deploys",
+    scope: "canvas",
+  },
+  {
     combos: ["+", "="],
     id: "canvas.zoomIn",
     label: "Zoom in",

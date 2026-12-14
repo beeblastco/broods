@@ -221,6 +221,13 @@ const accountScopedReads: ReadonlyArray<
         q.eq("accountId", accountId),
       )
       .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("usageSourceDays")
+      .withIndex("by_accountId_projectId_day_and_source", (q) =>
+        q.eq("accountId", accountId),
+      )
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
 ];
 
 // Call until it returns true: one batch per transaction keeps within Convex limits.
@@ -289,6 +296,18 @@ export async function deleteAccountContentsBatch(
     .take(ACCOUNT_DELETE_BATCH_SIZE);
   if (usageRollups.length > 0) {
     for (const rollup of usageRollups) await ctx.db.delete(rollup._id);
+
+    return false;
+  }
+
+  const agentRunHours = await ctx.db
+    .query("agentRunHours")
+    .withIndex("by_accountId_endpointId_bucketStart_agentId", (q) =>
+      q.eq("accountId", accountId),
+    )
+    .take(ACCOUNT_DELETE_BATCH_SIZE);
+  if (agentRunHours.length > 0) {
+    for (const hour of agentRunHours) await ctx.db.delete(hour._id);
 
     return false;
   }

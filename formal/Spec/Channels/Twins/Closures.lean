@@ -378,10 +378,12 @@ private def telegramSendSticker (call : Json) : Prog Json := do
      Json.mkObj ([("chat_id", get source "chatId"), ("sticker", .str value)] ++ threadField source)]
   return undef
 
-/-- `sendText`: one post per chunk. -/
+/-- `sendText`: one post per chunk, through `postChunks`. -/
 private def telegramSendText (call : Json) : Prog Json := do
   let source := mod call "source"
   let chunks ← Prog.effect "splitTelegramRawText" [arg call 0]
+  if source == undef then
+    Prog.unsupported "postChunks's source and thread are not in sendText's recorded scope"
   for chunk in (arr? chunks).getD [] do
     let _ ← Prog.effect "transport.postMessage"
       [get source "threadId", Json.mkObj [("markdown", chunk)]]

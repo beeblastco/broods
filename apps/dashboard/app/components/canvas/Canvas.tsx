@@ -2,13 +2,17 @@
 
 import {
   CanvasControls,
+  CanvasDeploysButton,
   FIT_VIEW_OPTIONS,
 } from "@/app/components/canvas/CanvasControl";
 import {
   CanvasSaveStatus,
   type CanvasSaveState,
 } from "@/app/components/canvas/CanvasSaveStatus";
-import { CanvasFramesProvider } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  AgentRunsProvider,
+  CanvasFramesProvider,
+} from "@/app/components/canvas/CanvasFramesContext";
 import {
   CanvasNodeMenu,
   type CanvasNodeMenuEntries,
@@ -27,26 +31,32 @@ import {
   isCodeManagedOwner,
 } from "@/app/components/canvas/edgeOwnership";
 import { EmptyCanvasGuide } from "@/app/components/canvas/EmptyCanvasGuide";
+import { DeployCanvasView } from "@/app/components/canvas/deploys/DeployCanvasView";
+import { DeploysPanel } from "@/app/components/canvas/deploys/DeploysPanel";
+import { useDeploys } from "@/app/components/canvas/deploys/useDeploys";
 import { SidePanelSlot } from "@/app/components/canvas/SidePanelSlot";
 import { useProposedNodes } from "@/app/components/copilot/CopilotProvider";
 import { DockApplyBar } from "@/app/components/copilot/DockApplyBar";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
 import { useLatestRef } from "@/app/hooks/useLatestRef";
+import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { useRunWindow } from "@/app/hooks/useRunWindow";
 import { InfraAnalysisProvider } from "@/app/components/canvas/InfraAnalysisContext";
 import { MountEdge } from "@/app/components/canvas/MountEdge";
 import {
   NODE_TEMPLATES,
   NODE_TYPE_SHORTCUTS,
 } from "@/app/components/canvas/nodeTemplates";
+import type { ServiceKind } from "@/app/lib/serviceCode";
 import { RunsOnEdge } from "@/app/components/canvas/RunsOnEdge";
 import { SubagentEdge } from "@/app/components/canvas/SubagentEdge";
 import { AgentNode } from "@/app/components/node/Agent";
 import type { BaseNodeData } from "@/app/components/node/BaseNode";
 import type {
-  McpSource,
-  SkillSource,
-} from "@/app/components/SourcePickerDialog";
+  AddedService,
+  ServiceDraft,
+} from "@/app/components/AddServiceDialog";
 import { FrameNode } from "@/app/components/node/FrameNode";
 import { SandboxNode } from "@/app/components/node/Sandbox";
 import { SkillNode } from "@/app/components/node/Skill";
@@ -65,6 +75,11 @@ import {
 import { ShortcutKeys } from "@/app/components/ShortcutKeys";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { useStage } from "@/app/hooks/useStage";
+import {
+  lastDeployOf,
+  type DeployResource,
+  type StageDeploy,
+} from "@/app/lib/deploys";
 import {
   acceptsNewMember,
   autoWiredAgentIds,
@@ -193,17 +208,10 @@ const NodeDeleteDialog = dynamic(
     ),
   { loading: (): null => null },
 );
-const McpSourcePickerDialog = dynamic(
+const AddServiceDialog = dynamic(
   () =>
-    import("@/app/components/SourcePickerDialog").then(
-      (mod) => mod.McpSourcePickerDialog,
-    ),
-  { loading: (): null => null },
-);
-const SkillSourcePickerDialog = dynamic(
-  () =>
-    import("@/app/components/SourcePickerDialog").then(
-      (mod) => mod.SkillSourcePickerDialog,
+    import("@/app/components/AddServiceDialog").then(
+      (mod) => mod.AddServiceDialog,
     ),
   { loading: (): null => null },
 );
@@ -248,6 +256,8 @@ type StageData = {
   agentBadges:
     | FunctionReturnType<typeof api.agent.config.canvasBadges>
     | undefined;
+  agentRuns: FunctionReturnType<typeof api.logs.fetchAgentRuns> | undefined;
+  runsSince: number;
   canvasLayout: FunctionReturnType<typeof api.canvas.getByProject> | undefined;
   mcpServers: FunctionReturnType<typeof api.mcp.listByStage> | undefined;
   machineConnections:
@@ -263,6 +273,11 @@ export function Canvas({
   const { stageId, stageArgs } = useStage();
   const canvasLayout = useQuery(api.canvas.getByProject, stageArgs);
   const agentBadges = useQuery(api.agent.config.canvasBadges, stageArgs);
+  const runsSince = useRunWindow();
+  const agentRuns = useOptionalQuery(
+    api.logs.fetchAgentRuns,
+    stageArgs === "skip" ? "skip" : { ...stageArgs, since: runsSince },
+  );
   const mcpServers = useQuery(api.mcp.listByStage, stageArgs);
   const machineConnections = useQuery(
     api.sandbox.machines.listForActiveOrg,
@@ -277,6 +292,8 @@ export function Canvas({
         key={`${projectId}:${stageId ?? "loading"}`}
         projectId={projectId}
         agentBadges={stageId ? agentBadges : undefined}
+        agentRuns={stageId ? agentRuns : undefined}
+        runsSince={runsSince}
         canvasLayout={stageId ? canvasLayout : undefined}
         mcpServers={stageId ? mcpServers : undefined}
         machineConnections={stageId ? machineConnections : undefined}
@@ -451,6 +468,25 @@ function dockAgent(
 }
 
 // Two nodes sharing a label are ambiguous, so neither is picked.
+function serviceNodeData(draft: ServiceDraft): Partial<BaseNodeData> {
+  if (draft.kind === "mcp") return { config: { mcpSource: draft.mcpSource } };
+  if (draft.kind === "skill") {
+    return { config: { skillSource: draft.skillSource } };
+  }
+  if (draft.kind === "workspace") return {};
+
+  return {
+    config: {
+      provider: draft.provider,
+      permissionMode: "ask",
+      // Convex rejects egress rules on a machine record.
+      ...(draft.provider === "machine"
+        ? { network: { mode: "allow-all" } }
+        : {}),
+    },
+  };
+}
+
 function nodeByLabel(nodes: readonly Node[], label: string): Node | undefined {
   const matches = nodes.filter(
     (node) =>
@@ -486,12 +522,23 @@ function findNearestAgentNode(
 function CanvasInner({
   projectId,
   agentBadges,
+  agentRuns,
+  runsSince,
   canvasLayout,
   mcpServers,
   machineConnections,
 }: {
   projectId: Id<"projects">;
 } & StageData): React.JSX.Element {
+  const runsContext = useMemo(
+    () => ({
+      byAgent: new Map(
+        (agentRuns ?? []).map((runs) => [runs.agentConfigId, runs]),
+      ),
+      since: runsSince,
+    }),
+    [agentRuns, runsSince],
+  );
   const { stageId } = useStage();
   const mcpServersByNode = useMemo(
     () => serversByNode(mcpServers ?? []),
@@ -512,6 +559,9 @@ function CanvasInner({
   const [nodeMenu, setNodeMenu] = useState<CanvasNodeMenuEntries | null>(null);
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [selectedAt, setSelectedAt] = useState(0);
+  const deploys = useDeploys(stageId);
+  const closeDeploys = deploys.close;
+  const showDeploys = deploys.show;
   const [saveState, setSaveState] = useState<CanvasSaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [resyncToken, setResyncToken] = useState(0);
@@ -521,14 +571,21 @@ function CanvasInner({
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const emptyGuideRef = useRef<HTMLDivElement>(null);
-  const [addPicker, setAddPicker] = useState<"mcp" | "skill" | null>(null);
+  const [addService, setAddService] = useState<{
+    kind: ServiceKind;
+    agentId: string | null;
+    open: boolean;
+  } | null>(null);
   const [configDialogOpen, setConfigDialogOpen] = useState(false);
   const [agentCreatePosition, setAgentCreatePosition] =
     useState<FlowPosition | null>(null);
   const { screenToFlowPosition, setCenter, getZoom, fitView, zoomIn, zoomOut } =
     useReactFlow();
   const searchParams = useSearchParams();
-  const { canWrite } = useOrgRole();
+  // The live canvas sits under a past deploy's view: nothing edits what is not on screen.
+  const pastShown =
+    deploys.picked !== null && deploys.picked.status !== "failed";
+  const canWrite = useOrgRole().canWrite && !pastShown;
   const nextId = useRef(1);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const lastRightClick = useRef<FlowPosition | null>(null);
@@ -1076,10 +1133,11 @@ function CanvasInner({
       label: string,
       extraData?: Partial<BaseNodeData>,
       agentIds?: readonly string[],
+      reservedId?: string,
     ) => {
       const position = getFreeAddPosition();
-      const id = String(nextId.current++);
-      const nodeLabel = `${label} ${id}`;
+      const id = reservedId ?? String(nextId.current++);
+      const nodeLabel = extraData?.label ?? `${label} ${id}`;
 
       const newNode: Node = {
         id: id,
@@ -1240,14 +1298,31 @@ function CanvasInner({
     scheduleSave();
   }, [scheduleSave]);
 
-  const openNode = useCallback((nodeId: string): void => {
-    // The flat node, so the panel and the re-centre read absolute positions.
-    const node = nodesRef.current.find((item) => item.id === nodeId);
-    if (!node) return;
-    setFocusedFrameId(null);
-    setSelectedAt(performance.now());
-    setSelectedNode(node);
-  }, []);
+  const openNode = useCallback(
+    (nodeId: string): void => {
+      // The flat node, so the panel and the re-centre read absolute positions.
+      const node = nodesRef.current.find((item) => item.id === nodeId);
+      if (!node) return;
+      setFocusedFrameId(null);
+      setSelectedAt(performance.now());
+      setSelectedNode(node);
+      closeDeploys();
+    },
+    [closeDeploys],
+  );
+  const openDeploys = useCallback(
+    (resource?: DeployResource): void => {
+      setSelectedNode(null);
+      showDeploys(resource);
+    },
+    [showDeploys],
+  );
+  const stageDeploys = deploys.deploys;
+  const lastDeploy = useCallback(
+    (kind: string, name: string): StageDeploy | undefined =>
+      lastDeployOf(stageDeploys, { kind: kind, name: name }),
+    [stageDeploys],
+  );
 
   const requestNodeDelete = useCallback((nodeId: string): void => {
     const node = nodesRef.current.find((item) => item.id === nodeId);
@@ -1302,16 +1377,27 @@ function CanvasInner({
     setSourcePickerOpen(true);
   }, [getFreeAddPosition]);
   useShortcut("canvas.addAgent", () => canWrite && onOpenSourcePicker());
-  useShortcut("canvas.addSkill", () => canWrite && setAddPicker("skill"));
-  useShortcut(
-    "canvas.addSandbox",
-    () => canWrite && addNode("sandbox", "Sandbox"),
+  const openAddService = useCallback(
+    (kind: ServiceKind): void => {
+      const nearest = findNearestAgentNode(
+        nodesRef.current,
+        getFreeAddPosition(),
+      );
+      const [agentId = null] = autoWiredAgentIds(
+        nodesRef.current,
+        nearest ? [nearest.id] : [],
+      );
+      setAddService({ kind: kind, agentId: agentId, open: true });
+    },
+    [getFreeAddPosition],
   );
+  useShortcut("canvas.addSkill", () => canWrite && openAddService("skill"));
+  useShortcut("canvas.addSandbox", () => canWrite && openAddService("sandbox"));
   useShortcut(
     "canvas.addWorkspace",
-    () => canWrite && addNode("workspace", "Workspace"),
+    () => canWrite && openAddService("workspace"),
   );
-  useShortcut("canvas.addMcp", () => canWrite && setAddPicker("mcp"));
+  useShortcut("canvas.addMcp", () => canWrite && openAddService("mcp"));
 
   // The Broods agent dock's canvas steps land here, checked like a drag would be.
   const saveMcp = useAction(api.mcp.saveForNode);
@@ -1404,6 +1490,9 @@ function CanvasInner({
   });
   useShortcut("canvas.fitView", () => fitView(FIT_VIEW_OPTIONS));
   useShortcut("canvas.tidy", () => canWrite && tidyLayout());
+  useShortcut("canvas.deploys", () =>
+    deploys.open ? closeDeploys() : openDeploys(),
+  );
   useShortcut("canvas.zoomIn", () => zoomIn());
   useShortcut("canvas.zoomOut", () => zoomOut());
 
@@ -1422,22 +1511,48 @@ function CanvasInner({
     scheduleSave();
   }, [scheduleSave]);
 
-  const closeAddPicker = useCallback((open: boolean): void => {
-    if (!open) setAddPicker(null);
+  const onAddServiceOpenChange = useCallback((open: boolean): void => {
+    setAddService((current) => (current ? { ...current, open: open } : null));
   }, []);
 
-  const onMcpSelect = useCallback(
-    (source: McpSource): void => {
-      addNode("mcp", "MCP", { config: { mcpSource: source } });
-    },
-    [addNode],
+  const isServiceNameTaken = useCallback(
+    (kind: ServiceKind, name: string): boolean =>
+      nodesRef.current.some(
+        (node) => node.type === kind && node.data.label === name,
+      ),
+    [],
   );
 
-  const onSkillSelect = useCallback(
-    (source: SkillSource) => {
-      addNode("skill", "Skill", { config: { skillSource: source } });
+  // A URL server is saved first: the save connects to it, and a refusal adds no node.
+  const onAddService = useCallback(
+    async (draft: ServiceDraft): Promise<AddedService> => {
+      const nodeId = String(nextId.current++);
+      let tools: number | null = null;
+      if (draft.kind === "mcp" && draft.mcpSource === "http") {
+        if (!stageId) throw new Error("Pick a stage first.");
+        const saved = await saveMcp({
+          nodeId: nodeId,
+          nodeLabel: draft.name,
+          projectId: projectId,
+          stageId: stageId,
+          url: draft.url,
+          ...(draft.token
+            ? { headers: { Authorization: `Bearer ${draft.token}` } }
+            : {}),
+        });
+        tools = saved.verified ? saved.tools.length : null;
+      }
+      addNode(
+        draft.kind,
+        draft.name,
+        { label: draft.name, ...serviceNodeData(draft) },
+        draft.agentId ? [draft.agentId] : [],
+        nodeId,
+      );
+
+      return { nodeId: nodeId, tools: tools };
     },
-    [addNode],
+    [addNode, projectId, saveMcp, stageId],
   );
 
   const removeNode = useCallback(
@@ -1543,10 +1658,12 @@ function CanvasInner({
     () => ({
       agentBadges: agentBadges,
       canWrite: canWrite,
+      lastDeployOf: lastDeploy,
       expandedMemberId: expandedMemberId,
       machineConnections: machineConnections,
       mcpServers: mcpServersByNode,
       mountTargetsOf: mountTargetsOf,
+      onOpenDeploys: openDeploys,
       onRenameNode: updateNodeLabel,
       onRenaming: setRenamingNodeId,
       onSetWorkspaceMount: setWorkspaceMountTarget,
@@ -1558,6 +1675,8 @@ function CanvasInner({
     [
       agentBadges,
       canWrite,
+      lastDeploy,
+      openDeploys,
       expandedMemberId,
       machineConnections,
       mcpServersByNode,
@@ -1701,7 +1820,14 @@ function CanvasInner({
         size={2}
       />
       <Panel position="top-left">
-        <CanvasControls onTidy={tidyLayout} />
+        <div className="flex flex-col gap-1">
+          <CanvasControls onTidy={tidyLayout} />
+          <CanvasDeploysButton
+            active={deploys.open}
+            news={deploys.news}
+            onClick={() => (deploys.open ? closeDeploys() : openDeploys())}
+          />
+        </div>
       </Panel>
       <CanvasNoticeStrip>
         <DockApplyBar />
@@ -1717,10 +1843,22 @@ function CanvasInner({
     </ReactFlow>
   );
 
+  const agentOptions = useMemo(
+    () =>
+      autoWiredAgentIds(
+        nodes,
+        nodes.filter((node) => node.type === "agent").map((node) => node.id),
+      ).map((id) => {
+        const label = nodes.find((node) => node.id === id)?.data.label;
+
+        return { id: id, label: typeof label === "string" ? label : id };
+      }),
+    [nodes],
+  );
   const sidePanelWanted = useEverTrue(selectedNode !== null);
   const sourcePickerWanted = useEverTrue(sourcePickerOpen);
   const configDialogWanted = useEverTrue(configDialogOpen);
-  const addPickerWanted = useEverTrue(addPicker !== null);
+  const addServiceWanted = useEverTrue(addService !== null);
 
   return (
     <InfraAnalysisProvider value={infraAnalysis}>
@@ -1736,7 +1874,9 @@ function CanvasInner({
               onContextMenu={onContextMenu}
             >
               <CanvasFramesProvider value={framesContext}>
-                {flow}
+                <AgentRunsProvider value={runsContext}>
+                  {flow}
+                </AgentRunsProvider>
               </CanvasFramesProvider>
             </ContextMenuTrigger>
             {canWrite && nodeMenu && (
@@ -1756,7 +1896,7 @@ function CanvasInner({
             {canWrite && !nodeMenu && frameMenu && (
               <ContextMenuContent className="w-56">
                 <ContextMenuGroup>
-                  <ContextMenuLabel variant="muted" className="text-sm">
+                  <ContextMenuLabel variant="muted">
                     {frameMenu.label}
                   </ContextMenuLabel>
                   <ContextMenuItem
@@ -1772,7 +1912,7 @@ function CanvasInner({
             {canWrite && !nodeMenu && !frameMenu && (
               <ContextMenuContent className="w-48">
                 <ContextMenuGroup>
-                  <ContextMenuLabel variant="muted" className="text-sm">
+                  <ContextMenuLabel variant="muted">
                     Add service
                   </ContextMenuLabel>
                 </ContextMenuGroup>
@@ -1786,9 +1926,7 @@ function CanvasInner({
                       onClick={() =>
                         type === "agent"
                           ? onOpenSourcePicker()
-                          : type === "skill" || type === "mcp"
-                            ? setAddPicker(type)
-                            : addNode(type, label)
+                          : openAddService(type)
                       }
                     >
                       <Icon />
@@ -1804,15 +1942,24 @@ function CanvasInner({
             )}
           </ContextMenu>
 
+          {deploys.picked && pastShown && (
+            <DeployCanvasView
+              deploy={deploys.picked}
+              edgeTypes={CANVAS_EDGE_TYPES}
+              frames={framesContext}
+              nodeTypes={CANVAS_NODE_TYPES}
+              onBack={() => deploys.pick(null)}
+            />
+          )}
           {isEmpty && canWrite && (
             <EmptyCanvasGuide
               ref={emptyGuideRef}
               onCreateConfig={() => onOpenCreateConfig()}
             />
           )}
-          {isEmpty && !canWrite && (
+          {isEmpty && !canWrite && !pastShown && (
             <p className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-sm text-muted-foreground">
-              No services yet. An org admin can add one.
+              No services yet. An organization admin can add one.
             </p>
           )}
         </div>
@@ -1824,12 +1971,33 @@ function CanvasInner({
                 node={node}
                 closing={selectedNode === null}
                 selectedAt={selectedAt}
-                onClose={onPaneClick}
+                onClose={() => {
+                  const closed = document.querySelector<HTMLElement>(
+                    `.react-flow__node[data-id="${CSS.escape(selectedNode?.id ?? "")}"]`,
+                  );
+                  onPaneClick();
+                  // React Flow blurs a node on Escape; focus it once that has run.
+                  setTimeout(() => closed?.focus());
+                }}
                 onRequestDelete={requestNodeDelete}
                 onUpdateNodeLabel={updateNodeLabel}
                 onUpdateNodeData={updateNodeData}
               />
             )}
+          </SidePanelSlot>
+        )}
+
+        {stageId && (
+          <SidePanelSlot node={deploys.open ? deploys : null}>
+            {(state) =>
+              state && (
+                <DeploysPanel
+                  projectId={projectId}
+                  stageId={stageId}
+                  state={state}
+                />
+              )
+            }
           </SidePanelSlot>
         )}
 
@@ -1861,19 +2029,18 @@ function CanvasInner({
           />
         )}
 
-        {addPickerWanted && (
-          <>
-            <McpSourcePickerDialog
-              open={addPicker === "mcp"}
-              onOpenChange={closeAddPicker}
-              onSelect={onMcpSelect}
-            />
-            <SkillSourcePickerDialog
-              open={addPicker === "skill"}
-              onOpenChange={closeAddPicker}
-              onSelect={onSkillSelect}
-            />
-          </>
+        {addServiceWanted && addService && (
+          <AddServiceDialog
+            key={addService.kind}
+            kind={addService.kind}
+            open={addService.open}
+            onOpenChange={onAddServiceOpenChange}
+            agents={agentOptions}
+            defaultAgentId={addService.agentId}
+            isNameTaken={isServiceNameTaken}
+            onAdd={onAddService}
+            onOpenNode={openNode}
+          />
         )}
       </div>
     </InfraAnalysisProvider>

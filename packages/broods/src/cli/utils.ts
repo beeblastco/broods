@@ -38,7 +38,10 @@ const VALUE_OPTIONS = new Set([
   "--name",
   "--project",
   "--region",
+  "--resource",
   "--sandbox",
+  "--service",
+  "--to",
   "-n",
 ]);
 

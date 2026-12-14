@@ -3,6 +3,7 @@
 import { chunk } from "@/app/lib/chunk";
 import type { DASHBOARD_TABS } from "@/app/lib/navigation";
 import type { BillingPanel } from "./components/BillingPanel";
+import type { ResourcesPanel } from "./components/ResourcesPanel";
 import type {
   RuntimeKeyDialog,
   RuntimeKeyView,
@@ -23,6 +24,10 @@ export const loadBillingPanel = chunk((): Promise<typeof BillingPanel> =>
   import("./components/BillingPanel").then((mod) => mod.BillingPanel),
 );
 
+export const loadResourcesPanel = chunk((): Promise<typeof ResourcesPanel> =>
+  import("./components/ResourcesPanel").then((mod) => mod.ResourcesPanel),
+);
+
 export const loadRuntimeKeyView = chunk((): Promise<typeof RuntimeKeyView> =>
   import("./components/RuntimeKeyDialog").then((mod) => mod.RuntimeKeyView),
 );
@@ -37,6 +42,7 @@ export const DASHBOARD_PANELS: Partial<
 > = {
   tracing: loadTracingPanel,
   usage: loadTokensUsagePanel,
+  resources: loadResourcesPanel,
   billing: loadBillingPanel,
   "api-key": loadRuntimeKeyView,
 };

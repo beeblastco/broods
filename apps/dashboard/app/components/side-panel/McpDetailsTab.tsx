@@ -294,7 +294,7 @@ function RuntimeRow({
         }}
         disabled={disabled || locked}
       >
-        <SelectTrigger className="h-8 w-full text-sm" aria-label="Runtime">
+        <SelectTrigger size="sm" className="w-full" aria-label="Runtime">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

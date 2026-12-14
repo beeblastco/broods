@@ -18,3 +18,14 @@ test("globals.css transitions no layout property", () => {
     /\btransition(?:-property)?:[^;]*\b(?:all|width|height|inset|left|right|top|bottom|margin|padding)\b/,
   );
 });
+
+// fade-block's scroll-driven animation never ends, and Base UI keeps a leaving panel until its
+// animations end: the panel would stay on screen beside the next one.
+test("no tab panel carries fade-block itself", () => {
+  const offenders = [...new Bun.Glob("**/*.tsx").scanSync(APP)].filter((file) =>
+    /<TabsContent\b[^>]*?className="[^"]*\bfade-block\b/.test(
+      readFileSync(`${APP}${file}`, "utf8"),
+    ),
+  );
+  expect(offenders).toEqual([]);
+});

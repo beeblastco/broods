@@ -113,7 +113,7 @@ export function RepoPicker({
   }
 
   if (status === undefined) {
-    return <p className="text-sm text-muted-foreground">Loading...</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   if (!canLink) {
     return (
@@ -124,12 +124,10 @@ export function RepoPicker({
   }
   if (installationCount === 0) {
     return (
-      <div className="grid gap-2">
-        <p className="text-sm text-muted-foreground">
-          Connect a GitHub account to import its repos.
-        </p>
-        <ConnectGitHubButton disabled={!status.canConnect} />
-      </div>
+      <ConnectGitHubButton
+        hint="Connect a GitHub account to import its repos."
+        disabled={!status.canConnect}
+      />
     );
   }
 
@@ -155,7 +153,7 @@ export function RepoPicker({
             disabled={repos === null}
           >
             <SelectValue
-              placeholder={repos === null ? "Loading repos..." : "Pick a repo"}
+              placeholder={repos === null ? "Loading repos…" : "Pick a repo"}
             />
           </SelectTrigger>
           <SelectContent>
@@ -172,7 +170,7 @@ export function RepoPicker({
         </Select>
       </div>
       {picked && roots === null && !error && (
-        <p className="text-sm text-muted-foreground">Scanning for broods/...</p>
+        <p className="text-sm text-muted-foreground">Scanning for broods/…</p>
       )}
       {roots !== null && (
         <RootField value={value} roots={roots} onChange={onChange} />
@@ -191,12 +189,15 @@ export function RepoPicker({
   );
 }
 
-/** Opens the Broods GitHub App's install page; GitHub returns to this page. */
+/** Signs in to GitHub to connect the org's accounts; GitHub returns to this page. */
 export function ConnectGitHubButton({
   label = "Connect GitHub",
+  hint,
   disabled = false,
 }: {
   label?: string;
+  /** Why to connect, shown above the button. */
+  hint?: string;
   disabled?: boolean;
 }): React.JSX.Element {
   const begin = useMutation(api.github.begin);
@@ -216,6 +217,7 @@ export function ConnectGitHubButton({
 
   return (
     <div className="grid justify-items-start gap-1">
+      {hint && <p className="text-sm text-muted-foreground">{hint}</p>}
       <Button
         type="button"
         variant="outline"
@@ -229,7 +231,7 @@ export function ConnectGitHubButton({
       </Button>
       {disabled && (
         <p className="text-sm text-muted-foreground">
-          Ask an org admin to connect GitHub.
+          Ask an organization admin to connect GitHub.
         </p>
       )}
       {error && (

@@ -8,7 +8,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -21,6 +20,7 @@ import {
 } from "@/app/components/EmptyState";
 import { RevealSecretDialog } from "@/app/components/RevealSecretDialog";
 import { SearchInput } from "@/app/components/SearchInput";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -163,14 +163,12 @@ function RuntimeKeysTable({
   }
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-base font-semibold">Runtime keys</h2>
-        <p className="mt-0.5 text-sm text-muted-foreground">
-          One per stage. Agents and the SDK run with these.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Runtime keys"
+        description="One per stage. Agents and the SDK run with these."
+      />
+      <div className="overflow-x-auto">
         <DataTable>
           <DataTableHeader>
             <tr>
@@ -181,7 +179,7 @@ function RuntimeKeysTable({
                 Last used
               </DataTableHead>
               <DataTableHead sort={list.sortFor("rotatedAt")}>
-                Rotated at
+                Rotated
               </DataTableHead>
               <DataTableHead sort={list.sortFor("rotatedBy")}>
                 Rotated by
@@ -215,9 +213,8 @@ function RuntimeKeysTable({
                 <DataTableCell align="right">
                   {writable.some((stage) => stage._id === key.stageId) ? (
                     <Button
-                      variant="ghost"
-                      size="sm"
-                      tone="muted"
+                      variant="outline"
+                      size="xs"
                       className="cursor-pointer"
                       onClick={() => setRotating(key)}
                     >
@@ -239,7 +236,6 @@ function RuntimeKeysTable({
             detail="A stage mints its key on the first deploy, or from the Runtime key tab."
           />
         )}
-        <DataTableFooter total={keys.length} noun={["stage", "stages"]} />
       </div>
 
       {rotating && (
@@ -307,14 +303,12 @@ function ApiKeysTable({
   }
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-base font-semibold">API keys</h2>
-        <p className="mt-0.5 text-sm text-muted-foreground">
-          Made by people, for deploys and integrations. Each reaches one stage.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="mt-6 flex flex-col border-t border-border">
+      <ListTitle
+        title="API keys"
+        description="Made by people, for deploys and integrations. Each reaches one stage."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -349,7 +343,7 @@ function ApiKeysTable({
                 Last used
               </DataTableHead>
               <DataTableHead sort={list.sortFor("createdAt")}>
-                Created at
+                Created
               </DataTableHead>
               <DataTableHead sort={list.sortFor("createdBy")}>
                 Created by
@@ -414,13 +408,13 @@ function ApiKeysTable({
                 ? "No API keys yet."
                 : "No keys match the current filters."
             }
+            detail={
+              keys.length === 0 &&
+              "Make one here, or from a signed-in terminal."
+            }
+            command={keys.length === 0 ? "broods keys create" : undefined}
           />
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={keys.length}
-          noun={["key", "keys"]}
-        />
       </div>
 
       {creating && (
@@ -506,84 +500,93 @@ function NewKeyDialog({
             Deploys and sets variables on one stage. Shown once.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="key-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="key-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="CI staging"
-            />
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="key-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="key-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="CI staging"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="key-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="key-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Deploys from GitHub Actions"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="key-stage" variant="muted">
+                Stage
+              </Label>
+              <Select
+                items={stages.map((entry) => ({
+                  label: entry.name,
+                  value: entry._id,
+                }))}
+                value={stage?._id ?? ""}
+                onValueChange={(value) =>
+                  setStage(stages.find((entry) => entry._id === value) ?? null)
+                }
+              >
+                <SelectTrigger id="key-stage" className="w-full cursor-pointer">
+                  <SelectValue placeholder="Pick a stage" />
+                </SelectTrigger>
+                <SelectContent>
+                  {stages.map((entry) => (
+                    <SelectItem
+                      key={entry._id}
+                      value={entry._id}
+                      className="cursor-pointer"
+                    >
+                      {entry.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
           </div>
-          <div className="grid gap-1">
-            <Label htmlFor="key-description" variant="muted">
-              Description
-            </Label>
-            <Input
-              id="key-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Deploys from GitHub Actions"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="key-stage" variant="muted">
-              Stage
-            </Label>
-            <Select
-              items={stages.map((entry) => ({
-                label: entry.name,
-                value: entry._id,
-              }))}
-              value={stage?._id ?? ""}
-              onValueChange={(value) =>
-                setStage(stages.find((entry) => entry._id === value) ?? null)
-              }
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
             >
-              <SelectTrigger id="key-stage" className="w-full cursor-pointer">
-                <SelectValue placeholder="Pick a stage" />
-              </SelectTrigger>
-              <SelectContent>
-                {stages.map((entry) => (
-                  <SelectItem
-                    key={entry._id}
-                    value={entry._id}
-                    className="cursor-pointer"
-                  >
-                    {entry.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            onClick={submit}
-            disabled={!canSubmit}
-          >
-            {pending ? "Creating…" : "Create"}
-          </Button>
-        </DialogFooter>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              type="submit"
+              disabled={!canSubmit}
+            >
+              {pending ? "Creating…" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

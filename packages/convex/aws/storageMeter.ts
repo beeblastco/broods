@@ -90,12 +90,22 @@ export const snapshotAccount = internalAction({
       bytes += await prefixBytes(bucket, prefix);
     }
     const projectBytes = new Map<Id<"projects">, number>();
+    const workspaceStorage: Array<{
+      projectId: Id<"projects">;
+      workspaceId: Id<"workspaceConfigs">;
+      storageGbMonths: number;
+    }> = [];
     for (const { workspaceId, projectId } of workspaces) {
       const namespace = await workspaceNamespace(args.accountId, workspaceId);
       const held = await prefixBytes(filesystem, `${namespace}/`);
       bytes += held;
       if (projectId) {
         projectBytes.set(projectId, (projectBytes.get(projectId) ?? 0) + held);
+        workspaceStorage.push({
+          projectId: projectId,
+          workspaceId: workspaceId,
+          storageGbMonths: toGbMonths(held),
+        });
       }
     }
     await ctx.runMutation(internal.account.budget.record, {
@@ -106,6 +116,7 @@ export const snapshotAccount = internalAction({
         projectId: projectId,
         storageGbMonths: toGbMonths(held),
       })),
+      workspaceStorage: workspaceStorage,
     });
 
     return null;

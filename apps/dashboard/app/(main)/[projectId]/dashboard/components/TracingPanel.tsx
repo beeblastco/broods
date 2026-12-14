@@ -42,10 +42,13 @@ import {
   formatTime,
 } from "@/app/lib/formatTime";
 import {
+  type AgentName,
+  agentIdsFor,
   effectiveWindow,
+  namedAgent,
   parseQuery,
   rangeMs,
-  splitTokens,
+  withField,
   type Query,
   type RangePreset,
   type TimeWindow,
@@ -103,6 +106,7 @@ import {
   ObservabilityToolbar,
   type VolumePoint,
 } from "./ObservabilityToolbar";
+import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
@@ -111,11 +115,39 @@ import { toErrorMessage } from "@/app/lib/errors";
 import { observeResize } from "@/app/lib/observeResize";
 import { fadeBelow } from "@/app/lib/fadeBelow";
 import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
+import { Private } from "@/app/components/Private";
+import {
+  SEALED_ERROR,
+  SEALED_SUFFIX,
+  type TraceRevealResponse,
+} from "../../../../../../../packages/broods/src/observability-contracts";
 
 interface Props {
   projectSlug: string | undefined;
   stageSlug: string | undefined;
   apiKey: string | undefined;
+  // The viewer's own stage ticket: core refuses a reveal on any key that names no viewer.
+  revealKey?: string;
+  // The viewer holds "See sensitive trace content" in this stage.
+  canReveal?: boolean;
+  /** Agent names by the id a run carries; a run of an unknown agent shows no name. */
+  agentNames?: ReadonlyMap<string, string>;
+  agents?: readonly AgentName[];
+  onAgentsWanted?: () => void;
+}
+
+// What a sensitive section needs to ask core for its text.
+interface RevealAccess {
+  apiKey: string | undefined;
+  canReveal: boolean;
+}
+
+// A step's opened fields by attribute key (`error` for the span's error); null for one that
+// no longer opens. A field sealed after a reveal is absent, so it can be revealed in turn.
+interface RevealState {
+  opening: boolean;
+  failure: string | null;
+  revealed: Record<string, string | null>;
 }
 
 const PAGE_SIZE = 50;
@@ -137,6 +169,9 @@ interface ContinueAttempt {
 interface PayloadSection extends DetailRow {
   open?: boolean;
   summary: string;
+  // Set on a sensitive run's section: the hash's first 8 hex, and its sealed copy if stored.
+  fingerprint?: string;
+  sealed?: string;
 }
 
 const TASK_STATUS_WORD: Record<SpanStatus, string> = {
@@ -182,6 +217,7 @@ const PAYLOAD_SECTIONS: ReadonlyArray<{
   { key: "model.reasoning", label: "Reasoning" },
   { key: "model.response", label: "Response", open: true },
   { key: "model.tool_calls", label: "Tool calls" },
+  { key: "model.attempt_errors", label: "Retry errors" },
   { key: "tool.input", label: "Tool input", open: true },
   { key: "tool.output", label: "Tool output", open: true },
   { key: "task.questions", label: "Questions" },
@@ -258,7 +294,7 @@ const DETAIL_FIELDS: ReadonlyArray<DetailField> = [
   { key: "model.finish_reason", label: "Finish reason", words: true },
   { key: "tool.success", label: "Succeeded", words: true },
   { key: "task.waiting_on", label: "Waiting on", words: true },
-  { key: "task.id", label: "Task id" },
+  { key: "task.id", label: "Task ID" },
   { key: "task.root_id", label: "Resumes task" },
 ];
 
@@ -395,6 +431,8 @@ const AXIS_STEPS_MS = [
   300_000, 600_000, 900_000, 1_800_000, 3_600_000, 7_200_000,
 ];
 const AXIS_MAX_STEPS = 3;
+
+const NO_AGENTS: readonly AgentName[] = [];
 
 const AXIS_LAST_TICK_PCT = 94;
 
@@ -536,6 +574,7 @@ interface ListRow {
 interface TaskListPaneProps {
   rail: boolean;
   rows: ListRow[];
+  agentNames: ReadonlyMap<string, string> | undefined;
   now: number;
   selectedGroup: SpanGroup | null;
   stackChoices: ReadonlyMap<string, boolean>;
@@ -564,6 +603,7 @@ interface TaskListRowProps {
   tone: StatusTone;
   taskDurationMs: number;
   cause: string | null;
+  agent: string | null;
   age: string;
   isSubagent: boolean;
   subagentNames: string;
@@ -578,6 +618,11 @@ export function TracingPanel({
   projectSlug,
   stageSlug,
   apiKey,
+  revealKey,
+  canReveal = false,
+  agentNames,
+  agents: stageAgents,
+  onAgentsWanted,
 }: Props): React.JSX.Element {
   const [focusTraceId, setFocusTraceId] = useQueryState(
     "trace",
@@ -632,6 +677,12 @@ export function TracingPanel({
     ReadonlyMap<string, ContinueAttempt>
   >(new Map());
 
+  const agents = stageAgents ?? NO_AGENTS;
+  // A link with an `agent:` token waits for the stage's agents, so history is asked for once.
+  const awaitingAgents =
+    stageAgents === undefined &&
+    parseQuery(filter, ["agent"]).fields.length > 0;
+
   const {
     entries,
     status,
@@ -648,10 +699,11 @@ export function TracingPanel({
     stream: "traces",
     projectSlug: projectSlug,
     stageSlug: stageSlug,
-    apiKey: apiKey,
+    apiKey: awaitingAgents ? undefined : apiKey,
     backfill: 50,
     rangeMs: rangeMs(range),
     window: timeWindow,
+    agentId: namedAgent(filter, agents)?.id,
   });
 
   const bounds = useMemo(
@@ -661,8 +713,8 @@ export function TracingPanel({
 
   const deferredFilter = useDeferredValue(filter);
   const query = useMemo(
-    () => parseQuery(deferredFilter, TASK_QUERY_FIELDS),
-    [deferredFilter],
+    () => agentIdsFor(parseQuery(deferredFilter, TASK_QUERY_FIELDS), agents),
+    [deferredFilter, agents],
   );
   // A task: link names one run, often one that ended after the list loaded.
   const taskSearch = query.fields.some(({ field }) => field === "task");
@@ -827,6 +879,8 @@ export function TracingPanel({
     if (index === -1) {
       const hidden = allGroups.find((group) => hasTrace(group, focusTraceId));
       if (hidden) {
+        // Dropping a picked agent reloads the list without the trace just fetched by id.
+        fetchedRef.current = null;
         setFilter("");
         setRange("30d");
         // A trace fetched by id can predate the widest preset: open a window from its start.
@@ -1042,6 +1096,8 @@ export function TracingPanel({
         onSearchChange={narrowSearch}
         searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv: task:"
         searchFields={TASK_QUERY_FIELDS}
+        agents={agents}
+        onAgentsWanted={onAgentsWanted}
         range={range}
         onRangeChange={narrowRange}
         window={timeWindow}
@@ -1093,6 +1149,7 @@ export function TracingPanel({
           // Never narrow while empty: the empty message needs the width.
           rail={rail && listRows.length > 0}
           rows={listRows}
+          agentNames={agentNames}
           now={now}
           selectedGroup={selectedGroup}
           stackChoices={stackChoices}
@@ -1105,7 +1162,7 @@ export function TracingPanel({
           }}
           onStatus={(token) => {
             setSelectedTaskKey(null);
-            narrowSearch(withStatusFilter(filter, token));
+            narrowSearch(withField(filter, "status", token));
           }}
           onSelect={pickTask}
           onToggleStack={toggleStack}
@@ -1113,12 +1170,7 @@ export function TracingPanel({
             taskWaiting
               ? "Looking for this run…"
               : entries.length === 0 || end.shownHistory === "loading"
-                ? emptyStreamMessage(
-                    end.shownHistory,
-                    error,
-                    "traces",
-                    "selected range",
-                  )
+                ? emptyStreamMessage(end.shownHistory, error, "traces")
                 : "No loaded tasks match the current filters."
           }
           end={end}
@@ -1138,7 +1190,10 @@ export function TracingPanel({
                     key={selectedKey}
                     className="fade-block min-h-0 flex-1 overflow-auto p-3 motion-panel"
                   >
-                    <SpanDetails span={selectedSpan} />
+                    <SpanDetails
+                      span={selectedSpan}
+                      access={{ apiKey: revealKey, canReveal: canReveal }}
+                    />
                   </div>
                 )
               }
@@ -1161,6 +1216,15 @@ export function TracingPanel({
               }}
             />
           )}
+          {!selectedGroup &&
+            entries.length === 0 &&
+            end.shownHistory === "loaded" && (
+              <EmptyState
+                title="Run an agent to see its trace here."
+                detail="Replace AGENT with your agent's name."
+                command={`broods run AGENT "hello"${stageSlug ? ` --stage ${stageSlug}` : ""}`}
+              />
+            )}
         </div>
       </div>
     </div>
@@ -1322,24 +1386,6 @@ export function matchesTaskQuery(
 }
 
 /** The search with its `status:` token swapped for `token`; null clears it. */
-export function withStatusFilter(filter: string, token: string | null): string {
-  const tokens = splitTokens(filter);
-  const kept = tokens.filter(
-    (word) => !word.toLowerCase().startsWith("status:"),
-  );
-  // First, since the search box stops making chips at the first free word.
-  const text = (token === null ? kept : [`status:${token}`, ...kept]).join(" ");
-  // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
-  // ending, which an unfinished quote already carries inside its last token; a status token
-  // taken from the end leaves the one before it finished.
-  const finished =
-    kept.length === 0
-      ? token !== null
-      : /\s$/.test(filter) || tokens.at(-1) !== kept.at(-1);
-
-  return finished && !/\s$/.test(text) ? `${text} ` : text;
-}
-
 export function taskChannel(root: ObservabilitySpanRow): string {
   if (root.kind === "cron") return "Cron";
   const key = unscopedConversationKey(root.conversationKey ?? "");
@@ -1554,7 +1600,9 @@ function detailRows(span: ObservabilitySpanRow): DetailRow[] {
     ([key, value]): DetailRow[] => {
       const text = attributeText(value);
 
-      return SHOWN_KEYS.has(key) || text === undefined
+      return SHOWN_KEYS.has(key) ||
+        key.endsWith(SEALED_SUFFIX) ||
+        text === undefined
         ? []
         : [{ key: key, label: key, value: text }];
     },
@@ -1687,9 +1735,25 @@ function parentTraceOf(span: ObservabilitySpanRow): string | undefined {
     : undefined;
 }
 
-// A sensitive MCP tool's run keeps only a keyed hash of each input and output.
+// A sensitive MCP tool's run keeps a keyed hash of each input and output, and maybe a sealed copy.
 function isContentHash(value: string): boolean {
   return value.startsWith("hmac-sha256:");
+}
+
+// The sealed values the step's panel shows: its payload sections and its error.
+function shownSealedFields(span: ObservabilitySpanRow): Record<string, string> {
+  const shown = new Set<string>([
+    ...PAYLOAD_SECTIONS.map((section) => section.key),
+    SEALED_ERROR,
+  ]);
+
+  return Object.fromEntries(
+    [...shown].flatMap((key): [string, string][] => {
+      const sealed = span.attributes?.[`${key}${SEALED_SUFFIX}`];
+
+      return typeof sealed === "string" ? [[key, sealed]] : [];
+    }),
+  );
 }
 
 function readableInput(value: unknown): string | undefined {
@@ -1702,8 +1766,17 @@ function payloadSections(span: ObservabilitySpanRow): PayloadSection[] {
       const value = displayAttribute(span.attributes?.[section.key]);
       if (!value) return [];
       if (isContentHash(value)) {
+        const sealed = span.attributes?.[`${section.key}${SEALED_SUFFIX}`];
+        const fingerprint = value.slice("hmac-sha256:".length).slice(0, 8);
+
         return [
-          { ...section, summary: "sensitive, content hidden", value: value },
+          {
+            ...section,
+            summary: `sensitive · ${fingerprint}`,
+            value: value,
+            fingerprint: fingerprint,
+            ...(typeof sealed === "string" ? { sealed: sealed } : {}),
+          },
         ];
       }
       const count = countKey ? numericAttribute(span, countKey) : undefined;
@@ -1797,9 +1870,12 @@ function spanSearchText(span: ObservabilitySpanRow): string {
     span.agentId ?? "",
     span.conversationKey ?? "",
     span.error ?? "",
-    ...Object.entries(span.attributes ?? {}).map(
-      ([key, value]) =>
-        `${key} ${typeof value === "string" ? value : JSON.stringify(value)}`,
+    ...Object.entries(span.attributes ?? {}).flatMap(([key, value]) =>
+      key.endsWith(SEALED_SUFFIX)
+        ? []
+        : [
+            `${key} ${typeof value === "string" ? value : JSON.stringify(value)}`,
+          ],
     ),
   ]
     .join("\n")
@@ -2315,8 +2391,10 @@ function RowStatus({
 }
 
 function SpanDetails({
+  access,
   span,
 }: {
+  access: RevealAccess;
   span: ObservabilitySpanRow;
 }): React.JSX.Element {
   // Pretty-printing is costly, and the parent re-renders on every message of a live run.
@@ -2325,27 +2403,44 @@ function SpanDetails({
     [span],
   );
   const modelId = span.attributes?.["model.id"];
+  const { reveal, open } = useStepReveal(access, span);
 
   // minmax(0,1fr): a long unbroken payload would otherwise widen the track past the panel.
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <SpanTimings span={span} />
       {span.error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {span.error}
-        </div>
+        <SpanError
+          canReveal={access.canReveal}
+          error={span.error}
+          onReveal={open}
+          reveal={reveal}
+          sealed={
+            typeof span.attributes?.[`${SEALED_ERROR}${SEALED_SUFFIX}`] ===
+            "string"
+          }
+        />
       )}
       {(sections.length > 0 || rows.length > 0) && (
         <div className="min-w-0 divide-y divide-border/40 rounded-md bg-card/30">
-          {sections.map(({ key, label, open, summary, value }) => (
-            <DetailPayload
-              key={key}
-              label={label}
-              open={open}
-              summary={summary}
-              value={value}
+          {sections.some((section) => section.fingerprint) ? (
+            <SensitivePayloads
+              canReveal={access.canReveal}
+              onReveal={open}
+              reveal={reveal}
+              sections={sections}
             />
-          ))}
+          ) : (
+            sections.map(({ key, label, open, summary, value }) => (
+              <DetailPayload
+                key={key}
+                label={label}
+                open={open}
+                summary={summary}
+                value={value}
+              />
+            ))
+          )}
           {rows.length > 0 && (
             <DetailFields
               label="Details"
@@ -2358,6 +2453,274 @@ function SpanDetails({
         </div>
       )}
     </div>
+  );
+}
+
+// A step's sensitive fields share one reveal: a click opens them all in one audited call, and
+// closing the step drops the text with SpanDetails.
+function useStepReveal(
+  access: RevealAccess,
+  span: ObservabilitySpanRow,
+): { reveal: RevealState; open: () => void } {
+  const [reveal, setReveal] = useState<RevealState>({
+    opening: false,
+    failure: null,
+    revealed: {},
+  });
+  const fail = (failure: string): void =>
+    setReveal((held) => ({ ...held, opening: false, failure: failure }));
+  const request = async (): Promise<void> => {
+    const endpoint = resolveCoreEndpoint();
+    if (!endpoint.ok) return fail(endpoint.message);
+    if (!access.apiKey)
+      return fail("Still signing in to this stage. Try again.");
+    setReveal((held) => ({ ...held, opening: true, failure: null }));
+    try {
+      const response = await fetch(
+        `${endpoint.httpBaseUrl}/v1/traces/${span.traceId}/reveal`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${access.apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            spanId: span.spanId,
+            sealed: shownSealedFields(span),
+          }),
+        },
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: { message?: string };
+        };
+
+        return fail(
+          payload.error?.message ?? `Reveal failed (${response.status})`,
+        );
+      }
+      const body = (await response.json()) as TraceRevealResponse;
+      setReveal((held) => ({
+        opening: false,
+        failure: null,
+        revealed: { ...held.revealed, ...body.revealed },
+      }));
+    } catch (error) {
+      fail(toErrorMessage(error));
+    }
+  };
+
+  return {
+    reveal: reveal,
+    open: (): void => {
+      if (!reveal.opening) void request();
+    },
+  };
+}
+
+function SensitivePayloads({
+  canReveal,
+  onReveal,
+  reveal,
+  sections,
+}: {
+  canReveal: boolean;
+  onReveal: () => void;
+  reveal: RevealState;
+  sections: PayloadSection[];
+}): React.JSX.Element {
+  return (
+    <>
+      {sections.map(
+        ({ key, label, open: isOpen, summary, value, ...section }) =>
+          section.fingerprint ? (
+            <DetailPayload
+              key={key}
+              label={label}
+              open={isOpen}
+              summary={summary}
+              value={value}
+            >
+              <SensitiveBody
+                canReveal={canReveal}
+                onReveal={onReveal}
+                reveal={reveal}
+                sealed={section.sealed !== undefined}
+                text={reveal.revealed[key]}
+              />
+            </DetailPayload>
+          ) : (
+            <DetailPayload
+              key={key}
+              label={label}
+              open={isOpen}
+              summary={summary}
+              value={value}
+            />
+          ),
+      )}
+    </>
+  );
+}
+
+// Grey bars stand in for text the browser never received.
+function SensitiveBody({
+  canReveal,
+  onReveal,
+  reveal,
+  sealed,
+  text,
+}: {
+  canReveal: boolean;
+  onReveal: () => void;
+  reveal: RevealState;
+  sealed: boolean;
+  text: string | null | undefined;
+}): React.JSX.Element {
+  if (typeof text === "string") {
+    return (
+      <>
+        <Private>
+          <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap wrap-anywhere py-1 pl-1 text-xs leading-relaxed text-foreground/90">
+            {displayAttribute(text)}
+          </pre>
+        </Private>
+        <RevealNote line="Revealed by you · logged in the audit log" />
+      </>
+    );
+  }
+  if (!sealed || text === null) {
+    return (
+      <>
+        <HiddenBars />
+        <RevealNote
+          line={
+            sealed
+              ? "Can't be revealed: the stored copy was cut short, or sealed under an older key."
+              : "Nothing to reveal: only a hash was kept, by a hash-only server or before reveal existed."
+          }
+        />
+      </>
+    );
+  }
+  if (!canReveal) {
+    return (
+      <>
+        <button
+          type="button"
+          disabled
+          className="block w-full cursor-not-allowed text-left"
+        >
+          <HiddenBars />
+        </button>
+        <RevealNote line='Hidden. Ask an owner or admin for "See sensitive trace content".' />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        title="Reveal this step"
+        className="block w-full cursor-pointer text-left"
+        onClick={onReveal}
+      >
+        <HiddenBars />
+      </button>
+      <RevealProgress reveal={reveal} />
+    </>
+  );
+}
+
+// A sealed error stays its type and hash until the step is revealed; a click there reveals it.
+function SpanError({
+  canReveal,
+  error,
+  onReveal,
+  reveal,
+  sealed,
+}: {
+  canReveal: boolean;
+  error: string;
+  onReveal: () => void;
+  reveal: RevealState;
+  sealed: boolean;
+}): React.JSX.Element {
+  const text = reveal.revealed[SEALED_ERROR];
+  const box = "rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive";
+  if (typeof text === "string") {
+    return (
+      <div className={box}>
+        <Private>{text}</Private>
+        <RevealNote line="Revealed by you · logged in the audit log" />
+      </div>
+    );
+  }
+  if (!sealed || text === null || !canReveal) {
+    return <div className={box}>{error}</div>;
+  }
+
+  return (
+    <div className={box}>
+      <button
+        type="button"
+        title="Reveal this step"
+        className="block w-full cursor-pointer text-left"
+        onClick={onReveal}
+      >
+        {error}
+      </button>
+      <RevealProgress reveal={reveal} />
+    </div>
+  );
+}
+
+function RevealNote({
+  line,
+  tone,
+}: {
+  line: string;
+  tone?: "error";
+}): React.JSX.Element {
+  return (
+    <p
+      className={cn(
+        "px-1 pt-1 text-xs",
+        tone === "error" ? "text-destructive" : "text-muted-foreground",
+      )}
+    >
+      {line}
+    </p>
+  );
+}
+
+function RevealProgress({
+  reveal,
+}: {
+  reveal: RevealState;
+}): React.JSX.Element {
+  if (reveal.failure) return <RevealNote line={reveal.failure} tone="error" />;
+
+  return (
+    <RevealNote
+      line={
+        reveal.opening
+          ? "Revealing…"
+          : "Click to reveal this step · logged in the audit log"
+      }
+    />
+  );
+}
+
+function HiddenBars(): React.JSX.Element {
+  return (
+    <span className="grid gap-1.5 px-1 py-2" aria-label="Hidden content">
+      <span className="h-2 w-11/12 rounded-sm bg-muted" />
+      <span className="h-2 w-3/4 rounded-sm bg-muted" />
+      <span className="h-2 w-5/6 rounded-sm bg-muted" />
+      <span className="h-2 w-1/2 rounded-sm bg-muted" />
+    </span>
   );
 }
 
@@ -2810,6 +3173,7 @@ function TaskListFold({
 function TaskListPane({
   rail,
   rows,
+  agentNames,
   now,
   selectedGroup,
   stackChoices,
@@ -2829,7 +3193,7 @@ function TaskListPane({
       data-scroll-pane
       className={cn(
         "fade-block max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
-        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
+        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-96",
       )}
     >
       <div
@@ -2886,6 +3250,11 @@ function TaskListPane({
           tone={groupTone(group, now)}
           taskDurationMs={group.taskDurationMs}
           cause={failureCause(group)}
+          agent={
+            parent === null
+              ? (agentNames?.get(group.root.agentId ?? "") ?? null)
+              : null
+          }
           age={rail ? "" : formatAge(group.root.startTimeMs, now)}
           isSubagent={parent !== null}
           subagentNames={group.subagents
@@ -2921,6 +3290,7 @@ const TaskListRow = memo(function TaskListRow({
   tone,
   taskDurationMs,
   cause,
+  agent,
   age,
   isSubagent,
   subagentNames,
@@ -2976,19 +3346,25 @@ const TaskListRow = memo(function TaskListRow({
         <span className="min-w-0 flex-1 truncate">{request}</span>
         {!rail && (
           <>
-            <span
-              className={cn(
-                "truncate",
-                cause && !waiting
-                  ? "max-w-1/3 min-w-0 text-destructive"
-                  : "shrink-0",
-                waiting
-                  ? "text-needs-input"
-                  : !cause &&
-                      "min-w-10 text-right text-muted-foreground tabular-nums",
-              )}
-            >
-              {waiting ?? cause ?? age}
+            {agent && (
+              <span className="max-w-24 shrink-0 truncate text-muted-foreground">
+                {agent}
+              </span>
+            )}
+            {(waiting ?? cause) && (
+              <span
+                className={cn(
+                  "truncate",
+                  waiting
+                    ? "shrink-0 text-needs-input"
+                    : "max-w-1/4 min-w-0 text-destructive",
+                )}
+              >
+                {waiting ?? cause}
+              </span>
+            )}
+            <span className="w-8 shrink-0 text-right text-muted-foreground tabular-nums">
+              {age}
             </span>
             <span className="w-13 shrink-0 text-right text-muted-foreground tabular-nums">
               {formatDuration(taskDurationMs)}

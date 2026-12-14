@@ -56,7 +56,7 @@ test("a Production stage deployed by automation opens without the setup dialog",
     page.getByRole("button", { name: "Production", exact: true }),
   ).toBeVisible();
   await expect(page).toHaveURL(/stage=/);
-  await expect(page.getByText("Initialize Production")).toHaveCount(0);
+  await expect(page.getByText("Initialize production")).toHaveCount(0);
 });
 
 test("a project with no Production stage still offers to initialize it", async ({
@@ -67,7 +67,7 @@ test("a project with no Production stage still offers to initialize it", async (
   await page.getByRole("menuitem", { name: "Production" }).click();
 
   await expect(
-    page.getByRole("heading", { name: "Initialize Production" }),
+    page.getByRole("heading", { name: "Initialize production" }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: /Europe \(Ireland\)/ }),

@@ -52,7 +52,7 @@ export function Who({
           href={`${navHref(projectId, "", stage)}${stage ? "&" : "?"}node=${actor.agentId}`}
           prefetch={false}
           onClick={(event) => event.stopPropagation()}
-          className="cursor-pointer text-foreground underline-offset-3 hover:underline"
+          className="cursor-pointer text-foreground underline-offset-2 hover:underline"
         >
           {actor.name}
         </Link>

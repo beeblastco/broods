@@ -4,7 +4,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -92,7 +91,7 @@ export function SandboxSnapshotsTable({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <Toolbar className="border-b-0 px-0">
+      <Toolbar>
         <SearchInput
           value={list.query}
           onChange={list.setQuery}
@@ -100,7 +99,7 @@ export function SandboxSnapshotsTable({
           placeholder="Search snapshots"
         />
       </Toolbar>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="fade-block min-h-0 flex-1 overflow-auto">
           <DataTable>
             <DataTableHeader>
@@ -165,11 +164,6 @@ export function SandboxSnapshotsTable({
           {list.shown.length === 0 && (
             <EmptyState title="No snapshots match the current filters." />
           )}
-          <DataTableFooter
-            shown={list.shown.length}
-            total={snapshots.length}
-            noun={["snapshot", "snapshots"]}
-          />
         </div>
       </div>
 

@@ -89,7 +89,7 @@
       "run": "a9d84124cd5b5072"
     },
     "packages/convex/agent/deployments.ts": {
-      "mintStageSessionTicket": "75c1bbd64b5000e5"
+      "mintStageSessionTicket": "6f852c84e177a2ff"
     },
     "packages/convex/model/stageSessionTicket.ts": {
       "openStageSessionTicket": "22654b2ef8962c9e"
@@ -97,7 +97,7 @@
   },
   "Sync": {
     "packages/broods/src/sync.ts": {
-      "BroodsSyncClient.putManifest": "ecd92f1667856f80",
+      "BroodsSyncClient.putManifest": "ac991c28d2563a32",
       "BroodsSyncClient.externalizeLargeSkills": "6c60e6876501d366",
       "diffManifests": "e0ebfd1eed42c281",
       "renameSnapshot": "2f385a52543abc07",
@@ -118,7 +118,7 @@
   },
   "SyncConcurrency": {
     "packages/convex/cli/httpRoutes.ts": {
-      "handleManifestSync": "700c75d6ff213bd6"
+      "handleManifestSync": "9393072fe5e58e93"
     },
     "packages/convex/cli/sync.ts": {
       "recordExternalResourcesBySecretHash": "76a45716a84d6dda",
@@ -149,11 +149,14 @@
     }
   },
   "LentObservability": {
+    "packages/convex/cli/projects.ts": {
+      "listOrCreate": "64d5b4ccff01c66b"
+    },
     "packages/convex/cli/stages.ts": {
       "mintObservabilityByLogin": "5540f23ba1c62d0f"
     },
     "packages/convex/config/routes/shared.ts": {
-      "observedLoginRefusal": "cd96343e15a1056b"
+      "observedLoginRefusal": "6f42af687cf5a249"
     },
     "packages/convex/cli/auth.ts": {
       "conversationObserved": "df40dbc1c695f914",

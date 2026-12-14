@@ -31,7 +31,6 @@ import { toErrorMessage } from "@/app/lib/errors";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useAction, useMutation, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
 import { useRouter } from "next/navigation";
 import { analytics } from "@/app/lib/analytics";
 import { useEffect, useRef, useState } from "react";
@@ -71,6 +70,8 @@ export function CreateProjectDialog({
   const beginGitHub = useMutation(api.github.begin);
   const linkRepo = useAction(api.github.linkRepo);
   const github = useQuery(api.github.status, open ? {} : "skip");
+  const owners =
+    github?.installations.map((entry): string => entry.login) ?? [];
   const router = useRouter();
   const [source, setSource] = useState<Source>("empty");
   // The project a failed link or GitHub hop already made, reused on retry.
@@ -78,7 +79,14 @@ export function CreateProjectDialog({
   // Advances on every close, so a create that resolves after Cancel stays put.
   const closes = useRef(0);
   const [repo, setRepo] = useState<RepoChoice | null>(null);
-  const [owner, setOwner] = useState<string | null>(null);
+  const [pickedOwner, setPickedOwner] = useState<string | null>(null);
+  // One connected account needs no pick.
+  const owner =
+    pickedOwner !== null && owners.includes(pickedOwner)
+      ? pickedOwner
+      : owners.length === 1
+        ? (owners[0] ?? null)
+        : null;
   const [isPrivate, setIsPrivate] = useState(true);
   const [name, setName] = useState("");
   const [isCreating, setIsCreating] = useState(false);
@@ -191,16 +199,17 @@ export function CreateProjectDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md" initialFocus={nameInput}>
         <DialogHeader>
-          <DialogTitle>Create project</DialogTitle>
+          <DialogTitle>New project</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <form
+          className="grid gap-4"
           onSubmit={(e) => {
             e.preventDefault();
             void handleCreate();
           }}
         >
-          <div className="grid gap-3 py-4">
+          <div className="grid gap-3 py-2">
             {github?.configured && (
               <Tabs
                 value={source}
@@ -238,22 +247,25 @@ export function CreateProjectDialog({
                 }}
               />
             )}
-            <Label htmlFor="create-project-name">
-              {source === "new" ? "Project and repo name" : "Project name"}
-            </Label>
-            <Input
-              ref={nameInput}
-              id="create-project-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              // A retry reuses the project already made under this name.
-              disabled={createdId !== null}
-            />
+            <div className="grid gap-1">
+              <Label htmlFor="create-project-name" variant="muted">
+                {source === "new" ? "Project and repo name" : "Project name"}
+              </Label>
+              <Input
+                ref={nameInput}
+                id="create-project-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                // A retry reuses the project already made under this name.
+                disabled={createdId !== null}
+              />
+            </div>
             {source === "new" && github && (
               <NewRepoFields
-                github={github}
+                owners={owners}
+                canConnect={github.canConnect}
                 owner={owner}
-                onOwnerChange={setOwner}
+                onOwnerChange={setPickedOwner}
                 isPrivate={isPrivate}
                 onPrivateChange={setIsPrivate}
               />
@@ -281,7 +293,7 @@ export function CreateProjectDialog({
               disabled={!ready || isCreating}
             >
               {isCreating
-                ? "Creating..."
+                ? "Creating…"
                 : source === "new"
                   ? "Create on GitHub"
                   : "Create"}
@@ -295,47 +307,57 @@ export function CreateProjectDialog({
 
 // Where the new repo goes and whether it is private.
 function NewRepoFields({
-  github,
+  owners,
+  canConnect,
   owner,
   onOwnerChange,
   isPrivate,
   onPrivateChange,
 }: {
-  github: FunctionReturnType<typeof api.github.status>;
+  owners: string[];
+  canConnect: boolean;
   owner: string | null;
   onOwnerChange: (owner: string) => void;
   isPrivate: boolean;
   onPrivateChange: (isPrivate: boolean) => void;
 }): React.JSX.Element {
-  const owners = github.installations.map((installation) => installation.login);
   if (owners.length === 0) {
-    return <ConnectGitHubButton disabled={!github.canConnect} />;
+    return (
+      <ConnectGitHubButton
+        hint="Connect a GitHub account to create the repo under it."
+        disabled={!canConnect}
+      />
+    );
   }
 
   return (
     <>
-      <Label htmlFor="create-project-owner">GitHub owner</Label>
-      <Select
-        items={owners.map((login) => ({ value: login, label: login }))}
-        value={owner}
-        onValueChange={(next) => {
-          if (next !== null) onOwnerChange(next);
-        }}
-      >
-        <SelectTrigger
-          id="create-project-owner"
-          className="w-full cursor-pointer"
+      <div className="grid gap-1">
+        <Label htmlFor="create-project-owner" variant="muted">
+          GitHub owner
+        </Label>
+        <Select
+          items={owners.map((login) => ({ value: login, label: login }))}
+          value={owner}
+          onValueChange={(next) => {
+            if (next !== null) onOwnerChange(next);
+          }}
         >
-          <SelectValue placeholder="Pick an account" />
-        </SelectTrigger>
-        <SelectContent>
-          {owners.map((login) => (
-            <SelectItem key={login} value={login} className="cursor-pointer">
-              {login}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+          <SelectTrigger
+            id="create-project-owner"
+            className="w-full cursor-pointer"
+          >
+            <SelectValue placeholder="Pick an account" />
+          </SelectTrigger>
+          <SelectContent>
+            {owners.map((login) => (
+              <SelectItem key={login} value={login} className="cursor-pointer">
+                {login}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       <div className="flex items-center gap-2">
         <Switch
           id="create-project-private"

@@ -109,6 +109,7 @@ export async function observabilityTicket(
     { project: projectSlug, stage: deployment?.stageSlug ?? "development" },
     "1d",
   );
+  const resources = await account.readResourceUsage(projectSlug);
   const logsWithoutLogin = await account
     .readLogs({
       project: projectSlug,
@@ -123,6 +124,8 @@ export async function observabilityTicket(
     audit.events.length > 0 &&
       !JSON.stringify(audit).includes("prevHash") &&
       usage?.totals !== undefined &&
+      resources?.project === projectSlug &&
+      Array.isArray(resources.rows) &&
       logsWithoutLogin.includes("403"),
     JSON.stringify({
       events: audit.events.length,

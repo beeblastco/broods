@@ -18,6 +18,7 @@ const VIEW_PARAMS = [
   "models",
   "bin",
   "node",
+  "deploys",
 ] as const;
 
 export default function HomePage(): React.JSX.Element {

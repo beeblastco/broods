@@ -4,7 +4,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -15,6 +14,7 @@ import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SecretInput } from "@/app/components/SecretInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -29,7 +29,8 @@ import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Check, Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 type EnvironmentVariable = FunctionReturnType<
   typeof api.environmentVariables.list
@@ -73,6 +74,7 @@ export function EnvironmentVariablesPanel({
   });
 
   const [adding, setAdding] = useState(false);
+  const newButton = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -139,7 +141,7 @@ export function EnvironmentVariablesPanel({
       });
       setName("");
       setValue("");
-      setAdding(false);
+      closeAdd();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -148,10 +150,16 @@ export function EnvironmentVariablesPanel({
   }
 
   function cancelAdd(): void {
-    setAdding(false);
+    closeAdd();
     setName("");
     setValue("");
     setError(null);
+  }
+
+  // The button is disabled while the row is open, so it takes focus only once that has rendered.
+  function closeAdd(): void {
+    flushSync(() => setAdding(false));
+    newButton.current?.focus();
   }
 
   async function handleDeleteVar(): Promise<void> {
@@ -174,14 +182,12 @@ export function EnvironmentVariablesPanel({
   const total = variables?.length ?? 0;
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-base font-semibold">Environment variables</h2>
-        <p className="mt-0.5 text-sm text-muted-foreground">
-          Set per stage. Values stay masked until revealed.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Environment variables"
+        description="Set per stage. Values stay masked until revealed."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -191,6 +197,7 @@ export function EnvironmentVariablesPanel({
           />
           {canWrite && (
             <Button
+              ref={newButton}
               size="sm"
               className="cursor-pointer"
               disabled={!stageId || adding}
@@ -207,7 +214,7 @@ export function EnvironmentVariablesPanel({
               <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
               <DataTableHead>Value</DataTableHead>
               <DataTableHead sort={list.sortFor("updatedAt")}>
-                Updated at
+                Updated
               </DataTableHead>
               <DataTableHead align="right" />
             </tr>
@@ -352,14 +359,14 @@ export function EnvironmentVariablesPanel({
                   ? "No variables yet."
                   : "No variables match the search."
               }
+              detail={
+                total === 0 &&
+                "Add one here, or push the ones your code reads from .env.local."
+              }
+              command={total === 0 ? "broods env sync" : undefined}
             />
           )
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={total}
-          noun={["variable", "variables"]}
-        />
       </div>
       {error && (
         <p role="alert" className="text-sm text-destructive">
