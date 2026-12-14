@@ -13,6 +13,7 @@ import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { useMemo } from "react";
 import * as z from "zod/mini";
 
+const billTarget = z.object({ project: z.string(), stage: z.string() });
 const BILL_TOOL = "read-bill";
 const BILL_PATH = /^GET \/v1\/usage\?.*\bview=bill\b/;
 
@@ -61,11 +62,18 @@ export function traceBill(
     try {
       const parsed = billSchema.safeParse(JSON.parse(body));
       if (!parsed.success) continue;
-      const params = new URLSearchParams(part.title.split("?")[1]);
+      const params = named
+        ? null
+        : new URLSearchParams(part.title.split("?")[1]);
+      const target = billTarget.safeParse(
+        params
+          ? { project: params.get("project"), stage: params.get("stage") }
+          : part.input,
+      );
       const matches =
-        !named &&
-        scope?.projectSlug === params.get("project") &&
-        scope?.stage?.toLowerCase() === params.get("stage")?.toLowerCase();
+        target.success &&
+        scope?.projectSlug === target.data.project &&
+        scope.stage?.toLowerCase() === target.data.stage.toLowerCase();
       const href =
         matches && scope?.projectId && scope.stageId
           ? tabHref(`/${scope.projectId}/dashboard`, "usage", "", {

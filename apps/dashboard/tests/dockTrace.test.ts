@@ -241,8 +241,10 @@ describe("the bill card", () => {
     name: string,
     title: string,
     output: string,
+    input?: unknown,
   ): DockTracePart => ({
     id: name,
+    input: input,
     kind: "tool",
     name: name,
     output: output,
@@ -290,6 +292,41 @@ describe("the bill card", () => {
       traceBill([read], { ...scope, projectSlug: "other" })?.href,
     ).toBeNull();
     expect(traceBill([read])?.href).toBeNull();
+  });
+
+  test("the last MCP bill stays visible and links only with a verified target", () => {
+    const scope = {
+      projectId: "a",
+      stageId: "dev",
+      projectSlug: "alpha",
+      stage: "Development",
+    };
+    const read = (input: unknown): DockTracePart =>
+      step(
+        "broods__read-bill",
+        "broods__read-bill",
+        JSON.stringify(bill),
+        input,
+      );
+    const matching = read({ project: "alpha", stage: "development" });
+
+    expect(traceBill([matching], scope)?.href).toBe(
+      "/a/dashboard?tab=usage&focus=cost&stage=dev",
+    );
+    for (const input of [
+      { project: "beta", stage: "development" },
+      { project: "alpha", stage: "prod" },
+      { project: "alpha" },
+      { stage: "development" },
+      { project: "alpha", stage: 42 },
+      null,
+      undefined,
+    ]) {
+      expect(traceBill([matching, read(input)], scope)).toMatchObject({
+        href: null,
+        modelCost: { forecastUsd: 91.1 },
+      });
+    }
   });
 
   test("shows nothing for another tool or a body that is not a bill", () => {
