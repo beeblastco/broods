@@ -106,6 +106,7 @@ export type MessageChild = (
 ) => Promise<AgentMessageResult>;
 
 export interface SubagentWatch {
+  readonly hasQueuedResults?: boolean;
   takeParentMessages(): Promise<IngressUserMessage[]>;
 }
 

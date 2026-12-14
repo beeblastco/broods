@@ -562,6 +562,14 @@ export async function runAgentLoop(
       signal: runAbort.signal,
     });
   }
+  const maxTurn = agentConfig.agent?.maxTurn ?? MAX_AGENT_ITERATIONS;
+  const deadline = createDeadlinePolicy({
+    deadlineMs: options.deadlineMs,
+    canYield: options.canYield === true,
+    windDownMs: DEADLINE_WIND_DOWN_MS,
+    maxTurn: maxTurn,
+    now: Date.now,
+  });
   // Finalize after terminal logs and replies: they still need the tenant and trace context.
   const finalizer = createRunFinalizer({
     session: session,
@@ -596,7 +604,13 @@ export async function runAgentLoop(
         pendingWork: options.pendingWork,
       }),
     publish: publishSpan,
-    recordUsage: recordTaskUsage,
+    recordUsage: (input): Promise<void> =>
+      recordTaskUsage(
+        input.status === "completed" &&
+          (deadline.hasYielded() || options.subagentWatch?.hasQueuedResults)
+          ? { ...input, waiting: true }
+          : input,
+      ),
     release: (): void => {
       options.abortSignal?.removeEventListener("abort", abortRun);
       releaseSandboxOccupancy?.();
@@ -882,14 +896,6 @@ export async function runAgentLoop(
     ),
   });
 
-  const maxTurn = agentConfig.agent?.maxTurn ?? MAX_AGENT_ITERATIONS;
-  const deadline = createDeadlinePolicy({
-    deadlineMs: options.deadlineMs,
-    canYield: options.canYield === true,
-    windDownMs: DEADLINE_WIND_DOWN_MS,
-    maxTurn: maxTurn,
-    now: Date.now,
-  });
   const aiRuntimeContext = {
     traceName: rootSpanName,
     properties: process.env.DEPLOYMENT_ENVIRONMENT
