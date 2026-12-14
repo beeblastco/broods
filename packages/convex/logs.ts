@@ -396,7 +396,7 @@ export async function monthCostForEndpoints(
   const pace = monthPace(nowMs);
   const batches = await Promise.all(
     endpoints.map((endpoint) =>
-      collectUsageRollups(ctx, endpoint, "day", pace.startMs),
+      collectUsageRollups(ctx, endpoint, "day", pace.startMs, pace.endMs),
     ),
   );
   const { buckets } = aggregateUsage(batches.flat(), DAY_SECONDS);
@@ -548,17 +548,21 @@ export async function collectUsageRollups(
   endpoint: UsageEndpoint,
   grain: UsageGrain,
   startMs: number,
+  endMs?: number,
 ): Promise<Doc<"usageRollups">[]> {
   return await ctx.db
     .query("usageRollups")
     .withIndex(
       "by_accountId_endpointId_grain_bucketStart_modelProvider_modelId",
-      (q) =>
-        q
+      (q) => {
+        const range = q
           .eq("accountId", endpoint.accountId)
           .eq("endpointId", endpoint.endpointId)
           .eq("grain", grain)
-          .gte("bucketStart", startMs),
+          .gte("bucketStart", startMs);
+
+        return endMs === undefined ? range : range.lt("bucketStart", endMs);
+      },
     )
     .collect();
 }

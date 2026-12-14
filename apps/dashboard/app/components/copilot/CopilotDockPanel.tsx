@@ -102,7 +102,12 @@ export function CopilotDockPanel({
                       <p className="text-sm text-muted-foreground">Thinking…</p>
                     )
                   )}
-                  {message.trace && <CopilotBillCard trace={message.trace} />}
+                  {message.trace && (
+                    <CopilotBillCard
+                      scope={message.billScope}
+                      trace={message.trace}
+                    />
+                  )}
                   {message.plan && (
                     <CopilotPlanCard
                       completed={completed}

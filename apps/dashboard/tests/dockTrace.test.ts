@@ -267,6 +267,31 @@ describe("the bill card", () => {
     ).toBe("2026-12-25");
   });
 
+  test("only links a bill to the project and stage that requested it", () => {
+    const scope = {
+      projectId: "a",
+      stageId: "dev",
+      projectSlug: "alpha",
+      stage: "Development",
+    };
+    const read = step(
+      "dock__broods_api",
+      "GET /v1/usage?project=alpha&stage=development&view=bill",
+      JSON.stringify(bill),
+    );
+
+    expect(traceBill([read], scope)?.href).toBe(
+      "/a/dashboard?tab=usage&focus=cost&stage=dev",
+    );
+    expect(
+      traceBill([read], { ...scope, stage: "Production" })?.href,
+    ).toBeNull();
+    expect(
+      traceBill([read], { ...scope, projectSlug: "other" })?.href,
+    ).toBeNull();
+    expect(traceBill([read])?.href).toBeNull();
+  });
+
   test("shows nothing for another tool or a body that is not a bill", () => {
     expect(
       traceBill([

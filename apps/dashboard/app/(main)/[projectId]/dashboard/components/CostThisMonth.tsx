@@ -1,5 +1,6 @@
 "use client";
 
+import { useNow } from "@/app/hooks/useNow";
 import { HelpMark } from "@/app/components/HelpMark";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { formatDay } from "@/app/lib/allowance";
@@ -44,7 +45,7 @@ export function CostThisMonth({
   projectId,
   stageId,
 }: Props): React.JSX.Element {
-  const nowMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+  const nowMs = Math.floor(useNow() / HOUR_MS) * HOUR_MS;
   const cost = useQuery(api.logs.fetchMonthCost, {
     projectId: projectId,
     stageId: stageId ?? undefined,

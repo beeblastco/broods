@@ -607,7 +607,7 @@ function ChartTooltip({
               </span>
             </div>
           ))}
-        {series.length > 1 && (
+        {series.length > 1 && !series.some((item) => item.dashed) && (
           <div className="mt-0.5 flex items-center justify-between gap-3 border-t border-border pt-0.5 font-medium">
             <span className="text-muted-foreground">Total</span>
             <span className="tabular-nums">

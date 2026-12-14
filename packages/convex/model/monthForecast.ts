@@ -4,7 +4,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** How far the current UTC month has run, for carrying a month-to-date amount to its end. */
 export interface MonthPace {
   month: string;
+  nowMs: number;
   startMs: number;
+  endMs: number;
   days: number;
   /** At least one day, so a month's first hours do not multiply a few minutes by a month. */
   elapsedDays: number;
@@ -19,7 +21,9 @@ export function monthPace(nowMs: number): MonthPace {
 
   return {
     month: now.toISOString().slice(0, 7),
+    nowMs: nowMs,
     startMs: startMs,
+    endMs: startMs + days * DAY_MS,
     days: days,
     elapsedDays: Math.max(1, (nowMs - startMs) / DAY_MS),
   };
@@ -58,9 +62,8 @@ function runsOutDay(
   pace: MonthPace,
 ): string | null {
   if (amount <= 0) return null;
-  const atMs = pace.startMs + (cap / amount) * pace.elapsedDays * DAY_MS;
+  const projected = pace.startMs + (cap / amount) * pace.elapsedDays * DAY_MS;
+  const atMs = amount >= cap ? Math.min(projected, pace.nowMs) : projected;
 
-  return atMs < pace.startMs + pace.days * DAY_MS
-    ? new Date(atMs).toISOString().slice(0, 10)
-    : null;
+  return atMs < pace.endMs ? new Date(atMs).toISOString().slice(0, 10) : null;
 }

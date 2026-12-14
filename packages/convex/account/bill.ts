@@ -57,7 +57,7 @@ export const forStage = internalQuery({
       budgetUsage(ctx, accountId, nowMs),
       monthCostForEndpoints(ctx, [deployment], nowMs),
     ]);
-    const used = budget.pool?.shared ? budget.pool.totals : budget.totals;
+    const used = budget.pool?.totals ?? budget.totals;
 
     return {
       month: pace.month,

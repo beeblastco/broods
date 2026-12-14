@@ -98,7 +98,11 @@ export function monthCostRows(
     bucketStarts: bucketStarts,
     rows: cumulative.map((value, i) => [
       i <= today ? value : null,
-      i >= today ? reached + step * (i - today) : null,
+      i === dayCount - 1
+        ? cost.forecastUsd
+        : i >= today
+          ? reached + step * (i - today)
+          : null,
     ]),
   };
 }

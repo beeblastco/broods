@@ -105,3 +105,16 @@ test("resampling keeps the endpoints and interpolates between them", () => {
   expect(resampleRows([[0], [10]], 3)).toEqual([[0], [5], [10]]);
   expect(resampleRows([[4, 2]], 1)).toEqual([[4, 2]]);
 });
+
+test("the last day keeps both actual spend and the month-end estimate", () => {
+  const { rows } = monthCostRows(
+    {
+      month: "2026-02",
+      days: [{ day: "2026-02-28", usd: 27.5 }],
+      forecastUsd: 28,
+    },
+    Date.UTC(2026, 1, 28, 12),
+  );
+
+  expect(rows.at(-1)).toEqual([27.5, 28]);
+});

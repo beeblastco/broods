@@ -31,5 +31,8 @@ test("a cap runs out on the day the pace reaches it, or reached it, and not past
 });
 
 test("the first hours of a month count as one day", () => {
-  expect(monthPace(Date.UTC(2026, 11, 1, 2)).elapsedDays).toBe(1);
+  const pace = monthPace(Date.UTC(2026, 11, 1, 2));
+
+  expect(pace.elapsedDays).toBe(1);
+  expect(limitForecast("sandboxHours", 9, 9, pace).runsOut).toBe("2026-12-01");
 });

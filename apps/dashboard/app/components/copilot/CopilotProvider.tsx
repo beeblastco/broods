@@ -56,6 +56,10 @@ export interface CopilotMessage {
   role: "user" | "broods";
   /** The project and stage it was asked on; its writes refuse to run anywhere else. */
   scope?: string;
+  billScope?: Pick<
+    DockFacts,
+    "projectId" | "projectSlug" | "stage" | "stageId"
+  >;
   stale?: boolean;
   startedAt?: number;
   text: string;
@@ -617,6 +621,12 @@ export function CopilotProvider({
           pending: true,
           role: "broods",
           scope: scope,
+          billScope: {
+            projectId: facts.projectId,
+            projectSlug: facts.projectSlug,
+            stage: facts.stage,
+            stageId: facts.stageId,
+          },
           startedAt: Number(askedAt),
           text: "",
         },

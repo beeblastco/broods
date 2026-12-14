@@ -7,6 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/app/components/ui/select";
+import { useNow } from "@/app/hooks/useNow";
 import { HelpMark } from "@/app/components/HelpMark";
 import { Button } from "@/app/components/ui/button";
 import { Separator } from "@/app/components/ui/separator";
@@ -191,11 +192,8 @@ function ResourcesTable({
   );
   const own = view.scope === "project" ? slices[0] : null;
   // Only the month still running has a pace to carry forward.
-  const pace = useMemo(() => {
-    const now = monthPace(Date.now());
-
-    return now.month === budget.month ? now : null;
-  }, [budget.month]);
+  const now = monthPace(useNow());
+  const pace = now.month === budget.month ? now : null;
   const legend = useMemo(
     () =>
       bars.map((slice) => ({
@@ -296,9 +294,7 @@ function AllowanceTableRow({
   const level = share === null ? null : budgetLevel(share);
   const cap =
     row.share === null || !budget.caps ? null : budget.caps[row.share];
-  const pooled = budget.pool?.shared
-    ? budget.pool.totals[row.key]
-    : budget.totals[row.key];
+  const pooled = (budget.pool?.totals ?? budget.totals)[row.key];
   const { forecast, forecastShare, runsOut } = rowForecast(
     row,
     pooled,
