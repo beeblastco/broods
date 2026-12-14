@@ -120,6 +120,7 @@ test("a stored login alone serves only the org, project and stage tools", async 
 
   expect(await toolNames(client)).toEqual([
     "create-org",
+    "create-project",
     "create-stage",
     "list-deploys",
     "list-orgs",
@@ -127,6 +128,34 @@ test("a stored login alone serves only the org, project and stage tools", async 
     "list-stages",
     "select-org",
   ]);
+});
+
+test("create-project posts the name and returns the project with its default stage", async (): Promise<void> => {
+  const sent: { url: string; body: unknown }[] = [];
+  const cli = new BroodsSyncClient({
+    baseUrl: "http://stub.invalid",
+    fetch: async (input, init): Promise<Response> => {
+      const request = new Request(input, init);
+      sent.push({ url: request.url, body: await request.json() });
+
+      return Response.json(
+        { created: true, project: { id: "p1", name: "lab" }, stageId: "s1" },
+        { status: 201 },
+      );
+    },
+    token: "cli_test",
+  });
+  const client = await connect({ cli: cli });
+
+  const result = await client.callTool({
+    name: "create-project",
+    arguments: { name: "lab" },
+  });
+  expect(result.isError).toBeFalsy();
+  expect(sent).toEqual([
+    { url: "http://stub.invalid/v1/account/projects", body: { name: "lab" } },
+  ]);
+  expect(resultText(result)).toContain('"stageId":"s1"');
 });
 
 test("no credential at all fails at startup", (): void => {

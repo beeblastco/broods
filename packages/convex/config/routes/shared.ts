@@ -286,13 +286,15 @@ export async function observedLoginRefusal(
     { tokenHash: await sha256Hex(token) },
   );
 
-  return login?.observed
-    ? jsonError(
-        403,
-        "This conversation read logs, so it is read-only. Propose the change for the user to apply. Reloading the page starts a new conversation.",
-        { code: "read_only_after_logs" },
-      )
-    : null;
+  return login?.observed ? readOnlyAfterLogs() : null;
+}
+
+export function readOnlyAfterLogs(): Response {
+  return jsonError(
+    403,
+    "This conversation read logs, so it is read-only. Propose the change for the user to apply. Reloading the page starts a new conversation.",
+    { code: "read_only_after_logs" },
+  );
 }
 
 /** A run token (`brt_`) is core's credential for one run: refused on its prefix alone. */
