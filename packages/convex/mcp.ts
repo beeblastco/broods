@@ -305,6 +305,7 @@ export const saveForNode = action({
   args: {
     ...scopeArgs,
     nodeLabel: v.string(),
+    enableOnAgent: v.optional(v.id("agentConfigs")),
     url: v.optional(v.string()),
     headers: v.optional(v.record(v.string(), v.string())),
     bundle: v.optional(v.string()),
@@ -329,6 +330,9 @@ export const saveForNode = action({
       requiredRole: "admin",
     });
 
+    if (args.enableOnAgent && (context.existing || !args.url || args.bundle)) {
+      throw new Error("Choose an agent only when adding a new URL server.");
+    }
     const input = await normalizeMcpInput(
       stripUndefined({
         name: mcpNameFromLabel(args.nodeLabel),
@@ -538,7 +542,11 @@ async function storeBundle(
 async function writeRow(
   ctx: ActionCtx,
   context: NodeContext,
-  args: NodeScope & { nodeLabel: string; sourceCode?: string },
+  args: NodeScope & {
+    nodeLabel: string;
+    sourceCode?: string;
+    enableOnAgent?: Id<"agentConfigs">;
+  },
   input: McpInput,
   connection: ResolvedConnection | null,
 ): Promise<Id<"mcp">> {
@@ -567,6 +575,7 @@ async function writeRow(
     projectId: args.projectId,
     stageId: args.stageId,
     nodeId: args.nodeId,
+    enableOnAgent: args.enableOnAgent,
     ...shared,
     name: input.name!,
   });

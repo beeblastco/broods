@@ -1812,6 +1812,7 @@ export declare const api: {
         bundle?: string;
         description?: string;
         disabled?: boolean;
+        enableOnAgent?: Id<"agentConfigs">;
         headers?: Record<string, string>;
         nodeId: string;
         nodeLabel: string;
@@ -2007,7 +2008,7 @@ export declare const api: {
     update: FunctionReference<
       "mutation",
       "public",
-      { description?: string; name: string; projectId: Id<"projects"> },
+      { description?: string; name?: string; projectId: Id<"projects"> },
       Id<"projects">
     >;
   };
@@ -3470,6 +3471,7 @@ export declare const internal: {
           command?: Array<string>;
           description?: string;
           disabled?: boolean;
+          enableOnAgent?: Id<"agentConfigs">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;
@@ -9567,6 +9569,7 @@ export declare const internal: {
         taskId: string;
         toolCallCount: number;
         totalTokens: number;
+        waiting?: boolean;
       },
       null
     >;

@@ -408,11 +408,6 @@ function ApiKeysTable({
                 ? "No API keys yet."
                 : "No keys match the current filters."
             }
-            detail={
-              keys.length === 0 &&
-              "Make one here, or from a signed-in terminal."
-            }
-            command={keys.length === 0 ? "broods keys create" : undefined}
           />
         )}
       </div>

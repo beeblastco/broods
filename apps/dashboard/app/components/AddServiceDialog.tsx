@@ -43,7 +43,7 @@ import { useRef, useState, type RefObject } from "react";
 const NO_AGENT = "none";
 
 // The form a deploy matches on, so the code and the dashboard name the same service.
-const CODE_NAME = "[a-z]([a-z0-9-]{0,30}[a-z0-9])?";
+const CODE_NAME = "[a-z]([a-z0-9\\-]{0,30}[a-z0-9])?";
 
 const COPY: Record<
   ServiceKind,
@@ -174,6 +174,11 @@ function AddServiceBody({
   async function handleAdd(): Promise<void> {
     const trimmed = name.trim();
     const agent = agents.find((item) => item.id === agentId);
+    if (agentId !== NO_AGENT && !agent) {
+      setError("Select an agent that is still on the canvas.");
+
+      return;
+    }
     if (isNameTaken(kind, trimmed)) {
       setNameTaken(true);
 
@@ -235,7 +240,7 @@ function AddServiceBody({
         <DialogTitle>{copy.title}</DialogTitle>
         <DialogDescription>
           {isUrlServer
-            ? "Broods connects to the server before it is added."
+            ? "Broods connects to the server and enables its tools on the selected agent."
             : "It lands on the canvas, linked to the agent you pick."}
         </DialogDescription>
       </DialogHeader>

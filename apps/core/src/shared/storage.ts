@@ -43,6 +43,7 @@ export interface TaskUsageInput {
   conversationKey: string;
   /** `${eventId}#${traceId}`: one row per model pass. */
   taskId: string;
+  waiting?: boolean;
   modelProvider: string;
   modelId: string;
   finishedAt: number;

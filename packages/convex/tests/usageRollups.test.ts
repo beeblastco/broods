@@ -118,6 +118,38 @@ test("recordTaskUsage folds each sample into 5m, hour, and day buckets", async (
   ]);
 });
 
+test("a waiting pass bills usage and only the final outcome counts", async (): Promise<void> => {
+  const tt = t();
+  const accountId = await seedAccount(tt);
+  const scope = { accountId: accountId, endpointId: ENDPOINT_ID };
+  for (const status of ["completed", "failed"] as const) {
+    await tt.mutation(internal.usage.recordTaskUsage, {
+      ...taskUsageArgs(accountId, `${status}#waiting`, FINISHED_AT),
+      waiting: true,
+    });
+    const final = {
+      ...taskUsageArgs(accountId, `${status}#final`, FINISHED_AT + HOUR_MS),
+      status: status,
+    };
+    await tt.mutation(internal.usage.recordTaskUsage, final);
+    await tt.mutation(internal.usage.recordTaskUsage, final);
+  }
+  const rows = await tt.run(
+    async (ctx) =>
+      await collectAgentRunHours(ctx, scope, FINISHED_AT - HOUR_MS),
+  );
+  expect(sumRunHours(rows)).toEqual([
+    {
+      start: (Math.floor(FINISHED_AT / HOUR_MS) + 1) * HOUR_MS,
+      completed: 1,
+      failed: 1,
+    },
+  ]);
+  expect(
+    await tt.run(async (ctx) => await ctx.db.query("taskUsage").collect()),
+  ).toHaveLength(4);
+});
+
 test("recordTaskUsage counts finished runs per agent per hour, once per task", async () => {
   const tt = t();
   const accountId = await seedAccount(tt);

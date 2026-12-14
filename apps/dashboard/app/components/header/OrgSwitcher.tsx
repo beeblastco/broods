@@ -27,7 +27,7 @@ import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { clientErrorData } from "@broods/convex/model/clientError";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
-import { Building2, ChevronDown, Plus, Settings } from "lucide-react";
+import { Building2, Check, ChevronDown, Plus, Settings } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { toErrorMessage } from "@/app/lib/errors";
@@ -149,12 +149,13 @@ export function OrgSwitcher(): React.JSX.Element {
                 orgs.map((org) => (
                   <DropdownMenuItem
                     key={org._id}
-                    data-active={active?._id === org._id}
+                    aria-current={active?._id === org._id || undefined}
                     className="cursor-pointer"
                     onClick={() => handleSwitch(org._id)}
                   >
                     <Building2 />
                     <span className="truncate">{org.name}</span>
+                    {active?._id === org._id && <Check className="ml-auto" />}
                   </DropdownMenuItem>
                 ))
               )}

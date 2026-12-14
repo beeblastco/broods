@@ -4,7 +4,7 @@ import { Input } from "@/app/components/ui/input";
 import { SettingRow } from "@/app/components/SettingRow";
 import { Textarea } from "@/app/components/ui/textarea";
 import { toErrorMessage } from "@/app/lib/errors";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 type Status = "idle" | "saving" | "saved";
 
@@ -35,6 +35,7 @@ export function AutoSaveField({
   const [draft, setDraft] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
+  const revision = useRef(0);
   const shown = draft ?? value;
   const editing = draft !== null && normalize(draft) !== value;
 
@@ -52,12 +53,16 @@ export function AutoSaveField({
 
       return;
     }
+    const submitted = revision.current;
+    setError(null);
     setStatus("saving");
     try {
       await onSave(next);
+      if (revision.current !== submitted) return;
       setDraft(null);
       setStatus("saved");
     } catch (err) {
+      if (revision.current !== submitted) return;
       setError(toErrorMessage(err));
       setStatus("idle");
     }
@@ -74,7 +79,8 @@ export function AutoSaveField({
       event.preventDefault();
       setDraft(null);
       setError(null);
-      event.currentTarget.blur();
+      revision.current += 1;
+      setStatus("idle");
     }
   }
 
@@ -88,6 +94,7 @@ export function AutoSaveField({
     onChange: (
       event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
     ): void => {
+      revision.current += 1;
       setDraft(event.target.value);
       setError(null);
       setStatus("idle");

@@ -55,12 +55,7 @@ export function SandboxPage(): React.JSX.Element {
   const flush = !loading && Boolean(account);
 
   return (
-    <div
-      className={cn(
-        "flex h-full min-w-0 flex-col",
-        flush ? "overflow-hidden" : "overflow-auto",
-      )}
-    >
+    <div className="flex h-full min-w-0 flex-col overflow-auto">
       <h1 className="sr-only">{tab.label}</h1>
       <div
         className={cn(

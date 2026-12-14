@@ -20,6 +20,7 @@ import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { useRunWindow } from "@/app/hooks/useRunWindow";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
+import { toErrorMessage } from "@/app/lib/errors";
 import { formatAge } from "@/app/lib/formatTime";
 import { applyProjectRename } from "@/app/lib/projectOptimistic";
 import { api } from "@broods/convex/_generated/api";
@@ -47,6 +48,7 @@ export default function ProjectsPage(): React.JSX.Element {
   const rename = useMutation(api.project.update).withOptimisticUpdate(
     applyProjectRename,
   );
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const shown = (projects ?? NO_PROJECTS).filter((project) =>
@@ -90,11 +92,18 @@ export default function ProjectsPage(): React.JSX.Element {
           </Button>
         )}
       </Toolbar>
+      {renameError && (
+        <p role="alert" className="px-4 py-2 text-xs text-destructive">
+          {renameError}
+        </p>
+      )}
       {projects.length === 0 ? (
         <EmptyState
           title="No projects yet"
           detail="A project holds your agents, stages, and project keys."
         />
+      ) : shown.length === 0 ? (
+        <EmptyState title="No projects match your search." />
       ) : (
         <DataTable>
           <DataTableHeader>
@@ -117,9 +126,14 @@ export default function ProjectsPage(): React.JSX.Element {
                 runsSince={runsSince}
                 updated={formatAge(project.updatedAt, now)}
                 canWrite={canWrite}
-                onRename={(name) =>
-                  rename({ name: name, projectId: project._id })
-                }
+                onRename={async (name): Promise<void> => {
+                  setRenameError(null);
+                  try {
+                    await rename({ name: name, projectId: project._id });
+                  } catch (error) {
+                    setRenameError(toErrorMessage(error));
+                  }
+                }}
               />
             ))}
           </DataTableBody>
