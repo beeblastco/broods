@@ -73,8 +73,10 @@ export function SettingsPage(): React.JSX.Element {
       <h1 className="sr-only">{tab.label}</h1>
       <div
         className={cn(
-          "mx-auto w-full px-6 pt-6 pb-12",
-          TABLE_TABS.has(tab.id) ? "max-w-6xl" : "max-w-2xl",
+          "w-full",
+          TABLE_TABS.has(tab.id)
+            ? "flex flex-col pb-12"
+            : "mx-auto max-w-2xl px-6 pt-6 pb-12",
         )}
       >
         {renderPanel()}

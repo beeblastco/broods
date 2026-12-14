@@ -80,7 +80,7 @@ export function CodeSetRow({
       data-code-set={locked || undefined}
       className={cn(
         className,
-        locked && "-mx-2 rounded-md bg-muted px-2 py-1.5",
+        locked && "-mx-2 rounded-xl bg-muted px-2 py-1.5",
       )}
     >
       {children}

@@ -45,7 +45,7 @@ const DOCS_URL = "https://docs.broods.app/reference/sdk";
 const CARD_CLASS = "overflow-x-auto rounded-lg border border-border bg-card";
 
 const LINK_CLASS =
-  "cursor-pointer text-foreground underline-offset-3 hover:underline";
+  "cursor-pointer text-foreground underline underline-offset-2";
 
 // VSCode Dark+ colors for a tiny tokenizer, not a whole highlighter dependency.
 const COLOR = {
@@ -250,7 +250,7 @@ function ConnectSnippet({
         </Tabs>
       )}
       <div className="relative">
-        <pre className="scheme-dark overflow-x-auto rounded-md border border-border bg-code-background px-4 py-3 font-mono text-mono leading-relaxed text-code-foreground">
+        <pre className="scheme-dark overflow-x-auto rounded-md border border-border bg-code-background py-3 pr-16 pl-4 font-mono text-mono leading-relaxed text-code-foreground">
           <code>{highlight(curl ?? lines(showKey ? apiKey : maskedKey))}</code>
         </pre>
         <div className="absolute top-2 right-2 flex items-center gap-1">

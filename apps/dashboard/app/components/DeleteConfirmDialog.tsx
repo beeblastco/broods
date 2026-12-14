@@ -85,8 +85,10 @@ export function DeleteConfirmDialog({
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="delete-confirm-primary">Confirmation text</Label>
+            <div className="grid gap-1">
+              <Label htmlFor="delete-confirm-primary" variant="muted">
+                Confirmation text
+              </Label>
               <div
                 className="select-text whitespace-pre-wrap wrap-break-word rounded-md border bg-muted/40 px-3 py-2 font-mono text-mono leading-5 text-foreground"
                 aria-label="Text to type for delete confirmation"

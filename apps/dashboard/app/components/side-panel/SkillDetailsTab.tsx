@@ -22,7 +22,7 @@ import {
 import { api } from "@broods/convex/_generated/api";
 import { useAction } from "convex/react";
 import { FolderOpen, GitBranch, RotateCcw, Sparkles } from "lucide-react";
-import type { SkillSource } from "@/app/components/SourcePickerDialog";
+import type { SkillSource } from "@/app/lib/serviceCode";
 import { useId, useMemo, useState } from "react";
 import { toErrorMessage } from "@/app/lib/errors";
 import { isValidSkillName } from "@broods/convex/model/skillRules";
@@ -473,7 +473,7 @@ function JsonForm({
         <Textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
-          placeholder="# My Skill&#10;&#10;When the user asks about X, you should..."
+          placeholder="# My Skill&#10;&#10;When the user asks about X, you should…"
           className="min-h-25 resize-y font-mono"
         />
       </div>

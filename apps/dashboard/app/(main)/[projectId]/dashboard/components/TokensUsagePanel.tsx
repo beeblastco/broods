@@ -1,6 +1,7 @@
 "use client";
 
 import { HelpMark } from "@/app/components/HelpMark";
+import { Button } from "@/app/components/ui/button";
 import { SegmentedControl } from "@/app/components/SegmentedControl";
 import {
   DropdownMenu,
@@ -456,7 +457,11 @@ function ModelMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-sm">
+      <DropdownMenuTrigger
+        render={
+          <Button variant="outline" size="sm" className="cursor-pointer" />
+        }
+      >
         <span className="flex gap-0.5">
           {shown.map((key) => (
             <span
@@ -467,13 +472,13 @@ function ModelMenu({
           ))}
         </span>
         {allShown ? "All models" : `${shown.length} of ${keys.length} models`}
-        <ChevronDownIcon className="size-3 text-muted-foreground" />
+        <ChevronDownIcon className="text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
         <DropdownMenuItem data-active={allShown} onClick={onShowAll}>
           All models
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
+        {keys.length > 0 && <DropdownMenuSeparator />}
         {keys.map((key) => (
           <DropdownMenuCheckboxItem
             key={key}

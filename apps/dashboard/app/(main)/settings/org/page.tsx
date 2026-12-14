@@ -84,7 +84,7 @@ export default function OrgSettingsPage(): React.JSX.Element {
     if (org === undefined) {
       return (
         <p className="mx-auto w-full max-w-2xl px-6 pt-6 text-sm text-muted-foreground">
-          Loading...
+          Loading…
         </p>
       );
     }

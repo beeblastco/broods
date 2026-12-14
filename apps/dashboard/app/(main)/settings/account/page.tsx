@@ -53,7 +53,7 @@ function AccountDangerPanel(): React.JSX.Element {
     <>
       <Section
         title="Delete account"
-        description="Permanently delete your account and all associated data. This schedules deletion after 7 days."
+        description="Permanently delete your account and all its data."
         danger
       >
         <div className="grid gap-4">
@@ -75,7 +75,7 @@ function AccountDangerPanel(): React.JSX.Element {
             <div className="flex items-center justify-between gap-6">
               <div>
                 <p className="text-sm font-medium text-foreground">
-                  Delete account
+                  Delete this account
                 </p>
                 <p className="text-sm text-muted-foreground">
                   Schedules your account for deletion after a 7-day grace

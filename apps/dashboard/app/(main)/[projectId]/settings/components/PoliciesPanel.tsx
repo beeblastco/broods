@@ -4,7 +4,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -14,6 +13,7 @@ import { EmptyState } from "@/app/components/EmptyState";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -123,14 +123,12 @@ export function PoliciesPanel({
   const total = policies?.length ?? 0;
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-base font-semibold">Policies</h2>
-        <p className="mt-0.5 text-sm text-muted-foreground">
-          Reusable runtime authorization policies for agents.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Policies"
+        description="Reusable runtime authorization policies for agents."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -228,14 +226,13 @@ export function PoliciesPanel({
                   ? "No policies yet."
                   : "No policies match the search."
               }
+              detail={
+                total === 0 &&
+                "A policy names what an agent may do. Attach it in the agent's Policies tab."
+              }
             />
           )
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={total}
-          noun={["policy", "policies"]}
-        />
       </div>
 
       {editing && stageId && (
@@ -331,66 +328,75 @@ function PolicyDialog({
             Rules this stage&apos;s agents run under, as a JSON document.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="policy-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="policy-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Policy name"
-            />
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void savePolicy();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="policy-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="policy-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Policy name"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="policy-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="policy-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Description"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="policy-document" variant="muted">
+                Document
+              </Label>
+              <Textarea
+                id="policy-document"
+                variant="code"
+                value={documentText}
+                onChange={(event) => setDocumentText(event.target.value)}
+                className="max-h-96 min-h-64"
+              />
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
           </div>
-          <div className="grid gap-1">
-            <Label htmlFor="policy-description" variant="muted">
-              Description
-            </Label>
-            <Input
-              id="policy-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Description"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="policy-document" variant="muted">
-              Document
-            </Label>
-            <Textarea
-              id="policy-document"
-              variant="code"
-              value={documentText}
-              onChange={(event) => setDocumentText(event.target.value)}
-              className="max-h-96 min-h-64"
-            />
-          </div>
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={busy}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            disabled={busy || !name.trim()}
-            onClick={savePolicy}
-          >
-            {busy ? "Saving…" : policy ? "Save" : "Create"}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={busy}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              disabled={busy || !name.trim()}
+              type="submit"
+            >
+              {busy ? "Saving…" : policy ? "Save" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

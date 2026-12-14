@@ -52,7 +52,7 @@ export function SandboxPage(): React.JSX.Element {
     layout === undefined ||
     snapshots === undefined ||
     account === undefined;
-  const flush = view === "instances" && !loading && Boolean(account);
+  const flush = !loading && Boolean(account);
 
   return (
     <div
@@ -69,7 +69,7 @@ export function SandboxPage(): React.JSX.Element {
         )}
       >
         {loading ? (
-          <p className="text-sm text-muted-foreground">Loading...</p>
+          <p className="text-sm text-muted-foreground">Loading…</p>
         ) : !account ? (
           <div className="rounded-lg border border-border bg-card px-4 py-8 text-center">
             <p className="text-sm text-muted-foreground">
