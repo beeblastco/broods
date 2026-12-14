@@ -161,6 +161,8 @@ const CONFIGURED = [
 export function SandboxInstancesStandIn(): React.JSX.Element {
   const hydrated = useHydrated();
   const filler = Number(useSearchParams().get("rows") ?? 0);
+  if (!hydrated) return <div />;
+
   const instances = [
     ...INSTANCES,
     ...Array.from({ length: filler }, (_, index): Doc<"sandboxInstances"> =>
