@@ -1218,13 +1218,16 @@ export function TracingPanel({
           )}
           {!selectedGroup &&
             entries.length === 0 &&
-            end.shownHistory === "loaded" && (
+            end.shownHistory === "loaded" &&
+            (timeWindow && timeWindow.to < now ? (
+              <EmptyState title="No traces in this time range." />
+            ) : (
               <EmptyState
                 title="Run an agent to see its trace here."
                 detail="Replace AGENT with your agent's name."
                 command={`broods run AGENT "hello"${stageSlug ? ` --stage ${stageSlug}` : ""}`}
               />
-            )}
+            ))}
         </div>
       </div>
     </div>

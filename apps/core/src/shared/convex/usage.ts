@@ -18,6 +18,7 @@ export const taskUsage: Storage["taskUsage"] = {
         finishedAt: input.finishedAt,
         durationMs: input.durationMs,
         status: input.status,
+        waiting: input.waiting,
         inputTokens: input.inputTokens,
         outputTokens: input.outputTokens,
         reasoningTokens: input.reasoningTokens,

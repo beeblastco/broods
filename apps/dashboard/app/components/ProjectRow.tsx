@@ -43,7 +43,7 @@ export function ProjectRow({
 
   // The open button is a layer under the row's controls, not around them: buttons must not nest.
   return (
-    <tr className="group relative border-b border-border/40 transition-colors hover:bg-accent/20">
+    <tr className="group render-lazy relative border-b border-border/40 transition-colors hover:bg-accent/20">
       <DataTableCell>
         <button
           type="button"

@@ -24,11 +24,7 @@ const Streamdown = dynamic(
   { ssr: false },
 );
 
-const EXAMPLES = [
-  "go to scheduler",
-  "add an agent",
-  "pause a schedule",
-] as const;
+const EXAMPLES = ["go to scheduler", "add an agent", "go to settings"] as const;
 
 const MARKDOWN_COMPONENTS: Components = { a: AnswerLink, img: MarkdownImage };
 

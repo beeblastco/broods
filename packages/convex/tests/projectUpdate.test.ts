@@ -53,8 +53,11 @@ test("a rename keeps the description; an empty description clears it", async () 
 
   await t.mutation(api.project.update, {
     projectId: projectId,
-    name: "Store",
     description: "",
   });
   expect(await description()).toBeUndefined();
+  expect(await t.run((ctx) => ctx.db.get(projectId))).toMatchObject({
+    name: "Store",
+    slug: "store",
+  });
 });

@@ -1994,7 +1994,7 @@ export declare const api: {
     update: FunctionReference<
       "mutation",
       "public",
-      { description?: string; name: string; projectId: Id<"projects"> },
+      { description?: string; name?: string; projectId: Id<"projects"> },
       Id<"projects">
     >;
   };
@@ -6038,6 +6038,27 @@ export declare const internal: {
       >;
     };
     projects: {
+      createByAccount: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; name: string },
+        null | {
+          created: boolean;
+          project: {
+            agentCount: number;
+            deploymentCount: number;
+            empty: boolean;
+            fileCount: number;
+            id: Id<"projects">;
+            name: string;
+            slug: string;
+            stageCount: number;
+            updatedAt: number;
+            variableCount: number;
+          };
+          stageId: null | Id<"stages">;
+        }
+      >;
       listByAccount: FunctionReference<
         "query",
         "internal",
@@ -9516,6 +9537,7 @@ export declare const internal: {
         taskId: string;
         toolCallCount: number;
         totalTokens: number;
+        waiting?: boolean;
       },
       null
     >;
