@@ -185,7 +185,7 @@ test("creating an org needs Pro, and Upgrade opens the Hobby org's Billing", asy
     dialog.getByRole("button", { name: "Create", exact: true }),
   ).toBeDisabled();
   await dialog.getByRole("button", { name: "Upgrade to Pro" }).click();
-  await page.waitForURL(/\/dashboard\?tab=billing/);
+  await page.waitForURL(/\/settings\/org\?tab=billing$/);
   await expect(page.getByRole("heading", { name: "Your plan" })).toBeVisible();
   run(STACK_ADMIN, "org/orgs:setActive", { orgId: adminOrg._id });
 });
@@ -350,6 +350,22 @@ test("Account settings lists every org you own on your plan", async ({
     ).toBeVisible();
   }
   await expect(billing.getByText(OWNER.org, { exact: true })).toHaveCount(0);
+
+  // The lab has no project, so its billing must not need one.
+  try {
+    await billing
+      .getByText(LAB, { exact: true })
+      .locator("..")
+      .getByRole("button", { name: "Billing", exact: true })
+      .click();
+    await page.waitForURL(/\/settings\/org\?tab=billing$/);
+    await expect(page.getByRole("button", { name: LAB })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Your plan" }),
+    ).toBeVisible();
+  } finally {
+    run(STACK_ADMIN, "org/orgs:setActive", { orgId: adminOrg._id });
+  }
 });
 
 test("an admin of someone else's org sees its plan and their own seat, never a pay button", async ({

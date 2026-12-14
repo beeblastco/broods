@@ -1,18 +1,20 @@
 // The one background item of `broods machine setup`. Arguments:
-// `<status.json> <paused file> <launchd target> <menu|headless> <log> <service command...>`.
+// `<status.json> <paused file> <service.json> <launchd target> <menu|headless> <log> <service command...>`.
 // It runs the service command and restarts it after a crash, shows what the service wrote to
-// status.json, pauses it through the paused file and stops everything through launchctl.
+// status.json, pauses it through the paused file, switches screen control in service.json and
+// stops everything through launchctl.
 import AppKit
 import Foundation
 
 let arguments = CommandLine.arguments
-guard arguments.count >= 7 else { exit(64) }
+guard arguments.count >= 8 else { exit(64) }
 let statusURL = URL(fileURLWithPath: arguments[1])
 let pausedPath = arguments[2]
-let serviceTarget = arguments[3]
-let showsMenu = arguments[4] == "menu"
-let logPath = arguments[5]
-let serviceCommand = Array(arguments[6...])
+let configURL = URL(fileURLWithPath: arguments[3])
+let serviceTarget = arguments[4]
+let showsMenu = arguments[5] == "menu"
+let logPath = arguments[6]
+let serviceCommand = Array(arguments[7...])
 let restartDelay = 10.0
 
 struct Status: Decodable {
@@ -25,7 +27,9 @@ final class Broods: NSObject, NSApplicationDelegate {
     var item: NSStatusItem?
     let headline = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let pause = NSMenuItem(title: "", action: #selector(togglePause), keyEquivalent: "")
+    let screen = NSMenuItem(title: "Let agents control the screen", action: #selector(toggleScreen), keyEquivalent: "")
     var service: Process?
+    var restarting = false
     var stopping = false
     var shown = ""
     var signals: [DispatchSourceSignal] = []
@@ -45,6 +49,9 @@ final class Broods: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         pause.target = self
         menu.addItem(pause)
+        screen.target = self
+        screen.state = readConfig()?["computer"] as? Bool == true ? .on : .off
+        menu.addItem(screen)
         let stop = NSMenuItem(title: "Stop Broods on this Mac", action: #selector(stopAll), keyEquivalent: "")
         stop.target = self
         menu.addItem(stop)
@@ -70,7 +77,10 @@ final class Broods: NSObject, NSApplicationDelegate {
         // Exit 0 is a refusal a restart cannot fix, such as a revoked key.
         process.terminationHandler = { ended in
             DispatchQueue.main.async {
-                if ended.terminationStatus != 0 || ended.terminationReason == .uncaughtSignal {
+                if self.restarting {
+                    self.restarting = false
+                    self.startService()
+                } else if ended.terminationStatus != 0 || ended.terminationReason == .uncaughtSignal {
                     DispatchQueue.main.asyncAfter(deadline: .now() + restartDelay) { self.startService() }
                 }
             }
@@ -80,6 +90,12 @@ final class Broods: NSObject, NSApplicationDelegate {
             service = process
         } catch {
             DispatchQueue.main.asyncAfter(deadline: .now() + restartDelay) { self.startService() }
+        }
+    }
+
+    func readConfig() -> [String: Any]? {
+        (try? Data(contentsOf: configURL)).flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }
     }
 
@@ -114,6 +130,22 @@ final class Broods: NSObject, NSApplicationDelegate {
             FileManager.default.createFile(atPath: pausedPath, contents: nil)
         }
         refresh()
+    }
+
+    // The service reads service.json only when it starts, so a running one is restarted.
+    @objc func toggleScreen() {
+        guard var config = readConfig() else { return }
+        let on = config["computer"] as? Bool != true
+        config["computer"] = on
+        guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys]),
+              (try? data.write(to: configURL, options: .atomic)) != nil
+        else { return }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+        screen.state = on ? .on : .off
+        if service?.isRunning == true {
+            restarting = true
+            service?.terminate()
+        }
     }
 
     @objc func stopAll() {

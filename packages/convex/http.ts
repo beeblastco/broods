@@ -90,6 +90,12 @@ http.route({
 
 http.route({
   path: "/v1/account/projects",
+  method: "POST",
+  handler: cliProjectsHttp,
+});
+
+http.route({
+  path: "/v1/account/projects",
   method: "DELETE",
   handler: cliProjectsHttp,
 });

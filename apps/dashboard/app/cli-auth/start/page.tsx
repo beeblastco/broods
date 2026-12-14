@@ -1,6 +1,7 @@
 // `broods login`'s browser step: the terminal prints a code and waits, and the approval
 // here is what it collects.
 
+import { Private } from "@/app/components/Private";
 import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { approveCliLogin } from "@/app/cli-auth/start/actions";
@@ -110,7 +111,7 @@ export default async function CliAuthStartPage({
         </div>
         <StatusFacts
           facts={[
-            ["Account", email],
+            ["Account", email ? <Private>{email}</Private> : null],
             ["Organization", org.name],
             ["Device", device && <span className="font-mono">{device}</span>],
           ]}

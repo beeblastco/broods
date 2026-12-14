@@ -32,11 +32,13 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
     },
   );
 
-  const [name, setName] = useState(org.name);
+  // Null until edited, so a rename from another tab shows here.
+  const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
+  const name = draft ?? org.name;
   const dirty = name.trim() !== org.name && name.trim().length > 0;
 
   async function handleSave(): Promise<void> {
@@ -46,6 +48,7 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
     setSaveNotice(null);
     try {
       await updateOrg({ orgId: org._id, name: name.trim() });
+      setDraft((current) => (current === draft ? null : current));
       setSaveNotice("Saved.");
     } catch (err) {
       setSaveError(toErrorMessage(err));
@@ -68,7 +71,11 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
             <Input
               id="org-name"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setSaveError(null);
+                setSaveNotice(null);
+              }}
               className="flex-1"
               readOnly={!canWrite}
             />

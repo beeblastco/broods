@@ -48,6 +48,8 @@ export interface FakeInstallation {
 export interface FakeGitHub {
   url: string;
   repos: Map<number, FakeRepo>;
+  /** The App's installations by id; a case adds one to install the App on a new account. */
+  installations: Map<number, FakeInstallation>;
   /** Adds a repo with one commit holding `files` on `defaultBranch`. */
   addRepo: (repo: NewRepo) => FakeRepo;
   /** The files at a branch's head or a commit sha; null when neither exists. */
@@ -642,6 +644,7 @@ export function startFakeGitHub(options: FakeOptions): FakeGitHub {
   return {
     url: `http://127.0.0.1:${server.port}`,
     repos: repos,
+    installations: installations,
     addRepo: addRepo,
     filesAt: filesAt,
     deliver: async (

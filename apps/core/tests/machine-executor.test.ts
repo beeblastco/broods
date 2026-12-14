@@ -87,6 +87,7 @@ const servers: Bun.Server<MachineSocketData>[] = [];
 const sockets: WebSocket[] = [];
 
 interface FakeDaemon {
+  computerActions?: string[];
   force?: boolean;
   /** The bearer it connects with; the account key when unset. */
   token?: string;
@@ -666,6 +667,32 @@ test("the computer tool reaches a daemon started with --computer, and names the 
   });
 });
 
+test("a CLI that lists no computer actions is refused open_application at once", async () => {
+  const server = core();
+  await connectDaemon(server, "my-mac", () => {}, {
+    onComputer: answersWith("opened"),
+  });
+  await expect(
+    runMachineComputerAction(machineExecutorConfig(), {
+      action: "open_application",
+      text: "Safari",
+    }),
+  ).rejects.toThrow("too old for open_application");
+
+  await connectDaemon(server, "my-mac", () => {}, {
+    computerActions: ["open_application"],
+    onComputer: answersWith("opened"),
+  });
+  expect(
+    (
+      await runMachineComputerAction(machineExecutorConfig(), {
+        action: "open_application",
+        text: "Safari",
+      })
+    ).text,
+  ).toBe("opened");
+});
+
 test("with two computers attached, a call reaches the one it names", async () => {
   const server = core();
   await connectDaemon(server, "my-mac", () => {}, {
@@ -1227,6 +1254,7 @@ function connectDaemon(
           sandbox: sandbox,
           hostname: daemon.hostname ?? "test-host",
           computer: daemon.onComputer !== undefined,
+          computerActions: daemon.computerActions,
           mcp: daemon.mcp,
           // One shared instance, so a fake connecting twice is a reconnect.
           instance: daemon.instance ?? "test-daemon",

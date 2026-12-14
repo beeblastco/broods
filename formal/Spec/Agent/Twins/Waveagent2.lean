@@ -662,7 +662,8 @@ private def recordUsage (call : Json) : Prog Json := do
     let value := field source name
     if undef value then Json.null else value
   let key := toJson (Twin.jsonStringify 8
-    (Json.arr #[part "projectId", part "agentId", part "workspaceId"]))
+    (Json.arr #[part "projectId", part "agentId", part "workspaceId", part "mcpServerId",
+      part "sandboxConfigId"]))
   let merged :=
     match (usageMapEntries sources).find? (fun entry => entry.1 == key) |>.map (·.2) with
     | some pending =>

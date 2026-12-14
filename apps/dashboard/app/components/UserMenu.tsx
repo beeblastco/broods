@@ -90,10 +90,12 @@ export function UserMenu(): React.JSX.Element | null {
   const { theme, resolvedTheme, setTheme } = useTheme();
   const router = useRouter();
   const params = useParams<{ projectId?: string }>();
+  const signedIn = useSignedIn();
   const activeOrg = useQuery(
     api.dashboardReads.activeOrg,
-    useSignedIn() ? {} : "skip",
+    signedIn ? {} : "skip",
   );
+  const currentUser = useQuery(api.user.getCurrent, signedIn ? {} : "skip");
   const warmAccountRoutes = useCallback(
     (open: boolean) => {
       if (!open) return;
@@ -110,7 +112,14 @@ export function UserMenu(): React.JSX.Element | null {
 
   const firstName = user?.firstName ?? "";
   const lastName = user?.lastName ?? "";
-  const name = (`${firstName} ${lastName}`.trim() || user?.email) ?? "User";
+  // Blank until the saved name loads, so the WorkOS name never swaps under the reader.
+  const name =
+    currentUser === undefined
+      ? ""
+      : ((currentUser?.name ||
+          `${firstName} ${lastName}`.trim() ||
+          user?.email) ??
+        "User");
   const email = user?.email ?? null;
   const picture = user?.profilePictureUrl ?? null;
   const initials = name

@@ -23,6 +23,8 @@ import { fadeBelow } from "@/app/lib/fadeBelow";
 import { formatDateTimeMillis } from "@/app/lib/formatTime";
 import { tabHref } from "@/app/lib/navigation";
 import {
+  type AgentName,
+  agentIdsFor,
   effectiveWindow,
   parseQuery,
   rangeMs,
@@ -48,6 +50,8 @@ const LOG_QUERY_FIELDS = [
   "trace",
   "event",
 ] as const;
+
+const NO_AGENTS: readonly AgentName[] = [];
 
 type LogQueryField = (typeof LOG_QUERY_FIELDS)[number];
 
@@ -91,12 +95,16 @@ interface Props {
   projectSlug: string | undefined;
   stageSlug: string | undefined;
   apiKey: string | undefined;
+  agents?: readonly AgentName[];
+  onAgentsWanted?: () => void;
 }
 
 export function MonitoringPanel({
   projectSlug,
   stageSlug,
   apiKey,
+  agents = NO_AGENTS,
+  onAgentsWanted,
 }: Props): React.JSX.Element {
   const { navigate } = useRouteIntent();
   const pathname = usePathname();
@@ -137,8 +145,8 @@ export function MonitoringPanel({
   );
   const deferredFilter = useDeferredValue(filter);
   const query = useMemo(
-    () => parseQuery(deferredFilter, LOG_QUERY_FIELDS),
-    [deferredFilter],
+    () => agentIdsFor(parseQuery(deferredFilter, LOG_QUERY_FIELDS), agents),
+    [deferredFilter, agents],
   );
 
   const {
@@ -231,6 +239,8 @@ export function MonitoringPanel({
         onSearchChange={setFilter}
         searchPlaceholder="Search logs · level: source: agent: trace: event:"
         searchFields={LOG_QUERY_FIELDS}
+        agents={agents}
+        onAgentsWanted={onAgentsWanted}
         range={range}
         onRangeChange={setRange}
         window={timeWindow}

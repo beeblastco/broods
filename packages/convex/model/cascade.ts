@@ -221,6 +221,13 @@ const accountScopedReads: ReadonlyArray<
         q.eq("accountId", accountId),
       )
       .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("usageSourceDays")
+      .withIndex("by_accountId_projectId_day_and_source", (q) =>
+        q.eq("accountId", accountId),
+      )
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
 ];
 
 // Call until it returns true: one batch per transaction keeps within Convex limits.

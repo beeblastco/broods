@@ -7,19 +7,22 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
+import { memberAccess, policiesAllowOrTier } from "../model/access";
 import {
   AUDIT_LIST_LIMIT_MAX,
   appendAuditEvent,
   auditChainHeadRow,
+  auditDetailsJson,
+  DAY_MS,
+  DEFAULT_RETENTION_DAYS,
   verifyChainRows,
   type AuditChainHead,
   type ChainVerification,
 } from "../model/auditEvents";
 import { auditSinkRow } from "../model/auditSinks";
+import { orgIdOf, userByAuthId } from "../model/ownership/org";
 import { auditEventsFields } from "../schema";
 
-const DEFAULT_RETENTION_DAYS = 90;
-const DAY_MS = 24 * 60 * 60 * 1000;
 const PRUNE_BATCH_SIZE = 200;
 const PRUNE_ACCOUNT_PAGE_SIZE = 20;
 const VERIFY_ROWS_MAX = 1000;
@@ -116,6 +119,62 @@ export const record = internalMutation({
       summary: args.summary,
       detailsJson: args.detailsJson,
     });
+  },
+});
+
+// Decides a trace reveal and writes its row in the same commit: no reveal or refusal goes
+// unlogged, and the permission is read now, not when the caller's ticket was minted.
+export const recordTraceReveal = internalMutation({
+  args: {
+    accountId: v.id("accounts"),
+    projectId: v.optional(v.id("projects")),
+    stageId: v.optional(v.id("stages")),
+    traceId: v.string(),
+    spanId: v.string(),
+    fields: v.array(v.string()),
+    opened: v.array(v.string()),
+    actor: auditEventsFields.actor,
+    viewerAuthId: v.optional(v.string()),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args): Promise<boolean> => {
+    const account = await ctx.db.get(args.accountId);
+    const orgId = account ? orgIdOf(ctx, account) : null;
+    const user = args.viewerAuthId
+      ? await userByAuthId(ctx, args.viewerAuthId)
+      : null;
+    const access = user && orgId ? await memberAccess(ctx, orgId, user) : null;
+    const allowed =
+      access !== null &&
+      policiesAllowOrTier(access, "traces:reveal", {
+        projectId: args.projectId,
+        stageId: args.stageId,
+      });
+    await appendAuditEvent(ctx.db, {
+      accountId: args.accountId,
+      projectId: args.projectId,
+      stageId: args.stageId,
+      traceId: args.traceId,
+      actor: {
+        ...args.actor,
+        ...(user?.email ? { email: user.email } : {}),
+        ...(user?.name ? { name: user.name } : {}),
+      },
+      action: allowed ? "trace.revealed" : "trace.reveal_refused",
+      resource: { kind: "run", id: args.traceId },
+      summary: !allowed
+        ? 'Refused: no "See sensitive trace content" permission'
+        : args.opened.length > 0
+          ? "Revealed the sensitive content of one trace step"
+          : "Revealed nothing: no field of this trace step opened",
+      detailsJson: auditDetailsJson({
+        spanId: args.spanId,
+        fields: args.fields,
+        ...(allowed ? { opened: args.opened } : {}),
+      }),
+    });
+
+    return allowed;
   },
 });
 

@@ -346,6 +346,7 @@ export const remove = mutation({
       summary: "Agent configuration deleted",
       details: {
         configId: configId,
+        managedBy: existing.managedBy,
         ...(foreignAgent ? { foreignAgentRowSkipped: true } : {}),
       },
     });

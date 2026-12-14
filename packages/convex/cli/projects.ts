@@ -8,9 +8,12 @@ import {
 } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { cliLoginTokenHash } from "./auth";
+import type { ActionCtx, MutationCtx, QueryCtx } from "../_generated/server";
+import { cliLoginTokenHash, type AccountLogin } from "./auth";
+import { readOnlyAfterLogs } from "../config/routes/shared";
 import { purgeProject } from "../model/cascade";
+import { ensureProject } from "../model/cliSync";
+import { resolveProject } from "../model/projectScope";
 import { getProjectForRole } from "../model/ownership/project";
 import { json, jsonError, methodNotAllowed } from "../model/httpJson";
 import { clientErrorResponse } from "../model/clientError";
@@ -34,6 +37,11 @@ const projectValidator = v.object({
 export const httpHandle = httpAction(async (ctx, req): Promise<Response> => {
   try {
     const tokenHash = await cliLoginTokenHash(req);
+    // The dock's lent login may list and create, never delete.
+    if (req.method === "GET" || req.method === "POST") {
+      return await listOrCreate(ctx, req, tokenHash);
+    }
+
     const resolved = tokenHash
       ? await ctx.runMutation(internal.cli.auth.resolveCliToken, {
           tokenHash: tokenHash,
@@ -41,16 +49,6 @@ export const httpHandle = httpAction(async (ctx, req): Promise<Response> => {
       : null;
     if (!resolved) {
       return jsonError(401, "Project commands require a `broods login` token");
-    }
-
-    if (req.method === "GET") {
-      const projects = await ctx.runQuery(internal.cli.projects.listByAccount, {
-        accountId: resolved.accountId,
-      });
-
-      return projects
-        ? json({ projects: projects })
-        : jsonError(403, "Account is not active");
     }
 
     if (req.method === "DELETE") {
@@ -76,7 +74,7 @@ export const httpHandle = httpAction(async (ctx, req): Promise<Response> => {
         : jsonError(404, "Project was not found");
     }
 
-    return methodNotAllowed(["GET", "DELETE"]);
+    return methodNotAllowed(["GET", "POST", "DELETE"]);
   } catch (error) {
     const clientError = clientErrorResponse(error);
     if (clientError) return clientError;
@@ -182,6 +180,40 @@ export const listByAccount = internalQuery({
   },
 });
 
+// Keyed by name like `broods dev`, so a later sync of that name lands in this project.
+export const createByAccount = internalMutation({
+  args: { accountId: v.id("accounts"), name: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      created: v.boolean(),
+      project: projectValidator,
+      stageId: v.union(v.null(), v.id("stages")),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const account = await ctx.db.get(args.accountId);
+    if (!account || account.status !== "active") return null;
+    const existing = await resolveProject(
+      ctx,
+      ctx.db.normalizeId("orgs", account.orgId),
+      args.name,
+    );
+    const project = existing ?? (await ensureProject(ctx, account, args.name));
+    const stage = await ctx.db
+      .query("stages")
+      .withIndex("by_projectId", (q) => q.eq("projectId", project._id))
+      .filter((q) => q.eq(q.field("isDefault"), true))
+      .first();
+
+    return {
+      created: existing === null,
+      project: await summarize(ctx, project),
+      stageId: stage?._id ?? null,
+    };
+  },
+});
+
 // By id, never name: names are not unique. Re-checks the role: a demoted admin is refused.
 export const removeByAccount = internalMutation({
   args: {
@@ -215,6 +247,44 @@ export const removeByAccount = internalMutation({
     return summary;
   },
 });
+
+async function listOrCreate(
+  ctx: ActionCtx,
+  req: Request,
+  tokenHash: string | null,
+): Promise<Response> {
+  const login: AccountLogin | null = tokenHash
+    ? await ctx.runMutation(internal.cli.auth.resolveAccountLogin, {
+        tokenHash: tokenHash,
+      })
+    : null;
+  if (!login) {
+    return jsonError(401, "Project commands require a `broods login` token");
+  }
+  if (req.method === "GET") {
+    const projects = await ctx.runQuery(internal.cli.projects.listByAccount, {
+      accountId: login.account._id,
+    });
+
+    return projects
+      ? json({ projects: projects })
+      : jsonError(403, "Account is not active");
+  }
+  if (login.observed) return readOnlyAfterLogs();
+  const body = (await req.json()) as { name?: unknown } | null;
+  const name = body?.name;
+  if (typeof name !== "string" || !name.trim()) {
+    return jsonError(400, "Request body must include a name");
+  }
+  const created = await ctx.runMutation(internal.cli.projects.createByAccount, {
+    accountId: login.account._id,
+    name: name,
+  });
+
+  return created
+    ? json(created, created.created ? 201 : 200)
+    : jsonError(403, "Account is not active");
+}
 
 async function summarize(
   ctx: MutationCtx | QueryCtx,
