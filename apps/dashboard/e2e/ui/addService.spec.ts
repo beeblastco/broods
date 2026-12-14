@@ -36,6 +36,11 @@ test("a server that does not answer is refused under its URL, then added once it
   );
 
   await dialog.getByLabel("URL").fill("https://mcp.example.com/mcp");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByLabel("URL")).not.toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
   await dialog.getByLabel("Token (optional)").fill("s3cret");
   await dialog.getByRole("button", { name: "Add server" }).click();
   await expect(dialog).toContainText("search is connected");

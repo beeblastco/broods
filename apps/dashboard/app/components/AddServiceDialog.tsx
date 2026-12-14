@@ -227,7 +227,6 @@ function AddServiceBody({
     return (
       <QuickstartView
         quickstart={quickstart}
-        label={name.trim()}
         onClose={onClose}
         onOpenNode={onOpenNode}
       />
@@ -246,6 +245,7 @@ function AddServiceBody({
       </DialogHeader>
       <form
         className="grid gap-4"
+        onChange={() => setError(null)}
         onSubmit={(event) => {
           event.preventDefault();
           void handleAdd();
@@ -256,14 +256,20 @@ function AddServiceBody({
             <SourceTabs
               options={MCP_SOURCES}
               value={mcpSource}
-              onChange={setMcpSource}
+              onChange={(value) => {
+                setError(null);
+                setMcpSource(value);
+              }}
             />
           )}
           {kind === "skill" && (
             <SourceTabs
               options={SKILL_SOURCES}
               value={skillSource}
-              onChange={setSkillSource}
+              onChange={(value) => {
+                setError(null);
+                setSkillSource(value);
+              }}
             />
           )}
           <div className="grid gap-1">
@@ -344,7 +350,10 @@ function AddServiceBody({
                 items={SANDBOX_PROVIDER_OPTIONS}
                 value={provider}
                 onValueChange={(value) => {
-                  if (value !== null) setProvider(value);
+                  if (value !== null) {
+                    setError(null);
+                    setProvider(value);
+                  }
                 }}
               >
                 <SelectTrigger
@@ -371,7 +380,10 @@ function AddServiceBody({
               items={agentItems}
               value={agentId}
               onValueChange={(value) => {
-                if (value !== null) setAgentId(value);
+                if (value !== null) {
+                  setError(null);
+                  setAgentId(value);
+                }
               }}
             >
               <SelectTrigger
@@ -425,12 +437,10 @@ function ErrorLine({ message }: { message: string }): React.JSX.Element {
 
 function QuickstartView({
   quickstart,
-  label,
   onClose,
   onOpenNode,
 }: {
   quickstart: Quickstart;
-  label: string;
   onClose: () => void;
   onOpenNode: (nodeId: string) => void;
 }): React.JSX.Element {
@@ -442,7 +452,8 @@ function QuickstartView({
     <>
       <DialogHeader>
         <DialogTitle>
-          {label} {quickstart.tools === null ? "added" : "is connected"}
+          {quickstart.service.name}{" "}
+          {quickstart.tools === null ? "added" : "is connected"}
         </DialogTitle>
         <DialogDescription>
           <StatusWord tone={quickstart.agentName ? "ok" : "ended"}>

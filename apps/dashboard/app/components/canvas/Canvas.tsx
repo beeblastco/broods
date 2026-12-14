@@ -573,6 +573,7 @@ function CanvasInner({
   const emptyGuideRef = useRef<HTMLDivElement>(null);
   const [addService, setAddService] = useState<{
     kind: ServiceKind;
+    position: FlowPosition;
     agentId: string | null;
     open: boolean;
   } | null>(null);
@@ -870,7 +871,7 @@ function CanvasInner({
           (max: number, n: { id: string }) => Math.max(max, Number(n.id) || 0),
           0,
         );
-        nextId.current = maxId + 1;
+        nextId.current = Math.max(nextId.current, maxId + 1);
       }
 
       // The `fitView` prop fires on mount, before the layout has loaded.
@@ -893,7 +894,6 @@ function CanvasInner({
     } else {
       setNodes([]);
       setEdges([]);
-      nextId.current = 1;
     }
   }, [canvasLayout, resyncToken, setNodes, setEdges, fitView]);
 
@@ -1125,10 +1125,10 @@ function CanvasInner({
       label: string,
       extraData?: Partial<BaseNodeData>,
       agentIds?: readonly string[],
-      reservedId?: string,
+      reservation?: { id: string; position: FlowPosition },
     ) => {
-      const position = getFreeAddPosition();
-      const id = reservedId ?? String(nextId.current++);
+      const position = reservation?.position ?? getFreeAddPosition();
+      const id = reservation?.id ?? String(nextId.current++);
       const nodeLabel = extraData?.label ?? `${label} ${id}`;
 
       const newNode: Node = {
@@ -1371,15 +1371,18 @@ function CanvasInner({
   useShortcut("canvas.addAgent", () => canWrite && onOpenSourcePicker());
   const openAddService = useCallback(
     (kind: ServiceKind): void => {
-      const nearest = findNearestAgentNode(
-        nodesRef.current,
-        getFreeAddPosition(),
-      );
+      const position = getFreeAddPosition();
+      const nearest = findNearestAgentNode(nodesRef.current, position);
       const [agentId = null] = autoWiredAgentIds(
         nodesRef.current,
         nearest ? [nearest.id] : [],
       );
-      setAddService({ kind: kind, agentId: agentId, open: true });
+      setAddService({
+        kind: kind,
+        agentId: agentId,
+        open: true,
+        position: position,
+      });
     },
     [getFreeAddPosition],
   );
@@ -1518,6 +1521,7 @@ function CanvasInner({
   // A URL server is saved first: the save connects to it, and a refusal adds no node.
   const onAddService = useCallback(
     async (draft: ServiceDraft): Promise<AddedService> => {
+      if (!addService) throw new Error("Open the service dialog first.");
       const nodeId = String(nextId.current++);
       let tools: number | null = null;
       if (draft.kind === "mcp" && draft.mcpSource === "http") {
@@ -1547,12 +1551,12 @@ function CanvasInner({
         draft.name,
         { label: draft.name, ...serviceNodeData(draft) },
         draft.agentId ? [draft.agentId] : [],
-        nodeId,
+        { id: nodeId, position: addService.position },
       );
 
       return { nodeId: nodeId, tools: tools };
     },
-    [addNode, projectId, saveMcp, stageId],
+    [addNode, addService, projectId, saveMcp, stageId],
   );
 
   const removeNode = useCallback(
