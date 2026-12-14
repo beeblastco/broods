@@ -1994,7 +1994,7 @@ export declare const api: {
     update: FunctionReference<
       "mutation",
       "public",
-      { description?: string; name: string; projectId: Id<"projects"> },
+      { description?: string; name?: string; projectId: Id<"projects"> },
       Id<"projects">
     >;
   };
@@ -9516,6 +9516,7 @@ export declare const internal: {
         taskId: string;
         toolCallCount: number;
         totalTokens: number;
+        waiting?: boolean;
       },
       null
     >;

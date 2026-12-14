@@ -236,7 +236,7 @@ export const remove = mutation({
 export const update = mutation({
   args: {
     projectId: v.id("projects"),
-    name: v.string(),
+    name: v.optional(v.string()),
     description: v.optional(v.string()),
   },
   returns: v.id("projects"),
@@ -254,7 +254,7 @@ export const update = mutation({
       PROJECT_WRITE_REFUSAL,
     );
 
-    const trimmedName = name.trim();
+    const trimmedName = name?.trim() ?? project.name;
     if (!trimmedName) throw new Error("Project name is required.");
 
     // The project's org, not the caller's active one, so a rename never re-namespaces it.

@@ -608,7 +608,9 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             <ArrowLeft className="size-4" />
           </Button>
           <h2 className="truncate text-sm font-semibold text-foreground">
-            {nodeData?.label || (PANEL_TITLES[nodeType] ?? "Node")}
+            {(isAgent && agentConfig?.name) ||
+              nodeData?.label ||
+              (PANEL_TITLES[nodeType] ?? "Node")}
           </h2>
           {nodeData?.label && (
             <span className="shrink-0 text-xs text-muted-foreground">

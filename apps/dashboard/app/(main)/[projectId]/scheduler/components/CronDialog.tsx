@@ -222,7 +222,7 @@ export function CronDialog({
           <div className="grid gap-3 py-2">
             <div className="grid gap-1">
               <Label htmlFor="cj-name" variant="muted">
-                Name
+                Name *
               </Label>
               <Input
                 id="cj-name"
@@ -248,7 +248,7 @@ export function CronDialog({
 
             <div className="grid gap-1">
               <Label htmlFor="cj-agent" variant="muted">
-                Agent
+                Agent *
               </Label>
               {agents.length === 0 ? (
                 <p className="text-xs text-destructive">
@@ -290,7 +290,7 @@ export function CronDialog({
 
             <div className="grid gap-1">
               <Label htmlFor="cj-prompt" variant="muted">
-                Prompt
+                Prompt {(!cron || storedPrompt.trim() !== "") && "*"}
               </Label>
               <Textarea
                 id="cj-prompt"
@@ -321,7 +321,7 @@ export function CronDialog({
 
             <div className="grid gap-1">
               <Label htmlFor="cj-schedule" variant="muted">
-                Schedule expression
+                Schedule expression *
               </Label>
               <Input
                 id="cj-schedule"
@@ -370,7 +370,7 @@ export function CronDialog({
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1">
                 <Label htmlFor="cj-tz" variant="muted">
-                  Timezone
+                  Timezone *
                 </Label>
                 <Input
                   ref={timezoneRef}

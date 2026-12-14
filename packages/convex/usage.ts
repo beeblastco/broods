@@ -97,6 +97,7 @@ export const recordTaskUsage = internalMutation({
     principalChain: v.optional(v.array(principalLinkValidator)),
     conversationKey: v.string(),
     taskId: v.string(),
+    waiting: v.optional(v.boolean()),
     modelProvider: v.string(),
     modelId: v.string(),
     finishedAt: v.number(),
@@ -201,7 +202,7 @@ export const recordTaskUsage = internalMutation({
     }
 
     // A pass with no model step (/compact, a slash command) is not a run.
-    if (args.status === "failed" || args.stepCount > 0) {
+    if (!args.waiting && (args.status === "failed" || args.stepCount > 0)) {
       await foldAgentRunHour(ctx, args);
     }
 
