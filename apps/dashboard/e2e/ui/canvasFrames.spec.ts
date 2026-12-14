@@ -82,6 +82,28 @@ test("groups of one are cards, chips sit inside frames, a collapsed frame is one
   }
 });
 
+test("agent activity and network badge fit when zoomed out", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  const card = fixture.locator('[data-id="support"] [data-slot="card"]');
+  await expect(card).toContainText("0 runs");
+  await card.scrollIntoViewIfNeeded();
+  await expect.poll(() => flowScale(fixture)).toBeLessThan(0.7);
+  const [frame, header, runs, status, badge] = await Promise.all([
+    boxOf(card),
+    boxOf(card.locator('[data-slot="card-header"]')),
+    boxOf(card.locator('[data-slot="card-runs"]')),
+    boxOf(card.locator('[data-slot="card-status"]')),
+    boxOf(card.locator('[title^="Public access"]')),
+  ]);
+
+  expect(header.y + header.height).toBeLessThan(runs.y);
+  expect(runs.y + runs.height).toBeLessThanOrEqual(status.y + 0.1);
+  expect(badge.y + badge.height).toBeLessThan(frame.y + frame.height);
+});
+
 test("every card is one size, every group row another, whatever the card says", async ({
   page,
 }) => {
