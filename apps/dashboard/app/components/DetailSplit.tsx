@@ -111,8 +111,8 @@ export function DetailSplit({
         "--table-min": `${tableMinWidth}px`,
       }}
       className={cn(
-        "group/split relative flex h-full min-h-0 w-full flex-1 overflow-hidden bg-card has-[>[data-slot=resizable-handle]:active]:cursor-col-resize has-[>[data-slot=resizable-handle]:active]:**:cursor-col-resize",
-        !flush && "rounded-lg border border-border",
+        "group/split relative flex h-full min-h-0 w-full flex-1 overflow-hidden has-[>[data-slot=resizable-handle]:active]:cursor-col-resize has-[>[data-slot=resizable-handle]:active]:**:cursor-col-resize",
+        !flush && "rounded-lg border border-border bg-card",
       )}
     >
       <div

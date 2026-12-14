@@ -48,6 +48,22 @@ export function useDashboardIndex(
         },
         title: item.label,
       });
+      for (const tab of item.tabs) {
+        items.push({
+          detail: item.label,
+          group: "Go to",
+          id: `page:${item.segment}:${tab.id}`,
+          target: {
+            href: tabHref(
+              `/${projectId}${item.segment}`,
+              tab.id,
+              stageId ? `stage=${stageId}` : "",
+            ),
+            type: "navigate",
+          },
+          title: tab.label,
+        });
+      }
     }
 
     for (const node of canvas?.nodes ?? []) {

@@ -250,7 +250,7 @@ const ChatWindow = memo(function ChatWindow({
             placeholder={
               awaitingAnswer
                 ? "Answer the question above to continue"
-                : "Message..."
+                : "Message…"
             }
             disabled={composerLocked}
             onFocus={warmAgentChat}
@@ -394,7 +394,7 @@ function ThinkingIndicator({
   return (
     <div className="flex items-start gap-2">
       <AgentAvatar color={nodeColor} />
-      <div className="text-sm text-muted-foreground">Thinking...</div>
+      <div className="text-sm text-muted-foreground">Thinking…</div>
     </div>
   );
 }

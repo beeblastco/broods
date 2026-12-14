@@ -222,10 +222,7 @@ export function CronDialog({
           <div className="grid gap-3 py-2">
             <div className="grid gap-1">
               <Label htmlFor="cj-name" variant="muted">
-                Name{" "}
-                <span aria-hidden="true" className="text-destructive">
-                  *
-                </span>
+                Name
               </Label>
               <Input
                 id="cj-name"
@@ -293,10 +290,7 @@ export function CronDialog({
 
             <div className="grid gap-1">
               <Label htmlFor="cj-prompt" variant="muted">
-                Prompt{" "}
-                <span aria-hidden="true" className="text-destructive">
-                  *
-                </span>
+                Prompt
               </Label>
               <Textarea
                 id="cj-prompt"
@@ -327,10 +321,7 @@ export function CronDialog({
 
             <div className="grid gap-1">
               <Label htmlFor="cj-schedule" variant="muted">
-                Schedule expression{" "}
-                <span aria-hidden="true" className="text-destructive">
-                  *
-                </span>
+                Schedule expression
               </Label>
               <Input
                 id="cj-schedule"
@@ -379,10 +370,7 @@ export function CronDialog({
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1">
                 <Label htmlFor="cj-tz" variant="muted">
-                  Timezone{" "}
-                  <span aria-hidden="true" className="text-destructive">
-                    *
-                  </span>
+                  Timezone
                 </Label>
                 <Input
                   ref={timezoneRef}
@@ -477,7 +465,7 @@ export function CronDialog({
               className={pending ? "cursor-not-allowed" : "cursor-pointer"}
               disabled={pending}
             >
-              {pending ? "Saving..." : mode === "create" ? "Create" : "Save"}
+              {pending ? "Saving…" : mode === "create" ? "Create" : "Save"}
             </Button>
           </DialogFooter>
         </form>

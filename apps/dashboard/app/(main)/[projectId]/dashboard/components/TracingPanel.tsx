@@ -106,6 +106,7 @@ import {
   ObservabilityToolbar,
   type VolumePoint,
 } from "./ObservabilityToolbar";
+import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
@@ -129,6 +130,8 @@ interface Props {
   revealKey?: string;
   // The viewer holds "See sensitive trace content" in this stage.
   canReveal?: boolean;
+  /** Agent names by the id a run carries; a run of an unknown agent shows no name. */
+  agentNames?: ReadonlyMap<string, string>;
   agents?: readonly AgentName[];
   onAgentsWanted?: () => void;
 }
@@ -291,7 +294,7 @@ const DETAIL_FIELDS: ReadonlyArray<DetailField> = [
   { key: "model.finish_reason", label: "Finish reason", words: true },
   { key: "tool.success", label: "Succeeded", words: true },
   { key: "task.waiting_on", label: "Waiting on", words: true },
-  { key: "task.id", label: "Task id" },
+  { key: "task.id", label: "Task ID" },
   { key: "task.root_id", label: "Resumes task" },
 ];
 
@@ -571,6 +574,7 @@ interface ListRow {
 interface TaskListPaneProps {
   rail: boolean;
   rows: ListRow[];
+  agentNames: ReadonlyMap<string, string> | undefined;
   now: number;
   selectedGroup: SpanGroup | null;
   stackChoices: ReadonlyMap<string, boolean>;
@@ -599,6 +603,7 @@ interface TaskListRowProps {
   tone: StatusTone;
   taskDurationMs: number;
   cause: string | null;
+  agent: string | null;
   age: string;
   isSubagent: boolean;
   subagentNames: string;
@@ -615,6 +620,7 @@ export function TracingPanel({
   apiKey,
   revealKey,
   canReveal = false,
+  agentNames,
   agents: stageAgents,
   onAgentsWanted,
 }: Props): React.JSX.Element {
@@ -1143,6 +1149,7 @@ export function TracingPanel({
           // Never narrow while empty: the empty message needs the width.
           rail={rail && listRows.length > 0}
           rows={listRows}
+          agentNames={agentNames}
           now={now}
           selectedGroup={selectedGroup}
           stackChoices={stackChoices}
@@ -1163,12 +1170,7 @@ export function TracingPanel({
             taskWaiting
               ? "Looking for this run…"
               : entries.length === 0 || end.shownHistory === "loading"
-                ? emptyStreamMessage(
-                    end.shownHistory,
-                    error,
-                    "traces",
-                    "selected range",
-                  )
+                ? emptyStreamMessage(end.shownHistory, error, "traces")
                 : "No loaded tasks match the current filters."
           }
           end={end}
@@ -1214,6 +1216,15 @@ export function TracingPanel({
               }}
             />
           )}
+          {!selectedGroup &&
+            entries.length === 0 &&
+            end.shownHistory === "loaded" && (
+              <EmptyState
+                title="Run an agent to see its trace here."
+                detail="Replace AGENT with your agent's name."
+                command={`broods run AGENT "hello"${stageSlug ? ` --stage ${stageSlug}` : ""}`}
+              />
+            )}
         </div>
       </div>
     </div>
@@ -2675,7 +2686,7 @@ function RevealNote({
   return (
     <p
       className={cn(
-        "px-1 pt-1 text-2xs",
+        "px-1 pt-1 text-xs",
         tone === "error" ? "text-destructive" : "text-muted-foreground",
       )}
     >
@@ -3162,6 +3173,7 @@ function TaskListFold({
 function TaskListPane({
   rail,
   rows,
+  agentNames,
   now,
   selectedGroup,
   stackChoices,
@@ -3181,7 +3193,7 @@ function TaskListPane({
       data-scroll-pane
       className={cn(
         "fade-block max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
-        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
+        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-96",
       )}
     >
       <div
@@ -3238,6 +3250,11 @@ function TaskListPane({
           tone={groupTone(group, now)}
           taskDurationMs={group.taskDurationMs}
           cause={failureCause(group)}
+          agent={
+            parent === null
+              ? (agentNames?.get(group.root.agentId ?? "") ?? null)
+              : null
+          }
           age={rail ? "" : formatAge(group.root.startTimeMs, now)}
           isSubagent={parent !== null}
           subagentNames={group.subagents
@@ -3273,6 +3290,7 @@ const TaskListRow = memo(function TaskListRow({
   tone,
   taskDurationMs,
   cause,
+  agent,
   age,
   isSubagent,
   subagentNames,
@@ -3328,19 +3346,25 @@ const TaskListRow = memo(function TaskListRow({
         <span className="min-w-0 flex-1 truncate">{request}</span>
         {!rail && (
           <>
-            <span
-              className={cn(
-                "truncate",
-                cause && !waiting
-                  ? "max-w-1/3 min-w-0 text-destructive"
-                  : "shrink-0",
-                waiting
-                  ? "text-needs-input"
-                  : !cause &&
-                      "min-w-10 text-right text-muted-foreground tabular-nums",
-              )}
-            >
-              {waiting ?? cause ?? age}
+            {agent && (
+              <span className="max-w-24 shrink-0 truncate text-muted-foreground">
+                {agent}
+              </span>
+            )}
+            {(waiting ?? cause) && (
+              <span
+                className={cn(
+                  "truncate",
+                  waiting
+                    ? "shrink-0 text-needs-input"
+                    : "max-w-1/4 min-w-0 text-destructive",
+                )}
+              >
+                {waiting ?? cause}
+              </span>
+            )}
+            <span className="w-8 shrink-0 text-right text-muted-foreground tabular-nums">
+              {age}
             </span>
             <span className="w-13 shrink-0 text-right text-muted-foreground tabular-nums">
               {formatDuration(taskDurationMs)}

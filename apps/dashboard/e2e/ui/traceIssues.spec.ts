@@ -14,6 +14,10 @@ test("a live run shows its failures and retries on the row and the time axis", a
     page.getByText("2 tests failed: coupon applied twice"),
   ).toBeVisible();
   await expect(page.getByText("Retried 1×")).toBeVisible();
+  // The row names the agent; the id a run carries stays off it.
+  const row = page.locator(`#task-${TRACE_ID}`);
+  await expect(row).toContainText("support");
+  await expect(row).not.toContainText("agent-1");
   await expect(page.getByRole("button", { name: "1 failed" })).toBeVisible();
   await expect(page.getByRole("button", { name: "1 retried" })).toBeVisible();
 
@@ -61,7 +65,7 @@ test("an open span sits under the trace header and folds the task list", async (
   await answerObservabilitySocket(page, { traces: liveRun() });
   await page.goto(`/ui-gallery?tab=tracing&range=30d&trace=${TRACE_ID}`);
   const list = page.locator("[data-scroll-pane]").first();
-  await expect.poll(async () => (await list.boundingBox())?.width).toBe(320);
+  await expect.poll(async () => (await list.boundingBox())?.width).toBe(384);
 
   await page.getByRole("button", { name: "1 failed" }).click();
   const detail = page.locator('[data-slot="resizable-panel"]').nth(1);
@@ -76,7 +80,7 @@ test("an open span sits under the trace header and folds the task list", async (
   await expect.poll(async () => (await list.boundingBox())?.width).toBe(208);
 
   await page.getByRole("button", { name: "Show the task list" }).click();
-  await expect.poll(async () => (await list.boundingBox())?.width).toBe(320);
+  await expect.poll(async () => (await list.boundingBox())?.width).toBe(384);
 
   await page.getByRole("button", { name: "Close details" }).click();
   await expect(detail).toHaveCount(0);
@@ -107,6 +111,7 @@ function liveRun(): ObservabilitySpanRow[] {
       name: "agent.task",
       kind: "task",
       status: "running",
+      agentId: "agent-1",
       attributes: { "task.input": "Launch the new pricing page" },
     }),
     span("0000000000000002", {

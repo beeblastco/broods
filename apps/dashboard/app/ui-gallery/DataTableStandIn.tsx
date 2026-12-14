@@ -4,7 +4,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -115,13 +114,9 @@ export function DataTableStandIn(): React.JSX.Element {
           ))}
         </DataTableBody>
       </DataTable>
-      <DataTableFooter
-        shown={list.shown.length}
-        total={ROWS.length}
-        noun={["job", "jobs"]}
-      >
-        <span data-table-query>{list.query}</span>
-      </DataTableFooter>
+      <span data-table-query className="sr-only">
+        {list.query}
+      </span>
     </div>
   );
 }

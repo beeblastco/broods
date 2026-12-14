@@ -41,6 +41,7 @@ describe("agent.config.canvasBadges", () => {
 
     expect(badges).toEqual({
       [configs.writer]: {
+        modelId: null,
         modelKeyMissing: null,
         publicAccess: true,
         skills: ["skills/release-notes", "triage"],
@@ -49,6 +50,7 @@ describe("agent.config.canvasBadges", () => {
       },
       // Skills switched off load none, whatever the list still names.
       [configs.chat]: {
+        modelId: null,
         modelKeyMissing: null,
         publicAccess: false,
         skills: [],
@@ -56,6 +58,7 @@ describe("agent.config.canvasBadges", () => {
         voice: null,
       },
       [configs.plain]: {
+        modelId: null,
         modelKeyMissing: null,
         publicAccess: false,
         skills: [],
@@ -88,6 +91,7 @@ describe("agent.config.canvasBadges", () => {
     });
 
     expect(badges[mixed]).toEqual({
+      modelId: null,
       modelKeyMissing: null,
       publicAccess: false,
       skills: ["triage"],

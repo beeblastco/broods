@@ -119,7 +119,7 @@ function ContextMenuContent({
         <ContextMenuPrimitive.Popup
           data-slot="context-menu-content"
           className={cn(
-            "bg-popover text-popover-foreground z-50 max-h-(--available-height) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-md border p-1 shadow-md focus-visible:outline-hidden motion-pop",
+            "bg-popover text-popover-foreground z-50 max-h-(--available-height) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border p-1 shadow-md focus-visible:outline-hidden motion-pop",
             className,
           )}
           {...props}
@@ -254,7 +254,7 @@ function ContextMenuLabel({
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "text-foreground px-2 py-1.5 text-sm font-medium data-inset:pl-8 data-[variant=muted]:text-muted-foreground",
+        "text-foreground px-2 py-1.5 text-sm font-medium data-inset:pl-8 data-[variant=muted]:text-xs data-[variant=muted]:text-muted-foreground",
         className,
       )}
       {...props}
@@ -282,10 +282,7 @@ function ContextMenuShortcut({
   return (
     <span
       data-slot="context-menu-shortcut"
-      className={cn(
-        "text-muted-foreground ml-auto text-sm tracking-widest",
-        className,
-      )}
+      className={cn("text-muted-foreground ml-auto text-sm", className)}
       {...props}
     />
   );

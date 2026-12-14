@@ -58,7 +58,7 @@ export function GitPanel({
   if (status === undefined) {
     return (
       <Section title="Git">
-        <p className="text-sm text-muted-foreground">Loading...</p>
+        <p className="text-sm text-muted-foreground">Loading…</p>
       </Section>
     );
   }
@@ -173,7 +173,7 @@ function LinkedRepo({
               }
               onClick={() => void handleSave()}
             >
-              {submit.pending ? "Saving..." : "Save"}
+              {submit.pending ? "Saving…" : "Save"}
             </Button>
           )}
           <Button
@@ -283,7 +283,7 @@ function LinkRepo({
               }
               onClick={() => void handleLink()}
             >
-              {submit.pending ? "Linking..." : "Link repository"}
+              {submit.pending ? "Linking…" : "Link repository"}
             </Button>
           </div>
         )}
