@@ -150,17 +150,22 @@ export async function handleAgentConfigRoute(
       },
     );
     if (!existing) return jsonError(404, "Agent not found");
-    await ctx.runMutation(internal.agent.agents.remove, {
+    const scope = await ctx.runMutation(internal.agent.agents.remove, {
       accountId: accountId,
       agentId: agentId,
     });
     await writeAudit(ctx, {
       accountId: accountId,
+      projectId: scope?.projectId,
+      stageId: scope?.stageId,
       actor: actor,
       action: "deleted",
       resource: { kind: "agent", id: existing._id, name: existing.name },
       summary: "Agent deleted",
-      detailsJson: auditDetailsJson({ agentId: existing._id }),
+      detailsJson: auditDetailsJson({
+        agentId: existing._id,
+        managedBy: scope?.managedBy,
+      }),
     });
 
     return json({ deleted: true });

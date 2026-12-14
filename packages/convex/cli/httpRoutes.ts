@@ -35,10 +35,16 @@ import type { ProjectStageScope } from "../model/projectScope";
 import { uploadQuotaResponse, type UploadKind } from "../model/uploads";
 import { json, jsonError, methodNotAllowed } from "../model/httpJson";
 import { apiErrorBody } from "../model/apiError";
-import { ClientError } from "../model/clientError";
+import { ClientError, clientErrorData } from "../model/clientError";
 import { parseInput, skillFileDeclarations } from "../model/inputSchema";
 import { MAX_SKILL_BUNDLE_BYTES } from "../model/skillLimits";
 import { manifestHash } from "../model/manifestSnapshot";
+import {
+  stageDeployChanges,
+  type StageDeployChange,
+  type StageDeployInfo,
+} from "../model/stageDeploy";
+import { stageDeployInfoSchema } from "../model/stageDeploySchema";
 import { stageSourceProblem, type StageSource } from "../model/stageSource";
 import { stageSourceSchema } from "../model/stageSourceSchema";
 import { storeStageSync } from "../model/stageSourceStore";
@@ -73,6 +79,8 @@ export type RouteParts =
   | { kind: "userTokenSecret"; project: string; stage: string }
   | { kind: "envList"; project: string; stage: string }
   | { kind: "env"; project: string; stage: string; name: string }
+  | { kind: "handChanges"; project: string; stage: string }
+  | { kind: "deploys"; project: string; stage: string }
   | {
       kind: "resource";
       project: string;
@@ -223,6 +231,38 @@ export async function handleEnvRoute(
   }
 
   return methodNotAllowed(["GET", "DELETE", "PUT"]);
+}
+
+export async function handleDeploysRoute(
+  ctx: ActionCtx,
+  req: Request,
+  route: Extract<RouteParts, { kind: "deploys" }>,
+  auth: CliAuth,
+): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed(["GET"]);
+  const deploys = await ctx.runQuery(internal.cli.sync.deploysBySecretHash, {
+    secretHash: auth.secretHash,
+    project: route.project,
+    stage: route.stage,
+  });
+
+  return json({ deploys: deploys ?? [] });
+}
+
+export async function handleHandChangesRoute(
+  ctx: ActionCtx,
+  req: Request,
+  route: Extract<RouteParts, { kind: "handChanges" }>,
+  auth: CliAuth,
+): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed(["GET"]);
+  const result = await ctx.runQuery(internal.cli.sync.handChangesBySecretHash, {
+    secretHash: auth.secretHash,
+    project: route.project,
+    stage: route.stage,
+  });
+
+  return json(result ?? { syncedAt: null, changes: [], unchecked: null });
 }
 
 export function handleLogsRoute(req: Request): Response {
@@ -422,6 +462,27 @@ function base64ArrayBuffer(value: string): ArrayBuffer {
   return bytes.buffer as ArrayBuffer;
 }
 
+// Apply signs in as the member who pressed it; CI says so itself, a laptop says nothing.
+function deployActor(
+  auth: CliAuth,
+  deploy: StageDeployInfo,
+): {
+  origin: "cli" | "apply" | "github";
+  authId?: string;
+  deployKeyId?: Id<"deployKeys">;
+} {
+  if ("applyAuthId" in auth)
+    return { origin: "apply", authId: auth.applyAuthId };
+  const origin = deploy.ci ? "github" : "cli";
+  if ("deployKeyId" in auth && auth.deployKeyId)
+    return { origin: origin, deployKeyId: auth.deployKeyId };
+
+  return {
+    origin: origin,
+    ...("cliAuthId" in auth ? { authId: auth.cliAuthId } : {}),
+  };
+}
+
 function cliAuditActor(auth: CliAuth): {
   actorKind: "cli" | "deployKey";
   actorId: string;
@@ -557,7 +618,20 @@ async function handleManifestSync(
     rotateRuntimeKey?: boolean;
     revision?: unknown;
     source?: unknown;
+    deploy?: unknown;
   };
+  const deployInfo =
+    body.deploy === undefined
+      ? undefined
+      : stageDeployInfoSchema.safeParse(body.deploy);
+  if (deployInfo && !deployInfo.success) {
+    return jsonError(
+      400,
+      "deploy must be { title?, commitSha?, branch?, dirty?, ci? }",
+    );
+  }
+  // Apply always deploys, whatever version of the CLI its sandbox installed.
+  const deploy = deployInfo?.data ?? ("applyAuthId" in auth ? {} : undefined);
   const source =
     body.source === undefined
       ? undefined
@@ -657,7 +731,39 @@ async function handleManifestSync(
     },
   );
   const claimed: Array<Id<"_storage">> = [];
+  let recorded = false;
+  const recordDeploy = async (
+    outcome:
+      | { changes: StageDeployChange[]; manifestHash: string }
+      | { changes: StageDeployChange[]; error: string },
+  ): Promise<number | null> => {
+    if (!deploy || recorded) return null;
+    recorded = true;
+
+    return await ctx.runMutation(internal.stageDeploys.record, {
+      stageId: scope.stageId,
+      ...deployActor(auth, deploy),
+      title: deploy.title,
+      commitSha: deploy.commitSha,
+      branch: deploy.branch,
+      dirty: deploy.dirty,
+      ...outcome,
+    });
+  };
+  const readManifest = async (): Promise<CliManifest | null> =>
+    deploy
+      ? ((
+          await ctx.runQuery(internal.cli.sync.getManifestBySecretHash, {
+            secretHash: secretHash,
+            project: route.project,
+            stage: route.stage,
+          })
+        )?.manifest ?? null)
+      : null;
+  // Undefined until read: a failure before that has no earlier state to compare with.
+  let before: CliManifest | null | undefined;
   try {
+    before = await readManifest();
     // Again under the stage lock: another sync of this stage may have replaced one meanwhile.
     const replaced = await refuseUnheld();
     if (replaced) return replaced;
@@ -774,6 +880,19 @@ async function handleManifestSync(
       },
     );
 
+    // The stage is already synced: a history row that cannot be written must not fail the deploy.
+    const deployNumber = await recordDeploy({
+      changes: stageDeployChanges(
+        before?.resources ?? [],
+        refreshed?.manifest.resources ?? syncManifest.resources,
+      ),
+      manifestHash: synced.manifestHash,
+    }).catch((error: unknown): null => {
+      console.error("deploy history row not written", error);
+
+      return null;
+    });
+
     // `refreshed` carries no warnings, so the sync's are merged back in either way.
     return json({
       ...(refreshed ?? {
@@ -784,10 +903,24 @@ async function handleManifestSync(
       deployment: deployment,
       revision: scope.revision,
       manifestHash: synced.manifestHash,
+      ...(deployNumber !== null ? { deployNumber: deployNumber } : {}),
       ...(synced.sourceRevision !== null
         ? { sourceRevision: synced.sourceRevision }
         : {}),
     });
+  } catch (error) {
+    // The refusal is what the caller must see, whether or not it could be recorded.
+    // A sync that fails after its first write has changed the stage: the row says what.
+    const now = await readManifest().catch((): null => null);
+    await recordDeploy({
+      changes:
+        now && before !== undefined
+          ? stageDeployChanges(before?.resources ?? [], now.resources)
+          : [],
+      error:
+        clientErrorData(error)?.message ?? "The deploy failed on the server.",
+    }).catch((): null => null);
+    throw error;
   } finally {
     await ctx.runMutation(internal.cli.sync.finishManifestSync, {
       stageId: scope.stageId,

@@ -220,14 +220,67 @@ Syncs the `production` stage once, or the `stages.deploy` stage set with `define
 It also stores the stage's source (`broods/` text files, `package.json`, `bun.lock`); see [Stored source](../guides/deploying.md#stored-source). In GitHub Actions it records `GITHUB_SHA` with it.
 
 ```bash
-broods deploy [--prune] [--rotate-key] [--region <region>] [--stage <name>]
+broods deploy [--prune] [--overwrite] [--rotate-key] [--region <region>] [--stage <name>]
+broods deploys [--json] [--stage <name>]
 ```
 
 | Flag           | Description                                                                      |
 | -------------- | -------------------------------------------------------------------------------- |
 | `--prune`      | Delete remote resources the project no longer declares                           |
+| `--overwrite`  | Deploy even though the stage was changed by hand since the last deploy           |
 | `--rotate-key` | Mint a fresh runtime key and write it to `.env.local`. The old key stops working |
 | `--region`     | Production's region, pinned by its first deploy. Defaults to `eu-west-1`         |
+
+### Changes made by hand
+
+Before it sends anything, `deploy` asks the stage what people changed outside a sync since the last one. If there is anything, it prints the list, deploys nothing and exits with code 1, in CI too:
+
+```text
+✖ Deploy stopped: demo-app/production was changed by hand since the last deploy (3 days ago).
+
+  added     sandbox   builder   dashboard, 2 days ago
+  changed   agent     support   Ann, yesterday          code owns this: deploy puts the code's version back
+  removed   sandbox   scratch   API, yesterday          code owns this: deploy creates it again
+
+Nothing was deployed.
+  To keep a change to something code owns, copy it into broods/ first.
+  To go ahead, run the same command again with --overwrite.
+```
+
+- A change counts when an agent, sandbox or workspace was added, edited or removed through the dashboard or the API. Environment variables, an agent's own secrets and moving cards on Architecture do not count. Neither does an agent, sandbox or workspace the API made, which belongs to the account and not to a stage's code.
+- `--overwrite` deploys anyway. Code wins for what `broods/` declares. Something made by hand that the code does not declare is left alone; only `--prune` removes resources, and only ones code created.
+- The list starts again after every sync, so the next deploy passes until someone changes the stage by hand again. A stage that was never synced has nothing to compare.
+- `dev` does not check. It syncs on every save.
+- Deploy also stops when it cannot read every change: the last deploy is older than the account keeps its audit records (90 days by default), or the account wrote more than 5,000 agent, sandbox and workspace records since. `--overwrite` goes ahead.
+- The list starts at the stage's last sync of any kind, a `dev` sync or a dashboard Apply included. The copy of the repo Broods stores after a GitHub deploy does not restart it. Apply itself always goes ahead: its change is the one you just approved in the dashboard.
+- Not listed, because nothing records them against the stage: an edit made on the Architecture canvas to a sandbox or workspace that already existed, a connection drawn or removed there, and an API call made with a `broods login` token or a project key.
+
+The read is `GET /v1/account/projects/{project}/stages/{stage}/hand-changes`, and SDK callers use `BroodsSyncClient.handChanges`. The check lives in the CLI: `putManifest` itself never refuses for this.
+
+### Deploy history
+
+Every `deploy` is recorded on the stage: when, who, from where (a laptop, CI or the dashboard's Apply), the commit that was checked out, and what the deploy changed. `broods deploys` lists the last 50, newest first:
+
+```bash
+broods deploys [--json] [--stage <name>]
+```
+
+```text
+#3  failed    1 h ago     Bob     laptop  -         Add weekly digest cron
+    Cron job weekly-digest references unknown deployed agent: digest
+#2  live      3 h ago     ci-key  CI      4f70d21   Tighten triage prompt
+    changed agent triage (agent)
+#1  replaced  2 days ago  Ann     laptop  9c1e4ab+  Give support a browser sandbox
+    added sandbox browser
+```
+
+- `live` is the newest deploy that worked. A `failed` one was refused by the server and is listed with its error. A refusal late in a deploy can leave part of it applied: the failed row lists what it changed, and `broods diff` shows where the stage stands.
+- The commit, branch and its subject line come from `git` in the folder you deploy from. A `+` after the commit means there were uncommitted changes. Outside a git checkout they are left out.
+- What changed is the stage before the deploy compared with the stage after it, so a deploy that puts back something edited by hand lists that too. For a changed resource the top-level config keys that differ are named.
+- `dev` syncs are not deploys and are not listed.
+- After a deploy the CLI prints a link that opens the list on the dashboard's Architecture page. There, the history icon under the zoom buttons opens it, and picking a deploy shows the canvas as that deploy left it.
+
+The read is `GET /v1/account/projects/{project}/stages/{stage}/deploys`, SDK callers use `BroodsSyncClient.listDeploys`, and the MCP server has `list-deploys`. A sync is a deploy when its body carries `deploy`: pass it as the last argument of `putManifest`.
 
 ### Production region
 
@@ -440,7 +493,7 @@ broods github repos                      # repos the org's connected accounts le
 broods github link acme/web              # main deploys Development, or Production when the project has it
 broods github link acme/web --production-branch main --development-branch dev
 broods github unlink [--yes]
-broods github connect                    # install the Broods GitHub App on another account
+broods github connect                    # connect accounts with the Broods GitHub App, or install it
 ```
 
 | Flag                                | Description                                                                                                           |
@@ -506,7 +559,7 @@ claude mcp add broods -- broods mcp
 
 Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
-With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project.
+With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys` and `create-stage`. `create-project` makes the project with its Development stage; a name already in use returns that project. `create-stage` needs the project to exist.
 
 The server reads credentials from the environment once, at startup.
 

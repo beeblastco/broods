@@ -10,6 +10,8 @@ import { CONNECTION_TYPE_NAMES } from "./model/connections";
 import { policyDocumentValidator } from "./model/policyDocument";
 import { principalLinkValidator } from "./model/principal";
 import { SANDBOX_PROVIDERS } from "./model/sandboxProviders";
+import { STAGE_DEPLOY_ORIGINS } from "./model/stageDeploy";
+import { stageDeployChangeValidator } from "./model/stageDeployShapes";
 import { STAGE_SOURCE_ORIGINS } from "./model/stageSource";
 import { handbackValidator } from "./model/subagentResults";
 
@@ -87,6 +89,30 @@ export const stagesFields = {
   deploymentRegion: v.optional(deploymentRegionValidator),
   isDefault: v.boolean(),
   updatedAt: v.number(),
+};
+
+// One row per `broods deploy`, Apply or CI deploy of a stage; `broods dev` syncs write none.
+export const stageDeploysFields = {
+  stageId: v.id("stages"),
+  number: v.number(),
+  status: v.union(v.literal("ok"), v.literal("failed")),
+  origin: v.union(...STAGE_DEPLOY_ORIGINS.map((origin) => v.literal(origin))),
+  by: v.string(),
+  title: v.optional(v.string()),
+  commitSha: v.optional(v.string()),
+  branch: v.optional(v.string()),
+  dirty: v.optional(v.boolean()),
+  error: v.optional(v.string()),
+  changes: v.array(stageDeployChangeValidator),
+  manifestHash: v.optional(v.string()),
+  createdAt: v.number(),
+};
+
+// The canvas as a deploy left it, apart from its row so listing deploys reads no canvas.
+export const stageDeployCanvasesFields = {
+  deployId: v.id("stageDeploys"),
+  nodes: v.array(canvasNodeValidator),
+  edges: v.array(canvasEdgeValidator),
 };
 
 // Its own table so a manifest sync never invalidates subscriptions on `stages`.
@@ -776,6 +802,8 @@ export const githubSignInsFields = {
       baseUrl: v.string(),
     }),
   ),
+  /** The round trip opened the App's install page, not the sign-in page. */
+  install: v.optional(v.boolean()),
   expiresAt: v.number(),
 };
 
@@ -1522,6 +1550,14 @@ export default defineSchema({
     .index("by_linkClaimRepoId", ["linkClaim.repoId"]),
   stages: defineTable(stagesFields).index("by_projectId", ["projectId"]),
   stageSyncs: defineTable(stageSyncsFields).index("by_stageId", ["stageId"]),
+  stageDeploys: defineTable(stageDeploysFields).index("by_stageId_and_number", [
+    "stageId",
+    "number",
+  ]),
+  stageDeployCanvases: defineTable(stageDeployCanvasesFields).index(
+    "by_deployId",
+    ["deployId"],
+  ),
   stageSources: defineTable(stageSourcesFields)
     .index("by_stageId_and_revision", ["stageId", "revision"])
     .index("by_storageId", ["storageId"]),
@@ -1701,10 +1737,14 @@ export default defineSchema({
     .index("by_stageId", ["stageId"])
     .index("by_revealedByAuthId", ["revealedByAuthId"])
     .index("by_revealedByCliAuthId", ["revealedByCliAuthId"]),
-  auditEvents: defineTable(auditEventsFields).index("by_accountId_and_seq", [
-    "accountId",
-    "seq",
-  ]),
+  auditEvents: defineTable(auditEventsFields)
+    .index("by_accountId_and_seq", ["accountId", "seq"])
+    // Config changes are rare beside run events: a scan by kind never wades through those.
+    .index("by_accountId_and_resourceKind_and_seq", [
+      "accountId",
+      "resource.kind",
+      "seq",
+    ]),
   auditChainHeads: defineTable(auditChainHeadsFields).index("by_accountId", [
     "accountId",
   ]),

@@ -1,5 +1,8 @@
 "use client";
 
+import { useNow } from "@/app/hooks/useNow";
+import type { StageDeploy } from "@/app/lib/deploys";
+import { relativeTime } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
 import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
@@ -84,8 +87,15 @@ export function BaseNode({
   showSideHandles?: boolean;
 }): React.JSX.Element {
   const scale = useStore(scaleSelector);
-  const { canWrite, onRenameNode, onRenaming, renamingNodeId } =
-    useCanvasFrames();
+  const {
+    canWrite,
+    lastDeployOf,
+    onOpenDeploys,
+    onRenameNode,
+    onRenaming,
+    renamingNodeId,
+  } = useCanvasFrames();
+  const lastDeploy = lastDeployOf?.(nodeType, data.label);
   const renaming = renamingNodeId === id;
 
   const sideHandlesConnectable = useSideHandlesConnectable(nodeType);
@@ -282,6 +292,18 @@ export function BaseNode({
               ))}
             </div>
           )}
+          {lastDeploy && (
+            <button
+              type="button"
+              className="nodrag mt-1 block max-w-full cursor-pointer truncate text-2xs text-muted-foreground hover:text-foreground"
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenDeploys?.({ kind: nodeType, name: data.label });
+              }}
+            >
+              <DeployAge deploy={lastDeploy} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -383,4 +405,9 @@ function stateLine(state: WorkspaceSandboxState | undefined): string | null {
     state.kind,
     state.kind === "readonly" ? [] : state.sandboxLabels,
   );
+}
+
+// Its own component, so the clock tick redraws this line and not every card.
+function DeployAge({ deploy }: { deploy: StageDeploy }): string {
+  return `${relativeTime(deploy.createdAt, useNow())} by ${deploy.by}`;
 }

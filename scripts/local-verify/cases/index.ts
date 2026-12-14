@@ -15,6 +15,8 @@ import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
 import { edgeHeaders } from "./edge-headers.ts";
 import { githubRepo } from "./github-repo.ts";
+import { deployHistory } from "./deploy-history.ts";
+import { handChanges } from "./hand-changes.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
@@ -41,6 +43,7 @@ import { scopedAccountKey } from "./scoped-account-key.ts";
 import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
 import { stageDelete } from "./stage-delete.ts";
+import { projectCreate } from "./project-create.ts";
 import { statusReadHandback } from "./status-read-handback.ts";
 import { steerAtBoundary } from "./steer-at-boundary.ts";
 import { streamedBurst } from "./streamed-burst.ts";
@@ -101,9 +104,12 @@ export const verifyCases: readonly VerifyCase[] = [
   credentialPrefixes,
   scopedAccountKey,
   manifestSync,
+  handChanges,
+  deployHistory,
   largeSkillSync,
   stageSource,
   stageDelete,
+  projectCreate,
   applyTicket,
   observabilityTicket,
   devWatch,
