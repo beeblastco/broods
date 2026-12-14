@@ -24,6 +24,7 @@ import {
 } from "./model/ownership/project";
 import { agentsInStage, stageNameEquals } from "./model/projectScope";
 import { deploymentRegionValidator } from "./schema";
+import { deleteStageDeploys } from "./stageDeploys";
 import { deleteStageSources } from "./stageSources";
 import { LIVE_DEPLOYMENT_REGIONS } from "./cli/types";
 
@@ -312,6 +313,7 @@ export async function deleteStageContents(
     .collect();
   for (const sync of syncs) await ctx.db.delete(sync._id);
   await deleteStageSources(ctx, stageId);
+  await deleteStageDeploys(ctx, stageId);
 
   const layouts = await ctx.db
     .query("canvasLayouts")

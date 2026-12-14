@@ -1263,6 +1263,61 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /v1/account/projects:
+    post:
+      tags:
+        - Accounts
+      summary: Create a project
+      description: >-
+        Creates a project in the login's org with its Development stage. A name
+        already in use returns that project with `created: false`, the one
+        `broods dev` with that name deploys to. Authenticate with a `broods
+        login` token (`bcli_...`) of an org owner or admin. The dashboard
+        agent's lent login may call it until its conversation reads logs.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        "201":
+          description: Project created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedProject"
+        "200":
+          description: A project of that name already existed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedProject"
+        "400":
+          description: No name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Not a `bcli_` login of an org owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: A lent login whose conversation read logs (`read_only_after_logs`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /v1/account/rotate-secret:
     post:
       tags:
@@ -1682,6 +1737,181 @@ paths:
         "404":
           description: The project or stage does not exist, or has no deployment yet
 
+  /v1/account/projects/{project}/stages/{stage}/deploys:
+    get:
+      tags:
+        - Accounts
+      summary: List a stage's deploys
+      description: >-
+        The last 50 deploys of a stage, newest first. A deploy is a manifest
+        sync whose body carries a `deploy` object: `broods deploy` sends one,
+        from a laptop, from CI and from the dashboard's Apply; `broods dev`
+        does not, so its syncs are not listed. Each entry says who deployed,
+        from where, the commit, and what the deploy changed on the stage. A
+        deploy the server refused is listed as `failed` with its error; a
+        refusal late in a deploy can leave part of it applied.
+        Authenticate with the account key, a project key (`bpdk_...`) for this
+        stage, or a `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+        - name: stage
+          in: path
+          required: true
+          description: Stage name, e.g. `production`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The deploys, newest first. Empty for a stage with none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deploys]
+                properties:
+                  deploys:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        [id, number, status, origin, by, changes, createdAt]
+                      properties:
+                        id:
+                          type: string
+                        number:
+                          type: integer
+                          description: Counts up from 1 per stage
+                        status:
+                          type: string
+                          enum: [live, replaced, failed]
+                          description: "`live` is the newest deploy that worked"
+                        origin:
+                          type: string
+                          enum: [cli, apply, github]
+                          description: A laptop (`cli`), the dashboard's Apply, or GitHub Actions
+                        by:
+                          type: string
+                          description: The member's name, the project key's name, or `account key`
+                        title:
+                          type: string
+                          description: The subject of the commit that was checked out
+                        commitSha:
+                          type: string
+                        branch:
+                          type: string
+                        dirty:
+                          type: boolean
+                          description: The checkout had uncommitted changes
+                        error:
+                          type: string
+                          description: Why a `failed` deploy was refused
+                        changes:
+                          type: array
+                          items:
+                            type: object
+                            required: [change, kind, name]
+                            properties:
+                              change:
+                                type: string
+                                enum: [added, changed, removed]
+                              kind:
+                                type: string
+                              name:
+                                type: string
+                              fields:
+                                type: array
+                                description: Top-level config keys that differ, for `changed`
+                                items:
+                                  type: string
+                        createdAt:
+                          type: integer
+                          description: Milliseconds since the epoch
+        "401":
+          description: Missing token, an unknown key, or a project key for another project or stage
+        "405":
+          description: Any method but `GET`
+  /v1/account/projects/{project}/stages/{stage}/hand-changes:
+    get:
+      tags:
+        - Accounts
+      summary: List what people changed in a stage since its last sync
+      description: >-
+        The agents, sandboxes and workspaces that were added, edited or removed
+        through the dashboard or the API, not by a manifest sync, since the
+        stage last took one. `broods deploy` reads this first and stops when
+        the list is not empty, unless it runs with `--overwrite`. Environment
+        variables and canvas layout moves are not listed. Authenticate with the
+        account key, a project key (`bpdk_...`) for this stage, or a
+        `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+        - name: stage
+          in: path
+          required: true
+          description: Stage name, e.g. `production`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The changes, oldest first. Empty for a stage that never synced
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [syncedAt, changes, unchecked]
+                properties:
+                  syncedAt:
+                    type: integer
+                    nullable: true
+                    description: When the stage last took a sync, in milliseconds since the epoch
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      required: [change, kind, name, by, at]
+                      properties:
+                        change:
+                          type: string
+                          enum: [added, changed, removed]
+                        kind:
+                          type: string
+                          enum: [agent, sandbox, workspace]
+                        name:
+                          type: string
+                        by:
+                          type: string
+                          description: The person's name when recorded, else where the change came from, such as `dashboard` or `API`
+                        at:
+                          type: integer
+                          description: Milliseconds since the epoch
+                  unchecked:
+                    type: string
+                    nullable: true
+                    enum: [busy, old, null]
+                    description: >-
+                      Set when the list may miss changes. `busy`: more records
+                      since the last sync than one read covers. `old`: the last
+                      sync is older than the account keeps its audit records.
+                      `broods deploy` stops on either, unless it runs with
+                      `--overwrite`.
+        "401":
+          description: Missing token, an unknown key, or a project key for another project or stage
+        "405":
+          description: Any method but `GET`
   /v1/account/projects/{project}/stages/{stage}/user-token-secret:
     post:
       tags:
@@ -5373,6 +5603,52 @@ components:
           channel.message.sending,
         ]
 
+    CreatedProject:
+      type: object
+      required: [created, project, stageId]
+      properties:
+        created:
+          type: boolean
+          description: False when a project of that name already existed
+        project:
+          type: object
+          required:
+            [
+              id,
+              name,
+              slug,
+              empty,
+              stageCount,
+              agentCount,
+              variableCount,
+              deploymentCount,
+              fileCount,
+              updatedAt,
+            ]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            slug:
+              type: string
+            empty:
+              type: boolean
+            stageCount:
+              type: integer
+            agentCount:
+              type: integer
+            variableCount:
+              type: integer
+            deploymentCount:
+              type: integer
+            fileCount:
+              type: integer
+            updatedAt:
+              type: number
+        stageId:
+          type: [string, "null"]
+          description: The project's default (Development) stage; null only for an older project that has none
     Error:
       type: object
       required:

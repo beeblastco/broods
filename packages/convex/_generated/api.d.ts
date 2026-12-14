@@ -1476,7 +1476,7 @@ export declare const api: {
       "action",
       "public",
       { code: string; installationId?: number; state: string },
-      { projectId?: Id<"projects">; returnTo?: string }
+      { installUrl?: string; projectId?: Id<"projects">; returnTo?: string }
     >;
     inspectRepo: FunctionReference<
       "action",
@@ -2269,6 +2269,67 @@ export declare const api: {
       "public",
       { stageId: Id<"stages"> },
       Id<"stages">
+    >;
+  };
+  stageDeploys: {
+    canvas: FunctionReference<
+      "query",
+      "public",
+      { deployId: Id<"stageDeploys"> },
+      {
+        edges: Array<{
+          animated?: boolean;
+          id: string;
+          source: string;
+          target: string;
+        }>;
+        nodes: Array<{
+          data: any;
+          id: string;
+          position: { x: number; y: number };
+          type: "agent" | "sandbox" | "workspace" | "mcp" | "skill";
+        }>;
+      } | null
+    >;
+    handChanges: FunctionReference<
+      "query",
+      "public",
+      { stageId: Id<"stages"> },
+      {
+        changes: Array<{
+          at: number;
+          by: string;
+          change: "added" | "changed" | "removed";
+          kind: "agent" | "sandbox" | "workspace";
+          name: string;
+        }>;
+        syncedAt: number;
+        unchecked: null | "busy" | "old";
+      } | null
+    >;
+    list: FunctionReference<
+      "query",
+      "public",
+      { stageId: Id<"stages"> },
+      Array<{
+        branch?: string;
+        by: string;
+        changes: Array<{
+          change: "added" | "changed" | "removed";
+          fields?: Array<string>;
+          kind: string;
+          name: string;
+        }>;
+        commitSha?: string;
+        createdAt: number;
+        dirty?: boolean;
+        error?: string;
+        id: Id<"stageDeploys">;
+        number: number;
+        origin: "cli" | "apply" | "github";
+        status: "live" | "replaced" | "failed";
+        title?: string;
+      }>
     >;
   };
   stageSources: {
@@ -4483,7 +4544,11 @@ export declare const internal: {
         "mutation",
         "internal",
         { accountId: Id<"accounts">; agentId: string },
-        null
+        null | {
+          managedBy?: string;
+          projectId: Id<"projects">;
+          stageId: Id<"stages">;
+        }
       >;
       scopes: FunctionReference<
         "query",
@@ -5983,6 +6048,27 @@ export declare const internal: {
       >;
     };
     projects: {
+      createByAccount: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; name: string },
+        null | {
+          created: boolean;
+          project: {
+            agentCount: number;
+            deploymentCount: number;
+            empty: boolean;
+            fileCount: number;
+            id: Id<"projects">;
+            name: string;
+            slug: string;
+            stageCount: number;
+            updatedAt: number;
+            variableCount: number;
+          };
+          stageId: null | Id<"stages">;
+        }
+      >;
       listByAccount: FunctionReference<
         "query",
         "internal",
@@ -6147,6 +6233,30 @@ export declare const internal: {
         },
         Array<{ sandboxConfigId: Id<"sandboxConfigs"> } | { namespace: string }>
       >;
+      deploysBySecretHash: FunctionReference<
+        "query",
+        "internal",
+        { project: string; secretHash: string; stage: string },
+        null | Array<{
+          branch?: string;
+          by: string;
+          changes: Array<{
+            change: "added" | "changed" | "removed";
+            fields?: Array<string>;
+            kind: string;
+            name: string;
+          }>;
+          commitSha?: string;
+          createdAt: number;
+          dirty?: boolean;
+          error?: string;
+          id: Id<"stageDeploys">;
+          number: number;
+          origin: "cli" | "apply" | "github";
+          status: "live" | "replaced" | "failed";
+          title?: string;
+        }>
+      >;
       ensureRuntimeKeyBySecretHash: FunctionReference<
         "mutation",
         "internal",
@@ -6224,6 +6334,22 @@ export declare const internal: {
           };
           manifest: any;
           revision: number;
+        }
+      >;
+      handChangesBySecretHash: FunctionReference<
+        "query",
+        "internal",
+        { project: string; secretHash: string; stage: string },
+        null | {
+          changes: Array<{
+            at: number;
+            by: string;
+            change: "added" | "changed" | "removed";
+            kind: "agent" | "sandbox" | "workspace";
+            name: string;
+          }>;
+          syncedAt: number;
+          unchecked: null | "busy" | "old";
         }
       >;
       listEnvBySecretHash: FunctionReference<
@@ -6522,7 +6648,12 @@ export declare const internal: {
     beginFor: FunctionReference<
       "mutation",
       "internal",
-      { authId: string; orgId: Id<"orgs"> },
+      {
+        authId: string;
+        install?: boolean;
+        orgId: Id<"orgs">;
+        returnTo?: string;
+      },
       { url: string }
     >;
     cliProject: FunctionReference<
@@ -6668,7 +6799,7 @@ export declare const internal: {
         }>;
         orgId: Id<"orgs">;
       },
-      null
+      number | null
     >;
     takeSignIn: FunctionReference<
       "mutation",
@@ -6682,6 +6813,7 @@ export declare const internal: {
           private: boolean;
           projectId: Id<"projects">;
         };
+        install?: boolean;
         orgId: Id<"orgs">;
         returnTo?: string;
       }
@@ -9232,6 +9364,31 @@ export declare const internal: {
       >;
     };
   };
+  stageDeploys: {
+    record: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        authId?: string;
+        branch?: string;
+        changes: Array<{
+          change: "added" | "changed" | "removed";
+          fields?: Array<string>;
+          kind: string;
+          name: string;
+        }>;
+        commitSha?: string;
+        deployKeyId?: Id<"deployKeys">;
+        dirty?: boolean;
+        error?: string;
+        manifestHash?: string;
+        origin: "cli" | "apply" | "github";
+        stageId: Id<"stages">;
+        title?: string;
+      },
+      number
+    >;
+  };
   stageSources: {
     latestHash: FunctionReference<
       "query",
@@ -9253,6 +9410,7 @@ export declare const internal: {
           storageId?: Id<"_storage">;
         };
         stageId: Id<"stages">;
+        uploaded: boolean;
       },
       number | null
     >;

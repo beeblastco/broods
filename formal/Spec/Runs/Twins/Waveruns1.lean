@@ -331,7 +331,7 @@ private def applyScripts (args : Json) : Json :=
     phase "files",
     "if [ -f bun.lock ]; then bun install --frozen-lockfile >/dev/null; else bun install >/dev/null; fi",
     phase "install",
-    "bunx broods deploy --base-url \"$BROODS_BASE_URL\" --project \"$BROODS_PROJECT\" --stage \"$BROODS_STAGE\" --prune",
+    "bunx broods deploy --base-url \"$BROODS_BASE_URL\" --project \"$BROODS_PROJECT\" --stage \"$BROODS_STAGE\" --prune --overwrite",
     phase "deploy"]
   let result : Except String (List String) := do
     let writes ← (items (field (Twin.arg args 0) "files")).mapM fileWritesPure

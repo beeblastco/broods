@@ -251,9 +251,11 @@ describe("handleTraceRevealRequest", (): void => {
       (await handleTraceRevealRequest(request({ spanId: "short", sealed: {} })))
         .status,
     ).toBe(400);
-    expect((await handleTraceRevealRequest(request("{not json"))).status).toBe(
-      400,
-    );
+    const malformed = await handleTraceRevealRequest(request("{not json"));
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({
+      error: { message: "Invalid body" },
+    });
     expect((await handleTraceRevealRequest(request({}, "GET"))).status).toBe(
       405,
     );
