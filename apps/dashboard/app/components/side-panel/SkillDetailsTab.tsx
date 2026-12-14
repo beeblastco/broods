@@ -473,7 +473,7 @@ function JsonForm({
         <Textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
-          placeholder="# My Skill&#10;&#10;When the user asks about X, you should..."
+          placeholder="# My Skill&#10;&#10;When the user asks about X, you should…"
           className="min-h-25 resize-y font-mono"
         />
       </div>

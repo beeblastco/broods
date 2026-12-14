@@ -15,6 +15,7 @@ import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusWord } from "@/app/components/StatusDot";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -105,6 +106,10 @@ export function RolesPanel(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="Roles"
+        description="Bundles of policies you give members."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}
@@ -494,92 +499,103 @@ function RoleDialog({
             A role is a name for a set of policies. Members get one role each.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="role-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="role-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Engineer"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="role-description" variant="muted">
-              Description
-            </Label>
-            <Input
-              id="role-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Deploys to development and runs the support agents"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label variant="muted">Policies</Label>
-            {policies.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                No policies yet. Make one under{" "}
-                <PageLink href="/settings/org?tab=policies">Policies</PageLink>{" "}
-                first.
-              </p>
-            ) : (
-              <div className="grid gap-1.5">
-                {policies.map((policy) => (
-                  <label
-                    key={policy._id}
-                    className="flex cursor-pointer items-center justify-between gap-2 text-xs"
-                  >
-                    <span>
-                      {policy.name}
-                      <span className="text-muted-foreground">
-                        {" "}
-                        · {policy.scope}
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="role-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="role-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Engineer"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="role-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="role-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Deploys to development and runs the support agents"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label variant="muted">Policies</Label>
+              {policies.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No policies yet. Make one under{" "}
+                  <PageLink href="/settings/org?tab=policies">
+                    Policies
+                  </PageLink>{" "}
+                  first.
+                </p>
+              ) : (
+                <div className="grid gap-1.5">
+                  {policies.map((policy) => (
+                    <label
+                      key={policy._id}
+                      className="flex cursor-pointer items-center justify-between gap-2 text-xs"
+                    >
+                      <span>
+                        {policy.name}
+                        <span className="text-muted-foreground">
+                          {" "}
+                          · {policy.scope}
+                        </span>
                       </span>
-                    </span>
-                    <Switch
-                      checked={policyIds.includes(policy._id)}
-                      onCheckedChange={(checked) =>
-                        setPolicyIds(
-                          checked
-                            ? [...policyIds, policy._id]
-                            : policyIds.filter((id) => id !== policy._id),
-                        )
-                      }
-                      aria-label={policy.name}
-                    />
-                  </label>
-                ))}
-              </div>
+                      <Switch
+                        checked={policyIds.includes(policy._id)}
+                        onCheckedChange={(checked) =>
+                          setPolicyIds(
+                            checked
+                              ? [...policyIds, policy._id]
+                              : policyIds.filter((id) => id !== policy._id),
+                          )
+                        }
+                        aria-label={policy.name}
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
             )}
           </div>
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            onClick={submit}
-            disabled={pending || !name.trim()}
-          >
-            {pending ? "Saving…" : role ? "Save" : "Create"}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              type="submit"
+              disabled={pending || !name.trim()}
+            >
+              {pending ? "Saving…" : role ? "Save" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

@@ -85,9 +85,7 @@ export function CanvasNodeMenu({
         <>
           <ContextMenuSeparator />
           <ContextMenuGroup>
-            <ContextMenuLabel variant="muted" className="text-xs">
-              Links
-            </ContextMenuLabel>
+            <ContextMenuLabel variant="muted">Links</ContextMenuLabel>
             <div className={SCROLLING_GROUP}>
               {links.map((link) =>
                 link.kind === "make-default" ? (
@@ -138,9 +136,7 @@ export function CanvasNodeMenu({
         <>
           <ContextMenuSeparator />
           <ContextMenuGroup>
-            <ContextMenuLabel variant="muted" className="text-xs">
-              Mounts on
-            </ContextMenuLabel>
+            <ContextMenuLabel variant="muted">Mounts on</ContextMenuLabel>
             <div className={SCROLLING_GROUP}>
               {mounts.map((target) => {
                 const row =
@@ -171,7 +167,7 @@ export function CanvasNodeMenu({
         <>
           <ContextMenuSeparator />
           <ContextMenuGroup>
-            <ContextMenuLabel variant="muted" className="text-xs">
+            <ContextMenuLabel variant="muted">
               Group · {groups[0].frameLabel}
             </ContextMenuLabel>
             {groups.map((action, index) => (

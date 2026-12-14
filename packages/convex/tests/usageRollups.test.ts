@@ -4,9 +4,11 @@ import { expect, test } from "vitest";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
+  collectAgentRunHours,
   collectUsageRollups,
   collectUsageTasks,
   parseModelKeys,
+  sumRunHours,
   usageGrainForBinSeconds,
 } from "../logs";
 import schema from "../schema";
@@ -114,6 +116,92 @@ test("recordTaskUsage folds each sample into 5m, hour, and day buckets", async (
       invocations: 2,
     },
   ]);
+});
+
+test("a waiting pass bills usage and only the final outcome counts", async (): Promise<void> => {
+  const tt = t();
+  const accountId = await seedAccount(tt);
+  const scope = { accountId: accountId, endpointId: ENDPOINT_ID };
+  for (const status of ["completed", "failed"] as const) {
+    await tt.mutation(internal.usage.recordTaskUsage, {
+      ...taskUsageArgs(accountId, `${status}#waiting`, FINISHED_AT),
+      waiting: true,
+    });
+    const final = {
+      ...taskUsageArgs(accountId, `${status}#final`, FINISHED_AT + HOUR_MS),
+      status: status,
+    };
+    await tt.mutation(internal.usage.recordTaskUsage, final);
+    await tt.mutation(internal.usage.recordTaskUsage, final);
+  }
+  const rows = await tt.run(
+    async (ctx) =>
+      await collectAgentRunHours(ctx, scope, FINISHED_AT - HOUR_MS),
+  );
+  expect(sumRunHours(rows)).toEqual([
+    {
+      start: (Math.floor(FINISHED_AT / HOUR_MS) + 1) * HOUR_MS,
+      completed: 1,
+      failed: 1,
+    },
+  ]);
+  expect(
+    await tt.run(async (ctx) => await ctx.db.query("taskUsage").collect()),
+  ).toHaveLength(4);
+});
+
+test("recordTaskUsage counts finished runs per agent per hour, once per task", async () => {
+  const tt = t();
+  const accountId = await seedAccount(tt);
+  const record = async (
+    taskId: string,
+    finishedAt: number,
+    fields: {
+      agentId?: string;
+      status?: "completed" | "failed";
+      stepCount?: number;
+    } = {},
+  ): Promise<null> =>
+    await tt.mutation(internal.usage.recordTaskUsage, {
+      ...taskUsageArgs(accountId, taskId, finishedAt),
+      ...fields,
+    });
+
+  await record("task-1", FINISHED_AT);
+  await record("task-1", FINISHED_AT);
+  await record("task-2", FINISHED_AT + 60_000, { status: "failed" });
+  await record("task-3", FINISHED_AT + HOUR_MS);
+  await record("task-4", FINISHED_AT, { agentId: "agent-2" });
+  await record("compact", FINISHED_AT, { stepCount: 0 });
+  await record("old", FINISHED_AT - 25 * HOUR_MS);
+
+  const hour = Math.floor(FINISHED_AT / HOUR_MS) * HOUR_MS;
+  const endpoint = { accountId: accountId, endpointId: ENDPOINT_ID };
+  const rows = await tt.run(
+    async (ctx) => await collectAgentRunHours(ctx, endpoint, hour),
+  );
+  expect(
+    await tt.run(
+      async (ctx) =>
+        await collectAgentRunHours(ctx, endpoint, hour - 25 * HOUR_MS),
+    ),
+  ).toHaveLength(1);
+  const own = rows.filter((row) => row.agentId === "agent-1");
+
+  expect(sumRunHours(own)).toEqual([
+    { start: hour, completed: 1, failed: 1 },
+    { start: hour + HOUR_MS, completed: 1, failed: 0 },
+  ]);
+  expect(sumRunHours(rows)[0]).toEqual({
+    start: hour,
+    completed: 2,
+    failed: 1,
+  });
+  expect(
+    await tt.run(
+      async (ctx) => await collectAgentRunHours(ctx, endpoint, hour + HOUR_MS),
+    ),
+  ).toHaveLength(1);
 });
 
 test("each range reads only its own grain", async () => {

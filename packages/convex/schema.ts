@@ -1532,6 +1532,17 @@ export const usageRollupsFields = {
   updatedAt: v.number(),
 };
 
+// Finished runs per agent per hour: the canvas card's activity strip and the projects list read it.
+export const agentRunHoursFields = {
+  accountId: v.id("accounts"),
+  endpointId: v.string(),
+  agentId: v.string(),
+  bucketStart: v.number(),
+  completed: v.number(),
+  failed: v.number(),
+  lastFinishedAt: v.number(),
+};
+
 export default defineSchema({
   users: defineTable(usersFields)
     .index("by_authId", ["authId"])
@@ -1896,6 +1907,10 @@ export default defineSchema({
       "modelProvider",
       "modelId",
     ],
+  ),
+  agentRunHours: defineTable(agentRunHoursFields).index(
+    "by_accountId_endpointId_bucketStart_agentId",
+    ["accountId", "endpointId", "bucketStart", "agentId"],
   ),
   usageMeters: defineTable(usageMetersFields).index("by_accountId_and_month", [
     "accountId",

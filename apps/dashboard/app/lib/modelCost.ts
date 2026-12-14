@@ -10,6 +10,7 @@ export interface ModelUsage extends ModelRef, ModelTokenUsage {}
 
 // Four digits by default: a single run can cost a fraction of a cent.
 export function formatUsd(value: number, digits = 4): string {
+  if (value === 0 && digits === 4) return "$0.00";
   const smallest = 10 ** -digits;
   if (value > 0 && value < smallest) return `<$${smallest.toFixed(digits)}`;
 

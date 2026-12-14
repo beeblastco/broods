@@ -1,0 +1,132 @@
+"use client";
+
+import { DataTableCell, DataTableSub } from "@/app/components/DataTable";
+import { RunCount, RunStrip, type RunHour } from "@/app/components/RunStrip";
+import { StageDot } from "@/app/components/StageDot";
+import { Button } from "@/app/components/ui/button";
+import { InlineEdit } from "@/app/components/ui/inline-edit";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
+import { toErrorMessage } from "@/app/lib/errors";
+import type { Doc } from "@broods/convex/_generated/dataModel";
+import { Folder, Pencil } from "lucide-react";
+import { useState } from "react";
+
+type RowStage = Pick<Doc<"stages">, "_id" | "name" | "kind">;
+
+// One project in the projects list: the row opens the project, a stage button opens that stage.
+export function ProjectRow({
+  name,
+  description,
+  href,
+  stages,
+  runs,
+  runsSince,
+  updated,
+  canWrite,
+  onRename,
+}: {
+  name: string;
+  description?: string;
+  href: string;
+  stages: readonly RowStage[];
+  /** Undefined until the counts have loaded. */
+  runs: readonly RunHour[] | undefined;
+  runsSince: number;
+  updated: string;
+  canWrite: boolean;
+  /** Must update optimistically: the field closes before the save lands. */
+  onRename: (name: string) => Promise<unknown>;
+}): React.JSX.Element {
+  const { handlers } = useRouteIntent();
+  const [renaming, setRenaming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // The open button is a layer under the row's controls, not around them: buttons must not nest.
+  return (
+    <tr className="group render-lazy relative border-b border-border/40 transition-colors hover:bg-accent/20">
+      <DataTableCell>
+        <button
+          type="button"
+          aria-label={`Open ${name}`}
+          className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          {...handlers(href)}
+        />
+        <div className="flex min-h-6 items-center gap-2 font-medium">
+          <Folder className="size-4 shrink-0 text-muted-foreground" />
+          {renaming ? (
+            <InlineEdit
+              value={name}
+              label={`Rename ${name}`}
+              className="relative"
+              onCommit={(next) => {
+                setRenaming(false);
+                setError(null);
+                void onRename(next).catch((err: unknown) =>
+                  setError(toErrorMessage(err)),
+                );
+              }}
+              onCancel={() => setRenaming(false)}
+            />
+          ) : (
+            <span className="truncate">{name}</span>
+          )}
+          {canWrite && (
+            <span className="relative flex shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                tone="muted"
+                aria-label={`Rename ${name}`}
+                className="cursor-pointer"
+                onClick={() => setRenaming(true)}
+              >
+                <Pencil />
+              </Button>
+            </span>
+          )}
+        </div>
+        {error ? (
+          <p role="alert" className="pl-6 text-xs text-destructive">
+            {error}
+          </p>
+        ) : (
+          description && (
+            <DataTableSub className="max-w-md pl-6">{description}</DataTableSub>
+          )
+        )}
+      </DataTableCell>
+      <DataTableCell>
+        <span className="relative inline-flex flex-wrap gap-1.5">
+          {stages.map((stage) => (
+            <Button
+              key={stage._id}
+              variant="outline"
+              size="xs"
+              aria-label={`${stage.name} stage of ${name}`}
+              className="cursor-pointer"
+              {...handlers(`${href}?stage=${stage._id}`)}
+            >
+              <StageDot kind={stage.kind} />
+              {stage.name}
+            </Button>
+          ))}
+        </span>
+      </DataTableCell>
+      <DataTableCell muted className="tabular-nums">
+        {runs && (
+          <span className="flex items-center gap-2">
+            <RunStrip
+              hours={runs}
+              since={runsSince}
+              className="pointer-events-none w-24"
+            />
+            <RunCount hours={runs} />
+          </span>
+        )}
+      </DataTableCell>
+      <DataTableCell muted align="right" className="tabular-nums">
+        {updated}
+      </DataTableCell>
+    </tr>
+  );
+}

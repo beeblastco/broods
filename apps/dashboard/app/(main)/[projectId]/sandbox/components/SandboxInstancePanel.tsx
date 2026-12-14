@@ -322,7 +322,7 @@ function instanceFacts(
   snapshot: Doc<"sandboxSnapshots"> | undefined,
 ): DetailRow[] {
   const rows: DetailRow[] = [
-    { key: "external", label: "External id", value: instance.externalId },
+    { key: "external", label: "External ID", value: instance.externalId },
     {
       key: "reservation",
       label: "Reservation",

@@ -3,12 +3,16 @@ import type { Doc } from "./_generated/dataModel";
 import { internalQuery, query, type QueryCtx } from "./_generated/server";
 import { activeDeployment } from "./agent/deployments";
 import { authKit } from "./auth";
+import { getCallerActiveOrgId, listProjects } from "./dashboardReads";
 import { estimateModelTokenCost, priceLookupIds } from "./model/modelPricing";
 import { forecastAmount, monthPace } from "./model/monthForecast";
+import { getProjectStage } from "./model/ownership/stage";
 import { resolveProjectStage } from "./model/projectScope";
 import { projectEndpoints, type UsageEndpoint } from "./model/usageEndpoints";
 import { modelPricesFields } from "./schema";
 import { taskIdParts, type UsageGrain } from "./usage";
+
+const RUN_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const usageRange = v.union(
   v.literal("1h"),
@@ -35,6 +39,14 @@ const usageBucket = v.object({
   agentSandboxCpuUsec: v.number(),
   toolSandboxCpuUsec: v.number(),
 });
+
+const runHour = v.object({
+  start: v.number(),
+  completed: v.number(),
+  failed: v.number(),
+});
+
+type RunHour = Infer<typeof runHour>;
 
 const modelRef = v.object({ modelProvider: v.string(), modelId: v.string() });
 
@@ -141,6 +153,120 @@ export const fetchModelRates = query({
     }
 
     return await modelRates(ctx, args.models);
+  },
+});
+
+/** The name of each deployed agent of a stage, by the agent id its runs carry. */
+export const fetchAgentNames = query({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.optional(v.id("stages")),
+  },
+  returns: v.array(v.object({ agentId: v.string(), name: v.string() })),
+  handler: async (ctx, { projectId, stageId }) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    const stage = await getProjectStage(ctx, authUser.id, projectId, stageId);
+    if (!stage) return [];
+
+    const configs = await ctx.db
+      .query("agentConfigs")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId).eq("stageId", stage._id),
+      )
+      .collect();
+
+    return configs.flatMap((config) =>
+      config.agentId ? [{ agentId: config.agentId, name: config.name }] : [],
+    );
+  },
+});
+
+/** Finished runs per hour for each agent of a stage, for 24 hours from the hour `since`. */
+export const fetchAgentRuns = query({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.optional(v.id("stages")),
+    since: v.number(),
+  },
+  returns: v.array(
+    v.object({
+      agentConfigId: v.id("agentConfigs"),
+      agentId: v.union(v.string(), v.null()),
+      name: v.string(),
+      hours: v.array(runHour),
+      lastFinishedAt: v.union(v.number(), v.null()),
+    }),
+  ),
+  handler: async (ctx, { projectId, stageId, since }) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    const stage = await getProjectStage(ctx, authUser.id, projectId, stageId);
+    if (!stage) return [];
+
+    const configs = await ctx.db
+      .query("agentConfigs")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId).eq("stageId", stage._id),
+      )
+      .collect();
+    const deployment = await activeDeployment(ctx, projectId, stage._id);
+    const rows = deployment
+      ? await collectAgentRunHours(ctx, deployment, since)
+      : [];
+
+    return configs.map((config) => {
+      const own = rows.filter((row) => row.agentId === config.agentId);
+
+      return {
+        agentConfigId: config._id,
+        agentId: config.agentId ?? null,
+        name: config.name,
+        hours: sumRunHours(own),
+        lastFinishedAt:
+          own.length > 0
+            ? Math.max(...own.map((row) => row.lastFinishedAt))
+            : null,
+      };
+    });
+  },
+});
+
+/** Finished runs per hour for each project of the caller's organization, all stages together. */
+export const fetchProjectRuns = query({
+  args: { since: v.number() },
+  returns: v.array(
+    v.object({ projectId: v.id("projects"), hours: v.array(runHour) }),
+  ),
+  handler: async (ctx, { since }) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    const projects = await listProjects(
+      ctx,
+      await getCallerActiveOrgId(ctx, authUser.id),
+    );
+
+    return await Promise.all(
+      projects.map(async (project) => {
+        const endpoints = await projectEndpoints(ctx, authUser.id, project._id);
+        const rows = await Promise.all(
+          endpoints.map((endpoint) =>
+            collectAgentRunHours(ctx, endpoint, since),
+          ),
+        );
+
+        return { projectId: project._id, hours: sumRunHours(rows.flat()) };
+      }),
+    );
   },
 });
 
@@ -383,6 +509,39 @@ export const fetchUsageTasks = query({
     return { tasks: tasks, truncated: truncated };
   },
 });
+
+export async function collectAgentRunHours(
+  ctx: QueryCtx,
+  endpoint: UsageEndpoint,
+  since: number,
+): Promise<Doc<"agentRunHours">[]> {
+  return await ctx.db
+    .query("agentRunHours")
+    .withIndex("by_accountId_endpointId_bucketStart_agentId", (q) =>
+      q
+        .eq("accountId", endpoint.accountId)
+        .eq("endpointId", endpoint.endpointId)
+        .gte("bucketStart", since)
+        .lt("bucketStart", since + RUN_WINDOW_MS),
+    )
+    .collect();
+}
+
+export function sumRunHours(rows: Doc<"agentRunHours">[]): RunHour[] {
+  const byStart = new Map<number, RunHour>();
+  for (const row of rows) {
+    const hour = byStart.get(row.bucketStart) ?? {
+      start: row.bucketStart,
+      completed: 0,
+      failed: 0,
+    };
+    hour.completed += row.completed;
+    hour.failed += row.failed;
+    byStart.set(row.bucketStart, hour);
+  }
+
+  return [...byStart.values()].sort((a, b) => a.start - b.start);
+}
 
 export async function collectUsageRollups(
   ctx: QueryCtx,

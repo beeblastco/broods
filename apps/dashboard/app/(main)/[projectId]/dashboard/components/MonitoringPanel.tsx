@@ -343,12 +343,7 @@ export function MonitoringPanel({
                   className="h-32 text-center text-xs text-muted-foreground"
                 >
                   {entries.length === 0 || end.shownHistory === "loading"
-                    ? emptyStreamMessage(
-                        end.shownHistory,
-                        error,
-                        "logs",
-                        "selected range",
-                      )
+                    ? emptyStreamMessage(end.shownHistory, error, "logs")
                     : "No loaded logs match the current filters."}
                   {entries.length === 0 &&
                     history === "loaded" &&
@@ -382,7 +377,7 @@ export function MonitoringPanel({
 function detailRows(entry: ObservabilityLogEntry): DetailRow[] {
   const rows: DetailRow[] = [];
   if (isTraceId(entry.traceId)) {
-    rows.push({ key: "traceId", label: "Trace id", value: entry.traceId });
+    rows.push({ key: "traceId", label: "Trace ID", value: entry.traceId });
   }
   if (entry.endpointId) {
     rows.push({

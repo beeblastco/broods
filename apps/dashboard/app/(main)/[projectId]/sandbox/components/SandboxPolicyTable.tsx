@@ -6,7 +6,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -27,6 +26,10 @@ import {
 } from "./sandboxFormat";
 
 const QUERY_FIELDS = ["provider", "status"] as const;
+const EMPTY_TITLE = {
+  security: "No sandbox instances to show security policies for.",
+  networking: "No sandbox instances to show network policies for.",
+};
 
 type Instance = Doc<"sandboxInstances">;
 type Field = (typeof QUERY_FIELDS)[number];
@@ -89,12 +92,12 @@ export function SandboxPolicyTable({
   });
 
   if (instances.length === 0) {
-    return <EmptyState title="No running sandbox instances." detail={note} />;
+    return <EmptyState title={EMPTY_TITLE[dimension]} detail={note} />;
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <Toolbar className="border-b-0 px-0">
+      <Toolbar>
         <SearchInput
           value={list.query}
           onChange={list.setQuery}
@@ -102,7 +105,7 @@ export function SandboxPolicyTable({
           placeholder="Search instances"
         />
       </Toolbar>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="fade-block min-h-0 flex-1 overflow-auto">
           <DataTable>
             <DataTableHeader>
@@ -145,14 +148,8 @@ export function SandboxPolicyTable({
           {list.shown.length === 0 && (
             <EmptyState title="No instances match the current filters." />
           )}
-          <DataTableFooter
-            shown={list.shown.length}
-            total={instances.length}
-            noun={["instance", "instances"]}
-          />
         </div>
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">{note}</p>
     </div>
   );
 }

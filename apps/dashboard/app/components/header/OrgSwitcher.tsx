@@ -111,14 +111,22 @@ export function OrgSwitcher(): React.JSX.Element {
   }
 
   const label =
-    active?.name ?? (active === null ? "No organization" : "Loading...");
+    active?.name ?? (active === null ? "No organization" : "Loading…");
 
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger className="flex select-none items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-accent/80 data-popup-open:bg-accent data-popup-open:text-foreground cursor-pointer">
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="nav"
+              size="sm"
+              className="h-7 select-none cursor-pointer"
+            />
+          }
+        >
           <Building2 className="size-3.5 text-muted-foreground" />
-          <span className="max-w-40 truncate">{label}</span>
+          <span className="max-w-60 truncate">{label}</span>
           <ChevronDown className="size-3.5 text-muted-foreground" />
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -127,13 +135,11 @@ export function OrgSwitcher(): React.JSX.Element {
           className="flex max-h-[min(24rem,var(--available-height))] w-64 flex-col overflow-hidden"
         >
           <DropdownMenuGroup className="flex min-h-0 flex-1 flex-col">
-            <DropdownMenuLabel variant="muted" className="text-xs">
-              Organizations
-            </DropdownMenuLabel>
+            <DropdownMenuLabel variant="muted">Organizations</DropdownMenuLabel>
             <div className="min-h-0 flex-1 fade-block overflow-y-auto">
               {orgs === undefined ? (
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                  Loading...
+                  Loading…
                 </div>
               ) : orgs.length === 0 ? (
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">
@@ -143,14 +149,13 @@ export function OrgSwitcher(): React.JSX.Element {
                 orgs.map((org) => (
                   <DropdownMenuItem
                     key={org._id}
+                    aria-current={active?._id === org._id || undefined}
                     className="cursor-pointer"
                     onClick={() => handleSwitch(org._id)}
                   >
                     <Building2 />
-                    <span className="flex-1 truncate">{org.name}</span>
-                    {active?._id === org._id && (
-                      <Check className="size-3.5 text-muted-foreground" />
-                    )}
+                    <span className="truncate">{org.name}</span>
+                    {active?._id === org._id && <Check className="ml-auto" />}
                   </DropdownMenuItem>
                 ))
               )}
@@ -162,7 +167,7 @@ export function OrgSwitcher(): React.JSX.Element {
             onClick={() => setCreateOpen(true)}
           >
             <Plus />
-            Create organization
+            New organization
           </DropdownMenuItem>
           <DropdownMenuItem
             className="cursor-pointer"
@@ -185,69 +190,80 @@ export function OrgSwitcher(): React.JSX.Element {
               An organization has its own projects, members and plan.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-2 py-2">
-            <Label htmlFor="new-org-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="new-org-name"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Acme Inc."
-              autoComplete="off"
-              aria-invalid={createError !== null}
-              aria-describedby={createError ? createErrorId : undefined}
-            />
-            {needsPro && (
-              <div
-                className="mt-1 grid gap-1 rounded-md bg-muted px-3 py-2.5 text-xs"
-                data-testid="create-org-needs-pro"
-              >
-                <p className="font-medium text-foreground">{needsPro}</p>
-                <p className="text-muted-foreground">
-                  You can still join an org when its owner invites you.
+          <form
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreate();
+            }}
+          >
+            <div className="grid gap-2 py-2">
+              <Label htmlFor="new-org-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="new-org-name"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Acme Inc."
+                autoComplete="off"
+                aria-invalid={createError !== null}
+                aria-describedby={createError ? createErrorId : undefined}
+              />
+              {needsPro && (
+                <div
+                  className="mt-1 grid gap-1 rounded-md bg-muted px-3 py-2.5 text-xs"
+                  data-testid="create-org-needs-pro"
+                >
+                  <p className="font-medium text-foreground">{needsPro}</p>
+                  <p className="text-muted-foreground">
+                    You can still join an organization when its owner invites
+                    you.
+                  </p>
+                </div>
+              )}
+              {createError && (
+                <p
+                  id={createErrorId}
+                  role="alert"
+                  className="text-xs text-destructive"
+                >
+                  {createError}
                 </p>
-              </div>
-            )}
-            {createError && (
-              <p
-                id={createErrorId}
-                role="alert"
-                className="text-xs text-destructive"
-              >
-                {createError}
-              </p>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              className="cursor-pointer"
-              onClick={closeCreate}
-              disabled={creating}
-            >
-              Cancel
-            </Button>
-            {needsPro && hobbyOrg && (
+              )}
+            </div>
+            <DialogFooter>
               <Button
-                variant="outline"
+                type="button"
+                variant="ghost"
                 className="cursor-pointer"
-                onClick={() => {
-                  closeCreate();
-                  void openBilling(hobbyOrg._id);
-                }}
+                onClick={closeCreate}
+                disabled={creating}
               >
-                Upgrade to Pro
+                Cancel
               </Button>
-            )}
-            <Button
-              className="cursor-pointer"
-              disabled={creating || !newName.trim() || needsPro !== null}
-              onClick={handleCreate}
-            >
-              {creating ? "Creating..." : "Create"}
-            </Button>
-          </DialogFooter>
+              {needsPro && hobbyOrg && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="cursor-pointer"
+                  onClick={() => {
+                    closeCreate();
+                    void openBilling(hobbyOrg._id);
+                  }}
+                >
+                  Upgrade to Pro
+                </Button>
+              )}
+              <Button
+                className="cursor-pointer"
+                disabled={creating || !newName.trim() || needsPro !== null}
+                type="submit"
+              >
+                {creating ? "Creating…" : "Create"}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>

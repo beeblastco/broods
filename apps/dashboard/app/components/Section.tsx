@@ -15,20 +15,13 @@ export function Section({
     <section
       className={cn(
         "grid grid-cols-1 gap-4",
-        danger && "rounded-lg border border-destructive/40 p-6",
+        danger && "rounded-lg border border-border p-6",
       )}
     >
       {(title || description) && (
         <div>
           {title && (
-            <h2
-              className={cn(
-                "text-sm font-semibold",
-                danger ? "text-destructive" : "text-foreground",
-              )}
-            >
-              {title}
-            </h2>
+            <h2 className="text-sm font-semibold text-foreground">{title}</h2>
           )}
           {description && (
             <p

@@ -971,7 +971,22 @@ describe("runAgentLoop", () => {
     expect(stream.didFail()).toBe(false);
   });
 
+  it("keeps a pass open when a child result is queued for the parent", async (): Promise<void> => {
+    const writes: TaskUsageInput[] = [];
+    setStorageForTests(usageStorage(writes));
+    const stream = await startTwoStepTurn(undefined, {
+      subagentWatch: {
+        hasQueuedResults: true,
+        takeParentMessages: async () => [],
+      },
+    });
+    await stream.consumeStream();
+    expect(writes[0]?.waiting).toBe(true);
+  });
+
   it("yields at the step boundary near the deadline when the pool runs it on", async (): Promise<void> => {
+    const writes: TaskUsageInput[] = [];
+    setStorageForTests(usageStorage(writes));
     const stream = await startTwoStepTurn(undefined, {
       deadlineMs: Date.now() + 60_000,
       canYield: true,
@@ -983,6 +998,7 @@ describe("runAgentLoop", () => {
       type: "none",
     });
     expect(stream.yielded()).toBe(true);
+    expect(writes[0]?.waiting).toBe(true);
     expect(stream.didFail()).toBe(false);
     expect(stream.finalResponse()).toBeUndefined();
   });

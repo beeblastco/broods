@@ -69,8 +69,8 @@ export function CopilotTrace({
   const status = seconds
     ? `${tools > 0 ? "Worked" : "Thought"} for ${seconds}`
     : tools > 0
-      ? "Working..."
-      : "Thinking...";
+      ? "Working…"
+      : "Thinking…";
   const summary =
     tools > 0
       ? `${status} · ${tools} ${tools === 1 ? "tool" : "tools"}`

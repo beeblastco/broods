@@ -5,6 +5,7 @@ import {
   assertHandedBackOnce,
   assertStep,
   lastJsonLine,
+  pollUntil,
   runToTerminal,
   startedChildLog,
   type SubagentStartedLog,
@@ -61,6 +62,37 @@ export async function subagentResume(context: VerifyContext): Promise<void> {
     resumed.agentId === first.agentId &&
       resumed.conversationKey === first.conversationKey,
     JSON.stringify([first, resumed]),
+  );
+  const completed = await pollUntil(
+    { initialIntervalMs: 200, maxIntervalMs: 1000, timeoutMs: 10000 },
+    async (): Promise<number | null> => {
+      const data = context.convex([
+        "data",
+        "agentRunHours",
+        "--order",
+        "desc",
+        "--limit",
+        "200",
+        "--format",
+        "jsonArray",
+      ]);
+      assertStep("agentRunHours is readable", data.ok, data.output.slice(-300));
+      const rows: Array<{ agentId: string; completed: number }> = JSON.parse(
+        data.output.slice(data.output.search(/^\[/m)),
+      );
+      const count = rows.reduce(
+        (total, row): number =>
+          total + (row.agentId === agentId ? row.completed : 0),
+        0,
+      );
+
+      return count >= 2 ? count : null;
+    },
+  );
+  assertStep(
+    "two parent turns count twice across child handbacks",
+    completed === 2,
+    JSON.stringify(completed),
   );
   // The parent's history holds the code too, so only the child's own context proves it kept it.
   const prepared = lastJsonLine<ContextPreparedLog>(

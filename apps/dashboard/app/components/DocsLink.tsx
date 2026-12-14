@@ -14,7 +14,7 @@ export function DocsLink({
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-foreground underline decoration-muted-foreground/60 underline-offset-4 transition-colors hover:decoration-foreground"
+      className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-foreground underline underline-offset-2"
     >
       {children}
       <ArrowUpRight className="size-3" />
