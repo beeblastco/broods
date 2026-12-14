@@ -31,7 +31,7 @@ export type CodeService =
 
 /** The declaration a deploy reads, with the token as a stage variable, never its value. */
 export function serviceCode(service: CodeService): string {
-  const id = identifier(service.name);
+  const id = `${service.kind}_${service.name.replaceAll("-", "_")}`;
   const lines = [
     `import { ${DEFINE[service.kind]} } from "broods";`,
     "",
@@ -89,10 +89,4 @@ function fields(service: CodeService): string[] {
   }
 
   return [`  storage: { provider: "s3" },`];
-}
-
-function identifier(name: string): string {
-  return name.replace(/-+([a-z0-9])/g, (_match, char: string) =>
-    char.toUpperCase(),
-  );
 }

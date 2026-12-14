@@ -56,7 +56,6 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
           onSave={(next) =>
             update({
               projectId: projectId,
-              name: project.name,
               description: next,
             })
           }
