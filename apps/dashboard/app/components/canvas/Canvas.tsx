@@ -1540,9 +1540,7 @@ function CanvasInner({
           projectId: projectId,
           stageId: stageId,
           url: draft.url,
-          ...(draft.token
-            ? { headers: { Authorization: `Bearer ${draft.token}` } }
-            : {}),
+          token: draft.token || undefined,
         });
         tools = saved.verified ? saved.tools.length : null;
       }

@@ -45,6 +45,24 @@ export async function projectCreate(context: VerifyContext): Promise<void> {
         created.stageId !== null,
       JSON.stringify(created),
     );
+    const scope = { projectId: created.project.id, stageId: created.stageId };
+    const refused = await context.convexAsync(
+      adminRun("mcp:saveForNode", {
+        ...scope,
+        nodeId: "1",
+        nodeLabel: "offline",
+        url: "https://offline.invalid/mcp",
+        token: "fixture-token",
+      }),
+    );
+    assertStep(
+      "a failed dashboard MCP probe leaves the new stage empty",
+      !refused.ok &&
+        refused.output.includes("Could not verify the server") &&
+        JSON.stringify(asAdmin("environmentVariables:list", scope)) === "[]" &&
+        asAdmin("mcp:getByNode", { ...scope, nodeId: "1" }) == null,
+      "Expected a rejected probe with no variable or MCP server.",
+    );
     const listed = await cli.listProjects();
     assertStep(
       "list-projects shows it",

@@ -14,6 +14,7 @@ import {
 } from "../model/mcp";
 import { resolveProjectStage } from "../model/projectScope";
 import { mcpFields, paginationCursorFields } from "../schema";
+import { enabledMcpEntry, tokenEnvName } from "../model/envRefs";
 import { ClientError } from "../model/clientError";
 
 const CONNECTION_SCOPE = "mcp:connection";
@@ -71,6 +72,7 @@ export const create = internalMutation({
     sensitive: mcpFields.sensitive,
     disabled: v.optional(v.boolean()),
     enableOnAgent: v.optional(v.id("agentConfigs")),
+    token: v.optional(v.string()),
     nodeId: v.optional(v.string()),
     sourceCode: v.optional(v.string()),
   },
@@ -112,6 +114,25 @@ export const create = internalMutation({
       oauth: args.oauth,
     });
 
+    if (args.token !== undefined) {
+      const name = tokenEnvName(args.name);
+      const existing = await ctx.db
+        .query("environmentVariables")
+        .withIndex("by_stageId_and_name", (q) =>
+          q.eq("stageId", args.stageId).eq("name", name),
+        )
+        .unique();
+      if (existing)
+        throw new ClientError(
+          `${name} already exists. Choose a different server name.`,
+        );
+      await ctx.runMutation(api.environmentVariables.set, {
+        projectId: args.projectId,
+        stageId: args.stageId,
+        name: name,
+        value: args.token,
+      });
+    }
     const now = Date.now();
 
     const serverId = await ctx.db.insert("mcp", {
@@ -156,7 +177,10 @@ export const create = internalMutation({
         configId: agent._id,
         extraConfig: {
           ...agent.extraConfig,
-          mcp: { ...agent.extraConfig?.mcp, [serverId]: { enabled: true } },
+          mcp: {
+            ...agent.extraConfig?.mcp,
+            [serverId]: enabledMcpEntry(args.headers),
+          },
         },
       });
     }

@@ -54,7 +54,7 @@ test("a server that does not answer is refused under its URL, then added once it
   ).toBe(true);
 
   await dialog.getByRole("tab", { name: "Prompt for agent" }).click();
-  await expect(dialog).toContainText("broods env set SEARCH_TOKEN");
+  await expect(dialog).toContainText("Reuse the stage variable `SEARCH_TOKEN`");
   await dialog.getByRole("button", { name: "Done" }).click();
   await expect(dialog).toBeHidden();
 });

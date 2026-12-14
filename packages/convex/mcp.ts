@@ -15,6 +15,7 @@ import { storeMcpBundle, type StoredMcpBundle } from "./model/bundles";
 import {
   ACCOUNT_ENV_PLACEHOLDER_PATTERN,
   CREDENTIAL_HEADER_VALUE_PATTERN,
+  tokenEnvName,
 } from "./model/envRefs";
 import { requireActiveAccount } from "./model/activeAccount";
 import type { ApiError } from "./model/apiError";
@@ -306,6 +307,7 @@ export const saveForNode = action({
     ...scopeArgs,
     nodeLabel: v.string(),
     enableOnAgent: v.optional(v.id("agentConfigs")),
+    token: v.optional(v.string()),
     url: v.optional(v.string()),
     headers: v.optional(v.record(v.string(), v.string())),
     bundle: v.optional(v.string()),
@@ -333,12 +335,36 @@ export const saveForNode = action({
     if (args.enableOnAgent && (context.existing || !args.url || args.bundle)) {
       throw new Error("Choose an agent only when adding a new URL server.");
     }
+    const name = mcpNameFromLabel(args.nodeLabel);
+    if (args.token !== undefined) {
+      if (
+        context.existing ||
+        !args.url ||
+        args.bundle !== undefined ||
+        args.headers !== undefined
+      ) {
+        throw new Error(
+          "Provide a token only for a new URL server without custom headers.",
+        );
+      }
+      if (new URL(args.url).protocol !== "https:") {
+        throw new Error("Use an HTTPS URL when adding a token.");
+      }
+      if (
+        !/^[!-~]{1,2041}$/.test(args.token) ||
+        ACCOUNT_ENV_PLACEHOLDER_PATTERN.test(args.token)
+      ) {
+        throw new Error("Enter a token without spaces or variable references.");
+      }
+    }
     const input = await normalizeMcpInput(
       stripUndefined({
-        name: mcpNameFromLabel(args.nodeLabel),
+        name: name,
         url: args.url,
         bundle: args.bundle,
-        headers: args.headers,
+        headers: args.token
+          ? { Authorization: `Bearer \${${tokenEnvName(name)}}` }
+          : args.headers,
         description: args.description,
         disabled: args.disabled,
         runtime: args.runtime,
@@ -363,7 +389,12 @@ export const saveForNode = action({
     const connection = await resolveConnection(ctx, context, input);
     // A metadata-only edit skips the probe, so an unreachable server can still be disabled.
     const probe = touchesConnection
-      ? await probeServer(context.accountId, input.name!, connection)
+      ? await probeServer(
+          context.accountId,
+          input.name!,
+          connection,
+          args.token,
+        )
       : { verified: true, tools: [] };
     const serverId = await writeRow(ctx, context, args, input, connection);
 
@@ -456,17 +487,28 @@ async function probeServer(
   accountId: Id<"accounts">,
   name: string,
   connection: ResolvedConnection,
+  token?: string,
 ): Promise<{ verified: boolean; tools: McpTool[] }> {
-  const probeable = !Object.values(connection.headers ?? {}).some((value) =>
+  const headers = token
+    ? { Authorization: `Bearer ${token}` }
+    : connection.headers;
+  const probeable = !Object.values(headers ?? {}).some((value) =>
     ACCOUNT_ENV_PLACEHOLDER_PATTERN.test(value),
   );
   if (!probeable) return { verified: false, tools: [] };
 
-  const tools = await coreMcpListTools(accountId, {
-    probe: stripUndefined({ name: name, ...connection }),
-  });
+  try {
+    const tools = await coreMcpListTools(accountId, {
+      probe: stripUndefined({ name: name, ...connection, headers: headers }),
+    });
 
-  return { verified: true, tools: tools };
+    return { verified: true, tools: tools };
+  } catch (error) {
+    // A server can echo the Authorization header in its error.
+    if (token)
+      throw new Error("Could not verify the server. Check the URL and token.");
+    throw error;
+  }
 }
 
 async function requireServer(
@@ -546,6 +588,7 @@ async function writeRow(
     nodeLabel: string;
     sourceCode?: string;
     enableOnAgent?: Id<"agentConfigs">;
+    token?: string;
   },
   input: McpInput,
   connection: ResolvedConnection | null,
@@ -576,6 +619,7 @@ async function writeRow(
     stageId: args.stageId,
     nodeId: args.nodeId,
     enableOnAgent: args.enableOnAgent,
+    token: args.token,
     ...shared,
     name: input.name!,
   });

@@ -1,3 +1,5 @@
+import { tokenEnvName } from "@broods/convex/model/envRefs";
+
 const DEFINE: Record<CodeService["kind"], string> = {
   mcp: "defineMcp",
   sandbox: "defineSandbox",
@@ -62,15 +64,11 @@ export function servicePrompt(
   ];
   if (service.kind === "mcp" && service.hasToken) {
     steps.push(
-      `The token is not in this prompt: set it with \`broods env set ${tokenEnvName(service.name)}\`.`,
+      `Reuse the stage variable \`${tokenEnvName(service.name)}\` without changing its value.`,
     );
   }
 
   return [...steps, "", "```ts", serviceCode(service), "```"].join("\n");
-}
-
-export function tokenEnvName(name: string): string {
-  return `${name.replaceAll("-", "_").toUpperCase()}_TOKEN`;
 }
 
 function fields(service: CodeService): string[] {

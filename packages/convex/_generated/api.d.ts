@@ -1807,6 +1807,7 @@ export declare const api: {
         runtime?: "auto" | "lambda";
         sourceCode?: string;
         stageId: Id<"stages">;
+        token?: string;
         url?: string;
       },
       {
@@ -3475,6 +3476,7 @@ export declare const internal: {
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
+          token?: string;
           transport?: "http" | "hosted" | "machine";
           url?: string;
           workersCompatible?: boolean;
