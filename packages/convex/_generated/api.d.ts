@@ -1799,6 +1799,7 @@ export declare const api: {
         bundle?: string;
         description?: string;
         disabled?: boolean;
+        enableOnAgent?: Id<"agentConfigs">;
         headers?: Record<string, string>;
         nodeId: string;
         nodeLabel: string;
@@ -3457,6 +3458,7 @@ export declare const internal: {
           command?: Array<string>;
           description?: string;
           disabled?: boolean;
+          enableOnAgent?: Id<"agentConfigs">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;

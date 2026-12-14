@@ -1,5 +1,6 @@
 import { v, type Infer } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
+import { api } from "../_generated/api";
 import { internalMutation, internalQuery } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
@@ -69,6 +70,7 @@ export const create = internalMutation({
     allowedTools: v.optional(v.array(v.string())),
     sensitive: mcpFields.sensitive,
     disabled: v.optional(v.boolean()),
+    enableOnAgent: v.optional(v.id("agentConfigs")),
     nodeId: v.optional(v.string()),
     sourceCode: v.optional(v.string()),
   },
@@ -112,7 +114,7 @@ export const create = internalMutation({
 
     const now = Date.now();
 
-    return await ctx.db.insert("mcp", {
+    const serverId = await ctx.db.insert("mcp", {
       accountId: args.accountId,
       projectId: args.projectId,
       stageId: args.stageId,
@@ -137,6 +139,29 @@ export const create = internalMutation({
       createdAt: now,
       updatedAt: now,
     });
+    if (args.enableOnAgent) {
+      const agent = await ctx.db.get(args.enableOnAgent);
+      if (
+        !agent ||
+        agent.projectId !== args.projectId ||
+        agent.stageId !== args.stageId
+      ) {
+        throw new ClientError("Select an agent from this stage.");
+      }
+      if (agent.managedBy === "cli" || agent.managedBy === "api") {
+        throw new ClientError("This agent is managed outside the dashboard.");
+      }
+      // A nested mutation rolls the server back if the runtime configuration cannot be saved.
+      await ctx.runMutation(api.agent.config.update, {
+        configId: agent._id,
+        extraConfig: {
+          ...agent.extraConfig,
+          mcp: { ...agent.extraConfig?.mcp, [serverId]: { enabled: true } },
+        },
+      });
+    }
+
+    return serverId;
   },
 });
 
