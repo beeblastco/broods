@@ -295,6 +295,7 @@ export function BaseNode({
             <div className="mt-1 truncate text-2xs text-muted-foreground">
               {details.map(({ key, part }, index) => (
                 <span key={key} className={cn(index > 0 && "ml-2")}>
+                  {index > 0 && " "}
                   {part}
                 </span>
               ))}

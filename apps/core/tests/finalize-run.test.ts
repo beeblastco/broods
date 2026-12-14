@@ -121,6 +121,17 @@ it("only the first finalize sees a failed finalization", async (): Promise<void>
   expect(recorded.events).toEqual(["release", "restore"]);
 });
 
+it("records usage without counting a waiting pass as finished", async (): Promise<void> => {
+  const recorded = emptyRecorded();
+  const { finalizer, inputs } = runFinalizer(recorded);
+  inputs.openWork = async (): Promise<RunOpenWork> => ({
+    waitingOn: "approval",
+    questions: [],
+  });
+  await finalizer.finalize("completed", 0, 100);
+  expect(recorded.usage[0]?.waiting).toBe(true);
+});
+
 it("counts as finalized before its synchronous part runs", async (): Promise<void> => {
   const recorded = emptyRecorded();
   const { finalizer, inputs } = runFinalizer(recorded);

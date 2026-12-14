@@ -329,6 +329,15 @@ export class SubagentCoordinator {
     return this.launch(resolvedTasks);
   };
 
+  get hasQueuedResults(): boolean {
+    return this.outbox.some(this.deliverable);
+  }
+
+  private readonly deliverable = ({
+    completion,
+  }: QueuedParentMessage): boolean =>
+    completion.status !== "running" || this.detached.has(completion.taskId);
+
   get pendingCount(): number {
     return this.pending.size;
   }
@@ -391,13 +400,7 @@ export class SubagentCoordinator {
     // A running notice is stale once its child has finished: that child
     // resumed the parent with its result itself, even while the detach that
     // queued the notice was still writing.
-    const queued = this.outbox
-      .splice(0)
-      .filter(
-        ({ completion }): boolean =>
-          completion.status !== "running" ||
-          this.detached.has(completion.taskId),
-      );
+    const queued = this.outbox.splice(0).filter(this.deliverable);
     const messages = queued.map(({ message }): IngressUserMessage => message);
     if (messages.length === 0) return messages;
     // A large write takes several appends: a failure puts back only what none saved. An

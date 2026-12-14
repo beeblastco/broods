@@ -181,6 +181,11 @@ test("a saved display name shows in the sidebar user menu @rollout", async ({
 
   try {
     await nameInput.fill(renamed);
+    await nameInput.press("Escape");
+    await expect(nameInput).toHaveValue(before);
+    await expect(nameInput).toBeFocused();
+
+    await nameInput.fill(renamed);
     await nameInput.press("Enter");
     await expect(userMenu).toContainText(renamed);
   } finally {

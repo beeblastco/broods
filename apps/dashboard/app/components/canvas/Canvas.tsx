@@ -1522,7 +1522,15 @@ function CanvasInner({
       let tools: number | null = null;
       if (draft.kind === "mcp" && draft.mcpSource === "http") {
         if (!stageId) throw new Error("Pick a stage first.");
+        const agent: Node<{ agentConfigId?: Id<"agentConfigs"> }> | undefined =
+          nodesRef.current.find(
+            (item) => item.type === "agent" && item.id === draft.agentId,
+          );
+        if (draft.agentId && !agent?.data.agentConfigId) {
+          throw new Error("Select an agent that is still on the canvas.");
+        }
         const saved = await saveMcp({
+          enableOnAgent: agent?.data.agentConfigId,
           nodeId: nodeId,
           nodeLabel: draft.name,
           projectId: projectId,
