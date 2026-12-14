@@ -43,7 +43,7 @@ import { useRef, useState, type RefObject } from "react";
 const NO_AGENT = "none";
 
 // The form a deploy matches on, so the code and the dashboard name the same service.
-const CODE_NAME = "[a-z]([a-z0-9-]{0,30}[a-z0-9])?";
+const CODE_NAME = "[a-z]([a-z0-9\\-]{0,30}[a-z0-9])?";
 
 const COPY: Record<
   ServiceKind,

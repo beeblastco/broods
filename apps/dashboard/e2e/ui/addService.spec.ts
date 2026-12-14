@@ -15,6 +15,10 @@ test("a server that does not answer is refused under its URL, then added once it
   await open(page, "mcp");
   const dialog = page.locator(DIALOG);
   await expect(dialog.getByLabel("Name")).toBeFocused();
+  for (const name of ["My sandbox", "bad-"]) {
+    await dialog.getByLabel("Name").fill(name);
+    await expect(dialog.locator("#service-name:invalid")).toBeVisible();
+  }
   await dialog.getByLabel("Name").fill("taken");
   await dialog.getByLabel("URL").fill("https://down.example.com/mcp");
   await dialog.getByRole("button", { name: "Add server" }).click();
