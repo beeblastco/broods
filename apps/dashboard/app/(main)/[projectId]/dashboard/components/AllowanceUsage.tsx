@@ -248,7 +248,7 @@ function ResourcesTable({
           </Table>
           <Separator />
           <DailyChart budget={budget} row={picked} slices={slices} />
-          <UsageLegend series={legend} className="px-4 pb-3" />
+          <UsageLegend series={legend} className="px-3 pb-3" />
         </div>
       </div>
       {!own && (
@@ -449,7 +449,7 @@ function DailyChart({
 
   return (
     <div className="grid gap-2 p-3">
-      <div className="flex items-center justify-between gap-4 px-1 text-xs">
+      <div className="flex items-center justify-between gap-4 text-xs">
         <span className="text-foreground">{row.label} per day</span>
         <span className="tabular-nums text-muted-foreground">
           {cap === null ? used : `${used} of ${formatAmount(cap, row.unit)}`}

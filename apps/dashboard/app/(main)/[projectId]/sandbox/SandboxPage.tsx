@@ -42,15 +42,10 @@ export function SandboxPage(): React.JSX.Element {
     machines === undefined ||
     snapshots === undefined ||
     account === undefined;
-  const flush = view === "instances" && !loading && Boolean(account);
+  const flush = !loading && Boolean(account);
 
   return (
-    <div
-      className={cn(
-        "flex h-full min-w-0 flex-col",
-        flush ? "overflow-hidden" : "overflow-auto",
-      )}
-    >
+    <div className="flex h-full min-w-0 flex-col overflow-auto">
       <h1 className="sr-only">{tab.label}</h1>
       <div
         className={cn(
@@ -59,7 +54,7 @@ export function SandboxPage(): React.JSX.Element {
         )}
       >
         {loading ? (
-          <p className="text-xs text-muted-foreground">Loading...</p>
+          <p className="text-xs text-muted-foreground">Loading…</p>
         ) : !account ? (
           <div className="rounded-lg border border-border bg-card px-4 py-8 text-center">
             <p className="text-xs text-muted-foreground">

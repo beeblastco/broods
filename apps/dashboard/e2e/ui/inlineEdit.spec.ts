@@ -342,6 +342,7 @@ test.describe("links on the shared handlers", () => {
 });
 
 async function pressAndHold(page: Page, target: Locator): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
   const box = await target.boundingBox();
   if (!box) throw new Error("The target has no box.");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

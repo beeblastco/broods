@@ -9,7 +9,10 @@ import {
   CanvasSaveStatus,
   type CanvasSaveState,
 } from "@/app/components/canvas/CanvasSaveStatus";
-import { CanvasFramesProvider } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  AgentRunsProvider,
+  CanvasFramesProvider,
+} from "@/app/components/canvas/CanvasFramesContext";
 import {
   CanvasNodeMenu,
   type CanvasNodeMenuEntries,
@@ -36,7 +39,9 @@ import { useProposedNodes } from "@/app/components/copilot/CopilotProvider";
 import { DockApplyBar } from "@/app/components/copilot/DockApplyBar";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
 import { useLatestRef } from "@/app/hooks/useLatestRef";
+import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { useRunWindow } from "@/app/hooks/useRunWindow";
 import { InfraAnalysisProvider } from "@/app/components/canvas/InfraAnalysisContext";
 import { MountEdge } from "@/app/components/canvas/MountEdge";
 import {
@@ -257,6 +262,8 @@ type StageData = {
   agentBadges:
     | FunctionReturnType<typeof api.agent.config.canvasBadges>
     | undefined;
+  agentRuns: FunctionReturnType<typeof api.logs.fetchAgentRuns> | undefined;
+  runsSince: number;
   canvasLayout: FunctionReturnType<typeof api.canvas.getByProject> | undefined;
   mcpServers: FunctionReturnType<typeof api.mcp.listByStage> | undefined;
   machineConnections:
@@ -272,6 +279,11 @@ export function Canvas({
   const { stageId, stageArgs } = useStage();
   const canvasLayout = useQuery(api.canvas.getByProject, stageArgs);
   const agentBadges = useQuery(api.agent.config.canvasBadges, stageArgs);
+  const runsSince = useRunWindow();
+  const agentRuns = useOptionalQuery(
+    api.logs.fetchAgentRuns,
+    stageArgs === "skip" ? "skip" : { ...stageArgs, since: runsSince },
+  );
   const mcpServers = useQuery(api.mcp.listByStage, stageArgs);
   const machineConnections = useQuery(
     api.sandbox.machines.listForActiveOrg,
@@ -286,6 +298,8 @@ export function Canvas({
         key={`${projectId}:${stageId ?? "loading"}`}
         projectId={projectId}
         agentBadges={stageId ? agentBadges : undefined}
+        agentRuns={stageId ? agentRuns : undefined}
+        runsSince={runsSince}
         canvasLayout={stageId ? canvasLayout : undefined}
         mcpServers={stageId ? mcpServers : undefined}
         machineConnections={stageId ? machineConnections : undefined}
@@ -495,12 +509,23 @@ function findNearestAgentNode(
 function CanvasInner({
   projectId,
   agentBadges,
+  agentRuns,
+  runsSince,
   canvasLayout,
   mcpServers,
   machineConnections,
 }: {
   projectId: Id<"projects">;
 } & StageData): React.JSX.Element {
+  const runsContext = useMemo(
+    () => ({
+      byAgent: new Map(
+        (agentRuns ?? []).map((runs) => [runs.agentConfigId, runs]),
+      ),
+      since: runsSince,
+    }),
+    [agentRuns, runsSince],
+  );
   const { stageId } = useStage();
   const mcpServersByNode = useMemo(
     () => serversByNode(mcpServers ?? []),
@@ -1774,7 +1799,9 @@ function CanvasInner({
               onContextMenu={onContextMenu}
             >
               <CanvasFramesProvider value={framesContext}>
-                {flow}
+                <AgentRunsProvider value={runsContext}>
+                  {flow}
+                </AgentRunsProvider>
               </CanvasFramesProvider>
             </ContextMenuTrigger>
             {canWrite && nodeMenu && (
@@ -1794,7 +1821,7 @@ function CanvasInner({
             {canWrite && !nodeMenu && frameMenu && (
               <ContextMenuContent className="w-56">
                 <ContextMenuGroup>
-                  <ContextMenuLabel variant="muted" className="text-xs">
+                  <ContextMenuLabel variant="muted">
                     {frameMenu.label}
                   </ContextMenuLabel>
                   <ContextMenuItem
@@ -1810,7 +1837,7 @@ function CanvasInner({
             {canWrite && !nodeMenu && !frameMenu && (
               <ContextMenuContent className="w-48">
                 <ContextMenuGroup>
-                  <ContextMenuLabel variant="muted" className="text-xs">
+                  <ContextMenuLabel variant="muted">
                     Add service
                   </ContextMenuLabel>
                 </ContextMenuGroup>
@@ -1859,7 +1886,7 @@ function CanvasInner({
           )}
           {isEmpty && !canWrite && !pastShown && (
             <p className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-xs text-muted-foreground">
-              No services yet. An org admin can add one.
+              No services yet. An organization admin can add one.
             </p>
           )}
         </div>
@@ -1871,7 +1898,14 @@ function CanvasInner({
                 node={node}
                 closing={selectedNode === null}
                 selectedAt={selectedAt}
-                onClose={onPaneClick}
+                onClose={() => {
+                  const closed = document.querySelector<HTMLElement>(
+                    `.react-flow__node[data-id="${CSS.escape(selectedNode?.id ?? "")}"]`,
+                  );
+                  onPaneClick();
+                  // React Flow blurs a node on Escape; focus it once that has run.
+                  setTimeout(() => closed?.focus());
+                }}
                 onRequestDelete={requestNodeDelete}
                 onUpdateNodeLabel={updateNodeLabel}
                 onUpdateNodeData={updateNodeData}

@@ -199,16 +199,17 @@ export function CreateProjectDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md" initialFocus={nameInput}>
         <DialogHeader>
-          <DialogTitle>Create project</DialogTitle>
+          <DialogTitle>New project</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <form
+          className="grid gap-4"
           onSubmit={(e) => {
             e.preventDefault();
             void handleCreate();
           }}
         >
-          <div className="grid gap-3 py-4">
+          <div className="grid gap-3 py-2">
             {github?.configured && (
               <Tabs
                 value={source}
@@ -246,17 +247,19 @@ export function CreateProjectDialog({
                 }}
               />
             )}
-            <Label htmlFor="create-project-name">
-              {source === "new" ? "Project and repo name" : "Project name"}
-            </Label>
-            <Input
-              ref={nameInput}
-              id="create-project-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              // A retry reuses the project already made under this name.
-              disabled={createdId !== null}
-            />
+            <div className="grid gap-1">
+              <Label htmlFor="create-project-name" variant="muted">
+                {source === "new" ? "Project and repo name" : "Project name"}
+              </Label>
+              <Input
+                ref={nameInput}
+                id="create-project-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                // A retry reuses the project already made under this name.
+                disabled={createdId !== null}
+              />
+            </div>
             {source === "new" && github && (
               <NewRepoFields
                 owners={owners}
@@ -290,7 +293,7 @@ export function CreateProjectDialog({
               disabled={!ready || isCreating}
             >
               {isCreating
-                ? "Creating..."
+                ? "Creating…"
                 : source === "new"
                   ? "Create on GitHub"
                   : "Create"}
@@ -329,28 +332,32 @@ function NewRepoFields({
 
   return (
     <>
-      <Label htmlFor="create-project-owner">GitHub owner</Label>
-      <Select
-        items={owners.map((login) => ({ value: login, label: login }))}
-        value={owner}
-        onValueChange={(next) => {
-          if (next !== null) onOwnerChange(next);
-        }}
-      >
-        <SelectTrigger
-          id="create-project-owner"
-          className="w-full cursor-pointer"
+      <div className="grid gap-1">
+        <Label htmlFor="create-project-owner" variant="muted">
+          GitHub owner
+        </Label>
+        <Select
+          items={owners.map((login) => ({ value: login, label: login }))}
+          value={owner}
+          onValueChange={(next) => {
+            if (next !== null) onOwnerChange(next);
+          }}
         >
-          <SelectValue placeholder="Pick an account" />
-        </SelectTrigger>
-        <SelectContent>
-          {owners.map((login) => (
-            <SelectItem key={login} value={login} className="cursor-pointer">
-              {login}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+          <SelectTrigger
+            id="create-project-owner"
+            className="w-full cursor-pointer"
+          >
+            <SelectValue placeholder="Pick an account" />
+          </SelectTrigger>
+          <SelectContent>
+            {owners.map((login) => (
+              <SelectItem key={login} value={login} className="cursor-pointer">
+                {login}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       <div className="flex items-center gap-2">
         <Switch
           id="create-project-private"

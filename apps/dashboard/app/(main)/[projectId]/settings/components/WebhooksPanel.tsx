@@ -5,7 +5,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -17,6 +16,7 @@ import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SecretInput } from "@/app/components/SecretInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -193,15 +193,12 @@ export function WebhooksPanel({
   }
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-sm font-semibold">Webhooks</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Outbound events delivered to your services. Webhooks defined in the
-          SDK read their URL and secret from environment variables.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Webhooks"
+        description="Outbound events delivered to your services. Webhooks defined in the SDK read their URL and secret from environment variables."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -354,14 +351,12 @@ export function WebhooksPanel({
                   ? "No webhooks configured."
                   : "No webhooks match the search."
               }
+              detail={
+                rows.length === 0 && "Send an agent's events to a URL you run."
+              }
             />
           )
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={rows.length}
-          noun={["webhook", "webhooks"]}
-        />
       </div>
       {/* The pill flips optimistically and snaps back on rejection; this says why. */}
       {toggleError && (
@@ -496,10 +491,7 @@ function AddWebhookDialog({
               variant="muted"
               className="text-xs"
             >
-              Webhook URL{" "}
-              <span aria-hidden="true" className="text-destructive">
-                *
-              </span>
+              Webhook URL
             </Label>
             <Input
               id={`${fieldId}-url`}
@@ -516,10 +508,7 @@ function AddWebhookDialog({
               variant="muted"
               className="text-xs"
             >
-              Signing secret{" "}
-              <span aria-hidden="true" className="text-destructive">
-                *
-              </span>
+              Signing secret
             </Label>
             <SecretInput
               id={`${fieldId}-secret`}

@@ -336,7 +336,7 @@ export function McpTab({
             disabled={isSaving || isFormatting}
             onClick={handleSave}
           >
-            {isSaving ? "Verifying…" : "Save Server"}
+            {isSaving ? "Verifying…" : "Save server"}
           </Button>
         )}
         <SavedBadge state={saveState} />

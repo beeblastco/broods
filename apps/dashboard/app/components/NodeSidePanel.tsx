@@ -247,7 +247,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     setSyncedNameSource(nameSource);
     if (isAgent && agentConfig) {
       setEditName(agentConfig.name);
-    } else if (!isAgent && nodeData) {
+    } else if (nodeData) {
       setEditName(nodeData.label);
     }
   }
@@ -596,7 +596,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   return (
     <div className="flex h-full w-full flex-col border-l border-border bg-card">
       <div className="flex items-center justify-between px-4 py-3">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <Button
             variant="ghost"
             size="icon-xs"
@@ -607,9 +607,16 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           >
             <ArrowLeft className="size-4" />
           </Button>
-          <h2 className="text-sm font-semibold text-foreground">
-            {PANEL_TITLES[nodeType] ?? "Node"}
+          <h2 className="truncate text-sm font-semibold text-foreground">
+            {(isAgent && agentConfig?.name) ||
+              nodeData?.label ||
+              (PANEL_TITLES[nodeType] ?? "Node")}
           </h2>
+          {nodeData?.label && (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {PANEL_TITLES[nodeType]}
+            </span>
+          )}
           {codeOwner && <CodeManagedLock owner={codeOwner} />}
           {isMachine && nodeData ? (
             <MachineStatus
@@ -670,7 +677,10 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             ref={tabRowRef}
             className="-mb-0.5 shrink-0 overflow-x-auto pb-0.5"
           >
-            <TabsList variant="line" className="w-full min-w-max px-4 pt-2">
+            <TabsList
+              variant="line"
+              className="w-full min-w-max justify-start px-2 pt-2"
+            >
               {visibleTabs.map((tab) => (
                 <TabsTrigger
                   key={tab.value}
@@ -685,102 +695,105 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             </TabsList>
           </div>
 
+          {/* Scroller inside: a panel with fade-block's endless animation never leaves. */}
           <TabsContent
             value="details"
-            className="flex flex-col fade-block overflow-y-auto"
+            className="flex flex-col overflow-hidden"
             render={<fieldset disabled={!canWrite} />}
           >
-            {isAgent ? (
-              <DetailsTab
-                key={agentConfigId ?? "agent-details"}
-                agentConfig={agentConfig}
-                locked={isCodeManaged}
-                projectId={projectId}
-                stageId={stageId}
-                activeDeployment={activeDeployment}
-                deploymentApiKey={deploymentApiKey}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                onUpdateOutputFormat={handleUpdateOutputFormat}
-                onGenerateKey={handleGenerateKey}
-                isSavingKey={isSavingKey}
-                selectedProvider={selectedProvider}
-                modelKeyMissing={
-                  agentConfigId
-                    ? agentBadges?.[agentConfigId]?.modelKeyMissing
-                    : undefined
-                }
-                onSaveModelSettings={handleSaveModelSettings}
-                onUpdateToolConfig={handleUpdateToolConfig}
-                onUpdateChannelConfig={handleUpdateChannelConfig}
-                onUpdateModelReasoning={handleUpdateModelReasoning}
-                onUpdatePublicAccess={(enabled) =>
-                  handleUpdateExtraEntry("publicAccess", enabled)
-                }
-                onUpdateBrowser={(enabled) =>
-                  handleUpdateExtraEntry(
-                    "browser",
-                    enabled ? { enabled: true } : undefined,
-                  )
-                }
-              />
-            ) : isMcp && node ? (
-              <McpDetailsTab
-                locked={isCodeManaged}
-                projectId={projectId}
-                stageId={stageId}
-                nodeId={node.id}
-                nodeLabel={editName || nodeData.label}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                nameChanged={!!nameChanged}
-                isSavingName={isSaving}
-              />
-            ) : isWorkspace && node ? (
-              <WorkspaceResourceDetailsTab
-                key={node.id}
-                data={nodeData}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                managedByCode={isCodeManaged}
-                onUpdateNodeData={(patch): void =>
-                  onUpdateNodeData(node.id, patch)
-                }
-              />
-            ) : isSandbox && node ? (
-              <SandboxResourceDetailsTab
-                key={node.id}
-                data={nodeData}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                managedByCode={isCodeManaged}
-                onUpdateNodeData={(patch): void =>
-                  onUpdateNodeData(node.id, patch)
-                }
-              />
-            ) : isSkill && node ? (
-              <SkillDetailsTab
-                key={node.id}
-                nodeId={node.id}
-                nodeConfig={nodeData?.config}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                onUpdateNodeConfig={(patch): void =>
-                  onUpdateNodeData(node.id, {
-                    config: { ...nodeData?.config, ...patch },
-                  })
-                }
-                onUpdateSkillPath={(p): void => {
-                  setEditName(p);
-                  onUpdateNodeLabel(node.id, p);
-                }}
-              />
-            ) : null}
+            <div className="flex min-h-0 flex-1 flex-col fade-block overflow-y-auto">
+              {isAgent ? (
+                <DetailsTab
+                  key={agentConfigId ?? "agent-details"}
+                  agentConfig={agentConfig}
+                  locked={isCodeManaged}
+                  projectId={projectId}
+                  stageId={stageId}
+                  activeDeployment={activeDeployment}
+                  deploymentApiKey={deploymentApiKey}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  onUpdateOutputFormat={handleUpdateOutputFormat}
+                  onGenerateKey={handleGenerateKey}
+                  isSavingKey={isSavingKey}
+                  selectedProvider={selectedProvider}
+                  modelKeyMissing={
+                    agentConfigId
+                      ? agentBadges?.[agentConfigId]?.modelKeyMissing
+                      : undefined
+                  }
+                  onSaveModelSettings={handleSaveModelSettings}
+                  onUpdateToolConfig={handleUpdateToolConfig}
+                  onUpdateChannelConfig={handleUpdateChannelConfig}
+                  onUpdateModelReasoning={handleUpdateModelReasoning}
+                  onUpdatePublicAccess={(enabled) =>
+                    handleUpdateExtraEntry("publicAccess", enabled)
+                  }
+                  onUpdateBrowser={(enabled) =>
+                    handleUpdateExtraEntry(
+                      "browser",
+                      enabled ? { enabled: true } : undefined,
+                    )
+                  }
+                />
+              ) : isMcp && node ? (
+                <McpDetailsTab
+                  locked={isCodeManaged}
+                  projectId={projectId}
+                  stageId={stageId}
+                  nodeId={node.id}
+                  nodeLabel={editName || nodeData.label}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  nameChanged={!!nameChanged}
+                  isSavingName={isSaving}
+                />
+              ) : isWorkspace && node ? (
+                <WorkspaceResourceDetailsTab
+                  key={node.id}
+                  data={nodeData}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  managedByCode={isCodeManaged}
+                  onUpdateNodeData={(patch): void =>
+                    onUpdateNodeData(node.id, patch)
+                  }
+                />
+              ) : isSandbox && node ? (
+                <SandboxResourceDetailsTab
+                  key={node.id}
+                  data={nodeData}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  managedByCode={isCodeManaged}
+                  onUpdateNodeData={(patch): void =>
+                    onUpdateNodeData(node.id, patch)
+                  }
+                />
+              ) : isSkill && node ? (
+                <SkillDetailsTab
+                  key={node.id}
+                  nodeId={node.id}
+                  nodeConfig={nodeData?.config}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  onUpdateNodeConfig={(patch): void =>
+                    onUpdateNodeData(node.id, {
+                      config: { ...nodeData?.config, ...patch },
+                    })
+                  }
+                  onUpdateSkillPath={(p): void => {
+                    setEditName(p);
+                    onUpdateNodeLabel(node.id, p);
+                  }}
+                />
+              ) : null}
+            </div>
           </TabsContent>
 
           {isWorkspace && node && (
@@ -911,15 +924,17 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           {canWrite && (
             <TabsContent
               value="settings"
-              className="flex flex-col fade-block overflow-y-auto"
+              className="flex flex-col overflow-hidden"
             >
-              <SettingsTab
-                nodeType={nodeType}
-                onDelete={() => node && onRequestDelete(node.id)}
-                managedByCode={isCodeManaged}
-                codeOwner={codeOwner}
-                deleteLocked={isCodeManaged || isOwnershipLoading}
-              />
+              <div className="flex min-h-0 flex-1 flex-col fade-block overflow-y-auto">
+                <SettingsTab
+                  nodeType={nodeType}
+                  onDelete={() => node && onRequestDelete(node.id)}
+                  managedByCode={isCodeManaged}
+                  codeOwner={codeOwner}
+                  deleteLocked={isCodeManaged || isOwnershipLoading}
+                />
+              </div>
             </TabsContent>
           )}
         </Tabs>

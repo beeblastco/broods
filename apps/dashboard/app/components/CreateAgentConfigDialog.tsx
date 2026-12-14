@@ -131,24 +131,22 @@ export function CreateAgentConfigDialog({
     >
       <DialogContent className="sm:max-w-md" initialFocus={nameInput}>
         <DialogHeader>
-          <DialogTitle>Create agent config</DialogTitle>
+          <DialogTitle>New agent config</DialogTitle>
           <DialogDescription>
             Configure a new AI agent for your project.
           </DialogDescription>
         </DialogHeader>
         <form
+          className="grid gap-4"
           onSubmit={(event) => {
             event.preventDefault();
             void handleCreate();
           }}
         >
-          <div className="grid gap-4 py-4">
-            <div className="grid gap-2">
-              <Label htmlFor="agent-name">
-                Name{" "}
-                <span aria-hidden="true" className="text-destructive">
-                  *
-                </span>
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="agent-name" variant="muted">
+                Name
               </Label>
               <Input
                 ref={nameInput}
@@ -160,8 +158,10 @@ export function CreateAgentConfigDialog({
                 placeholder="My Agent"
               />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="agent-provider">Provider</Label>
+            <div className="grid gap-1">
+              <Label htmlFor="agent-provider" variant="muted">
+                Provider
+              </Label>
               <Select
                 items={providerOptions}
                 value={provider}
@@ -192,12 +192,9 @@ export function CreateAgentConfigDialog({
                 )}
               </p>
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="agent-model">
-                Model ID{" "}
-                <span aria-hidden="true" className="text-destructive">
-                  *
-                </span>
+            <div className="grid gap-1">
+              <Label htmlFor="agent-model" variant="muted">
+                Model ID
               </Label>
               <Input
                 id="agent-model"
@@ -215,12 +212,9 @@ export function CreateAgentConfigDialog({
               />
             </div>
             {provider === "custom" && (
-              <div className="grid gap-2">
-                <Label htmlFor="agent-base-url">
-                  Base URL{" "}
-                  <span aria-hidden="true" className="text-destructive">
-                    *
-                  </span>
+              <div className="grid gap-1">
+                <Label htmlFor="agent-base-url" variant="muted">
+                  Base URL
                 </Label>
                 <Input
                   id="agent-base-url"
@@ -236,8 +230,10 @@ export function CreateAgentConfigDialog({
               Agents are private by default. Enable public access later in the
               Details tab when you are ready to deploy.
             </p>
-            <div className="grid gap-2">
-              <Label htmlFor="agent-description">Description (optional)</Label>
+            <div className="grid gap-1">
+              <Label htmlFor="agent-description" variant="muted">
+                Description (optional)
+              </Label>
               <Input
                 id="agent-description"
                 value={description}
@@ -245,13 +241,15 @@ export function CreateAgentConfigDialog({
                 placeholder="What does this agent do?"
               />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="agent-prompt">System prompt (optional)</Label>
+            <div className="grid gap-1">
+              <Label htmlFor="agent-prompt" variant="muted">
+                System prompt (optional)
+              </Label>
               <Input
                 id="agent-prompt"
                 value={systemPrompt}
                 onChange={(event) => setSystemPrompt(event.target.value)}
-                placeholder="You are a helpful assistant..."
+                placeholder="You are a helpful assistant…"
               />
             </div>
             {error ? (
@@ -277,7 +275,7 @@ export function CreateAgentConfigDialog({
                 !stageId || pending ? "cursor-not-allowed" : "cursor-pointer"
               }
             >
-              {pending ? "Creating..." : "Create"}
+              {pending ? "Creating…" : "Create"}
             </Button>
           </DialogFooter>
         </form>

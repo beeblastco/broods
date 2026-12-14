@@ -2,6 +2,7 @@
 
 import { lazyComponent } from "@/app/components/LazyComponent";
 import { useEverTrue } from "@/app/hooks/useEverTrue";
+import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { usePermissions } from "@/app/hooks/usePermissions";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
@@ -64,8 +65,22 @@ function TracingTab({
   stageId: Id<"stages"> | undefined;
 }): React.JSX.Element {
   const { can } = usePermissions(projectId, stageId);
+  const agents = useOptionalQuery(
+    api.logs.fetchAgentNames,
+    stageId ? { projectId: projectId, stageId: stageId } : "skip",
+  );
+  const agentNames = useMemo(
+    () => new Map((agents ?? []).map((agent) => [agent.agentId, agent.name])),
+    [agents],
+  );
 
-  return <TracingPanel {...panel} canReveal={can("traces:reveal")} />;
+  return (
+    <TracingPanel
+      {...panel}
+      canReveal={can("traces:reveal")}
+      agentNames={agentNames}
+    />
+  );
 }
 
 export function DashboardPage(): React.JSX.Element {
@@ -279,7 +294,7 @@ export function DashboardPage(): React.JSX.Element {
           <ColumnLoading />
         ) : observabilityApiKey ? (
           <p className="text-xs text-muted-foreground">
-            Only an org admin can reveal the runtime key.
+            Only an organization admin can reveal the runtime key.
           </p>
         ) : (
           observabilityFallback

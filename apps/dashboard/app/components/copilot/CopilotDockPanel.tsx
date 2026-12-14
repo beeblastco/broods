@@ -24,11 +24,7 @@ const Streamdown = dynamic(
   { ssr: false },
 );
 
-const EXAMPLES = [
-  "go to scheduler",
-  "add an agent",
-  "pause nightly-digest",
-] as const;
+const EXAMPLES = ["go to scheduler", "add an agent", "go to settings"] as const;
 
 const MARKDOWN_COMPONENTS: Components = { a: AnswerLink, img: MarkdownImage };
 
@@ -63,8 +59,8 @@ export function CopilotDockPanel({
                 <Button
                   key={example}
                   size="xs"
-                  variant="ghost"
-                  tone="muted"
+                  variant="outline"
+                  className="cursor-pointer"
                   onClick={() => ask(example)}
                 >
                   {example}
@@ -102,9 +98,7 @@ export function CopilotDockPanel({
                   ) : (
                     message.pending &&
                     !message.trace?.length && (
-                      <p className="text-sm text-muted-foreground">
-                        Thinking...
-                      </p>
+                      <p className="text-sm text-muted-foreground">Thinking…</p>
                     )
                   )}
                   {message.plan && (
@@ -124,7 +118,7 @@ export function CopilotDockPanel({
       </div>
 
       <div className="px-3 pb-3">
-        <InputGroup variant="plain" className="rounded-lg">
+        <InputGroup variant="plain" className="rounded-2xl">
           <InputGroupTextarea
             // oxlint-disable-next-line jsx-a11y/no-autofocus -- the user just opened the dock
             autoFocus
@@ -143,7 +137,7 @@ export function CopilotDockPanel({
                 send();
               }
             }}
-            placeholder="Ask, or describe a change..."
+            placeholder="Ask, or describe a change…"
             rows={1}
             className="max-h-32 min-h-0 py-2 text-base md:text-sm"
           />

@@ -8,7 +8,9 @@ import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
 import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
+import { RunCount, RunStrip, type RunHour } from "@/app/components/RunStrip";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
+import { formatDateTime } from "@/app/lib/formatTime";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
 import {
   nodeStatus,
@@ -74,6 +76,7 @@ export function BaseNode({
   liveStatus,
   subtitle,
   featureRows,
+  runs,
   showSideHandles,
 }: {
   id: string;
@@ -84,6 +87,12 @@ export function BaseNode({
   liveStatus?: StatusLabel;
   subtitle?: React.ReactNode;
   featureRows?: { key: string; icon?: React.ReactNode; label: string }[];
+  /** An agent's finished runs of the last 24 hours, drawn beside its status. */
+  runs?: {
+    hours: readonly RunHour[];
+    since: number;
+    lastFinishedAt: number | null;
+  };
   showSideHandles?: boolean;
 }): React.JSX.Element {
   const scale = useStore(scaleSelector);
@@ -285,8 +294,8 @@ export function BaseNode({
           {details.length > 0 && (
             <div className="mt-1 truncate text-2xs text-muted-foreground">
               {details.map(({ key, part }, index) => (
-                <span key={key}>
-                  {index > 0 && " · "}
+                <span key={key} className={cn(index > 0 && "ml-2")}>
+                  {index > 0 && " "}
                   {part}
                 </span>
               ))}
@@ -306,6 +315,28 @@ export function BaseNode({
           )}
         </div>
       </div>
+
+      {runs && (
+        <div
+          data-slot="card-runs"
+          className={cn(
+            "mt-1.5 flex items-center gap-2 px-3 text-2xs text-muted-foreground tabular-nums",
+            runs.lastFinishedAt !== null && "cursor-help",
+          )}
+          title={
+            runs.lastFinishedAt === null
+              ? undefined
+              : `Last run ${formatDateTime(runs.lastFinishedAt)}`
+          }
+        >
+          <RunStrip
+            hours={runs.hours}
+            since={runs.since}
+            className="min-w-0 flex-1"
+          />
+          <RunCount hours={runs.hours} />
+        </div>
+      )}
 
       <div
         data-slot="card-status"

@@ -139,7 +139,7 @@ export function RuntimeKeyView({
               {" · "}
               <Link
                 href={`${navHref(projectId, "/settings", searchParams.get("stage"))}${searchParams.get("stage") ? "&" : "?"}tab=keys`}
-                className="cursor-pointer text-foreground underline-offset-3 hover:underline"
+                className="cursor-pointer text-foreground underline underline-offset-2"
               >
                 all keys for this project
               </Link>
@@ -188,7 +188,7 @@ function ValueRow({
   label,
   children,
 }: {
-  label: string;
+  label: ReactNode;
   children: ReactNode;
 }): React.JSX.Element {
   return (
@@ -253,7 +253,7 @@ function ConnectSnippet({
   return (
     <div className="grid min-w-0 grid-cols-1 gap-2">
       <div className="relative">
-        <pre className="scheme-dark overflow-x-auto rounded-md border border-border bg-code-background px-4 py-3 font-mono text-xs leading-relaxed text-code-foreground">
+        <pre className="scheme-dark overflow-x-auto rounded-md border border-border bg-code-background py-3 pr-16 pl-4 font-mono text-xs leading-relaxed text-code-foreground">
           <code>{highlight(lines(showKey ? apiKey : maskedKey))}</code>
         </pre>
         <div className="absolute top-2 right-2 flex items-center gap-1">
@@ -278,7 +278,7 @@ function ConnectSnippet({
           href={DOCS_URL}
           target="_blank"
           rel="noreferrer"
-          className="cursor-pointer text-foreground underline-offset-3 hover:underline"
+          className="cursor-pointer text-foreground underline underline-offset-2"
         >
           Docs
         </a>
@@ -287,7 +287,7 @@ function ConnectSnippet({
           href={`${DOCS_URL}#websocket`}
           target="_blank"
           rel="noreferrer"
-          className="cursor-pointer text-foreground underline-offset-3 hover:underline"
+          className="cursor-pointer text-foreground underline underline-offset-2"
         >
           WebSocket
         </a>
@@ -406,7 +406,6 @@ function RotateButton({
       <span className="flex shrink-0 items-center gap-1">
         <Button
           variant="destructive"
-          size="sm"
           className="cursor-pointer"
           disabled={rotating}
           onClick={run}
@@ -415,7 +414,6 @@ function RotateButton({
         </Button>
         <Button
           variant="ghost"
-          size="sm"
           className="cursor-pointer"
           disabled={rotating}
           onClick={() => setConfirming(false)}
@@ -430,7 +428,6 @@ function RotateButton({
     <span className="flex shrink-0 items-center gap-1">
       <Button
         variant="outline"
-        size="sm"
         tone="muted"
         className="cursor-pointer"
         onClick={() => setConfirming(true)}
@@ -474,7 +471,9 @@ function SigningSecretRow({
           <CopyButton value={minted} label="signing secret" />
         </ValueRow>
       ) : (
-        <ValueRow label="BROODS_USER_TOKEN_SECRET">
+        <ValueRow
+          label={<span className="font-mono">BROODS_USER_TOKEN_SECRET</span>}
+        >
           <Input
             readOnly
             value={current ? current.hint : "Not generated"}
@@ -485,7 +484,6 @@ function SigningSecretRow({
           ) : (
             <Button
               variant="outline"
-              size="sm"
               tone="muted"
               className="cursor-pointer"
               onClick={() => {
@@ -509,7 +507,7 @@ function SigningSecretRow({
           href={`${DOCS_URL}#user-tokens`}
           target="_blank"
           rel="noreferrer"
-          className="cursor-pointer text-foreground underline-offset-3 hover:underline"
+          className="cursor-pointer text-foreground underline underline-offset-2"
         >
           User tokens
         </a>

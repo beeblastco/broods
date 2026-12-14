@@ -66,16 +66,16 @@ const DOC_LINKS: ReadonlyArray<{
   icon: LucideIcon;
   label: string;
 }> = [
-  { href: "https://docs.broods.app/", icon: FileText, label: "Documents" },
+  { href: "https://docs.broods.app/", icon: FileText, label: "Docs" },
   {
     href: "https://docs.broods.app/terms",
     icon: ScrollText,
-    label: "Terms of Service",
+    label: "Terms of service",
   },
   {
     href: "https://docs.broods.app/privacy",
     icon: Shield,
-    label: "Privacy Policy",
+    label: "Privacy policy",
   },
   {
     href: "https://docs.broods.app/support",
@@ -146,7 +146,7 @@ export function UserMenu(): React.JSX.Element | null {
           >
             <Avatar data-private="">
               {picture && <AvatarImage src={picture} alt={name} />}
-              <AvatarFallback>{isLoading ? "..." : initials}</AvatarFallback>
+              <AvatarFallback>{isLoading ? "…" : initials}</AvatarFallback>
             </Avatar>
             <div className="grid flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium" data-private="">

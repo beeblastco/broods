@@ -1,6 +1,9 @@
 "use client";
 
-import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  useAgentRuns,
+  useCanvasFrames,
+} from "@/app/components/canvas/CanvasFramesContext";
 import { BaseNode, type BaseNodeData } from "@/app/components/node/BaseNode";
 import { useGatewayHealth } from "@/app/hooks/useGatewayHealth";
 import { agentReadiness } from "@/app/lib/memberStatus";
@@ -21,6 +24,7 @@ export function AgentNode({ id, data }: NodeProps): React.JSX.Element {
   const gatewayUp = useGatewayHealth(agentConfigId !== undefined);
   // Badges come from the canvas's one query; only the side panel reads the full config.
   const { agentBadges } = useCanvasFrames();
+  const agentRuns = useAgentRuns();
   const readiness = agentReadiness({
     agentBadges: agentBadges,
     agentConfigId: agentConfigId,
@@ -51,6 +55,15 @@ export function AgentNode({ id, data }: NodeProps): React.JSX.Element {
     ],
     [structuredOutput, voiceLabel],
   );
+  const ownRuns = agentConfigId
+    ? agentRuns?.byAgent.get(agentConfigId)
+    : undefined;
+  const since = agentRuns?.since;
+  const runs = useMemo(
+    () =>
+      ownRuns && since !== undefined ? { ...ownRuns, since: since } : undefined,
+    [ownRuns, since],
+  );
   const withAccess: BaseNodeData = {
     ...nodeData,
     config: { ...nodeData.config, publicAccess: badge?.publicAccess === true },
@@ -63,7 +76,9 @@ export function AgentNode({ id, data }: NodeProps): React.JSX.Element {
       data={withAccess}
       icon={null}
       agentReadiness={readiness}
+      subtitle={badge?.modelId ?? undefined}
       featureRows={featureRows}
+      runs={runs}
       showSideHandles={true}
     />
   );

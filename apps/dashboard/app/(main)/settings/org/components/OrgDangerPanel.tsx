@@ -38,17 +38,17 @@ export function OrgDangerPanel({ org }: Props): React.JSX.Element {
     <>
       <Section
         title="Delete organization"
-        description="Permanently removes this org, its members, and all backend data."
+        description="Permanently delete this organization and all its data. This cannot be undone."
         danger
       >
         <div className="flex items-center justify-between gap-6">
           <div>
             <p className="text-xs font-medium text-foreground">
-              Delete organization
+              Delete this organization
             </p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              This deletes the broods account, agents, conversations, and
-              scheduled jobs. The action cannot be undone.
+            <p className="text-xs text-muted-foreground">
+              Its members, projects, agents, conversations, and scheduled jobs
+              will be permanently removed.
             </p>
           </div>
           {role === "owner" && (

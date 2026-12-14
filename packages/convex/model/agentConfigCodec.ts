@@ -99,6 +99,7 @@ export type NestedAgentConfig = Record<string, unknown>;
 
 /** The bits of one agent config its canvas card and its skill cards draw. */
 export const agentCanvasBadgeValidator = v.object({
+  modelId: v.union(v.string(), v.null()),
   // Callers need no runtime key, so the card's globe shows green.
   publicAccess: v.boolean(),
   // Null once the model key resolves. Else the unset `${NAME}` variables (none: the config sets
@@ -128,7 +129,10 @@ export type ModelKeyGap = NonNullable<AgentCanvasBadge["modelKeyMissing"]>;
 // Shared by the badges query and the optimistic update, so the server's answer matches it.
 // Only the query knows which variables exist, so it adds `modelKeyMissing`.
 export function agentCanvasBadge(
-  config: Pick<AgentConfigDoc, "extraConfig" | "outputFormat" | "provider">,
+  config: Pick<
+    AgentConfigDoc,
+    "extraConfig" | "modelId" | "outputFormat" | "provider"
+  >,
 ): Omit<AgentCanvasBadge, "modelKeyMissing"> {
   const { extraConfig, outputFormat } = config;
   const transcriber = extraConfig?.transcription?.provider;
@@ -137,6 +141,7 @@ export function agentCanvasBadge(
   const allowed = skills?.enabled === true ? skills.allowed : [];
 
   return {
+    modelId: config.modelId ?? null,
     publicAccess: extraConfig?.publicAccess === true,
     skills: Array.isArray(allowed)
       ? allowed.filter((ref): ref is string => typeof ref === "string")

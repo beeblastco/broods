@@ -209,6 +209,7 @@ async function settleRun(
         finishedAt: endTimeMs,
         durationMs: durationMs,
         status: status,
+        ...(waitingOn ? { waiting: true } : {}),
         inputTokens: taskTokens.inputTokens,
         outputTokens: taskTokens.outputTokens,
         reasoningTokens: taskTokens.reasoningTokens,

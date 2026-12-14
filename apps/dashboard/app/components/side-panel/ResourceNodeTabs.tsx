@@ -90,7 +90,7 @@ export function ResourceConfigTab({
   return (
     <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       <BranchEditor
-        title={nodeType === "workspace" ? "Workspace Config" : "Sandbox Config"}
+        title={nodeType === "workspace" ? "Workspace config" : "Sandbox config"}
         value={data.config ?? fallback}
         locked={managedByCode}
         onSave={(config): void => {
@@ -174,7 +174,7 @@ export function SandboxResourceDetailsTab({
         locked={managedByCode}
         onSaveName={onSaveName}
         resourceId={data.resourceId ?? ""}
-        resourceIdLabel="Sandbox id"
+        resourceIdLabel="Sandbox ID"
         resourceIdPlaceholder="sb_default"
         onResourceIdChange={(resourceId) =>
           onUpdateNodeData({ resourceId: resourceId })
@@ -353,7 +353,7 @@ export function WorkspaceResourceDetailsTab({
         locked={managedByCode}
         onSaveName={onSaveName}
         resourceId={data.resourceId ?? ""}
-        resourceIdLabel="Workspace id"
+        resourceIdLabel="Workspace ID"
         resourceIdPlaceholder="ws_default"
         onResourceIdChange={(resourceId) =>
           onUpdateNodeData({ resourceId: resourceId })
@@ -385,7 +385,7 @@ export function WorkspaceResourceDetailsTab({
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-medium text-foreground">Storage</span>
           <Select items={{ s3: "S3-compatible" }} value="s3" disabled>
-            <SelectTrigger className="h-8 w-40 cursor-not-allowed text-xs">
+            <SelectTrigger size="sm" className="w-52 cursor-not-allowed">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -594,7 +594,7 @@ function StorageTrustFields({
       )}
       {trust && (
         <>
-          <TrustValue label="External id" value={trust.externalId} />
+          <TrustValue label="External ID" value={trust.externalId} />
           {trust.principalArn && (
             <TrustValue label="Broods principal" value={trust.principalArn} />
           )}
@@ -768,7 +768,8 @@ function SelectField({
         }}
       >
         <SelectTrigger
-          className={`h-8 w-40 text-xs ${locked ? "cursor-not-allowed" : "cursor-pointer"}`}
+          size="sm"
+          className={`w-52 ${locked ? "cursor-not-allowed" : "cursor-pointer"}`}
         >
           <SelectValue />
         </SelectTrigger>

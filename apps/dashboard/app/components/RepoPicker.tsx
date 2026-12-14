@@ -113,7 +113,7 @@ export function RepoPicker({
   }
 
   if (status === undefined) {
-    return <p className="text-xs text-muted-foreground">Loading...</p>;
+    return <p className="text-xs text-muted-foreground">Loading…</p>;
   }
   if (!canLink) {
     return (
@@ -153,7 +153,7 @@ export function RepoPicker({
             disabled={repos === null}
           >
             <SelectValue
-              placeholder={repos === null ? "Loading repos..." : "Pick a repo"}
+              placeholder={repos === null ? "Loading repos…" : "Pick a repo"}
             />
           </SelectTrigger>
           <SelectContent>
@@ -170,7 +170,7 @@ export function RepoPicker({
         </Select>
       </div>
       {picked && roots === null && !error && (
-        <p className="text-xs text-muted-foreground">Scanning for broods/...</p>
+        <p className="text-xs text-muted-foreground">Scanning for broods/…</p>
       )}
       {roots !== null && (
         <RootField value={value} roots={roots} onChange={onChange} />
@@ -231,7 +231,7 @@ export function ConnectGitHubButton({
       </Button>
       {disabled && (
         <p className="text-xs text-muted-foreground">
-          Ask an org admin to connect GitHub.
+          Ask an organization admin to connect GitHub.
         </p>
       )}
       {error && (

@@ -229,7 +229,7 @@ test("the dock opens on its key and answers an ask it can resolve", async ({
   await expect(dock).toBeVisible();
 
   await dock
-    .getByPlaceholder("Ask, or describe a change...")
+    .getByPlaceholder("Ask, or describe a change…")
     .fill("go to scheduler");
   await page.keyboard.press("Enter");
 
@@ -247,7 +247,7 @@ test("a write waits in the canvas bar, shows its before and after there, and app
 
   const dock = page.getByRole("complementary");
   await dock
-    .getByPlaceholder("Ask, or describe a change...")
+    .getByPlaceholder("Ask, or describe a change…")
     .fill("pause nightly-digest");
   await page.keyboard.press("Enter");
 
@@ -277,7 +277,7 @@ test("a waiting write stays in the bar with the dock closed", async ({
   await page.keyboard.press("ControlOrMeta+j");
   const dock = page.getByRole("complementary");
   await dock
-    .getByPlaceholder("Ask, or describe a change...")
+    .getByPlaceholder("Ask, or describe a change…")
     .fill("pause nightly-digest");
   await page.keyboard.press("Enter");
 
@@ -296,7 +296,7 @@ test("a discarded write leaves the bar, never runs, and the chat says so", async
   await page.keyboard.press("ControlOrMeta+j");
   const dock = page.getByRole("complementary");
   await dock
-    .getByPlaceholder("Ask, or describe a change...")
+    .getByPlaceholder("Ask, or describe a change…")
     .fill("pause nightly-digest");
   await page.keyboard.press("Enter");
 
@@ -317,7 +317,7 @@ test("a deploy is refused with a reason and no button to do it anyway", async ({
 
   const dock = page.getByRole("complementary");
   await dock
-    .getByPlaceholder("Ask, or describe a change...")
+    .getByPlaceholder("Ask, or describe a change…")
     .fill("deploy triage to production");
   await page.keyboard.press("Enter");
 
@@ -355,9 +355,7 @@ test("the dock keeps its thread while the page underneath carries on", async ({
   await page.keyboard.press("ControlOrMeta+j");
 
   const dock = page.getByRole("complementary");
-  await dock
-    .getByPlaceholder("Ask, or describe a change...")
-    .fill("open triage");
+  await dock.getByPlaceholder("Ask, or describe a change…").fill("open triage");
   await page.keyboard.press("Enter");
   await expect(ran(page)).toHaveText(["openNode 7"]);
 

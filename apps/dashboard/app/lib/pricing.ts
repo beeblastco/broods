@@ -41,4 +41,4 @@ export function perMonth(units: number): string {
   return `€${units * UNIT_PRICE_EUR}/month`;
 }
 
-export const PRO_OFFER = `Pro is ${perMonth(1)}: higher usage limits, up to ${PLAN_LIMITS.pro.maxOwnedOrgs} orgs, and ${PRO_INCLUDED_DEVELOPER_SEATS} developer seats to use across all of them. Extra seats are ${perMonth(1)} each.`;
+export const PRO_OFFER = `Pro is ${perMonth(1)}: higher usage limits, up to ${PLAN_LIMITS.pro.maxOwnedOrgs} organizations, and ${PRO_INCLUDED_DEVELOPER_SEATS} developer seats to use across all of them. Extra seats are ${perMonth(1)} each.`;
