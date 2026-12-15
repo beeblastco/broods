@@ -56,6 +56,8 @@ export interface MachineDaemonOptions {
   /** False refuses every bash command, for a computer that only hosts MCP servers. */
   bash?: boolean;
   computer?: boolean;
+  /** Why screen control is off even though configured (e.g. missing macOS grants). */
+  computerUnavailable?: string;
   /** Called per connection and per refresh; each call mints a fresh stage ticket. */
   credential: () => Promise<string>;
   cwd: string;
@@ -467,6 +469,8 @@ function serveOnce(
         platform: process.platform,
         computer: desktop !== null,
         computerActions: desktop ? [...COMPUTER_ACTIONS] : undefined,
+        computerUnavailable:
+          desktop === null ? options.computerUnavailable : undefined,
         display: desktop
           ? { width: desktop.display.width, height: desktop.display.height }
           : undefined,
@@ -542,5 +546,5 @@ function serveOnce(
 
 // Why a login cannot connect a computer registered with setup, and what to run on it instead.
 function registeredRefusal(sandbox: string): string {
-  return `${sandbox} is registered with \`broods machine setup\`, so only its background service connects, not \`broods machine ${sandbox}\`. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it. To switch screen control, use "Let agents control the screen" in its Broods menu. To change anything else it serves, run \`broods machine setup ${sandbox}\` there again: it resets every option you leave out, except --agents.`;
+  return `${sandbox} is registered with \`broods machine setup\`, so only its background service connects, not \`broods machine ${sandbox}\`. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it. To switch screen control, use "Screen control" in its Broods menu. To change anything else it serves, run \`broods machine setup ${sandbox}\` there again: it resets every option you leave out, except --agents.`;
 }

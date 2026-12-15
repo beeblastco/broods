@@ -84,6 +84,7 @@ type MachineRequest =
 interface MachineConnection {
   computer: boolean;
   computerActions: ReadonlySet<string>;
+  computerUnavailable?: string;
   display?: { width: number; height: number };
   hostname?: string;
   instance?: string;
@@ -263,10 +264,7 @@ export async function runMachineComputerAction(
 ): Promise<MachineComputerResultFrame> {
   const connection = connectedMachine(config);
   if (!connection.computer) {
-    throw new ClientError(
-      `computer use is off on machine sandbox "${connection.name}". On that computer, turn on "Let agents control the screen" in the Broods menu, or restart a terminal session with \`broods machine ${connection.name} --computer\`.`,
-      "conflict",
-    );
+    throw new ClientError(computerOffMessage(connection), "conflict");
   }
   const missing = requiredComputerActions(input).find(
     (action): boolean => !connection.computerActions.has(action),
@@ -530,6 +528,9 @@ async function claimSandbox(
     computerActions: new Set<string>(
       hello.computerActions ?? LEGACY_COMPUTER_ACTIONS,
     ),
+    ...(hello.computerUnavailable
+      ? { computerUnavailable: hello.computerUnavailable }
+      : {}),
     ...(hello.display ? { display: hello.display } : {}),
     ...(hello.hostname ? { hostname: hello.hostname } : {}),
     ...(hello.instance ? { instance: hello.instance } : {}),
@@ -625,6 +626,17 @@ export function machineSupportsAction(
       .get(registryKey(plane.accountId, plane.sandboxConfigId))
       ?.computerActions.has(action),
   );
+}
+
+function computerOffMessage(connection: MachineConnection): string {
+  if (connection.computerUnavailable) {
+    return `computer use is unavailable on machine sandbox "${connection.name}": ${connection.computerUnavailable}`;
+  }
+  if (connection.socket.data.machine) {
+    return `computer use is off on machine sandbox "${connection.name}". On that computer, turn on "Screen control" in the Broods menu.`;
+  }
+
+  return `computer use is off on machine sandbox "${connection.name}". On that computer, stop it and rerun \`broods machine ${connection.name} --computer\`.`;
 }
 
 function requiredComputerActions(input: ComputerInput): string[] {

@@ -3047,6 +3047,17 @@ async function machine(args: string[]): Promise<void> {
 
     return;
   }
+  const { localServiceNotice } = await import("./machine-service.ts");
+  const serviceNotice = localServiceNotice(
+    sandbox,
+    hasFlag(args, "--computer"),
+  );
+  if (serviceNotice) {
+    console.error(serviceNotice);
+    process.exitCode = 1;
+
+    return;
+  }
   const { resolveMachineTarget, runMachineDaemon } =
     await import("./machine.ts");
   loadBroodsRuntimeConfig(findProjectRoot(process.cwd()) ?? process.cwd());
@@ -3151,10 +3162,43 @@ async function machineService(args: string[]): Promise<boolean> {
 
 async function machineDoctor(request: boolean): Promise<void> {
   try {
+    const mark = (ok: boolean): string => (ok ? "granted" : "missing");
+    const { repairServiceScreenGrants, serviceScreenStatus } =
+      await import("./machine-service.ts");
+    const service = serviceScreenStatus();
+    if (service) {
+      if (!service.computer) {
+        console.log(
+          `service (${service.sandbox})  screen control is off. Turn on "Screen control" in the Broods menu.`,
+        );
+
+        return;
+      }
+      if (service.screen) {
+        console.log(`service            ${service.sandbox} (Broods)`);
+        console.log(
+          `screen recording   ${mark(service.screen.screenRecording)}`,
+        );
+        console.log(`accessibility      ${mark(service.screen.accessibility)}`);
+        if (!service.screen.screenRecording || !service.screen.accessibility) {
+          if (request && repairServiceScreenGrants()) {
+            console.log(
+              "Opened Privacy Settings and restarted Broods to request permissions. Screen control turns on automatically once both are granted.",
+            );
+          } else {
+            console.log(
+              "Run `broods machine --doctor --request` to prompt macOS and open Privacy Settings for Broods.",
+            );
+          }
+          process.exitCode = 1;
+        }
+
+        return;
+      }
+    }
     const { startDesktop } = await import("./desktop.ts");
     const { display, driver, permissions } = await startDesktop(request);
     driver.stop();
-    const mark = (ok: boolean): string => (ok ? "granted" : "missing");
     console.log(
       `screenshot frame   ${display.width}x${display.height} (scale ${display.scale.toFixed(2)})`,
     );

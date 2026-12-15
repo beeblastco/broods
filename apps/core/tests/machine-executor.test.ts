@@ -93,6 +93,7 @@ const sockets: WebSocket[] = [];
 
 interface FakeDaemon {
   computerActions?: string[];
+  computerUnavailable?: string;
   display?: { width: number; height: number };
   force?: boolean;
   /** The bearer it connects with; the account key when unset. */
@@ -671,6 +672,40 @@ test("the computer tool reaches a daemon started with --computer, and names the 
     type: "text",
     value: "X=10,Y=20 (frontmost app: com.apple.Safari)",
   });
+});
+
+test("computer use reports the daemon's computerUnavailable diagnosis, and registered machines point to the Broods menu", async () => {
+  const grant: MachineKeyGrant = { allowedAgents: ["agent_1"] };
+  setStorageForTests(machineStorage([], grant));
+  const server = core();
+  const base = machineExecutorConfig();
+  const config = {
+    ...base,
+    controlPlane: { ...base.controlPlane!, agentId: "agent_1" },
+  };
+
+  await connectDaemon(server, "my-mac", () => {}, {
+    token: await machineKeyProof(),
+    computerUnavailable:
+      "screen control needs Screen Recording and Accessibility for Broods",
+  });
+  await expect(
+    runMachineComputerAction(config, { action: "screenshot" }),
+  ).rejects.toThrow(
+    'computer use is unavailable on machine sandbox "my-mac": screen control needs Screen Recording and Accessibility for Broods',
+  );
+
+  await connectDaemon(server, "my-mac", () => {}, {
+    token: await machineKeyProof(),
+  });
+  const offError = await runMachineComputerAction(config, {
+    action: "screenshot",
+  }).then(
+    () => "",
+    (error: Error) => error.message,
+  );
+  expect(offError).toContain('turn on "Screen control" in the Broods menu');
+  expect(offError).not.toContain("broods machine my-mac --computer");
 });
 
 test("a CLI that lists no computer actions is refused open_application at once", async () => {
@@ -1261,6 +1296,7 @@ function connectDaemon(
           hostname: daemon.hostname ?? "test-host",
           computer: daemon.onComputer !== undefined,
           computerActions: daemon.computerActions,
+          computerUnavailable: daemon.computerUnavailable,
           display: daemon.display,
           mcp: daemon.mcp,
           // One shared instance, so a fake connecting twice is a reconnect.

@@ -13,7 +13,7 @@ let showsMenu = arguments[5] == "menu"
 let logPath = arguments[6]
 let serviceCommand = Array(arguments[7...])
 let restartDelay = 10.0
-let MENU_WIDTH: CGFloat = 250
+let MENU_WIDTH: CGFloat = 270
 
 struct ScreenGrants: Decodable {
   let screenRecording: Bool
@@ -24,6 +24,7 @@ struct Status: Decodable {
   let state: String
   let sandbox: String
   let detail: String?
+  let since: String?
   let screen: ScreenGrants?
 }
 
@@ -83,7 +84,7 @@ final class HeaderView: NSView {
   }
 }
 
-final class Broods: NSObject, NSApplicationDelegate {
+final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
   var item: NSStatusItem?
   let headerItem = NSMenuItem()
   let headerView = HeaderView()
@@ -94,6 +95,8 @@ final class Broods: NSObject, NSApplicationDelegate {
   var service: Process?
   var restarting = false
   var stopping = false
+  var awaitingEnableCheck = false
+  var enableCheckSince: String?
   var shown = ""
   var signals: [DispatchSourceSignal] = []
 
@@ -108,6 +111,7 @@ final class Broods: NSObject, NSApplicationDelegate {
     startService()
     guard showsMenu else { return }
     let menu = NSMenu()
+    menu.delegate = self
     menu.minimumWidth = MENU_WIDTH
     headerItem.view = headerView
     menu.addItem(headerItem)
@@ -181,60 +185,102 @@ final class Broods: NSObject, NSApplicationDelegate {
     }
   }
 
+  func menuWillOpen(_ menu: NSMenu) {
+    refresh()
+  }
+
+  func readStatus() -> Status? {
+    (try? Data(contentsOf: statusURL)).flatMap {
+      try? JSONDecoder().decode(Status.self, from: $0)
+    }
+  }
+
+  func missingNames(for grants: ScreenGrants) -> [String] {
+    var missing: [String] = []
+    if !grants.screenRecording { missing.append("Screen Recording") }
+    if !grants.accessibility { missing.append("Accessibility") }
+    return missing
+  }
+
   func shortNote(for status: Status?) -> String? {
     if let grants = status?.screen {
       if !grants.screenRecording && !grants.accessibility {
         privacyURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        return "Needs Screen Recording & Accessibility in Privacy Settings, then Pause and Resume."
+        return "Needs Screen Recording & Accessibility in Privacy Settings. Turns on automatically once granted."
       }
       if !grants.screenRecording {
         privacyURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        return "Needs Screen Recording in Privacy Settings, then Pause and Resume."
+        return "Needs Screen Recording in Privacy Settings. Turns on automatically once granted."
       }
       if !grants.accessibility {
         privacyURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        return "Needs Accessibility in Privacy Settings, then Pause and Resume."
+        return "Needs Accessibility in Privacy Settings. Turns on automatically once granted."
       }
     }
     return status?.detail
   }
 
-  func refresh() {
-    let status = (try? Data(contentsOf: statusURL)).flatMap {
-      try? JSONDecoder().decode(Status.self, from: $0)
+  func showPermissionAlert(for grants: ScreenGrants) {
+    let missing = missingNames(for: grants)
+    if missing.isEmpty { return }
+    let alert = NSAlert()
+    alert.alertStyle = .informational
+    alert.messageText = "Broods needs permission to control the screen"
+    alert.informativeText =
+      "Allow Broods under \(missing.joined(separator: " and ")) in System Settings > Privacy & Security. Screen control turns on automatically once granted."
+    alert.addButton(withTitle: "Open Privacy Settings")
+    alert.addButton(withTitle: "Later")
+    NSApp.activate(ignoringOtherApps: true)
+    if alert.runModal() == .alertFirstButtonReturn {
+      openPrivacy()
     }
+  }
+
+  func refresh() {
+    let status = readStatus()
     let state = service?.isRunning == true ? (status?.state ?? "starting") : "stopped"
     let sandbox = status?.sandbox ?? "Broods"
     let note = shortNote(for: status)
     let missingGrant = status?.screen.map { !$0.screenRecording || !$0.accessibility } ?? false
     let screenOn = readConfig()?["computer"] as? Bool == true
     let key = "\(sandbox)|\(state)|\(note ?? "")|\(missingGrant)|\(screenOn)"
-    if key == shown { return }
-    shown = key
+    if key != shown {
+      shown = key
+      let color: NSColor = state == "connected"
+        ? (missingGrant ? .systemOrange : .systemGreen)
+        : state == "paused" ? .systemYellow : .systemGray
+      headerView.update(sandbox: sandbox, state: state, color: color, note: note)
+      screen.title = screenOn && missingGrant ? "Screen control (needs permission)" : "Screen control"
+      screen.state = !screenOn ? .off : missingGrant ? .mixed : .on
+      privacy.isHidden = !missingGrant
 
-    let color: NSColor = state == "connected"
-      ? (missingGrant ? .systemOrange : .systemGreen)
-      : state == "paused" ? .systemYellow : .systemGray
-    headerView.update(sandbox: sandbox, state: state, color: color, note: note)
-    screen.state = screenOn ? .on : .off
-    privacy.isHidden = !missingGrant
+      if state == "stopped" {
+        pause.title = "Start"
+        pause.image = symbol("play.circle")
+      } else if state == "paused" {
+        pause.title = "Resume"
+        pause.image = symbol("play.circle")
+      } else {
+        pause.title = "Pause"
+        pause.image = symbol("pause.circle")
+      }
 
-    if state == "stopped" {
-      pause.title = "Start"
-      pause.image = symbol("play.circle")
-    } else if state == "paused" {
-      pause.title = "Resume"
-      pause.image = symbol("play.circle")
-    } else {
-      pause.title = "Pause"
-      pause.image = symbol("pause.circle")
+      let icon = state == "connected" && !missingGrant
+        ? "desktopcomputer"
+        : "desktopcomputer.trianglebadge.exclamationmark"
+      item?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "\(sandbox): \(state)")
+      item?.button?.toolTip = missingGrant && note != nil ? "\(sandbox): \(note!)" : "\(sandbox) (\(state))"
     }
 
-    let icon = state == "connected" && !missingGrant
-      ? "desktopcomputer"
-      : "desktopcomputer.trianglebadge.exclamationmark"
-    item?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "\(sandbox): \(state)")
-    item?.button?.toolTip = "\(sandbox) (\(state))"
+    if awaitingEnableCheck,
+       status?.state != "stopped",
+       let grants = status?.screen,
+       status?.since != enableCheckSince {
+      awaitingEnableCheck = false
+      if missingGrant {
+        DispatchQueue.main.async { self.showPermissionAlert(for: grants) }
+      }
+    }
   }
 
   func quit() {
@@ -264,6 +310,14 @@ final class Broods: NSObject, NSApplicationDelegate {
     else { return }
     try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
     screen.state = on ? .on : .off
+    if on {
+      let asked = configURL.deletingLastPathComponent().appendingPathComponent("screen-asked")
+      try? FileManager.default.removeItem(at: asked)
+      enableCheckSince = readStatus()?.since
+      awaitingEnableCheck = service?.isRunning == true
+    } else {
+      awaitingEnableCheck = false
+    }
     if service?.isRunning == true {
       restarting = true
       service?.terminate()
