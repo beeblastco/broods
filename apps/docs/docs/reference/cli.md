@@ -336,6 +336,27 @@ echo "$VALUE" | broods env set SOME_NAME
 
 The stage answers a SHA-256 of each value on request, so `sync` and `diff` compare without the CLI reading secrets. A project key can set and list variables but not read them.
 
+## sandbox
+
+Adds a sandbox to the current stage without writing code.
+
+```bash
+broods sandbox add <name> [--agent <name>]
+```
+
+| Option           | Description                                     |
+| ---------------- | ----------------------------------------------- |
+| `--agent <name>` | Connect it to an agent built in the dashboard   |
+| `--project`      | Project, default `BROODS_PROJECT` or the folder |
+| `--stage`        | Stage, default `BROODS_STAGE` or `development`  |
+
+- The sandbox is owned by the dashboard, not by code. It appears on Architecture as a card, and you edit or delete it there. `deploy` leaves it alone, `--prune` included, as long as `broods/` declares no sandbox of the same name. Declaring one takes it over: the next sync replaces its config and code owns it from then on.
+- It starts with the default config (`lambda`, permission mode `ask`). Change the config on the dashboard.
+- `--agent` works for an agent built in the dashboard. An agent defined in code takes its sandboxes from its code, so the command refuses it.
+- A name already used by a sandbox in the stage is refused.
+
+The route is `POST /v1/account/projects/{project}/stages/{stage}/sandboxes`. SDK callers use `BroodsSyncClient.addSandbox`, which also takes a `config`.
+
 ## run
 
 Opens a terminal chat with a deployed agent.
@@ -569,7 +590,7 @@ claude mcp add broods -- broods mcp
 
 Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
-With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys` and `create-stage`. `create-project` makes the project with its Development stage; a name already in use returns that project. `create-stage` needs the project to exist.
+With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys`, `create-stage` and `add-sandbox`. `create-project` makes the project with its Development stage. A name already in use returns that project. `create-stage` needs the project to exist. `add-sandbox` does what `broods sandbox add` does.
 
 The server reads credentials from the environment once, at startup.
 

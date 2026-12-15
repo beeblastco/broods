@@ -1737,6 +1737,86 @@ paths:
         "404":
           description: The project or stage does not exist, or has no deployment yet
 
+  /v1/account/projects/{project}/stages/{stage}/sandboxes:
+    post:
+      tags:
+        - Accounts
+      summary: Add a dashboard-owned sandbox to a stage
+      description: >-
+        Create a sandbox in one project stage together with its card on the
+        dashboard's Architecture canvas. The sandbox is owned by the dashboard,
+        not by code: it stays editable and deletable there. A manifest sync
+        leaves it alone unless the manifest declares a sandbox of the same
+        name, which takes it over. `broods sandbox add` calls this route.
+        Pass `agent` to connect the sandbox to an agent built in the dashboard;
+        an agent defined in code takes its sandboxes from its manifest and is
+        refused. Authenticate with the account key, a project key (`bpdk_...`)
+        for this stage, or a `broods login` token (`bcli_...`). Recorded in the
+        audit ledger as a sandbox `created` event.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+        - name: stage
+          in: path
+          required: true
+          description: Stage name, e.g. `development`
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  description: Sandbox name, unique among the stage's sandboxes
+                agent:
+                  type: string
+                  description: Name of a dashboard-built agent in the stage to connect the sandbox to
+                config:
+                  type: object
+                  additionalProperties: true
+                  description: >-
+                    Sandbox config, the same shape `POST /v1/sandboxes` takes.
+                    Defaults to the `lambda` provider with permission mode `ask`
+            examples:
+              default:
+                value:
+                  name: builder
+      responses:
+        "201":
+          description: Sandbox and card created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sandboxId, name]
+                properties:
+                  sandboxId:
+                    type: string
+                  name:
+                    type: string
+        "400":
+          description: Missing name, or a config the sandbox rules refuse
+        "401":
+          description: Missing token, an unknown key, or a project key for another project or stage
+        "404":
+          description: The project, stage or named agent does not exist
+        "405":
+          description: Any method but `POST`
+        "409":
+          description: >-
+            A sandbox of that name already exists in the stage, the agent is
+            defined in code, or the agent has no card on the canvas
   /v1/account/projects/{project}/stages/{stage}/deploys:
     get:
       tags:
