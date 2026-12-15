@@ -9195,6 +9195,7 @@ export declare const internal: {
         deletedAt?: number;
         description?: string;
         disabled?: boolean;
+        explorerTokenId?: Id<"environmentVariables">;
         headers?: Record<string, string>;
         name: string;
         nodeId?: string;
