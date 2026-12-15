@@ -25,7 +25,7 @@ import {
 import type { StoredMachineTarget } from "../config.ts";
 import { agentEnv } from "../runtime-config.ts";
 import { webSocketSubprotocols } from "../websocket.ts";
-import type { DesktopDriver } from "./desktop.ts";
+import type { DesktopDisplay, DesktopDriver } from "./desktop.ts";
 import type { McpHost } from "./mcp-host.ts";
 
 // Refusals a reconnect would only repeat.
@@ -48,6 +48,8 @@ export interface MachineAuditEntry {
 }
 
 export interface MachineDaemonOptions {
+  /** Bundle ids removed from the default sensitive-app blocklist (`*` clears it). */
+  allowApps?: string[];
   /** Called once per command served and per connection change. */
   audit?: (entry: MachineAuditEntry) => void;
   baseUrl: string;
@@ -57,11 +59,15 @@ export interface MachineDaemonOptions {
   /** Called per connection and per refresh; each call mints a fresh stage ticket. */
   credential: () => Promise<string>;
   cwd: string;
+  /** Extra bundle ids blocked from screenshots and input. */
+  denyApps?: string[];
   force?: boolean;
   /** Kept across restarts by a service, so it reclaims its record after a hard kill. */
   instance?: string;
   log: (line: string) => void;
   mcpFile?: string;
+  /** False hides the macOS on-screen presence pill (used in tests). */
+  overlay?: boolean;
   sandbox: string;
   /** The argv that runs one bash command. Defaults to `bash -lc <code>`. */
   shell?: (code: string) => string[];
@@ -164,7 +170,7 @@ export async function runMachineDaemon(
   const mcp = options.mcpFile
     ? await openMcpHost(options.mcpFile, options.log)
     : null;
-  const desktop = options.computer ? await openDesktop(options.log) : null;
+  const desktop = options.computer ? await openDesktop(options) : null;
   let delayMs = RECONNECT_MIN_MS;
   try {
     while (!options.signal.aborted) {
@@ -208,7 +214,7 @@ export async function runMachineDaemon(
       delayMs = Math.min(delayMs * 2, RECONNECT_MAX_MS);
     }
   } finally {
-    desktop?.stop();
+    desktop?.driver.stop();
     await mcp?.stop();
   }
 }
@@ -279,6 +285,12 @@ function bashOffResult(frame: MachineExecFrame): MachineResultFrame {
 
 function describeComputerFrame(frame: MachineComputerFrame): string {
   const parts: string[] = [frame.action];
+  if (frame.actions?.length) {
+    parts.push(
+      `(${frame.actions.map((step): string => step.action).join(", ")})`,
+    );
+  }
+  if (frame.element) parts.push(JSON.stringify(oneLine(frame.element)));
   if (frame.coordinate) parts.push(`at ${frame.coordinate.join(",")}`);
   if (frame.text !== undefined) parts.push(JSON.stringify(oneLine(frame.text)));
   if (frame.region) parts.push(`region ${frame.region.join(",")}`);
@@ -322,20 +334,31 @@ function oneLine(text: string): string {
     : line;
 }
 
+interface ActiveDesktop {
+  display: DesktopDisplay;
+  driver: DesktopDriver;
+}
+
 // Started before the first connect, so a missing compiler or grant surfaces right away.
 async function openDesktop(
-  log: (line: string) => void,
-): Promise<DesktopDriver> {
+  options: MachineDaemonOptions,
+): Promise<ActiveDesktop> {
   const { startDesktop } = await import("./desktop.ts");
-  const { display, driver, permissions } = await startDesktop(false);
-  log(`computer use on, ${display.width}x${display.height} screenshots`);
+  const { display, driver, permissions } = await startDesktop(false, {
+    allowApps: options.allowApps,
+    denyApps: options.denyApps,
+    overlay: options.overlay,
+  });
+  options.log(
+    `computer use on, ${display.width}x${display.height} screenshots`,
+  );
   if (!permissions.screenRecording || !permissions.accessibility) {
-    log(
+    options.log(
       "  screen recording or accessibility is missing, run `broods machine --doctor --request`",
     );
   }
 
-  return driver;
+  return { display: display, driver: driver };
 }
 
 async function openMcpHost(
@@ -382,7 +405,7 @@ function serveOnce(
   token: string,
   instance: string,
   WebSocketImpl: ReturnType<typeof resolveWebSocket>,
-  desktop: DesktopDriver | null,
+  desktop: ActiveDesktop | null,
   mcp: McpHost | null,
 ): Promise<{ code: number; reason: string }> {
   const audit = options.audit ?? ((): void => {});
@@ -444,6 +467,9 @@ function serveOnce(
         platform: process.platform,
         computer: desktop !== null,
         computerActions: desktop ? [...COMPUTER_ACTIONS] : undefined,
+        display: desktop
+          ? { width: desktop.display.width, height: desktop.display.height }
+          : undefined,
         mcp: mcp?.names(),
         instance: instance,
         force: options.force,
@@ -470,7 +496,7 @@ function serveOnce(
           kind: "computer",
           detail: describeComputerFrame(frame),
         });
-        void desktop.run(frame).then((result): void => {
+        void desktop.driver.run(frame).then((result): void => {
           if (result.error) options.log(`  error: ${result.error}`);
           send(result);
         });

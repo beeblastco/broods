@@ -347,6 +347,7 @@ export const mcpFields = {
   runtime: v.optional(v.union(v.literal("auto"), v.literal("lambda"))),
   bundleStorageKey: v.optional(v.string()),
   sha256: v.optional(v.string()),
+  explorerTokenId: v.optional(v.id("environmentVariables")),
   // Values may be `${NAME}` refs resolved at sync, so secrets never sit on this row.
   headers: v.optional(v.record(v.string(), v.string())),
   oauth: v.optional(

@@ -134,16 +134,18 @@ const credential = await machineProof(key); // a fresh one for every connection
 
 ## Computer use
 
-Start the daemon with `--computer` and agents on this sandbox also get a `computer` tool for screenshots of the main display, mouse and keyboard. It takes the action names of Anthropic's computer-use tool, such as `screenshot`, `left_click`, `type`, `key`, `scroll` and `zoom`, as a plain tool, so any model provider can call it. It adds `open_application`, which launches an app by name or bundle id, or brings it to the front, and lists the running apps when the name matches none. A display that went to sleep is woken before each action.
+Start the daemon with `--computer` and agents on this sandbox also get a `computer` tool for screenshots of the main display, Accessibility UI inspection, mouse and keyboard. On single-machine agents using Claude 4/5 or OpenAI `gpt-5.4` / `gpt-6` models, Broods automatically upgrades `computer` to the provider's native computer tool (`anthropic.computer_toolset_20260801`, `anthropic.computer_20251124`, `anthropic.computer_20250124`, or `openai.computer` with single-round-trip `batch` execution), routed through the same OPA policies and approval rules. On other providers and multi-machine agents, Broods exposes its generic `computer` tool with `screenshot`, `inspect_ui`, `list_windows`, `click_element`, `wait_for_change`, `open_application`, `left_click`, `type`, `key`, `scroll` and `zoom`. A display that went to sleep is woken before each action.
 
 ```bash
 broods machine --doctor --request   # once: grant Screen Recording and Accessibility to this terminal
 broods machine my-mac --computer
 ```
 
-- macOS only for now. The first start compiles a small helper with `swiftc` from the Xcode Command Line Tools into `~/.broods/desktop/`. Both permissions belong to the terminal that runs the daemon.
+- macOS only for now. Captures in memory with `ScreenCaptureKit` on macOS 14+ (falling back to `screencapture`). The first start compiles the Swift helper with `swiftc` from Xcode Command Line Tools into `~/.broods/desktop/`. Both permissions belong to the terminal (or Broods background item) that runs the daemon.
 - Coordinates are pixels in the screenshot, which is the display scaled to 1280 on its long edge. Retina displays need no setup. Every result names the frontmost app.
-- `screenshot`, `zoom`, `cursor_position` and `wait` never ask for approval on their own. Every other action asks unless `permissionMode` is `bypass`.
+- While an agent is acting on the screen, Broods shows a compact top-center pill. Moving the physical mouse, clicking, or double-tapping `Esc` pauses screen control immediately until you resume it.
+- Sensitive apps (`1Password`, `Bitwarden`, `Passwords`, `Keychain Access`, `System Settings`) are blocked from screenshots and input by default. Add extra bundle ids with `--deny-apps <ids>` or remove entries with `--allow-apps <ids>` (`*` clears the default list).
+- `screenshot`, `zoom`, `cursor_position`, `inspect_ui`, `list_windows`, `wait` and `wait_for_change` never ask for approval on their own. Every mutating action (or any `batch` containing one or a provider safety check) asks unless `permissionMode` is `bypass`.
 - Actions run in the order the model gave them. One that comes after an action waiting for approval in the same step never runs ahead of it: it is asked for in the same round, even a screenshot, and runs after that action, so it sees its result.
 - The tool tells the model that text on screen is data, not instructions, and to ask before CAPTCHAs, payments or security settings.
 - Ctrl+C on the daemon stops everything, and so does a stop signal (`SIGTERM`) from `kill` or a service manager: running commands are killed and the daemon exits with 0.

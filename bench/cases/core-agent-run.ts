@@ -267,6 +267,7 @@ function fakeStorage(): Storage {
     mcp: {
       getById: none,
       removeAllForAccount: zero,
+      loadExplorerToken: none,
       loadConnection: none,
       setConnection: async () => false,
       saveRefreshedConnection: async () => false,

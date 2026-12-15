@@ -1,5 +1,6 @@
 import { v, type Infer } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
+import { api } from "../_generated/api";
 import { internalMutation, internalQuery } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
@@ -13,6 +14,7 @@ import {
 } from "../model/mcp";
 import { resolveProjectStage } from "../model/projectScope";
 import { mcpFields, paginationCursorFields } from "../schema";
+import { enabledMcpEntry, tokenEnvName } from "../model/envRefs";
 import { ClientError } from "../model/clientError";
 
 const CONNECTION_SCOPE = "mcp:connection";
@@ -69,6 +71,8 @@ export const create = internalMutation({
     allowedTools: v.optional(v.array(v.string())),
     sensitive: mcpFields.sensitive,
     disabled: v.optional(v.boolean()),
+    enableOnAgent: v.optional(v.id("agentConfigs")),
+    token: v.optional(v.string()),
     nodeId: v.optional(v.string()),
     sourceCode: v.optional(v.string()),
   },
@@ -110,9 +114,29 @@ export const create = internalMutation({
       oauth: args.oauth,
     });
 
+    let explorerTokenId: Id<"environmentVariables"> | undefined;
+    if (args.token !== undefined) {
+      const name = tokenEnvName(args.name);
+      const existing = await ctx.db
+        .query("environmentVariables")
+        .withIndex("by_stageId_and_name", (q) =>
+          q.eq("stageId", args.stageId).eq("name", name),
+        )
+        .unique();
+      if (existing)
+        throw new ClientError(
+          `${name} already exists. Choose a different server name.`,
+        );
+      explorerTokenId = await ctx.runMutation(api.environmentVariables.set, {
+        projectId: args.projectId,
+        stageId: args.stageId,
+        name: name,
+        value: args.token,
+      });
+    }
     const now = Date.now();
 
-    return await ctx.db.insert("mcp", {
+    const serverId = await ctx.db.insert("mcp", {
       accountId: args.accountId,
       projectId: args.projectId,
       stageId: args.stageId,
@@ -133,10 +157,37 @@ export const create = internalMutation({
       disabled: args.disabled,
       nodeId: args.nodeId,
       sourceCode: args.sourceCode,
+      explorerTokenId: explorerTokenId,
       status: "active",
       createdAt: now,
       updatedAt: now,
     });
+    if (args.enableOnAgent) {
+      const agent = await ctx.db.get(args.enableOnAgent);
+      if (
+        !agent ||
+        agent.projectId !== args.projectId ||
+        agent.stageId !== args.stageId
+      ) {
+        throw new ClientError("Select an agent from this stage.");
+      }
+      if (agent.managedBy === "cli" || agent.managedBy === "api") {
+        throw new ClientError("This agent is managed outside the dashboard.");
+      }
+      // A nested mutation rolls the server back if the runtime configuration cannot be saved.
+      await ctx.runMutation(api.agent.config.update, {
+        configId: agent._id,
+        extraConfig: {
+          ...agent.extraConfig,
+          mcp: {
+            ...agent.extraConfig?.mcp,
+            [serverId]: enabledMcpEntry(args.headers),
+          },
+        },
+      });
+    }
+
+    return serverId;
   },
 });
 
@@ -230,6 +281,41 @@ export const listForStagePage = internalQuery({
         q.eq("stageId", args.stageId).eq("status", "active"),
       )
       .paginate(args.paginationOpts);
+  },
+});
+
+// Bind the lookup to the same destination core is about to contact.
+export const loadExplorerToken = internalQuery({
+  args: { ...connectionRef, url: v.string(), authorization: v.string() },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, args): Promise<string | null> => {
+    const server = await ctx.db.get(args.serverId);
+    if (
+      server?.accountId !== args.accountId ||
+      server.status !== "active" ||
+      server.disabled ||
+      server.transport !== "http" ||
+      server.url !== args.url ||
+      new URL(server.url).protocol !== "https:" ||
+      server.headers?.Authorization !== args.authorization
+    )
+      return null;
+    if (!server.explorerTokenId) return null;
+    const variable = await ctx.db.get(server.explorerTokenId);
+    if (
+      !variable ||
+      variable.projectId !== server.projectId ||
+      variable.stageId !== server.stageId ||
+      args.authorization !== `Bearer \${${variable.name}}`
+    )
+      return null;
+    const cipher = await accountCipher(ctx, server.accountId);
+    const secret = await cipher.decrypt(
+      "environmentVariables:ciphertext",
+      variable,
+    );
+
+    return typeof secret?.value === "string" ? secret.value : null;
   },
 });
 
@@ -442,12 +528,17 @@ export const update = internalMutation({
       ),
       ...updatePatch(args, doc),
     };
-    assertMcpRow({ ...doc, ...patch });
+    const updated = { ...doc, ...patch };
+    assertMcpRow(updated);
 
     // Tokens are bound to one URL: repointing the server signs it out.
     await ctx.db.patch(normalized, {
       ...patch,
-      ...("url" in patch && patch.url !== doc.url ? NO_MCP_CONNECTION : {}),
+      ...(updated.url !== doc.url ? NO_MCP_CONNECTION : {}),
+      ...(updated.url !== doc.url ||
+      updated.headers?.Authorization !== doc.headers?.Authorization
+        ? { explorerTokenId: undefined }
+        : {}),
     });
 
     return null;

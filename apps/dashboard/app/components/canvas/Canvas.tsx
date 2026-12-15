@@ -48,14 +48,15 @@ import {
   NODE_TEMPLATES,
   NODE_TYPE_SHORTCUTS,
 } from "@/app/components/canvas/nodeTemplates";
+import type { ServiceKind } from "@/app/lib/serviceCode";
 import { RunsOnEdge } from "@/app/components/canvas/RunsOnEdge";
 import { SubagentEdge } from "@/app/components/canvas/SubagentEdge";
 import { AgentNode } from "@/app/components/node/Agent";
 import type { BaseNodeData } from "@/app/components/node/BaseNode";
 import type {
-  McpSource,
-  SkillSource,
-} from "@/app/components/SourcePickerDialog";
+  AddedService,
+  ServiceDraft,
+} from "@/app/components/AddServiceDialog";
 import { FrameNode } from "@/app/components/node/FrameNode";
 import { SandboxNode } from "@/app/components/node/Sandbox";
 import { SkillNode } from "@/app/components/node/Skill";
@@ -207,17 +208,10 @@ const NodeDeleteDialog = dynamic(
     ),
   { loading: (): null => null },
 );
-const McpSourcePickerDialog = dynamic(
+const AddServiceDialog = dynamic(
   () =>
-    import("@/app/components/SourcePickerDialog").then(
-      (mod) => mod.McpSourcePickerDialog,
-    ),
-  { loading: (): null => null },
-);
-const SkillSourcePickerDialog = dynamic(
-  () =>
-    import("@/app/components/SourcePickerDialog").then(
-      (mod) => mod.SkillSourcePickerDialog,
+    import("@/app/components/AddServiceDialog").then(
+      (mod) => mod.AddServiceDialog,
     ),
   { loading: (): null => null },
 );
@@ -474,6 +468,25 @@ function dockAgent(
 }
 
 // Two nodes sharing a label are ambiguous, so neither is picked.
+function serviceNodeData(draft: ServiceDraft): Partial<BaseNodeData> {
+  if (draft.kind === "mcp") return { config: { mcpSource: draft.mcpSource } };
+  if (draft.kind === "skill") {
+    return { config: { skillSource: draft.skillSource } };
+  }
+  if (draft.kind === "workspace") return {};
+
+  return {
+    config: {
+      provider: draft.provider,
+      permissionMode: "ask",
+      // Convex rejects egress rules on a machine record.
+      ...(draft.provider === "machine"
+        ? { network: { mode: "allow-all" } }
+        : {}),
+    },
+  };
+}
+
 function nodeByLabel(nodes: readonly Node[], label: string): Node | undefined {
   const matches = nodes.filter(
     (node) =>
@@ -558,7 +571,12 @@ function CanvasInner({
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const emptyGuideRef = useRef<HTMLDivElement>(null);
-  const [addPicker, setAddPicker] = useState<"mcp" | "skill" | null>(null);
+  const [addService, setAddService] = useState<{
+    kind: ServiceKind;
+    position: FlowPosition;
+    agentId: string | null;
+    open: boolean;
+  } | null>(null);
   const [configDialogOpen, setConfigDialogOpen] = useState(false);
   const [agentCreatePosition, setAgentCreatePosition] =
     useState<FlowPosition | null>(null);
@@ -861,7 +879,7 @@ function CanvasInner({
           (max: number, n: { id: string }) => Math.max(max, Number(n.id) || 0),
           0,
         );
-        nextId.current = maxId + 1;
+        nextId.current = Math.max(nextId.current, maxId + 1);
       }
 
       // The `fitView` prop fires on mount, before the layout has loaded.
@@ -884,7 +902,6 @@ function CanvasInner({
     } else {
       setNodes([]);
       setEdges([]);
-      nextId.current = 1;
     }
   }, [canvasLayout, resyncToken, setNodes, setEdges, fitView]);
 
@@ -1116,10 +1133,11 @@ function CanvasInner({
       label: string,
       extraData?: Partial<BaseNodeData>,
       agentIds?: readonly string[],
+      reservation?: { id: string; position: FlowPosition },
     ) => {
-      const position = getFreeAddPosition();
-      const id = String(nextId.current++);
-      const nodeLabel = `${label} ${id}`;
+      const position = reservation?.position ?? getFreeAddPosition();
+      const id = reservation?.id ?? String(nextId.current++);
+      const nodeLabel = extraData?.label ?? `${label} ${id}`;
 
       const newNode: Node = {
         id: id,
@@ -1359,16 +1377,30 @@ function CanvasInner({
     setSourcePickerOpen(true);
   }, [getFreeAddPosition]);
   useShortcut("canvas.addAgent", () => canWrite && onOpenSourcePicker());
-  useShortcut("canvas.addSkill", () => canWrite && setAddPicker("skill"));
-  useShortcut(
-    "canvas.addSandbox",
-    () => canWrite && addNode("sandbox", "Sandbox"),
+  const openAddService = useCallback(
+    (kind: ServiceKind): void => {
+      const position = getFreeAddPosition();
+      const nearest = findNearestAgentNode(nodesRef.current, position);
+      const [agentId = null] = autoWiredAgentIds(
+        nodesRef.current,
+        nearest ? [nearest.id] : [],
+      );
+      setAddService({
+        kind: kind,
+        agentId: agentId,
+        open: true,
+        position: position,
+      });
+    },
+    [getFreeAddPosition],
   );
+  useShortcut("canvas.addSkill", () => canWrite && openAddService("skill"));
+  useShortcut("canvas.addSandbox", () => canWrite && openAddService("sandbox"));
   useShortcut(
     "canvas.addWorkspace",
-    () => canWrite && addNode("workspace", "Workspace"),
+    () => canWrite && openAddService("workspace"),
   );
-  useShortcut("canvas.addMcp", () => canWrite && setAddPicker("mcp"));
+  useShortcut("canvas.addMcp", () => canWrite && openAddService("mcp"));
 
   // The Broods agent dock's canvas steps land here, checked like a drag would be.
   const saveMcp = useAction(api.mcp.saveForNode);
@@ -1482,22 +1514,55 @@ function CanvasInner({
     scheduleSave();
   }, [scheduleSave]);
 
-  const closeAddPicker = useCallback((open: boolean): void => {
-    if (!open) setAddPicker(null);
+  const onAddServiceOpenChange = useCallback((open: boolean): void => {
+    setAddService((current) => (current ? { ...current, open: open } : null));
   }, []);
 
-  const onMcpSelect = useCallback(
-    (source: McpSource): void => {
-      addNode("mcp", "MCP", { config: { mcpSource: source } });
-    },
-    [addNode],
+  const isServiceNameTaken = useCallback(
+    (kind: ServiceKind, name: string): boolean =>
+      nodesRef.current.some(
+        (node) => node.type === kind && node.data.label === name,
+      ),
+    [],
   );
 
-  const onSkillSelect = useCallback(
-    (source: SkillSource) => {
-      addNode("skill", "Skill", { config: { skillSource: source } });
+  // A URL server is saved first: the save connects to it, and a refusal adds no node.
+  const onAddService = useCallback(
+    async (draft: ServiceDraft): Promise<AddedService> => {
+      if (!addService) throw new Error("Open the service dialog first.");
+      const nodeId = String(nextId.current++);
+      let tools: number | null = null;
+      if (draft.kind === "mcp" && draft.mcpSource === "http") {
+        if (!stageId) throw new Error("Pick a stage first.");
+        const agent: Node<{ agentConfigId?: Id<"agentConfigs"> }> | undefined =
+          nodesRef.current.find(
+            (item) => item.type === "agent" && item.id === draft.agentId,
+          );
+        if (draft.agentId && !agent?.data.agentConfigId) {
+          throw new Error("Select an agent that is still on the canvas.");
+        }
+        const saved = await saveMcp({
+          enableOnAgent: agent?.data.agentConfigId,
+          nodeId: nodeId,
+          nodeLabel: draft.name,
+          projectId: projectId,
+          stageId: stageId,
+          url: draft.url,
+          token: draft.token || undefined,
+        });
+        tools = saved.verified ? saved.tools.length : null;
+      }
+      addNode(
+        draft.kind,
+        draft.name,
+        { label: draft.name, ...serviceNodeData(draft) },
+        draft.agentId ? [draft.agentId] : [],
+        { id: nodeId, position: addService.position },
+      );
+
+      return { nodeId: nodeId, tools: tools };
     },
-    [addNode],
+    [addNode, addService, projectId, saveMcp, stageId],
   );
 
   const removeNode = useCallback(
@@ -1788,10 +1853,22 @@ function CanvasInner({
     </ReactFlow>
   );
 
+  const agentOptions = useMemo(
+    () =>
+      autoWiredAgentIds(
+        nodes,
+        nodes.filter((node) => node.type === "agent").map((node) => node.id),
+      ).map((id) => {
+        const label = nodes.find((node) => node.id === id)?.data.label;
+
+        return { id: id, label: typeof label === "string" ? label : id };
+      }),
+    [nodes],
+  );
   const sidePanelWanted = useEverTrue(selectedNode !== null);
   const sourcePickerWanted = useEverTrue(sourcePickerOpen);
   const configDialogWanted = useEverTrue(configDialogOpen);
-  const addPickerWanted = useEverTrue(addPicker !== null);
+  const addServiceWanted = useEverTrue(addService !== null);
 
   return (
     <InfraAnalysisProvider value={infraAnalysis}>
@@ -1859,9 +1936,7 @@ function CanvasInner({
                       onClick={() =>
                         type === "agent"
                           ? onOpenSourcePicker()
-                          : type === "skill" || type === "mcp"
-                            ? setAddPicker(type)
-                            : addNode(type, label)
+                          : openAddService(type)
                       }
                     >
                       <Icon />
@@ -1964,19 +2039,18 @@ function CanvasInner({
           />
         )}
 
-        {addPickerWanted && (
-          <>
-            <McpSourcePickerDialog
-              open={addPicker === "mcp"}
-              onOpenChange={closeAddPicker}
-              onSelect={onMcpSelect}
-            />
-            <SkillSourcePickerDialog
-              open={addPicker === "skill"}
-              onOpenChange={closeAddPicker}
-              onSelect={onSkillSelect}
-            />
-          </>
+        {addServiceWanted && addService && (
+          <AddServiceDialog
+            key={addService.kind}
+            kind={addService.kind}
+            open={addService.open}
+            onOpenChange={onAddServiceOpenChange}
+            agents={agentOptions}
+            defaultAgentId={addService.agentId}
+            isNameTaken={isServiceNameTaken}
+            onAdd={onAddService}
+            onOpenNode={openNode}
+          />
         )}
       </div>
     </InfraAnalysisProvider>

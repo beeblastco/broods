@@ -27,48 +27,63 @@ function isStreamingExecute(execute: ToolExecute): boolean {
 // Only awaited onToolExecutionStart callbacks can reorder calls, so `reserve` before those.
 export function serializeToolCalls(
   tools: ToolSet,
-  name: string,
+  target: string | ReadonlySet<string>,
 ): {
   tools: ToolSet;
   reserve: (toolCall: { toolName: string; toolCallId: string }) => void;
 } {
-  const tool = tools[name];
-  if (typeof tool?.execute !== "function" || isStreamingExecute(tool.execute)) {
-    return { tools: tools, reserve: (): void => {} };
-  }
-  const call = tool.execute;
+  const names =
+    typeof target === "string"
+      ? new Set<string>([target])
+      : new Set<string>(target);
   const turns = new Map<string, ReturnType<typeof takeTurn>>();
   let last: Promise<void> = Promise.resolve();
+  let wrappedAny = false;
+  const wrapped: ToolSet = { ...tools };
+
+  for (const name of names) {
+    const tool = tools[name];
+    if (
+      typeof tool?.execute !== "function" ||
+      isStreamingExecute(tool.execute)
+    ) {
+      continue;
+    }
+    wrappedAny = true;
+    const call = tool.execute;
+    wrapped[name] = {
+      ...tool,
+      execute: async (...args: Parameters<ToolExecute>): Promise<unknown> => {
+        const [, { toolCallId, abortSignal }] = args;
+        const turn = turns.get(toolCallId) ?? takeTurn(toolCallId);
+        turns.delete(toolCallId);
+        const stopped = Promise.withResolvers<void>();
+        const stop = (): void => stopped.resolve();
+        abortSignal?.addEventListener("abort", stop, { once: true });
+        try {
+          if (!abortSignal?.aborted) {
+            await Promise.race([turn.after, stopped.promise]);
+          }
+          abortSignal?.throwIfAborted();
+
+          return await call(...args);
+        } finally {
+          abortSignal?.removeEventListener("abort", stop);
+          // A dropped call still frees the next only after the one before it.
+          void turn.after.then(turn.done);
+        }
+      },
+    } as ToolSet[string];
+  }
+
+  if (!wrappedAny) {
+    return { tools: tools, reserve: (): void => {} };
+  }
 
   return {
-    tools: {
-      ...tools,
-      [name]: {
-        ...tool,
-        execute: async (...args: Parameters<ToolExecute>): Promise<unknown> => {
-          const [, { toolCallId, abortSignal }] = args;
-          const turn = turns.get(toolCallId) ?? takeTurn(toolCallId);
-          turns.delete(toolCallId);
-          const stopped = Promise.withResolvers<void>();
-          const stop = (): void => stopped.resolve();
-          abortSignal?.addEventListener("abort", stop, { once: true });
-          try {
-            if (!abortSignal?.aborted) {
-              await Promise.race([turn.after, stopped.promise]);
-            }
-            abortSignal?.throwIfAborted();
-
-            return await call(...args);
-          } finally {
-            abortSignal?.removeEventListener("abort", stop);
-            // A dropped call still frees the next only after the one before it.
-            void turn.after.then(turn.done);
-          }
-        },
-      } as ToolSet[string],
-    },
+    tools: wrapped,
     reserve: (toolCall: { toolName: string; toolCallId: string }): void => {
-      if (toolCall.toolName === name) takeTurn(toolCall.toolCallId);
+      if (names.has(toolCall.toolName)) takeTurn(toolCall.toolCallId);
     },
   };
 

@@ -1770,6 +1770,7 @@ export declare const api: {
         deletedAt?: number;
         description?: string;
         disabled?: boolean;
+        explorerTokenId?: Id<"environmentVariables">;
         headers?: Record<string, string>;
         name: string;
         nodeId?: string;
@@ -1824,6 +1825,7 @@ export declare const api: {
         bundle?: string;
         description?: string;
         disabled?: boolean;
+        enableOnAgent?: Id<"agentConfigs">;
         headers?: Record<string, string>;
         nodeId: string;
         nodeLabel: string;
@@ -1831,6 +1833,7 @@ export declare const api: {
         runtime?: "auto" | "lambda";
         sourceCode?: string;
         stageId: Id<"stages">;
+        token?: string;
         url?: string;
       },
       {
@@ -3508,6 +3511,7 @@ export declare const internal: {
           command?: Array<string>;
           description?: string;
           disabled?: boolean;
+          enableOnAgent?: Id<"agentConfigs">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;
@@ -3524,6 +3528,7 @@ export declare const internal: {
           sha256?: string;
           sourceCode?: string;
           stageId: Id<"stages">;
+          token?: string;
           transport?: "http" | "hosted" | "machine";
           url?: string;
           workersCompatible?: boolean;
@@ -3561,6 +3566,7 @@ export declare const internal: {
           deletedAt?: number;
           description?: string;
           disabled?: boolean;
+          explorerTokenId?: Id<"environmentVariables">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;
@@ -3609,6 +3615,7 @@ export declare const internal: {
           deletedAt?: number;
           description?: string;
           disabled?: boolean;
+          explorerTokenId?: Id<"environmentVariables">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;
@@ -3657,6 +3664,7 @@ export declare const internal: {
           deletedAt?: number;
           description?: string;
           disabled?: boolean;
+          explorerTokenId?: Id<"environmentVariables">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;
@@ -3718,6 +3726,7 @@ export declare const internal: {
             deletedAt?: number;
             description?: string;
             disabled?: boolean;
+            explorerTokenId?: Id<"environmentVariables">;
             headers?: Record<string, string>;
             name: string;
             nodeId?: string;
@@ -3758,6 +3767,17 @@ export declare const internal: {
           tokenUrl: string;
           updatedAt: number;
         }
+      >;
+      loadExplorerToken: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          authorization: string;
+          serverId: Id<"mcp">;
+          url: string;
+        },
+        null | string
       >;
       remove: FunctionReference<
         "mutation",
@@ -6977,6 +6997,7 @@ export declare const internal: {
           deletedAt?: number;
           description?: string;
           disabled?: boolean;
+          explorerTokenId?: Id<"environmentVariables">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;

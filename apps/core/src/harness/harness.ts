@@ -734,12 +734,16 @@ export async function runAgentLoop(
     ).catch(failSetup)),
   };
   // Computer actions in one step share a screen, so they run in the model's order.
+  const computerToolNames = new Set<string>([COMPUTER_TOOL_NAME]);
+  for (const [name, standIn] of sandboxStandIns) {
+    if (standIn.runsAs.includes("computer")) computerToolNames.add(name);
+  }
   const { tools, reserve: reserveComputerTurn } = serializeToolCalls(
     wrapToolsWithOwnerFence(
       wrapToolsWithHooks(builtTools, hooks, sandboxStandIns),
       session,
     ),
-    COMPUTER_TOOL_NAME,
+    computerToolNames,
   );
   const policyToolApproval = await createPolicyToolApproval(
     agentConfig,
