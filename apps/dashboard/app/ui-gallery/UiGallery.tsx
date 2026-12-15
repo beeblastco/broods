@@ -31,6 +31,7 @@ import {
   type CanvasRefusalHandle,
 } from "@/app/components/canvas/CanvasRefusal";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
+import { BaseNode } from "@/app/components/node/BaseNode";
 import { OnboardingDialog } from "@/app/components/OnboardingDialog";
 import { SpecsValue } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
 import { StatusDot } from "@/app/components/StatusDot";
@@ -93,6 +94,7 @@ import {
   ReactFlowProvider,
   type Edge,
   type Node,
+  type NodeProps,
 } from "@xyflow/react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -117,6 +119,7 @@ import { UsageChartStandIn } from "./UsageChartStandIn";
 import { AllowanceStandIn } from "./AllowanceStandIn";
 import { ResourceLedgerStandIn, ResourcesStandIn } from "./ResourcesStandIn";
 import { CodeSetStandIn } from "./CodeSetStandIn";
+import { AddServiceStandIn } from "./AddServiceStandIn";
 import { WorkspaceFilesStandIn } from "./WorkspaceFilesStandIn";
 
 const LEVEL_OPTIONS = [
@@ -206,6 +209,25 @@ const FRAME_EDGES: Edge[] = [
     type: "subagent",
   },
 ];
+
+const FRAME_NODE_TYPES = {
+  ...CANVAS_NODE_TYPES,
+  agent: (props: NodeProps): React.JSX.Element =>
+    props.id === "support" ? (
+      <BaseNode
+        id={props.id}
+        nodeType="agent"
+        data={{ label: props.id, managedBy: "cli" }}
+        icon={null}
+        agentReadiness="ready"
+        subtitle="claude-haiku-5-5"
+        runs={{ hours: [], since: 0, lastFinishedAt: null }}
+        showSideHandles
+      />
+    ) : (
+      <CANVAS_NODE_TYPES.agent {...props} />
+    ),
+};
 
 const FRAME_NODES: Node[] = applyTidyLayout(
   [
@@ -465,6 +487,10 @@ export function UiGallery(): React.JSX.Element {
 
   if (dashboardTab === "code-set") {
     return <CodeSetStandIn />;
+  }
+
+  if (dashboardTab === "add-service") {
+    return <AddServiceStandIn />;
   }
 
   return (
@@ -1100,7 +1126,7 @@ function CanvasFramesFixture({
           <ReactFlow
             nodes={graph.nodes}
             edges={graph.edges}
-            nodeTypes={CANVAS_NODE_TYPES}
+            nodeTypes={FRAME_NODE_TYPES}
             edgeTypes={CANVAS_EDGE_TYPES}
             colorMode={light ? "light" : "dark"}
             connectionMode={ConnectionMode.Loose}

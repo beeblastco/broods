@@ -224,6 +224,12 @@ interface AccountHookStore {
 }
 
 interface McpStore {
+  loadExplorerToken(
+    accountId: string,
+    serverId: string,
+    url: string,
+    authorization: string,
+  ): Promise<string | null>;
   getById(accountId: string, serverId: string): Promise<McpRecord | null>;
   removeAllForAccount(accountId: string): Promise<number>;
   loadConnection(

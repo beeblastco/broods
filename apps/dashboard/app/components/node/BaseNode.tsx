@@ -175,7 +175,11 @@ export function BaseNode({
       part: data.ungrouped === true ? "out of group" : null,
     },
   ].filter(({ part }) => part !== undefined && part !== null);
-  const headerScale = fittedScale(scale, contentHeight);
+  // With activity, reserve 20px for runs and 32px for status inside the border.
+  const headerRoom = NODE_HEIGHT - 2 - (runs ? 20 + 32 : CARD_STATUS_ROW);
+  const headerScale = contentHeight
+    ? Math.min(scale, headerRoom / contentHeight)
+    : scale;
 
   return (
     <div
@@ -237,7 +241,10 @@ export function BaseNode({
         <div
           ref={measureContent}
           data-slot="card-header"
-          className="px-3 pt-2.5 origin-top-left scale-(--node-scale) w-(--content-width)"
+          className={cn(
+            "px-3 origin-top-left scale-(--node-scale) w-(--content-width)",
+            runs ? "pt-2" : "pt-2.5",
+          )}
           style={{
             "--content-width": `${100 / headerScale}%`,
             "--node-scale": headerScale,
@@ -292,7 +299,12 @@ export function BaseNode({
             )}
           </div>
           {details.length > 0 && (
-            <div className="mt-1 truncate text-2xs text-muted-foreground">
+            <div
+              className={cn(
+                "truncate text-2xs text-muted-foreground",
+                runs ? "mt-0.5 leading-4" : "mt-1",
+              )}
+            >
               {details.map(({ key, part }, index) => (
                 <span key={key} className={cn(index > 0 && "ml-2")}>
                   {index > 0 && " "}
@@ -320,7 +332,7 @@ export function BaseNode({
         <div
           data-slot="card-runs"
           className={cn(
-            "mt-1.5 flex items-center gap-2 px-3 text-2xs text-muted-foreground tabular-nums",
+            "mt-1 flex shrink-0 items-center gap-2 px-3 text-2xs leading-4 text-muted-foreground tabular-nums",
             runs.lastFinishedAt !== null && "cursor-help",
           )}
           title={
@@ -340,7 +352,10 @@ export function BaseNode({
 
       <div
         data-slot="card-status"
-        className="mt-auto px-3 pt-2 pb-2.5 flex items-center gap-1.5"
+        className={cn(
+          "mt-auto shrink-0 px-3 flex items-center gap-1.5",
+          runs ? "pt-1 pb-2" : "pt-2 pb-2.5",
+        )}
       >
         {status && <NodeStatusLabel status={status} />}
         {showNetwork && (
@@ -417,16 +432,6 @@ export function useSideHandlesConnectable(nodeType: string): boolean {
 
     return fromType === "workspace" || fromType === "sandbox";
   });
-}
-
-// Rows never wrap, so the measured height cannot feed back into the scale.
-function fittedScale(scale: number, contentHeight: number | null): number {
-  if (scale <= 1 || contentHeight === null || contentHeight <= 0) return scale;
-
-  return Math.min(
-    scale,
-    Math.max(1, (NODE_HEIGHT - CARD_STATUS_ROW) / contentHeight),
-  );
 }
 
 function stateLine(state: WorkspaceSandboxState | undefined): string | null {

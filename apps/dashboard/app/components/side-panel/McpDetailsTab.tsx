@@ -26,6 +26,7 @@ import {
 import { toErrorMessage } from "@/app/lib/errors";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import { enabledMcpEntry } from "@broods/convex/model/envRefs";
 import { useAction, useQuery } from "convex/react";
 import { useState } from "react";
 
@@ -223,7 +224,7 @@ function AgentWireRow({
     try {
       const next: Record<string, { enabled?: boolean }> = { ...branch };
       if (nextEnabled) {
-        next[server._id] = { enabled: true };
+        next[server._id] = enabledMcpEntry(server.headers);
       } else {
         delete next[server._id];
       }
