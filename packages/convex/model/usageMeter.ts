@@ -111,6 +111,7 @@ export type UsageServiceKind = NonNullable<
 
 /** Who used it, as far as the meter knows: either part may be unknown. */
 export interface UsageOrigin {
+  trace?: Doc<"resourceContributions">["traces"][number];
   agent?: Id<"agents">;
   service?: { kind: UsageServiceKind; id: string };
 }
@@ -176,6 +177,10 @@ export async function addUsage(
   await addProjectUsage(ctx, accountId, projectId, usage, now);
   if (origin) {
     await addSourceUsage(ctx, accountId, projectId, origin, usage, now);
+    if (origin.trace)
+      await recordContributions(ctx, accountId, projectId, origin, usage, now, [
+        origin.trace,
+      ]);
   }
 }
 
@@ -869,4 +874,37 @@ async function readMeter(
       q.eq("accountId", accountId).eq("month", month),
     )
     .unique();
+}
+
+export async function recordContributions(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  projectId: Id<"projects">,
+  origin: UsageOrigin,
+  usage: Partial<UsageQuantities>,
+  at: number,
+  traces: Doc<"resourceContributions">["traces"],
+): Promise<void> {
+  if (!traces.length || (!origin.service && !origin.agent)) return;
+  const amounts = toAmounts({ ...EMPTY_USAGE, ...usage }, null);
+  const fields = {
+    sandbox: amounts.sandboxHours,
+    mcp: amounts.hostedMcpHours,
+    ingress: amounts.ingressGb,
+    egress: amounts.egressGb,
+  };
+  for (const resource of ["sandbox", "mcp", "ingress", "egress"] as const) {
+    const amount = fields[resource];
+    if (amount > 0)
+      await ctx.db.insert("resourceContributions", {
+        accountId: accountId,
+        projectId: projectId,
+        serviceId: origin.service?.id,
+        agentId: origin.agent,
+        at: at,
+        amount: amount,
+        resource: resource,
+        traces: traces,
+      });
+  }
 }

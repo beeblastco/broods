@@ -5,6 +5,7 @@ import { convexTest } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { deleteAccountContentsBatch } from "../model/cascade";
 import type { ResourceUsage } from "../model/resourceUsage";
 import { budgetUsage, projectUsage } from "../model/usageMeter";
 import schema from "../schema";
@@ -21,6 +22,7 @@ const meterTest = () => convexTest(schema, modules);
 type T = ReturnType<typeof meterTest>;
 
 interface Seeded {
+  stageId: Id<"stages">;
   accountId: Id<"accounts">;
   projectId: Id<"projects">;
   agents: Id<"agents">[];
@@ -417,6 +419,7 @@ async function seed(t: T): Promise<Seeded> {
       accountId: accountId,
       projectId: projectId,
       agents: agents,
+      stageId: stageId,
       sandboxId: await ctx.db.insert("sandboxConfigs", {
         ...scope,
         name: "box",
@@ -473,3 +476,111 @@ async function useSandbox(
     ...(agentId ? { agentId: agentId } : {}),
   });
 }
+
+test("a shared batch links its traces once, within the project and the last 90 days", async (): Promise<void> => {
+  vi.useFakeTimers({ now: NOW });
+  const t = meterTest();
+  workosTest.register(t);
+  const { accountId, projectId, stageId, mcpId, agents } = await seed(t);
+  for (const id of ["auth_acme", "auth_stranger"]) await signUp(t, id);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("agentDeployments", {
+      authId: "auth_acme",
+      accountId: accountId,
+      projectId: projectId,
+      stageId: stageId,
+      status: "active",
+      endpointId: "test-stage",
+      projectSlug: "support-bot",
+      stageSlug: "dev",
+      apiKeyHash: "hash",
+      keyHint: "hint",
+      apiKeyCiphertext: "",
+      apiKeyIv: "",
+      apiKeyTag: "",
+      updatedAt: NOW,
+    });
+  });
+  const usage = { hostedMcpGbSeconds: 1800, hostedMcpRequests: 1 };
+  const traces = ["a", "b"].map((c) => ({
+    endpointId: "test-stage",
+    traceId: c.repeat(32),
+  }));
+  const source = {
+    projectId: projectId,
+    mcpServerId: mcpId,
+    agentId: agents[0],
+    contributions: [{ usage: usage, traces: traces }],
+  };
+  for (let i = 0; i < 2; i++)
+    await t.mutation(internal.account.budget.record, {
+      accountId: accountId,
+      at: NOW,
+      writeId: "shared",
+      usage: usage,
+      source: source,
+    });
+  const args = {
+    projectId: projectId,
+    resource: "mcp" as const,
+    serviceId: mcpId,
+    from: NOW - 1,
+    to: NOW + 1,
+    paginationOpts: { numItems: 10, cursor: null },
+  };
+  const caller = t.withIdentity({ subject: "auth_acme" });
+  const query = api.account.resourceUsage.contributions;
+  const rows = await caller.query(query, args);
+  expect(rows.page).toHaveLength(1);
+  expect(rows.page[0].traces).toEqual(
+    traces.map((t) => ({ traceId: t.traceId, stageId: stageId })),
+  );
+  expect(rows.page[0].amount).toBeCloseTo(
+    (await caller.query(api.account.resourceUsage.forMonth, {
+      projectId: projectId,
+      month: "2026-10",
+    }))!.totals.hostedMcpHours,
+  );
+  expect(
+    (await caller.query(query, { ...args, agentId: agents[1] })).page,
+  ).toHaveLength(0);
+  await expect(
+    t.withIdentity({ subject: "auth_stranger" }).query(query, args),
+  ).rejects.toThrow("Project not found");
+  vi.setSystemTime(NOW + 89 * 86400000);
+  expect((await caller.query(query, args)).page).toHaveLength(1);
+  vi.setSystemTime(NOW + 91 * 86400000);
+  expect((await caller.query(query, args)).page).toHaveLength(0);
+  await t.mutation(internal.account.budget.pruneContributions, {});
+  expect(
+    await t.run((ctx) => ctx.db.query("resourceContributions").collect()),
+  ).toHaveLength(0);
+});
+
+test("removes fresh trace links on project and account teardown", async (): Promise<void> => {
+  const t = meterTest();
+  const { accountId, projectId, stageId } = await seed(t);
+  const save = () =>
+    t.run((ctx) =>
+      ctx.db.insert("resourceContributions", {
+        accountId: accountId,
+        projectId: projectId,
+        at: Date.now(),
+        resource: "egress",
+        amount: 1,
+        traces: [{ stageId: stageId, traceId: "c".repeat(32) }],
+      }),
+    );
+  const first = await save();
+  await t.mutation(internal.account.budget.pruneContributions, {
+    projectId: projectId,
+  });
+  expect(await t.run((ctx) => ctx.db.get(first))).toBeNull();
+  const second = await save();
+  await t.run(async (ctx) => {
+    while (!(await deleteAccountContentsBatch(ctx, accountId))) {
+      continue;
+    }
+  });
+  expect(await t.run((ctx) => ctx.db.get(second))).toBeNull();
+});

@@ -7,6 +7,7 @@ import {
   internalQuery,
   query,
   type QueryCtx,
+  type MutationCtx,
 } from "../_generated/server";
 import { authKit } from "../auth";
 import {
@@ -21,6 +22,7 @@ import {
   type BudgetUsage,
   meterDay,
   type UsageOrigin,
+  recordContributions,
 } from "../model/usageMeter";
 import { getActiveCaller } from "../model/activeCaller";
 import { planValidator, usageQuantityFields } from "../schema";
@@ -100,6 +102,16 @@ const recordedUsageValidator = v.object({
 });
 
 const usageSourceValidator = v.object({
+  contributions: v.optional(
+    v.array(
+      v.object({
+        traces: v.array(
+          v.object({ traceId: v.string(), endpointId: v.string() }),
+        ),
+        usage: recordedUsageValidator,
+      }),
+    ),
+  ),
   projectId: v.optional(v.string()),
   agentId: v.optional(v.string()),
   workspaceId: v.optional(v.string()),
@@ -279,13 +291,21 @@ export const record = internalMutation({
       ...(args.others ?? []),
     ];
     for (const { usage, source } of entries) {
-      await addUsage(
+      const projectId = source
+        ? await usageProject(ctx, account, source)
+        : undefined;
+      const origin = source
+        ? await usageOrigin(ctx, account, source)
+        : undefined;
+      await addUsage(ctx, account._id, usage, at, projectId, origin);
+      if (!projectId || !origin || !source?.contributions?.length) continue;
+      await linkContributions(
         ctx,
-        account._id,
-        usage,
+        account,
+        projectId,
+        origin,
+        source.contributions,
         at,
-        source ? await usageProject(ctx, account, source) : undefined,
-        source ? await usageOrigin(ctx, account, source) : undefined,
       );
     }
     for (const share of args.projectStorage ?? []) {
@@ -307,6 +327,32 @@ export const record = internalMutation({
         at,
       );
     }
+
+    return null;
+  },
+});
+
+export const pruneContributions = internalMutation({
+  args: { projectId: v.optional(v.id("projects")) },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const projectId = args.projectId;
+    const expired = projectId
+      ? await ctx.db
+          .query("resourceContributions")
+          .withIndex("by_service", (q) => q.eq("projectId", projectId))
+          .take(USAGE_WRITE_PRUNE_BATCH)
+      : await ctx.db
+          .query("resourceContributions")
+          .withIndex("by_at", (q) => q.lt("at", Date.now() - 90 * 86400000))
+          .take(USAGE_WRITE_PRUNE_BATCH);
+    for (const row of expired) await ctx.db.delete(row._id);
+    if (expired.length === USAGE_WRITE_PRUNE_BATCH)
+      await ctx.scheduler.runAfter(
+        0,
+        internal.account.budget.pruneContributions,
+        args,
+      );
 
     return null;
   },
@@ -420,4 +466,45 @@ async function usageProject(
   const project = projectId ? await ctx.db.get(projectId) : null;
 
   return project?.orgId === account.orgId ? project._id : undefined;
+}
+
+async function linkContributions(
+  ctx: MutationCtx,
+  account: Doc<"accounts">,
+  projectId: Id<"projects">,
+  origin: UsageOrigin,
+  contributions: NonNullable<
+    Infer<typeof usageSourceValidator>["contributions"]
+  >,
+  at: number,
+): Promise<void> {
+  const endpoints = new Map<string, Id<"stages">>();
+  for (const contribution of contributions) {
+    const traces: Doc<"resourceContributions">["traces"] = [];
+    for (const { endpointId, traceId } of contribution.traces) {
+      if (!/^[a-f0-9]{32}$/.test(traceId)) continue;
+      let stageId = endpoints.get(endpointId);
+      if (!stageId) {
+        const deployment = await ctx.db
+          .query("agentDeployments")
+          .withIndex("by_accountId_and_endpointId", (q) =>
+            q.eq("accountId", account._id).eq("endpointId", endpointId),
+          )
+          .first();
+        if (deployment?.projectId !== projectId) continue;
+        stageId = deployment.stageId;
+        endpoints.set(endpointId, stageId);
+      }
+      traces.push({ stageId: stageId, traceId: traceId });
+    }
+    await recordContributions(
+      ctx,
+      account._id,
+      projectId,
+      origin,
+      contribution.usage,
+      at,
+      traces,
+    );
+  }
 }

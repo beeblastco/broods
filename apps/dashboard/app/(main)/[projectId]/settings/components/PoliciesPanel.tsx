@@ -34,7 +34,7 @@ import type { SortKey } from "@/app/lib/tableState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
 type Policy = Doc<"agentPolicies">;
@@ -163,7 +163,10 @@ export function PoliciesPanel({
           </DataTableHeader>
           <DataTableBody>
             {list.shown.map((policy) => (
-              <DataTableRow key={policy._id}>
+              <DataTableRow
+                key={policy._id}
+                onClick={canWrite ? () => setEditing(policy) : undefined}
+              >
                 <DataTableCell className="font-medium">
                   <span className="inline-flex items-center gap-1.5">
                     {policy.name}
@@ -186,30 +189,20 @@ export function PoliciesPanel({
                 </DataTableCell>
                 <DataTableCell align="right">
                   {canWrite && (
-                    <>
-                      <IconTooltip label={`Edit ${policy.name}`}>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          tone="muted"
-                          className="cursor-pointer"
-                          onClick={() => setEditing(policy)}
-                        >
-                          <Pencil className="size-3.5" />
-                        </Button>
-                      </IconTooltip>
-                      <IconTooltip label={`Delete ${policy.name}`}>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          tone="muted-destructive"
-                          className="cursor-pointer"
-                          onClick={() => setDeletingPolicy(policy)}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      </IconTooltip>
-                    </>
+                    <IconTooltip label={`Delete ${policy.name}`}>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        tone="muted-destructive"
+                        className="cursor-pointer"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setDeletingPolicy(policy);
+                        }}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </IconTooltip>
                   )}
                 </DataTableCell>
               </DataTableRow>

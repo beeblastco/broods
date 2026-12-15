@@ -261,3 +261,69 @@ async function seedAuthUser(t: T): Promise<void> {
     });
   });
 }
+
+test("named keys are independent of each other and default rotation", async (): Promise<void> => {
+  const { t, caller, projectId, stageId } = await setup();
+  const scope = { projectId: projectId, stageId: stageId };
+  const keys = api.agent.deployments;
+  const primary = await caller.mutation(keys.ensureForStage, scope);
+  const one = await caller.mutation(keys.createNamedKey, {
+    ...scope,
+    name: "Email",
+  });
+  const two = await caller.mutation(keys.createNamedKey, {
+    ...scope,
+    name: "Worker",
+  });
+  await expect(
+    caller.mutation(keys.createNamedKey, { ...scope, name: " Email " }),
+  ).rejects.toThrow("already in use");
+  const principal = async (raw: string): Promise<string | undefined> =>
+    (
+      await t.query(internal.runtimeLookups.deploymentByApiKeyHash, {
+        apiKeyHash: await sha256Hex(raw),
+      })
+    )?.endpointId;
+  expect(await principal(one.rawApiKey)).toBe(primary.endpointId);
+  expect(await principal(two.rawApiKey)).toBe(primary.endpointId);
+  await t.mutation(internal.agent.deployments.touchLastUsed, {
+    apiKeyHash: await sha256Hex(two.rawApiKey),
+    usedAt: 123,
+  });
+  const listed = await caller.query(keys.listNamedKeys, scope);
+  expect(listed).toHaveLength(2);
+  expect(listed[1]).toMatchObject({ name: "Worker", lastUsedAt: 123 });
+  expect(JSON.stringify(listed)).not.toContain("apiKeyHash");
+  expect(
+    JSON.stringify(await t.run(async (ctx) => await ctx.db.get(one.id))),
+  ).not.toContain(one.rawApiKey);
+  await expect(
+    t.mutation(keys.revokeNamedKey, { ...scope, id: one.id }),
+  ).rejects.toThrow();
+  const other = await t.run(
+    async (ctx) =>
+      await ctx.db.insert("stages", {
+        authId: AUTH_ID,
+        projectId: projectId,
+        name: "Other",
+        kind: "development",
+        isDefault: false,
+        updatedAt: Date.now(),
+      }),
+  );
+  await caller.mutation(keys.ensureForStage, { ...scope, stageId: other });
+  await expect(
+    caller.mutation(keys.revokeNamedKey, {
+      projectId: projectId,
+      stageId: other,
+      id: one.id,
+    }),
+  ).rejects.toThrow("not found");
+  await caller.mutation(keys.revokeNamedKey, { ...scope, id: one.id });
+  expect(await principal(one.rawApiKey)).toBeUndefined();
+  expect(await principal(two.rawApiKey)).toBe(primary.endpointId);
+  expect(await principal(primary.rawApiKey)).toBe(primary.endpointId);
+  await caller.mutation(keys.rotate, scope);
+  expect(await principal(primary.rawApiKey)).toBeUndefined();
+  expect(await principal(two.rawApiKey)).toBe(primary.endpointId);
+});

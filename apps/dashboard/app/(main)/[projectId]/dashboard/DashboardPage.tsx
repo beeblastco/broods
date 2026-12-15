@@ -281,8 +281,9 @@ export function DashboardPage(): React.JSX.Element {
       case "billing":
         return <BillingPanel basePath={`/${projectId}/dashboard`} />;
       case "api-key":
-        return copyableKey ? (
+        return activeDeployment ? (
           <RuntimeKeyView
+            hint={activeDeployment.keyHint}
             apiKey={copyableKey}
             revealed={revealedKey}
             onRotate={rotateViewingKey}
@@ -291,7 +292,7 @@ export function DashboardPage(): React.JSX.Element {
             projectSlug={projectSlug}
             stageSlug={stageSlug}
           />
-        ) : activeStageId && revealedKey === undefined ? (
+        ) : activeStageId && activeDeployment === undefined ? (
           <ColumnLoading />
         ) : observabilityApiKey ? (
           <EmptyState

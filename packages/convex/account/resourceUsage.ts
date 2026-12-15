@@ -1,3 +1,7 @@
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from "convex/server";
 import { v } from "convex/values";
 import { internalQuery, query } from "../_generated/server";
 import { authKit } from "../auth";
@@ -109,5 +113,65 @@ export const forProject = internalQuery({
           },
         )
       : null;
+  },
+});
+
+export const contributions = query({
+  args: {
+    projectId: v.id("projects"),
+    resource: v.union(
+      v.literal("sandbox"),
+      v.literal("mcp"),
+      v.literal("ingress"),
+      v.literal("egress"),
+    ),
+    serviceId: v.optional(v.string()),
+    agentId: v.optional(v.string()),
+    from: v.number(),
+    to: v.number(),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: paginationResultValidator(
+    v.object({
+      id: v.id("resourceContributions"),
+      at: v.number(),
+      amount: v.number(),
+      agentId: v.optional(v.id("agents")),
+      traces: v.array(
+        v.object({ stageId: v.id("stages"), traceId: v.string() }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const user = await authKit.getAuthUser(ctx);
+    if (!user || !(await getProjectForRole(ctx, user.id, args.projectId)))
+      throw new Error("Project not found");
+    const since = Math.max(args.from, Date.now() - 90 * 86400000);
+    const rows = ctx.db
+      .query("resourceContributions")
+      .withIndex("by_service", (q) =>
+        q
+          .eq("projectId", args.projectId)
+          .eq("resource", args.resource)
+          .eq("serviceId", args.serviceId)
+          .gte("at", since)
+          .lt("at", args.to),
+      )
+      .order("desc");
+    const agentId = args.agentId;
+    const result = await (
+      agentId ? rows.filter((q) => q.eq(q.field("agentId"), agentId)) : rows
+    ).paginate(args.paginationOpts);
+
+    return {
+      ...result,
+      page: result.page.map((row) => ({
+        id: row._id,
+        at: row.at,
+        amount: row.amount,
+        agentId: row.agentId,
+        traces: row.traces,
+      })),
+    };
   },
 });

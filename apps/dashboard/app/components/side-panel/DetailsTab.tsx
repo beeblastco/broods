@@ -1,6 +1,7 @@
 "use client";
 
 import { PageLink } from "@/app/components/EmptyState";
+import { DetailRows } from "@/app/components/DetailSections";
 import { CopyButton } from "@/app/components/CopyButton";
 import { ChannelsSection } from "@/app/components/side-panel/ChannelsSection";
 import {
@@ -39,7 +40,7 @@ import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
-import { Eye, EyeOff, KeyRound, Wifi } from "lucide-react";
+import { Eye, EyeOff, KeyRound } from "lucide-react";
 import Link from "next/link";
 import { useId, useRef, useState } from "react";
 
@@ -629,49 +630,34 @@ export function DetailsTab({
                 {coreEndpoint.message}
               </p>
             ) : (
-              <>
-                <div className="flex flex-col gap-1.5">
-                  <SectionHeader>Endpoint URL (HTTP/SSE)</SectionHeader>
-                  <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                    <code className="flex-1 text-sm text-foreground break-all">
-                      {endpointUrl}
-                    </code>
-                    <CopyButton value={endpointUrl} label="endpoint URL" />
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground">
-                    <Wifi className="size-3" />
-                    WebSocket URL
-                  </span>
-                  <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                    <code className="flex-1 text-sm text-foreground break-all">
-                      {websocketUrl}
-                    </code>
-                    <CopyButton value={websocketUrl} label="WebSocket URL" />
-                  </div>
-                </div>
-              </>
+              <DetailRows
+                rows={[
+                  {
+                    key: "endpoint",
+                    label: "HTTP/SSE URL",
+                    value: endpointUrl,
+                  },
+                  {
+                    key: "websocket",
+                    label: "WebSocket URL",
+                    value: websocketUrl,
+                  },
+                ]}
+              />
             )}
 
-            {agentConfig?.agentId && (
-              <div className="flex flex-col gap-1.5">
-                <SectionHeader>Agent ID</SectionHeader>
-                <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                  <code className="flex-1 text-sm text-foreground break-all">
-                    {agentConfig.agentId}
-                  </code>
-                  <CopyButton
-                    value={agentConfig.agentId as string}
-                    label="agent ID"
-                  />
-                </div>
-                <span className="text-sm text-muted-foreground">
-                  Pass this as <code>agentId</code> in the invoke payload.
-                </span>
-              </div>
-            )}
+            {typeof agentConfig?.agentId === "string" &&
+              agentConfig.agentId && (
+                <DetailRows
+                  rows={[
+                    {
+                      key: "agent",
+                      label: "Agent ID",
+                      value: agentConfig.agentId,
+                    },
+                  ]}
+                />
+              )}
 
             <div className="flex flex-col gap-1.5">
               <SectionHeader>Runtime key</SectionHeader>

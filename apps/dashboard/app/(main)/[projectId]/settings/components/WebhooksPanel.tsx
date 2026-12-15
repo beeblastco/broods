@@ -16,6 +16,7 @@ import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SecretInput } from "@/app/components/SecretInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { DocsLink } from "@/app/components/DocsLink";
 import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Badge } from "@/app/components/ui/badge";
@@ -196,7 +197,11 @@ export function WebhooksPanel({
     <section className="flex flex-col">
       <ListTitle
         title="Webhooks"
-        description="Outbound events delivered to your services. Webhooks defined in the SDK read their URL and secret from environment variables."
+        description={
+          <DocsLink href="https://docs.broods.app/guides/webhooks">
+            Docs
+          </DocsLink>
+        }
       />
       <div className="overflow-x-auto">
         <Toolbar>

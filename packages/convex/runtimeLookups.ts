@@ -114,6 +114,24 @@ export const agentById = internalQuery({
   },
 });
 
+export async function runtimeCredential(
+  ctx: QueryCtx,
+  apiKeyHash: string,
+): Promise<Doc<"agentDeployments"> | Doc<"runtimeKeys"> | null> {
+  const primary = await ctx.db
+    .query("agentDeployments")
+    .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", apiKeyHash))
+    .unique();
+
+  return (
+    primary ??
+    (await ctx.db
+      .query("runtimeKeys")
+      .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", apiKeyHash))
+      .unique())
+  );
+}
+
 export const deploymentByApiKeyHash = internalQuery({
   args: { apiKeyHash: v.string() },
   // The signing secret stays sealed: core opens it only when a request carries a user token.
@@ -122,10 +140,10 @@ export const deploymentByApiKeyHash = internalQuery({
     ctx,
     { apiKeyHash },
   ): Promise<Infer<typeof deploymentPrincipal> | null> => {
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", apiKeyHash))
-      .unique();
+    const key = await runtimeCredential(ctx, apiKeyHash);
+    if (!key) return null;
+    const deployment =
+      "deploymentId" in key ? await ctx.db.get(key.deploymentId) : key;
     if (!deployment || deployment.status !== "active") return null;
 
     const account = await ctx.db.get(deployment.accountId);

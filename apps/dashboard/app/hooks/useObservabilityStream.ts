@@ -75,7 +75,7 @@ interface UseObservabilityStreamResult<T> {
 }
 
 // Tempo's `tempo.retention` in the infra repo's tempo chart; older traces cannot be fetched.
-export const TRACE_RETENTION_DAYS = 30;
+export const TRACE_RETENTION_DAYS = 90;
 const RECONNECT_DELAY_MS = 3_000;
 const RECONNECT_MAX_DELAY_MS = 60_000;
 // The gateway revoked the stage session: redialling with it only counts auth failures.
