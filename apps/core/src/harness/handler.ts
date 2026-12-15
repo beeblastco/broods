@@ -2517,6 +2517,7 @@ export async function dispatchAppliedIngress(
         }
       : {}),
   };
+  let pendingResultCreated = false;
   try {
     event.agentConfig = await loadAppliedIngressConfig({
       accountId: base.accountId,
@@ -2530,6 +2531,7 @@ export async function dispatchAppliedIngress(
         eventId: event.eventId,
         conversationKey: event.conversationKey,
       });
+      pendingResultCreated = true;
       await invokeAsyncWorker({ ...event, pendingResultCreated: true });
     }
   } catch (error) {
@@ -2550,7 +2552,7 @@ export async function dispatchAppliedIngress(
         error instanceof Error
           ? error.message
           : "Failed to schedule queued ingress";
-      if (delivery.kind !== "websocket") {
+      if (pendingResultCreated) {
         await recordAsyncRun(event, { status: "failed", error: failure });
       }
       await failOwnedIngress(event, failure);
