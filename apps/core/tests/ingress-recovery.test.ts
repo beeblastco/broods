@@ -170,6 +170,12 @@ describe("queued ingress recovery", () => {
       }
 
       const failed = writes.filter((write) => write.args.status === "failed");
+      const failedAsyncResult = failed.find(
+        (write) => write.name === "updateAsyncAgentResult",
+      );
+      const failedIngress = failed.find(
+        (write) => write.name !== "updateAsyncAgentResult",
+      );
       const released = writes.find(
         (write) => write.name === "releaseIngressOwner",
       );
@@ -184,7 +190,12 @@ describe("queued ingress recovery", () => {
         });
         return;
       }
-      expect(failed[0]?.args).toMatchObject({
+      expect(failedAsyncResult?.args).toMatchObject({
+        eventId: "evt_queued",
+        status: "failed",
+        error: failure,
+      });
+      expect(failedIngress?.args).toMatchObject({
         ownerEventId: "evt_queued",
         ownerGeneration: 2,
         error: failure,
