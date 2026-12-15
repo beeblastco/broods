@@ -45,9 +45,13 @@ export function RevealValue({
         aria-label={`${visible ? "Hide" : "Reveal"} ${label}${audited ? " (logged)" : ""}`}
         aria-pressed={visible}
         aria-disabled={pending}
-        className="group/reveal relative block min-h-6 w-full min-w-0 cursor-pointer rounded-sm text-left focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed"
+        className={cn(
+          "group/reveal relative block min-h-6 w-full min-w-0 cursor-pointer rounded-sm text-left focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed",
+          visible && "select-text",
+        )}
         onClick={(event): void => {
           event.stopPropagation();
+          if (visible && window.getSelection()?.toString()) return;
           void toggle();
         }}
       >

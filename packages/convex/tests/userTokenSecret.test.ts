@@ -330,6 +330,9 @@ test("named keys are independent of each other and default rotation", async (): 
   );
   await caller.mutation(keys.ensureForStage, { ...scope, stageId: other });
   await expect(
+    caller.mutation(keys.createNamedKey, { ...scope, name: "worker" }),
+  ).rejects.toThrow("already in use");
+  await expect(
     caller.mutation(keys.revokeNamedKey, {
       projectId: projectId,
       stageId: other,

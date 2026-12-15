@@ -374,6 +374,8 @@ export const revokeNamedKey = mutation({
   },
 });
 
+const MAX_NAMED_KEYS = 50;
+
 export async function createRuntimeKey(
   ctx: MutationCtx,
   projectId: Id<"projects">,
@@ -383,17 +385,23 @@ export async function createRuntimeKey(
   actor: AuditActor,
 ): Promise<{ id: Id<"runtimeKeys">; rawApiKey: string }> {
   const name = input.trim();
-  if (!name || name.length > 64 || name.toLowerCase() === "default")
+  const lowered = name.toLowerCase();
+  if (!name || name.length > 64 || lowered === "default")
     throw new Error("Choose a name other than Default, up to 64 characters.");
   const deployment = await activeDeployment(ctx, projectId, stageId);
   if (!deployment) throw new Error("Create the default runtime key first.");
   const existing = await ctx.db
     .query("runtimeKeys")
     .withIndex("by_deployment_name", (q) =>
-      q.eq("deploymentId", deployment._id).eq("name", name),
+      q.eq("deploymentId", deployment._id),
     )
-    .first();
-  if (existing) throw new Error("That key name is already in use.");
+    .collect();
+  if (existing.some((key) => key.name.toLowerCase() === lowered))
+    throw new Error("That key name is already in use.");
+  if (existing.length >= MAX_NAMED_KEYS)
+    throw new Error(
+      `A stage can have up to ${MAX_NAMED_KEYS} named runtime keys.`,
+    );
   const rawApiKey = randomToken(RUNTIME_KEY_PREFIX);
   const id = await ctx.db.insert("runtimeKeys", {
     deploymentId: deployment._id,

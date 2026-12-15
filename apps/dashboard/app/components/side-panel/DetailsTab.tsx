@@ -688,7 +688,7 @@ export function DetailsTab({
               <p className="text-sm text-muted-foreground">
                 {deploymentApiKey
                   ? "Copy it now. "
-                  : "One per stage, shared by its agents. "}
+                  : "Shared by the stage’s agents. "}
                 See or rotate it on{" "}
                 <PageLink href={`/${projectId}/dashboard?tab=api-key`}>
                   Runtime key

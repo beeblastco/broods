@@ -147,7 +147,37 @@ export const contributions = query({
     if (!user || !(await getProjectForRole(ctx, user.id, args.projectId)))
       throw new Error("Project not found");
     const since = Math.max(args.from, Date.now() - 90 * 86400000);
-    const rows = ctx.db
+    if (args.agentId) {
+      const agentId = ctx.db.normalizeId("agents", args.agentId);
+      if (!agentId) {
+        return { page: [], isDone: true, continueCursor: "" };
+      }
+      const result = await ctx.db
+        .query("resourceContributions")
+        .withIndex("by_service_agent", (q) =>
+          q
+            .eq("projectId", args.projectId)
+            .eq("resource", args.resource)
+            .eq("serviceId", args.serviceId)
+            .eq("agentId", agentId)
+            .gte("at", since)
+            .lt("at", args.to),
+        )
+        .order("desc")
+        .paginate(args.paginationOpts);
+
+      return {
+        ...result,
+        page: result.page.map((row) => ({
+          id: row._id,
+          at: row.at,
+          amount: row.amount,
+          agentId: row.agentId,
+          traces: row.traces,
+        })),
+      };
+    }
+    const result = await ctx.db
       .query("resourceContributions")
       .withIndex("by_service", (q) =>
         q
@@ -157,11 +187,8 @@ export const contributions = query({
           .gte("at", since)
           .lt("at", args.to),
       )
-      .order("desc");
-    const agentId = args.agentId;
-    const result = await (
-      agentId ? rows.filter((q) => q.eq(q.field("agentId"), agentId)) : rows
-    ).paginate(args.paginationOpts);
+      .order("desc")
+      .paginate(args.paginationOpts);
 
     return {
       ...result,

@@ -9,8 +9,9 @@ import {
   SelectValue,
 } from "@/app/components/ui/select";
 import { tabHref } from "@/app/lib/navigation";
+import { useNow } from "@/app/hooks/useNow";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { ArrowLeft } from "lucide-react";
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AgentPicker } from "@/app/components/AgentPicker";
 import { HelpMark } from "@/app/components/HelpMark";
@@ -346,12 +347,16 @@ function ResourceDetail({
   onBack: () => void;
 }): React.JSX.Element {
   const info = resourceInfo(view.resource);
+  const now = useNow();
   const rows = view.rows.filter(
     (row) => row.serviceKey === view.pinned && row.resource === view.resource,
   );
   const amount = usedIn(rows, view.resource, view.span);
   const start = Date.parse(view.days.month + "-01T00:00:00Z");
   const day = 86400000;
+  const from = start + day * view.span.from;
+  const to = start + day * (view.span.to + 1);
+  const cutoff = now - 90 * day;
 
   return (
     <section
@@ -395,16 +400,23 @@ function ResourceDetail({
             view.pinned &&
             view.pinned !== UNATTRIBUTED &&
             amount > 0 ? (
-            <ContributingTraces
-              projectId={projectId}
-              rows={rows}
-              resource={view.resource}
-              serviceId={view.pinned === NO_SERVICE ? undefined : view.pinned}
-              agentId={agentId}
-              from={start + day * view.span.from}
-              to={start + day * (view.span.to + 1)}
-              amount={amount}
-            />
+            to <= cutoff ? (
+              <p className="text-muted-foreground">
+                Trace links are kept for 90 days.
+              </p>
+            ) : (
+              <ContributingTraces
+                projectId={projectId}
+                rows={rows}
+                resource={view.resource}
+                serviceId={view.pinned === NO_SERVICE ? undefined : view.pinned}
+                agentId={agentId}
+                from={from}
+                to={to}
+                straddlesCutoff={from < cutoff}
+                amount={amount}
+              />
+            )
           ) : (
             <p className="text-muted-foreground">
               No linked traces for this selection.
@@ -426,6 +438,7 @@ function ContributingTraces({
   agentId,
   from,
   to,
+  straddlesCutoff,
   amount,
 }: {
   projectId: Id<"projects">;
@@ -435,9 +448,11 @@ function ContributingTraces({
   agentId?: string;
   from: number;
   to: number;
+  straddlesCutoff: boolean;
   amount: number;
 }): React.JSX.Element {
   const pathname = usePathname();
+  const { handlers } = useRouteIntent();
   const { results, status, loadMore } = usePaginatedQuery(
     api.account.resourceUsage.contributions,
     {
@@ -469,23 +484,37 @@ function ContributingTraces({
               {formatAmount(row.amount, unit)}
             </span>
           </div>
-          {row.traces.map((trace) => (
-            <Link
-              className="w-fit cursor-pointer font-mono text-xs break-all text-info hover:underline"
-              key={trace.stageId + trace.traceId}
-              href={tabHref(pathname, "tracing", "stage=" + trace.stageId, {
+          {row.traces.map((trace) => {
+            const href = tabHref(
+              pathname,
+              "tracing",
+              "stage=" + trace.stageId,
+              {
                 trace: trace.traceId,
-              })}
-            >
-              {trace.traceId}
-            </Link>
-          ))}
+              },
+            );
+
+            return (
+              <a
+                className="w-fit cursor-pointer font-mono text-xs break-all text-info hover:underline"
+                key={trace.stageId + trace.traceId}
+                href={href}
+                {...handlers(href)}
+              >
+                {trace.traceId}
+              </a>
+            );
+          })}
         </div>
       ))}
       {status === "Exhausted" ? (
         remainder > 1e-10 && (
           <div className="flex justify-between gap-2 text-muted-foreground">
-            <span>Usage without a linked trace</span>
+            <span>
+              {straddlesCutoff
+                ? "Older than 90 days or without a linked trace"
+                : "Usage without a linked trace"}
+            </span>
             {formatAmount(remainder, unit)}
           </div>
         )

@@ -584,3 +584,48 @@ test("removes fresh trace links on project and account teardown", async (): Prom
   });
   expect(await t.run((ctx) => ctx.db.get(second))).toBeNull();
 });
+
+test("agent-filtered contributions paginate directly by agent index", async (): Promise<void> => {
+  const t = meterTest();
+  workosTest.register(t);
+  const { accountId, projectId, stageId, agents } = await seed(t);
+  await signUp(t, "auth_acme");
+  const now = Date.now();
+  await t.run(async (ctx) => {
+    await ctx.db.insert("resourceContributions", {
+      accountId: accountId,
+      projectId: projectId,
+      serviceId: "shared-mcp",
+      agentId: agents[1],
+      resource: "mcp",
+      at: now - 10_000,
+      amount: 0.5,
+      traces: [{ stageId: stageId, traceId: "d".repeat(32) }],
+    });
+    for (let i = 0; i < 45; i++) {
+      await ctx.db.insert("resourceContributions", {
+        accountId: accountId,
+        projectId: projectId,
+        serviceId: "shared-mcp",
+        agentId: agents[0],
+        resource: "mcp",
+        at: now - 1000 + i,
+        amount: 0.1,
+        traces: [{ stageId: stageId, traceId: "e".repeat(32) }],
+      });
+    }
+  });
+  const caller = t.withIdentity({ subject: "auth_acme" });
+  const page = await caller.query(api.account.resourceUsage.contributions, {
+    projectId: projectId,
+    resource: "mcp",
+    serviceId: "shared-mcp",
+    agentId: agents[1],
+    from: now - 20_000,
+    to: now + 1000,
+    paginationOpts: { numItems: 10, cursor: null },
+  });
+  expect(page.page).toHaveLength(1);
+  expect(page.page[0].agentId).toBe(agents[1]);
+  expect(page.isDone).toBe(true);
+});

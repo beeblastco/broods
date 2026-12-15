@@ -133,6 +133,7 @@ function StageKeys(
     <>
       <KeyTable
         {...props}
+        writable={writable}
         onRotate={writable ? props.onRotate : undefined}
         keys={keys}
         add={
@@ -234,10 +235,12 @@ function KeyTable({
   onRotate,
   projectId,
   stageId,
+  writable = false,
   keys,
   add,
   onRevoke,
 }: ViewProps & {
+  writable?: boolean;
   keys?: NamedKey[];
   add?: () => void;
   onRevoke?: (key: NamedKey) => void;
@@ -310,8 +313,12 @@ function KeyTable({
                 </DataTableCell>
               </DataTableRow>
             ))}
-            {projectId && stageId && apiKey && (
-              <SigningSecretRow projectId={projectId} stageId={stageId} />
+            {projectId && stageId && (apiKey || writable) && (
+              <SigningSecretRow
+                projectId={projectId}
+                stageId={stageId}
+                writable={writable}
+              />
             )}
           </DataTableBody>
         </DataTable>
@@ -433,9 +440,11 @@ function RuntimeKeyRow({
 function SigningSecretRow({
   projectId,
   stageId,
+  writable,
 }: {
   projectId: Id<"projects">;
   stageId: Id<"stages">;
+  writable: boolean;
 }): React.JSX.Element {
   const current = useQuery(api.agent.deployments.userTokenSecretForStage, {
     projectId: projectId,
@@ -471,11 +480,12 @@ function SigningSecretRow({
       </DataTableCell>
       <DataTableCell muted>—</DataTableCell>
       <DataTableCell align="right">
-        {current ? (
-          <RotateAction onClick={() => setConfirming(true)} />
-        ) : (
-          <RotateAction verb="Generate" onClick={() => void mint()} />
-        )}
+        {writable &&
+          (current ? (
+            <RotateAction onClick={() => setConfirming(true)} />
+          ) : (
+            <RotateAction verb="Generate" onClick={() => void mint()} />
+          ))}
         {!current && error && (
           <DataTableSub role="alert" className="text-destructive">
             {error}

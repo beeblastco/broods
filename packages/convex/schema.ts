@@ -1959,6 +1959,13 @@ export default defineSchema({
   })
     .index("by_accountId", ["accountId"])
     .index("by_service", ["projectId", "resource", "serviceId", "at"])
+    .index("by_service_agent", [
+      "projectId",
+      "resource",
+      "serviceId",
+      "agentId",
+      "at",
+    ])
     .index("by_at", ["at"]),
   usageSourceDays: defineTable(usageSourceDaysFields)
     .index("by_accountId_projectId_day_and_source", [
