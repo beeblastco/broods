@@ -18,11 +18,14 @@ import {
   systemdUnit,
 } from "../src/cli/machine-linux.ts";
 import {
+  formatLocalServiceNotice,
   launchdPlist,
+  missingGrants,
   onAcPower,
   shellSandboxProfile,
   sleepSudoersRule,
   stableBinary,
+  watchScreenGrants,
 } from "../src/cli/machine-service.ts";
 import {
   runMachineDaemon,
@@ -244,4 +247,120 @@ test("a service daemon keeps its instance, audits each command and can refuse ba
     "disconnected",
   ]);
   expect(audit[1]).toMatchObject({ detail: "echo never-runs", exitCode: null });
+});
+
+test("a daemon reports why computer use is unavailable in its hello frame", async (): Promise<void> => {
+  const core = startFakeCore((): MachineCoreFrame | null => null);
+  servers.push(core.server);
+  const reason = missingGrants({
+    accessibility: false,
+    screenRecording: false,
+  });
+
+  await expect(
+    runMachineDaemon({
+      baseUrl: core.url,
+      computer: false,
+      computerUnavailable: reason,
+      credential: async (): Promise<string> => "key",
+      cwd: process.cwd(),
+      log: (): void => {},
+      sandbox: "my-mac",
+      signal: new AbortController().signal,
+    }),
+  ).rejects.toThrow("Replaced by a newer connection");
+
+  expect(core.received[0]).toMatchObject({
+    type: "hello",
+    computer: false,
+    computerUnavailable: reason,
+  });
+});
+
+test("watchScreenGrants skips failed checks, updates on partial grants, and fires once both are granted", async (): Promise<void> => {
+  const states: (
+    | { accessibility: boolean; screenRecording: boolean }
+    | undefined
+  )[] = [
+    { accessibility: false, screenRecording: false },
+    { accessibility: false, screenRecording: true },
+    undefined,
+    { accessibility: true, screenRecording: true },
+    { accessibility: true, screenRecording: true },
+  ];
+  let checks = 0;
+  const changes: { accessibility: boolean; screenRecording: boolean }[] = [];
+  let grantedCount = 0;
+  let resolveGranted: () => void = (): void => {};
+  const granted = new Promise<void>((resolve): void => {
+    resolveGranted = resolve;
+  });
+
+  const stop = watchScreenGrants({
+    check: async (): Promise<
+      { accessibility: boolean; screenRecording: boolean } | undefined
+    > => {
+      const next = states[Math.min(checks, states.length - 1)];
+      checks += 1;
+
+      return next;
+    },
+    initial: { accessibility: false, screenRecording: false },
+    intervalMs: 10,
+    onChange: (permissions): void => {
+      changes.push(permissions);
+    },
+    onGranted: (): void => {
+      grantedCount += 1;
+      resolveGranted();
+    },
+  });
+
+  await granted;
+  await Bun.sleep(35);
+  stop();
+
+  expect(changes).toEqual([
+    { accessibility: false, screenRecording: true },
+    { accessibility: true, screenRecording: true },
+  ]);
+  expect(grantedCount).toBe(1);
+  expect(checks).toBe(4);
+});
+
+test("formatLocalServiceNotice diagnoses registered machine states locally", (): void => {
+  expect(
+    formatLocalServiceNotice({
+      computer: true,
+      sandbox: "phicks-mac",
+      screen: { accessibility: false, screenRecording: false },
+      state: "connected",
+      wantComputer: true,
+    }),
+  ).toContain("Screen Recording and Accessibility");
+  expect(
+    formatLocalServiceNotice({
+      computer: true,
+      detail: "screen control could not start: swiftc missing",
+      sandbox: "phicks-mac",
+      state: "connected",
+      wantComputer: true,
+    }),
+  ).toContain("screen control could not start: swiftc missing");
+  expect(
+    formatLocalServiceNotice({
+      computer: false,
+      sandbox: "phicks-mac",
+      state: "connected",
+      wantComputer: true,
+    }),
+  ).toContain('Turn on "Screen control" in the Broods menu');
+  expect(
+    formatLocalServiceNotice({
+      computer: true,
+      sandbox: "phicks-mac",
+      state: "stopped",
+      wantComputer: true,
+    }),
+  ).toContain("broods machine start");
 });

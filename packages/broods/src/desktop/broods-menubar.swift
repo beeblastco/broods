@@ -83,7 +83,7 @@ final class HeaderView: NSView {
   }
 }
 
-final class Broods: NSObject, NSApplicationDelegate {
+final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
   var item: NSStatusItem?
   let headerItem = NSMenuItem()
   let headerView = HeaderView()
@@ -108,6 +108,7 @@ final class Broods: NSObject, NSApplicationDelegate {
     startService()
     guard showsMenu else { return }
     let menu = NSMenu()
+    menu.delegate = self
     menu.minimumWidth = MENU_WIDTH
     headerItem.view = headerView
     menu.addItem(headerItem)
@@ -181,28 +182,36 @@ final class Broods: NSObject, NSApplicationDelegate {
     }
   }
 
+  func menuWillOpen(_ menu: NSMenu) {
+    refresh()
+  }
+
+  func readStatus() -> Status? {
+    (try? Data(contentsOf: statusURL)).flatMap {
+      try? JSONDecoder().decode(Status.self, from: $0)
+    }
+  }
+
   func shortNote(for status: Status?) -> String? {
     if let grants = status?.screen {
       if !grants.screenRecording && !grants.accessibility {
         privacyURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        return "Needs Screen Recording & Accessibility in Privacy Settings, then Pause and Resume."
+        return "Needs Screen Recording & Accessibility in Privacy Settings. Turns on automatically once granted."
       }
       if !grants.screenRecording {
         privacyURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        return "Needs Screen Recording in Privacy Settings, then Pause and Resume."
+        return "Needs Screen Recording in Privacy Settings. Turns on automatically once granted."
       }
       if !grants.accessibility {
         privacyURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        return "Needs Accessibility in Privacy Settings, then Pause and Resume."
+        return "Needs Accessibility in Privacy Settings. Turns on automatically once granted."
       }
     }
     return status?.detail
   }
 
   func refresh() {
-    let status = (try? Data(contentsOf: statusURL)).flatMap {
-      try? JSONDecoder().decode(Status.self, from: $0)
-    }
+    let status = readStatus()
     let state = service?.isRunning == true ? (status?.state ?? "starting") : "stopped"
     let sandbox = status?.sandbox ?? "Broods"
     let note = shortNote(for: status)
@@ -216,7 +225,7 @@ final class Broods: NSObject, NSApplicationDelegate {
       ? (missingGrant ? .systemOrange : .systemGreen)
       : state == "paused" ? .systemYellow : .systemGray
     headerView.update(sandbox: sandbox, state: state, color: color, note: note)
-    screen.state = screenOn ? .on : .off
+    screen.state = !screenOn ? .off : missingGrant ? .mixed : .on
     privacy.isHidden = !missingGrant
 
     if state == "stopped" {
@@ -234,14 +243,16 @@ final class Broods: NSObject, NSApplicationDelegate {
       ? "desktopcomputer"
       : "desktopcomputer.trianglebadge.exclamationmark"
     item?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "\(sandbox): \(state)")
-    item?.button?.toolTip = "\(sandbox) (\(state))"
+    item?.button?.toolTip = missingGrant && note != nil ? "\(sandbox): \(note!)" : "\(sandbox) (\(state))"
   }
 
+  // Non-zero exit so macOS "Quit & Reopen" (SIGTERM) lets launchd KeepAlive relaunch Broods;
+  // `broods machine stop` and Quit Broods bootout the job first so it stays stopped.
   func quit() {
     stopping = true
     service?.terminate()
     service?.waitUntilExit()
-    exit(0)
+    exit(143)
   }
 
   @objc func togglePause() {
@@ -264,6 +275,10 @@ final class Broods: NSObject, NSApplicationDelegate {
     else { return }
     try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
     screen.state = on ? .on : .off
+    if on {
+      let asked = configURL.deletingLastPathComponent().appendingPathComponent("screen-asked")
+      try? FileManager.default.removeItem(at: asked)
+    }
     if service?.isRunning == true {
       restarting = true
       service?.terminate()

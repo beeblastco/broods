@@ -153,6 +153,7 @@ const helloFrame = z.object({
   computer: z.boolean().optional(),
   // Plain strings: a newer CLI's action must not make an older core refuse the hello.
   computerActions: z.array(z.string()).optional(),
+  computerUnavailable: z.string().max(500).optional().catch(undefined),
   display: z
     .object({
       width: z.number().int().positive(),

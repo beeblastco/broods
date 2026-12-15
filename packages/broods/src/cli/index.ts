@@ -3047,9 +3047,10 @@ async function machine(args: string[]): Promise<void> {
 
     return;
   }
+  loadBroodsRuntimeConfig(findProjectRoot(process.cwd()) ?? process.cwd());
+  if (await reportLocalService(sandbox, args)) return;
   const { resolveMachineTarget, runMachineDaemon } =
     await import("./machine.ts");
-  loadBroodsRuntimeConfig(findProjectRoot(process.cwd()) ?? process.cwd());
   const target = resolveMachineTarget(
     {
       project: optionValue(args, "--project") ?? process.env.BROODS_PROJECT,
@@ -3110,6 +3111,27 @@ async function machine(args: string[]): Promise<void> {
   if (controller.signal.aborted) process.exit(process.exitCode ?? 0);
 }
 
+async function reportLocalService(
+  sandbox: string,
+  args: string[],
+): Promise<boolean> {
+  const { localServiceNotice } = await import("./machine-service.ts");
+  const baseUrl =
+    optionValue(args, "--base-url") ??
+    process.env.BROODS_BASE_URL ??
+    readStoredLogin()?.baseUrl;
+  const notice = localServiceNotice(
+    sandbox,
+    hasFlag(args, "--computer"),
+    baseUrl,
+  );
+  if (!notice) return false;
+  console.error(notice);
+  process.exitCode = 1;
+
+  return true;
+}
+
 // The service subcommands. False when the first word is a sandbox name for the foreground daemon.
 async function machineService(args: string[]): Promise<boolean> {
   const [command, ...rest] = positionalArgs(args);
@@ -3151,10 +3173,57 @@ async function machineService(args: string[]): Promise<boolean> {
 
 async function machineDoctor(request: boolean): Promise<void> {
   try {
+    const mark = (ok: boolean): string => (ok ? "granted" : "missing");
+    const { repairServiceScreenGrants, serviceScreenStatus } =
+      await import("./machine-service.ts");
+    const service = serviceScreenStatus();
+    if (service) {
+      if (!service.computer) {
+        console.log(
+          `service (${service.sandbox})  screen control is off. Turn on "Screen control" in the Broods menu.`,
+        );
+
+        return;
+      }
+      if (service.state === "stopped" || service.state === "paused") {
+        console.log(
+          `service (${service.sandbox})  ${service.state}; screen grants cannot be verified until it runs. Run \`broods machine start\`.`,
+        );
+        process.exitCode = 1;
+
+        return;
+      }
+      if (!service.screen) {
+        console.log(
+          service.detail?.startsWith("screen control ")
+            ? service.detail
+            : `service (${service.sandbox})  waiting for Broods to report screen grants. Run \`broods machine status\` in a moment.`,
+        );
+        process.exitCode = 1;
+
+        return;
+      }
+      console.log(`service            ${service.sandbox} (Broods)`);
+      console.log(`screen recording   ${mark(service.screen.screenRecording)}`);
+      console.log(`accessibility      ${mark(service.screen.accessibility)}`);
+      if (!service.screen.screenRecording || !service.screen.accessibility) {
+        if (request && repairServiceScreenGrants()) {
+          console.log(
+            "Opened Privacy Settings and restarted Broods to request permissions. Screen control turns on automatically once both are granted.",
+          );
+        } else {
+          console.log(
+            "Run `broods machine --doctor --request` to prompt macOS and open Privacy Settings for Broods.",
+          );
+        }
+        process.exitCode = 1;
+      }
+
+      return;
+    }
     const { startDesktop } = await import("./desktop.ts");
     const { display, driver, permissions } = await startDesktop(request);
     driver.stop();
-    const mark = (ok: boolean): string => (ok ? "granted" : "missing");
     console.log(
       `screenshot frame   ${display.width}x${display.height} (scale ${display.scale.toFixed(2)})`,
     );
