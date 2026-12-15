@@ -292,6 +292,8 @@ export interface SessionOptions {
   stageSlug?: string;
   // Convex fencing token; absent only on context-only writes that run no model turn.
   ownerGeneration?: number;
+  // False when admission already proved the conversation has no stored rows yet.
+  hasHistory?: boolean;
   channelActions?: ChannelActions;
   trigger?: RunTrigger;
   schedule?: RunSchedule;
@@ -339,6 +341,7 @@ export class Session {
   private ownerConfirmedAt = Number.NEGATIVE_INFINITY;
   // They ride the next fenced mutation (step boundary, settle, takeNext), not an append.
   private pendingStoredEvents: AppendedConversationEvent[] = [];
+  private knownEmptyHistory: boolean;
   // Pi's entries for the next checkpoint save, which carries them.
   private pendingHarnessEntries: HarnessSessionEntry[] = [];
   // This turn's `async_status` reads: tool call id to the async tool result it
@@ -367,6 +370,7 @@ export class Session {
     this.projectSlug = options.projectSlug;
     this.stageSlug = options.stageSlug;
     this.ownerGeneration = options.ownerGeneration;
+    this.knownEmptyHistory = options.hasHistory === false;
     this.channelActions = options.channelActions;
     this.trigger = options.trigger;
     this.schedule = options.schedule;
@@ -652,7 +656,32 @@ export class Session {
     } = {},
   ): Promise<string[]> {
     const events = await this.storedEvents(messages, options.dedupeKeys);
-    await this.appendStoredEvents(events, options.onSaved);
+    if (
+      this.pendingStoredEvents.length > 0 &&
+      this.ownerGeneration !== undefined
+    ) {
+      await this.writeFenced(events, (inline) =>
+        this.appendStoredEvents(inline, options.onSaved),
+      );
+    } else {
+      await this.appendStoredEvents(events, options.onSaved);
+    }
+
+    return events.map((entry): string => entry.cursor);
+  }
+
+  /** Stages rows onto `pendingStoredEvents` so they ride the turn's settle or takeNext write. */
+  async stageModelMessages(
+    messages: ConversationIngressEvent[],
+    options: {
+      dedupeKeys?: string[];
+    } = {},
+  ): Promise<string[]> {
+    const events = await this.storedEvents(messages, options.dedupeKeys);
+    if (events.length > 0) {
+      this.pendingStoredEvents.push(...events);
+      this.trackSystemCursor(events);
+    }
 
     return events.map((entry): string => entry.cursor);
   }
@@ -732,6 +761,7 @@ export class Session {
   async compactConversation(
     instructions: string,
   ): Promise<CompactionResult | null> {
+    await this.flushPendingStoredEvents();
     const entries = await this.loadConversationEntries();
     this.noteSensitiveEntries(entries);
     const activeEntries = projectActiveConversationEntries(entries);
@@ -1416,11 +1446,16 @@ export class Session {
     appended: AppendedConversationEvent[],
     turnContent: ReadonlyMap<string, UserContent>,
   ): Promise<TurnHistory> {
+    const skipHistoryRead =
+      this.knownEmptyHistory && this.agentConfig.harness === undefined;
+    this.knownEmptyHistory = false;
     const entries = withUnwrittenRows(
       await timePhase(phases, "historyMs", () =>
-        this.agentConfig.harness === undefined
-          ? this.loadConversationEntries()
-          : this.loadHarnessTurnEntries(appended),
+        skipHistoryRead
+          ? Promise.resolve([])
+          : this.agentConfig.harness === undefined
+            ? this.loadConversationEntries()
+            : this.loadHarnessTurnEntries(appended),
       ),
       appended,
     );

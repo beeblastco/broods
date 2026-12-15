@@ -22,8 +22,25 @@ const PROVIDER_CREDENTIAL_PATTERN =
 const PUBLIC_ENV_NAME_PATTERN =
   /(?:^|[^a-z0-9])email$|^GIT_(?:AUTHOR|COMMITTER)_NAME$/i;
 const WHITESPACE_PATTERN = /\s/g;
-
+const REGEXP_SPECIAL_CHARS = /[.*+?^${}()|[\]\\]/g;
+const AUTH_SCHEME_VALUE = /\b(?:Basic|Bearer)\s+([^,\s]+)/i;
+const ENV_VALUE_CACHE_LIMIT = 256;
+const SENSITIVE_NAME_CACHE_LIMIT = 1024;
 const ENCODER = new TextEncoder();
+
+interface CompiledSecrets {
+  maxLen: number;
+  pattern: RegExp | null;
+}
+
+const sensitiveNameCache = new Map<string, boolean>();
+const secretKeyCache = new Map<string, boolean>();
+const envValueSecretsCache = new Map<string, readonly string[]>();
+const compiledSecretsCache = new WeakMap<readonly string[], CompiledSecrets>();
+let cachedEnvValues: string[] = [];
+let cachedEnvSnapshot = new Map<string, string>();
+let lastCompiledInput: readonly string[] | undefined;
+let lastCompiledResult: CompiledSecrets | undefined;
 
 export function collectSecretValues(value: unknown): string[] {
   const secrets = new Set<string>();
@@ -46,34 +63,45 @@ export function collectSecretValues(value: unknown): string[] {
       secrets.add(record.value);
     }
 
-    for (const [key, nested] of Object.entries(record)) {
-      const normalizedKey = key.toLowerCase().replace(/[-_]/g, "");
-      if (
-        ["env", "envvars", "environmentvariables", "runtimevariables"].includes(
-          normalizedKey,
-        ) &&
-        nested &&
-        typeof nested === "object"
-      ) {
-        const entries: [string | undefined, unknown][] = Array.isArray(nested)
-          ? nested.map((entry: unknown): [string | undefined, unknown] =>
-              entry && typeof entry === "object" && "value" in entry
-                ? [entryName(entry), entry.value]
-                : [undefined, undefined],
-            )
-          : Object.entries(nested);
-        for (const [envName, envValue] of entries) {
-          if (
-            typeof envValue === "string" &&
-            (!envName ||
-              isSecretName(envName) ||
-              !PUBLIC_ENV_NAME_PATTERN.test(envName))
-          ) {
-            secrets.add(envValue);
+    for (const key in record) {
+      const nested = record[key];
+      const isEnvContainer =
+        key === "env" ||
+        key === "envVars" ||
+        key === "environmentVariables" ||
+        key === "runtimeVariables" ||
+        ENV_CONTAINER_NAMES.has(key.toLowerCase().replace(/[-_]/g, ""));
+      if (isEnvContainer && nested && typeof nested === "object") {
+        if (Array.isArray(nested)) {
+          for (const entry of nested) {
+            if (!entry || typeof entry !== "object" || !("value" in entry)) {
+              continue;
+            }
+            const envName = entryName(entry);
+            const envValue = entry.value;
+            if (
+              typeof envValue === "string" &&
+              (!envName ||
+                isSecretKey(envName) ||
+                !PUBLIC_ENV_NAME_PATTERN.test(envName))
+            ) {
+              secrets.add(envValue);
+            }
+          }
+        } else {
+          for (const [envName, envValue] of Object.entries(nested)) {
+            if (
+              typeof envValue === "string" &&
+              (!envName ||
+                isSecretKey(envName) ||
+                !PUBLIC_ENV_NAME_PATTERN.test(envName))
+            ) {
+              secrets.add(envValue);
+            }
           }
         }
       }
-      if (isSecretName(key) && typeof nested === "string") secrets.add(nested);
+      if (isSecretKey(key) && typeof nested === "string") secrets.add(nested);
       visit(nested);
     }
   };
@@ -87,7 +115,7 @@ export function redact(
   value: unknown,
   secretValues: readonly string[] = sensitiveEnvValues(),
 ): unknown {
-  return redactValue(value, matchableSecrets(secretValues));
+  return redactValue(value, compileSecrets(secretValues));
 }
 
 export function redactSerialized(
@@ -106,27 +134,24 @@ export function redactSerialized(
   } catch {
     text = String(value);
   }
-  // Inside JSON a secret appears escaped, so match that form too.
-  const secrets = matchableSecrets(
-    secretValues.flatMap((secret): string[] => [
-      secret,
-      JSON.stringify(secret).slice(1, -1),
-    ]),
-  );
+  const compiled =
+    secretValues.length === 0
+      ? EMPTY_COMPILED_SECRETS
+      : compileSerializedSecrets(secretValues);
   // A secret can straddle a window's end, so its last `overlap` chars are never kept, and
   // it ends at whitespace so no pattern token is cut. It doubles if redaction shrank it.
-  const overlap = secrets[0]?.length ?? 0;
+  const overlap = compiled.maxLen;
   for (let size = maxChars + overlap; ; size *= 2) {
     WHITESPACE_PATTERN.lastIndex = size;
     const end = WHITESPACE_PATTERN.exec(text)?.index ?? text.length;
     if (end >= text.length) {
-      const scrubbed = scrubSecrets(text, secrets);
+      const scrubbed = scrubSecrets(text, compiled);
 
       return scrubbed.length <= maxChars
         ? scrubbed
         : `${scrubbed.slice(0, maxChars)}...[truncated]`;
     }
-    const scrubbed = scrubSecrets(text.slice(0, end), secrets);
+    const scrubbed = scrubSecrets(text.slice(0, end), compiled);
     const kept = scrubbed.slice(0, scrubbed.length - overlap);
     if (kept.length >= maxChars) {
       return `${kept.slice(0, maxChars)}...[truncated]`;
@@ -148,24 +173,47 @@ export function redactWithRunSecrets(
   value: unknown,
   secretValues: readonly string[] = runSecretValues(),
 ): unknown {
-  return redactRunValue(value, matchableSecrets(secretValues));
+  return redactRunValue(value, compileSecrets(secretValues));
 }
 
-export function runSecretValues(): string[] {
-  return [
-    ...sensitiveEnvValues(),
-    ...(getObservabilityContext()?.secretValues ?? []),
-  ];
+let lastMergedEnv: readonly string[] | null = null;
+let lastMergedExtra: readonly string[] | null = null;
+let lastMergedValues: string[] = [];
+
+function mergeSecretArrays(
+  envSecrets: readonly string[],
+  extraSecrets: readonly string[] | undefined,
+): readonly string[] {
+  if (!extraSecrets || extraSecrets.length === 0) return envSecrets;
+  if (envSecrets.length === 0) return extraSecrets;
+  if (envSecrets === lastMergedEnv && extraSecrets === lastMergedExtra) {
+    return lastMergedValues;
+  }
+  const merged = [...envSecrets, ...extraSecrets];
+  lastMergedEnv = envSecrets;
+  lastMergedExtra = extraSecrets;
+  lastMergedValues = merged;
+
+  return merged;
+}
+
+export function runSecretValues(): readonly string[] {
+  return mergeSecretArrays(
+    sensitiveEnvValues(),
+    getObservabilityContext()?.secretValues,
+  );
 }
 
 export function redactSensitiveText(
   value: string,
   additionalSecretValues: readonly string[] = [],
 ): string {
-  return redactString(value, [
-    ...sensitiveEnvValues(),
-    ...additionalSecretValues,
-  ]);
+  const secrets = mergeSecretArrays(
+    sensitiveEnvValues(),
+    additionalSecretValues,
+  );
+
+  return scrubSecrets(value, compileSecrets(secrets));
 }
 
 export function logDebug(
@@ -199,12 +247,10 @@ function emit(
   const ts = Date.now();
   const logId = crypto.randomUUID();
   const service = process.env.SERVICE_NAME ?? "broods-core";
-  const secretValues = runSecretValues();
+  const compiled = compileSecrets(runSecretValues());
 
-  const redactedMessage = redactString(message, secretValues);
-  const redactedData = data
-    ? (redact(data, secretValues) as Record<string, unknown>)
-    : undefined;
+  const redactedMessage = scrubSecrets(message, compiled);
+  const redactedData = data ? redactRecord(data, compiled) : undefined;
   const entry: Record<string, unknown> = {
     ...redactedData,
     logId: logId,
@@ -224,7 +270,7 @@ function emit(
 
   process.stdout.write(JSON.stringify(entry) + "\n");
 
-  emitOtelLog(level, entry);
+  emitOtelLog(level, entry, ts);
 
   if (level !== "DEBUG" && ctx) {
     const obsEntry: ObservabilityLogEntry = {
@@ -253,24 +299,110 @@ function entryName(record: object): string | undefined {
     : undefined;
 }
 
-function isSensitiveEnvName(name: string): boolean {
-  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+const EMPTY_COMPILED_SECRETS: CompiledSecrets = { maxLen: 0, pattern: null };
+const compiledSerializedCache = new WeakMap<
+  readonly string[],
+  CompiledSecrets
+>();
 
-  return (
+function compileSecrets(secretValues: readonly string[]): CompiledSecrets {
+  if (secretValues.length === 0) return EMPTY_COMPILED_SECRETS;
+  if (secretValues === lastCompiledInput && lastCompiledResult) {
+    return lastCompiledResult;
+  }
+  const cached = compiledSecretsCache.get(secretValues);
+  if (cached) {
+    lastCompiledInput = secretValues;
+    lastCompiledResult = cached;
+
+    return cached;
+  }
+  const compiled = buildCompiledSecrets(matchableSecrets(secretValues));
+  compiledSecretsCache.set(secretValues, compiled);
+  lastCompiledInput = secretValues;
+  lastCompiledResult = compiled;
+
+  return compiled;
+}
+
+function compileSerializedSecrets(
+  secretValues: readonly string[],
+): CompiledSecrets {
+  const cached = compiledSerializedCache.get(secretValues);
+  if (cached) return cached;
+  // Inside JSON a secret appears escaped, so match that form too.
+  const expanded: string[] = [];
+  for (const secret of secretValues) {
+    if (secret.length < 4) continue;
+    expanded.push(secret);
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    if (escaped !== secret) expanded.push(escaped);
+  }
+  const compiled = buildCompiledSecrets(matchableSecrets(expanded));
+  compiledSerializedCache.set(secretValues, compiled);
+
+  return compiled;
+}
+
+function buildCompiledSecrets(secrets: readonly string[]): CompiledSecrets {
+  if (secrets.length === 0) return EMPTY_COMPILED_SECRETS;
+  const escaped = secrets.map((secret): string =>
+    secret.replace(REGEXP_SPECIAL_CHARS, "\\$&"),
+  );
+
+  return {
+    maxLen: secrets[0]!.length,
+    pattern: new RegExp(escaped.join("|"), "g"),
+  };
+}
+
+const ENV_CONTAINER_NAMES: ReadonlySet<string> = new Set([
+  "env",
+  "envvars",
+  "environmentvariables",
+  "runtimevariables",
+]);
+
+function isSecretKey(name: string): boolean {
+  const cached = secretKeyCache.get(name);
+  if (cached !== undefined) return cached;
+  const secret = isSecretName(name);
+  if (secretKeyCache.size >= SENSITIVE_NAME_CACHE_LIMIT) {
+    secretKeyCache.clear();
+  }
+  secretKeyCache.set(name, secret);
+
+  return secret;
+}
+
+function isSensitiveEnvName(name: string): boolean {
+  const cached = sensitiveNameCache.get(name);
+  if (cached !== undefined) return cached;
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const sensitive =
     isSecretName(name) ||
     normalized.includes("credential") ||
     normalized.includes("authorization") ||
     normalized.endsWith("headers") ||
     normalized.endsWith("providerconfigjson") ||
-    normalized.endsWith("toolsjson")
-  );
+    normalized.endsWith("toolsjson");
+  if (sensitiveNameCache.size >= SENSITIVE_NAME_CACHE_LIMIT) {
+    sensitiveNameCache.clear();
+  }
+  sensitiveNameCache.set(name, sensitive);
+
+  return sensitive;
 }
 
 // Longest first, so a secret inside another never leaves a tail.
 function matchableSecrets(secretValues: readonly string[]): string[] {
-  return [...new Set(secretValues.filter((secret) => secret.length >= 4))].sort(
-    (left, right) => right.length - left.length,
-  );
+  const unique = new Set<string>();
+  for (const secret of secretValues) {
+    if (secret.length >= 4) unique.add(secret);
+  }
+  if (unique.size <= 1) return [...unique];
+
+  return [...unique].sort((left, right) => right.length - left.length);
 }
 
 function publishNats(
@@ -298,88 +430,130 @@ function publishNats(
     .catch(() => {});
 }
 
-function redactString(value: string, secretValues: readonly string[]): string {
-  return scrubSecrets(value, matchableSecrets(secretValues));
-}
-
-function redactRunValue(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === "string") return replaceSecretValues(value, secrets);
+function redactRunValue(value: unknown, compiled: CompiledSecrets): unknown {
+  if (typeof value === "string") return replaceSecretValues(value, compiled);
   if (value === null || typeof value !== "object") return value;
   // What JSON.stringify would write: a Date is its ISO string, not `{}`.
   if ("toJSON" in value && typeof value.toJSON === "function") {
-    return redactRunValue(value.toJSON(), secrets);
+    return redactRunValue(value.toJSON(), compiled);
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactRunValue(item, secrets));
+    return value.map((item) => redactRunValue(item, compiled));
   }
 
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      redactRunValue(item, secrets),
+      redactRunValue(item, compiled),
     ]),
   );
 }
 
-function redactValue(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === "string") return scrubSecrets(value, secrets);
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value))
-    return value.map((item) => redactValue(item, secrets));
-
+function redactRecord(
+  record: Record<string, unknown>,
+  compiled: CompiledSecrets,
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[k] = isSecretName(k) ? "[redacted]" : redactValue(v, secrets);
+  for (const k in record) {
+    out[k] = isSecretKey(k) ? "[redacted]" : redactValue(record[k], compiled);
   }
 
   return out;
 }
 
-function replaceSecretValues(
-  value: string,
-  secrets: readonly string[],
-): string {
-  let redacted = value;
-  for (const secret of secrets) {
-    redacted = redacted.split(secret).join("[redacted]");
+function redactValue(value: unknown, compiled: CompiledSecrets): unknown {
+  if (typeof value === "string") return scrubSecrets(value, compiled);
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value))
+    return value.map((item) => redactValue(item, compiled));
+
+  const out: Record<string, unknown> = {};
+  for (const [k, entry] of Object.entries(value)) {
+    out[k] = isSecretKey(k) ? "[redacted]" : redactValue(entry, compiled);
   }
-  redacted = redacted.replace(BROODS_CREDENTIAL_PATTERN, "[redacted]");
+
+  return out;
+}
+
+function replaceSecretValues(value: string, compiled: CompiledSecrets): string {
+  let redacted = compiled.pattern
+    ? value.replace(compiled.pattern, "[redacted]")
+    : value;
+  if (redacted.includes("_")) {
+    redacted = redacted.replace(BROODS_CREDENTIAL_PATTERN, "[redacted]");
+  }
 
   return redacted;
 }
 
-function scrubSecrets(value: string, secrets: readonly string[]): string {
-  let redacted = replaceSecretValues(value, secrets);
-  redacted = redacted.replace(BEARER_SECRET_PATTERN, "Bearer [redacted]");
-  redacted = redacted.replace(BASIC_SECRET_PATTERN, "Basic [redacted]");
-  redacted = redacted.replace(QUERY_SECRET_PATTERN, "$1[redacted]");
-  redacted = redacted.replace(
-    SLACK_HOOK_URL_PATTERN,
-    "hooks.slack.com/[redacted]",
-  );
+function scrubSecrets(value: string, compiled: CompiledSecrets): string {
+  let redacted = replaceSecretValues(value, compiled);
+  if (redacted.includes(" ") || redacted.includes("\t")) {
+    redacted = redacted.replace(BEARER_SECRET_PATTERN, "Bearer [redacted]");
+    redacted = redacted.replace(BASIC_SECRET_PATTERN, "Basic [redacted]");
+  }
+  if (redacted.includes("=")) {
+    redacted = redacted.replace(QUERY_SECRET_PATTERN, "$1[redacted]");
+  }
+  if (redacted.includes(".") && redacted.includes("/")) {
+    redacted = redacted.replace(
+      SLACK_HOOK_URL_PATTERN,
+      "hooks.slack.com/[redacted]",
+    );
+  }
   redacted = redacted.replace(PROVIDER_CREDENTIAL_PATTERN, "[redacted]");
 
   return redacted;
 }
 
-function sensitiveEnvValues(): string[] {
-  const values: string[] = [];
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!value || !isSensitiveEnvName(name)) continue;
-    if (value.length >= 4) values.push(value);
-    const authValue = value.match(/\b(?:Basic|Bearer)\s+([^,\s]+)/i)?.[1];
-    if (authValue && authValue.length >= 4) values.push(authValue);
-    if (
-      value.trimStart().startsWith("{") ||
-      value.trimStart().startsWith("[")
-    ) {
-      try {
-        values.push(...collectSecretValues(JSON.parse(value)));
-      } catch {
-        // Invalid JSON is still redacted as one opaque value above.
-      }
+function extractEnvSecretValues(value: string): readonly string[] {
+  const cached = envValueSecretsCache.get(value);
+  if (cached) return cached;
+  const extracted: string[] = [];
+  if (value.length >= 4) extracted.push(value);
+  const authValue = AUTH_SCHEME_VALUE.exec(value)?.[1];
+  if (authValue && authValue.length >= 4) extracted.push(authValue);
+  const trimmed = value.trimStart();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      extracted.push(...collectSecretValues(JSON.parse(value)));
+    } catch {
+      // Invalid JSON is still redacted as one opaque value above.
     }
   }
+  if (envValueSecretsCache.size >= ENV_VALUE_CACHE_LIMIT) {
+    envValueSecretsCache.clear();
+  }
+  envValueSecretsCache.set(value, extracted);
+
+  return extracted;
+}
+
+function sensitiveEnvValues(): string[] {
+  const env = process.env;
+  let matched = 0;
+  let unchanged = true;
+  for (const name in env) {
+    const value = env[name];
+    if (!value || !isSensitiveEnvName(name)) continue;
+    matched += 1;
+    if (unchanged && cachedEnvSnapshot.get(name) !== value) {
+      unchanged = false;
+    }
+  }
+  if (unchanged && matched === cachedEnvSnapshot.size) {
+    return cachedEnvValues;
+  }
+  const nextSnapshot = new Map<string, string>();
+  const values: string[] = [];
+  for (const name in env) {
+    const value = env[name];
+    if (!value || !isSensitiveEnvName(name)) continue;
+    nextSnapshot.set(name, value);
+    values.push(...extractEnvSecretValues(value));
+  }
+  cachedEnvSnapshot = nextSnapshot;
+  cachedEnvValues = values;
 
   return values;
 }

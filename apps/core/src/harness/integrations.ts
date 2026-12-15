@@ -31,7 +31,9 @@ import {
 import {
   extractBearerToken,
   resolveBearerAuth,
+  resolveDirectAuthAndAgent,
   type AuthContext,
+  type DirectAuthAndAgentResult,
 } from "../shared/auth.ts";
 import type {
   ChannelActions,
@@ -253,6 +255,8 @@ export interface DirectInboundEvent {
   requestedMode: IngressMode;
   idempotencyKey: string;
   ownerGeneration?: number;
+  hasHistory?: boolean;
+  pendingResultCreated?: boolean;
   connectionId?: string;
   ephemeralSystem?: SystemModelMessage[];
   replyTarget?: {
@@ -434,6 +438,7 @@ interface HttpRoutingContext {
   }): Promise<IngressStatusRecord | null>;
   directApiEnabled: boolean;
   cacheAgentLists: boolean;
+  useCombinedDirectLookup: boolean;
   waitUntil(promise: Promise<unknown>): void;
 }
 
@@ -534,6 +539,10 @@ export function createIncomingEventRouter(
       ingressStatusByEventIdLoader: ingressStatusByEventIdLoader,
       directApiEnabled: directApiEnabled,
       cacheAgentLists: options.cacheAgentLists ?? false,
+      useCombinedDirectLookup:
+        !options.authResolver &&
+        !options.agentLoader &&
+        !options.deploymentLoader,
       waitUntil: waitUntil,
     });
 }
@@ -780,7 +789,37 @@ async function handleHttpRequest(
     if (readOnly) return jsonResponse(200, readOnly);
   }
 
-  const auth = await context.authResolver(request.headers);
+  let parsedBody: unknown;
+  let hasParsedBody = false;
+  let combinedDirect: DirectAuthAndAgentResult | undefined;
+  if (!socketScope && context.useCombinedDirectLookup && method === "POST") {
+    try {
+      parsedBody = JSON.parse(request.body);
+      hasParsedBody = true;
+      const bodyRecord = parseOr(configObject, parsedBody);
+      if (
+        bodyRecord &&
+        typeof bodyRecord.agentId === "string" &&
+        bodyRecord.agentId.trim().length > 0
+      ) {
+        const agentId = normalizeDirectIdentifier(
+          "agentId",
+          bodyRecord.agentId,
+        );
+        combinedDirect = await resolveDirectAuthAndAgent(
+          request.headers,
+          agentId,
+        );
+      }
+    } catch {
+      // Invalid JSON or agentId falls through so auth errors precede 400 validation errors.
+    }
+  }
+
+  const auth =
+    combinedDirect !== undefined
+      ? combinedDirect.auth
+      : await context.authResolver(request.headers);
 
   // Observability takes only a member's stage ticket: the embeddable key sits in frontends,
   // and logs carry every user's chats and tool payloads.
@@ -844,6 +883,13 @@ async function handleHttpRequest(
         context,
         deployment,
         auth.kind === "role" ? auth.role : undefined,
+        hasParsedBody
+          ? {
+              parsedBody: parsedBody,
+              preloadedAgent: combinedDirect?.preloadedAgent,
+              preloadedDeployment: combinedDirect?.preloadedDeployment,
+            }
+          : undefined,
       )),
       principalChain: [
         ...(deployment?.user
@@ -2216,15 +2262,24 @@ async function parseDirectPayload(
   context: Pick<HttpRoutingContext, "agentLoader" | "deploymentLoader">,
   deploymentAuth?: Extract<AuthContext, { kind: "deployment" }>,
   role?: RolePrincipal,
+  preloaded?: {
+    parsedBody?: unknown;
+    preloadedAgent?: AgentRecord | null;
+    preloadedDeployment?: AgentDeploymentScope | null;
+  },
 ): Promise<DirectInboundEvent> {
   let parsed: unknown;
 
-  try {
-    parsed = JSON.parse(bodyText);
-  } catch (err) {
-    throw new Error(
-      `Invalid request JSON: ${err instanceof Error ? err.message : String(err)}`,
-    );
+  if (preloaded && "parsedBody" in preloaded) {
+    parsed = preloaded.parsedBody;
+  } else {
+    try {
+      parsed = JSON.parse(bodyText);
+    } catch (err) {
+      throw new Error(
+        `Invalid request JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   const record = parseOr(configObject, parsed);
@@ -2249,9 +2304,13 @@ async function parseDirectPayload(
   }
   const agentId = normalizeDirectIdentifier("agentId", record.agentId);
   const [agent, deployment, roleRuns] = await Promise.all([
-    context.agentLoader(account.accountId, agentId),
+    preloaded?.preloadedAgent !== undefined
+      ? Promise.resolve(preloaded.preloadedAgent)
+      : context.agentLoader(account.accountId, agentId),
     deploymentAuth
-      ? context.deploymentLoader(account.accountId, agentId)
+      ? preloaded?.preloadedDeployment !== undefined
+        ? Promise.resolve(preloaded.preloadedDeployment)
+        : context.deploymentLoader(account.accountId, agentId)
       : Promise.resolve(null),
     role ? roleMayRun(role, agentId, ["runs:write"]) : Promise.resolve(true),
   ]);

@@ -233,6 +233,7 @@ if (import.meta.main) {
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
+  const { flushTaskUsage } = await import("./shared/convex/usage.ts");
   const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
   const { interruptLiveOwners } = await import("./harness/ingress.ts");
   const { startIngressRecovery, stopIngressRecovery } =
@@ -303,10 +304,10 @@ if (import.meta.main) {
       await server.stop();
       // An admission in flight can start a worker; a finished worker leaves a usage write.
       // Usage waiting for its 5 s timer is sent now, so a drain does not wait the timer out.
-      await flushUsage();
+      await Promise.all([flushUsage(), flushTaskUsage()]);
       await drainInFlight();
       await drainInProcessWorkers();
-      await flushUsage();
+      await Promise.all([flushUsage(), flushTaskUsage()]);
       await drainInFlight();
       drained = true;
       shutdownIsolatePool();

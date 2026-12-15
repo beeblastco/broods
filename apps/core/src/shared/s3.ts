@@ -454,8 +454,16 @@ export async function writeS3Object(
   }
 }
 
+let cachedStsClient: STSClient | null = null;
+
+function getStsClient(): STSClient {
+  cachedStsClient ??= new STSClient({});
+
+  return cachedStsClient;
+}
+
 async function assumeSigner(roleArn: string): Promise<S3Access> {
-  const result = await new STSClient({}).send(
+  const result = await getStsClient().send(
     new AssumeRoleCommand({
       RoleArn: roleArn,
       RoleSessionName: "broods-core-presign",

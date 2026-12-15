@@ -26,6 +26,13 @@ const readTargetCache = new Map<
   string,
   { target: Promise<S3ReadTarget>; staleAt: number }
 >();
+let cachedStsClient: STSClient | null = null;
+
+function getStsClient(): STSClient {
+  cachedStsClient ??= new STSClient({});
+
+  return cachedStsClient;
+}
 
 export interface ResolvedS3Mount extends S3MountIdentity {
   credentials?: S3MountCredentials;
@@ -105,7 +112,7 @@ export async function assumeScopedMountCredentials(params: {
   const identity = attribution && sessionIdentity(attribution);
   // Only the platform role's trust policy grants sts:SetSourceIdentity and sts:TagSession.
   const platformRole = params.roleArn === optionalEnv("SANDBOX_MOUNT_ROLE_ARN");
-  const result = await new STSClient({}).send(
+  const result = await getStsClient().send(
     new AssumeRoleCommand({
       RoleArn: params.roleArn,
       RoleSessionName: identity

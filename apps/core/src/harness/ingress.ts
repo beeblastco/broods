@@ -12,6 +12,7 @@ import {
   channelRuntimeAgentConfig,
   resolveChannelAgentId,
 } from "../shared/domain/channel-record.ts";
+import { restoredKeys } from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import {
   accountAgentScopedKey,
@@ -25,6 +26,7 @@ import { getStorage } from "../shared/storage.ts";
 import {
   storableOutcome,
   type AsyncAgentOutcome,
+  type AsyncAgentResultRecord,
 } from "./async-agent-result.ts";
 
 export const CHANNEL_SESSION_KEY_FORMAT = `channel prefix plus platform ids, e.g. ${TELEGRAM_INTEGRATION_PREFIX}<chatId> (negative for groups), ${SLACK_INTEGRATION_PREFIX}<teamId>:<channelId>[:<threadTs>]`;
@@ -215,9 +217,23 @@ export type IngressAdmission = {
   status?: IngressStatus;
   ownerGeneration?: number;
   sequence?: number;
+  hasHistory?: boolean;
   // Promoted from an expired owner's queue: the caller must dispatch it.
   recovered?: AppliedIngress;
 };
+
+export type IngressStatusAsyncResult = Pick<
+  AsyncAgentResultRecord,
+  | "eventId"
+  | "conversationKey"
+  | "status"
+  | "response"
+  | "approvals"
+  | "questions"
+  | "error"
+  | "createdAt"
+  | "updatedAt"
+>;
 
 export interface IngressStatusRecord {
   eventId: string;
@@ -235,6 +251,7 @@ export interface IngressStatusRecord {
   stoppedByUser?: boolean;
   result?: unknown;
   publicDeploymentIngress?: PublicDeploymentIngress;
+  asyncResult?: IngressStatusAsyncResult | null;
 }
 
 export async function acceptIngress(
@@ -333,11 +350,25 @@ export function getConversationDispatchTarget(options: {
   return runtime.query("getConversationTarget", options);
 }
 
-export function getIngressStatus(options: {
+export async function getIngressStatus(options: {
   accountId: string;
   runId: string;
 }): Promise<IngressStatusRecord | null> {
-  return runtime.query("getIngressStatus", options);
+  const result = await runtime.query("getIngressStatusWithResult", options);
+  if (!result) return null;
+  const asyncResult = result.asyncResult
+    ? result.asyncResult.approvals
+      ? {
+          ...result.asyncResult,
+          approvals: restoredKeys(result.asyncResult.approvals),
+        }
+      : result.asyncResult
+    : null;
+
+  return {
+    ...result.ingress,
+    asyncResult: asyncResult,
+  };
 }
 
 export function getIngressStatusByEventId(options: {

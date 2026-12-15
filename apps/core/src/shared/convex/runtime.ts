@@ -22,6 +22,7 @@ export const runtimeQueries = {
   listOwedAsyncAgentResults: internal.runtime.listOwedAsyncAgentResults,
   listOwedAsyncToolResults: internal.runtime.listOwedAsyncToolResults,
   getIngressStatus: internal.runtimeIngress.getStatus,
+  getIngressStatusWithResult: internal.runtimeIngress.getStatusWithResult,
   getIngressStatusByEventId: internal.runtimeIngress.getStatusByEventId,
   isCurrentIngressOwner: internal.runtimeIngress.isCurrentOwner,
 } as const;

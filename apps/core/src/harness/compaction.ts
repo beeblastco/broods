@@ -228,10 +228,11 @@ async function summarizeBlocks(
       );
     }
     const middle = Math.ceil(blocks.length / 2);
-
-    return requestSummary([
-      `Older part:\n${await summarizeBlocks(blocks.slice(0, middle), requestSummary)}`,
-      `Newer part:\n${await summarizeBlocks(blocks.slice(middle), requestSummary)}`,
+    const [older, newer] = await Promise.all([
+      summarizeBlocks(blocks.slice(0, middle), requestSummary),
+      summarizeBlocks(blocks.slice(middle), requestSummary),
     ]);
+
+    return requestSummary([`Older part:\n${older}`, `Newer part:\n${newer}`]);
   }
 }

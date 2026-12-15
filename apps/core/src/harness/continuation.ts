@@ -259,6 +259,7 @@ async function runParentPasses(
         pendingWork: (): TaskWaitingOn | undefined =>
           options.subagentCoordinator.runningCount > 0 ? "subagent" : undefined,
         hooks: hooks,
+        deferFinalPersist: true,
         ...(options.context
           ? {
               ...(options.context.abortSignal

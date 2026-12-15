@@ -64,6 +64,14 @@ const POSTHOG_SPAN_ATTRIBUTES = new Set([
   "operation.name",
 ]);
 const POSTHOG_USAGE_PREFIXES = ["ai.usage.", "gen_ai.usage."];
+const ANALYTICS_TAG_CACHE_LIMIT = 4096;
+const SEVERITY_MAP: Record<string, SeverityNumber> = {
+  DEBUG: SeverityNumber.DEBUG,
+  INFO: SeverityNumber.INFO,
+  WARN: SeverityNumber.WARN,
+  ERROR: SeverityNumber.ERROR,
+};
+const _analyticsTagCache = new Map<string, string>();
 
 export interface ObservabilityContext {
   accountId: string;
@@ -128,23 +136,24 @@ let _loggerProvider: LoggerProvider | null = null;
 // Not the global provider: only purpose-written lines reach PostHog Logs.
 let _posthogLoggerProvider: LoggerProvider | null = null;
 let _initialized = false;
+let _telemetryRegistered = false;
+
+export function isOtelTelemetryRegistered(): boolean {
+  return _telemetryRegistered;
+}
 
 // `body` must already be redacted.
 export function emitOtelLog(
   level: "INFO" | "WARN" | "ERROR" | "DEBUG",
   body: Record<string, unknown>,
+  timestampMs?: number,
 ): void {
+  if (!_loggerProvider) return;
   try {
     const ctx = getObservabilityContext();
     const logger = logs.getLogger("broods-harness");
-    const severityMap: Record<string, SeverityNumber> = {
-      DEBUG: SeverityNumber.DEBUG,
-      INFO: SeverityNumber.INFO,
-      WARN: SeverityNumber.WARN,
-      ERROR: SeverityNumber.ERROR,
-    };
     logger.emit({
-      severityNumber: severityMap[level] ?? SeverityNumber.INFO,
+      severityNumber: SEVERITY_MAP[level] ?? SeverityNumber.INFO,
       severityText: level,
       body: typeof body.message === "string" ? body.message : level,
       attributes: {
@@ -154,9 +163,10 @@ export function emitOtelLog(
       } as never,
       ...(ctx ? { context: ctx.otelContext } : {}),
       timestamp:
-        typeof body.time === "string"
+        timestampMs ??
+        (typeof body.time === "string"
           ? new Date(body.time).getTime()
-          : Date.now(),
+          : Date.now()),
     });
   } catch {}
 }
@@ -296,6 +306,7 @@ export function initOtel(): void {
 
     if (!aiTracer) return;
 
+    _telemetryRegistered = true;
     registerTelemetry(
       new OpenTelemetry({
         tracer: aiTracer,
@@ -329,10 +340,19 @@ export function analyticsSessionTag(
   conversationKey: string,
 ): string | undefined {
   const secret = optionalEnv("ANALYTICS_ID_SECRET");
+  if (!secret) return undefined;
+  const cacheKey = `${secret}\0${conversationKey}`;
+  const cached = _analyticsTagCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const digest = createHmac("sha256", secret)
+    .update(conversationKey)
+    .digest("hex");
+  if (_analyticsTagCache.size >= ANALYTICS_TAG_CACHE_LIMIT) {
+    _analyticsTagCache.clear();
+  }
+  _analyticsTagCache.set(cacheKey, digest);
 
-  return secret
-    ? createHmac("sha256", secret).update(conversationKey).digest("hex")
-    : undefined;
+  return digest;
 }
 
 export function observabilityAttributes(

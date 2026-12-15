@@ -361,3 +361,44 @@ test("parseModelKeys scans each model once and skips keys without a provider", (
     { modelProvider: "vercel", modelId: "openai/gpt-5.4" },
   ]);
 });
+
+test("recordTaskUsageBatch aggregates rollups and deduplicates repeated taskIds", async () => {
+  const tt = t();
+  const accountId = await seedAccount(tt);
+  const { accountId: _a1, ...item1 } = taskUsageArgs(
+    accountId,
+    "batch-1",
+    FINISHED_AT,
+  );
+  const { accountId: _a2, ...item2 } = taskUsageArgs(
+    accountId,
+    "batch-2",
+    FINISHED_AT + 10 * 60 * 1000,
+  );
+
+  await tt.mutation(internal.usage.recordTaskUsageBatch, {
+    accountId: accountId,
+    items: [item1, item1, item2],
+  });
+  await tt.mutation(internal.usage.recordTaskUsageBatch, {
+    accountId: accountId,
+    items: [item2],
+  });
+
+  const tasks = await tt.run(
+    async (ctx) => await ctx.db.query("taskUsage").collect(),
+  );
+  const rollups = await tt.run(
+    async (ctx) => await ctx.db.query("usageRollups").collect(),
+  );
+  expect(tasks.map((row) => row.taskId).sort()).toEqual(["batch-1", "batch-2"]);
+  expect(rollups.filter((row) => row.grain === "hour")).toMatchObject([
+    {
+      bucketStart: Math.floor(FINISHED_AT / HOUR_MS) * HOUR_MS,
+      inputTokens: 200,
+      totalTokens: 274,
+      invocations: 2,
+      modelCalls: 6,
+    },
+  ]);
+});

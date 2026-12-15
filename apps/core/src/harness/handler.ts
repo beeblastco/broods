@@ -834,7 +834,10 @@ async function resumeConversation(options: {
       eventId: ownedContinuation.eventId,
       conversationKey: ownedContinuation.conversationKey,
     });
-    await invokeContinuationWorker(ownedContinuation, options.delivery);
+    await invokeContinuationWorker(
+      { ...ownedContinuation, pendingResultCreated: true },
+      options.delivery,
+    );
   } catch (err) {
     const error =
       err instanceof Error ? err.message : "Failed to start continuation";
@@ -1048,6 +1051,9 @@ async function handleDirectRequest(
   const ownedEvent = {
     ...event,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
   };
 
   if (event.connectionId) {
@@ -1251,6 +1257,9 @@ async function handleAsyncRequest(
   await startOwnedAsyncRun({
     ...event,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
   });
 
   return acceptedAsyncResponse(
@@ -1324,10 +1333,12 @@ async function handleAsyncWorkerRequest(
     recorded = true;
   };
   try {
-    await createPendingAsyncAgentResult({
-      eventId: event.asyncResultEventId ?? event.eventId,
-      conversationKey: event.conversationKey,
-    });
+    if (!event.pendingResultCreated) {
+      await createPendingAsyncAgentResult({
+        eventId: event.asyncResultEventId ?? event.eventId,
+        conversationKey: event.conversationKey,
+      });
+    }
     const command = queuedCommand(event.events, event.replyTarget?.channelName);
     if (command) {
       session = directSession(event);
@@ -1809,6 +1820,9 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
     projectSlug: event.projectSlug,
     stageSlug: event.stageSlug,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
     channelActions: event.channel,
     principal: runPrincipal(
       event,
@@ -2166,7 +2180,10 @@ async function handleStatusRequest(
   event: StatusInboundEvent,
 ): Promise<Response> {
   const result = event.ingress;
-  const asyncResult = await getAsyncAgentResult(event.eventId);
+  const asyncResult =
+    result.asyncResult !== undefined
+      ? result.asyncResult
+      : await getAsyncAgentResult(event.eventId);
 
   // Pollers keep waiting while the async record is nonterminal, even past the envelope's settle.
   const status =
@@ -2278,6 +2295,7 @@ function directSession(event: DirectInboundEvent): Session {
     projectSlug: event.projectSlug,
     stageSlug: event.stageSlug,
     ownerGeneration: event.ownerGeneration,
+    ...(event.hasHistory !== undefined ? { hasHistory: event.hasHistory } : {}),
     channelActions: event.replyTarget
       ? (channelActionsFromConfig(
           event.agentConfig,
@@ -2512,7 +2530,7 @@ export async function dispatchAppliedIngress(
         eventId: event.eventId,
         conversationKey: event.conversationKey,
       });
-      await invokeAsyncWorker(event);
+      await invokeAsyncWorker({ ...event, pendingResultCreated: true });
     }
   } catch (error) {
     const owner = {
@@ -2528,12 +2546,14 @@ export async function dispatchAppliedIngress(
         (): boolean => false,
       ));
     if (!requeued) {
-      await failOwnedIngress(
-        event,
+      const failure =
         error instanceof Error
           ? error.message
-          : "Failed to schedule queued ingress",
-      );
+          : "Failed to schedule queued ingress";
+      if (delivery.kind !== "websocket") {
+        await recordAsyncRun(event, { status: "failed", error: failure });
+      }
+      await failOwnedIngress(event, failure);
     }
     throw error;
   }
@@ -2631,6 +2651,9 @@ async function dispatchSessionMessage(
       await invokeAsyncWorker({
         ...event,
         ownerGeneration: admission.ownerGeneration,
+        ...(admission.hasHistory !== undefined
+          ? { hasHistory: admission.hasHistory }
+          : {}),
       });
     } catch (error) {
       await failOwnedIngress(
@@ -2688,7 +2711,13 @@ async function admitInternalContinuation(
 
   return {
     admission: admission,
-    owned: { ...event, ownerGeneration: admission.ownerGeneration },
+    owned: {
+      ...event,
+      ownerGeneration: admission.ownerGeneration,
+      ...(admission.hasHistory !== undefined
+        ? { hasHistory: admission.hasHistory }
+        : {}),
+    },
   };
 }
 
@@ -2757,7 +2786,7 @@ async function startOwnedAsyncRun(
     return;
   }
   try {
-    await invokeAsyncWorker(ownedEvent);
+    await invokeAsyncWorker({ ...ownedEvent, pendingResultCreated: true });
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to start async worker";

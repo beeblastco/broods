@@ -127,7 +127,20 @@ const obsState = new WeakMap<
   Bun.ServerWebSocket<ObservabilityGatewayData>,
   ObservabilitySocketState
 >();
+const obsDrainWaiters = new WeakMap<
+  Bun.ServerWebSocket<ObservabilityGatewayData>,
+  Set<() => void>
+>();
 const tempoTraces = new Map<string, TempoTraceEntry>();
+
+export function notifyObservabilityDrain(
+  socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
+): void {
+  const waiters = obsDrainWaiters.get(socket);
+  if (!waiters || waiters.size === 0) return;
+  obsDrainWaiters.delete(socket);
+  for (const wake of waiters) wake();
+}
 
 export async function handleObservabilityMessage(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
@@ -303,6 +316,7 @@ export function cleanupObservabilitySocket(
   clearTimeout(obsState.get(socket)?.lifetime);
   cleanupObservabilityStream(socket, "logs");
   cleanupObservabilityStream(socket, "traces");
+  notifyObservabilityDrain(socket);
   obsState.delete(socket);
 }
 
@@ -1182,7 +1196,23 @@ async function waitForObsDrain(
     socket.getBufferedAmount() > maxBufferedBytes &&
     Date.now() < deadline
   ) {
-    await new Promise((resolve) => setTimeout(resolve, OBS_DRAIN_POLL_MS));
+    await new Promise<void>((resolve) => {
+      let waiters = obsDrainWaiters.get(socket);
+      if (!waiters) {
+        waiters = new Set();
+        obsDrainWaiters.set(socket, waiters);
+      }
+      const wake = (): void => {
+        clearTimeout(timer);
+        waiters?.delete(wake);
+        resolve();
+      };
+      waiters.add(wake);
+      const timer = setTimeout(
+        wake,
+        Math.min(OBS_DRAIN_POLL_MS, Math.max(1, deadline - Date.now())),
+      );
+    });
   }
 }
 

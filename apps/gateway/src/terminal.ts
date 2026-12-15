@@ -79,14 +79,29 @@ export function openTerminalTicketWithSecrets(
 export function natsSpentTickets(
   connection: () => Promise<NatsConnection>,
 ): SpentTickets {
+  let cachedConn: NatsConnection | null = null;
+  let cachedBucketName: string | null = null;
+  let cachedKv: Promise<KV> | null = null;
+
   async function bucket(): Promise<KV> {
-    return (await connection())
-      .jetstream()
-      .views.kv(natsNames().spentTicketBucket, {
-        history: 1,
-        storage: StorageType.File,
-        ttl: TERMINAL_TICKET_TTL_MS,
-      });
+    const conn = await connection();
+    const bucketName = natsNames().spentTicketBucket;
+    if (cachedKv && cachedConn === conn && cachedBucketName === bucketName) {
+      return cachedKv;
+    }
+    const opening = conn.jetstream().views.kv(bucketName, {
+      history: 1,
+      storage: StorageType.File,
+      ttl: TERMINAL_TICKET_TTL_MS,
+    });
+    cachedConn = conn;
+    cachedBucketName = bucketName;
+    cachedKv = opening;
+    opening.catch(() => {
+      if (cachedKv === opening) cachedKv = null;
+    });
+
+    return opening;
   }
 
   return {

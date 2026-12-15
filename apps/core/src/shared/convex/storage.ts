@@ -146,7 +146,7 @@ function cronFromConvex(doc: ConvexCronDoc | null): CronRecord | null {
 
 const accounts: Storage["accounts"] = {
   getById: async function (accountId) {
-    const doc = await adminQuery(internal.account.accounts.getById, {
+    const doc = await adminQuery(internal.runtimeLookups.accountById, {
       accountId: accountId,
     });
 
@@ -306,12 +306,56 @@ const agentDeployments: Storage["agentDeployments"] = {
     });
   },
   getByAgentId: async function (accountId, agentId) {
-    const doc = await adminQuery(internal.agent.deployments.getByAgentId, {
+    const doc = await adminQuery(internal.runtimeLookups.deploymentByAgentId, {
       accountId: accountId,
       agentId: agentId,
     });
 
     return doc;
+  },
+};
+
+const directLookups: NonNullable<Storage["directLookups"]> = {
+  accountAndAgent: async function (secretHash, agentId) {
+    const result = await adminQuery(
+      internal.runtimeLookups.directAccountAndAgent,
+      {
+        secretHash: secretHash,
+        agentId: agentId,
+      },
+    );
+    if (!result) return null;
+    const account = accountFromConvex(result.account);
+    if (!account) return null;
+    const agent = await agentFromConvex(result.agent);
+
+    return { account: account, agent: agent };
+  },
+  deploymentAndAgent: async function (apiKeyHash, agentId) {
+    const result = await adminQuery(
+      internal.runtimeLookups.directDeploymentAndAgent,
+      {
+        apiKeyHash: apiKeyHash,
+        agentId: agentId,
+      },
+    );
+    if (!result) return null;
+    const account = accountFromConvex(result.deployment.account);
+    if (!account) return null;
+    const agent = await agentFromConvex(result.agent);
+
+    return {
+      accountId: result.deployment.accountId,
+      endpointId: result.deployment.endpointId,
+      projectSlug: result.deployment.projectSlug,
+      stageSlug: result.deployment.stageSlug,
+      ...(result.deployment.userTokenSecret !== undefined
+        ? { userTokenSecret: result.deployment.userTokenSecret }
+        : {}),
+      account: account,
+      agent: agent,
+      agentDeployment: result.agentDeployment,
+    };
   },
 };
 
@@ -517,7 +561,7 @@ function channelRecordFromConvex(
 
 const channelRecords: Storage["channelRecords"] = {
   getById: async function (accountId, channelRecordId) {
-    const doc = await adminQuery(internal.channel.records.getById, {
+    const doc = await adminQuery(internal.runtimeLookups.channelRecordById, {
       accountId: accountId,
       channelRecordId: channelRecordId,
     });
@@ -525,11 +569,14 @@ const channelRecords: Storage["channelRecords"] = {
     return channelRecordFromConvex(doc);
   },
   getByExternalId: async function (accountId, platform, externalId) {
-    const doc = await adminQuery(internal.channel.records.getByExternalId, {
-      accountId: accountId,
-      platform: platform,
-      externalId: externalId,
-    });
+    const doc = await adminQuery(
+      internal.runtimeLookups.channelRecordByExternalId,
+      {
+        accountId: accountId,
+        platform: platform,
+        externalId: externalId,
+      },
+    );
 
     return channelRecordFromConvex(doc);
   },
@@ -587,7 +634,7 @@ const storageExternalIds = new Map<string, string>();
 
 const workspaceConfigs: Storage["workspaceConfigs"] = {
   getById: async function (accountId, workspaceId) {
-    const doc = await adminQuery(internal.workspace.configs.getById, {
+    const doc = await adminQuery(internal.runtimeLookups.workspaceConfigById, {
       accountId: accountId,
       workspaceId: workspaceId,
     });
@@ -780,7 +827,7 @@ const agentPolicies: Storage["agentPolicies"] = {
 
 const mcp: Storage["mcp"] = {
   getById: async function (accountId, serverId) {
-    const doc = await adminQuery(internal.account.mcp.getById, {
+    const doc = await adminQuery(internal.runtimeLookups.mcpById, {
       accountId: accountId,
       serverId: serverId,
     });
@@ -833,7 +880,7 @@ const mcp: Storage["mcp"] = {
 
 const accountHooks: Storage["accountHooks"] = {
   getById: async function (accountId, hookId) {
-    const doc = await adminQuery(internal.account.hooks.getById, {
+    const doc = await adminQuery(internal.runtimeLookups.accountHookById, {
       accountId: accountId,
       hookId: hookId,
     });
@@ -930,6 +977,7 @@ export const convexStorage: Storage = {
   agents: agents,
   budgets: budgets,
   agentDeployments: agentDeployments,
+  directLookups: directLookups,
   channelRecords: channelRecords,
   crons: crons,
   sandboxConfigs: sandboxConfigs,

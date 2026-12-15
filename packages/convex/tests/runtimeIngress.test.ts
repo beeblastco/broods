@@ -151,6 +151,74 @@ describe("runtime ingress", () => {
     ).toEqual(channelTarget);
   });
 
+  test("reports hasHistory accurately on admission and combines status with asyncResult", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    const first = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "first-turn",
+        mode: "followup",
+      }),
+    );
+    expect(first.outcome).toBe("owner");
+    expect(first.hasHistory).toBe(false);
+
+    const beforeAsyncRow = await t.query(
+      internal.runtimeIngress.getStatusWithResult,
+      { accountId: accountId, runId: "run_first-turn" },
+    );
+    expect(beforeAsyncRow?.ingress.eventId).toBe("first-turn");
+    expect(beforeAsyncRow?.asyncResult).toBeNull();
+
+    await t.mutation(internal.runtime.createAsyncAgentResult, {
+      eventId: "first-turn",
+      conversationKey: conversationKey,
+    });
+    const withAsyncRow = await t.query(
+      internal.runtimeIngress.getStatusWithResult,
+      { accountId: accountId, runId: "run_first-turn" },
+    );
+    expect(withAsyncRow?.asyncResult?.status).toBe("processing");
+
+    await t.mutation(internal.runtimeIngress.settle, {
+      conversationKey: conversationKey,
+      ownerEventId: "first-turn",
+      ownerGeneration: first.ownerGeneration!,
+      status: "completed",
+      events: [
+        {
+          cursor: "2026-01-01T00:00:00.000Z#first-turn#0000",
+          event: {
+            version: 1,
+            sourceEventId: "first-turn",
+            message: { role: "user", content: "hi" },
+          },
+        },
+      ],
+    });
+    await t.mutation(internal.runtimeIngress.releaseOwner, {
+      conversationKey: conversationKey,
+      ownerEventId: "first-turn",
+      ownerGeneration: first.ownerGeneration!,
+    });
+
+    const second = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "second-turn",
+        mode: "followup",
+      }),
+    );
+    expect(second.outcome).toBe("owner");
+    expect(second.hasHistory).toBe(true);
+  });
+
   test("returns public deployment ingress provenance from delivery, never from channel deliveries", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);

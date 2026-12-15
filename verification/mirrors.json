@@ -1,7 +1,7 @@
 {
   "AsyncResults": {
     "apps/core/src/harness/handler.ts": {
-      "handleAsyncWorkerRequest": "2dae531c79166bf0"
+      "handleAsyncWorkerRequest": "7f8b20a02856005b"
     },
     "apps/core/src/harness/subagents.ts": {
       "SubagentCoordinator.recordOutcome": "7c211928098b912c"
