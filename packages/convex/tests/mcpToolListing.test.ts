@@ -238,6 +238,96 @@ test("a new MCP verifies before saving and never replaces an existing variable",
   ).toEqual({ value: "original" });
 });
 
+test("unlinked tools keep the saved reference private and calls admin-only", async (): Promise<void> => {
+  vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
+  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "https://core.example.invalid");
+  vi.stubEnv("SERVICE_AUTH_SECRET", "test-service-secret");
+  const rpc = vi.fn(async (): Promise<Response> =>
+    Response.json({
+      tools: [{ name: "search" }],
+      result: { content: [{ type: "text", text: "found" }] },
+      durationMs: 1,
+    }),
+  );
+  vi.stubGlobal("fetch", rpc);
+  const { caller, node } = await ownedMcpNode();
+  const url = "https://mcp.example.com/mcp";
+  const { serverId } = await caller.action(api.mcp.saveForNode, {
+    ...node,
+    nodeLabel: "search",
+    url: url,
+    token: "fixture-token",
+  });
+  const server = await caller.query(api.mcp.getByNode, node);
+  if (!server) throw new Error("Missing MCP server");
+  const scope = {
+    accountId: server.accountId,
+    serverId: serverId,
+    url: url,
+    authorization: "Bearer ${SEARCH_TOKEN}",
+  };
+  const lookup = internal.account.mcp.loadExplorerToken;
+  expect(await caller.query(lookup, scope)).toBe("fixture-token");
+  expect(
+    await caller.query(lookup, { ...scope, url: "https://other.invalid/mcp" }),
+  ).toBeNull();
+  expect(
+    await caller.query(lookup, {
+      ...scope,
+      authorization: "Bearer ${OTHER_TOKEN}",
+    }),
+  ).toBeNull();
+  const target = { accountId: server.accountId, serverId: serverId };
+  await caller.mutation(internal.account.mcp.update, {
+    ...target,
+    name: "renamed",
+  });
+  expect(await caller.query(lookup, scope)).toBe("fixture-token");
+  await caller.mutation(api.environmentVariables.set, {
+    projectId: node.projectId,
+    stageId: node.stageId,
+    name: "SEARCH_TOKEN",
+    value: "rotated-token",
+  });
+  expect(await caller.query(lookup, scope)).toBe("rotated-token");
+  await caller.mutation(internal.account.mcp.update, {
+    ...target,
+    disabled: true,
+  });
+  expect(await caller.query(lookup, scope)).toBeNull();
+  await caller.mutation(internal.account.mcp.update, {
+    ...target,
+    disabled: false,
+  });
+  const call = { ...node, toolName: "search" };
+  const membershipId = await caller.run(async (ctx) => {
+    const member = await ctx.db.query("orgMembers").unique();
+    if (!member) throw new Error("Missing member");
+    await ctx.db.patch(member.orgId, { ownerAuthId: "another-owner" });
+    await ctx.db.patch(member._id, { role: "admin" });
+
+    return member._id;
+  });
+  expect((await caller.action(api.mcp.callTool, call)).text).toBe("found");
+  await caller.run(async (ctx): Promise<void> => {
+    await ctx.db.patch(membershipId, { role: "member" });
+  });
+  rpc.mockClear();
+  expect(await caller.action(api.mcp.listTools, node)).toEqual([
+    { name: "search", inputSchemaJson: "{}" },
+  ]);
+  expect(
+    JSON.stringify(await caller.query(api.mcp.getByNode, node)),
+  ).not.toContain("fixture-token");
+  await expect(caller.action(api.mcp.callTool, call)).rejects.toThrow("admin");
+  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(rpc.mock.calls)).not.toContain("rotated-token");
+  expect(await caller.query(lookup, scope)).toBe("rotated-token");
+  const moved = "https://other.invalid/mcp";
+  await caller.mutation(internal.account.mcp.update, { ...target, url: moved });
+  expect(await caller.query(lookup, { ...scope, url: moved })).toBeNull();
+});
+
 test("a failing MCP server's error message reaches the dashboard", async (): Promise<void> => {
   vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "https://core.example.invalid");
   vi.stubEnv("SERVICE_AUTH_SECRET", "test-service-secret");

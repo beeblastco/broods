@@ -1881,6 +1881,7 @@ function storageWithMcp(record: McpRecord): Storage {
       removeAllForAccount: async function (): Promise<number> {
         return 0;
       },
+      loadExplorerToken: async (): Promise<null> => null,
       loadConnection: async (): Promise<null> => null,
       setConnection: async (): Promise<boolean> => false,
       saveRefreshedConnection: async (): Promise<boolean> => false,

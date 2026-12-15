@@ -64,19 +64,44 @@ export async function handleMcpServiceRpc(
   }
 
   let connection: McpConnection;
+  let explorerToken: string | null = null;
   if (typeof body.serverId === "string") {
     const record = await getStorage().mcp.getById(accountId, body.serverId);
     if (!record || record.status !== "active") {
       return errorResponse(404, "MCP server not found");
     }
     const agents = await connectedAgents(accountId, record);
-    connection = {
-      ...agentConnection(record, agents),
-      sandbox: await explorerSandboxTarget(accountId, record, agents),
-    };
+    const authorization = record.headers?.Authorization;
+    if (
+      agents.length === 0 &&
+      record.transport === "http" &&
+      record.url &&
+      authorization?.startsWith("Bearer ${")
+    ) {
+      explorerToken = await getStorage().mcp.loadExplorerToken(
+        accountId,
+        record.serverId,
+        record.url,
+        authorization,
+      );
+      if (!explorerToken)
+        return errorResponse(400, "Check the server URL and stage token.");
+      connection = {
+        ...mcpConnection(record, { Authorization: `Bearer ${explorerToken}` }),
+        uncached: true,
+      };
+    } else {
+      connection = {
+        ...agentConnection(record, agents),
+        sandbox: await explorerSandboxTarget(accountId, record, agents),
+      };
+    }
   } else {
     const probe = parseProbe(body.probe);
     if (typeof probe === "string") return errorResponse(400, probe);
+    const authorization = probe.headers?.Authorization;
+    if (authorization?.startsWith("Bearer "))
+      explorerToken = authorization.slice(7);
     connection = {
       ...mcpConnection(probeRecord(accountId, probe), undefined),
       uncached: true,
@@ -86,6 +111,7 @@ export async function handleMcpServiceRpc(
   if (method === "tools/list") {
     return await callerServerCall(
       connection,
+      explorerToken,
       () => listMcpTools(connection),
       (tools) => jsonResponse(200, { tools: tools }),
     );
@@ -100,6 +126,7 @@ export async function handleMcpServiceRpc(
 
   return await callerServerCall(
     connection,
+    explorerToken,
     () =>
       callMcpToolResult(connection, toolName, args, {
         abortSignal: AbortSignal.timeout(RPC_TIMEOUT_MS),
@@ -173,6 +200,7 @@ async function agentSandboxCandidate(
 // A plain http server is the caller's own, so its failure is theirs to fix; a timeout is not.
 async function callerServerCall<T>(
   connection: McpConnection,
+  explorerToken: string | null,
   call: () => Promise<T>,
   respond: (value: T) => Response,
 ): Promise<Response> {
@@ -184,13 +212,26 @@ async function callerServerCall<T>(
     if (isTimeout(err)) {
       return errorResponse(504, `MCP server ${record.name} timed out`);
     }
+    if (explorerToken)
+      return errorResponse(400, "MCP request failed. Check the URL and token.");
     if (record.transport !== "http" || record.connected === true) throw err;
     throw new ClientError(
       `MCP server ${record.name} failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
+  if (explorerToken && echoesToken(value, explorerToken)) {
+    return errorResponse(400, "The server returned its token in the response.");
+  }
+
   return respond(value);
+}
+
+function echoesToken(value: unknown, token: string): boolean {
+  if (typeof value === "string") return value.includes(token);
+  if (!value || typeof value !== "object") return false;
+
+  return Object.values(value).some((item) => echoesToken(item, token));
 }
 
 async function connectedAgents(

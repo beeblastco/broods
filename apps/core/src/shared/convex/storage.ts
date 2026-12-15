@@ -779,6 +779,14 @@ const agentPolicies: Storage["agentPolicies"] = {
 };
 
 const mcp: Storage["mcp"] = {
+  loadExplorerToken: async function (accountId, serverId, url, authorization) {
+    return await adminQuery(internal.account.mcp.loadExplorerToken, {
+      accountId: accountId,
+      serverId: serverId,
+      url: url,
+      authorization: authorization,
+    });
+  },
   getById: async function (accountId, serverId) {
     const doc = await adminQuery(internal.account.mcp.getById, {
       accountId: accountId,

@@ -1757,6 +1757,7 @@ export declare const api: {
         deletedAt?: number;
         description?: string;
         disabled?: boolean;
+        explorerTokenId?: Id<"environmentVariables">;
         headers?: Record<string, string>;
         name: string;
         nodeId?: string;
@@ -3552,6 +3553,7 @@ export declare const internal: {
           deletedAt?: number;
           description?: string;
           disabled?: boolean;
+          explorerTokenId?: Id<"environmentVariables">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;
@@ -3600,6 +3602,7 @@ export declare const internal: {
           deletedAt?: number;
           description?: string;
           disabled?: boolean;
+          explorerTokenId?: Id<"environmentVariables">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;
@@ -3648,6 +3651,7 @@ export declare const internal: {
           deletedAt?: number;
           description?: string;
           disabled?: boolean;
+          explorerTokenId?: Id<"environmentVariables">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;
@@ -3709,6 +3713,7 @@ export declare const internal: {
             deletedAt?: number;
             description?: string;
             disabled?: boolean;
+            explorerTokenId?: Id<"environmentVariables">;
             headers?: Record<string, string>;
             name: string;
             nodeId?: string;
@@ -3749,6 +3754,17 @@ export declare const internal: {
           tokenUrl: string;
           updatedAt: number;
         }
+      >;
+      loadExplorerToken: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          authorization: string;
+          serverId: Id<"mcp">;
+          url: string;
+        },
+        null | string
       >;
       remove: FunctionReference<
         "mutation",
@@ -6951,6 +6967,7 @@ export declare const internal: {
           deletedAt?: number;
           description?: string;
           disabled?: boolean;
+          explorerTokenId?: Id<"environmentVariables">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;

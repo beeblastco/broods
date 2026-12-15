@@ -114,6 +114,7 @@ export const create = internalMutation({
       oauth: args.oauth,
     });
 
+    let explorerTokenId: Id<"environmentVariables"> | undefined;
     if (args.token !== undefined) {
       const name = tokenEnvName(args.name);
       const existing = await ctx.db
@@ -126,7 +127,7 @@ export const create = internalMutation({
         throw new ClientError(
           `${name} already exists. Choose a different server name.`,
         );
-      await ctx.runMutation(api.environmentVariables.set, {
+      explorerTokenId = await ctx.runMutation(api.environmentVariables.set, {
         projectId: args.projectId,
         stageId: args.stageId,
         name: name,
@@ -156,6 +157,7 @@ export const create = internalMutation({
       disabled: args.disabled,
       nodeId: args.nodeId,
       sourceCode: args.sourceCode,
+      explorerTokenId: explorerTokenId,
       status: "active",
       createdAt: now,
       updatedAt: now,
@@ -279,6 +281,41 @@ export const listForStagePage = internalQuery({
         q.eq("stageId", args.stageId).eq("status", "active"),
       )
       .paginate(args.paginationOpts);
+  },
+});
+
+// Bind the lookup to the same destination core is about to contact.
+export const loadExplorerToken = internalQuery({
+  args: { ...connectionRef, url: v.string(), authorization: v.string() },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, args): Promise<string | null> => {
+    const server = await ctx.db.get(args.serverId);
+    if (
+      server?.accountId !== args.accountId ||
+      server.status !== "active" ||
+      server.disabled ||
+      server.transport !== "http" ||
+      server.url !== args.url ||
+      new URL(server.url).protocol !== "https:" ||
+      server.headers?.Authorization !== args.authorization
+    )
+      return null;
+    if (!server.explorerTokenId) return null;
+    const variable = await ctx.db.get(server.explorerTokenId);
+    if (
+      !variable ||
+      variable.projectId !== server.projectId ||
+      variable.stageId !== server.stageId ||
+      args.authorization !== `Bearer \${${variable.name}}`
+    )
+      return null;
+    const cipher = await accountCipher(ctx, server.accountId);
+    const secret = await cipher.decrypt(
+      "environmentVariables:ciphertext",
+      variable,
+    );
+
+    return typeof secret?.value === "string" ? secret.value : null;
   },
 });
 
@@ -491,12 +528,17 @@ export const update = internalMutation({
       ),
       ...updatePatch(args, doc),
     };
-    assertMcpRow({ ...doc, ...patch });
+    const updated = { ...doc, ...patch };
+    assertMcpRow(updated);
 
     // Tokens are bound to one URL: repointing the server signs it out.
     await ctx.db.patch(normalized, {
       ...patch,
-      ...("url" in patch && patch.url !== doc.url ? NO_MCP_CONNECTION : {}),
+      ...(updated.url !== doc.url ? NO_MCP_CONNECTION : {}),
+      ...(updated.url !== doc.url ||
+      updated.headers?.Authorization !== doc.headers?.Authorization
+        ? { explorerTokenId: undefined }
+        : {}),
     });
 
     return null;

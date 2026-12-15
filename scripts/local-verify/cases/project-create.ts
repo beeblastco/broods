@@ -63,6 +63,27 @@ export async function projectCreate(context: VerifyContext): Promise<void> {
         asAdmin("mcp:getByNode", { ...scope, nodeId: "1" }) == null,
       "Expected a rejected probe with no variable or MCP server.",
     );
+    asAdmin("environmentVariables:set", {
+      ...scope,
+      name: "UNLINKED_TOKEN",
+      value: "fixture-token",
+    });
+    const unlinked = { ...scope, nodeId: "2" };
+    asAdmin("mcp:saveForNode", {
+      ...unlinked,
+      nodeLabel: "unlinked",
+      url: "https://offline.invalid/mcp",
+      headers: { Authorization: "Bearer ${UNLINKED_TOKEN}" },
+    });
+    const listing = await context.convexAsync(
+      adminRun("mcp:listTools", unlinked),
+    );
+    assertStep(
+      "a header reference alone cannot grant an unlinked server a stage token",
+      !listing.ok &&
+        listing.output.includes("Check the server URL and stage token"),
+      "Expected an unbound token refusal.",
+    );
     const listed = await cli.listProjects();
     assertStep(
       "list-projects shows it",
