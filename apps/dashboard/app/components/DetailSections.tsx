@@ -53,7 +53,7 @@ export function DetailRows({
   className?: string;
 }): React.JSX.Element {
   return (
-    <div className={cn("grid text-xs", className)}>
+    <div className={cn("grid text-sm", className)}>
       {rows.map((row) => {
         const label = (
           <span className="truncate text-muted-foreground">{row.label}</span>
@@ -147,7 +147,7 @@ export function PayloadBody({
     // wrap-anywhere, unlike wrap-break-word, also lowers the min-content width.
     <pre
       className={cn(
-        "overflow-auto whitespace-pre-wrap wrap-anywhere py-1 text-xs leading-relaxed text-foreground/90",
+        "overflow-auto whitespace-pre-wrap wrap-anywhere py-1 text-sm leading-relaxed text-foreground/90",
         className,
       )}
     >
@@ -156,7 +156,7 @@ export function PayloadBody({
   ) : (
     <div
       className={cn(
-        "overflow-auto rounded-md border border-border bg-code-background py-2 text-xs leading-relaxed scheme-dark",
+        "overflow-auto rounded-md border border-border bg-code-background py-2 text-sm leading-relaxed scheme-dark",
         className,
       )}
     >
@@ -173,7 +173,7 @@ function SectionSummary({
   summary: string;
 }): React.JSX.Element {
   return (
-    <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-2 text-xs text-foreground/80 transition-colors hover:text-foreground">
+    <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-2 text-sm text-foreground/80 transition-colors hover:text-foreground">
       <ChevronRight className="size-3 shrink-0 text-muted-foreground transition-transform group-open/detail:rotate-90" />
       <span className="flex-1">{label}</span>
       <span className="truncate font-mono text-muted-foreground">

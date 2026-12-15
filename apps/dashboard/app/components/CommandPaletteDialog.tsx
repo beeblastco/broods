@@ -140,7 +140,7 @@ export function CommandPaletteDialog({
                   <Icon className="size-3.5 text-muted-foreground" />
                   <span className="truncate">{item.title}</span>
                   {item.detail && (
-                    <span className="ml-auto pl-2 text-2xs text-muted-foreground">
+                    <span className="ml-auto pl-2 text-xs text-muted-foreground">
                       {item.detail}
                     </span>
                   )}
@@ -158,7 +158,7 @@ export function CommandPaletteDialog({
           </CommandGroup>
         )}
       </CommandList>
-      <div className="flex items-center gap-3 border-t px-3 py-2 text-2xs text-muted-foreground">
+      <div className="flex items-center gap-3 border-t px-3 py-2 text-xs text-muted-foreground">
         <span>↑↓ Move</span>
         <span>↵ Open</span>
         <span className="ml-auto">Esc Close</span>

@@ -93,10 +93,10 @@ export function ResourceLedgerView({
     <section className="grid min-w-0 gap-4 *:min-w-0">
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-baseline gap-2">
-          <h2 className="text-sm font-semibold text-foreground">
+          <h2 className="text-base font-semibold text-foreground">
             By agent and service
           </h2>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-sm text-muted-foreground">
             This project · {monthLabel(days.month)}
           </span>
         </div>
@@ -197,14 +197,14 @@ function ResourceRows({
             <span className={cn("size-2 shrink-0 rounded-sm", info.tone)} />
             <span className="font-medium">{info.label}</span>
             {info.scope && (
-              <span className="text-2xs text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {info.scope}
               </span>
             )}
           </span>
         </TableCell>
         <TableCell>
-          <span className="text-2xs text-muted-foreground tabular-nums">
+          <span className="text-xs text-muted-foreground tabular-nums">
             {info.id === "mcp" && calls > 0
               ? `${calls.toLocaleString()} calls · ${secondsPerCall(total, calls)} each`
               : ""}
@@ -284,7 +284,7 @@ function ResourceRows({
       {open && sources.length > TOP && (
         <TableRow>
           <TableCell colSpan={5}>
-            <span className="pl-7 text-2xs text-muted-foreground">
+            <span className="pl-7 text-xs text-muted-foreground">
               {sources.length - TOP} more in Resources
             </span>
           </TableCell>
@@ -293,7 +293,7 @@ function ResourceRows({
       {open && sources.length === 0 && (
         <TableRow>
           <TableCell colSpan={5}>
-            <span className="pl-7 text-2xs text-muted-foreground">
+            <span className="pl-7 text-xs text-muted-foreground">
               Nothing metered this month.
             </span>
           </TableCell>

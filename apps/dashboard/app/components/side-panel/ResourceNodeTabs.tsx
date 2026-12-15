@@ -372,7 +372,7 @@ export function WorkspaceResourceDetailsTab({
             onUpdateNodeData({ mountName: mountName || undefined })
           }
         />
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           The graph writes this node into `config.workspaces[]` for each
           connected agent.
         </p>
@@ -383,7 +383,7 @@ export function WorkspaceResourceDetailsTab({
       <div className="flex flex-col gap-3">
         <SectionHeader>Workspace config</SectionHeader>
         <div className="flex items-center justify-between gap-3">
-          <span className="text-xs font-medium text-foreground">Storage</span>
+          <span className="text-sm font-medium text-foreground">Storage</span>
           <Select items={{ s3: "S3-compatible" }} value="s3" disabled>
             <SelectTrigger size="sm" className="w-52 cursor-not-allowed">
               <SelectValue />
@@ -441,7 +441,7 @@ export function WorkspaceResourceDetailsTab({
             />
             {auth.type === "r2" ? (
               // No R2 editor yet: show it, and never let the select rewrite it.
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 Auth: Cloudflare R2 keys {String(auth.accessKeyId)} and{" "}
                 {String(auth.secretAccessKey)}. Edit them in code or the API.
               </p>
@@ -512,7 +512,7 @@ export function WorkspaceResourceDetailsTab({
         />
         {isolation === "conversation" && (
           <ExpandBlock>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Every channel attached to this workspace must set `partition`. A
               `conversation` scope mounts a private child folder per thread,
               issue, or PR; a `shared` scope mounts the workspace root.
@@ -520,7 +520,7 @@ export function WorkspaceResourceDetailsTab({
           </ExpandBlock>
         )}
         {disabledFeatures.length > 0 && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             {disabledFeatures.map((feature) => feature.label).join(" and ")}{" "}
             {disabledFeatures.length > 1 ? "are" : "is"} switched off in code
             for this workspace. {disabledFeatures.length > 1 ? "Both" : "It"}{" "}
@@ -565,7 +565,7 @@ function StorageTrustFields({
     <div className="flex flex-col gap-2">
       {staleExternalId && (
         <div className="flex items-center justify-between gap-3">
-          <p className="text-xs text-warning">
+          <p className="text-sm text-warning">
             This workspace sets its own external id, which is no longer
             accepted.{" "}
             {disabled
@@ -585,10 +585,10 @@ function StorageTrustFields({
         </div>
       )}
       {trust === undefined && (
-        <p className="text-xs text-muted-foreground">Loading external id…</p>
+        <p className="text-sm text-muted-foreground">Loading external id…</p>
       )}
       {trust === null && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           The external id could not be loaded.
         </p>
       )}
@@ -600,7 +600,7 @@ function StorageTrustFields({
           )}
           {trust.trustPolicy && (
             <div className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">
+              <span className="text-sm font-medium text-muted-foreground">
                 Role trust policy
               </span>
               <CopyTextarea
@@ -610,7 +610,7 @@ function StorageTrustFields({
               />
             </div>
           )}
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Broods sends this id every time it assumes your role and assigns it
             per account, so no other Broods account can use the role.
           </p>
@@ -629,9 +629,9 @@ function TrustValue({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      <span className="text-sm font-medium text-muted-foreground">{label}</span>
       <CopyRow value={value} className="flex px-2 py-1">
-        <code className="truncate font-mono text-xs text-foreground">
+        <code className="truncate font-mono text-mono text-foreground">
           {value}
         </code>
       </CopyRow>
@@ -652,7 +652,7 @@ function MachineConnectionStatus({
   return (
     <div className="flex flex-col gap-2">
       {state && (
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-2 text-sm">
           <StatusDot tone={MACHINE_TONE[state]} />
           <span className="text-foreground">{MACHINE_STATE_LABEL[state]}</span>
           {connection?.hostname && (
@@ -660,10 +660,10 @@ function MachineConnectionStatus({
           )}
         </div>
       )}
-      <code className="rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-xs text-foreground">
+      <code className="rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-mono text-foreground">
         {machineStartCommand(name, connection)}
       </code>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         {isRegisteredMachine(connection)
           ? "Run it on that computer if its service stopped; broods machine status there shows more."
           : "Run it on that computer."}{" "}
@@ -753,7 +753,7 @@ function SelectField({
       locked={locked}
       className="flex items-center justify-between gap-3"
     >
-      <span className="flex items-center gap-1 text-xs font-medium text-foreground">
+      <span className="flex items-center gap-1 text-sm font-medium text-foreground">
         {label}
         {locked && <CodeSetLock />}
       </span>
@@ -800,7 +800,7 @@ function TextField({
 }): React.JSX.Element {
   return (
     <CodeSetRow locked={locked} className="flex flex-col gap-1">
-      <label className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+      <label className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
         {label}
         {locked && <CodeSetLock />}
       </label>

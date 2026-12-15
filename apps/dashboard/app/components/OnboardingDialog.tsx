@@ -58,7 +58,7 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
 
         <div key={step} className="min-h-36 min-w-0 motion-panel">
           {step === 0 && (
-            <div className="grid gap-3 text-xs leading-relaxed text-muted-foreground">
+            <div className="grid gap-3 text-sm leading-relaxed text-muted-foreground">
               <p>
                 Broods runs agents as configuration: declare agents, workspaces,
                 and crons in a <Mono>broods/</Mono> folder, and the platform
@@ -95,7 +95,7 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
                 </Button>
                 <CopyButton value={secret} label="key" />
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="text-sm leading-relaxed text-muted-foreground">
                 This key authenticates the API, so you can create agents, crons,
                 and workspaces from your own code.
               </p>
@@ -113,7 +113,7 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
           {step === 2 && (
             <div className="grid gap-3">
               <CommandBlock commands={CLI_COMMANDS} />
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="text-sm leading-relaxed text-muted-foreground">
                 Put your OpenAI key in place of <Mono>sk-...</Mono>. On Bun,
                 swap the first step for <Mono>bun add -g broods</Mono>. The CLI
                 walks you through login and scaffolding, then keeps your config
@@ -164,7 +164,7 @@ function CommandBlock({ commands }: { commands: string[] }): React.JSX.Element {
   return (
     // min-w-0: a grid item otherwise grows to the command's width and overflows the card.
     <div className="relative min-w-0">
-      <pre className="overflow-x-auto rounded-md border bg-muted/50 px-3 py-2.5 pr-12 font-mono text-xs leading-relaxed text-foreground">
+      <pre className="overflow-x-auto rounded-md border bg-muted/50 px-3 py-2.5 pr-12 font-mono text-mono leading-relaxed text-foreground">
         {commands.map((command) => (
           <div key={command}>
             <span className="select-none text-muted-foreground">$ </span>
@@ -210,7 +210,7 @@ function HexSteps({
 
 function Mono({ children }: { children: ReactNode }): React.JSX.Element {
   return (
-    <code className="rounded bg-muted px-1 py-0.5 font-mono text-2xs text-foreground">
+    <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
       {children}
     </code>
   );

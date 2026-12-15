@@ -26,7 +26,7 @@ export function ProjectGeneralPanel({ projectId }: Props): React.JSX.Element {
   if (!project) {
     return (
       <Section title="General">
-        <p className="text-xs text-muted-foreground">Loading…</p>
+        <p className="text-sm text-muted-foreground">Loading…</p>
       </Section>
     );
   }

@@ -489,7 +489,7 @@ export function SandboxInstancesTable({
       </ResizablePanelGroup>
 
       {error && !confirming && (
-        <p role="alert" className="px-3 py-2 text-xs text-destructive">
+        <p role="alert" className="px-3 py-2 text-sm text-destructive">
           {error}
         </p>
       )}
@@ -550,7 +550,7 @@ function InstanceRow({
         </StatusWord>
         {instance.errorMessage && (
           <div
-            className="max-w-56 truncate text-2xs text-muted-foreground"
+            className="max-w-56 truncate text-xs text-muted-foreground"
             title={instance.errorMessage}
           >
             {instance.errorMessage}

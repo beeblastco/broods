@@ -75,7 +75,7 @@ export function AccountPanel(): React.JSX.Element {
   if (currentUser === undefined) {
     return (
       <div className="flex h-40 items-center justify-center">
-        <p className="text-xs text-muted-foreground">Loading…</p>
+        <p className="text-sm text-muted-foreground">Loading…</p>
       </div>
     );
   }
@@ -122,7 +122,7 @@ export function AccountPanel(): React.JSX.Element {
               {avatarUrl && (
                 <AvatarImage src={avatarUrl} alt={name || "User"} />
               )}
-              <AvatarFallback className="text-xs font-semibold">
+              <AvatarFallback className="text-sm font-semibold">
                 {(name || "U")
                   .split(" ")
                   .map((part) => part[0])
@@ -169,7 +169,7 @@ export function AccountPanel(): React.JSX.Element {
           <SettingRow
             label="Streamer mode"
             note={
-              <span className="text-xs text-muted-foreground">
+              <span className="text-sm text-muted-foreground">
                 Blurs names, emails and revealed content in this browser.
               </span>
             }
@@ -211,7 +211,7 @@ function OwnedOrgsBilling(): React.JSX.Element | null {
       >
         <div className="divide-y divide-border">
           {owned.length === 0 && (
-            <p className="py-3 text-xs text-muted-foreground">
+            <p className="py-3 text-sm text-muted-foreground">
               No organization yet.
             </p>
           )}
@@ -220,7 +220,7 @@ function OwnedOrgsBilling(): React.JSX.Element | null {
               key={org.orgId}
               className="grid grid-cols-3 items-center gap-4 py-3"
             >
-              <span className="truncate text-xs text-foreground">
+              <span className="truncate text-sm text-foreground">
                 {org.name}
               </span>
               <Badge

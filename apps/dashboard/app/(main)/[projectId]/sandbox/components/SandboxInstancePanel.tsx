@@ -158,17 +158,17 @@ export function SandboxInstancePanel({
     >
       <DetailRows rows={instanceFacts(instance, snapshot)} />
 
-      <h4 className="mt-5 mb-1.5 text-xs font-medium text-muted-foreground">
+      <h4 className="mt-5 mb-1.5 text-sm font-medium text-muted-foreground">
         Activity
       </h4>
       <ActivityTable events={auditEvents} projectId={projectId} stage={stage} />
 
       {supportsSnapshot && (
         <div className="mt-5">
-          <h4 className="text-xs font-medium text-muted-foreground">
+          <h4 className="text-sm font-medium text-muted-foreground">
             Snapshot
           </h4>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="mt-1 text-sm text-muted-foreground">
             {buildsSnapshot
               ? "Save the files changed since this machine started as a new image. Workspace files stay in the workspace."
               : "Capture the current sandbox state as a reusable image."}
@@ -194,7 +194,7 @@ export function SandboxInstancePanel({
             )}
           </div>
           {snapMessage && (
-            <p className="mt-2 text-xs text-muted-foreground">{snapMessage}</p>
+            <p className="mt-2 text-sm text-muted-foreground">{snapMessage}</p>
           )}
         </div>
       )}
@@ -219,7 +219,7 @@ export function SandboxInstancePanel({
       )}
 
       {!actionable && (
-        <p className="mt-3 text-xs text-muted-foreground">
+        <p className="mt-3 text-sm text-muted-foreground">
           {instance.ephemeral
             ? "This instance exists only for the call that created it, so it can be watched but not controlled here. Make the sandbox persistent to reserve one you can suspend, resume, and shell into."
             : "This instance predates the config link, so it can be viewed but not controlled here."}
@@ -242,7 +242,7 @@ function ActivityTable({
   const [expanded, setExpanded] = useState(false);
   if (events === undefined || events.length === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         {events === undefined ? "Loading activity…" : "No activity recorded."}
       </p>
     );

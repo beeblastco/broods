@@ -90,7 +90,7 @@ export function DeleteConfirmDialog({
                 Confirmation text
               </Label>
               <div
-                className="select-text whitespace-pre-wrap wrap-break-word rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs leading-5 text-foreground"
+                className="select-text whitespace-pre-wrap wrap-break-word rounded-md border bg-muted/40 px-3 py-2 font-mono text-mono leading-5 text-foreground"
                 aria-label="Text to type for delete confirmation"
               >
                 {privateName ? <Private>{deletePhrase}</Private> : deletePhrase}
@@ -105,7 +105,7 @@ export function DeleteConfirmDialog({
                 autoComplete="off"
               />
               {error ? (
-                <p role="alert" className="text-xs text-destructive">
+                <p role="alert" className="text-sm text-destructive">
                   {error}
                 </p>
               ) : null}

@@ -1885,7 +1885,7 @@ function CanvasInner({
             />
           )}
           {isEmpty && !canWrite && !pastShown && (
-            <p className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-xs text-muted-foreground">
+            <p className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-sm text-muted-foreground">
               No services yet. An organization admin can add one.
             </p>
           )}

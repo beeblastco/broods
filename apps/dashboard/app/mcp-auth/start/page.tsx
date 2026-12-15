@@ -147,7 +147,7 @@ function OrgPicker({
   return (
     <form action={connectMcpClient} className="flex w-72 flex-col gap-3">
       <input type="hidden" name="external_auth_id" value={externalAuthId} />
-      <p className="text-xs text-warning">
+      <p className="text-sm text-warning">
         Connect only if you started this from your MCP client. It works in the
         organization you pick until you connect again.
       </p>
@@ -168,16 +168,16 @@ function OrgPicker({
               className="cursor-pointer accent-primary"
             />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-xs font-medium text-foreground">
+              <span className="truncate text-sm font-medium text-foreground">
                 {org.name}
               </span>
-              <span className="font-mono text-2xs text-muted-foreground">
+              <span className="font-mono text-xs text-muted-foreground">
                 {org.slug}
               </span>
             </span>
-            <span className="flex flex-col items-end text-xs text-muted-foreground">
+            <span className="flex flex-col items-end text-sm text-muted-foreground">
               {roleLabel(org.role)}
-              {org.selected && <span className="text-2xs">Selected now</span>}
+              {org.selected && <span className="text-xs">Selected now</span>}
             </span>
           </label>
         ))}

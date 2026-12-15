@@ -119,11 +119,11 @@ export function AutoSaveField({
       top={multiline}
       note={
         error ? (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {error}
           </p>
         ) : (
-          <span className="text-2xs text-muted-foreground" aria-live="polite">
+          <span className="text-xs text-muted-foreground" aria-live="polite">
             {state}
           </span>
         )

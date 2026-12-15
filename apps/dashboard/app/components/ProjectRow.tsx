@@ -86,7 +86,7 @@ export function ProjectRow({
           )}
         </div>
         {error ? (
-          <p role="alert" className="pl-6 text-xs text-destructive">
+          <p role="alert" className="pl-6 text-sm text-destructive">
             {error}
           </p>
         ) : (

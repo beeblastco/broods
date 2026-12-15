@@ -60,10 +60,10 @@ export function SettingsTab({
         <div className="rounded-lg border border-destructive/40 p-4">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-xs font-medium text-destructive">
+              <p className="text-sm font-medium text-destructive">
                 Danger zone
               </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <p className="mt-0.5 text-sm text-muted-foreground">
                 {managedByCode && codeOwner === "api" ? (
                   <>
                     Managed through the account API. Delete it via{" "}
@@ -96,10 +96,10 @@ export function SettingsTab({
         <div className="rounded-lg border border-destructive/40 p-4">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-xs font-medium text-destructive">
+              <p className="text-sm font-medium text-destructive">
                 Danger zone
               </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <p className="mt-0.5 text-sm text-muted-foreground">
                 {descriptions.summary}
               </p>
             </div>

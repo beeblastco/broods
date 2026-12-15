@@ -13,8 +13,8 @@ export function ListTitle({
 
   return (
     <div className="flex shrink-0 items-baseline gap-3 border-b border-border px-3 py-2.5">
-      <Heading className="shrink-0 text-sm font-semibold">{title}</Heading>
-      <p className="truncate text-xs text-muted-foreground">{description}</p>
+      <Heading className="shrink-0 text-base font-semibold">{title}</Heading>
+      <p className="truncate text-sm text-muted-foreground">{description}</p>
     </div>
   );
 }

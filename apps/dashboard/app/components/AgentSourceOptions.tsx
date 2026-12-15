@@ -64,7 +64,7 @@ export function AgentSourceOptions({
           <Icon className="size-4 shrink-0 self-start text-muted-foreground" />
           <span className="flex flex-col items-start">
             {label}
-            <span className="text-2xs font-normal text-muted-foreground">
+            <span className="text-xs font-normal text-muted-foreground">
               {hint}
             </span>
           </span>

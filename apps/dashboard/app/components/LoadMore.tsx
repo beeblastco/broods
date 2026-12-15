@@ -47,7 +47,7 @@ export function LoadMore({
   return (
     <div
       ref={watchEnd}
-      className="flex h-8 shrink-0 items-center justify-center px-3 text-xs text-muted-foreground"
+      className="flex h-8 shrink-0 items-center justify-center px-3 text-sm text-muted-foreground"
     >
       {failed ? (
         <Button
