@@ -228,11 +228,16 @@ async function summarizeBlocks(
       );
     }
     const middle = Math.ceil(blocks.length / 2);
-    const [older, newer] = await Promise.all([
+    const [olderResult, newerResult] = await Promise.allSettled([
       summarizeBlocks(blocks.slice(0, middle), requestSummary),
       summarizeBlocks(blocks.slice(middle), requestSummary),
     ]);
+    if (olderResult.status === "rejected") throw olderResult.reason;
+    if (newerResult.status === "rejected") throw newerResult.reason;
 
-    return requestSummary([`Older part:\n${older}`, `Newer part:\n${newer}`]);
+    return requestSummary([
+      `Older part:\n${olderResult.value}`,
+      `Newer part:\n${newerResult.value}`,
+    ]);
   }
 }

@@ -2552,10 +2552,19 @@ export async function dispatchAppliedIngress(
         error instanceof Error
           ? error.message
           : "Failed to schedule queued ingress";
-      if (pendingResultCreated) {
-        await recordAsyncRun(event, { status: "failed", error: failure });
+      try {
+        if (pendingResultCreated) {
+          await recordAsyncRun(event, { status: "failed", error: failure });
+        }
+      } catch (recordErr) {
+        logError("Failed to record async run failure", {
+          eventId: event.eventId,
+          error:
+            recordErr instanceof Error ? recordErr.message : String(recordErr),
+        });
+      } finally {
+        await failOwnedIngress(event, failure);
       }
-      await failOwnedIngress(event, failure);
     }
     throw error;
   }

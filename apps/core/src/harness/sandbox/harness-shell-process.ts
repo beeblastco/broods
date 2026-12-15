@@ -268,20 +268,22 @@ export class HarnessShellProcess {
     const status = result.stdout.trim();
     if (status === "running") return { state: "running" };
     if (status.startsWith("done ")) {
-      const exitCode = Number(status.slice(5));
-      const done = {
-        state: "done" as const,
-        exitCode: Number.isFinite(exitCode) ? exitCode : 1,
-      };
-      this.#terminalStatus = done;
+      const rawCode = status.slice(5).trim();
+      const exitCode = rawCode.length > 0 ? Number(rawCode) : Number.NaN;
+      if (Number.isFinite(exitCode)) {
+        const done = {
+          state: "done" as const,
+          exitCode: exitCode,
+        };
+        this.#terminalStatus = done;
 
-      return done;
+        return done;
+      }
+
+      return { state: "done", exitCode: 1 };
     }
 
-    const unknown = { state: "unknown" as const };
-    this.#terminalStatus = unknown;
-
-    return unknown;
+    return { state: "unknown" };
   }
 }
 

@@ -170,6 +170,13 @@ export async function resolveDirectAuthAndAgent(
   if (!lookups) return undefined;
   const token = extractBearerToken(headers.authorization);
   if (!token) return { auth: null };
+  const adminSecret = optionalEnv("ADMIN_ACCOUNT_SECRET");
+  if (
+    (adminSecret && timingSafeStringEqual(token, adminSecret)) ||
+    isServiceToken(headers, token)
+  ) {
+    return undefined;
+  }
 
   if (token.startsWith(ACCOUNT_KEY_PREFIX)) {
     const keyHash = hashAccountSecret(token);

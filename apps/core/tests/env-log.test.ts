@@ -349,6 +349,18 @@ describe("logging helpers", () => {
     ).toBe('{"note":"[redacted]","apiKey":"[redacted]"}');
   });
 
+  it("masks longer overlapping secrets and newline-separated auth headers", () => {
+    expect(
+      redactWithRunSecrets("abcdefghijklmnop", ["abcd", "bcdefghijklmnop"]),
+    ).toBe("a[redacted]");
+    expect(redact({ error: "Bearer\nopaque-credential-12345" })).toEqual({
+      error: "Bearer [redacted]",
+    });
+    expect(redact({ error: "Basic\ropaque-credential-12345" })).toEqual({
+      error: "Basic [redacted]",
+    });
+  });
+
   it("builds the exact tenant attributes consumed by observability queries", () => {
     expect(
       observabilityAttributes({

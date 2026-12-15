@@ -600,11 +600,19 @@ export class Session {
           (): boolean => false,
         );
         if (retried) return;
-        logError("History rows dropped so the turn could settle", {
-          eventId: this.eventId,
-          rows: this.pendingStoredEvents.length,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        // Try persisting pending rows outside the settle transaction before giving up on them.
+        const pending = this.pendingStoredEvents;
+        const flushedSeparately = await this.appendStoredEvents(pending).then(
+          (): boolean => true,
+          (): boolean => false,
+        );
+        if (!flushedSeparately) {
+          logError("History rows dropped so the turn could settle", {
+            eventId: this.eventId,
+            rows: pending.length,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
         this.pendingStoredEvents = [];
         await settle([]);
       },
@@ -660,9 +668,14 @@ export class Session {
       this.pendingStoredEvents.length > 0 &&
       this.ownerGeneration !== undefined
     ) {
-      await this.writeFenced(events, (inline) =>
-        this.appendStoredEvents(inline, options.onSaved),
-      );
+      if (options.onSaved) {
+        await this.writeFenced([], (inline) => this.appendStoredEvents(inline));
+        await this.appendStoredEvents(events, options.onSaved);
+      } else {
+        await this.writeFenced(events, (inline) =>
+          this.appendStoredEvents(inline),
+        );
+      }
     } else {
       await this.appendStoredEvents(events, options.onSaved);
     }
@@ -1447,7 +1460,9 @@ export class Session {
     turnContent: ReadonlyMap<string, UserContent>,
   ): Promise<TurnHistory> {
     const skipHistoryRead =
-      this.knownEmptyHistory && this.agentConfig.harness === undefined;
+      this.knownEmptyHistory &&
+      this.agentConfig.harness === undefined &&
+      this.delivery?.kind !== "channel";
     this.knownEmptyHistory = false;
     const entries = withUnwrittenRows(
       await timePhase(phases, "historyMs", () =>

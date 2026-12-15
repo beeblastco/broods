@@ -473,17 +473,25 @@ export async function runAgentLoop(
   const tracingActive =
     otelRootSpan.isRecording() || getSharedNatsConn() !== null;
   let cachedSystemRef: SystemModelMessage[] | undefined;
-  let cachedSystemAttrs: Record<string, string | number> | undefined;
+  let cachedSystemText = "";
+  let cachedSystemChars = 0;
   const cachedSystemTraceAttributes = (
     system: SystemModelMessage[],
   ): Record<string, string | number> => {
-    if (system === cachedSystemRef && cachedSystemAttrs) {
-      return cachedSystemAttrs;
+    if (system !== cachedSystemRef) {
+      cachedSystemRef = system;
+      cachedSystemText = system.map((message) => message.content).join("\n\n");
+      cachedSystemChars = system.reduce(
+        (total, message) => total + message.content.length,
+        0,
+      );
     }
-    cachedSystemRef = system;
-    cachedSystemAttrs = systemTraceAttributes(system, contentAttribute);
 
-    return cachedSystemAttrs;
+    return {
+      "model.system": contentAttribute(cachedSystemText),
+      "model.system_part_count": system.length,
+      "model.system_chars": cachedSystemChars,
+    };
   };
   const taskInput = contentAttribute(
     latestUserText(turnContext.messages),

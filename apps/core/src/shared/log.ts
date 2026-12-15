@@ -24,6 +24,7 @@ const PUBLIC_ENV_NAME_PATTERN =
 const WHITESPACE_PATTERN = /\s/g;
 const REGEXP_SPECIAL_CHARS = /[.*+?^${}()|[\]\\]/g;
 const AUTH_SCHEME_VALUE = /\b(?:Basic|Bearer)\s+([^,\s]+)/i;
+const AUTH_WHITESPACE_HINT = /\b(?:bearer|basic)\s/i;
 const ENV_VALUE_CACHE_LIMIT = 256;
 const SENSITIVE_NAME_CACHE_LIMIT = 1024;
 const ENCODER = new TextEncoder();
@@ -31,6 +32,8 @@ const ENCODER = new TextEncoder();
 interface CompiledSecrets {
   maxLen: number;
   pattern: RegExp | null;
+  secrets: readonly string[];
+  hasOverlap: boolean;
 }
 
 const sensitiveNameCache = new Map<string, boolean>();
@@ -299,7 +302,12 @@ function entryName(record: object): string | undefined {
     : undefined;
 }
 
-const EMPTY_COMPILED_SECRETS: CompiledSecrets = { maxLen: 0, pattern: null };
+const EMPTY_COMPILED_SECRETS: CompiledSecrets = {
+  maxLen: 0,
+  pattern: null,
+  secrets: [],
+  hasOverlap: false,
+};
 const compiledSerializedCache = new WeakMap<
   readonly string[],
   CompiledSecrets
@@ -353,7 +361,23 @@ function buildCompiledSecrets(secrets: readonly string[]): CompiledSecrets {
   return {
     maxLen: secrets[0]!.length,
     pattern: new RegExp(escaped.join("|"), "g"),
+    secrets: secrets,
+    hasOverlap: hasSecretCrossOverlap(secrets),
   };
+}
+
+function hasSecretCrossOverlap(secrets: readonly string[]): boolean {
+  for (let i = 0; i < secrets.length; i += 1) {
+    const shorter = secrets[i]!;
+    for (let j = 0; j < i; j += 1) {
+      const longer = secrets[j]!;
+      for (let k = 1; k < shorter.length; k += 1) {
+        if (longer.startsWith(shorter.slice(k))) return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 const ENV_CONTAINER_NAMES: ReadonlySet<string> = new Set([
@@ -476,9 +500,19 @@ function redactValue(value: unknown, compiled: CompiledSecrets): unknown {
 }
 
 function replaceSecretValues(value: string, compiled: CompiledSecrets): string {
-  let redacted = compiled.pattern
-    ? value.replace(compiled.pattern, "[redacted]")
-    : value;
+  let redacted = value;
+  if (compiled.pattern) {
+    if (!compiled.hasOverlap) {
+      redacted = redacted.replace(compiled.pattern, "[redacted]");
+    } else {
+      compiled.pattern.lastIndex = 0;
+      if (compiled.pattern.test(redacted)) {
+        for (const secret of compiled.secrets) {
+          redacted = redacted.replaceAll(secret, "[redacted]");
+        }
+      }
+    }
+  }
   if (redacted.includes("_")) {
     redacted = redacted.replace(BROODS_CREDENTIAL_PATTERN, "[redacted]");
   }
@@ -488,7 +522,7 @@ function replaceSecretValues(value: string, compiled: CompiledSecrets): string {
 
 function scrubSecrets(value: string, compiled: CompiledSecrets): string {
   let redacted = replaceSecretValues(value, compiled);
-  if (redacted.includes(" ") || redacted.includes("\t")) {
+  if (AUTH_WHITESPACE_HINT.test(redacted)) {
     redacted = redacted.replace(BEARER_SECRET_PATTERN, "Bearer [redacted]");
     redacted = redacted.replace(BASIC_SECRET_PATTERN, "Basic [redacted]");
   }
