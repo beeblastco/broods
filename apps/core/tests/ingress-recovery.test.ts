@@ -170,16 +170,14 @@ describe("queued ingress recovery", () => {
       }
 
       const failed = writes.filter((write) => write.args.status === "failed");
-      const failedAsyncResult = failed.find(
+      const unfencedAsyncResultWrites = writes.filter(
         (write) => write.name === "updateAsyncAgentResult",
-      );
-      const failedIngress = failed.find(
-        (write) => write.name !== "updateAsyncAgentResult",
       );
       const released = writes.find(
         (write) => write.name === "releaseIngressOwner",
       );
       expect(surfaced()).toBe(failure);
+      expect(unfencedAsyncResultWrites).toEqual([]);
       if (failure === WORKER_QUEUE_FULL && requeueAccepted) {
         expect(failed).toEqual([]);
         expect(released?.args).toEqual({
@@ -190,15 +188,14 @@ describe("queued ingress recovery", () => {
         });
         return;
       }
-      expect(failedAsyncResult?.args).toMatchObject({
-        eventId: "evt_queued",
-        status: "failed",
-        error: failure,
-      });
-      expect(failedIngress?.args).toMatchObject({
+      expect(failed[0]?.args).toMatchObject({
         ownerEventId: "evt_queued",
         ownerGeneration: 2,
         error: failure,
+        asyncResult: {
+          eventIds: ["evt_queued"],
+          outcome: { status: "failed", error: failure },
+        },
       });
     } finally {
       for (const spy of spies) spy.mockRestore();

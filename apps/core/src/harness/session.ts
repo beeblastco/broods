@@ -341,6 +341,8 @@ export class Session {
   private ownerConfirmedAt = Number.NEGATIVE_INFINITY;
   // They ride the next fenced mutation (step boundary, settle, takeNext), not an append.
   private pendingStoredEvents: AppendedConversationEvent[] = [];
+  // Staged final assistant messages must persist before a turn may settle completed.
+  private requiredPendingStoredEvents = false;
   private knownEmptyHistory: boolean;
   // Pi's entries for the next checkpoint save, which carries them.
   private pendingHarnessEntries: HarnessSessionEntry[] = [];
@@ -606,14 +608,23 @@ export class Session {
           (): boolean => true,
           (): boolean => false,
         );
-        if (!flushedSeparately) {
-          logError("History rows dropped so the turn could settle", {
-            eventId: this.eventId,
-            rows: pending.length,
-            error: err instanceof Error ? err.message : String(err),
-          });
+        if (flushedSeparately) {
+          this.pendingStoredEvents = [];
+          this.requiredPendingStoredEvents = false;
+          await settle([]);
+
+          return;
         }
+        if (status === "completed" && this.requiredPendingStoredEvents) {
+          throw err;
+        }
+        logError("History rows dropped so the turn could settle", {
+          eventId: this.eventId,
+          rows: pending.length,
+          error: err instanceof Error ? err.message : String(err),
+        });
         this.pendingStoredEvents = [];
+        this.requiredPendingStoredEvents = false;
         await settle([]);
       },
     );
@@ -693,6 +704,7 @@ export class Session {
     const events = await this.storedEvents(messages, options.dedupeKeys);
     if (events.length > 0) {
       this.pendingStoredEvents.push(...events);
+      this.requiredPendingStoredEvents = true;
       this.trackSystemCursor(events);
     }
 
@@ -1055,7 +1067,9 @@ export class Session {
         dedupeKey: row.dedupeKey ?? row.cursor,
       }),
     );
+    const hadRequired = this.requiredPendingStoredEvents;
     this.pendingStoredEvents = [];
+    this.requiredPendingStoredEvents = false;
     try {
       const batches = storedEventBatches(rows);
       const inline = batches.pop() ?? [];
@@ -1064,6 +1078,8 @@ export class Session {
       return await write(inline, rows);
     } catch (err) {
       this.pendingStoredEvents = [...rows, ...this.pendingStoredEvents];
+      this.requiredPendingStoredEvents =
+        hadRequired || this.requiredPendingStoredEvents;
       throw err;
     }
   }

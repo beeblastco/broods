@@ -206,17 +206,31 @@ describe("runtime ingress", () => {
       ownerGeneration: first.ownerGeneration!,
     });
 
-    const second = await t.mutation(
+    const preseededKey = `${conversationKey}:preseeded`;
+    await t.mutation(internal.runtime.appendConversationEvent, {
+      conversationKey: preseededKey,
+      events: [
+        {
+          cursor: "2026-01-01T00:00:00.000Z#seed#0000",
+          event: {
+            version: 1,
+            sourceEventId: "seed",
+            message: { role: "user", content: "pre-existing" },
+          },
+        },
+      ],
+    });
+    const firstWithPreexistingHistory = await t.mutation(
       internal.runtimeIngress.accept,
       admission({
         accountId: accountId,
-        conversationKey: conversationKey,
-        eventId: "second-turn",
+        conversationKey: preseededKey,
+        eventId: "first-preseeded-turn",
         mode: "followup",
       }),
     );
-    expect(second.outcome).toBe("owner");
-    expect(second.hasHistory).toBe(true);
+    expect(firstWithPreexistingHistory.outcome).toBe("owner");
+    expect(firstWithPreexistingHistory.hasHistory).toBe(true);
   });
 
   test("returns public deployment ingress provenance from delivery, never from channel deliveries", async () => {

@@ -84,7 +84,10 @@ async function publicAgentDenial(
   request: StatusAccessRequest,
   context: StatusAccessContext,
 ): Promise<StatusAccessDenial | null> {
-  const agent = await context.agentLoader(request.accountId, request.agentId);
+  const [agent, deployment] = await Promise.all([
+    context.agentLoader(request.accountId, request.agentId),
+    context.deploymentLoader(request.accountId, request.agentId),
+  ]);
   // A stage ticket may run its stage's private agents, so it may read those runs back too.
   if (!agent || (agent.config.publicAccess !== true && !auth.stageTicket)) {
     return {
@@ -92,10 +95,6 @@ async function publicAgentDenial(
       message: `Agent ${request.agentId} is not publicly accessible.`,
     };
   }
-  const deployment = await context.deploymentLoader(
-    request.accountId,
-    request.agentId,
-  );
   // Scope first, so a key from another stage learns nothing of the agent.
   if (
     !deploymentScopeMatches(auth, deployment) ||

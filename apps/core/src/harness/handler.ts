@@ -118,6 +118,7 @@ import {
   releaseIngressOwner,
   takeNextIngress,
   type AppliedIngress,
+  type AsyncResultSettlement,
   type IngressAdmission,
   type IngressCandidate,
   type IngressConfigRef,
@@ -327,8 +328,14 @@ export async function settleFailedIngressAndDrain(
   session: Pick<Session, "releaseConversationLease" | "settleIngress">,
   error: string,
   dispatchNext: () => Promise<boolean>,
+  asyncResult?: AsyncResultSettlement,
 ): Promise<boolean> {
-  await session.settleIngress("failed", { error: error }).catch(() => {});
+  await session
+    .settleIngress("failed", {
+      error: error,
+      ...(asyncResult ? { asyncResult: asyncResult } : {}),
+    })
+    .catch(() => {});
   const transferred = await dispatchNext().catch(() => false);
   if (!transferred) {
     await session.releaseConversationLease().catch(() => {});
@@ -2313,6 +2320,7 @@ function directSession(event: DirectInboundEvent): Session {
 async function failOwnedIngress(
   event: DirectInboundEvent,
   error: string,
+  asyncResult?: AsyncResultSettlement,
 ): Promise<void> {
   if (event.ownerGeneration === undefined) return;
   const session = new Session({
@@ -2335,8 +2343,11 @@ async function failOwnedIngress(
     ownerGeneration: event.ownerGeneration,
   });
   // A failed schedule recurses via dispatchAppliedIngress, one envelope per level, so it ends.
-  await settleFailedIngressAndDrain(session, error, () =>
-    dispatchNextIngress(session, event),
+  await settleFailedIngressAndDrain(
+    session,
+    error,
+    () => dispatchNextIngress(session, event),
+    asyncResult,
   );
 }
 
@@ -2552,19 +2563,14 @@ export async function dispatchAppliedIngress(
         error instanceof Error
           ? error.message
           : "Failed to schedule queued ingress";
-      try {
-        if (pendingResultCreated) {
-          await recordAsyncRun(event, { status: "failed", error: failure });
-        }
-      } catch (recordErr) {
-        logError("Failed to record async run failure", {
-          eventId: event.eventId,
-          error:
-            recordErr instanceof Error ? recordErr.message : String(recordErr),
-        });
-      } finally {
-        await failOwnedIngress(event, failure);
-      }
+      // Fence the polling update so a lost requeue response cannot fail a live turn.
+      const asyncResult = pendingResultCreated
+        ? {
+            eventIds: asyncResultEventIds(event),
+            outcome: { status: "failed" as const, error: failure },
+          }
+        : undefined;
+      await failOwnedIngress(event, failure, asyncResult);
     }
     throw error;
   }
