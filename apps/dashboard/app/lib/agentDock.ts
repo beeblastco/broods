@@ -17,6 +17,9 @@ const MAX_CONTEXT_ITEMS = 150;
 const RESOURCES_HINT =
   "Dashboard tab=resources shows usage by agent and service and pins what its link names: &resource=sandbox|mcp|storage|egress|ingress, &service=<service id or name>, &agent=<agent id or name>, &day=YYYY-MM-DD. After answering a usage question, open it with the service you named pinned.";
 
+const BILL_HINT =
+  "For a price, cost or bill question, read the bill first: the read-bill tool, or GET /v1/usage?project=&stage=&view=bill. Broods charges a flat plan and never bills usage past a limit; model tokens are the provider's bill. Answer in one line with what Broods charges and the model-token forecast. The dock shows the bill as a card, so do not repeat its rows.";
+
 export type DockSession = NonNullable<
   FunctionReturnType<typeof api.agentDock.session>
 >;
@@ -97,7 +100,7 @@ export function dockPrompt(
         ]
       : []),
     pagesLine(facts),
-    ...(facts.projectId ? [RESOURCES_HINT] : []),
+    ...(facts.projectId ? [RESOURCES_HINT, BILL_HINT] : []),
     ...(facts.progress ? [facts.progress] : []),
     facts.repo
       ? `Deploys from GitHub ${facts.repo}: resources defined in its broods/ folder change in code, not on the canvas.`

@@ -1,5 +1,6 @@
 "use client";
 
+import { CopilotBillCard } from "@/app/components/copilot/CopilotBillCard";
 import { CopilotPlanCard } from "@/app/components/copilot/CopilotPlanCard";
 import { useCopilot } from "@/app/components/copilot/CopilotProvider";
 import { CopilotTrace } from "@/app/components/copilot/CopilotTrace";
@@ -100,6 +101,12 @@ export function CopilotDockPanel({
                     !message.trace?.length && (
                       <p className="text-sm text-muted-foreground">Thinking…</p>
                     )
+                  )}
+                  {message.trace && (
+                    <CopilotBillCard
+                      scope={message.billScope}
+                      trace={message.trace}
+                    />
                   )}
                   {message.plan && (
                     <CopilotPlanCard

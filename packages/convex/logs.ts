@@ -4,7 +4,8 @@ import { internalQuery, query, type QueryCtx } from "./_generated/server";
 import { activeDeployment } from "./agent/deployments";
 import { authKit } from "./auth";
 import { getCallerActiveOrgId, listProjects } from "./dashboardReads";
-import { priceLookupIds } from "./model/modelPricing";
+import { estimateModelTokenCost, priceLookupIds } from "./model/modelPricing";
+import { forecastAmount, monthPace } from "./model/monthForecast";
 import { getProjectStage } from "./model/ownership/stage";
 import { resolveProjectStage } from "./model/projectScope";
 import { projectEndpoints, type UsageEndpoint } from "./model/usageEndpoints";
@@ -75,6 +76,16 @@ const usageStats = v.object({
     toolSandboxCpuUsec: v.number(),
   }),
 });
+
+export const monthCost = v.object({
+  month: v.string(),
+  days: v.array(v.object({ day: v.string(), usd: v.number() })),
+  soFarUsd: v.number(),
+  forecastUsd: v.number(),
+  unpricedModels: v.array(v.string()),
+});
+
+const DAY_SECONDS = 24 * 60 * 60;
 
 const RANGE_CONFIG: Record<
   "1h" | "3h" | "1d" | "7d" | "30d" | "1y",
@@ -306,6 +317,29 @@ export const usageForAccountStage = internalQuery({
   },
 });
 
+// The Usage tab's "Cost this month": model tokens at public rates, carried to the month's end.
+// Convex reruns a query on writes, not as time passes, so the client sends the hour.
+export const fetchMonthCost = query({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.optional(v.id("stages")),
+    nowMs: v.number(),
+  },
+  returns: monthCost,
+  handler: async (ctx, args) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    return await monthCostForEndpoints(
+      ctx,
+      await projectEndpoints(ctx, authUser.id, args.projectId, args.stageId),
+      args.nowMs,
+    );
+  },
+});
+
 async function usageForEndpoints(
   ctx: QueryCtx,
   endpoints: UsageEndpoint[],
@@ -352,6 +386,49 @@ async function usageForEndpoints(
   const rates = await modelRates(ctx, buckets);
 
   return { ...base, buckets: buckets, rates: rates, totals: totals };
+}
+
+export async function monthCostForEndpoints(
+  ctx: QueryCtx,
+  endpoints: UsageEndpoint[],
+  nowMs: number,
+): Promise<Infer<typeof monthCost>> {
+  const pace = monthPace(nowMs);
+  const batches = await Promise.all(
+    endpoints.map((endpoint) =>
+      collectUsageRollups(ctx, endpoint, "day", pace.startMs, pace.endMs),
+    ),
+  );
+  const { buckets } = aggregateUsage(batches.flat(), DAY_SECONDS);
+  const rates = new Map(
+    (await modelRates(ctx, buckets)).map((row) => [
+      `${row.modelProvider}::${row.modelId}`,
+      row,
+    ]),
+  );
+  const byDay = new Map<string, number>();
+  const unpriced = new Set<string>();
+  for (const bucket of buckets) {
+    const cost = estimateModelTokenCost(
+      rates.get(`${bucket.modelProvider}::${bucket.modelId}`),
+      bucket,
+    );
+    if (cost === null) {
+      unpriced.add(bucket.modelId);
+      continue;
+    }
+    const day = new Date(bucket.bucketStart).toISOString().slice(0, 10);
+    byDay.set(day, (byDay.get(day) ?? 0) + cost.total);
+  }
+  const soFarUsd = [...byDay.values()].reduce((sum, usd) => sum + usd, 0);
+
+  return {
+    month: pace.month,
+    days: [...byDay].map(([day, usd]) => ({ day: day, usd: usd })),
+    soFarUsd: soFarUsd,
+    forecastUsd: forecastAmount(soFarUsd, pace),
+    unpricedModels: [...unpriced],
+  };
 }
 
 // `taskUsage` is pruned after 90 days, so older bins list no tasks.
@@ -471,17 +548,21 @@ export async function collectUsageRollups(
   endpoint: UsageEndpoint,
   grain: UsageGrain,
   startMs: number,
+  endMs?: number,
 ): Promise<Doc<"usageRollups">[]> {
   return await ctx.db
     .query("usageRollups")
     .withIndex(
       "by_accountId_endpointId_grain_bucketStart_modelProvider_modelId",
-      (q) =>
-        q
+      (q) => {
+        const range = q
           .eq("accountId", endpoint.accountId)
           .eq("endpointId", endpoint.endpointId)
           .eq("grain", grain)
-          .gte("bucketStart", startMs),
+          .gte("bucketStart", startMs);
+
+        return endMs === undefined ? range : range.lt("bucketStart", endMs);
+      },
     )
     .collect();
 }

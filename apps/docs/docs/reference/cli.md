@@ -421,6 +421,16 @@ Prints the stage's tokens, invocations, model calls and run time.
 broods usage [--range <1h|3h|1d|7d|30d|1y>] [--json]
 ```
 
+`broods usage bill` prints what this month costs and where it is heading at this pace.
+
+```bash
+broods usage bill [--json]
+```
+
+- The Broods plan is a flat monthly price. Usage past a plan limit stops runs; it is never billed. Extra developer seats are billed on top and are not shown.
+- Model tokens are what your model provider bills. They are estimated at each model's public per-million USD rate; a model with no public rate is named and left out.
+- The forecast carries this month's daily pace so far to the month's last day. Each limit shows the UTC day it runs out at that pace, when that is within the month. Storage is a size, so it has no forecast.
+
 `broods usage resources` prints what the project's bill is made of instead: sandbox hours, hosted MCP hours and calls, storage, egress and ingress, one row per agent and service (a sandbox, an MCP server or a workspace).
 
 ```bash
@@ -574,7 +584,7 @@ The server enforces these guards itself.
 - A delete needs `confirm: true` and takes one id.
 - There is no tool that reads env values.
 - `list-runs` and `read-logs` default to the last hour. Supply epoch-millisecond `from` and `to` for an older range; follow `nextTo` with the same `from` to continue. Empty pages may have older results. `incomplete` means retry the same page.
-- `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit`, `read-usage` and `read-resource-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
+- `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit`, `read-bill`, `read-usage` and `read-resource-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
 - A stage-scoped resource refuses a call with no scope.
 - `rotate-secret`, `delete-project` and `delete-stage` stay unregistered unless `BROODS_MCP_ALLOW_DESTRUCTIVE=1` is exported in the shell that starts the server. A value in `.env` or `.env.local` is ignored, since the agent can write those files.
 
