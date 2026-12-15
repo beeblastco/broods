@@ -59,6 +59,7 @@ import {
   type UsageChartSeries,
 } from "./UsageChart";
 import { AllowanceUsage } from "./AllowanceUsage";
+import { CostThisMonth } from "./CostThisMonth";
 import { ResourceLedger } from "./ResourceLedger";
 import { UsageTraceRail } from "./UsageTraceRail";
 
@@ -365,6 +366,7 @@ export function TokensUsagePanel({
 
   return (
     <div className="grid gap-8">
+      <CostThisMonth projectId={projectId} stageId={stageId} />
       <AllowanceUsage view={{ scope: "project", projectId: projectId }} />
       <ResourceLedger projectId={projectId} />
       <section className="@container grid gap-4">
