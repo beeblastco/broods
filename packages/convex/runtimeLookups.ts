@@ -140,10 +140,7 @@ export const deploymentByApiKeyHash = internalQuery({
     ctx,
     { apiKeyHash },
   ): Promise<Infer<typeof deploymentPrincipal> | null> => {
-    const key = await runtimeCredential(ctx, apiKeyHash);
-    if (!key) return null;
-    const deployment =
-      "deploymentId" in key ? await ctx.db.get(key.deploymentId) : key;
+    const deployment = await runtimeDeployment(ctx, apiKeyHash);
     if (!deployment || deployment.status !== "active") return null;
 
     const account = await ctx.db.get(deployment.accountId);
@@ -390,10 +387,7 @@ export const directDeploymentAndAgent = internalQuery({
     ctx,
     args,
   ): Promise<Infer<typeof directDeploymentAndAgentResult> | null> => {
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", args.apiKeyHash))
-      .unique();
+    const deployment = await runtimeDeployment(ctx, args.apiKeyHash);
     if (!deployment || deployment.status !== "active") return null;
 
     const [account, agent, agentDeployment] = await Promise.all([
@@ -429,6 +423,16 @@ export const directDeploymentAndAgent = internalQuery({
     };
   },
 });
+
+async function runtimeDeployment(
+  ctx: QueryCtx,
+  apiKeyHash: string,
+): Promise<Doc<"agentDeployments"> | null> {
+  const key = await runtimeCredential(ctx, apiKeyHash);
+  if (!key) return null;
+
+  return "deploymentId" in key ? await ctx.db.get(key.deploymentId) : key;
+}
 
 async function loadOwnedAgent(
   ctx: QueryCtx,

@@ -2485,7 +2485,7 @@ function TraceValue({
           },
         );
         if (!response.ok) return null;
-        const body = (await response.json()) as TraceRevealResponse;
+        const body: TraceRevealResponse = await response.json();
 
         return body.revealed[field] ?? null;
       }}

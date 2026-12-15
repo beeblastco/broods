@@ -263,7 +263,7 @@ async function seedAuthUser(t: T): Promise<void> {
 }
 
 test("named keys are independent of each other and default rotation", async (): Promise<void> => {
-  const { t, caller, projectId, stageId } = await setup();
+  const { t, caller, accountId, projectId, stageId } = await setup();
   const scope = { projectId: projectId, stageId: stageId };
   const keys = api.agent.deployments;
   const primary = await caller.mutation(keys.ensureForStage, scope);
@@ -284,6 +284,23 @@ test("named keys are independent of each other and default rotation", async (): 
         apiKeyHash: await sha256Hex(raw),
       })
     )?.endpointId;
+  const agentId = await t.run((ctx) =>
+    ctx.db.insert("agents", {
+      accountId: accountId,
+      name: "example",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }),
+  );
+  const direct = async (raw: string): Promise<string | undefined> =>
+    (
+      await t.query(internal.runtimeLookups.directDeploymentAndAgent, {
+        apiKeyHash: await sha256Hex(raw),
+        agentId: agentId,
+      })
+    )?.deployment.endpointId;
+  expect(await direct(primary.rawApiKey)).toBe(primary.endpointId);
+  expect(await direct(one.rawApiKey)).toBe(primary.endpointId);
   expect(await principal(one.rawApiKey)).toBe(primary.endpointId);
   expect(await principal(two.rawApiKey)).toBe(primary.endpointId);
   await t.mutation(internal.agent.deployments.touchLastUsed, {
@@ -321,6 +338,8 @@ test("named keys are independent of each other and default rotation", async (): 
   ).rejects.toThrow("not found");
   await caller.mutation(keys.revokeNamedKey, { ...scope, id: one.id });
   expect(await principal(one.rawApiKey)).toBeUndefined();
+  expect(await direct(one.rawApiKey)).toBeUndefined();
+  expect(await direct(two.rawApiKey)).toBe(primary.endpointId);
   expect(await principal(two.rawApiKey)).toBe(primary.endpointId);
   expect(await principal(primary.rawApiKey)).toBe(primary.endpointId);
   await caller.mutation(keys.rotate, scope);
