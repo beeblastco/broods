@@ -184,28 +184,6 @@ describe("runtime ingress", () => {
     );
     expect(withAsyncRow?.asyncResult?.status).toBe("processing");
 
-    await t.mutation(internal.runtimeIngress.settle, {
-      conversationKey: conversationKey,
-      ownerEventId: "first-turn",
-      ownerGeneration: first.ownerGeneration!,
-      status: "completed",
-      events: [
-        {
-          cursor: "2026-01-01T00:00:00.000Z#first-turn#0000",
-          event: {
-            version: 1,
-            sourceEventId: "first-turn",
-            message: { role: "user", content: "hi" },
-          },
-        },
-      ],
-    });
-    await t.mutation(internal.runtimeIngress.releaseOwner, {
-      conversationKey: conversationKey,
-      ownerEventId: "first-turn",
-      ownerGeneration: first.ownerGeneration!,
-    });
-
     const preseededKey = `${conversationKey}:preseeded`;
     await t.mutation(internal.runtime.appendConversationEvent, {
       conversationKey: preseededKey,

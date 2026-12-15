@@ -1550,6 +1550,7 @@ async function handleNatsWorkerRequest(
         agentConfig: event.agentConfig,
         dependencies: CONTINUATION_DEPENDENCIES,
         ...(context ? { context: context } : {}),
+        deferFinalPersist: true,
         consumeStream: (stream) =>
           pipeAgentStream(stream, (chunk): Promise<void> =>
             fencedPublisher.publish(chunk),
@@ -3043,6 +3044,7 @@ async function streamDirectContinuation(
       agentConfig: event.agentConfig,
       dependencies: CONTINUATION_DEPENDENCIES,
       context: context,
+      deferFinalPersist: true,
       consumeStream: async (stream): Promise<void> => {
         try {
           await pipeAgentStream(stream, async (chunk): Promise<void> => {
