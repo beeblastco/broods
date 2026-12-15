@@ -279,6 +279,28 @@ describe("admitRun", () => {
 });
 
 describe("recordUsage", () => {
+  it("bounds trace batches without dropping usage or counting a shared call twice", async (): Promise<void> => {
+    const traces = [
+      { traceId: "a".repeat(32), endpointId: "stage-a" },
+      { traceId: "b".repeat(32), endpointId: "stage-a" },
+    ];
+    for (let i = 0; i < 101; i++)
+      recordUsage(
+        ACCOUNT_ID,
+        { hostedMcpRequests: 1 },
+        { mcpServerId: "mcp" },
+        traces,
+      );
+    await flushUsage();
+    expect(recorded.map((write) => write.usage.hostedMcpRequests)).toEqual([
+      100, 1,
+    ]);
+    expect(
+      recorded.map((write) => write.source?.contributions?.length),
+    ).toEqual([100, 1]);
+    expect(recorded[0]?.source?.contributions?.[0]?.traces).toEqual(traces);
+  });
+
   it("sends one write per account and source with the amounts summed", async () => {
     for (let call = 0; call < 3; call += 1) {
       recordUsage(

@@ -91,7 +91,7 @@ const LOKI_SANDBOX_BACKFILL_TIMEOUT_MS = 15_000;
 const LOKI_POLL_TIMEOUT_MS = 5_000;
 const TEMPO_BACKFILL_WINDOW_S = 7 * 24 * 60 * 60;
 // `tempo.retention` in the infra repo's kubernetes/charts/releases/tempo.yaml.
-const TEMPO_RETENTION_DAYS = 30;
+const TEMPO_RETENTION_DAYS = 90;
 // A search walks every block in the window; a trace by id is an index hit.
 const TEMPO_SEARCH_TIMEOUT_MS = 15_000;
 const TEMPO_TRACE_TIMEOUT_MS = 5_000;

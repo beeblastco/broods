@@ -84,10 +84,12 @@ export function SandboxPage(): React.JSX.Element {
           />
         ) : view === "snapshots" ? (
           <SandboxSnapshotsTable projectId={projectId} snapshots={snapshots} />
-        ) : view === "security" ? (
-          <SandboxPolicyTable instances={instances} dimension="security" />
         ) : (
-          <SandboxPolicyTable instances={instances} dimension="networking" />
+          <SandboxPolicyTable
+            instances={instances}
+            dimension={view}
+            nodes={layout?.nodes ?? []}
+          />
         )}
       </div>
     </div>

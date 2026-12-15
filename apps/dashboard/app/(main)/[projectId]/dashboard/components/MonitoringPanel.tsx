@@ -20,6 +20,7 @@ import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { fadeBelow } from "@/app/lib/fadeBelow";
+import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { formatDateTimeMillis } from "@/app/lib/formatTime";
 import { tabHref } from "@/app/lib/navigation";
 import {
@@ -501,6 +502,10 @@ const LogRow = memo(function LogRow({
 }): React.JSX.Element {
   const parsed = useMemo(() => parseLogMessage(entry.message), [entry.message]);
   const eventType = parsed.eventType ?? entry.eventType;
+  const meter =
+    parsed.summary === "isolate.usage"
+      ? parseOr(configObject, entry.data)
+      : undefined;
 
   return (
     <tr
@@ -527,9 +532,20 @@ const LogRow = memo(function LogRow({
       </td>
       <td className="px-3 py-1.5 max-w-0 truncate text-foreground/90">
         {parsed.summary}
-        {eventType && (
-          <span className="ml-1.5 text-muted-foreground">{eventType}</span>
+        {typeof meter?.toolName === "string" && (
+          <span> · {meter.toolName}</span>
         )}
+        {typeof meter?.cpuMs === "number" && (
+          <span className="text-muted-foreground">
+            {" "}
+            · {meter.cpuMs.toFixed(2)} ms CPU
+          </span>
+        )}
+        {eventType &&
+          eventType.toLowerCase() !== entry.level.toLowerCase() &&
+          eventType !== parsed.summary && (
+            <span className="ml-1.5 text-muted-foreground">{eventType}</span>
+          )}
       </td>
     </tr>
   );

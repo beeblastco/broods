@@ -166,7 +166,7 @@ function RuntimeKeysTable({
     <section className="flex flex-col">
       <ListTitle
         title="Runtime keys"
-        description="One per stage. Agents and the SDK run with these."
+        description="Default key per stage. Manage named keys on Dashboard → Runtime key."
       />
       <div className="overflow-x-auto">
         <DataTable>
@@ -241,7 +241,7 @@ function RuntimeKeysTable({
       {rotating && (
         <ConfirmDialog
           title={`Rotate the ${rotating.stageName} runtime key?`}
-          description="The current key stops working at once. Anything running with it needs the new one."
+          description="The default key stops working at once. Named keys keep working."
           verb="Rotate"
           pending={pending}
           error={error}

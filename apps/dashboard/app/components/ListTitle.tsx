@@ -5,7 +5,7 @@ export function ListTitle({
   page = false,
 }: {
   title: string;
-  description: string;
+  description: React.ReactNode;
   /** The list is the whole page, so its title is the page heading. */
   page?: boolean;
 }): React.JSX.Element {

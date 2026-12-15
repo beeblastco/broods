@@ -1,5 +1,6 @@
 "use client";
 
+import { RevealValue } from "@/app/components/RevealValue";
 import { Private } from "@/app/components/Private";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
 import {
@@ -113,14 +114,12 @@ export function UserMenu(): React.JSX.Element | null {
   const firstName = user?.firstName ?? "";
   const lastName = user?.lastName ?? "";
   // Blank until the saved name loads, so the WorkOS name never swaps under the reader.
-  const name =
+  const displayName =
     currentUser === undefined
       ? ""
-      : ((currentUser?.name ||
-          `${firstName} ${lastName}`.trim() ||
-          user?.email) ??
-        "User");
+      : currentUser?.name || `${firstName} ${lastName}`.trim() || "User";
   const email = user?.email ?? null;
+  const name = displayName === email ? "User" : displayName;
   const picture = user?.profilePictureUrl ?? null;
   const initials = name
     .split(" ")
@@ -172,7 +171,11 @@ export function UserMenu(): React.JSX.Element | null {
                   </p>
                   {email && (
                     <p className="text-sm leading-none text-muted-foreground">
-                      <Private>{email}</Private>
+                      <RevealValue
+                        key={email}
+                        label="email"
+                        load={async (): Promise<string> => email}
+                      />
                     </p>
                   )}
                 </div>

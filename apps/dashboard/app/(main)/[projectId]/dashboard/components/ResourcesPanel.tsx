@@ -1,16 +1,27 @@
 "use client";
 
+import { Button } from "@/app/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/app/components/ui/select";
+import { tabHref } from "@/app/lib/navigation";
+import { useNow } from "@/app/hooks/useNow";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
+import { ArrowLeft } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { AgentPicker } from "@/app/components/AgentPicker";
 import { HelpMark } from "@/app/components/HelpMark";
 import { SegmentedControl } from "@/app/components/SegmentedControl";
 import {
   BUDGET_LEVEL_TEXT,
-  billingReset,
   type BudgetUsage,
   formatAmount,
-  formatDay,
-  formatPercent,
   monthLabel,
+  formatPercent,
 } from "@/app/lib/allowance";
 import {
   type AgentTone,
@@ -21,6 +32,7 @@ import {
   limitUse,
   type MonthDays,
   monthDays,
+  NO_SERVICE,
   percentBox,
   ranked,
   type Resource,
@@ -42,8 +54,8 @@ import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { budgetLevel } from "@broods/convex/model/planLimits";
-import { useQuery } from "convex/react";
-import { useQueryStates } from "nuqs";
+import { useQuery, usePaginatedQuery } from "convex/react";
+import { useQueryStates, useQueryState } from "nuqs";
 import { useMemo, useState } from "react";
 
 const PERIODS: ReadonlyArray<{ id: Period; label: string }> = [
@@ -111,7 +123,14 @@ export function ResourcesPanel({
 }: {
   projectId: Id<"projects">;
 }): React.JSX.Element {
-  const [month] = useState((): string => new Date().toISOString().slice(0, 7));
+  const [current] = useState((): string =>
+    new Date().toISOString().slice(0, 7),
+  );
+  const [selected, setMonth] = useQueryState("month");
+  const month =
+    selected && /^\d{4}-(0[1-9]|1[0-2])$/.test(selected) && selected <= current
+      ? selected
+      : current;
   const usage = useQuery(api.account.resourceUsage.forMonth, {
     projectId: projectId,
     month: month,
@@ -132,22 +151,37 @@ export function ResourcesPanel({
 
   return (
     <ResourcesView
+      key={month}
+      projectId={projectId}
+      months={budget?.months}
+      onMonthChange={(value): void => {
+        void setMonth(value === current ? null : value);
+        void setPins({ day: null, service: null });
+      }}
       usage={usage}
-      budget={budget ?? null}
+      budget={month === current ? (budget ?? null) : null}
       days={monthDays(month)}
       pins={pins}
-      onPins={(next) => void setPins(next)}
+      onPins={(next) =>
+        void setPins(next, { history: next.service ? "push" : "replace" })
+      }
     />
   );
 }
 
 export function ResourcesView({
+  projectId,
+  months,
+  onMonthChange,
   usage,
   budget,
   days,
   pins,
   onPins,
 }: {
+  projectId?: Id<"projects">;
+  months?: string[];
+  onMonthChange?: (value: string) => void;
   usage: ResourceUsage;
   budget: BudgetUsage | null;
   days: MonthDays;
@@ -204,6 +238,7 @@ export function ResourcesView({
   }
 
   function pin(serviceKey: string, from: Resource): void {
+    setHovered(null);
     onPins({
       resource: from,
       service: pinned === serviceKey ? null : serviceKey,
@@ -214,15 +249,7 @@ export function ResourcesView({
     <div className="h-full min-h-0 overflow-auto">
       <main className="grid min-w-0 content-start gap-4 px-6 pt-5 pb-8">
         <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="flex items-baseline gap-2">
-            <h2 className="text-base font-semibold">Resources</h2>
-            <span className="text-sm text-muted-foreground">
-              {monthLabel(days.month)} · resets {billingReset(days.month)}
-              {usage.trackedFrom !== null &&
-                usage.trackedFrom > usage.from &&
-                ` · split by agent and service since ${formatDay(Date.parse(usage.trackedFrom))}`}
-            </span>
-          </div>
+          <h2 className="text-base font-semibold">Resources</h2>
           <div className="flex flex-wrap items-center gap-3">
             <AgentPicker
               agents={agents}
@@ -230,15 +257,41 @@ export function ResourcesView({
               toneOf={(id) => view.toneOf(id).tone}
               onPick={(id) => onPins({ agent: id })}
             />
-            <SegmentedControl
-              ariaLabel="Period"
-              options={PERIODS}
-              value={pickedDay === null ? period : "day"}
-              onChange={(next) => {
-                if (next !== "day") setPeriod(next);
-                onPins({ day: null });
-              }}
-            />
+            {months && months.length > 1 && (
+              <Select
+                items={months.map((m) => ({ label: monthLabel(m), value: m }))}
+                value={days.month}
+                onValueChange={(value): void => {
+                  if (value) onMonthChange?.(value);
+                }}
+              >
+                <SelectTrigger
+                  aria-label="Month"
+                  size="sm"
+                  className="cursor-pointer"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {months.map((m) => (
+                    <SelectItem key={m} value={m}>
+                      {monthLabel(m)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            {(!months || months[0] === days.month) && (
+              <SegmentedControl
+                ariaLabel="Period"
+                options={PERIODS}
+                value={pickedDay === null ? period : "day"}
+                onChange={(next) => {
+                  if (next !== "day") setPeriod(next);
+                  onPins({ day: null });
+                }}
+              />
+            )}
           </div>
         </header>
         <ul aria-label="Agents" className="flex flex-wrap gap-x-4 gap-y-1">
@@ -255,20 +308,223 @@ export function ResourcesView({
           ))}
         </ul>
         <DayStrip view={view} picked={pickedDay} onPick={pickDay} />
-        <div className="grid grid-cols-12 gap-3">
-          {RESOURCES.map((info) => (
-            <Region
-              key={info.id}
-              info={info}
-              view={view}
-              filtered={agent !== null}
-              onSelect={() => onPins({ resource: info.id })}
-              onHover={setHovered}
-              onPin={(serviceKey) => pin(serviceKey, info.id)}
-            />
-          ))}
-        </div>
+        {pinned ? (
+          <ResourceDetail
+            projectId={projectId}
+            view={view}
+            agentId={agent?.id}
+            onBack={(): void => onPins({ service: null })}
+          />
+        ) : (
+          <div className="grid grid-cols-12 gap-3">
+            {RESOURCES.map((info) => (
+              <Region
+                key={info.id}
+                info={info}
+                view={view}
+                filtered={agent !== null}
+                onSelect={() => onPins({ resource: info.id })}
+                onHover={setHovered}
+                onPin={(serviceKey) => pin(serviceKey, info.id)}
+              />
+            ))}
+          </div>
+        )}
       </main>
+    </div>
+  );
+}
+
+function ResourceDetail({
+  projectId,
+  view,
+  agentId,
+  onBack,
+}: {
+  projectId?: Id<"projects">;
+  view: View;
+  agentId?: string;
+  onBack: () => void;
+}): React.JSX.Element {
+  const info = resourceInfo(view.resource);
+  const now = useNow();
+  const rows = view.rows.filter(
+    (row) => row.serviceKey === view.pinned && row.resource === view.resource,
+  );
+  const amount = usedIn(rows, view.resource, view.span);
+  const start = Date.parse(view.days.month + "-01T00:00:00Z");
+  const day = 86400000;
+  const from = start + day * view.span.from;
+  const to = start + day * (view.span.to + 1);
+  const cutoff = now - 90 * day;
+
+  return (
+    <section
+      aria-label="Resource details"
+      className="grid min-w-0 gap-4 rounded-lg border p-4 text-sm motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-95 motion-safe:duration-200"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <Button variant="ghost" size="sm" onClick={onBack}>
+          <ArrowLeft />
+          Map
+        </Button>
+        <span className="text-muted-foreground">{info.label}</span>
+      </div>
+      {rows.length ? (
+        <>
+          <h3 className="flex flex-wrap justify-between gap-2 text-base font-semibold">
+            <span className="truncate">{serviceLabel(rows[0])}</span>
+            {formatAmount(amount, info.unit)}
+          </h3>
+          {rows.map((row) => (
+            <div
+              key={row.agent?.id ?? UNATTRIBUTED}
+              className="flex justify-between gap-2"
+            >
+              <span className="truncate">
+                {row.agent?.name ?? "Unassigned"}
+              </span>
+              <span className="tabular-nums">
+                {formatAmount(
+                  usedIn([row], view.resource, view.span),
+                  info.unit,
+                )}
+              </span>
+            </div>
+          ))}
+          {view.resource === "storage" ? (
+            <p className="text-muted-foreground">
+              Storage is measured by snapshot.
+            </p>
+          ) : projectId &&
+            view.pinned &&
+            view.pinned !== UNATTRIBUTED &&
+            amount > 0 ? (
+            to <= cutoff ? (
+              <p className="text-muted-foreground">
+                Trace links are kept for 90 days.
+              </p>
+            ) : (
+              <ContributingTraces
+                projectId={projectId}
+                rows={rows}
+                resource={view.resource}
+                serviceId={view.pinned === NO_SERVICE ? undefined : view.pinned}
+                agentId={agentId}
+                from={from}
+                to={to}
+                straddlesCutoff={from < cutoff}
+                amount={amount}
+              />
+            )
+          ) : (
+            <p className="text-muted-foreground">
+              No linked traces for this selection.
+            </p>
+          )}
+        </>
+      ) : (
+        <p>No usage for this selection.</p>
+      )}
+    </section>
+  );
+}
+
+function ContributingTraces({
+  projectId,
+  rows,
+  resource,
+  serviceId,
+  agentId,
+  from,
+  to,
+  straddlesCutoff,
+  amount,
+}: {
+  projectId: Id<"projects">;
+  rows: SourceRow[];
+  resource: Exclude<Resource, "storage">;
+  serviceId?: string;
+  agentId?: string;
+  from: number;
+  to: number;
+  straddlesCutoff: boolean;
+  amount: number;
+}): React.JSX.Element {
+  const pathname = usePathname();
+  const { handlers } = useRouteIntent();
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.account.resourceUsage.contributions,
+    {
+      projectId: projectId,
+      resource: resource,
+      serviceId: serviceId,
+      agentId: agentId,
+      from: from,
+      to: to,
+    },
+    { initialNumItems: 40 },
+  );
+  const unit = resourceInfo(resource).unit;
+  const remainder = amount - results.reduce((sum, row) => sum + row.amount, 0);
+
+  return (
+    <div className="grid min-w-0 gap-2 border-t pt-4">
+      <h4 className="font-medium">Contributing traces</h4>
+      {results.map((row) => (
+        <div className="grid gap-1 border-b py-2" key={row.id}>
+          <div className="flex flex-wrap justify-between gap-1">
+            <span className="text-muted-foreground">
+              {new Date(row.at).toLocaleString()} ·{" "}
+              {rows.find((item) => item.agent?.id === row.agentId)?.agent
+                ?.name ?? "Unassigned"}
+            </span>
+            <span>
+              {row.traces.length > 1 ? "Shared · " : ""}
+              {formatAmount(row.amount, unit)}
+            </span>
+          </div>
+          {row.traces.map((trace) => {
+            const href = tabHref(
+              pathname,
+              "tracing",
+              "stage=" + trace.stageId,
+              {
+                trace: trace.traceId,
+              },
+            );
+
+            return (
+              <a
+                className="w-fit cursor-pointer font-mono text-xs break-all text-info hover:underline"
+                key={trace.stageId + trace.traceId}
+                href={href}
+                {...handlers(href)}
+              >
+                {trace.traceId}
+              </a>
+            );
+          })}
+        </div>
+      ))}
+      {status === "Exhausted" ? (
+        remainder > 1e-10 && (
+          <div className="flex justify-between gap-2 text-muted-foreground">
+            <span>
+              {straddlesCutoff
+                ? "Older than 90 days or without a linked trace"
+                : "Usage without a linked trace"}
+            </span>
+            {formatAmount(remainder, unit)}
+          </div>
+        )
+      ) : status === "CanLoadMore" ? (
+        <Button variant="outline" size="sm" onClick={(): void => loadMore(40)}>
+          Load more
+        </Button>
+      ) : (
+        <output>Loading traces…</output>
+      )}
     </div>
   );
 }

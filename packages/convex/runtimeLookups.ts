@@ -114,6 +114,24 @@ export const agentById = internalQuery({
   },
 });
 
+export async function runtimeCredential(
+  ctx: QueryCtx,
+  apiKeyHash: string,
+): Promise<Doc<"agentDeployments"> | Doc<"runtimeKeys"> | null> {
+  const primary = await ctx.db
+    .query("agentDeployments")
+    .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", apiKeyHash))
+    .unique();
+
+  return (
+    primary ??
+    (await ctx.db
+      .query("runtimeKeys")
+      .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", apiKeyHash))
+      .unique())
+  );
+}
+
 export const deploymentByApiKeyHash = internalQuery({
   args: { apiKeyHash: v.string() },
   // The signing secret stays sealed: core opens it only when a request carries a user token.
@@ -122,10 +140,7 @@ export const deploymentByApiKeyHash = internalQuery({
     ctx,
     { apiKeyHash },
   ): Promise<Infer<typeof deploymentPrincipal> | null> => {
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", apiKeyHash))
-      .unique();
+    const deployment = await runtimeDeployment(ctx, apiKeyHash);
     if (!deployment || deployment.status !== "active") return null;
 
     const account = await ctx.db.get(deployment.accountId);
@@ -372,10 +387,7 @@ export const directDeploymentAndAgent = internalQuery({
     ctx,
     args,
   ): Promise<Infer<typeof directDeploymentAndAgentResult> | null> => {
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", args.apiKeyHash))
-      .unique();
+    const deployment = await runtimeDeployment(ctx, args.apiKeyHash);
     if (!deployment || deployment.status !== "active") return null;
 
     const [account, agent, agentDeployment] = await Promise.all([
@@ -411,6 +423,16 @@ export const directDeploymentAndAgent = internalQuery({
     };
   },
 });
+
+async function runtimeDeployment(
+  ctx: QueryCtx,
+  apiKeyHash: string,
+): Promise<Doc<"agentDeployments"> | null> {
+  const key = await runtimeCredential(ctx, apiKeyHash);
+  if (!key) return null;
+
+  return "deploymentId" in key ? await ctx.db.get(key.deploymentId) : key;
+}
 
 async function loadOwnedAgent(
   ctx: QueryCtx,

@@ -1584,6 +1584,16 @@ export default defineSchema({
     "by_projectId_and_stageId",
     ["projectId", "stageId"],
   ),
+  runtimeKeys: defineTable({
+    deploymentId: v.id("agentDeployments"),
+    name: v.string(),
+    apiKeyHash: v.string(),
+    keyHint: v.string(),
+    createdBy: v.string(),
+    lastUsedAt: v.optional(v.number()),
+  })
+    .index("by_deployment_name", ["deploymentId", "name"])
+    .index("by_apiKeyHash", ["apiKeyHash"]),
   agentDeployments: defineTable(agentDeploymentsFields)
     .index("by_projectId_and_stageId_and_status", [
       "projectId",
@@ -1932,6 +1942,31 @@ export default defineSchema({
       "projectId",
     ])
     .index("by_projectId_and_day", ["projectId", "day"]),
+  resourceContributions: defineTable({
+    accountId: v.id("accounts"),
+    projectId: v.id("projects"),
+    serviceId: v.optional(v.string()),
+    agentId: v.optional(v.id("agents")),
+    resource: v.union(
+      v.literal("sandbox"),
+      v.literal("mcp"),
+      v.literal("ingress"),
+      v.literal("egress"),
+    ),
+    at: v.number(),
+    amount: v.number(),
+    traces: v.array(v.object({ stageId: v.id("stages"), traceId: v.string() })),
+  })
+    .index("by_accountId", ["accountId"])
+    .index("by_service", ["projectId", "resource", "serviceId", "at"])
+    .index("by_service_agent", [
+      "projectId",
+      "resource",
+      "serviceId",
+      "agentId",
+      "at",
+    ])
+    .index("by_at", ["at"]),
   usageSourceDays: defineTable(usageSourceDaysFields)
     .index("by_accountId_projectId_day_and_source", [
       "accountId",

@@ -17,7 +17,9 @@ import { Toolbar } from "@/app/components/Toolbar";
 import { useListState } from "@/app/hooks/useListState";
 import type { SortKey } from "@/app/lib/tableState";
 import type { Doc } from "@broods/convex/_generated/dataModel";
-import { useParams } from "next/navigation";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
+import type { CanvasNode } from "@broods/convex/model/canvasShapes";
+import { useParams, useSearchParams } from "next/navigation";
 import {
   egressBadge,
   formatProvider,
@@ -38,6 +40,7 @@ type Dimension = "security" | "networking";
 
 interface Props {
   instances: Instance[];
+  nodes: CanvasNode[];
   dimension: Dimension;
 }
 
@@ -72,10 +75,21 @@ const SORT_KEY: Record<
 
 export function SandboxPolicyTable({
   instances,
+  nodes,
   dimension,
 }: Props): React.JSX.Element {
   const copy = COPY[dimension];
   const { projectId } = useParams<{ projectId: string }>();
+  const { navigate } = useRouteIntent();
+  const stage = useSearchParams().get("stage");
+  const targets = new Map<string, string>();
+  for (const node of nodes) {
+    if (node.type !== "sandbox" || typeof node.data.resourceId !== "string")
+      continue;
+    const params = new URLSearchParams({ node: node.id });
+    if (stage) params.set("stage", stage);
+    targets.set(node.data.resourceId, `/${projectId}?${params}`);
+  }
   const note = (
     <>
       {copy.note} Set it on the{" "}
@@ -123,26 +137,40 @@ export function SandboxPolicyTable({
               </tr>
             </DataTableHeader>
             <DataTableBody>
-              {list.shown.map((instance) => (
-                <DataTableRow key={instance._id}>
-                  <DataTableCell className="max-w-64 truncate font-medium">
-                    {instance.name}
-                  </DataTableCell>
-                  <DataTableCell>
-                    <StatusWord tone={INSTANCE_TONE[instance.status]}>
-                      {instance.status}
-                    </StatusWord>
-                  </DataTableCell>
-                  <DataTableCell muted>
-                    {formatProvider(instance.provider)}
-                  </DataTableCell>
-                  <DataTableCell>
-                    {dimension === "security"
-                      ? permissionModeBadge(instance.permissionMode)
-                      : egressBadge(instance.egress)}
-                  </DataTableCell>
-                </DataTableRow>
-              ))}
+              {list.shown.map((instance) => {
+                const href =
+                  instance.sandboxConfigId &&
+                  !(
+                    dimension === "networking" &&
+                    instance.provider === "machine"
+                  )
+                    ? targets.get(instance.sandboxConfigId)
+                    : undefined;
+
+                return (
+                  <DataTableRow
+                    key={instance._id}
+                    onClick={href ? () => navigate(href) : undefined}
+                  >
+                    <DataTableCell className="max-w-64 truncate font-medium">
+                      {instance.name}
+                    </DataTableCell>
+                    <DataTableCell>
+                      <StatusWord tone={INSTANCE_TONE[instance.status]}>
+                        {instance.status}
+                      </StatusWord>
+                    </DataTableCell>
+                    <DataTableCell muted>
+                      {formatProvider(instance.provider)}
+                    </DataTableCell>
+                    <DataTableCell>
+                      {dimension === "security"
+                        ? permissionModeBadge(instance.permissionMode)
+                        : egressBadge(instance.egress)}
+                    </DataTableCell>
+                  </DataTableRow>
+                );
+              })}
             </DataTableBody>
           </DataTable>
           {list.shown.length === 0 && (
