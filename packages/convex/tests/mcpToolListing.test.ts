@@ -6,7 +6,6 @@ import { convexTest } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { accountCipher } from "../model/accountKeys";
 import { apiErrorBody } from "../model/apiError";
 import schema from "../schema";
 
@@ -62,67 +61,6 @@ test("tools and results with `$` keys travel as JSON text", async (): Promise<vo
     text: JSON.stringify(INPUT_SCHEMA, null, 2),
     durationMs: 5,
   });
-});
-
-test("adding a URL server enables it on the selected agent without replacing existing tools", async (): Promise<void> => {
-  vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
-  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "https://core.example.invalid");
-  vi.stubEnv("SERVICE_AUTH_SECRET", "test-service-secret");
-  vi.stubGlobal("fetch", async (): Promise<Response> =>
-    Response.json({ tools: [] }),
-  );
-  const { caller, node } = await ownedMcpNode();
-  const configId = await caller.mutation(api.agent.config.create, {
-    projectId: node.projectId,
-    stageId: node.stageId,
-    name: "support",
-  });
-  const add = async (name: string): Promise<Id<"mcp">> => {
-    const saved = await caller.action(api.mcp.saveForNode, {
-      ...node,
-      nodeId: name,
-      nodeLabel: name,
-      url: "https://mcp.example.com/mcp",
-      enableOnAgent: configId,
-    });
-
-    return saved.serverId;
-  };
-  const first = await add("first");
-  const second = await add("second");
-  await caller.action(api.mcp.saveForNode, {
-    ...node,
-    nodeLabel: "unlinked",
-    url: "https://mcp.example.com/mcp",
-  });
-  const config = await caller.query(api.agent.config.getById, {
-    configId: configId,
-  });
-  const runtime = await caller.run(async (ctx) => {
-    const agent = await ctx.db.query("agents").unique();
-    if (!agent) throw new Error("Missing runtime agent");
-
-    return (await accountCipher(ctx, agent.accountId)).decrypt(
-      "agents:encryptedConfig",
-      {
-        ciphertext: agent.encryptedConfig ?? "",
-        iv: agent.encryptionIv ?? "",
-        tag: agent.encryptionTag ?? "",
-      },
-    );
-  });
-  expect(runtime?.mcp).toEqual(config?.extraConfig?.mcp);
-  expect(config?.extraConfig?.mcp).toEqual({
-    [first]: { enabled: true },
-    [second]: { enabled: true },
-  });
-  await caller.run(async (ctx): Promise<void> => {
-    await ctx.db.patch(configId, { managedBy: "cli" });
-  });
-  await expect(add("third")).rejects.toThrow("managed");
-  expect(
-    await caller.query(api.mcp.getByNode, { ...node, nodeId: "third" }),
-  ).toBeNull();
 });
 
 test("a failing MCP server's error message reaches the dashboard", async (): Promise<void> => {

@@ -42,6 +42,7 @@ import { runToken } from "./run-token.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
 import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
+import { stageBill } from "./stage-bill.ts";
 import { stageDelete } from "./stage-delete.ts";
 import { projectCreate } from "./project-create.ts";
 import { statusReadHandback } from "./status-read-handback.ts";
@@ -116,6 +117,7 @@ export const verifyCases: readonly VerifyCase[] = [
   githubRepo,
   productionRegion,
   projectUsage,
+  stageBill,
   modelPrices,
   modelTimeout,
   refusedKeys,

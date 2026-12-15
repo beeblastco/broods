@@ -1614,6 +1614,18 @@ export declare const api: {
         output: number;
       }>
     >;
+    fetchMonthCost: FunctionReference<
+      "query",
+      "public",
+      { nowMs: number; projectId: Id<"projects">; stageId?: Id<"stages"> },
+      {
+        days: Array<{ day: string; usd: number }>;
+        forecastUsd: number;
+        month: string;
+        soFarUsd: number;
+        unpricedModels: Array<string>;
+      }
+    >;
     fetchProjectRuns: FunctionReference<
       "query",
       "public",
@@ -1799,7 +1811,6 @@ export declare const api: {
         bundle?: string;
         description?: string;
         disabled?: boolean;
-        enableOnAgent?: Id<"agentConfigs">;
         headers?: Record<string, string>;
         nodeId: string;
         nodeLabel: string;
@@ -2854,6 +2865,32 @@ export declare const internal: {
         null
       >;
     };
+    bill: {
+      forStage: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; project: string; stage: string },
+        {
+          enforced: boolean;
+          limits: Array<{
+            cap: number | null;
+            forecast: number | null;
+            resource:
+              "sandboxHours" | "hostedMcpHours" | "storageGb" | "egressGb";
+            runsOut: string | null;
+            used: number | null;
+          }>;
+          modelCost: {
+            forecastUsd: number;
+            soFarUsd: number;
+            unpricedModels: Array<string>;
+          };
+          month: string;
+          plan: "free" | "pro";
+          planEur: number;
+        } | null
+      >;
+    };
     budget: {
       claimWarning: FunctionReference<
         "mutation",
@@ -3458,7 +3495,6 @@ export declare const internal: {
           command?: Array<string>;
           description?: string;
           disabled?: boolean;
-          enableOnAgent?: Id<"agentConfigs">;
           headers?: Record<string, string>;
           name: string;
           nodeId?: string;

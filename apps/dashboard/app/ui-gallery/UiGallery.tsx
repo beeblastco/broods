@@ -117,7 +117,6 @@ import { UsageChartStandIn } from "./UsageChartStandIn";
 import { AllowanceStandIn } from "./AllowanceStandIn";
 import { ResourceLedgerStandIn, ResourcesStandIn } from "./ResourcesStandIn";
 import { CodeSetStandIn } from "./CodeSetStandIn";
-import { AddServiceStandIn } from "./AddServiceStandIn";
 import { WorkspaceFilesStandIn } from "./WorkspaceFilesStandIn";
 
 const LEVEL_OPTIONS = [
@@ -466,10 +465,6 @@ export function UiGallery(): React.JSX.Element {
 
   if (dashboardTab === "code-set") {
     return <CodeSetStandIn />;
-  }
-
-  if (dashboardTab === "add-service") {
-    return <AddServiceStandIn />;
   }
 
   return (

@@ -24,6 +24,17 @@ export async function handleUsageRoute(
   const stage = url.searchParams.get("stage");
   if (!project || !stage)
     return jsonError(400, "usage needs ?project= and &stage=");
+  if (url.searchParams.get("view") === "bill") {
+    const bill = await ctx.runQuery(internal.account.bill.forStage, {
+      accountId: accountId,
+      project: project,
+      stage: stage,
+    });
+
+    return bill
+      ? json(bill)
+      : jsonError(404, `No deployed stage ${project}/${stage}`);
+  }
   const asked = url.searchParams.get("range") ?? "7d";
   const range = RANGES.find((entry) => entry === asked);
   if (!range)
