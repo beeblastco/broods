@@ -93,6 +93,8 @@ test("an account credential registers the config plane, without the destructive 
 
   const names = await toolNames(client);
   expect(names).toContain("list-resources");
+  expect(names).toContain("list-machines");
+  expect(names).toContain("set-machine-agents");
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
   expect(names.length).toBeLessThanOrEqual(25);

@@ -25,7 +25,7 @@ afterEach(async (): Promise<void> => {
 macOnly(
   "the helper screenshots at the reported frame and maps the cursor both ways",
   async (): Promise<void> => {
-    const { display, driver } = await startDesktop(false);
+    const { display, driver } = await startDesktop(false, { overlay: false });
     drivers.push(driver);
 
     expect(Math.max(display.width, display.height)).toBeLessThanOrEqual(1280);
@@ -36,6 +36,18 @@ macOnly(
       width: display.width,
       height: display.height,
     });
+
+    const windows = await driver.run(computer("list_windows"));
+    expect(windows.error).toBeUndefined();
+    expect(windows.text).toBeTruthy();
+
+    const batched = await driver.run(
+      computer("batch", {
+        actions: [{ action: "cursor_position" }, { action: "screenshot" }],
+      }),
+    );
+    expect(batched.error).toBeUndefined();
+    expect(batched.image?.data).toBeTruthy();
 
     const before = await driver.run(computer("cursor_position"));
     const x = Math.round(display.width / 3);

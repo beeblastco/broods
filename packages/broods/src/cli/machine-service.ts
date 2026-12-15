@@ -77,11 +77,13 @@ const STATUS_FILE = join(SERVICE_DIR, "status.json");
 
 /** What `setup` decided, read back by the service on every start. */
 export interface MachineServiceConfig {
+  allowApps?: string[];
   baseUrl: string;
   bash: boolean;
   /** Absent in a setup written before screen control existed. */
   computer?: boolean;
   cwd: string;
+  denyApps?: string[];
   /** Where the private key lives. Absent in a Mac setup made before Linux support. */
   key?: "enclave" | "file" | "tpm";
   instance: string;
@@ -213,11 +215,13 @@ export async function machineServe(): Promise<void> {
             if (entry.kind === "disconnected")
               status("connecting", entry.detail);
           },
+          allowApps: config.allowApps,
           baseUrl: config.baseUrl,
           bash: config.bash,
           computer: screen?.screenRecording && screen.accessibility,
           credential: (): Promise<string> => machineProof(key),
           cwd: config.cwd,
+          denyApps: config.denyApps,
           instance: config.instance,
           log: log,
           mcpFile: config.mcpFile,
@@ -288,11 +292,15 @@ export async function machineSetup(
     optionValue(args, "--agents")?.split(","),
   );
   const mcpFile = optionValue(args, "--mcp");
+  const allowApps = csvList(optionValue(args, "--allow-apps"));
+  const denyApps = csvList(optionValue(args, "--deny-apps"));
   const config: MachineServiceConfig = {
+    ...(allowApps ? { allowApps: allowApps } : {}),
     baseUrl: auth.baseUrl,
     bash: !hasFlag(args, "--no-bash"),
     computer: hasFlag(args, "--computer"),
     cwd: resolve(optionValue(args, "--cwd") ?? homedir()),
+    ...(denyApps ? { denyApps: denyApps } : {}),
     instance: previous?.instance ?? crypto.randomUUID(),
     key: keyKind,
     lidClosed: hasFlag(args, "--lid-closed"),
@@ -509,6 +517,15 @@ async function createOrReadKey(
 }
 
 // Runs the Secure Enclave helper on this computer's key blob and returns what it printed.
+function csvList(raw: string | undefined): string[] | undefined {
+  const list = raw
+    ?.split(",")
+    .map((entry): string => entry.trim())
+    .filter(Boolean);
+
+  return list?.length ? list : undefined;
+}
+
 function enclave(command: "init" | "pub" | "sign", input?: string): string {
   const run = spawnSync(
     buildSwiftHelper("broods-enclave", enclaveSource),

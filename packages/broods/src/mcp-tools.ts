@@ -11,6 +11,7 @@ import {
   type AccountAgent,
   type AccountChannel,
   type AccountEnvVar,
+  type AccountMachine,
   type AccountMcp,
   type AccountPolicy,
   type AccountRole,
@@ -509,6 +510,37 @@ export function registerDestructive(
 }
 
 function registerExtras(server: McpServer, client: BroodsAccountClient): void {
+  server.registerTool(
+    "list-machines",
+    {
+      description:
+        "Registered computers on this account: their sandbox id, name, key id and allowed agent ids.",
+      annotations: READ_ONLY,
+      inputSchema: {},
+    },
+    async (): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<AccountMachine[]> => await client.listMachines(),
+      ),
+  );
+
+  server.registerTool(
+    "set-machine-agents",
+    {
+      description:
+        "Replace the list of agent ids a registered computer serves. Pass the full desired list; an empty list blocks every agent.",
+      inputSchema: {
+        sandboxId: z.string().min(1),
+        allowedAgents: z.array(z.string().min(1)),
+      },
+    },
+    async ({ allowedAgents, sandboxId }): Promise<CallToolResult> =>
+      await attempt(
+        async (): Promise<AccountMachine | null> =>
+          await client.setMachineAgents(sandboxId, allowedAgents),
+      ),
+  );
+
   server.registerTool(
     "list-cron-runs",
     {

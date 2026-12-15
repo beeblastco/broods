@@ -133,14 +133,100 @@ describe("provider tools by id", () => {
   it("refuses a client-executed tool Broods cannot run", async () => {
     await expect(
       build("anthropic", anthropic, {
-        computer: descriptor(
-          anthropic.tools.computer_20251124({
-            displayWidthPx: 800,
-            displayHeightPx: 600,
-          }),
-        ),
+        memory: descriptor(anthropic.tools.memory_20250818({})),
       }),
     ).rejects.toThrow(/runs in the caller's code/);
+  });
+
+  it("auto-upgrades a single machine sandbox to the native Anthropic or OpenAI computer tool", async () => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+    const mac = machineSandbox("my-mac");
+    const claude5 = await createTools(
+      {
+        accountId: "acct_test",
+        conversationKey: "conversation",
+        modelProviderName: "anthropic",
+        modelProvider: anthropic,
+        sandboxes: [mac],
+      },
+      { model: { modelId: "claude-sonnet-5-5" } },
+    );
+    expect(claude5.computer).toMatchObject({
+      id: "anthropic.computer_toolset_20260801",
+    });
+    expect(typeof claude5.computer?.toModelOutput).toBe("function");
+
+    // Needs display dimensions: stays on generic computer until a daemon reports its size.
+    const claude46 = await createTools(
+      {
+        accountId: "acct_test",
+        conversationKey: "conversation",
+        modelProviderName: "anthropic",
+        modelProvider: anthropic,
+        sandboxes: [mac],
+      },
+      { model: { modelId: "claude-opus-4-6" } },
+    );
+    expect((claude46.computer as { id?: string })?.id).toBeUndefined();
+
+    const terra = await createTools(
+      {
+        accountId: "acct_test",
+        conversationKey: "conversation",
+        modelProviderName: "openai",
+        modelProvider: openai,
+        sandboxes: [mac],
+      },
+      { model: { modelId: "gpt-6.1-terra" } },
+    );
+    expect(terra.computer).toMatchObject({ id: "openai.computer" });
+
+    // Older non-CUA models and multi-machine agents stay on Broods's generic computer tool.
+    const older = await createTools(
+      {
+        accountId: "acct_test",
+        conversationKey: "conversation",
+        modelProviderName: "openai",
+        modelProvider: openai,
+        sandboxes: [mac],
+      },
+      { model: { modelId: "gpt-4o" } },
+    );
+    expect((older.computer as { id?: string })?.id).toBeUndefined();
+
+    const multi = await createTools(
+      {
+        accountId: "acct_test",
+        conversationKey: "conversation",
+        modelProviderName: "openai",
+        modelProvider: openai,
+        sandboxes: [mac, machineSandbox("other-mac")],
+      },
+      { model: { modelId: "gpt-6.1-terra" } },
+    );
+    expect((multi.computer as { id?: string })?.id).toBeUndefined();
+  });
+
+  it("refuses a provider computer stand-in without a machine sandbox or with multiple machines", async () => {
+    await expect(
+      build("anthropic", anthropic, {
+        computer: descriptor(anthropic.tools.computerToolset_20260801({})),
+      }),
+    ).rejects.toThrow(/needs a machine sandbox/);
+
+    const { createTools } = await import("../src/harness/tools/index.ts");
+    await expect(
+      createTools(
+        {
+          accountId: "acct_test",
+          conversationKey: "conversation",
+          modelProviderName: "openai",
+          modelProvider: openai,
+          sandboxes: [machineSandbox("a"), machineSandbox("b")],
+        },
+        { tools: { computer: descriptor(openai.tools.computer({})) } },
+      ),
+    ).rejects.toThrow(/more than one for computer/);
   });
 });
 
@@ -521,6 +607,25 @@ async function build(
     },
     { tools: tools, ...(denyTools ? { denyTools: denyTools } : {}) },
   );
+}
+
+function machineSandbox(name: string): {
+  name: string;
+  sandbox: NonNullable<ResolvedWorkspace["sandbox"]>;
+} {
+  return {
+    name: name,
+    sandbox: {
+      provider: "machine",
+      permissionMode: "ask",
+      controlPlane: {
+        accountId: "acct_test",
+        name: name,
+        sandboxConfigId: `sbx_${name}`,
+        specs: { vcpu: 1, memoryMb: 512, storageGb: 1 },
+      },
+    },
+  };
 }
 
 // Inherits the agent's sandbox, so Broods tools offer no workspace or sandbox choice.
