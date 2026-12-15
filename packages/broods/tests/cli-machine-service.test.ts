@@ -277,10 +277,14 @@ test("a daemon reports why computer use is unavailable in its hello frame", asyn
   });
 });
 
-test("watchScreenGrants updates on partial grants and fires once both are granted", async (): Promise<void> => {
-  const states = [
+test("watchScreenGrants skips failed checks, updates on partial grants, and fires once both are granted", async (): Promise<void> => {
+  const states: (
+    | { accessibility: boolean; screenRecording: boolean }
+    | undefined
+  )[] = [
     { accessibility: false, screenRecording: false },
     { accessibility: false, screenRecording: true },
+    undefined,
     { accessibility: true, screenRecording: true },
     { accessibility: true, screenRecording: true },
   ];
@@ -293,11 +297,10 @@ test("watchScreenGrants updates on partial grants and fires once both are grante
   });
 
   const stop = watchScreenGrants({
-    check: async (): Promise<{
-      accessibility: boolean;
-      screenRecording: boolean;
-    }> => {
-      const next = states[Math.min(checks, states.length - 1)]!;
+    check: async (): Promise<
+      { accessibility: boolean; screenRecording: boolean } | undefined
+    > => {
+      const next = states[Math.min(checks, states.length - 1)];
       checks += 1;
 
       return next;
@@ -322,7 +325,7 @@ test("watchScreenGrants updates on partial grants and fires once both are grante
     { accessibility: true, screenRecording: true },
   ]);
   expect(grantedCount).toBe(1);
-  expect(checks).toBe(3);
+  expect(checks).toBe(4);
 });
 
 test("formatLocalServiceNotice diagnoses registered machine states locally", (): void => {
@@ -335,6 +338,15 @@ test("formatLocalServiceNotice diagnoses registered machine states locally", ():
       wantComputer: true,
     }),
   ).toContain("Screen Recording and Accessibility");
+  expect(
+    formatLocalServiceNotice({
+      computer: true,
+      detail: "screen control could not start: swiftc missing",
+      sandbox: "phicks-mac",
+      state: "connected",
+      wantComputer: true,
+    }),
+  ).toContain("screen control could not start: swiftc missing");
   expect(
     formatLocalServiceNotice({
       computer: false,

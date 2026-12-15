@@ -56,6 +56,7 @@ const AUDIT_MAX_BYTES = 10 * 1024 ** 2;
 const CAFFEINATE = "/usr/bin/caffeinate";
 const CONNECT_WAIT_MS = 20_000;
 const GRANT_POLL_MS = 5_000;
+const MAX_UNAVAILABLE_CHARS = 500;
 const ORPHAN_CHECK_MS = 5_000;
 const POWER_CHECK_MS = 30_000;
 const PMSET = "/usr/bin/pmset";
@@ -511,15 +512,20 @@ export function sleepSudoersRule(user: string): string {
 export function localServiceNotice(
   sandbox: string,
   wantComputer: boolean,
+  baseUrl?: string,
 ): string | undefined {
   if (!existsSync(CONFIG_FILE)) return undefined;
   const config = readConfig();
   if (config.sandbox !== sandbox) return undefined;
+  if (baseUrl && normalizeUrl(baseUrl) !== normalizeUrl(config.baseUrl)) {
+    return undefined;
+  }
   const status = readStatus();
   const state = serviceState(serviceLoaded(), status);
 
   return formatLocalServiceNotice({
     computer: Boolean(config.computer),
+    detail: status?.detail,
     sandbox: sandbox,
     screen: status?.screen,
     state: state,
@@ -530,6 +536,7 @@ export function localServiceNotice(
 /** Pure formatter for local service mismatch diagnostics. */
 export function formatLocalServiceNotice(input: {
   computer: boolean;
+  detail?: string;
   sandbox: string;
   screen?: DesktopPermissions;
   state: ServiceStatus["state"] | "starting";
@@ -547,6 +554,9 @@ export function formatLocalServiceNotice(input: {
   }
   if (missing) {
     return `${input.sandbox} is registered as this computer's background service (${input.state}), and ${missing}.`;
+  }
+  if (input.computer && input.detail?.startsWith("screen control ")) {
+    return `${input.sandbox} is registered as this computer's background service (${input.state}), and ${input.detail}.`;
   }
 
   return `${input.sandbox} is already running as this computer's background service (${input.state}). Run \`broods machine status\` to inspect it.`;
@@ -568,7 +578,7 @@ export function missingGrants(
 
 /** Polls macOS grants while waiting for permission, stopping once both are granted. */
 export function watchScreenGrants(options: {
-  check: () => Promise<DesktopPermissions>;
+  check: () => Promise<DesktopPermissions | undefined>;
   initial: DesktopPermissions;
   intervalMs?: number;
   onChange: (permissions: DesktopPermissions) => void;
@@ -586,7 +596,7 @@ export function watchScreenGrants(options: {
     checking = true;
     try {
       const next = await options.check();
-      if (stopped) return;
+      if (stopped || !next) return;
       if (
         next.screenRecording === current.screenRecording &&
         next.accessibility === current.accessibility
@@ -629,21 +639,26 @@ export function repairServiceScreenGrants(): boolean {
   return true;
 }
 
-/** Returns the service's last reported screen grants if this computer runs a macOS setup. */
+/** Returns the service's current state and last reported screen grants on macOS. */
 export function serviceScreenStatus():
   | {
       computer: boolean;
+      detail?: string;
       sandbox: string;
       screen?: DesktopPermissions;
+      state: ServiceStatus["state"] | "starting";
     }
   | undefined {
   if (LINUX || !existsSync(CONFIG_FILE)) return undefined;
   const config = readConfig();
+  const status = readStatus();
 
   return {
     computer: Boolean(config.computer),
+    detail: status?.detail,
     sandbox: config.sandbox,
-    screen: readStatus()?.screen,
+    screen: status?.screen,
+    state: serviceState(serviceLoaded(), status),
   };
 }
 
@@ -745,10 +760,14 @@ function installService(menu: boolean): void {
     return;
   }
   // Built before the old service stops, so a failed Swift build leaves it running.
+  const menuBinary = buildSwiftHelper(DISPLAY_NAME, menuSource);
+  const previousPlist = existsSync(serviceFile())
+    ? readFileSync(serviceFile(), "utf8")
+    : undefined;
   const plist = launchdPlist({
     label: SERVICE_LABEL,
     programArguments: [
-      buildSwiftHelper(DISPLAY_NAME, menuSource),
+      menuBinary,
       STATUS_FILE,
       PAUSED_FILE,
       CONFIG_FILE,
@@ -760,6 +779,10 @@ function installService(menu: boolean): void {
     logFile: LOG_FILE,
     path: path,
   });
+  // A rebuilt Broods binary gets a new macOS TCC identity and needs grants requested again.
+  if (previousPlist && !previousPlist.includes(menuBinary)) {
+    rmSync(SCREEN_ASKED_FILE, { force: true });
+  }
   restartWith(plist);
   const loaded = launchctl([
     "bootstrap",
@@ -825,6 +848,10 @@ function launchctl(args: string[]): { status: number | null; stderr: string } {
   return { status: run.status, stderr: run.stderr ?? "" };
 }
 
+function normalizeUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
+
 function screenStatusLine(
   computer: boolean | undefined,
   status: ServiceStatus | undefined,
@@ -843,9 +870,11 @@ function screenUnavailable(
   screen: DesktopPermissions | undefined,
   error: string | undefined,
 ): string | undefined {
-  if (error) return `screen control could not start: ${error}`;
+  const message = error
+    ? `screen control could not start: ${error}`
+    : missingGrants(screen);
 
-  return missingGrants(screen);
+  return message?.slice(0, MAX_UNAVAILABLE_CHARS);
 }
 
 function startGrantPoll(options: {
@@ -858,11 +887,8 @@ function startGrantPoll(options: {
   if (!options.enabled || !options.initial) return undefined;
 
   return watchScreenGrants({
-    check: async (): Promise<DesktopPermissions> =>
-      (await screenGrants(options.log, false)).permissions ?? {
-        accessibility: false,
-        screenRecording: false,
-      },
+    check: async (): Promise<DesktopPermissions | undefined> =>
+      (await screenGrants(options.log, false)).permissions,
     initial: options.initial,
     onChange: options.onChange,
     onGranted: options.onGranted,
@@ -967,7 +993,7 @@ async function screenGrants(
   request: boolean,
 ): Promise<ScreenCheck> {
   try {
-    const desktop = await startDesktop(request);
+    const desktop = await startDesktop(request, { overlay: false });
     desktop.driver.stop();
     if (request) writePrivate(SCREEN_ASKED_FILE, "");
 

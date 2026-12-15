@@ -13,7 +13,7 @@ let showsMenu = arguments[5] == "menu"
 let logPath = arguments[6]
 let serviceCommand = Array(arguments[7...])
 let restartDelay = 10.0
-let MENU_WIDTH: CGFloat = 270
+let MENU_WIDTH: CGFloat = 250
 
 struct ScreenGrants: Decodable {
   let screenRecording: Bool
@@ -24,7 +24,6 @@ struct Status: Decodable {
   let state: String
   let sandbox: String
   let detail: String?
-  let since: String?
   let screen: ScreenGrants?
 }
 
@@ -95,8 +94,6 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
   var service: Process?
   var restarting = false
   var stopping = false
-  var awaitingEnableCheck = false
-  var enableCheckSince: String?
   var shown = ""
   var signals: [DispatchSourceSignal] = []
 
@@ -195,13 +192,6 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
 
-  func missingNames(for grants: ScreenGrants) -> [String] {
-    var missing: [String] = []
-    if !grants.screenRecording { missing.append("Screen Recording") }
-    if !grants.accessibility { missing.append("Accessibility") }
-    return missing
-  }
-
   func shortNote(for status: Status?) -> String? {
     if let grants = status?.screen {
       if !grants.screenRecording && !grants.accessibility {
@@ -220,22 +210,6 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
     return status?.detail
   }
 
-  func showPermissionAlert(for grants: ScreenGrants) {
-    let missing = missingNames(for: grants)
-    if missing.isEmpty { return }
-    let alert = NSAlert()
-    alert.alertStyle = .informational
-    alert.messageText = "Broods needs permission to control the screen"
-    alert.informativeText =
-      "Allow Broods under \(missing.joined(separator: " and ")) in System Settings > Privacy & Security. Screen control turns on automatically once granted."
-    alert.addButton(withTitle: "Open Privacy Settings")
-    alert.addButton(withTitle: "Later")
-    NSApp.activate(ignoringOtherApps: true)
-    if alert.runModal() == .alertFirstButtonReturn {
-      openPrivacy()
-    }
-  }
-
   func refresh() {
     let status = readStatus()
     let state = service?.isRunning == true ? (status?.state ?? "starting") : "stopped"
@@ -244,50 +218,41 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let missingGrant = status?.screen.map { !$0.screenRecording || !$0.accessibility } ?? false
     let screenOn = readConfig()?["computer"] as? Bool == true
     let key = "\(sandbox)|\(state)|\(note ?? "")|\(missingGrant)|\(screenOn)"
-    if key != shown {
-      shown = key
-      let color: NSColor = state == "connected"
-        ? (missingGrant ? .systemOrange : .systemGreen)
-        : state == "paused" ? .systemYellow : .systemGray
-      headerView.update(sandbox: sandbox, state: state, color: color, note: note)
-      screen.title = screenOn && missingGrant ? "Screen control (needs permission)" : "Screen control"
-      screen.state = !screenOn ? .off : missingGrant ? .mixed : .on
-      privacy.isHidden = !missingGrant
+    if key == shown { return }
+    shown = key
 
-      if state == "stopped" {
-        pause.title = "Start"
-        pause.image = symbol("play.circle")
-      } else if state == "paused" {
-        pause.title = "Resume"
-        pause.image = symbol("play.circle")
-      } else {
-        pause.title = "Pause"
-        pause.image = symbol("pause.circle")
-      }
+    let color: NSColor = state == "connected"
+      ? (missingGrant ? .systemOrange : .systemGreen)
+      : state == "paused" ? .systemYellow : .systemGray
+    headerView.update(sandbox: sandbox, state: state, color: color, note: note)
+    screen.state = !screenOn ? .off : missingGrant ? .mixed : .on
+    privacy.isHidden = !missingGrant
 
-      let icon = state == "connected" && !missingGrant
-        ? "desktopcomputer"
-        : "desktopcomputer.trianglebadge.exclamationmark"
-      item?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "\(sandbox): \(state)")
-      item?.button?.toolTip = missingGrant && note != nil ? "\(sandbox): \(note!)" : "\(sandbox) (\(state))"
+    if state == "stopped" {
+      pause.title = "Start"
+      pause.image = symbol("play.circle")
+    } else if state == "paused" {
+      pause.title = "Resume"
+      pause.image = symbol("play.circle")
+    } else {
+      pause.title = "Pause"
+      pause.image = symbol("pause.circle")
     }
 
-    if awaitingEnableCheck,
-       status?.state != "stopped",
-       let grants = status?.screen,
-       status?.since != enableCheckSince {
-      awaitingEnableCheck = false
-      if missingGrant {
-        DispatchQueue.main.async { self.showPermissionAlert(for: grants) }
-      }
-    }
+    let icon = state == "connected" && !missingGrant
+      ? "desktopcomputer"
+      : "desktopcomputer.trianglebadge.exclamationmark"
+    item?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "\(sandbox): \(state)")
+    item?.button?.toolTip = missingGrant && note != nil ? "\(sandbox): \(note!)" : "\(sandbox) (\(state))"
   }
 
+  // Non-zero exit so macOS "Quit & Reopen" (SIGTERM) lets launchd KeepAlive relaunch Broods;
+  // `broods machine stop` and Quit Broods bootout the job first so it stays stopped.
   func quit() {
     stopping = true
     service?.terminate()
     service?.waitUntilExit()
-    exit(0)
+    exit(143)
   }
 
   @objc func togglePause() {
@@ -313,10 +278,6 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if on {
       let asked = configURL.deletingLastPathComponent().appendingPathComponent("screen-asked")
       try? FileManager.default.removeItem(at: asked)
-      enableCheckSince = readStatus()?.since
-      awaitingEnableCheck = service?.isRunning == true
-    } else {
-      awaitingEnableCheck = false
     }
     if service?.isRunning == true {
       restarting = true
