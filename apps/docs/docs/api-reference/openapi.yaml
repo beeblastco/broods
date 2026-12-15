@@ -4075,6 +4075,14 @@ paths:
         billed: the row with no agent and no service holds the usage none of
         the others claims. The split is kept for a year and has no per-tool
         level.
+
+
+        With `view=bill` it answers what this UTC month costs: the plan's flat
+        monthly price (extra developer seats are billed on top and not
+        included), the stage's model tokens so far and forecast to the month's
+        end at public per-million USD rates, and each plan limit's use,
+        forecast and the UTC day it runs out at this pace. Usage past a limit
+        stops runs; it is never billed. `range` is ignored.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: project
@@ -4094,7 +4102,7 @@ paths:
         - name: view
           in: query
           required: false
-          schema: { type: string, enum: ["resources"] }
+          schema: { type: string, enum: ["resources", "bill"] }
         - name: from
           in: query
           required: false
@@ -4128,7 +4136,9 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: The stage's usage, or with `view=resources` the project's
+          description: >-
+            The stage's usage, with `view=resources` the project's, or with
+            `view=bill` this month's bill
           content:
             application/json:
               schema:
@@ -4143,6 +4153,7 @@ paths:
                         type: object
                         additionalProperties: { type: number }
                   - $ref: "#/components/schemas/ResourceUsage"
+                  - $ref: "#/components/schemas/StageBill"
         "400":
           description: >-
             A missing `project` or `stage`, an unknown `range` or `resource`,
@@ -4955,6 +4966,68 @@ components:
             before the first one.
         egressGb: { type: number }
         ingressGb: { type: number }
+    StageBill:
+      type: object
+      required: [month, enforced, plan, planEur, modelCost, limits]
+      properties:
+        month: { type: string, description: "UTC month, `YYYY-MM`." }
+        enforced:
+          {
+            type: boolean,
+            description: "False on a self-hosted install with no plans.",
+          }
+        plan:
+          {
+            type: string,
+            enum: [free, pro],
+            description: "`free` is the Hobby plan.",
+          }
+        planEur:
+          {
+            type: number,
+            description: "Flat monthly price, extra seats excluded.",
+          }
+        modelCost:
+          type: object
+          description: The stage's model tokens at public USD rates; the provider bills them.
+          required: [soFarUsd, forecastUsd, unpricedModels]
+          properties:
+            soFarUsd: { type: number }
+            forecastUsd:
+              {
+                type: number,
+                description: "So far, carried to the month's end at this pace.",
+              }
+            unpricedModels:
+              type: array
+              items: { type: string }
+              description: Models with no public rate, not counted.
+        limits:
+          type: array
+          items:
+            type: object
+            required: [resource, used, cap, forecast, runsOut]
+            properties:
+              resource:
+                {
+                  type: string,
+                  enum: [sandboxHours, hostedMcpHours, storageGb, egressGb],
+                }
+              used: { type: [number, "null"] }
+              cap:
+                {
+                  type: [number, "null"],
+                  description: "Null when the plan has no cap.",
+                }
+              forecast:
+                {
+                  type: [number, "null"],
+                  description: "Null for storage, which is not paced.",
+                }
+              runsOut:
+                type: [string, "null"]
+                format: date
+                description: UTC day the cap runs out at this pace, null when it lasts the month.
     ResourceUsage:
       type: object
       required: [project, from, to, trackedFrom, totals, rows]

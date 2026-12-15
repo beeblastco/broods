@@ -7,6 +7,7 @@ import {
   collectAgentRunHours,
   collectUsageRollups,
   collectUsageTasks,
+  monthCostForEndpoints,
   parseModelKeys,
   sumRunHours,
   usageGrainForBinSeconds,
@@ -243,6 +244,17 @@ test("each range reads only its own grain", async () => {
       bucketStart: Date.UTC(2026, 0, 15, 13, 5),
     });
   });
+
+  const december = await tt.run(
+    async (ctx) =>
+      await monthCostForEndpoints(
+        ctx,
+        [{ accountId: accountId, endpointId: ENDPOINT_ID }],
+        Date.UTC(2025, 11, 31),
+      ),
+  );
+  expect(december.unpricedModels).toEqual([]);
+  expect(december.days).toEqual([]);
 
   // The 30d range displays 24h bins, so it must select the day grain.
   const grain = usageGrainForBinSeconds(24 * 60 * 60);
