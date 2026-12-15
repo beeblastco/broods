@@ -366,12 +366,17 @@ function buildCompiledSecrets(secrets: readonly string[]): CompiledSecrets {
   };
 }
 
+const OVERLAP_CHECK_BUDGET = 4096;
+
 function hasSecretCrossOverlap(secrets: readonly string[]): boolean {
+  let checks = 0;
   for (let i = 0; i < secrets.length; i += 1) {
     const shorter = secrets[i]!;
     for (let j = 0; j < i; j += 1) {
       const longer = secrets[j]!;
       for (let k = 1; k < shorter.length; k += 1) {
+        checks += 1;
+        if (checks > OVERLAP_CHECK_BUDGET) return true;
         if (longer.startsWith(shorter.slice(k))) return true;
       }
     }
