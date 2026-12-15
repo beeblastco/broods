@@ -352,6 +352,12 @@ describe("mcp-service rpc", () => {
           Authorization: "Bearer rotated-token",
         });
 
+        if (name === "echo-key")
+          return {
+            content: [],
+            structuredContent: { [`prefix-${token}`]: true },
+          };
+
         return {
           content: [{ type: "text", text: name === "echo" ? token : "found" }],
         };
@@ -369,9 +375,11 @@ describe("mcp-service rpc", () => {
     expect(await (await request()).text()).toContain("search");
     token = "rotated-token";
     expect(await (await request("search")).text()).toContain("found");
-    const echo = await request("echo");
-    expect(echo.status).toBe(400);
-    expect(await echo.text()).not.toContain(token);
+    for (const name of ["echo", "echo-key"]) {
+      const echo = await request(name);
+      expect(echo.status).toBe(400);
+      expect(await echo.text()).not.toContain(token);
+    }
     expect(row.headers?.Authorization).toBe("Bearer ${SEARCH_TOKEN}");
   });
 
@@ -409,6 +417,11 @@ describe("mcp-service rpc", () => {
 
         return [{ name: "search", inputSchema: { type: "object" } }];
       },
+      callTool: async function (_connection, name) {
+        if (name === "fail") throw new Error("rejected tok-b");
+
+        return { content: [{ type: "text", text: "echo tok-b" }] };
+      },
     });
 
     const response = await handleMcpServiceRpc(
@@ -416,6 +429,14 @@ describe("mcp-service rpc", () => {
       rpcRequest({ method: "tools/list", serverId: "mcp_1" }),
     );
     expect(response.status).toBe(200);
+    for (const name of ["echo", "fail"]) {
+      const result = await handleMcpServiceRpc(
+        "acct_test",
+        rpcRequest({ method: "tools/call", serverId: "mcp_1", toolName: name }),
+      );
+      expect(result.status).toBe(400);
+      expect(await result.text()).not.toContain("tok-b");
+    }
   });
 
   it("calls a tool and returns the raw result with isError", async () => {

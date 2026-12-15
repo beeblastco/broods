@@ -15,7 +15,11 @@ import { sandboxReservationKey } from "../harness/sandbox/utils.ts";
 import { agentOwnWorkspace } from "../harness/tools/filesystem-utils.ts";
 import { isToolEnabled } from "../harness/tools/index.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
-import type { McpRecord } from "../shared/domain/mcp.ts";
+import { extractBearerToken } from "../shared/auth.ts";
+import {
+  authorizationHeaderName,
+  type McpRecord,
+} from "../shared/domain/mcp.ts";
 import type { SandboxConfigRecord } from "../shared/domain/sandbox-config.ts";
 import {
   errorResponse,
@@ -64,7 +68,6 @@ export async function handleMcpServiceRpc(
   }
 
   let connection: McpConnection;
-  let explorerToken: string | null = null;
   if (typeof body.serverId === "string") {
     const record = await getStorage().mcp.getById(accountId, body.serverId);
     if (!record || record.status !== "active") {
@@ -78,7 +81,7 @@ export async function handleMcpServiceRpc(
       record.url &&
       authorization?.startsWith("Bearer ${")
     ) {
-      explorerToken = await getStorage().mcp.loadExplorerToken(
+      const explorerToken = await getStorage().mcp.loadExplorerToken(
         accountId,
         record.serverId,
         record.url,
@@ -99,9 +102,6 @@ export async function handleMcpServiceRpc(
   } else {
     const probe = parseProbe(body.probe);
     if (typeof probe === "string") return errorResponse(400, probe);
-    const authorization = probe.headers?.Authorization;
-    if (authorization?.startsWith("Bearer "))
-      explorerToken = authorization.slice(7);
     connection = {
       ...mcpConnection(probeRecord(accountId, probe), undefined),
       uncached: true,
@@ -111,7 +111,6 @@ export async function handleMcpServiceRpc(
   if (method === "tools/list") {
     return await callerServerCall(
       connection,
-      explorerToken,
       () => listMcpTools(connection),
       (tools) => jsonResponse(200, { tools: tools }),
     );
@@ -126,7 +125,6 @@ export async function handleMcpServiceRpc(
 
   return await callerServerCall(
     connection,
-    explorerToken,
     () =>
       callMcpToolResult(connection, toolName, args, {
         abortSignal: AbortSignal.timeout(RPC_TIMEOUT_MS),
@@ -200,10 +198,13 @@ async function agentSandboxCandidate(
 // A plain http server is the caller's own, so its failure is theirs to fix; a timeout is not.
 async function callerServerCall<T>(
   connection: McpConnection,
-  explorerToken: string | null,
   call: () => Promise<T>,
   respond: (value: T) => Response,
 ): Promise<Response> {
+  const header = authorizationHeaderName(connection.headers);
+  const explorerToken = header
+    ? extractBearerToken(connection.headers[header])
+    : null;
   let value: T;
   try {
     value = await call();
@@ -231,7 +232,12 @@ function echoesToken(value: unknown, token: string): boolean {
   if (typeof value === "string") return value.includes(token);
   if (!value || typeof value !== "object") return false;
 
-  return Object.values(value).some((item) => echoesToken(item, token));
+  if (Array.isArray(value))
+    return value.some((item) => echoesToken(item, token));
+
+  return Object.entries(value).some(
+    ([key, item]) => key.includes(token) || echoesToken(item, token),
+  );
 }
 
 async function connectedAgents(
