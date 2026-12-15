@@ -628,7 +628,11 @@ function CanvasInner({
     api.canvas.saveLayout,
   ).withOptimisticUpdate((localStore, args) => {
     // A bare URL reads the stage-less entry, which mirrors only the default stage.
-    const layout = { nodes: args.nodes, edges: args.edges };
+    const layout = {
+      nodes: args.nodes,
+      edges: args.edges,
+      updatedAt: args.seen ?? 0,
+    };
     localStore.setQuery(
       api.canvas.getByProject,
       { projectId: args.projectId, stageId: args.stageId },
@@ -652,6 +656,8 @@ function CanvasInner({
   // Survives the rollback to the database, so Retry can send the edit that failed.
   const failedLayout = useRef<{ edges: Edge[]; nodes: Node[] } | null>(null);
   const hasLocalChanges = useRef(false);
+  // The layout version last drawn: the save keeps cards added elsewhere after it.
+  const seenLayoutAt = useRef<number | undefined>(undefined);
   // A save from an older generation must not clear the dirty flag a newer edit set.
   const editGeneration = useRef(0);
   const lastRuntimeRefs = useRef(new Map<string, string>());
@@ -694,6 +700,7 @@ function CanvasInner({
       saveLayoutMutation({
         projectId: projectId,
         stageId: stageId,
+        seen: seenLayoutAt.current,
         nodes: currentNodes.map((n) => ({
           id: n.id,
           type: n.type as "agent" | "sandbox" | "workspace" | "mcp" | "skill",
@@ -830,6 +837,7 @@ function CanvasInner({
   useEffect(() => {
     savedLayoutRef.current = canvasLayout;
     if (hasLocalChanges.current || isDraggingNode.current) return;
+    seenLayoutAt.current = canvasLayout?.updatedAt;
 
     if (canvasLayout) {
       const persistedEdges = canvasLayout.edges as Edge[];
