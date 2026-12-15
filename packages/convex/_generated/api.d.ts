@@ -306,6 +306,39 @@ export declare const api: {
       >;
     };
     resourceUsage: {
+      contributions: FunctionReference<
+        "query",
+        "public",
+        {
+          agentId?: string;
+          from: number;
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          projectId: Id<"projects">;
+          resource: "sandbox" | "mcp" | "ingress" | "egress";
+          serviceId?: string;
+          to: number;
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            agentId?: Id<"agents">;
+            amount: number;
+            at: number;
+            id: Id<"resourceContributions">;
+            traces: Array<{ stageId: Id<"stages">; traceId: string }>;
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
       forMonth: FunctionReference<
         "query",
         "public",
@@ -875,6 +908,12 @@ export declare const api: {
       >;
     };
     deployments: {
+      createNamedKey: FunctionReference<
+        "mutation",
+        "public",
+        { name: string; projectId: Id<"projects">; stageId: Id<"stages"> },
+        { id: Id<"runtimeKeys">; rawApiKey: string }
+      >;
       ensureForStage: FunctionReference<
         "mutation",
         "public",
@@ -901,6 +940,19 @@ export declare const api: {
           updatedAt: number;
         } | null
       >;
+      listNamedKeys: FunctionReference<
+        "query",
+        "public",
+        { projectId: Id<"projects">; stageId: Id<"stages"> },
+        Array<{
+          createdAt: number;
+          createdBy: string;
+          id: Id<"runtimeKeys">;
+          keyHint: string;
+          lastUsedAt?: number;
+          name: string;
+        }>
+      >;
       mintStageSession: FunctionReference<
         "mutation",
         "public",
@@ -917,6 +969,16 @@ export declare const api: {
           createdBy?: string;
           lastUsedAt?: number;
         } | null
+      >;
+      revokeNamedKey: FunctionReference<
+        "mutation",
+        "public",
+        {
+          id: Id<"runtimeKeys">;
+          projectId: Id<"projects">;
+          stageId: Id<"stages">;
+        },
+        null
       >;
       rotate: FunctionReference<
         "mutation",
@@ -2971,6 +3033,12 @@ export declare const internal: {
           }>;
         }
       >;
+      pruneContributions: FunctionReference<
+        "mutation",
+        "internal",
+        { projectId?: Id<"projects"> },
+        null
+      >;
       pruneSourceDays: FunctionReference<"mutation", "internal", {}, null>;
       pruneUsageWrites: FunctionReference<"mutation", "internal", {}, null>;
       record: FunctionReference<
@@ -2982,6 +3050,18 @@ export declare const internal: {
           others?: Array<{
             source?: {
               agentId?: string;
+              contributions?: Array<{
+                traces: Array<{ endpointId: string; traceId: string }>;
+                usage: {
+                  egressGb?: number;
+                  hostedMcpGbSeconds?: number;
+                  hostedMcpRequests?: number;
+                  ingressGb?: number;
+                  storageGbMonths?: number;
+                  workerMs?: number;
+                  workerRequests?: number;
+                };
+              }>;
               mcpServerId?: string;
               projectId?: string;
               sandboxConfigId?: string;
@@ -3003,6 +3083,18 @@ export declare const internal: {
           }>;
           source?: {
             agentId?: string;
+            contributions?: Array<{
+              traces: Array<{ endpointId: string; traceId: string }>;
+              usage: {
+                egressGb?: number;
+                hostedMcpGbSeconds?: number;
+                hostedMcpRequests?: number;
+                ingressGb?: number;
+                storageGbMonths?: number;
+                workerMs?: number;
+                workerRequests?: number;
+              };
+            }>;
             mcpServerId?: string;
             projectId?: string;
             sandboxConfigId?: string;

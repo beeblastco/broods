@@ -41,7 +41,7 @@ import { snapshotImage, snapshotOptions } from "@/app/lib/sandboxSnapshots";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { api } from "@broods/convex/_generated/api";
 import type { StorageTrust } from "@broods/convex/model/storageTrust";
-import { CopyRow } from "@/app/components/CopyButton";
+import { DetailRows } from "@/app/components/DetailSections";
 import { CopyTextarea } from "@/app/components/CopyTextarea";
 import { Button } from "@/app/components/ui/button";
 import { useMutation, useQuery } from "convex/react";
@@ -607,10 +607,24 @@ function StorageTrustFields({
       )}
       {trust && (
         <>
-          <TrustValue label="External ID" value={trust.externalId} />
-          {trust.principalArn && (
-            <TrustValue label="Broods principal" value={trust.principalArn} />
-          )}
+          <DetailRows
+            rows={[
+              {
+                key: "external",
+                label: "External ID",
+                value: trust.externalId,
+              },
+              ...(trust.principalArn
+                ? [
+                    {
+                      key: "principal",
+                      label: "Broods principal",
+                      value: trust.principalArn,
+                    },
+                  ]
+                : []),
+            ]}
+          />
           {trust.trustPolicy && (
             <div className="flex flex-col gap-1">
               <span className="text-sm font-medium text-muted-foreground">
@@ -629,25 +643,6 @@ function StorageTrustFields({
           </p>
         </>
       )}
-    </div>
-  );
-}
-
-function TrustValue({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}): React.JSX.Element {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-sm font-medium text-muted-foreground">{label}</span>
-      <CopyRow value={value} className="flex px-2 py-1">
-        <code className="truncate font-mono text-mono text-foreground">
-          {value}
-        </code>
-      </CopyRow>
     </div>
   );
 }

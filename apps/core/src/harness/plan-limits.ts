@@ -9,12 +9,14 @@ import {
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { errorResponse } from "../shared/http.ts";
 import { waitUntil } from "../shared/in-flight.ts";
+import { getObservabilityContext } from "../shared/otel.ts";
 import { logWarn } from "../shared/log.ts";
 import {
   getStorage,
   type MeterUsage,
   type SourcedUsage,
   type UsageSource,
+  type UsageTrace,
 } from "../shared/storage.ts";
 
 const WINDOW_MS = 60_000;
@@ -58,6 +60,7 @@ interface ScheduledFlush {
 const windows = new Map<string, AccountWindow>();
 const budgets = new Map<string, CachedBudget>();
 // Per account, then per source.
+const pendingTraceCounts = new Map<string, number>();
 const pendingUsage = new Map<string, Map<string, SourcedUsage>>();
 let scheduledFlush: ScheduledFlush | null = null;
 // Each account's last queued write: its next one waits for it, other accounts do not.
@@ -138,17 +141,35 @@ export async function flushUsage(): Promise<void> {
   scheduledFlush = null;
   if (due) clearTimeout(due.timer);
   const written = Promise.all(
-    [...pendingUsage.keys()].map(queueAccountWrite),
+    [...pendingUsage.keys()].map((id) => queueAccountWrite(id)),
   ).then((): void => {});
   due?.settle(written);
   await written;
+}
+
+export function usageTrace(accountId: string): UsageTrace | undefined {
+  const context = getObservabilityContext();
+  if (
+    context?.accountId !== accountId ||
+    !context.endpointId ||
+    !context.traceId
+  )
+    return undefined;
+
+  return { traceId: context.traceId, endpointId: context.endpointId };
 }
 
 export function recordUsage(
   accountId: string,
   usage: MeterUsage,
   source?: UsageSource,
+  contributors?: UsageTrace[],
 ): void {
+  const current =
+    contributors === undefined ? usageTrace(accountId) : undefined;
+  const traces = contributors ?? (current ? [current] : []);
+  const contribution =
+    source && traces.length ? { traces: traces, usage: usage } : undefined;
   const sources =
     pendingUsage.get(accountId) ?? new Map<string, SourcedUsage>();
   pendingUsage.set(accountId, sources);
@@ -161,14 +182,30 @@ export function recordUsage(
   ]);
   const pending = sources.get(key);
   if (pending) {
+    if (pending.source && contribution)
+      (pending.source.contributions ??= []).push(contribution);
     for (const field of Object.keys(usage) as (keyof MeterUsage)[]) {
       pending.usage[field] = (pending.usage[field] ?? 0) + (usage[field] ?? 0);
     }
   } else {
     sources.set(key, {
       usage: { ...usage },
-      ...(source ? { source: source } : {}),
+      ...(source
+        ? {
+            source: contribution
+              ? { ...source, contributions: [contribution] }
+              : source,
+          }
+        : {}),
     });
+  }
+  if (contribution) {
+    const count = (pendingTraceCounts.get(accountId) ?? 0) + traces.length;
+    pendingTraceCounts.set(accountId, count);
+    if (count >= 200) {
+      waitUntil(queueAccountWrite(accountId, true));
+      pendingUsage.set(accountId, new Map());
+    }
   }
   if (scheduledFlush) return;
   const flushed = Promise.withResolvers<void>();
@@ -183,6 +220,7 @@ export function resetPlanLimitsForTests(): void {
   windows.clear();
   budgets.clear();
   pendingUsage.clear();
+  pendingTraceCounts.clear();
   if (scheduledFlush) {
     clearTimeout(scheduledFlush.timer);
     scheduledFlush.settle(Promise.resolve());
@@ -275,11 +313,19 @@ function currentWindow(
 // One account's sources share its usage rows in Convex, so they go in one write and its writes
 // go one after another. A write takes what is waiting when its turn comes, so a slow Convex
 // gets bigger writes, not more.
-function queueAccountWrite(accountId: string): Promise<void> {
+function takeUsage(accountId: string): SourcedUsage[] {
+  const entries = Array.from(pendingUsage.get(accountId)?.values() ?? []);
+  pendingUsage.delete(accountId);
+  pendingTraceCounts.delete(accountId);
+
+  return entries;
+}
+
+function queueAccountWrite(accountId: string, snapshot = false): Promise<void> {
+  const batch = snapshot ? takeUsage(accountId) : undefined;
   const written = (accountWrites.get(accountId) ?? Promise.resolve())
     .then(async (): Promise<void> => {
-      const [first, ...others] = pendingUsage.get(accountId)?.values() ?? [];
-      pendingUsage.delete(accountId);
+      const [first, ...others] = batch ?? takeUsage(accountId);
       if (!first) return;
       await getStorage().budgets.record(
         accountId,

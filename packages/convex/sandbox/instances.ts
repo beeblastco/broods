@@ -522,7 +522,10 @@ async function billRefresh(
 
 function sandboxOrigin(
   ctx: MutationCtx,
-  instance: Pick<Doc<"sandboxInstances">, "agentId" | "sandboxConfigId">,
+  instance: Pick<
+    Doc<"sandboxInstances">,
+    "agentId" | "sandboxConfigId" | "ephemeral" | "stageId" | "createdByTraceId"
+  >,
 ): UsageOrigin {
   const agent =
     instance.agentId === undefined
@@ -531,6 +534,14 @@ function sandboxOrigin(
 
   return {
     ...(agent ? { agent: agent } : {}),
+    ...(instance.ephemeral && instance.stageId && instance.createdByTraceId
+      ? {
+          trace: {
+            stageId: instance.stageId,
+            traceId: instance.createdByTraceId,
+          },
+        }
+      : {}),
     ...(instance.sandboxConfigId
       ? { service: { kind: "sandbox", id: instance.sandboxConfigId } }
       : {}),

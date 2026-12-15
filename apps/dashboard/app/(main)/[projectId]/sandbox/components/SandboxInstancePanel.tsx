@@ -16,7 +16,11 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { toErrorMessage } from "@/app/lib/errors";
-import { formatDateTime, formatTime } from "@/app/lib/formatTime";
+import {
+  formatDateTime,
+  formatDuration,
+  formatTime,
+} from "@/app/lib/formatTime";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { SNAPSHOT_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
@@ -29,7 +33,6 @@ import type { DockSessionKind } from "./dockSessions";
 import { controllable, dashboardHref, TraceLink } from "./sandboxFormat";
 import { sandboxLogId } from "./SandboxLogTail";
 
-const ACTIVITY_PREVIEW = 5;
 const ACTIVITY_LIMIT = 50;
 
 // Core records itself as "service"; readers know it as the runtime.
@@ -239,7 +242,6 @@ function ActivityTable({
   projectId: Id<"projects">;
   stage: string | null;
 }): React.JSX.Element {
-  const [expanded, setExpanded] = useState(false);
   if (events === undefined || events.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
@@ -247,12 +249,15 @@ function ActivityTable({
       </p>
     );
   }
-  const shown = expanded ? events : events.slice(0, ACTIVITY_PREVIEW);
 
   return (
-    <>
+    <section
+      aria-label="Activity"
+      tabIndex={0}
+      className="max-h-64 overflow-auto"
+    >
       <DataTable className="table-fixed">
-        <DataTableHeader className="static bg-transparent">
+        <DataTableHeader>
           <tr>
             <DataTableHead className="w-20">Time</DataTableHead>
             <DataTableHead className="w-24">Event</DataTableHead>
@@ -261,8 +266,16 @@ function ActivityTable({
           </tr>
         </DataTableHeader>
         <DataTableBody>
-          {shown.map((event) => {
-            const detail = auditDetail(event);
+          {events.map((event) => {
+            const detail = [
+              auditDetail(event),
+              event.durationMs !== undefined
+                ? formatDuration(event.durationMs)
+                : null,
+              event.truncated ? "Output truncated" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
 
             return (
               <DataTableRow key={event._id}>
@@ -302,18 +315,7 @@ function ActivityTable({
           })}
         </DataTableBody>
       </DataTable>
-      {!expanded && events.length > ACTIVITY_PREVIEW && (
-        <Button
-          variant="ghost"
-          size="xs"
-          tone="muted"
-          className="mt-1 cursor-pointer"
-          onClick={() => setExpanded(true)}
-        >
-          Show all
-        </Button>
-      )}
-    </>
+    </section>
   );
 }
 

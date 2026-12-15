@@ -19,7 +19,8 @@ import {
 import { logWarn } from "../../shared/log.ts";
 import { getS3ObjectUrl } from "../../shared/s3.ts";
 import { FrameQueue, toolBundlesBucket, type RunnerFrame } from "../frames.ts";
-import { recordUsage } from "../plan-limits.ts";
+import type { UsageTrace } from "../../shared/storage.ts";
+import { recordUsage, usageTrace } from "../plan-limits.ts";
 
 /** Placeholder origin the SDK transport points at; never dialed. */
 export const HOSTED_MCP_URL = "http://mcp-hosted.internal/mcp";
@@ -100,6 +101,7 @@ export interface CollectedBatch {
 }
 
 interface PendingCall {
+  trace: UsageTrace | undefined;
   request: HostedMcpRequest;
   abortSignal: AbortSignal;
   onCpuUsec: ((cpuUsec: number) => void) | undefined;
@@ -112,6 +114,7 @@ interface OpenBatch {
   tenantId: string;
   agentId: string | undefined;
   calls: PendingCall[];
+  contributors?: UsageTrace[];
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -360,6 +363,7 @@ function enqueueCall(
     batch = opened;
   }
   batch.calls.push({
+    trace: usageTrace(record.accountId),
     request: request,
     abortSignal: abortSignal,
     onCpuUsec: onCpuUsec,
@@ -416,6 +420,11 @@ function flushBatch(key: string, batch: OpenBatch): void {
     id: id,
     mcpRequest: call.request,
   }));
+  const traces = new Map<string, UsageTrace>();
+  for (const { call } of live) {
+    if (call.trace) traces.set(call.trace.traceId, call.trace);
+  }
+  batch.contributors = [...traces.values()];
   const send = sendOverride ?? sendBatch;
   void send(batch, requests, controller.signal).then(
     (result) => {
@@ -459,7 +468,11 @@ function hostedMcpTenantId(
 }
 
 async function runBatch(
-  { record, agentId }: Pick<OpenBatch, "record" | "agentId">,
+  {
+    record,
+    agentId,
+    contributors,
+  }: Pick<OpenBatch, "record" | "agentId" | "contributors">,
   requests: HostedMcpBatchRequest[],
   drain: BatchDrain,
 ): Promise<HostedMcpBatchResult> {
@@ -506,13 +519,14 @@ async function runBatch(
           mcpServerId: record.serverId,
           ...(agentId === undefined ? {} : { agentId: agentId }),
         },
+        contributors ?? [],
       );
     }
   }
 }
 
 async function sendBatch(
-  batch: Pick<OpenBatch, "record" | "tenantId" | "agentId">,
+  batch: Pick<OpenBatch, "record" | "tenantId" | "agentId" | "contributors">,
   requests: HostedMcpBatchRequest[],
   abortSignal: AbortSignal,
 ): Promise<HostedMcpBatchResult> {

@@ -324,7 +324,13 @@ interface MachineKeyStore {
   } | null>;
 }
 
+export interface UsageTrace {
+  traceId: string;
+  endpointId: string;
+}
+
 export interface UsageSource {
+  contributions?: Array<{ traces: UsageTrace[]; usage: MeterUsage }>;
   projectId?: string;
   agentId?: string;
   workspaceId?: string;

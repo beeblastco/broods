@@ -423,7 +423,13 @@ function CronPanel({
       ) : (
         <>
           <RunHistogram runs={runs} now={now} />
-          <RunsTable projectId={projectId} runs={runs} />
+          <section
+            aria-label="Runs"
+            tabIndex={0}
+            className="max-h-64 overflow-auto"
+          >
+            <RunsTable projectId={projectId} runs={runs} />
+          </section>
         </>
       )}
 
@@ -494,7 +500,7 @@ function RunsTable({
 
   return (
     <DataTable>
-      <DataTableHeader className="static bg-transparent">
+      <DataTableHeader>
         <tr>
           <DataTableHead>Started</DataTableHead>
           <DataTableHead>Status</DataTableHead>

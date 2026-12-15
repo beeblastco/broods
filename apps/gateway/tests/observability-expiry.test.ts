@@ -96,7 +96,7 @@ test("an observability socket closes at its stage ticket's expiry and reads noth
     expect(await ownReply).toMatchObject({
       type: "backfill",
       stream: "traces",
-      entries: [{ traceId: OWN_TRACE_ID }],
+      entries: [{ traceId: OWN_TRACE_ID, startTimeMs: OLD_TRACE_MS }],
     });
     const otherReply = nextMessage(socket);
     socket.send(
@@ -106,7 +106,7 @@ test("an observability socket closes at its stage ticket's expiry and reads noth
       type: "backfill",
       stream: "traces",
       entries: [],
-      error: "Trace not found in this stage. Traces are kept 30 days",
+      error: "Trace not found in this stage. Traces are kept 90 days",
     });
     expect(traceRequests).toBe(2);
 
@@ -279,6 +279,8 @@ function openedSocket(socket: WebSocket): Promise<void> {
   });
 }
 
+const OLD_TRACE_MS = Math.floor(Date.now() / 1000) * 1000 - 89 * 86400000;
+
 function tracePayload(traceId: string, ticket: StageSessionTicket): object {
   return {
     batches: [
@@ -290,7 +292,7 @@ function tracePayload(traceId: string, ticket: StageSessionTicket): object {
                 traceId: traceId,
                 spanId: "00f067aa0ba902b7",
                 name: "agent.task",
-                startTimeUnixNano: String(Date.now() * 1_000_000),
+                startTimeUnixNano: String(BigInt(OLD_TRACE_MS) * 1000000n),
                 attributes: [
                   {
                     key: "account_id",

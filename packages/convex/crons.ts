@@ -103,6 +103,12 @@ crons.interval(
   {},
 );
 crons.interval(
+  "prune resource contributions",
+  { hours: 1 },
+  internal.account.budget.pruneContributions,
+  {},
+);
+crons.interval(
   "prune usage source days",
   { hours: 24 },
   internal.account.budget.pruneSourceDays,
