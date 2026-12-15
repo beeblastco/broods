@@ -107,7 +107,7 @@ export function SandboxDock({
           className="flex h-8 shrink-0 flex-row-reverse items-center border-b border-border bg-card @xl/dock:h-auto @xl/dock:w-56 @xl/dock:flex-col @xl/dock:items-stretch @xl/dock:border-b-0 @xl/dock:border-l"
         >
           <div className="flex h-8 shrink-0 items-center @xl/dock:border-b @xl/dock:border-border @xl/dock:pl-2">
-            <span className="hidden flex-1 text-xs font-medium @xl/dock:block">
+            <span className="hidden flex-1 text-sm font-medium @xl/dock:block">
               Sessions
             </span>
             <ShortcutKeys id="sandbox.terminal" bordered />
@@ -129,7 +129,7 @@ export function SandboxDock({
                 className="contents @xl/dock:flex @xl/dock:flex-col"
               >
                 <div className="flex shrink-0 items-center pl-2">
-                  <span className="max-w-40 min-w-0 flex-1 truncate text-xs font-medium">
+                  <span className="max-w-40 min-w-0 flex-1 truncate text-sm font-medium">
                     {instance.name}
                   </span>
                   {LIVE_TERMINAL_SANDBOX_PROVIDERS.has(instance.provider) &&
@@ -254,7 +254,7 @@ function CommandRunner({
           </Button>
         )}
       </div>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         {runnable
           ? "Runs in the reserved sandbox with a 30s timeout and 64 KiB output cap."
           : "This instance cannot run commands from the dashboard in its current state."}
@@ -262,9 +262,9 @@ function CommandRunner({
       {entries.map((entry) => (
         <div
           key={entry.id}
-          className="rounded-lg border border-border bg-terminal-background p-3 text-xs text-terminal-foreground"
+          className="rounded-lg border border-border bg-terminal-background p-3 text-sm text-terminal-foreground"
         >
-          <div className="mb-2 flex items-center justify-between gap-3 text-2xs text-terminal-muted">
+          <div className="mb-2 flex items-center justify-between gap-3 text-xs text-terminal-muted">
             <code className="min-w-0 flex-1 truncate">$ {entry.command}</code>
             {entry.result && (
               <span
@@ -296,7 +296,7 @@ function CommandRunner({
                 </pre>
               )}
               {entry.result?.truncated && (
-                <p className="mt-2 text-2xs text-terminal-warning">
+                <p className="mt-2 text-xs text-terminal-warning">
                   Output truncated.
                 </p>
               )}
@@ -350,14 +350,14 @@ function SessionBody({
             )}
           />
         ) : (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             This sandbox has no log stream.
           </p>
         )
       ) : controllable(instance) ? (
         <CommandRunner instance={instance} runnable={isRunnable(instance)} />
       ) : (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           This instance cannot run commands from the dashboard.
         </p>
       )}

@@ -11,6 +11,7 @@ import {
 } from "@/app/components/DataTable";
 import { DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
+import { lazyComponent } from "@/app/components/LazyComponent";
 import { LoadMore } from "@/app/components/LoadMore";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
@@ -21,12 +22,15 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/app/components/ui/resizable";
+import { Button } from "@/app/components/ui/button";
 import { Switch } from "@/app/components/ui/switch";
 import { SUSPEND_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { Who } from "@/app/components/Who";
+import { useEverTrue } from "@/app/hooks/useEverTrue";
 import { useListState } from "@/app/hooks/useListState";
 import { useNow } from "@/app/hooks/useNow";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { chunk } from "@/app/lib/chunk";
 import { toErrorMessage } from "@/app/lib/errors";
 import {
   MACHINE_STATE_LABEL,
@@ -40,9 +44,11 @@ import { parseAsId } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useAction } from "convex/react";
+import { Plus } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AddSandboxDialog as AddSandboxDialogType } from "./AddSandboxDialog";
 import { MachinePanel } from "./MachinePanel";
 import {
   closeDockSession,
@@ -78,6 +84,23 @@ const DOCK_MIN_HEIGHT = 160;
 
 const ROW_ID = parseAsId<"machineConnections" | "sandboxInstances">();
 
+const NOT_STARTED = "not started";
+
+// Only wanted after a click, so the canvas's settings form stays out of the page's chunk.
+const AddSandboxDialog = lazyComponent(
+  chunk((): Promise<typeof AddSandboxDialogType> =>
+    import("./AddSandboxDialog").then((mod) => mod.AddSandboxDialog),
+  ),
+  (): null => null,
+);
+
+/** A sandbox drawn on the canvas, whether or not anything has run on it yet. */
+export interface ConfiguredSandbox {
+  id: string;
+  name: string;
+  provider: string;
+}
+
 type Instance = Doc<"sandboxInstances">;
 type Agent = Pick<Doc<"agents">, "_id" | "name">;
 type Field = (typeof QUERY_FIELDS)[number];
@@ -106,22 +129,38 @@ type TableRow =
       instance: Instance;
       status: string;
       agent: Agent | null;
+    }
+  | {
+      kind: "sandbox";
+      id: string;
+      sandbox: ConfiguredSandbox;
+      status: string;
+      agent: null;
     };
 
 const SORT_KEY: Record<Column, (row: TableRow) => SortKey> = {
-  name: (row) =>
-    row.kind === "machine" ? row.machine.name : row.instance.name,
+  name: (row) => rowName(row),
   status: (row) => row.status,
   provider: (row) => providerOf(row),
   size: (row) =>
     row.kind === "machine"
       ? (row.machine.specs?.memoryMb ?? null)
-      : row.instance.specs.memoryMb,
+      : row.kind === "instance"
+        ? row.instance.specs.memoryMb
+        : null,
   agent: (row) => row.agent?.name ?? null,
   lastUsed: (row) =>
-    row.kind === "machine" ? row.machine.lastSeenAt : row.instance.lastUsedAt,
+    row.kind === "machine"
+      ? row.machine.lastSeenAt
+      : row.kind === "instance"
+        ? row.instance.lastUsedAt
+        : null,
   created: (row) =>
-    row.kind === "machine" ? row.machine.connectedAt : row.instance.createdAt,
+    row.kind === "machine"
+      ? row.machine.connectedAt
+      : row.kind === "instance"
+        ? row.instance.createdAt
+        : null,
   running: (row) =>
     row.kind === "instance" && row.instance.status === "running" ? 1 : 0,
 };
@@ -129,6 +168,7 @@ const SORT_KEY: Record<Column, (row: TableRow) => SortKey> = {
 interface Props {
   instances: Instance[];
   machines: MachineConnection[];
+  configured: ConfiguredSandbox[];
   agents: Agent[];
   snapshots: Doc<"sandboxSnapshots">[];
   projectId: Id<"projects">;
@@ -138,6 +178,7 @@ interface Props {
 export function SandboxInstancesTable({
   instances,
   machines,
+  configured,
   agents,
   snapshots,
   projectId,
@@ -154,10 +195,12 @@ export function SandboxInstancesTable({
   const [rawDock, setDock] = useState<DockState | null>(null);
   const [dockHidden, setDockHidden] = useState(false);
   const dockOpener = useRef<HTMLElement | null>(null);
-  const select = (id: TableRow["id"]): void => {
+  const select = (id: Exclude<TableRow, { kind: "sandbox" }>["id"]): void => {
     void setSelectedId(selectedId === id ? null : id);
   };
   const [confirming, setConfirming] = useState<Instance | null>(null);
+  const [adding, setAdding] = useState(false);
+  const addWanted = useEverTrue(adding);
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -194,8 +237,17 @@ export function SandboxInstancesTable({
           ? (agentById.get(instance.agentId) ?? null)
           : null,
       })),
+      ...notStarted(configured, instances, machines).map(
+        (sandbox): TableRow => ({
+          kind: "sandbox",
+          id: sandbox.id,
+          sandbox: sandbox,
+          status: NOT_STARTED,
+          agent: null,
+        }),
+      ),
     ];
-  }, [machines, instances, agents, now]);
+  }, [machines, instances, configured, agents, now]);
   const list = useListState({
     rows: rows,
     fields: QUERY_FIELDS,
@@ -326,12 +378,34 @@ export function SandboxInstancesTable({
     void refreshVisible();
   }, [refreshKey, refreshVisible]);
 
-  if (instances.length === 0 && machines.length === 0) {
+  const addButton = canWrite && (
+    <Button
+      size="sm"
+      className="cursor-pointer"
+      onClick={() => setAdding(true)}
+    >
+      <Plus className="size-4" />
+      Add sandbox
+    </Button>
+  );
+  const addDialog = addWanted && adding && (
+    <AddSandboxDialog
+      projectId={projectId}
+      defaultName={freeName(configured)}
+      onClose={() => setAdding(false)}
+    />
+  );
+
+  if (rows.length === 0) {
     return (
-      <EmptyState
-        title="No running sandbox instances."
-        detail="Run an agent against a sandbox and it appears here. A computer running broods machine shows up here too."
-      />
+      <>
+        <EmptyState
+          title="No sandboxes yet."
+          detail="Add one here, or run an agent against a sandbox and it appears. A computer running broods machine shows up here too."
+          action={addButton}
+        />
+        {addDialog}
+      </>
     );
   }
 
@@ -351,6 +425,7 @@ export function SandboxInstancesTable({
             { label: "Agent", filter: filters.agent },
           ]}
         />
+        {addButton}
       </Toolbar>
 
       <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">
@@ -374,7 +449,7 @@ export function SandboxInstancesTable({
                   onClose={() => setSelectedId(null)}
                 />
               ) : (
-                selected && (
+                selected?.kind === "machine" && (
                   <MachinePanel
                     key={selected.id}
                     machine={selected.machine}
@@ -426,6 +501,8 @@ export function SandboxInstancesTable({
                       selected={selectedId === row.id}
                       onSelect={() => select(row.id)}
                     />
+                  ) : row.kind === "sandbox" ? (
+                    <NotStartedRow key={row.id} row={row} />
                   ) : (
                     <InstanceRow
                       key={row.id}
@@ -489,10 +566,12 @@ export function SandboxInstancesTable({
       </ResizablePanelGroup>
 
       {error && !confirming && (
-        <p role="alert" className="px-3 py-2 text-xs text-destructive">
+        <p role="alert" className="px-3 py-2 text-sm text-destructive">
           {error}
         </p>
       )}
+
+      {addDialog}
 
       {confirming && (
         <ConfirmDialog
@@ -550,7 +629,7 @@ function InstanceRow({
         </StatusWord>
         {instance.errorMessage && (
           <div
-            className="max-w-56 truncate text-2xs text-muted-foreground"
+            className="max-w-56 truncate text-xs text-muted-foreground"
             title={instance.errorMessage}
           >
             {instance.errorMessage}
@@ -669,6 +748,34 @@ function MachineRow({
   );
 }
 
+function NotStartedRow({
+  row,
+}: {
+  row: Extract<TableRow, { kind: "sandbox" }>;
+}): React.JSX.Element {
+  return (
+    <DataTableRow>
+      <DataTableCell className="max-w-56 truncate font-medium">
+        {row.sandbox.name}
+      </DataTableCell>
+      <DataTableCell>
+        <StatusWord tone="ended">{row.status}</StatusWord>
+      </DataTableCell>
+      <DataTableCell>{formatProvider(row.sandbox.provider)}</DataTableCell>
+      <DataTableCell muted>—</DataTableCell>
+      <DataTableCell muted>—</DataTableCell>
+      <DataTableCell muted>—</DataTableCell>
+      <DataTableCell muted>—</DataTableCell>
+      <DataTableCell align="right" muted>
+        —
+      </DataTableCell>
+      <DataTableCell align="right" muted>
+        —
+      </DataTableCell>
+    </DataTableRow>
+  );
+}
+
 function matchesField(row: TableRow, field: Field, value: string): boolean {
   if (field === "provider") return providerOf(row).toLowerCase() === value;
   if (field === "status") return row.status.toLowerCase() === value;
@@ -676,16 +783,51 @@ function matchesField(row: TableRow, field: Field, value: string): boolean {
   return row.agent?.name.toLowerCase() === value;
 }
 
+function freeName(configured: ConfiguredSandbox[]): string {
+  const taken = new Set(configured.map((sandbox) => sandbox.name));
+  let index = configured.length + 1;
+  while (taken.has(`Sandbox ${index}`)) index += 1;
+
+  return `Sandbox ${index}`;
+}
+
+// A connected computer already has its connection row; "not started" means no instance is listed.
+function notStarted(
+  configured: ConfiguredSandbox[],
+  instances: Instance[],
+  machines: MachineConnection[],
+): ConfiguredSandbox[] {
+  const started = new Set<string>(
+    instances.flatMap((instance) => instance.sandboxConfigId ?? []),
+  );
+  const connected = new Set(machines.map((machine) => machine.name));
+
+  return configured.filter(
+    (sandbox) =>
+      !started.has(sandbox.id) &&
+      !(sandbox.provider === "machine" && connected.has(sandbox.name)),
+  );
+}
+
 function providerOf(row: TableRow): string {
-  return row.kind === "machine"
-    ? formatProvider("machine")
-    : formatProvider(row.instance.provider);
+  if (row.kind === "machine") return formatProvider("machine");
+
+  return formatProvider(
+    row.kind === "instance" ? row.instance.provider : row.sandbox.provider,
+  );
+}
+
+function rowName(row: TableRow): string {
+  if (row.kind === "machine") return row.machine.name;
+
+  return row.kind === "instance" ? row.instance.name : row.sandbox.name;
 }
 
 function searchText(row: TableRow): string {
   if (row.kind === "machine") {
     return `${row.machine.name} ${row.machine.hostname ?? ""}`;
   }
+  if (row.kind === "sandbox") return row.sandbox.name;
   const instance = row.instance;
 
   return `${instance.name} ${instance.externalId} ${instance.conversationKey ?? ""} ${instance.lastUsedTraceId ?? ""}`;

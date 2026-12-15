@@ -105,20 +105,14 @@ export function ResourceConfigTab({
   );
 }
 
-export function SandboxResourceDetailsTab({
+/** The sandbox settings form: the canvas side panel and the Add sandbox dialog both render it. */
+export function SandboxConfigFields({
   data,
-  editName,
-  setEditName,
-  onSaveName,
   onUpdateNodeData,
   managedByCode = false,
 }: {
   data: BaseNodeData;
-  editName: string;
-  setEditName: (name: string) => void;
-  onSaveName: () => void;
   onUpdateNodeData: UpdateNodeData;
-  /** Code owns this row, so the canvas save discards config edits: show them read-only. */
   managedByCode?: boolean;
 }): React.JSX.Element {
   const config = parseOr(configObject, data.config, SANDBOX_DEFAULT_CONFIG);
@@ -168,6 +162,127 @@ export function SandboxResourceDetailsTab({
   }
 
   return (
+    <div className="flex flex-col gap-3">
+      <SectionHeader>Sandbox config</SectionHeader>
+      <SelectField
+        label="Provider"
+        locked={managedByCode}
+        value={provider}
+        onValueChange={setProvider}
+        options={SANDBOX_PROVIDER_OPTIONS}
+      />
+      {provider === "lambda" && (
+        <SelectField
+          label="Image"
+          locked={managedByCode}
+          value={typeof config.image === "string" ? config.image : "default"}
+          onValueChange={(image) =>
+            setConfig({
+              image: image === "default" ? undefined : image,
+              // Exclusive with an image: an ARN pin, or a fallback that could not boot it.
+              snapshot: undefined,
+              fallbackProvider: undefined,
+            })
+          }
+          options={[
+            { value: "default", label: "Default" },
+            ...SANDBOX_IMAGES.map((image) => ({
+              value: image,
+              label: SANDBOX_IMAGE_LABEL[image],
+            })),
+          ]}
+        />
+      )}
+      {hasSnapshots && (
+        <SelectField
+          label="Snapshot"
+          locked={managedByCode}
+          value={snapshot ?? "none"}
+          onValueChange={(next) =>
+            setConfig({
+              snapshot: next === "none" ? undefined : next,
+              // A lambda snapshot boots its own image variant, so Image follows it.
+              ...(provider === "lambda" && next !== "none"
+                ? { image: snapshotImage(snapshots ?? [], next) }
+                : {}),
+            })
+          }
+          options={snapshotChoices}
+        />
+      )}
+      <SelectField
+        label="Permission mode"
+        locked={managedByCode}
+        value={
+          typeof config.permissionMode === "string"
+            ? config.permissionMode
+            : "ask"
+        }
+        onValueChange={(permissionMode) =>
+          setConfig({ permissionMode: permissionMode })
+        }
+        options={[
+          { value: "edit", label: "Edit" },
+          { value: "ask", label: "Ask" },
+          { value: "bypass", label: "Bypass" },
+        ]}
+      />
+      {machine ? (
+        <MachineConnectionStatus name={data.label} />
+      ) : (
+        <>
+          <ToggleRow
+            label="Internet"
+            description="Allow public network access from the sandbox."
+            locked={managedByCode}
+            checked={
+              network.mode === "allow-all" || network.mode === "restricted"
+            }
+            onCheckedChange={(internet) =>
+              setConfig({
+                network: {
+                  ...network,
+                  mode: internet
+                    ? network.mode === "restricted"
+                      ? "restricted"
+                      : "allow-all"
+                    : "deny-all",
+                },
+              })
+            }
+          />
+          <ToggleRow
+            label="Persistent"
+            description="Reserve a long-lived sandbox per workspace namespace."
+            locked={managedByCode}
+            checked={config.persistent === true}
+            onCheckedChange={(persistent) =>
+              setConfig({ persistent: persistent ? true : undefined })
+            }
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function SandboxResourceDetailsTab({
+  data,
+  editName,
+  setEditName,
+  onSaveName,
+  onUpdateNodeData,
+  managedByCode = false,
+}: {
+  data: BaseNodeData;
+  editName: string;
+  setEditName: (name: string) => void;
+  onSaveName: () => void;
+  onUpdateNodeData: UpdateNodeData;
+  /** Code owns this row, so the canvas save discards config edits: show them read-only. */
+  managedByCode?: boolean;
+}): React.JSX.Element {
+  return (
     <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       <ResourceNameFields
         editName={editName}
@@ -184,107 +299,11 @@ export function SandboxResourceDetailsTab({
 
       <Separator />
 
-      <div className="flex flex-col gap-3">
-        <SectionHeader>Sandbox config</SectionHeader>
-        <SelectField
-          label="Provider"
-          locked={managedByCode}
-          value={provider}
-          onValueChange={setProvider}
-          options={SANDBOX_PROVIDER_OPTIONS}
-        />
-        {provider === "lambda" && (
-          <SelectField
-            label="Image"
-            locked={managedByCode}
-            value={typeof config.image === "string" ? config.image : "default"}
-            onValueChange={(image) =>
-              setConfig({
-                image: image === "default" ? undefined : image,
-                // Exclusive with an image: an ARN pin, or a fallback that could not boot it.
-                snapshot: undefined,
-                fallbackProvider: undefined,
-              })
-            }
-            options={[
-              { value: "default", label: "Default" },
-              ...SANDBOX_IMAGES.map((image) => ({
-                value: image,
-                label: SANDBOX_IMAGE_LABEL[image],
-              })),
-            ]}
-          />
-        )}
-        {hasSnapshots && (
-          <SelectField
-            label="Snapshot"
-            locked={managedByCode}
-            value={snapshot ?? "none"}
-            onValueChange={(next) =>
-              setConfig({
-                snapshot: next === "none" ? undefined : next,
-                // A lambda snapshot boots its own image variant, so Image follows it.
-                ...(provider === "lambda" && next !== "none"
-                  ? { image: snapshotImage(snapshots ?? [], next) }
-                  : {}),
-              })
-            }
-            options={snapshotChoices}
-          />
-        )}
-        <SelectField
-          label="Permission mode"
-          locked={managedByCode}
-          value={
-            typeof config.permissionMode === "string"
-              ? config.permissionMode
-              : "ask"
-          }
-          onValueChange={(permissionMode) =>
-            setConfig({ permissionMode: permissionMode })
-          }
-          options={[
-            { value: "edit", label: "Edit" },
-            { value: "ask", label: "Ask" },
-            { value: "bypass", label: "Bypass" },
-          ]}
-        />
-        {machine ? (
-          <MachineConnectionStatus name={data.label} />
-        ) : (
-          <>
-            <ToggleRow
-              label="Internet"
-              description="Allow public network access from the sandbox."
-              locked={managedByCode}
-              checked={
-                network.mode === "allow-all" || network.mode === "restricted"
-              }
-              onCheckedChange={(internet) =>
-                setConfig({
-                  network: {
-                    ...network,
-                    mode: internet
-                      ? network.mode === "restricted"
-                        ? "restricted"
-                        : "allow-all"
-                      : "deny-all",
-                  },
-                })
-              }
-            />
-            <ToggleRow
-              label="Persistent"
-              description="Reserve a long-lived sandbox per workspace namespace."
-              locked={managedByCode}
-              checked={config.persistent === true}
-              onCheckedChange={(persistent) =>
-                setConfig({ persistent: persistent ? true : undefined })
-              }
-            />
-          </>
-        )}
-      </div>
+      <SandboxConfigFields
+        data={data}
+        onUpdateNodeData={onUpdateNodeData}
+        managedByCode={managedByCode}
+      />
     </div>
   );
 }
@@ -366,7 +385,7 @@ export function WorkspaceResourceDetailsTab({
             onUpdateNodeData({ mountName: mountName || undefined })
           }
         />
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           The graph writes this node into `config.workspaces[]` for each
           connected agent.
         </p>
@@ -377,7 +396,7 @@ export function WorkspaceResourceDetailsTab({
       <div className="flex flex-col gap-3">
         <SectionHeader>Workspace config</SectionHeader>
         <div className="flex items-center justify-between gap-3">
-          <span className="text-xs font-medium text-foreground">Storage</span>
+          <span className="text-sm font-medium text-foreground">Storage</span>
           <Select items={{ s3: "S3-compatible" }} value="s3" disabled>
             <SelectTrigger size="sm" className="w-52 cursor-not-allowed">
               <SelectValue />
@@ -435,7 +454,7 @@ export function WorkspaceResourceDetailsTab({
             />
             {auth.type === "r2" ? (
               // No R2 editor yet: show it, and never let the select rewrite it.
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 Auth: Cloudflare R2 keys {String(auth.accessKeyId)} and{" "}
                 {String(auth.secretAccessKey)}. Edit them in code or the API.
               </p>
@@ -506,7 +525,7 @@ export function WorkspaceResourceDetailsTab({
         />
         {isolation === "conversation" && (
           <ExpandBlock>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Every channel attached to this workspace must set `partition`. A
               `conversation` scope mounts a private child folder per thread,
               issue, or PR; a `shared` scope mounts the workspace root.
@@ -514,7 +533,7 @@ export function WorkspaceResourceDetailsTab({
           </ExpandBlock>
         )}
         {disabledFeatures.length > 0 && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             {disabledFeatures.map((feature) => feature.label).join(" and ")}{" "}
             {disabledFeatures.length > 1 ? "are" : "is"} switched off in code
             for this workspace. {disabledFeatures.length > 1 ? "Both" : "It"}{" "}
@@ -559,7 +578,7 @@ function StorageTrustFields({
     <div className="flex flex-col gap-2">
       {staleExternalId && (
         <div className="flex items-center justify-between gap-3">
-          <p className="text-xs text-warning">
+          <p className="text-sm text-warning">
             This workspace sets its own external id, which is no longer
             accepted.{" "}
             {disabled
@@ -579,10 +598,10 @@ function StorageTrustFields({
         </div>
       )}
       {trust === undefined && (
-        <p className="text-xs text-muted-foreground">Loading external id…</p>
+        <p className="text-sm text-muted-foreground">Loading external id…</p>
       )}
       {trust === null && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           The external id could not be loaded.
         </p>
       )}
@@ -594,7 +613,7 @@ function StorageTrustFields({
           )}
           {trust.trustPolicy && (
             <div className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">
+              <span className="text-sm font-medium text-muted-foreground">
                 Role trust policy
               </span>
               <CopyTextarea
@@ -604,7 +623,7 @@ function StorageTrustFields({
               />
             </div>
           )}
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Broods sends this id every time it assumes your role and assigns it
             per account, so no other Broods account can use the role.
           </p>
@@ -623,9 +642,9 @@ function TrustValue({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      <span className="text-sm font-medium text-muted-foreground">{label}</span>
       <CopyRow value={value} className="flex px-2 py-1">
-        <code className="truncate font-mono text-xs text-foreground">
+        <code className="truncate font-mono text-mono text-foreground">
           {value}
         </code>
       </CopyRow>
@@ -646,7 +665,7 @@ function MachineConnectionStatus({
   return (
     <div className="flex flex-col gap-2">
       {state && (
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-2 text-sm">
           <StatusDot tone={MACHINE_TONE[state]} />
           <span className="text-foreground">{MACHINE_STATE_LABEL[state]}</span>
           {connection?.hostname && (
@@ -654,10 +673,10 @@ function MachineConnectionStatus({
           )}
         </div>
       )}
-      <code className="rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-xs text-foreground">
+      <code className="rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-mono text-foreground">
         {machineStartCommand(name, connection)}
       </code>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         {isRegisteredMachine(connection)
           ? "Run it on that computer if its service stopped; broods machine status there shows more."
           : "Run it on that computer."}{" "}
@@ -747,7 +766,7 @@ function SelectField({
       locked={locked}
       className="flex items-center justify-between gap-3"
     >
-      <span className="flex items-center gap-1 text-xs font-medium text-foreground">
+      <span className="flex items-center gap-1 text-sm font-medium text-foreground">
         {label}
         {locked && <CodeSetLock />}
       </span>
@@ -794,7 +813,7 @@ function TextField({
 }): React.JSX.Element {
   return (
     <CodeSetRow locked={locked} className="flex flex-col gap-1">
-      <label className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+      <label className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
         {label}
         {locked && <CodeSetLock />}
       </label>

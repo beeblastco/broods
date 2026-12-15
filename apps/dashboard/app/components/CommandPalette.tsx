@@ -76,7 +76,7 @@ export function CommandPalette({
         className="flex h-6.5 shrink-0 cursor-pointer items-center gap-2 rounded-md border border-border bg-card px-2 text-muted-foreground transition-colors hover:text-foreground lg:w-56"
       >
         <Search className="size-3.5" />
-        <span className="hidden text-xs lg:inline">Search</span>
+        <span className="hidden text-sm lg:inline">Search</span>
         <ShortcutKeys id="search.open" className="ml-auto hidden lg:flex" />
       </button>
 

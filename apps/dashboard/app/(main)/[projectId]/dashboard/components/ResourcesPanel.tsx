@@ -120,11 +120,11 @@ export function ResourcesPanel({
   const [pins, setPins] = useQueryStates(RESOURCE_VIEW);
 
   if (usage === undefined) {
-    return <p className="p-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="p-6 text-sm text-muted-foreground">Loading…</p>;
   }
   if (usage === null) {
     return (
-      <p className="p-6 text-xs text-muted-foreground">
+      <p className="p-6 text-sm text-muted-foreground">
         No usage to show for this project.
       </p>
     );
@@ -215,8 +215,8 @@ export function ResourcesView({
       <main className="grid min-w-0 content-start gap-4 px-6 pt-5 pb-8">
         <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div className="flex items-baseline gap-2">
-            <h2 className="text-sm font-semibold">Resources</h2>
-            <span className="text-xs text-muted-foreground">
+            <h2 className="text-base font-semibold">Resources</h2>
+            <span className="text-sm text-muted-foreground">
               {monthLabel(days.month)} · resets {billingReset(days.month)}
               {usage.trackedFrom !== null &&
                 usage.trackedFrom > usage.from &&
@@ -245,7 +245,7 @@ export function ResourcesView({
           {agents.map((item) => (
             <li
               key={item.id}
-              className="flex items-center gap-1.5 text-2xs text-muted-foreground"
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
             >
               <span
                 className={cn("size-2 rounded-sm", view.toneOf(item.id).tone)}
@@ -305,8 +305,8 @@ function DayStrip({
 
   return (
     <div className="grid gap-1.5">
-      <div className="flex items-baseline justify-between gap-4 text-2xs text-muted-foreground">
-        <span className="flex items-center gap-2 text-xs font-medium text-foreground">
+      <div className="flex items-baseline justify-between gap-4 text-xs text-muted-foreground">
+        <span className="flex items-center gap-2 text-sm font-medium text-foreground">
           <span className={cn("size-2 rounded-sm", info.tone)} />
           {info.label} per day
         </span>
@@ -379,7 +379,7 @@ function DayStrip({
           );
         })}
       </fieldset>
-      <div className="flex justify-between font-mono text-2xs text-muted-foreground">
+      <div className="flex justify-between font-mono text-xs text-muted-foreground">
         <span>{label(0)}</span>
         <span>{label(Math.floor(view.days.dayCount / 2))}</span>
         <span>{label(view.days.dayCount - 1)}</span>
@@ -424,20 +424,20 @@ function Region({
               type="button"
               aria-pressed={selected}
               onClick={onSelect}
-              className="flex min-w-0 cursor-pointer items-center gap-2 text-xs font-medium text-muted-foreground transition-colors duration-fast ease-snappy hover:text-foreground aria-pressed:text-foreground"
+              className="flex min-w-0 cursor-pointer items-center gap-2 text-sm font-medium text-muted-foreground transition-colors duration-fast ease-snappy hover:text-foreground aria-pressed:text-foreground"
             >
               <span className={cn("size-2 shrink-0 rounded-sm", info.tone)} />
               <span className="truncate">{info.label}</span>
             </button>
             {info.scope && (
-              <span className="hidden shrink-0 text-2xs text-muted-foreground @sm:inline">
+              <span className="hidden shrink-0 text-xs text-muted-foreground @sm:inline">
                 {info.scope}
               </span>
             )}
             <HelpMark text={info.help} />
           </span>
-          <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-            <span className="text-xs font-medium text-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            <span className="text-sm font-medium text-foreground">
               {formatAmount(total, info.unit)}
             </span>
             {limit && (
@@ -473,7 +473,7 @@ function Region({
         onPointerLeave={() => setReadout(null)}
       >
         {tiles.length === 0 ? (
-          <p className="p-3 text-xs text-muted-foreground">
+          <p className="p-3 text-sm text-muted-foreground">
             {filtered && info.id === "storage"
               ? "Measured per workspace, not per agent."
               : "Nothing metered in this period."}
@@ -493,7 +493,7 @@ function Region({
           ))
         )}
       </div>
-      <p className="h-4 truncate text-2xs text-muted-foreground tabular-nums">
+      <p className="h-4 truncate text-xs text-muted-foreground tabular-nums">
         {readout ?? (
           <RegionFact
             info={info}
@@ -675,7 +675,7 @@ function ServiceTile({
               {shared &&
                 leaf.box.w * layout.unitPx > 56 &&
                 leaf.box.h * layout.unitPx > 64 && (
-                  <span className="absolute bottom-1 left-1.5 truncate text-2xs text-muted-foreground">
+                  <span className="absolute bottom-1 left-1.5 truncate text-xs text-muted-foreground">
                     {leaf.agentName}
                   </span>
                 )}
@@ -684,8 +684,8 @@ function ServiceTile({
         })}
         {roomy && (
           <span className="pointer-events-none absolute top-0 left-0 grid max-w-full p-1.5">
-            <span className="truncate text-xs font-medium">{tile.name}</span>
-            <span className="truncate text-2xs text-muted-foreground tabular-nums">
+            <span className="truncate text-sm font-medium">{tile.name}</span>
+            <span className="truncate text-xs text-muted-foreground tabular-nums">
               {formatAmount(tile.amount, info.unit)}
               {shared && " · shared"}
             </span>

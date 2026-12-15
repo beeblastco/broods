@@ -47,7 +47,7 @@ export function CopilotPlanCard({
             </span>
           </div>
           {action.type === "blocked" && (
-            <p className="ml-5 text-xs text-warning">{action.reason}</p>
+            <p className="ml-5 text-sm text-warning">{action.reason}</p>
           )}
         </div>
       ))}
@@ -55,7 +55,7 @@ export function CopilotPlanCard({
         <p
           data-apply-status={proposal.apply.phase}
           className={cn(
-            "text-xs",
+            "text-sm",
             proposal.apply.phase === "failed"
               ? "text-destructive"
               : "text-muted-foreground",

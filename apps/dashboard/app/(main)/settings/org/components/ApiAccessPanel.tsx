@@ -202,7 +202,7 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
   useShortcut("table.create", () => canWrite && account && setCreating(true));
 
   if (account === undefined || listed === undefined) {
-    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
   }
   if (listed === null) {
     return (
@@ -399,7 +399,7 @@ function AccessCell({
               <button
                 type="button"
                 aria-label={`Not saved: ${error}`}
-                className="cursor-help text-2xs text-destructive"
+                className="cursor-help text-xs text-destructive"
               />
             }
           >
@@ -780,7 +780,7 @@ function KeyDialog({
                       setPreset(value === "full" ? "full" : "read")
                     }
                   />
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-sm text-muted-foreground">
                     {preset === "full"
                       ? `Every config area. Sandboxes: ${SANDBOX_WRITE_WARNING.toLowerCase()}`
                       : "Narrow it per config area in the panel."}
@@ -789,7 +789,7 @@ function KeyDialog({
               </>
             )}
             {error && (
-              <p role="alert" className="text-xs text-destructive">
+              <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
             )}
@@ -856,7 +856,7 @@ function ProvisionAccount({
         }
       />
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
@@ -885,7 +885,7 @@ function RevealKey({
 
 function Saved(): React.JSX.Element {
   return (
-    <span className="flex items-center gap-1 text-2xs text-muted-foreground">
+    <span className="flex items-center gap-1 text-xs text-muted-foreground">
       <Check className="size-3 text-success" />
       Saved
     </span>
@@ -1013,13 +1013,13 @@ function ScopedKeyPanel({
     >
       <DetailRows rows={facts} />
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-xs font-medium">API access</h4>
+        <h4 className="text-sm font-medium">API access</h4>
         <div className="flex items-center gap-2">
           {saved === "access" && <Saved />}
           {canWrite ? (
@@ -1034,7 +1034,7 @@ function ScopedKeyPanel({
               }
             />
           ) : (
-            <span className="text-xs text-muted-foreground">
+            <span className="text-sm text-muted-foreground">
               {PRESET_WORDS[presetOf(orgKey)]}
             </span>
           )}
@@ -1053,7 +1053,7 @@ function ScopedKeyPanel({
               <DataTableCell muted={levels[area] === "none"}>
                 {AREA_LABELS[area]}
                 {area === "sandboxes" && levels[area] === "write" && (
-                  <p className="text-2xs text-warning">
+                  <p className="text-xs text-warning">
                     {SANDBOX_WRITE_WARNING}
                   </p>
                 )}
@@ -1076,7 +1076,7 @@ function ScopedKeyPanel({
           ))}
         </DataTableBody>
       </DataTable>
-      <p className="mt-1.5 text-xs text-muted-foreground">
+      <p className="mt-1.5 text-sm text-muted-foreground">
         A scoped key never runs agents or manages roles.
       </p>
 

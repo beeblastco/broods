@@ -264,7 +264,7 @@ export function MonitoringPanel({
         </Button>
       )}
       {error && history === "failed" && entries.length > 0 && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
@@ -277,7 +277,7 @@ export function MonitoringPanel({
               key={entryKey(selected)}
               title={selectedSummary}
               meta={
-                <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
+                <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
                   <span>{sourceLabel(selected)}</span>
                   <StatusDot
                     tone={LEVEL_TONE[selected.level]}
@@ -305,7 +305,7 @@ export function MonitoringPanel({
           )
         }
       >
-        <table className="w-full table-fixed text-xs">
+        <table className="w-full table-fixed text-sm">
           <colgroup>
             <col className="w-40" />
             <col className="w-19" />
@@ -340,7 +340,7 @@ export function MonitoringPanel({
               <tr>
                 <td
                   colSpan={4}
-                  className="h-32 text-center text-xs text-muted-foreground"
+                  className="h-32 text-center text-sm text-muted-foreground"
                 >
                   {entries.length === 0 || end.shownHistory === "loading"
                     ? emptyStreamMessage(end.shownHistory, error, "logs")

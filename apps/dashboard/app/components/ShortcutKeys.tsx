@@ -46,8 +46,8 @@ export function ShortcutKeys({
             className={cn(
               "flex items-center justify-center font-sans",
               bordered
-                ? "rounded-sm border border-border px-1 text-xs text-foreground/80"
-                : "min-w-4 text-xs text-muted-foreground",
+                ? "rounded-sm border border-border px-1 text-sm text-foreground/80"
+                : "min-w-4 text-sm text-muted-foreground",
             )}
           >
             {glyph ? <glyph.icon className="size-3" /> : token}

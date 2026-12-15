@@ -29,7 +29,7 @@ export function SkillConfigTab({
   if (!agentConfig) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Wire this skill to an agent to edit its configuration.
         </p>
       </div>

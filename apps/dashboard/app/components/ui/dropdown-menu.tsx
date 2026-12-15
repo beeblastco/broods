@@ -243,7 +243,7 @@ function DropdownMenuShortcut({
   return (
     <span
       data-slot="dropdown-menu-shortcut"
-      className={cn("text-muted-foreground ml-auto text-xs", className)}
+      className={cn("text-muted-foreground ml-auto text-sm", className)}
       {...props}
     />
   );

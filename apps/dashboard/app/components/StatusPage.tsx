@@ -29,15 +29,15 @@ export function StatusPage({
     <main className="flex h-full w-full flex-col items-center justify-center gap-2 bg-background text-center">
       <p
         className={cn(
-          "font-mono text-xs",
+          "font-mono text-mono",
           isError ? "text-destructive" : "text-muted-foreground",
         )}
       >
         {isError ? "error" : (label ?? "404")}
       </p>
-      <h1 className="text-sm font-semibold text-foreground">{title}</h1>
+      <h1 className="text-base font-semibold text-foreground">{title}</h1>
       {(description || ref) && (
-        <p className="max-w-xs text-xs text-balance text-muted-foreground">
+        <p className="max-w-xs text-sm text-balance text-muted-foreground">
           {description ?? (
             <>
               Ref <code className="font-mono">{ref}</code>
@@ -57,7 +57,7 @@ export function StatusFacts({
   facts: [string, React.ReactNode][];
 }): React.JSX.Element {
   return (
-    <dl className="grid w-full grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-y py-2 text-left text-xs">
+    <dl className="grid w-full grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-y py-2 text-left text-sm">
       {facts
         .filter(([, value]): boolean => Boolean(value))
         .map(([label, value]): React.JSX.Element => (

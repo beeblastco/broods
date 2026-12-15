@@ -109,9 +109,9 @@ export function AllowanceView({
     <section className="grid min-w-0 gap-4 *:min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex items-baseline gap-2">
-          <h2 className="text-sm font-semibold text-foreground">Limits</h2>
+          <h2 className="text-base font-semibold text-foreground">Limits</h2>
           {budget && (
-            <span className="text-xs text-muted-foreground">
+            <span className="text-sm text-muted-foreground">
               {resetLabel(budget)}
             </span>
           )}
@@ -157,7 +157,7 @@ export function AllowanceView({
       {budget === undefined ? (
         <Skeleton className="h-96 rounded-lg" />
       ) : budget === null ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           No account in this organization yet.
         </p>
       ) : (
@@ -219,7 +219,7 @@ function ResourcesTable({
     <div className="grid gap-6 *:min-w-0">
       <div className="grid gap-2">
         {notes.length > 0 && (
-          <p className="text-xs text-muted-foreground">{notes.join(" ")}</p>
+          <p className="text-sm text-muted-foreground">{notes.join(" ")}</p>
         )}
         <div className="overflow-hidden rounded-lg border border-border bg-card">
           <Table>
@@ -500,7 +500,7 @@ function DailyChart({
 
   return (
     <div className="grid gap-2 p-3">
-      <div className="flex items-center justify-between gap-4 text-xs">
+      <div className="flex items-center justify-between gap-4 text-sm">
         <span className="text-foreground">{row.label} per day</span>
         <span className="tabular-nums text-muted-foreground">
           {cap === null ? used : `${used} of ${formatAmount(cap, row.unit)}`}
@@ -542,7 +542,7 @@ function ProjectsTable({
 
   return (
     <section className="grid gap-4">
-      <h3 className="text-sm font-semibold text-foreground">By project</h3>
+      <h3 className="text-base font-semibold text-foreground">By project</h3>
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <Table>
           <TableHeader>
@@ -614,7 +614,7 @@ function ProjectsTable({
                           }}
                         />
                       </span>
-                      <span className="w-9 text-right text-xs tabular-nums text-muted-foreground">
+                      <span className="w-9 text-right text-sm tabular-nums text-muted-foreground">
                         {part === null ? "–" : formatPercent(part)}
                       </span>
                     </span>

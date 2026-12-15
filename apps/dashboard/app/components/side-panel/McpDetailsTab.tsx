@@ -135,14 +135,14 @@ export function McpDetailsTab({
         <SectionHeader>
           Server name (prefixes every tool as name__tool)
         </SectionHeader>
-        <code className="text-xs text-foreground">
+        <code className="text-sm text-foreground">
           {server?.name ?? "generated_on_save"}
         </code>
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Transport</SectionHeader>
-        <code className="text-xs text-foreground">
+        <code className="text-sm text-foreground">
           {transportLabel(server)}
         </code>
       </div>
@@ -161,7 +161,7 @@ export function McpDetailsTab({
       {server?.sha256 && (
         <div className="flex flex-col gap-1.5">
           <SectionHeader>Checksum</SectionHeader>
-          <code className="break-all text-xs text-foreground">
+          <code className="break-all text-sm text-foreground">
             {server.sha256}
           </code>
         </div>
@@ -169,8 +169,8 @@ export function McpDetailsTab({
 
       <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2">
         <div className="flex flex-col">
-          <span className="text-xs font-medium text-foreground">Enabled</span>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-sm font-medium text-foreground">Enabled</span>
+          <span className="text-sm text-muted-foreground">
             {isEnabled
               ? "Server can register tools on agent runs."
               : "Server is disabled."}
@@ -189,7 +189,7 @@ export function McpDetailsTab({
       <AgentWireRow nodeId={nodeId} server={server ?? null} />
 
       {statusError && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {statusError}
         </p>
       )}
@@ -246,11 +246,11 @@ function AgentWireRow({
         className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2 data-code-set:bg-muted"
       >
         <div className="flex flex-col">
-          <span className="flex items-center gap-1 text-xs font-medium text-foreground">
+          <span className="flex items-center gap-1 text-sm font-medium text-foreground">
             Enabled on connected agent
             {locked && <CodeSetLock />}
           </span>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-sm text-muted-foreground">
             {agentConfig
               ? "Writes mcp into the wired agent's config."
               : "Wire this node to an agent first."}
@@ -264,7 +264,7 @@ function AgentWireRow({
         />
       </div>
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}

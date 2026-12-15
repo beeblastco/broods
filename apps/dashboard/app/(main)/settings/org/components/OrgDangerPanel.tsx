@@ -43,10 +43,10 @@ export function OrgDangerPanel({ org }: Props): React.JSX.Element {
       >
         <div className="flex items-center justify-between gap-6">
           <div>
-            <p className="text-xs font-medium text-foreground">
+            <p className="text-sm font-medium text-foreground">
               Delete this organization
             </p>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Its members, projects, agents, conversations, and scheduled jobs
               will be permanently removed.
             </p>

@@ -31,7 +31,7 @@ export function SegmentedControl<T extends string>({
           aria-pressed={value === option.id}
           onClick={() => onChange(option.id)}
           className={cn(
-            "flex h-full cursor-pointer items-center rounded-sm px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+            "flex h-full cursor-pointer items-center rounded-sm px-2.5 text-sm font-medium whitespace-nowrap transition-colors",
             value === option.id
               ? "bg-accent text-foreground"
               : "text-muted-foreground hover:text-foreground",
@@ -39,7 +39,7 @@ export function SegmentedControl<T extends string>({
         >
           {option.label ?? option.id}
           {option.count !== undefined && (
-            <span className="ml-1 font-mono text-2xs tabular-nums opacity-80">
+            <span className="ml-1 font-mono text-xs tabular-nums opacity-80">
               {option.count.toLocaleString()}
             </span>
           )}

@@ -58,7 +58,7 @@ export function GitPanel({
   if (status === undefined) {
     return (
       <Section title="Git">
-        <p className="text-xs text-muted-foreground">Loading…</p>
+        <p className="text-sm text-muted-foreground">Loading…</p>
       </Section>
     );
   }
@@ -67,7 +67,7 @@ export function GitPanel({
   if (!status.configured) {
     return (
       <Section title="Git">
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           GitHub is not set up on this Broods deployment.
         </p>
       </Section>
@@ -133,7 +133,7 @@ function LinkedRepo({
       title="Git"
       description="A push to a stage's branch deploys it from your GitHub Actions."
     >
-      <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">
+      <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
         <dt className="text-muted-foreground">Repository</dt>
         <dd>
           <a
@@ -146,7 +146,7 @@ function LinkedRepo({
           </a>
         </dd>
         <dt className="text-muted-foreground">Folder</dt>
-        <dd className="font-mono text-xs">{repo.rootDirectory || "/"}</dd>
+        <dd className="font-mono text-mono">{repo.rootDirectory || "/"}</dd>
       </dl>
       <StageBranches
         branches={branches ?? []}
@@ -189,7 +189,7 @@ function LinkedRepo({
         </div>
       )}
       {submit.error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {submit.error}
         </p>
       )}
@@ -267,7 +267,7 @@ function LinkRepo({
         )}
         {mapping && <MappingProblem mapping={mapping} />}
         {!endpoint.ok && (
-          <p className="text-xs text-destructive">{endpoint.message}</p>
+          <p className="text-sm text-destructive">{endpoint.message}</p>
         )}
         {choice && mapping && (
           <div>
@@ -288,7 +288,7 @@ function LinkRepo({
           </div>
         )}
         {submit.error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {submit.error}
           </p>
         )}
@@ -306,14 +306,14 @@ function LinkNotices({
   return (
     <>
       {!repo.protectedSecrets && (
-        <p className="text-xs text-warning">
+        <p className="text-sm text-warning">
           This GitHub plan has no environments on private repos, so the deploy
           keys are repo secrets: anyone who can push a branch can read
           Production&apos;s.
         </p>
       )}
       {repo.setupPullRequestUrl && (
-        <p className="text-xs text-warning">
+        <p className="text-sm text-warning">
           A branch is protected, so the deploy workflow waits in a{" "}
           <a
             href={repo.setupPullRequestUrl}
@@ -391,7 +391,7 @@ function StageBranches({
                 >
                   <SelectTrigger
                     aria-label={`${label} branch`}
-                    className={`w-44 font-mono text-xs ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
+                    className={`w-44 font-mono text-mono ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
                     disabled={disabled}
                   >
                     <SelectValue />
@@ -404,7 +404,7 @@ function StageBranches({
                       <SelectItem
                         key={name}
                         value={name}
-                        className="cursor-pointer font-mono text-xs"
+                        className="cursor-pointer font-mono text-mono"
                       >
                         {branches.includes(name) ? name : `${name} (new)`}
                       </SelectItem>
@@ -414,7 +414,7 @@ function StageBranches({
               </TableCell>
               {deploys && (
                 <TableCell>
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-sm text-muted-foreground">
                     {branch === OFF ? (
                       "Not deployed"
                     ) : deploy ? (
@@ -449,7 +449,7 @@ function MappingProblem({
   const problem = mappingProblem(mapping);
 
   return problem ? (
-    <p role="alert" className="text-xs text-destructive">
+    <p role="alert" className="text-sm text-destructive">
       {problem}
     </p>
   ) : null;

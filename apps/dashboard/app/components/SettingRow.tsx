@@ -39,7 +39,7 @@ export function SettingRow({
         <Label htmlFor={htmlFor}>{label}</Label>
         {note}
       </div>
-      <div className="min-w-0 shrink-0 text-xs sm:w-90">{children}</div>
+      <div className="min-w-0 shrink-0 text-sm sm:w-90">{children}</div>
     </div>
   );
 }
@@ -54,7 +54,7 @@ export function CopyValue({
 }): React.JSX.Element {
   return (
     <div className="flex items-center justify-between gap-2 pl-3">
-      <code className="truncate font-mono text-xs text-foreground">
+      <code className="truncate font-mono text-mono text-foreground">
         {value}
       </code>
       <CopyButton value={value} label={label} />

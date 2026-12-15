@@ -27,10 +27,10 @@ export function EmptyState({
   return (
     <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
       {icon && <div className="text-muted-foreground">{icon}</div>}
-      <p className="text-xs text-foreground">{title}</p>
-      {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+      <p className="text-sm text-foreground">{title}</p>
+      {detail && <p className="text-sm text-muted-foreground">{detail}</p>}
       {command && (
-        <div className="flex items-center gap-1 text-xs">
+        <div className="flex items-center gap-1 text-sm">
           <code className="font-mono text-foreground">{command}</code>
           <CopyButton value={command} label="command" />
         </div>

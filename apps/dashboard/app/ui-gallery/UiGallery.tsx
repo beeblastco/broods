@@ -520,7 +520,7 @@ export function UiGallery(): React.JSX.Element {
           refreshTitle="Refresh"
           isError={false}
         />
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           query <span data-toolbar-query>{search}</span>
           {timeWindow && (
             <>
@@ -684,7 +684,7 @@ export function UiGallery(): React.JSX.Element {
             Architecture
           </Link>
         </nav>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           pressed <span data-press-count>{pressCount}</span>, tab{" "}
           <span data-press-tab>{pressTab}</span>, level{" "}
           <span data-press-level>{pressLevel}</span>
@@ -708,13 +708,13 @@ export function UiGallery(): React.JSX.Element {
                 <DetailPanel
                   title="stand-in row 3"
                   meta={
-                    <div className="mt-0.5 text-2xs text-muted-foreground">
+                    <div className="mt-0.5 text-xs text-muted-foreground">
                       INFO · gateway
                     </div>
                   }
                   onClose={() => setDetailOpen(false)}
                 >
-                  <p className="text-xs">Detail body</p>
+                  <p className="text-sm">Detail body</p>
                 </DetailPanel>
               )
             }
@@ -741,7 +741,7 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="sandbox-size" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Sandbox size</h2>
-        <table className="w-fit text-xs whitespace-nowrap">
+        <table className="w-fit text-sm whitespace-nowrap">
           <tbody>
             {SIZE_ROWS.map((row) => (
               <tr
@@ -884,7 +884,7 @@ function CanvasConnectFixture(): React.JSX.Element {
         </div>
         <output
           data-testid="connect-log"
-          className="text-2xs text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
           {edges.map((edge) => edge.id).join(" | ")}
         </output>
@@ -904,10 +904,10 @@ function CanvasNodeMenuFixture({
     <ContextMenu>
       <ContextMenuTrigger
         data-testid={`menu-target-${nodeId}`}
-        className="flex h-16 w-44 cursor-context-menu flex-col justify-center rounded-md border border-border px-3 text-xs"
+        className="flex h-16 w-44 cursor-context-menu flex-col justify-center rounded-md border border-border px-3 text-sm"
       >
         {nodeId}
-        <output className="text-2xs text-muted-foreground">{last}</output>
+        <output className="text-xs text-muted-foreground">{last}</output>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-60">
         <CanvasNodeMenu
@@ -1052,7 +1052,7 @@ function CanvasDropFixture(): React.JSX.Element {
         </div>
         <output
           data-testid="drop-log"
-          className="text-2xs text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
           {last}
         </output>
@@ -1218,9 +1218,9 @@ function LogTableStandIn(): React.JSX.Element {
 
 function StandInTable(): React.JSX.Element {
   return (
-    <table className="w-full table-fixed font-mono text-xs">
+    <table className="w-full table-fixed font-mono text-mono">
       <thead className="sticky top-0 z-10 border-b border-border bg-card/95">
-        <tr className="text-left text-2xs uppercase tracking-wide text-muted-foreground">
+        <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
           <th className="px-3 py-2 font-medium">Time</th>
           <th className="px-3 py-2 font-medium">Level</th>
           <th className="px-3 py-2 font-medium">Service</th>

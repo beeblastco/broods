@@ -150,7 +150,7 @@ export function UsageChart({
             ? "Usage over time. Arrow keys move, Enter shows traces."
             : "Usage over time. Arrow keys move."
         }
-        className={`block w-full text-2xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
+        className={`block w-full text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft") setHover(Math.max(0, active - 1));
           else if (event.key === "ArrowRight")
@@ -249,7 +249,7 @@ export function UsageLegend({
   return (
     <div
       className={cn(
-        "flex flex-wrap gap-3 text-2xs text-muted-foreground",
+        "flex flex-wrap gap-3 text-xs text-muted-foreground",
         className,
       )}
     >
@@ -582,7 +582,7 @@ function ChartTooltip({
   return (
     <div
       ref={measureRef}
-      className="pointer-events-none absolute top-1.5 left-0 z-10 min-w-44 translate-x-(--tooltip-x) rounded-md border border-border bg-popover px-2.5 py-1.5 text-2xs shadow-sm transition-transform duration-150 ease-out"
+      className="pointer-events-none absolute top-1.5 left-0 z-10 min-w-44 translate-x-(--tooltip-x) rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs shadow-sm transition-transform duration-150 ease-out"
       style={{ "--tooltip-x": `${Math.round(left)}px` }}
     >
       <div className="mb-1 font-medium tabular-nums">{title}</div>

@@ -9,7 +9,7 @@ export function chunkFailed<P extends object>(
       "open" in props && props.open === false ? null : (
         <p
           role="alert"
-          className="fixed right-3 bottom-3 z-50 rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-sm"
+          className="fixed right-3 bottom-3 z-50 rounded-md border border-border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-sm"
         >
           Couldn&apos;t load {what}. Reload the page to try again.
         </p>

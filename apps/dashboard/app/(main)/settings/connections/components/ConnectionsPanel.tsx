@@ -115,10 +115,10 @@ export function ConnectionsView({
                 <Logo className="size-4" />
               </span>
               <div className="min-w-0">
-                <p className="truncate text-xs font-medium text-foreground">
+                <p className="truncate text-sm font-medium text-foreground">
                   {meta.label}
                 </p>
-                <p className="truncate text-xs text-muted-foreground">
+                <p className="truncate text-sm text-muted-foreground">
                   {connection ? (
                     <>
                       Signed in as{" "}
@@ -193,7 +193,7 @@ function ConnectDialogContent({
       </DialogHeader>
       <CopyRow
         value={command}
-        className="flex w-full rounded-md bg-muted px-3 py-2 font-mono text-xs"
+        className="flex w-full rounded-md bg-muted px-3 py-2 font-mono text-mono"
       >
         <span className="flex-1 truncate">{command}</span>
       </CopyRow>

@@ -177,7 +177,7 @@ export function EnvironmentVariablesPanel({
   }
 
   if (variables === undefined && stageId) {
-    return <p className="text-xs text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   const total = variables?.length ?? 0;
 
@@ -369,7 +369,7 @@ export function EnvironmentVariablesPanel({
         )}
       </div>
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}

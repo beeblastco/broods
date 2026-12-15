@@ -94,7 +94,7 @@ export function PermissionsPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (permissions === undefined) {
-    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
@@ -228,7 +228,7 @@ function PermissionPanel({
     <DetailPanel title={permission.name} onClose={onClose}>
       <DetailRows rows={facts} />
       {custom === null && (
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-2 text-sm text-muted-foreground">
           A built-in permission is part of the action vocabulary and cannot
           change.
         </p>

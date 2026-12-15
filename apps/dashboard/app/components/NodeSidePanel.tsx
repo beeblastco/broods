@@ -93,7 +93,7 @@ const loadMcpToolsTab = () =>
 const TestTab = dynamic(loadAgentTestTab, {
   loading: () => (
     <div className="flex flex-1 items-center justify-center p-4">
-      <p className="text-center text-xs text-muted-foreground">
+      <p className="text-center text-sm text-muted-foreground">
         Loading test tab…
       </p>
     </div>
@@ -103,7 +103,7 @@ const TestTab = dynamic(loadAgentTestTab, {
 const McpToolsTab = dynamic(loadMcpToolsTab, {
   loading: () => (
     <div className="flex flex-1 items-center justify-center p-4">
-      <p className="text-center text-xs text-muted-foreground">
+      <p className="text-center text-sm text-muted-foreground">
         Loading tools…
       </p>
     </div>
@@ -607,7 +607,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           >
             <ArrowLeft className="size-4" />
           </Button>
-          <h2 className="truncate text-sm font-semibold text-foreground">
+          <h2 className="truncate text-base font-semibold text-foreground">
             {(isAgent && agentConfig?.name) ||
               nodeData?.label ||
               (PANEL_TITLES[nodeType] ?? "Node")}
@@ -650,7 +650,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
       {isAgent && agentConfigId && agentConfig === null && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-xs text-warning">
+          <p className="text-sm text-warning">
             This agent&apos;s configuration is gone. Deploy the agent again, or
             delete the node in Settings.
           </p>
@@ -659,7 +659,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
       {collidesWithCode && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-xs text-warning">
+          <p className="text-sm text-warning">
             Name matches a code-managed {nodeType}, next deploy overwrites this.
             Rename to keep it.
           </p>
