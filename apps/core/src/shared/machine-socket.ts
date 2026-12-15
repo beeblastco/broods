@@ -2,15 +2,18 @@
 
 import { z } from "zod";
 
-export const COMPUTER_ACTIONS = [
+export const COMPUTER_STEP_ACTIONS = [
+  "click_element",
   "cursor_position",
   "double_click",
   "hold_key",
+  "inspect_ui",
   "key",
   "left_click",
   "left_click_drag",
   "left_mouse_down",
   "left_mouse_up",
+  "list_windows",
   "middle_click",
   "mouse_move",
   "open_application",
@@ -20,13 +23,26 @@ export const COMPUTER_ACTIONS = [
   "triple_click",
   "type",
   "wait",
+  "wait_for_change",
   "zoom",
 ] as const;
+
+export const COMPUTER_ACTIONS = ["batch", ...COMPUTER_STEP_ACTIONS] as const;
+
+export const MAX_COMPUTER_BATCH = 32;
 
 /** Actions that only look, so they never need approval. */
 export const COMPUTER_READ_ACTIONS: ReadonlySet<string> = new Set<
   (typeof COMPUTER_ACTIONS)[number]
->(["cursor_position", "screenshot", "wait", "zoom"]);
+>([
+  "cursor_position",
+  "inspect_ui",
+  "list_windows",
+  "screenshot",
+  "wait",
+  "wait_for_change",
+  "zoom",
+]);
 
 // A close reason is capped at 123 bytes, and one cut mid-character reaches the daemon as 1007.
 const HOLDER_MAX_BYTES = 40;
@@ -52,49 +68,52 @@ export const MACHINE_MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const MACHINE_WEBSOCKET_PATH = "/v1/machines/ws";
 
 // Anthropic's computer-use field names; arrays, not tuples: some providers reject tuple items.
-export const computerInput = z.object({
-  action: z.enum(COMPUTER_ACTIONS),
+const computerStepFields = {
   coordinate: z
     .array(z.number().int())
     .length(2)
     .optional()
-    .describe("[x, y] in screenshot pixels for mouse actions."),
+    .describe("[x, y] screenshot px."),
   start_coordinate: z
     .array(z.number().int())
     .length(2)
     .optional()
-    .describe("[x, y] where a left_click_drag starts."),
+    .describe("[x, y] drag start."),
+  element: z.string().optional().describe("Ref/label from inspect_ui."),
   text: z
     .string()
     .optional()
-    .describe(
-      "Text for type, the key chord for key and hold_key, the app name or bundle id for open_application, or modifiers to hold during a click, drag or scroll.",
-    ),
+    .describe("Type text, key chord, app name/bundle id, or click modifiers."),
   scroll_direction: z.enum(["down", "left", "right", "up"]).optional(),
   scroll_amount: z
     .number()
     .int()
     .min(1)
     .optional()
-    .describe("Scroll clicks, default 3."),
+    .describe("Scroll clicks (default 3)."),
   duration: z
     .number()
     .min(0)
     .max(300)
     .optional()
-    .describe("Seconds for wait and hold_key."),
+    .describe("Seconds (wait/hold_key)."),
   region: z
     .array(z.number().int())
     .length(4)
     .optional()
-    .describe("[x0, y0, x1, y1] of the screenshot to zoom into."),
-  repeat: z
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .optional()
-    .describe("How many times to press the key."),
+    .describe("[x0,y0,x1,y1] zoom box."),
+  repeat: z.number().int().min(1).max(100).optional().describe("Key repeats."),
+};
+
+export const computerStepInput = z.object({
+  action: z.enum(COMPUTER_STEP_ACTIONS),
+  ...computerStepFields,
+});
+
+export const computerInput = z.object({
+  action: z.enum(COMPUTER_ACTIONS),
+  ...computerStepFields,
+  actions: z.array(computerStepInput).min(1).max(MAX_COMPUTER_BATCH).optional(),
 });
 
 const computerFrame = computerInput.extend({
@@ -134,6 +153,13 @@ const helloFrame = z.object({
   computer: z.boolean().optional(),
   // Plain strings: a newer CLI's action must not make an older core refuse the hello.
   computerActions: z.array(z.string()).optional(),
+  display: z
+    .object({
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+    })
+    .optional()
+    .catch(undefined),
   mcp: z.array(z.string()).optional(),
   // Per process: a reconnect after a network drop reclaims its record, another daemon does not.
   instance: z.string().optional(),
@@ -220,6 +246,7 @@ const daemonFrame = z.discriminatedUnion("type", [
 ]);
 
 export type ComputerInput = z.infer<typeof computerInput>;
+export type ComputerStepInput = z.infer<typeof computerStepInput>;
 export type MachineComputerFrame = z.infer<typeof computerFrame>;
 export type MachineComputerResultFrame = z.infer<typeof computerResultFrame>;
 export type MachineCoreFrame = z.infer<typeof coreFrame>;
@@ -232,6 +259,30 @@ export type MachineMcpResultFrame = z.infer<typeof mcpResultFrame>;
 export type MachineMcpToolsFrame = z.infer<typeof mcpToolsFrame>;
 export type MachineReadyFrame = z.infer<typeof readyFrame>;
 export type MachineResultFrame = z.infer<typeof resultFrame>;
+
+export function isComputerReadOnly(input: Record<string, unknown>): boolean {
+  if (Array.isArray(input.safetyChecks) && input.safetyChecks.length > 0) {
+    return false;
+  }
+  if (input.action === "batch") {
+    const actions: unknown[] = Array.isArray(input.actions)
+      ? input.actions
+      : [];
+
+    return (
+      actions.length > 0 &&
+      actions.every((step: unknown): boolean => {
+        if (typeof step !== "object" || step === null || !("action" in step)) {
+          return false;
+        }
+
+        return COMPUTER_READ_ACTIONS.has(String(step.action));
+      })
+    );
+  }
+
+  return COMPUTER_READ_ACTIONS.has(String(input.action));
+}
 
 export function occupiedReason(holder: string | undefined): string {
   const host = new TextDecoder().decode(

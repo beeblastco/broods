@@ -383,6 +383,8 @@ service: run setup again to change what it serves.
   --computer            macOS: also let agents see and control the screen. It asks you
                         to allow Screen Recording and Accessibility for Broods.
                         The menu-bar item switches it later without setup
+  --deny-apps <ids>     Comma-separated bundle ids blocked from screen control
+  --allow-apps <ids>    Bundle ids removed from the default sensitive-app blocklist (* clears all)
   --lid-closed          macOS: also stay awake with the lid closed, on power only.
                         Asks for your password once to install the sleep rule
   --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
@@ -417,6 +419,8 @@ folder or a parent. Outside a project it uses the ones it last connected with.
 Options:
   --cwd <dir>           Working directory for commands (default: current directory)
   --computer            Serve the computer tool: screen, mouse and keyboard
+  --deny-apps <ids>     Comma-separated bundle ids blocked from screen control
+  --allow-apps <ids>    Bundle ids removed from the default sensitive-app blocklist (* clears all)
   --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
   --force               Take the record over from another daemon, even one on this computer
   --doctor [--request]  Check the macOS permissions computer use needs; --request prompts for them
@@ -3062,6 +3066,14 @@ async function machine(args: string[]): Promise<void> {
   await rememberMachineTarget(baseUrl, target);
   const cwd = resolve(optionValue(args, "--cwd") ?? process.cwd());
   const computer = hasFlag(args, "--computer");
+  const allowApps = optionValue(args, "--allow-apps")
+    ?.split(",")
+    .map((entry): string => entry.trim())
+    .filter(Boolean);
+  const denyApps = optionValue(args, "--deny-apps")
+    ?.split(",")
+    .map((entry): string => entry.trim())
+    .filter(Boolean);
   const mcpFile = optionValue(args, "--mcp");
   const force = hasFlag(args, "--force");
   const controller = new AbortController();
@@ -3075,10 +3087,12 @@ async function machine(args: string[]): Promise<void> {
 
   try {
     await runMachineDaemon({
+      allowApps: allowApps,
       baseUrl: baseUrl,
       computer: computer,
       credential: credential,
       cwd: cwd,
+      denyApps: denyApps,
       force: force,
       log: (line: string): void => console.log(line),
       mcpFile: mcpFile ? resolve(mcpFile) : undefined,

@@ -28,6 +28,7 @@ import type {
 } from "../../shared/workspaces.ts";
 import type { RunSessionMessageDispatch } from "../ingress.ts";
 import type { PendingQuestionSummary } from "../questions.ts";
+import { machineDisplay } from "../sandbox/machine-executor.ts";
 import type {
   SandboxCpuSample,
   SandboxRunPrincipal,
@@ -45,7 +46,7 @@ import askQuestionsTool from "./ask-questions.tool.ts";
 import asyncStatusTool from "./async-status.tool.ts";
 import bashTool from "./bash.tool.ts";
 import browseTool from "./browse.tool.ts";
-import computerTool from "./computer.tool.ts";
+import computerTool, { COMPUTER_TOOL_NAME } from "./computer.tool.ts";
 import {
   sendFilesTool,
   sendImagesTool,
@@ -348,6 +349,12 @@ export async function createTools(
     fileContext: sandboxContext,
     standIns: standIns,
   });
+  finalizeComputerStandIns(tools, agentConfig, context, {
+    machines: machines,
+    sandboxTools: sandboxTools,
+    fileContext: sandboxContext,
+    standIns: standIns,
+  });
 
   // Needs a delivery to resume on; a subagent has none and a cron-fired run has nobody to answer.
   const session = context.session;
@@ -406,6 +413,133 @@ function externalToolRuntimeConfig(config: AgentToolConfig): AgentToolConfig {
   } = config;
 
   return runtimeConfig;
+}
+
+function finalizeComputerStandIns(
+  tools: ToolSet,
+  agentConfig: AgentConfig,
+  context: Omit<ToolContext, "config">,
+  options: {
+    machines: ResolvedAgentSandbox[];
+    sandboxTools: ToolSet;
+    fileContext: SandboxToolContext;
+    standIns: Map<string, SandboxStandIn>;
+  },
+): void {
+  for (const [toolName, standIn] of options.standIns) {
+    if (standIn.toModelOutput && tools[toolName]) {
+      tools[toolName] = {
+        ...tools[toolName],
+        toModelOutput: standIn.toModelOutput,
+      };
+    }
+  }
+  if (
+    options.machines.length !== 1 ||
+    !tools[COMPUTER_TOOL_NAME] ||
+    options.standIns.has(COMPUTER_TOOL_NAME) ||
+    Object.hasOwn(agentConfig.tools ?? {}, COMPUTER_TOOL_NAME) ||
+    !context.modelProvider
+  ) {
+    return;
+  }
+  const spec = nativeComputerSpec(
+    context.modelProviderName,
+    agentConfig.model?.modelId,
+    options.machines[0]!,
+  );
+  if (!spec) return;
+  let build: ReturnType<typeof providerToolBuild>;
+  try {
+    build = providerToolBuild(COMPUTER_TOOL_NAME, {
+      ...context,
+      config: { type: "provider", id: spec.id, args: spec.args },
+    });
+  } catch {
+    return;
+  }
+  const standIn = sandboxStandIn(spec.id, {
+    toolName: COMPUTER_TOOL_NAME,
+    command: undefined,
+    sandboxTools: options.sandboxTools,
+    fileContext: options.fileContext,
+  });
+  const built = build.factory({
+    ...build.args,
+    execute: standIn.execute.bind(standIn),
+  });
+  tools[COMPUTER_TOOL_NAME] = standIn.toModelOutput
+    ? { ...built, toModelOutput: standIn.toModelOutput }
+    : built;
+  options.standIns.set(COMPUTER_TOOL_NAME, standIn);
+}
+
+const ANTHROPIC_20251124_PREFIXES = [
+  "claude-opus-4-7",
+  "claude-opus-4-6",
+  "claude-sonnet-4-6",
+  "claude-opus-4-5",
+];
+const ANTHROPIC_20250124_PREFIXES = [
+  "claude-haiku-4-5",
+  "claude-sonnet-4-5",
+  "claude-opus-4-1",
+  "claude-opus-4-0",
+  "claude-sonnet-4-0",
+];
+const OPENAI_COMPUTER_PREFIXES = [
+  "gpt-5.4",
+  "gpt-6.1-terra",
+  "gpt-6-astra",
+  "computer-use",
+];
+
+function matchesAnyPrefix(value: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix): boolean => value.startsWith(prefix));
+}
+
+function nativeComputerSpec(
+  provider: AccountModelProviderName,
+  modelId: string | undefined,
+  machine: ResolvedAgentSandbox,
+): { id: string; args: Record<string, unknown> } | undefined {
+  const model = modelId?.trim().toLowerCase() ?? "";
+  if (!model) return undefined;
+  if (provider === "openai") {
+    return matchesAnyPrefix(model, OPENAI_COMPUTER_PREFIXES)
+      ? { id: "openai.computer", args: {} }
+      : undefined;
+  }
+  if (provider !== "anthropic") return undefined;
+  if (
+    /^claude-(opus|sonnet|haiku|fable)-5/.test(model) ||
+    model.startsWith("claude-opus-4-8")
+  ) {
+    return { id: "anthropic.computer_toolset_20260801", args: {} };
+  }
+  const display = machineDisplay(machine.sandbox);
+  if (!display) return undefined;
+  if (matchesAnyPrefix(model, ANTHROPIC_20251124_PREFIXES)) {
+    return {
+      id: "anthropic.computer_20251124",
+      args: {
+        displayWidthPx: display.width,
+        displayHeightPx: display.height,
+        enableZoom: true,
+      },
+    };
+  }
+  if (matchesAnyPrefix(model, ANTHROPIC_20250124_PREFIXES)) {
+    return {
+      id: "anthropic.computer_20250124",
+      args: {
+        displayWidthPx: display.width,
+        displayHeightPx: display.height,
+      },
+    };
+  }
+
+  return undefined;
 }
 
 function harnessNameError(toolName: string): string {

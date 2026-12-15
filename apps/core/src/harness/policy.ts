@@ -22,7 +22,7 @@ import type {
 import { optionalEnv } from "../shared/env.ts";
 import { waitUntil } from "../shared/in-flight.ts";
 import { logDebug, logInfo, logWarn } from "../shared/log.ts";
-import { COMPUTER_READ_ACTIONS } from "../shared/machine-socket.ts";
+import { isComputerReadOnly } from "../shared/machine-socket.ts";
 import { getObservabilityContext } from "../shared/otel.ts";
 import { getStorage } from "../shared/storage.ts";
 import type {
@@ -120,7 +120,10 @@ export function compatibilityApprovalStatus(
   }
 
   if (toolName === COMPUTER_TOOL_NAME) {
-    if (COMPUTER_READ_ACTIONS.has(String(record.action))) {
+    if (Array.isArray(record.safetyChecks) && record.safetyChecks.length > 0) {
+      return "user-approval";
+    }
+    if (isComputerReadOnly(record)) {
       return undefined;
     }
     const machine = computerSandboxTarget(
