@@ -1458,7 +1458,8 @@ export async function runAgentLoop(
           approvals.length === 0 &&
           !deadline.hasYielded() &&
           questionSummaries.length === 0 &&
-          parentQuestion === undefined;
+          parentQuestion === undefined &&
+          options.pendingWork?.() === undefined;
         if (canDeferPersist) {
           await session.stageModelMessages(toPersist, {
             dedupeKeys: dedupeKeys,
