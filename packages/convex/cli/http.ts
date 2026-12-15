@@ -17,6 +17,7 @@ import {
   handleUploadRoute,
   handleResourceDeleteRoute,
   handleRuntimeKeyRoute,
+  handleSandboxAddRoute,
   handleUserTokenSecretRoute,
   type CliAuth,
   type RouteParts,
@@ -62,6 +63,8 @@ export const handle = httpAction(async (ctx, req): Promise<Response> => {
         return await handleEnvRoute(ctx, req, route, authResult);
       case "resource":
         return await handleResourceDeleteRoute(ctx, req, route, authResult);
+      case "sandboxAdd":
+        return await handleSandboxAddRoute(ctx, req, route, authResult);
       case "handChanges":
         return await handleHandChangesRoute(ctx, req, route, authResult);
       case "deploys":
@@ -120,6 +123,9 @@ function parseRoute(pathname: string): RouteParts | null {
   }
   if (rest.length === 1 && rest[0] === "env") {
     return { kind: "envList", project: project, stage: stage };
+  }
+  if (rest.length === 1 && rest[0] === "sandboxes") {
+    return { kind: "sandboxAdd", project: project, stage: stage };
   }
   if (rest.length === 1 && rest[0] === "hand-changes") {
     return { kind: "handChanges", project: project, stage: stage };

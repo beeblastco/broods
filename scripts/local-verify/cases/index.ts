@@ -39,6 +39,7 @@ import { queuedCompact } from "./queued-compact.ts";
 import { queuedFollowup } from "./queued-followup.ts";
 import { refusedKeys } from "./refused-keys.ts";
 import { runToken } from "./run-token.ts";
+import { sandboxAdd } from "./sandbox-add.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
 import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
@@ -110,6 +111,7 @@ export const verifyCases: readonly VerifyCase[] = [
   largeSkillSync,
   stageSource,
   stageDelete,
+  sandboxAdd,
   projectCreate,
   applyTicket,
   observabilityTicket,

@@ -227,6 +227,11 @@ export interface CliHandChanges {
 }
 
 /** A stored environment variable as listed by the CLI (name only; value is write-only). */
+export interface CliAddedSandbox {
+  sandboxId: string;
+  name: string;
+}
+
 export interface CliEnvVar {
   name: string;
   updatedAt: number;
@@ -569,6 +574,22 @@ export class BroodsSyncClient {
       },
     );
     await assertOk(response, "Remove environment variable failed");
+  }
+
+  /** Adds a sandbox the dashboard owns: it shows on Architecture, outside the manifest. */
+  async addSandbox(
+    project: string,
+    stage: string,
+    input: { name: string; agent?: string; config?: Record<string, unknown> },
+  ): Promise<CliAddedSandbox> {
+    const response = await this.request(project, stage, "/sandboxes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    await assertOk(response, "Add sandbox failed");
+
+    return (await response.json()) as CliAddedSandbox;
   }
 
   /** The stage's deploys, newest first; empty on an older server. */

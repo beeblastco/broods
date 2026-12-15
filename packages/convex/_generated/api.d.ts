@@ -5729,6 +5729,23 @@ export declare const internal: {
       >;
     };
   };
+  canvas: {
+    addSandboxBySecretHash: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        actorId: string;
+        actorKind: "cli" | "deployKey";
+        agent?: string;
+        config: Record<string, any>;
+        name: string;
+        project: string;
+        secretHash: string;
+        stage: string;
+      },
+      { nodeId: string; sandboxId: Id<"sandboxConfigs"> }
+    >;
+  };
   channel: {
     connections: {
       listConnections: FunctionReference<

@@ -34,6 +34,10 @@ import { remapKeys, stableJson, stripUndefined } from "../model/objects";
 import type { ProjectStageScope } from "../model/projectScope";
 import { uploadQuotaResponse, type UploadKind } from "../model/uploads";
 import { json, jsonError, methodNotAllowed } from "../model/httpJson";
+import {
+  DEFAULT_SANDBOX_PROVIDER,
+  normalizeCreateSandboxConfigInput,
+} from "../model/sandboxRules";
 import { apiErrorBody } from "../model/apiError";
 import { ClientError, clientErrorData } from "../model/clientError";
 import { parseInput, skillFileDeclarations } from "../model/inputSchema";
@@ -79,6 +83,7 @@ export type RouteParts =
   | { kind: "userTokenSecret"; project: string; stage: string }
   | { kind: "envList"; project: string; stage: string }
   | { kind: "env"; project: string; stage: string; name: string }
+  | { kind: "sandboxAdd"; project: string; stage: string }
   | { kind: "handChanges"; project: string; stage: string }
   | { kind: "deploys"; project: string; stage: string }
   | {
@@ -359,6 +364,41 @@ export async function handleResourceDeleteRoute(
   }
 
   return json({ deleted: true });
+}
+
+export async function handleSandboxAddRoute(
+  ctx: ActionCtx,
+  req: Request,
+  route: Extract<RouteParts, { kind: "sandboxAdd" }>,
+  auth: CliAuth,
+): Promise<Response> {
+  if (req.method !== "POST") return methodNotAllowed(["POST"]);
+  const body = (await req.json()) as {
+    name?: unknown;
+    config?: unknown;
+    agent?: unknown;
+  };
+  if (body.agent !== undefined && typeof body.agent !== "string") {
+    return jsonError(400, "agent must be an agent name");
+  }
+  const input = normalizeCreateSandboxConfigInput({
+    name: body.name,
+    config: body.config ?? {
+      provider: DEFAULT_SANDBOX_PROVIDER,
+      permissionMode: "ask",
+    },
+  });
+  const added = await ctx.runMutation(internal.canvas.addSandboxBySecretHash, {
+    secretHash: auth.secretHash,
+    project: route.project,
+    stage: route.stage,
+    name: input.name,
+    config: input.config,
+    agent: body.agent,
+    ...cliAuditActor(auth),
+  });
+
+  return json({ sandboxId: added.sandboxId, name: input.name }, 201);
 }
 
 export async function handleRuntimeKeyRoute(
