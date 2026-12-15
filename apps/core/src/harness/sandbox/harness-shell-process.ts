@@ -63,6 +63,17 @@ export class HarnessShellProcess {
   readonly #abortSignal: AbortSignal | undefined;
   #waitPromise: Promise<{ exitCode: number }> | undefined;
   #killPromise: Promise<void> | undefined;
+  #statusInFlight:
+    | Promise<
+        | { state: "running" }
+        | { state: "done"; exitCode: number }
+        | { state: "unknown" }
+      >
+    | undefined;
+  #terminalStatus:
+    | { state: "done"; exitCode: number }
+    | { state: "unknown" }
+    | undefined;
 
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
@@ -75,11 +86,17 @@ export class HarnessShellProcess {
     this.#executor = executor;
     this.#root = root;
     this.#abortSignal = abortSignal;
-    const stdout = processFileStream(executor, `${root}.stdout`, () =>
-      this.#status(),
+    const stdout = processFileStream(
+      executor,
+      `${root}.stdout`,
+      () => this.#status(),
+      () => this.#terminalStatus !== undefined,
     );
-    const stderr = processFileStream(executor, `${root}.stderr`, () =>
-      this.#status(),
+    const stderr = processFileStream(
+      executor,
+      `${root}.stderr`,
+      () => this.#status(),
+      () => this.#terminalStatus !== undefined,
     );
     this.stdout = stdout.stream;
     this.stderr = stderr.stream;
@@ -210,7 +227,28 @@ export class HarnessShellProcess {
     }
   }
 
-  async #status(): Promise<
+  #status(): Promise<
+    | { state: "running" }
+    | { state: "done"; exitCode: number }
+    | { state: "unknown" }
+  > {
+    if (this.#terminalStatus) {
+      return Promise.resolve(this.#terminalStatus);
+    }
+    if (this.#statusInFlight) {
+      return this.#statusInFlight;
+    }
+    const probe = this.#probeStatus().finally(() => {
+      if (this.#statusInFlight === probe) {
+        this.#statusInFlight = undefined;
+      }
+    });
+    this.#statusInFlight = probe;
+
+    return probe;
+  }
+
+  async #probeStatus(): Promise<
     | { state: "running" }
     | { state: "done"; exitCode: number }
     | { state: "unknown" }
@@ -230,12 +268,19 @@ export class HarnessShellProcess {
     const status = result.stdout.trim();
     if (status === "running") return { state: "running" };
     if (status.startsWith("done ")) {
-      const exitCode = Number(status.slice(5));
+      const rawCode = status.slice(5).trim();
+      const exitCode = rawCode.length > 0 ? Number(rawCode) : Number.NaN;
+      if (Number.isFinite(exitCode)) {
+        const done = {
+          state: "done" as const,
+          exitCode: exitCode,
+        };
+        this.#terminalStatus = done;
 
-      return {
-        state: "done",
-        exitCode: Number.isFinite(exitCode) ? exitCode : 1,
-      };
+        return done;
+      }
+
+      return { state: "done", exitCode: 1 };
     }
 
     return { state: "unknown" };
@@ -279,6 +324,7 @@ function processFileStream(
   status: () => Promise<
     { state: "running" | "unknown" } | { state: "done"; exitCode: number }
   >,
+  isAlreadyFinished: () => boolean,
 ): { stream: ReadableStream<Uint8Array>; done: Promise<void> } {
   let cancelled = false;
   const completed = Promise.withResolvers<void>();
@@ -289,6 +335,7 @@ function processFileStream(
         try {
           for (;;) {
             if (cancelled) break;
+            const finishedBeforeRead = isAlreadyFinished();
             const chunk =
               (await readFileChunk(executor, path, offset))?.bytes ??
               new Uint8Array();
@@ -298,13 +345,16 @@ function processFileStream(
             }
             const current = await status();
             if (current.state !== "running") {
-              for (;;) {
-                const finalChunk =
-                  (await readFileChunk(executor, path, offset))?.bytes ??
-                  new Uint8Array();
-                if (finalChunk.byteLength === 0) break;
-                controller.enqueue(finalChunk);
-                offset += finalChunk.byteLength;
+              if (!finishedBeforeRead || chunk.byteLength >= FILE_CHUNK_BYTES) {
+                for (;;) {
+                  const finalChunk =
+                    (await readFileChunk(executor, path, offset))?.bytes ??
+                    new Uint8Array();
+                  if (finalChunk.byteLength === 0) break;
+                  controller.enqueue(finalChunk);
+                  offset += finalChunk.byteLength;
+                  if (finalChunk.byteLength < FILE_CHUNK_BYTES) break;
+                }
               }
               controller.close();
               completed.resolve();

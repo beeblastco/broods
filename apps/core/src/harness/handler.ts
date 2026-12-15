@@ -118,6 +118,7 @@ import {
   releaseIngressOwner,
   takeNextIngress,
   type AppliedIngress,
+  type AsyncResultSettlement,
   type IngressAdmission,
   type IngressCandidate,
   type IngressConfigRef,
@@ -327,8 +328,14 @@ export async function settleFailedIngressAndDrain(
   session: Pick<Session, "releaseConversationLease" | "settleIngress">,
   error: string,
   dispatchNext: () => Promise<boolean>,
+  asyncResult?: AsyncResultSettlement,
 ): Promise<boolean> {
-  await session.settleIngress("failed", { error: error }).catch(() => {});
+  await session
+    .settleIngress("failed", {
+      error: error,
+      ...(asyncResult ? { asyncResult: asyncResult } : {}),
+    })
+    .catch(() => {});
   const transferred = await dispatchNext().catch(() => false);
   if (!transferred) {
     await session.releaseConversationLease().catch(() => {});
@@ -834,7 +841,10 @@ async function resumeConversation(options: {
       eventId: ownedContinuation.eventId,
       conversationKey: ownedContinuation.conversationKey,
     });
-    await invokeContinuationWorker(ownedContinuation, options.delivery);
+    await invokeContinuationWorker(
+      { ...ownedContinuation, pendingResultCreated: true },
+      options.delivery,
+    );
   } catch (err) {
     const error =
       err instanceof Error ? err.message : "Failed to start continuation";
@@ -1048,6 +1058,9 @@ async function handleDirectRequest(
   const ownedEvent = {
     ...event,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
   };
 
   if (event.connectionId) {
@@ -1251,6 +1264,9 @@ async function handleAsyncRequest(
   await startOwnedAsyncRun({
     ...event,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
   });
 
   return acceptedAsyncResponse(
@@ -1324,10 +1340,12 @@ async function handleAsyncWorkerRequest(
     recorded = true;
   };
   try {
-    await createPendingAsyncAgentResult({
-      eventId: event.asyncResultEventId ?? event.eventId,
-      conversationKey: event.conversationKey,
-    });
+    if (!event.pendingResultCreated) {
+      await createPendingAsyncAgentResult({
+        eventId: event.asyncResultEventId ?? event.eventId,
+        conversationKey: event.conversationKey,
+      });
+    }
     const command = queuedCommand(event.events, event.replyTarget?.channelName);
     if (command) {
       session = directSession(event);
@@ -1532,6 +1550,7 @@ async function handleNatsWorkerRequest(
         agentConfig: event.agentConfig,
         dependencies: CONTINUATION_DEPENDENCIES,
         ...(context ? { context: context } : {}),
+        deferFinalPersist: true,
         consumeStream: (stream) =>
           pipeAgentStream(stream, (chunk): Promise<void> =>
             fencedPublisher.publish(chunk),
@@ -1809,6 +1828,9 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
     projectSlug: event.projectSlug,
     stageSlug: event.stageSlug,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
     channelActions: event.channel,
     principal: runPrincipal(
       event,
@@ -2166,7 +2188,10 @@ async function handleStatusRequest(
   event: StatusInboundEvent,
 ): Promise<Response> {
   const result = event.ingress;
-  const asyncResult = await getAsyncAgentResult(event.eventId);
+  const asyncResult =
+    result.asyncResult !== undefined
+      ? result.asyncResult
+      : await getAsyncAgentResult(event.eventId);
 
   // Pollers keep waiting while the async record is nonterminal, even past the envelope's settle.
   const status =
@@ -2278,6 +2303,7 @@ function directSession(event: DirectInboundEvent): Session {
     projectSlug: event.projectSlug,
     stageSlug: event.stageSlug,
     ownerGeneration: event.ownerGeneration,
+    ...(event.hasHistory !== undefined ? { hasHistory: event.hasHistory } : {}),
     channelActions: event.replyTarget
       ? (channelActionsFromConfig(
           event.agentConfig,
@@ -2295,6 +2321,7 @@ function directSession(event: DirectInboundEvent): Session {
 async function failOwnedIngress(
   event: DirectInboundEvent,
   error: string,
+  asyncResult?: AsyncResultSettlement,
 ): Promise<void> {
   if (event.ownerGeneration === undefined) return;
   const session = new Session({
@@ -2317,8 +2344,11 @@ async function failOwnedIngress(
     ownerGeneration: event.ownerGeneration,
   });
   // A failed schedule recurses via dispatchAppliedIngress, one envelope per level, so it ends.
-  await settleFailedIngressAndDrain(session, error, () =>
-    dispatchNextIngress(session, event),
+  await settleFailedIngressAndDrain(
+    session,
+    error,
+    () => dispatchNextIngress(session, event),
+    asyncResult,
   );
 }
 
@@ -2499,6 +2529,7 @@ export async function dispatchAppliedIngress(
         }
       : {}),
   };
+  let pendingResultCreated = false;
   try {
     event.agentConfig = await loadAppliedIngressConfig({
       accountId: base.accountId,
@@ -2512,7 +2543,8 @@ export async function dispatchAppliedIngress(
         eventId: event.eventId,
         conversationKey: event.conversationKey,
       });
-      await invokeAsyncWorker(event);
+      pendingResultCreated = true;
+      await invokeAsyncWorker({ ...event, pendingResultCreated: true });
     }
   } catch (error) {
     const owner = {
@@ -2528,12 +2560,18 @@ export async function dispatchAppliedIngress(
         (): boolean => false,
       ));
     if (!requeued) {
-      await failOwnedIngress(
-        event,
+      const failure =
         error instanceof Error
           ? error.message
-          : "Failed to schedule queued ingress",
-      );
+          : "Failed to schedule queued ingress";
+      // Fence the polling update so a lost requeue response cannot fail a live turn.
+      const asyncResult = pendingResultCreated
+        ? {
+            eventIds: asyncResultEventIds(event),
+            outcome: { status: "failed" as const, error: failure },
+          }
+        : undefined;
+      await failOwnedIngress(event, failure, asyncResult);
     }
     throw error;
   }
@@ -2631,6 +2669,9 @@ async function dispatchSessionMessage(
       await invokeAsyncWorker({
         ...event,
         ownerGeneration: admission.ownerGeneration,
+        ...(admission.hasHistory !== undefined
+          ? { hasHistory: admission.hasHistory }
+          : {}),
       });
     } catch (error) {
       await failOwnedIngress(
@@ -2688,7 +2729,13 @@ async function admitInternalContinuation(
 
   return {
     admission: admission,
-    owned: { ...event, ownerGeneration: admission.ownerGeneration },
+    owned: {
+      ...event,
+      ownerGeneration: admission.ownerGeneration,
+      ...(admission.hasHistory !== undefined
+        ? { hasHistory: admission.hasHistory }
+        : {}),
+    },
   };
 }
 
@@ -2757,7 +2804,7 @@ async function startOwnedAsyncRun(
     return;
   }
   try {
-    await invokeAsyncWorker(ownedEvent);
+    await invokeAsyncWorker({ ...ownedEvent, pendingResultCreated: true });
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to start async worker";
@@ -2997,6 +3044,7 @@ async function streamDirectContinuation(
       agentConfig: event.agentConfig,
       dependencies: CONTINUATION_DEPENDENCIES,
       context: context,
+      deferFinalPersist: true,
       consumeStream: async (stream): Promise<void> => {
         try {
           await pipeAgentStream(stream, async (chunk): Promise<void> => {

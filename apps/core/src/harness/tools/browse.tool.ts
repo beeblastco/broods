@@ -1,5 +1,5 @@
 import type { ToolResultOutput } from "@ai-sdk/provider-utils";
-import { tool, type ToolSet } from "ai";
+import { tool, zodSchema, type ToolSet } from "ai";
 import { z } from "zod";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { MAX_IMAGE_BYTES } from "../../shared/media-types.ts";
@@ -45,11 +45,13 @@ const browseInput = z.object({
 
 type BrowseInput = z.infer<typeof browseInput>;
 
+const browseInputSchema = zodSchema(browseInput);
+
 export default function browseTool(context: SandboxToolContext): ToolSet {
   return {
     browse: tool({
       description: DESCRIPTION,
-      inputSchema: browseInput,
+      inputSchema: browseInputSchema,
       toModelOutput: ({ output }): ToolResultOutput => output,
       execute: async function (input): Promise<ToolResultOutput> {
         const { url, mode = "markdown", script } = input as BrowseInput;

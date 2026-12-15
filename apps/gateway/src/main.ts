@@ -26,6 +26,7 @@ import {
 import {
   cleanupObservabilitySocket,
   handleObservabilityMessage,
+  notifyObservabilityDrain,
   openObservabilitySocket,
   watchObservabilityLifetime,
   type ObservabilityGatewayData,
@@ -383,6 +384,13 @@ export function createGateway(config: GatewayConfig): GatewayRuntime {
         config.limits,
         config.natsConnection,
       );
+    },
+    drain: function (socket): void {
+      if (socket.data.kind === "observability") {
+        notifyObservabilityDrain(
+          socket as Bun.ServerWebSocket<ObservabilityGatewayData>,
+        );
+      }
     },
     close: function (socket): void {
       sockets.delete(socket);

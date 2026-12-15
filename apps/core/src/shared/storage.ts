@@ -412,6 +412,25 @@ interface AuditLedgerStore {
   recordTraceReveal(input: TraceRevealInput): Promise<boolean>;
 }
 
+interface DirectLookupStore {
+  accountAndAgent(
+    secretHash: string,
+    agentId: string,
+  ): Promise<{ account: AccountRecord; agent: AgentRecord | null } | null>;
+  deploymentAndAgent(
+    apiKeyHash: string,
+    agentId: string,
+  ): Promise<
+    | (AgentDeploymentScope & {
+        account: AccountRecord;
+        userTokenSecret?: EncryptedBlob;
+        agent: AgentRecord | null;
+        agentDeployment: AgentStageScope | null;
+      })
+    | null
+  >;
+}
+
 export interface Storage {
   auditLedger: AuditLedgerStore;
   accounts: AccountStore;
@@ -419,6 +438,7 @@ export interface Storage {
   agents: AgentStore;
   budgets: BudgetStore;
   agentDeployments: AgentDeploymentStore;
+  directLookups?: DirectLookupStore;
   channelRecords: ChannelRecordStore;
   crons: CronStore;
   sandboxConfigs: SandboxConfigStore;

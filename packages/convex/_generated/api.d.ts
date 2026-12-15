@@ -8126,6 +8126,7 @@ export declare const internal: {
       },
       {
         eventId?: string;
+        hasHistory?: boolean;
         outcome:
           | "owner"
           | "queued"
@@ -8438,6 +8439,58 @@ export declare const internal: {
           | "expired";
         stoppedByUser?: boolean;
         updatedAt: number;
+      } | null
+    >;
+    getStatusWithResult: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; runId: string },
+      {
+        asyncResult: {
+          approvals?: Array<any>;
+          conversationKey: string;
+          createdAt: string;
+          error?: string;
+          eventId: string;
+          questions?: Array<any>;
+          response?: any;
+          status:
+            | "processing"
+            | "awaiting_approval"
+            | "awaiting_input"
+            | "completed"
+            | "failed";
+          updatedAt: string;
+        } | null;
+        ingress: {
+          agentId: string;
+          appliedMode?: "reject" | "followup" | "collect" | "steer";
+          appliedToEventId?: string;
+          conversationKey: string;
+          createdAt: number;
+          error?: string;
+          eventId: string;
+          expiresAt: number;
+          publicDeploymentIngress?: {
+            accountId: string;
+            endpointId: string;
+            projectSlug: string;
+            stageSlug: string;
+          };
+          requestedMode: "reject" | "followup" | "collect" | "steer";
+          result?: any;
+          runId: string;
+          status:
+            | "accepted"
+            | "queued"
+            | "applied"
+            | "processing"
+            | "completed"
+            | "failed"
+            | "expired";
+          stoppedByUser?: boolean;
+          updatedAt: number;
+        };
       } | null
     >;
     isCurrentOwner: FunctionReference<
@@ -8836,6 +8889,27 @@ export declare const internal: {
     >;
   };
   runtimeLookups: {
+    accountById: FunctionReference<
+      "query",
+      "internal",
+      { accountId: string },
+      {
+        _creationTime: number;
+        _id: Id<"accounts">;
+        auditRetentionDays?: number;
+        createdAt: number;
+        description?: string;
+        orgId: string;
+        secretHash: string;
+        secretHint?: string;
+        secretRotatedAt?: number;
+        secretRotatedBy?: Id<"users">;
+        status: "active" | "disabled";
+        storageExternalId?: string;
+        updatedAt: number;
+        username: string;
+      } | null
+    >;
     accountBySecretHash: FunctionReference<
       "query",
       "internal",
@@ -8857,6 +8931,38 @@ export declare const internal: {
         username: string;
       } | null
     >;
+    accountHookById: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; hookId: string },
+      {
+        _creationTime: number;
+        _id: Id<"accountHooks">;
+        accountId: Id<"accounts">;
+        bundleStorageKey: string;
+        createdAt: number;
+        deletedAt?: number;
+        description?: string;
+        events: Array<
+          | "agent.started"
+          | "agent.step.finished"
+          | "agent.finished"
+          | "agent.failed"
+          | "agent.approval.required"
+          | "tool.call.started"
+          | "tool.call.finished"
+          | "tool.result"
+          | "subagent.task.started"
+          | "subagent.task.finished"
+          | "channel.message.received"
+          | "channel.message.sending"
+        >;
+        name: string;
+        sha256: string;
+        status: "active" | "deleted";
+        updatedAt: number;
+      } | null
+    >;
     agentById: FunctionReference<
       "query",
       "internal",
@@ -8876,6 +8982,67 @@ export declare const internal: {
         sourceEncryptionIv?: string;
         sourceEncryptionTag?: string;
         updatedAt: number;
+      } | null
+    >;
+    channelRecordByExternalId: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; externalId: string; platform: string },
+      {
+        _creationTime: number;
+        _id: Id<"channelRecords">;
+        accountId: Id<"accounts">;
+        config: any;
+        createdAt: number;
+        createdBy?: Id<"users">;
+        deletedAt?: number;
+        description?: string;
+        externalId: string;
+        managedBy?: "cli" | "dashboard" | "api";
+        name: string;
+        platform: string;
+        projectId?: Id<"projects">;
+        stageId?: Id<"stages">;
+        status: "active" | "deleted";
+        updatedAt: number;
+        workspaceRef?: string;
+      } | null
+    >;
+    channelRecordById: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; channelRecordId: string },
+      {
+        _creationTime: number;
+        _id: Id<"channelRecords">;
+        accountId: Id<"accounts">;
+        config: any;
+        createdAt: number;
+        createdBy?: Id<"users">;
+        deletedAt?: number;
+        description?: string;
+        externalId: string;
+        managedBy?: "cli" | "dashboard" | "api";
+        name: string;
+        platform: string;
+        projectId?: Id<"projects">;
+        stageId?: Id<"stages">;
+        status: "active" | "deleted";
+        updatedAt: number;
+        workspaceRef?: string;
+      } | null
+    >;
+    deploymentByAgentId: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; agentId: string },
+      {
+        accountId: Id<"accounts">;
+        endpointId: string;
+        projectId: Id<"projects">;
+        projectSlug: string;
+        stageId: Id<"stages">;
+        stageSlug: string;
       } | null
     >;
     deploymentByApiKeyHash: FunctionReference<
@@ -8906,6 +9073,150 @@ export declare const internal: {
         stageId: Id<"stages">;
         stageSlug: string;
         userTokenSecret?: { ciphertext: string; iv: string; tag: string };
+      } | null
+    >;
+    directAccountAndAgent: FunctionReference<
+      "query",
+      "internal",
+      { agentId: string; secretHash: string },
+      {
+        account: {
+          _creationTime: number;
+          _id: Id<"accounts">;
+          auditRetentionDays?: number;
+          createdAt: number;
+          description?: string;
+          orgId: string;
+          secretHash: string;
+          secretHint?: string;
+          secretRotatedAt?: number;
+          secretRotatedBy?: Id<"users">;
+          status: "active" | "disabled";
+          storageExternalId?: string;
+          updatedAt: number;
+          username: string;
+        };
+        agent: {
+          _creationTime: number;
+          _id: Id<"agents">;
+          accountId: Id<"accounts">;
+          createdAt: number;
+          description?: string;
+          encryptedConfig?: string;
+          encryptedSourceConfig?: string;
+          encryptionIv?: string;
+          encryptionTag?: string;
+          name: string;
+          requireUserToken?: boolean;
+          sourceEncryptionIv?: string;
+          sourceEncryptionTag?: string;
+          updatedAt: number;
+        } | null;
+      } | null
+    >;
+    directDeploymentAndAgent: FunctionReference<
+      "query",
+      "internal",
+      { agentId: string; apiKeyHash: string },
+      {
+        agent: {
+          _creationTime: number;
+          _id: Id<"agents">;
+          accountId: Id<"accounts">;
+          createdAt: number;
+          description?: string;
+          encryptedConfig?: string;
+          encryptedSourceConfig?: string;
+          encryptionIv?: string;
+          encryptionTag?: string;
+          name: string;
+          requireUserToken?: boolean;
+          sourceEncryptionIv?: string;
+          sourceEncryptionTag?: string;
+          updatedAt: number;
+        } | null;
+        agentDeployment: {
+          accountId: Id<"accounts">;
+          endpointId: string;
+          projectId: Id<"projects">;
+          projectSlug: string;
+          stageId: Id<"stages">;
+          stageSlug: string;
+        } | null;
+        deployment: {
+          account: {
+            _creationTime: number;
+            _id: Id<"accounts">;
+            auditRetentionDays?: number;
+            createdAt: number;
+            description?: string;
+            orgId: string;
+            secretHash: string;
+            secretHint?: string;
+            secretRotatedAt?: number;
+            secretRotatedBy?: Id<"users">;
+            status: "active" | "disabled";
+            storageExternalId?: string;
+            updatedAt: number;
+            username: string;
+          };
+          accountId: Id<"accounts">;
+          endpointId: string;
+          projectId: Id<"projects">;
+          projectSlug: string;
+          stageId: Id<"stages">;
+          stageSlug: string;
+          userTokenSecret?: { ciphertext: string; iv: string; tag: string };
+        };
+      } | null
+    >;
+    mcpById: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; serverId: string },
+      {
+        _creationTime: number;
+        _id: Id<"mcp">;
+        accountId: Id<"accounts">;
+        allowedTools?: Array<string>;
+        bundleStorageKey?: string;
+        command?: Array<string>;
+        connection?: {
+          clientId: string;
+          expiresAt: number;
+          resource: string;
+          tokenUrl: string;
+          updatedAt: number;
+        };
+        connectionCiphertext?: string;
+        connectionIv?: string;
+        connectionTag?: string;
+        createdAt: number;
+        deletedAt?: number;
+        description?: string;
+        disabled?: boolean;
+        explorerTokenId?: Id<"environmentVariables">;
+        headers?: Record<string, string>;
+        name: string;
+        nodeId?: string;
+        oauth?: {
+          clientId: string;
+          clientSecret: string;
+          refreshToken: string;
+          tokenUrl?: string;
+        };
+        projectId: Id<"projects">;
+        runtime?: "auto" | "lambda";
+        sandbox?: string;
+        sensitive?: boolean | "hash-only" | Array<string>;
+        sha256?: string;
+        sourceCode?: string;
+        stageId: Id<"stages">;
+        status: "active" | "deleted";
+        transport: "http" | "hosted" | "machine";
+        updatedAt: number;
+        url?: string;
+        workersCompatible?: boolean;
       } | null
     >;
     policyById: FunctionReference<
@@ -9028,6 +9339,26 @@ export declare const internal: {
         snapshotId?: string;
         sourceEncryptionIv?: string;
         sourceEncryptionTag?: string;
+        stageId?: Id<"stages">;
+        updatedAt: number;
+      } | null
+    >;
+    workspaceConfigById: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; workspaceId: string },
+      {
+        _creationTime: number;
+        _id: Id<"workspaceConfigs">;
+        accountId: Id<"accounts">;
+        config: any;
+        createdAt: number;
+        description?: string;
+        managedBy?: "cli" | "dashboard" | "api";
+        name: string;
+        projectId?: Id<"projects">;
+        r2AccessKeyEnv?: string;
+        r2SecretAccessKeyEnv?: string;
         stageId?: Id<"stages">;
         updatedAt: number;
       } | null
@@ -9627,6 +9958,52 @@ export declare const internal: {
         toolCallCount: number;
         totalTokens: number;
         waiting?: boolean;
+      },
+      null
+    >;
+    recordTaskUsageBatch: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        accountId: Id<"accounts">;
+        items: Array<{
+          agentId: string;
+          cacheWriteTokens: number;
+          cachedInputTokens: number;
+          conversationKey: string;
+          durationMs: number;
+          endpointId: string;
+          finishedAt: number;
+          inputPreview?: string;
+          inputTokens: number;
+          modelId: string;
+          modelProvider: string;
+          outputTokens: number;
+          principalChain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
+          reasoningTokens: number;
+          runtimeKind: string;
+          runtimeMemoryMb: number;
+          runtimeWallMs: number;
+          sandboxUsage: Array<{
+            cpuUsec: number;
+            role: "agent" | "tool";
+            toolName?: string;
+            type: string;
+          }>;
+          status: "completed" | "failed";
+          stepCount: number;
+          taskId: string;
+          toolCallCount: number;
+          totalTokens: number;
+          waiting?: boolean;
+        }>;
       },
       null
     >;

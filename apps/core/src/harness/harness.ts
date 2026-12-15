@@ -65,6 +65,7 @@ import type { ProviderOptions, ToolResultOutput } from "@ai-sdk/provider-utils";
 import {
   getObservabilityContext,
   getTracer,
+  isOtelTelemetryRegistered,
   mintSpanId,
   mintTraceId,
   observabilityAttributes,
@@ -267,6 +268,8 @@ export interface AgentLoopOptions {
   deadlineMs?: number;
   // Another slot runs the conversation on, so near the deadline stop instead of winding down.
   canYield?: boolean;
+  // When true, the caller immediately settles/takesNext, so final rows can ride that mutation.
+  deferFinalPersist?: boolean;
   // Test seam: webhook delivery opens its own pinned socket, not a mockable global.
   webhookTransport?: PinnedFetchTransport;
 }
@@ -467,6 +470,29 @@ export async function runAgentLoop(
   const environment = session.environmentText(
     agentMachine ? formatSandboxStatus(agentMachine) : [],
   );
+  const tracingActive =
+    otelRootSpan.isRecording() || getSharedNatsConn() !== null;
+  let cachedSystemRef: SystemModelMessage[] | undefined;
+  let cachedSystemText = "";
+  let cachedSystemChars = 0;
+  const cachedSystemTraceAttributes = (
+    system: SystemModelMessage[],
+  ): Record<string, string | number> => {
+    if (system !== cachedSystemRef) {
+      cachedSystemRef = system;
+      cachedSystemText = system.map((message) => message.content).join("\n\n");
+      cachedSystemChars = system.reduce(
+        (total, message) => total + message.content.length,
+        0,
+      );
+    }
+
+    return {
+      "model.system": contentAttribute(cachedSystemText),
+      "model.system_part_count": system.length,
+      "model.system_chars": cachedSystemChars,
+    };
+  };
   const taskInput = contentAttribute(
     latestUserText(turnContext.messages),
     MAX_TASK_INPUT_CHARS,
@@ -474,49 +500,53 @@ export async function runAgentLoop(
   const principalChain =
     session.principal && principalChainLabel(session.principal);
   let rootRunningAttributes: Record<string, string | number | boolean> =
-    sealContent(rootSpanId, {
-      "agent.environment": traceAttribute(environment),
-      ...(session.principal
-        ? { "principal.agentId": session.principal.agentId }
-        : {}),
-      ...(principalChain ? { "principal.chain": principalChain } : {}),
-      ...scheduleAttributes(session),
-      "task.id": session.eventId,
-      "task.state": "running",
-      "task.delivery": session.delivery?.kind ?? "direct",
-      "task.input": taskInput,
-      "agent.message_count": turnContext.messages.length,
-      "model.provider": configuredModel.providerName,
-      "model.id": agentConfig.model?.modelId ?? "unknown",
-      "model.input": contentAttribute(
-        messagesWithoutMediaBytes(turnContext.messages),
-      ),
-      ...systemTraceAttributes(turnContext.system, contentAttribute),
-      ...(rootEventId(session.eventId) !== session.eventId
-        ? { "task.root_id": rootEventId(session.eventId) }
-        : {}),
-      ...(subagentParent
-        ? {
-            "parent.task_id": subagentParent.parentTaskId,
-            "parent.trace_id": subagentParent.parentTraceId,
-          }
-        : {}),
+    tracingActive
+      ? sealContent(rootSpanId, {
+          "agent.environment": traceAttribute(environment),
+          ...(session.principal
+            ? { "principal.agentId": session.principal.agentId }
+            : {}),
+          ...(principalChain ? { "principal.chain": principalChain } : {}),
+          ...scheduleAttributes(session),
+          "task.id": session.eventId,
+          "task.state": "running",
+          "task.delivery": session.delivery?.kind ?? "direct",
+          "task.input": taskInput,
+          "agent.message_count": turnContext.messages.length,
+          "model.provider": configuredModel.providerName,
+          "model.id": agentConfig.model?.modelId ?? "unknown",
+          "model.input": contentAttribute(
+            messagesWithoutMediaBytes(turnContext.messages),
+          ),
+          ...cachedSystemTraceAttributes(turnContext.system),
+          ...(rootEventId(session.eventId) !== session.eventId
+            ? { "task.root_id": rootEventId(session.eventId) }
+            : {}),
+          ...(subagentParent
+            ? {
+                "parent.task_id": subagentParent.parentTaskId,
+                "parent.trace_id": subagentParent.parentTraceId,
+              }
+            : {}),
+        })
+      : {};
+  if (tracingActive) {
+    otelRootSpan.setAttributes(rootRunningAttributes);
+    void publishSpan({
+      traceId: traceId,
+      spanId: rootSpanId,
+      name: rootSpanName,
+      kind: rootSpanKind,
+      startTimeMs: runStartedAt,
+      endTimeMs: runStartedAt,
+      durationMs: 0,
+      status: "running",
+      endpointId: session.endpointId,
+      agentId: session.agentId,
+      conversationKey: session.conversationKey,
+      attributes: rootRunningAttributes,
     });
-  otelRootSpan.setAttributes(rootRunningAttributes);
-  void publishSpan({
-    traceId: traceId,
-    spanId: rootSpanId,
-    name: rootSpanName,
-    kind: rootSpanKind,
-    startTimeMs: runStartedAt,
-    endTimeMs: runStartedAt,
-    durationMs: 0,
-    status: "running",
-    endpointId: session.endpointId,
-    agentId: session.agentId,
-    conversationKey: session.conversationKey,
-    attributes: rootRunningAttributes,
-  });
+  }
 
   if (turnContext.timings) {
     const { phases, prepareEndedMs, prepareStartedMs } = turnContext.timings;
@@ -570,6 +600,14 @@ export async function runAgentLoop(
     maxTurn: maxTurn,
     now: Date.now,
   });
+  const usesAiSdkHarness = agentConfig.harness !== undefined;
+  const streamWatchdog = usesAiSdkHarness
+    ? undefined
+    : createStreamWatchdog((error): void => {
+        if (runAbort.signal.aborted) return;
+        terminalError ??= error;
+        runAbort.abort(error);
+      });
   // Finalize after terminal logs and replies: they still need the tenant and trace context.
   const finalizer = createRunFinalizer({
     session: session,
@@ -583,8 +621,9 @@ export async function runAgentLoop(
     },
     rootAttributes: (): Record<string, string | number | boolean> => ({
       ...rootRunningAttributes,
-      ...systemTraceAttributes(turnContext.system, contentAttribute),
+      ...cachedSystemTraceAttributes(turnContext.system),
     }),
+    tracingActive: tracingActive,
     modelProvider: configuredModel.providerName,
     modelId: agentConfig.model?.modelId,
     taskInput: taskInput,
@@ -612,6 +651,7 @@ export async function runAgentLoop(
           : input,
       ),
     release: (): void => {
+      streamWatchdog?.stop();
       options.abortSignal?.removeEventListener("abort", abortRun);
       releaseSandboxOccupancy?.();
     },
@@ -796,7 +836,6 @@ export async function runAgentLoop(
     modelProvider: configuredModel.providerName,
     modelId: agentConfig.model?.modelId,
   };
-  const usesAiSdkHarness = agentConfig.harness !== undefined;
   // A harness adapter keeps its own context, so its turns never compact the stored one.
   const autoCompact = async (
     lastInputTokens: number | undefined,
@@ -868,27 +907,29 @@ export async function runAgentLoop(
     },
   );
 
-  rootRunningAttributes = sealContent(rootSpanId, {
-    ...rootRunningAttributes,
-    ...systemTraceAttributes(turnContext.system, contentAttribute),
-    "agent.tools": traceAttribute(Object.keys(tools)),
-    "agent.tool_count": Object.keys(tools).length,
-  });
-  otelRootSpan.setAttributes(rootRunningAttributes);
-  void publishSpan({
-    traceId: traceId,
-    spanId: rootSpanId,
-    name: rootSpanName,
-    kind: rootSpanKind,
-    startTimeMs: runStartedAt,
-    endTimeMs: runStartedAt,
-    durationMs: 0,
-    status: "running",
-    endpointId: session.endpointId,
-    agentId: session.agentId,
-    conversationKey: session.conversationKey,
-    attributes: rootRunningAttributes,
-  });
+  if (tracingActive) {
+    rootRunningAttributes = sealContent(rootSpanId, {
+      ...rootRunningAttributes,
+      ...cachedSystemTraceAttributes(turnContext.system),
+      "agent.tools": traceAttribute(Object.keys(tools)),
+      "agent.tool_count": Object.keys(tools).length,
+    });
+    otelRootSpan.setAttributes(rootRunningAttributes);
+    void publishSpan({
+      traceId: traceId,
+      spanId: rootSpanId,
+      name: rootSpanName,
+      kind: rootSpanKind,
+      startTimeMs: runStartedAt,
+      endTimeMs: runStartedAt,
+      durationMs: 0,
+      status: "running",
+      endpointId: session.endpointId,
+      agentId: session.agentId,
+      conversationKey: session.conversationKey,
+      attributes: rootRunningAttributes,
+    });
+  }
 
   const attemptTrackedModel = wrapLanguageModel({
     model: configuredModel.model,
@@ -921,17 +962,21 @@ export async function runAgentLoop(
     ...(enabledTools ? { tools: enabledTools } : {}),
     ...(toolApproval ? { toolApproval: toolApproval } : {}),
     ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
-    runtimeContext: aiRuntimeContext,
-    // Inputs and outputs off: our own span rows carry them, redacted.
-    telemetry: {
-      functionId: "harness.agent",
-      includeRuntimeContext: {
-        traceName: true,
-        properties: true,
-      },
-      recordInputs: false,
-      recordOutputs: false,
-    },
+    ...(isOtelTelemetryRegistered()
+      ? {
+          runtimeContext: aiRuntimeContext,
+          // Inputs and outputs off: our own span rows carry them, redacted.
+          telemetry: {
+            functionId: "harness.agent",
+            includeRuntimeContext: {
+              traceName: true,
+              properties: true,
+            },
+            recordInputs: false,
+            recordOutputs: false,
+          },
+        }
+      : {}),
     stopWhen: [
       ...(maxTurn === AGENT_MAX_TURN_UNLIMITED ? [] : [isStepCount(maxTurn)]),
       (): boolean =>
@@ -1027,18 +1072,21 @@ export async function runAgentLoop(
       };
     },
     onChunk: ({ chunk }) => {
+      streamWatchdog?.onPart(chunk);
       stepTiming.recordChunk(chunk.type, Date.now());
     },
     onStepStart: async ({ stepNumber, messages }) => {
       startApprovalStep();
       const now = Date.now();
       stepTiming.startStep(stepNumber, now);
-      spans.open("model.step", stepNumber, now, undefined, {
-        "agent.step_number": stepNumber,
-        "step.state": "running",
-        "model.input": contentAttribute(messagesWithoutMediaBytes(messages)),
-        ...systemTraceAttributes(turnContext.system, contentAttribute),
-      });
+      if (tracingActive) {
+        spans.open("model.step", stepNumber, now, undefined, {
+          "agent.step_number": stepNumber,
+          "step.state": "running",
+          "model.input": contentAttribute(messagesWithoutMediaBytes(messages)),
+          ...cachedSystemTraceAttributes(turnContext.system),
+        });
+      }
     },
     onToolExecutionStart: async ({ toolCall }) => {
       // Before any await: the SDK gets here in the model's call order.
@@ -1052,17 +1100,19 @@ export async function runAgentLoop(
       ) {
         stepTiming.startStep(stepNumber, now);
       }
-      const parent =
-        stepNumber !== undefined ? spans.get(stepNumber) : undefined;
-      spans.open("tool.call", toolCall.toolCallId, now, parent, {
-        "tool.name": toolCall.toolName,
-        "tool.call_id": toolCall.toolCallId,
-        "tool.state": "running",
-        "tool.input": contentAttribute(toolCall.input),
-        ...(stepNumber !== undefined
-          ? { "agent.step_number": stepNumber }
-          : {}),
-      });
+      if (tracingActive) {
+        const parent =
+          stepNumber !== undefined ? spans.get(stepNumber) : undefined;
+        spans.open("tool.call", toolCall.toolCallId, now, parent, {
+          "tool.name": toolCall.toolName,
+          "tool.call_id": toolCall.toolCallId,
+          "tool.state": "running",
+          "tool.input": contentAttribute(toolCall.input),
+          ...(stepNumber !== undefined
+            ? { "agent.step_number": stepNumber }
+            : {}),
+        });
+      }
       toolStepNumbers.set(toolCall.toolCallId, stepNumber);
       recordToolCallSummary(toolCallSummaries, toolCall, {
         stepNumber: stepNumber,
@@ -1080,21 +1130,14 @@ export async function runAgentLoop(
       const error =
         toolOutput.type === "tool-error" ? toolOutput.error : undefined;
       const toolEndMs = Date.now();
-      const openSpan = spans.get(toolCall.toolCallId);
+      const openSpan = tracingActive
+        ? spans.get(toolCall.toolCallId)
+        : undefined;
       const toolDurationMs = toolSpanDurationMs(
         openSpan?.startTimeMs ?? toolEndMs,
         toolEndMs,
         toolExecutionMs,
       );
-      const tracked =
-        openSpan ??
-        spans.late("tool.call", toolEndMs - toolDurationMs, {
-          "tool.name": toolCall.toolName,
-          "tool.call_id": toolCall.toolCallId,
-        });
-      const toolSpanEndMs = tracked.startTimeMs + toolDurationMs;
-      const toolInput =
-        tracked.attributes["tool.input"] ?? contentAttribute(toolCall.input);
       const outputErrorText = toolOutputErrorText(output);
       const toolSucceeded =
         toolOutput.type === "tool-result" && !outputErrorText;
@@ -1107,30 +1150,41 @@ export async function runAgentLoop(
       const recordedErrorText =
         errorText === undefined ? undefined : recordedError(error, errorText);
       const compute = sandboxCpu.takeToolCompute(toolCall.toolCallId);
-      const computeAttributes = compute
-        ? {
-            "tool.compute.type": compute.type,
-            "tool.compute.cpu_usec": compute.cpuUsec,
-          }
-        : {};
-      const outputAttributes = toolSucceeded
-        ? { "tool.output": contentAttribute(outputWithoutMediaBytes(output)) }
-        : {};
-      spans.close(
-        tracked,
-        toolSpanEndMs,
-        toolSucceeded ? "ok" : "error",
-        {
-          "tool.state": toolSucceeded ? "completed" : "failed",
-          "tool.input": toolInput,
-          ...computeAttributes,
-          ...outputAttributes,
-          ...(stepNumber !== undefined
-            ? { "agent.step_number": stepNumber }
-            : {}),
-        },
-        recordedErrorText,
-      );
+      if (tracingActive) {
+        const tracked =
+          openSpan ??
+          spans.late("tool.call", toolEndMs - toolDurationMs, {
+            "tool.name": toolCall.toolName,
+            "tool.call_id": toolCall.toolCallId,
+          });
+        const toolSpanEndMs = tracked.startTimeMs + toolDurationMs;
+        const toolInput =
+          tracked.attributes["tool.input"] ?? contentAttribute(toolCall.input);
+        const computeAttributes = compute
+          ? {
+              "tool.compute.type": compute.type,
+              "tool.compute.cpu_usec": compute.cpuUsec,
+            }
+          : {};
+        const outputAttributes = toolSucceeded
+          ? { "tool.output": contentAttribute(outputWithoutMediaBytes(output)) }
+          : {};
+        spans.close(
+          tracked,
+          toolSpanEndMs,
+          toolSucceeded ? "ok" : "error",
+          {
+            "tool.state": toolSucceeded ? "completed" : "failed",
+            "tool.input": toolInput,
+            ...computeAttributes,
+            ...outputAttributes,
+            ...(stepNumber !== undefined
+              ? { "agent.step_number": stepNumber }
+              : {}),
+          },
+          recordedErrorText,
+        );
+      }
 
       recordToolCallSummary(toolCallSummaries, toolCall, {
         stepNumber: stepNumber,
@@ -1276,46 +1330,48 @@ export async function runAgentLoop(
         },
       );
 
-      const tracked = spans.get(stepNumber);
-      if (tracked) {
-        // The dashboard sums live usage off these spans; there is no separate usage channel.
-        spans.close(tracked, stepEndMs, "ok", {
-          "agent.step_number": stepNumber,
-          "step.state": "completed",
-          "model.finish_reason": finishReason,
-          "agent.tool_call_count": toolCalls.length,
-          ...timing,
-          ...modelTokenAttributes({
-            ...stepTokens,
-            cacheWriteTokens: stepCacheWriteTokens,
-          }),
-          "model.response": contentAttribute(text),
-          "model.reasoning": contentAttribute(reasoningText ?? ""),
-          "model.tool_calls": contentAttribute(toolCalls),
-          "model.tool_results": contentAttribute(
-            toolResults.map((result) => ({
-              ...result,
-              output: outputWithoutMediaBytes(result.output),
-            })),
-          ),
-        });
-      }
-      const liveRoleCpu = sandboxCpu.roleAttributes();
-      if (Object.keys(liveRoleCpu).length > 0) {
-        void publishSpan({
-          traceId: traceId,
-          spanId: rootSpanId,
-          name: rootSpanName,
-          kind: rootSpanKind,
-          startTimeMs: runStartedAt,
-          endTimeMs: runStartedAt,
-          durationMs: 0,
-          status: "running",
-          endpointId: session.endpointId,
-          agentId: session.agentId,
-          conversationKey: session.conversationKey,
-          attributes: { ...rootRunningAttributes, ...liveRoleCpu },
-        });
+      if (tracingActive) {
+        const tracked = spans.get(stepNumber);
+        if (tracked) {
+          // The dashboard sums live usage off these spans; there is no separate usage channel.
+          spans.close(tracked, stepEndMs, "ok", {
+            "agent.step_number": stepNumber,
+            "step.state": "completed",
+            "model.finish_reason": finishReason,
+            "agent.tool_call_count": toolCalls.length,
+            ...timing,
+            ...modelTokenAttributes({
+              ...stepTokens,
+              cacheWriteTokens: stepCacheWriteTokens,
+            }),
+            "model.response": contentAttribute(text),
+            "model.reasoning": contentAttribute(reasoningText ?? ""),
+            "model.tool_calls": contentAttribute(toolCalls),
+            "model.tool_results": contentAttribute(
+              toolResults.map((result) => ({
+                ...result,
+                output: outputWithoutMediaBytes(result.output),
+              })),
+            ),
+          });
+        }
+        const liveRoleCpu = sandboxCpu.roleAttributes();
+        if (Object.keys(liveRoleCpu).length > 0) {
+          void publishSpan({
+            traceId: traceId,
+            spanId: rootSpanId,
+            name: rootSpanName,
+            kind: rootSpanKind,
+            startTimeMs: runStartedAt,
+            endTimeMs: runStartedAt,
+            durationMs: 0,
+            status: "running",
+            endpointId: session.endpointId,
+            agentId: session.agentId,
+            conversationKey: session.conversationKey,
+            attributes: { ...rootRunningAttributes, ...liveRoleCpu },
+          });
+        }
       }
       stepTiming.endActiveStep(stepNumber);
     },
@@ -1387,14 +1443,32 @@ export async function runAgentLoop(
 
       try {
         const unpersisted = responseMessages.slice(persistedResponseCount);
-        await session.persistModelMessages(
+        const toPersist =
           approvalRequests.length > 0
             ? withApprovalToolCalls(unpersisted, approvalRequests)
-            : unpersisted,
-          {
-            dedupeKeys: responseDedupeKeys(persistedResponseCount, unpersisted),
-          },
+            : unpersisted;
+        const dedupeKeys = responseDedupeKeys(
+          persistedResponseCount,
+          unpersisted,
         );
+        const canDeferPersist =
+          options.deferFinalPersist === true &&
+          session.ownerGeneration !== undefined &&
+          typeof session.stageModelMessages === "function" &&
+          approvals.length === 0 &&
+          !deadline.hasYielded() &&
+          questionSummaries.length === 0 &&
+          parentQuestion === undefined &&
+          options.pendingWork?.() === undefined;
+        if (canDeferPersist) {
+          await session.stageModelMessages(toPersist, {
+            dedupeKeys: dedupeKeys,
+          });
+        } else {
+          await session.persistModelMessages(toPersist, {
+            dedupeKeys: dedupeKeys,
+          });
+        }
         persistedResponseCount = responseMessages.length;
 
         // A yielded run's next pass answers from these results; a pending approval wins.
@@ -1638,11 +1712,15 @@ export async function runAgentLoop(
     );
     throw terminalError;
   }
-  void watchModelStream(stream.fullStream, usesAiSdkHarness, (error): void => {
-    if (runAbort.signal.aborted) return;
-    terminalError ??= error;
-    runAbort.abort(error);
-  });
+  if (usesAiSdkHarness) {
+    void watchModelStream(stream.fullStream, true, (error): void => {
+      if (runAbort.signal.aborted) return;
+      terminalError ??= error;
+      runAbort.abort(error);
+    });
+  } else {
+    streamWatchdog?.start();
+  }
   let harnessStreamFinalized = false;
   const finalizeHarnessStream = async (
     streamError?: unknown,
@@ -2104,6 +2182,106 @@ function harnessReadsMedia(part: ImagePart | FilePart): boolean {
     }
     throw error;
   }
+}
+
+interface StreamWatchdog {
+  start: () => void;
+  onPart: (part: TextStreamPart<ToolSet>) => void;
+  stop: () => void;
+}
+
+// Tracks silence directly from onChunk instead of teeing fullStream or re-arming a timer per chunk.
+function createStreamWatchdog(fail: (error: Error) => void): StreamWatchdog {
+  const firstChunkMs = positiveIntegerEnv(
+    "MODEL_FIRST_CHUNK_TIMEOUT_MS",
+    DEFAULT_MODEL_FIRST_CHUNK_TIMEOUT_MS,
+  );
+  const chunkMs = positiveIntegerEnv(
+    "MODEL_CHUNK_TIMEOUT_MS",
+    DEFAULT_MODEL_CHUNK_TIMEOUT_MS,
+  );
+  const openToolCalls = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerFiresAt = 0;
+  let deadlineAt = 0;
+  let activeLimitMs = firstChunkMs;
+  let stopped = false;
+
+  const schedule = (delayMs: number): void => {
+    clearTimeout(timer);
+    const wait = Math.max(1, delayMs);
+    timerFiresAt = Date.now() + wait;
+    timer = setTimeout((): void => {
+      timer = undefined;
+      if (stopped || openToolCalls.size > 0) return;
+      const remaining = deadlineAt - Date.now();
+      if (remaining > 0) {
+        schedule(remaining);
+
+        return;
+      }
+      stopped = true;
+      fail(
+        new Error(
+          `The model sent no output for ${Math.ceil(activeLimitMs / 1000)}s, so the run was stopped`,
+        ),
+      );
+    }, wait);
+    timer.unref?.();
+  };
+
+  const bump = (limitMs: number): void => {
+    activeLimitMs = limitMs;
+    deadlineAt = Date.now() + limitMs;
+    if (openToolCalls.size > 0) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+
+      return;
+    }
+    if (!timer || deadlineAt < timerFiresAt) {
+      schedule(limitMs);
+    }
+  };
+
+  const stop = (): void => {
+    stopped = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  return {
+    start: (): void => {
+      if (!stopped) bump(firstChunkMs);
+    },
+    onPart: (part): void => {
+      if (stopped) return;
+      if (part.type === "finish") {
+        stop();
+
+        return;
+      }
+      if (part.type === "tool-call" && part.providerExecuted !== true) {
+        openToolCalls.add(part.toolCallId);
+      } else if (
+        part.type === "tool-result" ||
+        part.type === "tool-error" ||
+        part.type === "tool-output-denied"
+      ) {
+        openToolCalls.delete(part.toolCallId);
+      }
+      if (MODEL_CALL_BOUNDARY_PART_TYPES.has(part.type)) {
+        bump(firstChunkMs);
+      } else if (MODEL_CONTENT_CHUNK_TYPES.has(part.type)) {
+        bump(chunkMs);
+      }
+    },
+    stop: stop,
+  };
 }
 
 // Not the SDK's `timeout`: its firstChunkMs starts only once a response arrives, and

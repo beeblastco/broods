@@ -82,3 +82,70 @@ it.each(["usage", "audit"] as const)(
     expect(requests).toBe(2);
   },
 );
+
+it("retries items individually when a usage batch fails", async (): Promise<void> => {
+  process.env.CONVEX_URL = "https://convex.example.com";
+  process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
+  resetConvexClientForTests();
+  const seen: string[][] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (_input: unknown, init?: RequestInit): Promise<Response> => {
+        const raw = typeof init?.body === "string" ? init.body : "{}";
+        const body = JSON.parse(raw) as {
+          args?:
+            | { items?: { taskId: string }[] }
+            | { items?: { taskId: string }[] }[];
+        };
+        const argObj = Array.isArray(body.args) ? body.args[0] : body.args;
+        const ids = (argObj?.items ?? []).map((item) => item.taskId);
+        seen.push(ids);
+        if (ids.length > 1 || ids[0] === "bad_task") {
+          return Response.json({
+            status: "error",
+            errorMessage: "boom",
+          });
+        }
+
+        return Response.json({ status: "success", value: null });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  const base: TaskUsageInput = {
+    accountId: "acct_batch_retry",
+    agentId: "agent_1",
+    conversationKey: "conversation_1",
+    taskId: "good_task",
+    modelProvider: "anthropic",
+    modelId: "test",
+    finishedAt: 1,
+    durationMs: 1,
+    status: "completed",
+    inputTokens: 1,
+    outputTokens: 1,
+    reasoningTokens: 0,
+    cachedInputTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 2,
+    runtimeKind: "container",
+    runtimeWallMs: 1,
+    runtimeMemoryMb: 1,
+    sandboxUsage: [],
+    stepCount: 1,
+    toolCallCount: 0,
+  };
+  try {
+    await Promise.all([
+      taskUsage.record(base),
+      taskUsage.record({ ...base, taskId: "bad_task" }),
+    ]);
+  } finally {
+    fetch.mockRestore();
+  }
+  expect(seen).toEqual([
+    ["good_task", "bad_task"],
+    ["good_task"],
+    ["bad_task"],
+  ]);
+});

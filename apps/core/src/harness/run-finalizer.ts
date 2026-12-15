@@ -22,6 +22,19 @@ import {
 } from "./usage-metering.ts";
 
 const USAGE_INPUT_PREVIEW_CHARS = 160;
+const RSS_CACHE_MS = 1_000;
+
+let cachedRssMb = 0;
+let cachedRssAt = 0;
+
+function currentRssMb(now: number): number {
+  if (now - cachedRssAt >= RSS_CACHE_MS || cachedRssAt === 0) {
+    cachedRssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+    cachedRssAt = now;
+  }
+
+  return cachedRssMb;
+}
 
 type RunStatus = "completed" | "failed";
 
@@ -56,6 +69,8 @@ export interface RunFinalizerInputs {
   publish: (row: ObservabilitySpanRow) => Promise<void>;
   recordUsage: (input: TaskUsageInput) => Promise<void>;
   release: () => void;
+  // False skips root span attribute building/publishing when neither OTel nor NATS is active.
+  tracingActive?: boolean;
   // Runs last: the process is reused, so no run's tenant, trace or secrets may outlive it.
   restoreObservabilityContext: () => void;
 }
@@ -137,63 +152,70 @@ async function settleRun(
     inputs.stepTiming.attemptAttributes,
   );
   inputs.stepTiming.clear();
-  const unsealed: TraceAttributes = {
-    ...inputs.rootAttributes(),
-    ...(waitingOn
-      ? { "task.state": rootStatus, "task.waiting_on": waitingOn }
-      : { "task.state": status }),
-    ...(openQuestions.length > 0
-      ? {
-          "task.questions": inputs.serialize(
-            formatQuestionsText(openQuestions),
-          ),
-        }
-      : {}),
-    "agent.step_count": stepCount,
-    "agent.tool_call_count": toolCallCount,
-    "agent.model_provider": inputs.modelProvider,
-    "agent.model_id": inputs.modelId,
-    "usage.input_tokens": taskTokens.inputTokens,
-    "usage.output_tokens": taskTokens.outputTokens,
-    "usage.reasoning_tokens": taskTokens.reasoningTokens,
-    "usage.cached_input_tokens": taskTokens.cachedInputTokens,
-    "usage.total_tokens": taskTokens.totalTokens,
-    ...inputs.sandboxCpu.typeAttributes(),
-  };
-  const attributes = inputs.seal
-    ? inputs.seal(unsealed, sanitizedError?.message)
-    : unsealed;
-  const rootSpanRow: ObservabilitySpanRow = {
-    traceId: root.traceId,
-    spanId: root.spanId,
-    name: root.name,
-    kind: root.kind,
-    startTimeMs: root.startTimeMs,
-    endTimeMs: endTimeMs,
-    durationMs: durationMs,
-    status: rootStatus,
-    endpointId: session.endpointId,
-    agentId: session.agentId,
-    conversationKey: session.conversationKey,
-    attributes: attributes,
-    ...(sanitizedError ? { error: sanitizedError.message } : {}),
-  };
+  let rootPublished: Promise<void> = Promise.resolve();
+  if (inputs.tracingActive !== false) {
+    const unsealed: TraceAttributes = {
+      ...inputs.rootAttributes(),
+      ...(waitingOn
+        ? { "task.state": rootStatus, "task.waiting_on": waitingOn }
+        : { "task.state": status }),
+      ...(openQuestions.length > 0
+        ? {
+            "task.questions": inputs.serialize(
+              formatQuestionsText(openQuestions),
+            ),
+          }
+        : {}),
+      "agent.step_count": stepCount,
+      "agent.tool_call_count": toolCallCount,
+      "agent.model_provider": inputs.modelProvider,
+      "agent.model_id": inputs.modelId,
+      "usage.input_tokens": taskTokens.inputTokens,
+      "usage.output_tokens": taskTokens.outputTokens,
+      "usage.reasoning_tokens": taskTokens.reasoningTokens,
+      "usage.cached_input_tokens": taskTokens.cachedInputTokens,
+      "usage.total_tokens": taskTokens.totalTokens,
+      ...inputs.sandboxCpu.typeAttributes(),
+    };
+    const attributes = inputs.seal
+      ? inputs.seal(unsealed, sanitizedError?.message)
+      : unsealed;
+    const rootSpanRow: ObservabilitySpanRow = {
+      traceId: root.traceId,
+      spanId: root.spanId,
+      name: root.name,
+      kind: root.kind,
+      startTimeMs: root.startTimeMs,
+      endTimeMs: endTimeMs,
+      durationMs: durationMs,
+      status: rootStatus,
+      endpointId: session.endpointId,
+      agentId: session.agentId,
+      conversationKey: session.conversationKey,
+      attributes: attributes,
+      ...(sanitizedError ? { error: sanitizedError.message } : {}),
+    };
 
-  try {
-    root.span.setAttributes(attributes);
-    if (status === "failed") {
-      if (sanitizedError) root.span.recordException(sanitizedError);
-      root.span.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: sanitizedError?.message,
-      });
-    } else {
-      root.span.setStatus({ code: SpanStatusCode.OK });
-    }
-    root.span.end(endTimeMs);
-  } catch {}
+    try {
+      root.span.setAttributes(attributes);
+      if (status === "failed") {
+        if (sanitizedError) root.span.recordException(sanitizedError);
+        root.span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: sanitizedError?.message,
+        });
+      } else {
+        root.span.setStatus({ code: SpanStatusCode.OK });
+      }
+      root.span.end(endTimeMs);
+    } catch {}
 
-  const rootPublished = inputs.publish(rootSpanRow);
+    rootPublished = inputs.publish(rootSpanRow);
+  } else {
+    try {
+      root.span.end(endTimeMs);
+    } catch {}
+  }
   const usageRecorded = runWithObservabilityScope(
     () =>
       inputs.recordUsage({
@@ -219,7 +241,7 @@ async function settleRun(
         runtimeKind: "container",
         runtimeWallMs: durationMs,
         // The pod's resident size at the run's end: every run shares the pod.
-        runtimeMemoryMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+        runtimeMemoryMb: currentRssMb(endTimeMs),
         sandboxUsage: inputs.sandboxCpu.usage(),
         stepCount: stepCount,
         toolCallCount: toolCallCount,

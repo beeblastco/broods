@@ -74,6 +74,9 @@ beforeEach(() => {
   } as unknown as Storage);
   runtime.query = (async (name: string) => {
     if (name === "getIngressStatus") return ingressRow;
+    if (name === "getIngressStatusWithResult") {
+      return ingressRow ? { ingress: ingressRow, asyncResult: asyncRow } : null;
+    }
     if (name === "getAsyncAgentResult") return asyncRow;
 
     return null;

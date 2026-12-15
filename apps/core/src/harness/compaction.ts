@@ -214,6 +214,7 @@ function stringifyMessageContent(content: ModelMessage["content"]): string {
 async function summarizeBlocks(
   blocks: string[],
   requestSummary: (blocks: string[]) => Promise<string>,
+  depth = 0,
 ): Promise<string> {
   try {
     return await requestSummary(blocks);
@@ -225,13 +226,34 @@ async function summarizeBlocks(
       return summarizeBlocks(
         [block.slice(0, Math.floor(block.length / 2))],
         requestSummary,
+        depth + 1,
       );
     }
     const middle = Math.ceil(blocks.length / 2);
+    if (depth === 0) {
+      const [olderResult, newerResult] = await Promise.allSettled([
+        summarizeBlocks(blocks.slice(0, middle), requestSummary, depth + 1),
+        summarizeBlocks(blocks.slice(middle), requestSummary, depth + 1),
+      ]);
+      if (olderResult.status === "rejected") throw olderResult.reason;
+      if (newerResult.status === "rejected") throw newerResult.reason;
 
-    return requestSummary([
-      `Older part:\n${await summarizeBlocks(blocks.slice(0, middle), requestSummary)}`,
-      `Newer part:\n${await summarizeBlocks(blocks.slice(middle), requestSummary)}`,
-    ]);
+      return requestSummary([
+        `Older part:\n${olderResult.value}`,
+        `Newer part:\n${newerResult.value}`,
+      ]);
+    }
+    const older = await summarizeBlocks(
+      blocks.slice(0, middle),
+      requestSummary,
+      depth + 1,
+    );
+    const newer = await summarizeBlocks(
+      blocks.slice(middle),
+      requestSummary,
+      depth + 1,
+    );
+
+    return requestSummary([`Older part:\n${older}`, `Newer part:\n${newer}`]);
   }
 }
