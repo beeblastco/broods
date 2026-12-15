@@ -48,15 +48,14 @@ import {
   NODE_TEMPLATES,
   NODE_TYPE_SHORTCUTS,
 } from "@/app/components/canvas/nodeTemplates";
-import type { ServiceKind } from "@/app/lib/serviceCode";
 import { RunsOnEdge } from "@/app/components/canvas/RunsOnEdge";
 import { SubagentEdge } from "@/app/components/canvas/SubagentEdge";
 import { AgentNode } from "@/app/components/node/Agent";
 import type { BaseNodeData } from "@/app/components/node/BaseNode";
 import type {
-  AddedService,
-  ServiceDraft,
-} from "@/app/components/AddServiceDialog";
+  McpSource,
+  SkillSource,
+} from "@/app/components/SourcePickerDialog";
 import { FrameNode } from "@/app/components/node/FrameNode";
 import { SandboxNode } from "@/app/components/node/Sandbox";
 import { SkillNode } from "@/app/components/node/Skill";
@@ -208,10 +207,17 @@ const NodeDeleteDialog = dynamic(
     ),
   { loading: (): null => null },
 );
-const AddServiceDialog = dynamic(
+const McpSourcePickerDialog = dynamic(
   () =>
-    import("@/app/components/AddServiceDialog").then(
-      (mod) => mod.AddServiceDialog,
+    import("@/app/components/SourcePickerDialog").then(
+      (mod) => mod.McpSourcePickerDialog,
+    ),
+  { loading: (): null => null },
+);
+const SkillSourcePickerDialog = dynamic(
+  () =>
+    import("@/app/components/SourcePickerDialog").then(
+      (mod) => mod.SkillSourcePickerDialog,
     ),
   { loading: (): null => null },
 );
@@ -468,25 +474,6 @@ function dockAgent(
 }
 
 // Two nodes sharing a label are ambiguous, so neither is picked.
-function serviceNodeData(draft: ServiceDraft): Partial<BaseNodeData> {
-  if (draft.kind === "mcp") return { config: { mcpSource: draft.mcpSource } };
-  if (draft.kind === "skill") {
-    return { config: { skillSource: draft.skillSource } };
-  }
-  if (draft.kind === "workspace") return {};
-
-  return {
-    config: {
-      provider: draft.provider,
-      permissionMode: "ask",
-      // Convex rejects egress rules on a machine record.
-      ...(draft.provider === "machine"
-        ? { network: { mode: "allow-all" } }
-        : {}),
-    },
-  };
-}
-
 function nodeByLabel(nodes: readonly Node[], label: string): Node | undefined {
   const matches = nodes.filter(
     (node) =>
@@ -571,11 +558,7 @@ function CanvasInner({
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const emptyGuideRef = useRef<HTMLDivElement>(null);
-  const [addService, setAddService] = useState<{
-    kind: ServiceKind;
-    agentId: string | null;
-    open: boolean;
-  } | null>(null);
+  const [addPicker, setAddPicker] = useState<"mcp" | "skill" | null>(null);
   const [configDialogOpen, setConfigDialogOpen] = useState(false);
   const [agentCreatePosition, setAgentCreatePosition] =
     useState<FlowPosition | null>(null);
@@ -1133,11 +1116,10 @@ function CanvasInner({
       label: string,
       extraData?: Partial<BaseNodeData>,
       agentIds?: readonly string[],
-      reservedId?: string,
     ) => {
       const position = getFreeAddPosition();
-      const id = reservedId ?? String(nextId.current++);
-      const nodeLabel = extraData?.label ?? `${label} ${id}`;
+      const id = String(nextId.current++);
+      const nodeLabel = `${label} ${id}`;
 
       const newNode: Node = {
         id: id,
@@ -1377,27 +1359,16 @@ function CanvasInner({
     setSourcePickerOpen(true);
   }, [getFreeAddPosition]);
   useShortcut("canvas.addAgent", () => canWrite && onOpenSourcePicker());
-  const openAddService = useCallback(
-    (kind: ServiceKind): void => {
-      const nearest = findNearestAgentNode(
-        nodesRef.current,
-        getFreeAddPosition(),
-      );
-      const [agentId = null] = autoWiredAgentIds(
-        nodesRef.current,
-        nearest ? [nearest.id] : [],
-      );
-      setAddService({ kind: kind, agentId: agentId, open: true });
-    },
-    [getFreeAddPosition],
+  useShortcut("canvas.addSkill", () => canWrite && setAddPicker("skill"));
+  useShortcut(
+    "canvas.addSandbox",
+    () => canWrite && addNode("sandbox", "Sandbox"),
   );
-  useShortcut("canvas.addSkill", () => canWrite && openAddService("skill"));
-  useShortcut("canvas.addSandbox", () => canWrite && openAddService("sandbox"));
   useShortcut(
     "canvas.addWorkspace",
-    () => canWrite && openAddService("workspace"),
+    () => canWrite && addNode("workspace", "Workspace"),
   );
-  useShortcut("canvas.addMcp", () => canWrite && openAddService("mcp"));
+  useShortcut("canvas.addMcp", () => canWrite && setAddPicker("mcp"));
 
   // The Broods agent dock's canvas steps land here, checked like a drag would be.
   const saveMcp = useAction(api.mcp.saveForNode);
@@ -1511,56 +1482,22 @@ function CanvasInner({
     scheduleSave();
   }, [scheduleSave]);
 
-  const onAddServiceOpenChange = useCallback((open: boolean): void => {
-    setAddService((current) => (current ? { ...current, open: open } : null));
+  const closeAddPicker = useCallback((open: boolean): void => {
+    if (!open) setAddPicker(null);
   }, []);
 
-  const isServiceNameTaken = useCallback(
-    (kind: ServiceKind, name: string): boolean =>
-      nodesRef.current.some(
-        (node) => node.type === kind && node.data.label === name,
-      ),
-    [],
+  const onMcpSelect = useCallback(
+    (source: McpSource): void => {
+      addNode("mcp", "MCP", { config: { mcpSource: source } });
+    },
+    [addNode],
   );
 
-  // A URL server is saved first: the save connects to it, and a refusal adds no node.
-  const onAddService = useCallback(
-    async (draft: ServiceDraft): Promise<AddedService> => {
-      const nodeId = String(nextId.current++);
-      let tools: number | null = null;
-      if (draft.kind === "mcp" && draft.mcpSource === "http") {
-        if (!stageId) throw new Error("Pick a stage first.");
-        const agent: Node<{ agentConfigId?: Id<"agentConfigs"> }> | undefined =
-          nodesRef.current.find(
-            (item) => item.type === "agent" && item.id === draft.agentId,
-          );
-        if (draft.agentId && !agent?.data.agentConfigId) {
-          throw new Error("Select an agent that is still on the canvas.");
-        }
-        const saved = await saveMcp({
-          enableOnAgent: agent?.data.agentConfigId,
-          nodeId: nodeId,
-          nodeLabel: draft.name,
-          projectId: projectId,
-          stageId: stageId,
-          url: draft.url,
-          ...(draft.token
-            ? { headers: { Authorization: `Bearer ${draft.token}` } }
-            : {}),
-        });
-        tools = saved.verified ? saved.tools.length : null;
-      }
-      addNode(
-        draft.kind,
-        draft.name,
-        { label: draft.name, ...serviceNodeData(draft) },
-        draft.agentId ? [draft.agentId] : [],
-        nodeId,
-      );
-
-      return { nodeId: nodeId, tools: tools };
+  const onSkillSelect = useCallback(
+    (source: SkillSource) => {
+      addNode("skill", "Skill", { config: { skillSource: source } });
     },
-    [addNode, projectId, saveMcp, stageId],
+    [addNode],
   );
 
   const removeNode = useCallback(
@@ -1851,22 +1788,10 @@ function CanvasInner({
     </ReactFlow>
   );
 
-  const agentOptions = useMemo(
-    () =>
-      autoWiredAgentIds(
-        nodes,
-        nodes.filter((node) => node.type === "agent").map((node) => node.id),
-      ).map((id) => {
-        const label = nodes.find((node) => node.id === id)?.data.label;
-
-        return { id: id, label: typeof label === "string" ? label : id };
-      }),
-    [nodes],
-  );
   const sidePanelWanted = useEverTrue(selectedNode !== null);
   const sourcePickerWanted = useEverTrue(sourcePickerOpen);
   const configDialogWanted = useEverTrue(configDialogOpen);
-  const addServiceWanted = useEverTrue(addService !== null);
+  const addPickerWanted = useEverTrue(addPicker !== null);
 
   return (
     <InfraAnalysisProvider value={infraAnalysis}>
@@ -1934,7 +1859,9 @@ function CanvasInner({
                       onClick={() =>
                         type === "agent"
                           ? onOpenSourcePicker()
-                          : openAddService(type)
+                          : type === "skill" || type === "mcp"
+                            ? setAddPicker(type)
+                            : addNode(type, label)
                       }
                     >
                       <Icon />
@@ -2037,18 +1964,19 @@ function CanvasInner({
           />
         )}
 
-        {addServiceWanted && addService && (
-          <AddServiceDialog
-            key={addService.kind}
-            kind={addService.kind}
-            open={addService.open}
-            onOpenChange={onAddServiceOpenChange}
-            agents={agentOptions}
-            defaultAgentId={addService.agentId}
-            isNameTaken={isServiceNameTaken}
-            onAdd={onAddService}
-            onOpenNode={openNode}
-          />
+        {addPickerWanted && (
+          <>
+            <McpSourcePickerDialog
+              open={addPicker === "mcp"}
+              onOpenChange={closeAddPicker}
+              onSelect={onMcpSelect}
+            />
+            <SkillSourcePickerDialog
+              open={addPicker === "skill"}
+              onOpenChange={closeAddPicker}
+              onSelect={onSkillSelect}
+            />
+          </>
         )}
       </div>
     </InfraAnalysisProvider>

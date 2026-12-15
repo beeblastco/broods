@@ -24,6 +24,8 @@ export interface UsageChartSeries {
   key: string;
   label: string;
   color: string;
+  /** A line kind draws it dashed, for a forecast. */
+  dashed?: boolean;
 }
 
 // Stacked bottom to top; the parts sum to totalTokens (see tokenParts).
@@ -100,13 +102,21 @@ export function UsageChart({
     () => rows.map((row) => row.map((value) => value ?? 0)),
     [rows],
   );
+  // Lines are not stacked: the axis reaches the highest point, not a bin's sum.
   const ticks = useMemo(
     () =>
       niceTicks(
-        Math.max(0, ...drawn.map((row) => row.reduce((a, b) => a + b, 0))),
+        Math.max(
+          0,
+          ...drawn.map((row) =>
+            kind === "line"
+              ? Math.max(0, ...row)
+              : row.reduce((a, b) => a + b, 0),
+          ),
+        ),
         tickCount,
       ),
-    [drawn, tickCount],
+    [drawn, kind, tickCount],
   );
   const yMaxTarget = useMemo(() => [[ticks[ticks.length - 1]]], [ticks]);
   const yMax = useTween(yMaxTarget)[0][0] || 1;
@@ -456,6 +466,7 @@ function LineLayers({
                 fill="none"
                 strokeWidth={2}
                 strokeLinejoin="round"
+                strokeDasharray={s.dashed ? "5 4" : undefined}
                 className="stroke-(--series-color)"
                 style={{ "--series-color": s.color }}
               />
@@ -596,7 +607,7 @@ function ChartTooltip({
               </span>
             </div>
           ))}
-        {series.length > 1 && (
+        {series.length > 1 && !series.some((item) => item.dashed) && (
           <div className="mt-0.5 flex items-center justify-between gap-3 border-t border-border pt-0.5 font-medium">
             <span className="text-muted-foreground">Total</span>
             <span className="tabular-nums">

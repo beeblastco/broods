@@ -22,7 +22,7 @@ import {
 import { api } from "@broods/convex/_generated/api";
 import { useAction } from "convex/react";
 import { FolderOpen, GitBranch, RotateCcw, Sparkles } from "lucide-react";
-import type { SkillSource } from "@/app/lib/serviceCode";
+import type { SkillSource } from "@/app/components/SourcePickerDialog";
 import { useId, useMemo, useState } from "react";
 import { toErrorMessage } from "@/app/lib/errors";
 import { isValidSkillName } from "@broods/convex/model/skillRules";
