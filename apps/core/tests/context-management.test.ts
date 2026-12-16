@@ -2170,6 +2170,57 @@ describe("auto-compaction after a turn", () => {
       history.restore();
     }
   });
+
+  it("commits idle compaction with expected cursor and generation, and drops on race", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const rows = userRows(2);
+    const history = await stubHistory(rows);
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const calls: Array<{ name: string; args: unknown }> = [];
+    let allowCommit = true;
+    runtime.mutate = (async (name: string, args: unknown) => {
+      calls.push({ name: name, args: args });
+
+      return allowCommit;
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession(compactingAgentConfig);
+      const committed = await session.compactIdleConversation({
+        expectedOwnerGeneration: 4,
+      });
+      expect(committed?.committed).toBe(true);
+      expect(committed?.messageCount).toBe(2);
+      expect(calls[0]?.name).toBe("appendIdleCompactionEvent");
+      expect(calls[0]?.args).toEqual(
+        expect.objectContaining({
+          expectedOwnerGeneration: 4,
+          expectedLastCursor: rows.at(-1)?.cursor,
+        }),
+      );
+
+      allowCommit = false;
+      const dropped = await session.compactIdleConversation({
+        expectedOwnerGeneration: 4,
+      });
+      expect(dropped?.committed).toBe(false);
+      expect(dropped?.modelCalls).toBe(1);
+
+      const aborted = new AbortController();
+      aborted.abort();
+      generateTextMock.mockClear();
+      expect(
+        await session.compactIdleConversation({
+          expectedOwnerGeneration: 4,
+          abortSignal: aborted.signal,
+        }),
+      ).toBeNull();
+      expect(generateTextMock).not.toHaveBeenCalled();
+    } finally {
+      runtime.mutate = originalMutate;
+      history.restore();
+    }
+  });
 });
 
 describe("conversation summary", () => {

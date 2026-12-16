@@ -57,7 +57,9 @@ import {
 } from "./channel-media.ts";
 import {
   COMPACTION_MARKER,
+  type CompactionPrefix,
   type CompactionResult,
+  type ConversationSummary,
   isCompactionSummaryMessage,
   summarizeConversation,
 } from "./compaction.ts";
@@ -389,6 +391,10 @@ export class Session {
 
   get userCredential(): string | undefined {
     return this.#userCredential;
+  }
+
+  persistsHistory(): boolean {
+    return this.persist;
   }
 
   // Called per exec, so no `brt_` token ages in the queue while the run waits for a slot.
@@ -788,27 +794,7 @@ export class Session {
   ): Promise<CompactionResult | null> {
     await this.flushPendingStoredEvents();
     const entries = await this.loadConversationEntries();
-    this.noteSensitiveEntries(entries);
-    const activeEntries = projectActiveConversationEntries(entries);
-    const systemContextSnapshot = createSystemContextSnapshot(entries);
-    // Not rehydrated: the summarizer needs only the text around stored media.
-    const messages = projectEntriesToMessages(
-      activeEntries,
-      modelIdentityFromModelConfig(this.agentConfig),
-    );
-    if (messages.length === 0 || hasPendingToolApprovalResponse(messages)) {
-      return null;
-    }
-    const summary = await summarizeConversation({
-      accountId: this.accountId,
-      conversationKey: this.conversationKey,
-      priorSummaries: systemContextSnapshot.messages.filter(
-        isCompactionSummaryMessage,
-      ),
-      messages: stripEnvelopeFieldsFromMessages(messages),
-      agentConfig: this.agentConfig,
-      instructions: instructions,
-    });
+    const summary = await this.summarizeEntries(entries, instructions);
     if (!summary) {
       return null;
     }
@@ -816,7 +802,48 @@ export class Session {
     await this.persistModelMessages([message]);
     forgetMemoryIndexSnapshots(this.conversationKey);
 
-    return { ...cost, messageCount: messages.length };
+    return cost;
+  }
+
+  // Commits only if no turn started or wrote rows while summarizing.
+  async compactIdleConversation(options: {
+    expectedOwnerGeneration?: number;
+    prefix?: CompactionPrefix;
+    abortSignal?: AbortSignal;
+  }): Promise<(CompactionResult & { committed: boolean }) | null> {
+    if (options.abortSignal?.aborted) return null;
+    const entries = await this.loadConversationEntries();
+    if (options.abortSignal?.aborted) return null;
+    const expectedLastCursor = entries.at(-1)?.createdAt;
+    if (!expectedLastCursor) return null;
+    const summary = await this.summarizeEntries(
+      entries,
+      "",
+      options.prefix,
+      options.abortSignal,
+    );
+    if (!summary) return null;
+    const { message, ...cost } = summary;
+    if (options.abortSignal?.aborted) {
+      return { ...cost, committed: false };
+    }
+    const rows = await this.storedEvents([message]);
+    if (rows.length === 0 || options.abortSignal?.aborted) {
+      return { ...cost, committed: false };
+    }
+    const committed = await runtime.mutate("appendIdleCompactionEvent", {
+      conversationKey: this.conversationKey,
+      ...(options.expectedOwnerGeneration !== undefined
+        ? { expectedOwnerGeneration: options.expectedOwnerGeneration }
+        : {}),
+      expectedLastCursor: expectedLastCursor,
+      events: rows,
+    });
+    if (committed) {
+      forgetMemoryIndexSnapshots(this.conversationKey);
+    }
+
+    return { ...cost, committed: committed };
   }
 
   async createEphemeralTurnContext(
@@ -1542,6 +1569,39 @@ export class Session {
 
       return resultId === undefined ? [] : [resultId];
     });
+  }
+
+  private async summarizeEntries(
+    entries: StoredConversationEntry[],
+    instructions: string,
+    prefix?: CompactionPrefix,
+    abortSignal?: AbortSignal,
+  ): Promise<(ConversationSummary & { messageCount: number }) | null> {
+    this.noteSensitiveEntries(entries);
+    const activeEntries = projectActiveConversationEntries(entries);
+    const systemContextSnapshot = createSystemContextSnapshot(entries);
+    // Not rehydrated: the summarizer needs only the text around stored media.
+    const messages = projectEntriesToMessages(
+      activeEntries,
+      modelIdentityFromModelConfig(this.agentConfig),
+    );
+    if (messages.length === 0 || hasPendingToolApprovalResponse(messages)) {
+      return null;
+    }
+    const summary = await summarizeConversation({
+      accountId: this.accountId,
+      conversationKey: this.conversationKey,
+      priorSummaries: systemContextSnapshot.messages.filter(
+        isCompactionSummaryMessage,
+      ),
+      messages: stripEnvelopeFieldsFromMessages(messages),
+      agentConfig: this.agentConfig,
+      instructions: instructions,
+      prefix: prefix,
+      abortSignal: abortSignal,
+    });
+
+    return summary ? { ...summary, messageCount: messages.length } : null;
   }
 
   /**

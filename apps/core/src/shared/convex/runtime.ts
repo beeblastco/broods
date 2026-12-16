@@ -47,6 +47,7 @@ export const runtimeMutations = {
   acquireIngressClear: internal.runtimeIngress.acquireClear,
   appendFencedConversationEvent:
     internal.runtimeIngress.appendConversationEvent,
+  appendIdleCompactionEvent: internal.runtimeIngress.appendIdleCompactionEvent,
   appendHarnessSessionEntries:
     internal.runtimeIngress.appendHarnessSessionEntries,
   applyIngressSteering: internal.runtimeIngress.applySteering,

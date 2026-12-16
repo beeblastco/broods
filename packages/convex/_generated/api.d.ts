@@ -8360,6 +8360,22 @@ export declare const internal: {
       },
       number
     >;
+    appendIdleCompactionEvent: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        conversationKey: string;
+        events: Array<{
+          cursor: string;
+          dedupeKey?: string;
+          event: any;
+          toolResultIds?: Array<string>;
+        }>;
+        expectedLastCursor: string;
+        expectedOwnerGeneration?: number;
+      },
+      boolean
+    >;
     applySteering: FunctionReference<
       "mutation",
       "internal",

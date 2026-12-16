@@ -224,10 +224,17 @@ export interface AgentSessionPruningConfig {
   [key: string]: unknown;
 }
 
+export interface AgentSessionIdleCompactionConfig {
+  enabled?: boolean;
+  minContextLength?: number;
+  [key: string]: unknown;
+}
+
 /** On by default: runs once a turn's last call read `maxContextLength` (500000) tokens. */
 export interface AgentSessionAutoCompactionConfig {
   enabled?: boolean;
   maxContextLength?: number;
+  idle?: AgentSessionIdleCompactionConfig;
   [key: string]: unknown;
 }
 

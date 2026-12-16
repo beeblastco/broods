@@ -870,6 +870,7 @@ function startCore(state: InstanceState): void {
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
       CONVEX_DEPLOY_KEY: state.adminKey ?? "",
       CONVEX_URL: `http://127.0.0.1:${ports(state).convexApi}`,
+      IDLE_COMPACTION_MAX_DELAY_MS: "2000",
       MEDIA_TICKET_SECRET: state.secrets.mediaTicket,
       PORT: String(ports(state).core),
       PUBLIC_BASE_URL: `http://127.0.0.1:${ports(state).edge}`,

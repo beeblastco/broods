@@ -329,6 +329,33 @@ describe("agent rules", () => {
         autoCompaction: { enabled: false, maxContextLength: 500_000 },
       },
     });
+    expect(
+      normalizeAgentConfig({
+        session: {
+          autoCompaction: {
+            idle: { enabled: true, minContextLength: 40_000 },
+          },
+        },
+      }),
+    ).toEqual({
+      session: {
+        autoCompaction: {
+          idle: { enabled: true, minContextLength: 40_000 },
+        },
+      },
+    });
+    expect(() =>
+      normalizeAgentConfig({
+        session: { autoCompaction: { idle: { enabled: "yes" } } },
+      }),
+    ).toThrow("config.session.autoCompaction.idle.enabled must be a boolean");
+    expect(() =>
+      normalizeAgentConfig({
+        session: { autoCompaction: { idle: { minContextLength: 0 } } },
+      }),
+    ).toThrow(
+      "config.session.autoCompaction.idle.minContextLength must be an integer from 1 to 10000000",
+    );
     // The old key would otherwise be dropped silently and auto-compaction left on.
     expect(() =>
       normalizeAgentConfig({

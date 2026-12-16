@@ -29,7 +29,11 @@ import {
   systemModelMessageValidator,
 } from "./schema";
 import { sha256Hex } from "./model/accountSecrets";
-import { accountIdFromKey, requireActiveAccount } from "./model/activeAccount";
+import {
+  accountIdFromKey,
+  requireActiveAccount,
+  requireActiveKeyAccount,
+} from "./model/activeAccount";
 import {
   findHarnessEntry,
   HARNESS_ENTRY_BATCH_BYTES,
@@ -427,6 +431,46 @@ export const appendConversationEvent = internalMutation({
     await insertOwnedEvents(ctx, coordinator, args.events);
 
     return null;
+  },
+});
+
+export const appendIdleCompactionEvent = internalMutation({
+  args: {
+    conversationKey: v.string(),
+    expectedOwnerGeneration: v.optional(v.number()),
+    expectedLastCursor: v.string(),
+    events: conversationEventsValidator,
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args): Promise<boolean> => {
+    const coordinator = await getCoordinator(ctx, args.conversationKey);
+    if (
+      coordinator?.ownerEventId !== undefined ||
+      (coordinator?.queuedCount ?? 0) > 0 ||
+      (args.expectedOwnerGeneration !== undefined &&
+        coordinator?.ownerGeneration !== args.expectedOwnerGeneration)
+    ) {
+      return false;
+    }
+    const latest = await ctx.db
+      .query("runtimeConversationEvents")
+      .withIndex("by_conversationKey_and_cursor", (q) =>
+        q.eq("conversationKey", args.conversationKey),
+      )
+      .order("desc")
+      .first();
+    if (!latest || latest.cursor !== args.expectedLastCursor) {
+      return false;
+    }
+    const accountId = await requireActiveKeyAccount(ctx, args.conversationKey);
+    await insertConversationEvents(
+      ctx,
+      accountId,
+      args.conversationKey,
+      args.events,
+    );
+
+    return true;
   },
 });
 

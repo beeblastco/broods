@@ -21,6 +21,10 @@ def vectors : List Json := Id.run do
         let r := gate (flags / 4 == 1) i
         out := out ++ [row "gate" [p,c,flags] [code r.1, if r.2 then 1 else 0]]
   for enabled in List.range 2 do
+    for idle in List.range 2 do
+      for n in [49999,50000,50001] do
+        out := out ++ [row "idle-compact" [enabled,idle,n]
+          [if idleCompact (enabled == 1) (idle == 1) n then 1 else 0]]
     for overflow in List.range 2 do
       for n in [0,499999,500000,500001] do
         out := out ++ [row "compact" [enabled,overflow,n]

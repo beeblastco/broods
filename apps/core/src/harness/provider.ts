@@ -89,6 +89,9 @@ const CLAUDE_MODEL_PATTERN = /(?:^|\.)claude-/i;
 const CUSTOM_CACHE_PROVIDER = "openaiCompatible";
 const CUSTOM_CACHE_FIELD = "cache_control";
 
+const PROMPT_CACHE_TTL_5M_MS = 5 * 60 * 1_000;
+const PROMPT_CACHE_TTL_1H_MS = 60 * 60 * 1_000;
+
 // The AI SDK ignores a retry header of 60s or more.
 const MAX_RETRY_HEADER_MS = 59_999;
 
@@ -322,6 +325,60 @@ export function cacheBreakpointFromProviderOptions(
   return cacheControl === undefined
     ? undefined
     : { anthropic: { cacheControl: cacheControl } };
+}
+
+export function promptCacheTtlMsFromModelConfig(
+  agentConfig: AgentConfig,
+): number | undefined {
+  if (!agentConfig.model) return undefined;
+  const {
+    provider: providerName,
+    providerOptions: configured,
+    modelId,
+  } = agentConfig.model;
+  if (providerName === undefined) return undefined;
+  if (providerName === "anthropic") {
+    return cacheControlTtlMs(configured?.anthropic?.cacheControl);
+  }
+  if (providerName === "custom") {
+    const servedId = servedModelId(modelId);
+    if (CLAUDE_MODEL_PATTERN.test(servedId)) {
+      return cacheControlTtlMs(
+        configured?.[CUSTOM_CACHE_PROVIDER]?.[CUSTOM_CACHE_FIELD],
+      );
+    }
+    if (GPT_VERSION_PATTERN.test(servedId)) {
+      const retention =
+        configured?.[customProviderName(agentConfig.provider?.custom)]
+          ?.prompt_cache_retention;
+
+      return retention === "24h" ? undefined : PROMPT_CACHE_TTL_5M_MS;
+    }
+
+    return undefined;
+  }
+  if (STORED_ITEM_PROVIDERS.has(providerName) || providerName === "chatgpt") {
+    return configured?.openai?.promptCacheRetention === "24h"
+      ? undefined
+      : PROMPT_CACHE_TTL_5M_MS;
+  }
+
+  return undefined;
+}
+
+function cacheControlTtlMs(
+  cacheControl: JSONValue | undefined,
+): number | undefined {
+  if (cacheControl === false || cacheControl === null) return undefined;
+  if (
+    typeof cacheControl === "object" &&
+    "ttl" in cacheControl &&
+    cacheControl.ttl === "1h"
+  ) {
+    return PROMPT_CACHE_TTL_1H_MS;
+  }
+
+  return PROMPT_CACHE_TTL_5M_MS;
 }
 
 function takesPromptCacheBreakpoints(modelId: string | undefined): boolean {

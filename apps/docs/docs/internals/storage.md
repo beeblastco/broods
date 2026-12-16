@@ -157,7 +157,7 @@ sequenceDiagram
 ```
 
 - Admission dedups a turn by ingress identity. `claim()` in `runtimeClaims` guards only channel commands such as `/clear` and context-only messages. The lease is in [queue and steer](queue-and-steer.md).
-- `compactConversation()` (`compaction.ts`) folds history into a summary on `/compact`, after a turn passes `session.autoCompaction.maxContextLength`, and after a context-length refusal. A refused summary is split in halves and merged.
+- `compactConversation()` (`compaction.ts`) folds history into a summary on `/compact`, after a turn passes `session.autoCompaction.maxContextLength`, on idle timeout before prompt cache expiry (`idle-compaction.ts`), and after a context-length refusal. Idle compactions replay the warm chat prefix (system prompt, tools without executors, and messages) to read from cache, falling back to the flat split-and-merge path on context-length refusal.
 
 Structured memory is one markdown file per fact, indexed by `memory/MEMORY.md`:
 

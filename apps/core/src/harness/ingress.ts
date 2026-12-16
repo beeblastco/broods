@@ -28,6 +28,10 @@ import {
   type AsyncAgentOutcome,
   type AsyncAgentResultRecord,
 } from "./async-agent-result.ts";
+import {
+  cancelIdleCompaction,
+  notifyConversationIdle,
+} from "./idle-compaction.ts";
 
 export const CHANNEL_SESSION_KEY_FORMAT = `channel prefix plus platform ids, e.g. ${TELEGRAM_INTEGRATION_PREFIX}<chatId> (negative for groups), ${SLACK_INTEGRATION_PREFIX}<teamId>:<channelId>[:<threadTs>]`;
 const DEFAULT_INGRESS_TTL_MS = 15 * 60 * 1000;
@@ -257,6 +261,7 @@ export interface IngressStatusRecord {
 export async function acceptIngress(
   input: IngressCandidate,
 ): Promise<IngressAdmission> {
+  cancelIdleCompaction(input.conversationKey);
   // A command waits its own turn: steered, the model would read it as text; collected, batched.
   const candidate: IngressCandidate = queuedCommand(
     input.events,
@@ -377,6 +382,10 @@ export function getIngressStatusByEventId(options: {
   eventId: string;
 }): Promise<IngressStatusRecord | null> {
   return runtime.query("getIngressStatusByEventId", options);
+}
+
+export function hasLiveOwner(conversationKey: string): boolean {
+  return liveOwners.has(conversationKey);
 }
 
 export async function interruptLiveOwners(error: string): Promise<number> {
@@ -597,7 +606,7 @@ export async function releaseIngressOwner(
     ownerGeneration: owner.ownerGeneration,
     ...(requeue ? { requeue: true } : {}),
   });
-  forgetOwner(owner);
+  forgetOwner(owner, !requeue);
 }
 
 export function renewIngressOwner(
@@ -660,7 +669,7 @@ export async function takeNextIngress(
     ...(settle ? { settle: storableSettlement(settle) } : {}),
     ...(events.length > 0 ? { events: events } : {}),
   });
-  forgetOwner(options);
+  forgetOwner(options, next === null);
   if (next) {
     trackOwner({
       conversationKey: options.conversationKey,
@@ -672,13 +681,15 @@ export async function takeNextIngress(
   return next;
 }
 
-function forgetOwner(owner: LiveOwner): void {
+function forgetOwner(owner: LiveOwner, notifyIdle = true): void {
   const held = liveOwners.get(owner.conversationKey);
   if (
     held?.ownerEventId === owner.ownerEventId &&
     held.ownerGeneration === owner.ownerGeneration
   ) {
     liveOwners.delete(owner.conversationKey);
+    if (notifyIdle) notifyConversationIdle(owner.conversationKey);
+    else cancelIdleCompaction(owner.conversationKey);
   }
 }
 
@@ -692,4 +703,5 @@ function storableSettlement<T extends { result?: unknown }>(settlement: T): T {
 
 function trackOwner(owner: LiveOwner): void {
   liveOwners.set(owner.conversationKey, owner);
+  cancelIdleCompaction(owner.conversationKey);
 }

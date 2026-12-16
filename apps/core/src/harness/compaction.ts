@@ -1,10 +1,16 @@
-import { generateText, type ModelMessage, type SystemModelMessage } from "ai";
+import {
+  generateText,
+  type ModelMessage,
+  type SystemModelMessage,
+  type ToolSet,
+} from "ai";
 import { DEFAULT_COMPACTION_PROMPT } from "../shared/.generated/compaction-prompt.ts";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
 import { isContextLengthError, toErrorMessage } from "../shared/errors.ts";
 import { logInfo } from "../shared/log.ts";
 import {
   modelSettingsFromModelConfig,
+  promptCacheTtlMsFromModelConfig,
   providerOptionsFromModelConfig,
   resolveConfiguredModel,
 } from "./provider.ts";
@@ -18,10 +24,24 @@ import {
 } from "./usage-metering.ts";
 
 const DEFAULT_AUTO_COMPACTION_MAX_CONTEXT_LENGTH = 500_000;
+export const DEFAULT_IDLE_COMPACTION_MIN_CONTEXT_LENGTH = 50_000;
+const SHORT_CACHE_TTL_MAX_MS = 5 * 60 * 1_000;
+const IDLE_COMPACTION_SHORT_MARGIN_MS = 30_000;
+const IDLE_COMPACTION_LONG_MARGIN_MS = 5 * 60 * 1_000;
+const MIN_IDLE_COMPACTION_DELAY_MS = 1_000;
 const MIN_SPLIT_MESSAGE_LENGTH = 1_000;
 export const COMPACTION_MARKER = "<session-compaction-summary>";
 const COMPACTION_MARKER_END = "</session-compaction-summary>";
 const COMPACTION_MESSAGE_SEPARATOR = "\n\n";
+const CACHED_COMPACTION_TOOL_GUARD =
+  "\n\nRespond with the summary text only. Do not call any tools.";
+
+/** Exact last-step prompt shape so compaction reads the warm prompt cache. */
+export interface CompactionPrefix {
+  instructions: SystemModelMessage[];
+  messages: ModelMessage[];
+  tools?: ToolSet;
+}
 
 export interface CompactionUsage {
   usage: UsageTokenTotals;
@@ -55,6 +75,33 @@ export interface SummarizeConversationInput {
   messages: ModelMessage[];
   agentConfig: AgentConfig;
   instructions?: string;
+  prefix?: CompactionPrefix;
+  abortSignal?: AbortSignal;
+}
+
+export function idleCompactionDelayMs(
+  agentConfig: AgentConfig,
+): number | undefined {
+  const config = agentConfig.session?.autoCompaction;
+  if (config?.enabled === false) return undefined;
+  const idle = config?.idle;
+  if (!idle || idle.enabled === false) return undefined;
+  const ttlMs = promptCacheTtlMsFromModelConfig(agentConfig);
+  if (ttlMs === undefined) return undefined;
+  const marginMs =
+    ttlMs <= SHORT_CACHE_TTL_MAX_MS
+      ? IDLE_COMPACTION_SHORT_MARGIN_MS
+      : IDLE_COMPACTION_LONG_MARGIN_MS;
+  const derived = Math.max(MIN_IDLE_COMPACTION_DELAY_MS, ttlMs - marginMs);
+  const capRaw = process.env.IDLE_COMPACTION_MAX_DELAY_MS;
+  if (capRaw !== undefined) {
+    const cap = Number(capRaw);
+    if (Number.isSafeInteger(cap) && cap > 0) {
+      return Math.min(derived, cap);
+    }
+  }
+
+  return derived;
 }
 
 export function shouldAutoCompact(
@@ -70,6 +117,43 @@ export function shouldAutoCompact(
     config?.maxContextLength ?? DEFAULT_AUTO_COMPACTION_MAX_CONTEXT_LENGTH;
 
   return lastInputTokens >= configuredMax;
+}
+
+export function shouldIdleCompact(
+  agentConfig: AgentConfig,
+  lastInputTokens: number | undefined,
+): boolean {
+  if (lastInputTokens === undefined) return false;
+  if (idleCompactionDelayMs(agentConfig) === undefined) return false;
+  const minContextLength =
+    agentConfig.session?.autoCompaction?.idle?.minContextLength ??
+    DEFAULT_IDLE_COMPACTION_MIN_CONTEXT_LENGTH;
+
+  return lastInputTokens >= minContextLength;
+}
+
+// Keeps provider schemas intact for prefix matching while preventing tool execution and closures.
+export function stripToolExecutors(
+  tools: ToolSet | undefined,
+): ToolSet | undefined {
+  if (!tools) return undefined;
+  const entries = Object.entries(tools);
+  if (entries.length === 0) return undefined;
+  const stripped: ToolSet = {};
+  for (const [name, tool] of entries) {
+    const {
+      execute: _execute,
+      needsApproval: _needsApproval,
+      toModelOutput: _toModelOutput,
+      onInputStart: _onInputStart,
+      onInputDelta: _onInputDelta,
+      onInputAvailable: _onInputAvailable,
+      ...schemaOnly
+    } = tool;
+    stripped[name] = schemaOnly;
+  }
+
+  return stripped;
 }
 
 export function compactionSpanAttributes(
@@ -104,40 +188,30 @@ export async function summarizeConversation(
     input.agentConfig,
     input.accountId,
   );
-  const providerOptions = providerOptionsFromModelConfig(input.agentConfig);
+  const flatProviderOptions = providerOptionsFromModelConfig(input.agentConfig);
   const startedAt = Date.now();
   const suffix = formatInstructions(input.instructions);
+  const modelSettings = modelSettingsFromModelConfig(input.agentConfig);
+  const runtimeContext = {
+    traceName: "harness.compaction",
+    properties: process.env.DEPLOYMENT_ENVIRONMENT
+      ? { environment: process.env.DEPLOYMENT_ENVIRONMENT }
+      : {},
+  };
+  const telemetry = {
+    functionId: "harness.compaction",
+    includeRuntimeContext: {
+      traceName: true,
+      properties: true,
+    },
+    recordInputs: false,
+    recordOutputs: false,
+  };
   let usage = usageTokenTotals(undefined);
   let modelCalls = 0;
-  const requestSummary = async (blocks: string[]): Promise<string> => {
-    const result = await generateText({
-      ...modelSettingsFromModelConfig(input.agentConfig),
-      model: configuredModel.model,
-      instructions: DEFAULT_COMPACTION_PROMPT,
-      runtimeContext: {
-        traceName: "harness.compaction",
-        properties: process.env.DEPLOYMENT_ENVIRONMENT
-          ? { environment: process.env.DEPLOYMENT_ENVIRONMENT }
-          : {},
-      },
-      telemetry: {
-        functionId: "harness.compaction",
-        includeRuntimeContext: {
-          traceName: true,
-          properties: true,
-        },
-        recordInputs: false,
-        recordOutputs: false,
-      },
-      // Per-call data rides the user message so the static system prompt stays cacheable.
-      messages: [
-        {
-          role: "user",
-          content: `${blocks.join(COMPACTION_MESSAGE_SEPARATOR)}${suffix}`,
-        },
-      ],
-      ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
-    });
+  const recordCallUsage = (
+    result: Awaited<ReturnType<typeof generateText>>,
+  ): void => {
     const callUsage = usageTokenTotals(result.usage);
     usage = addUsageTokenTotals(usage, {
       ...callUsage,
@@ -149,8 +223,57 @@ export async function summarizeConversation(
         ),
     });
     modelCalls += 1;
+  };
+  const requestSummary = async (blocks: string[]): Promise<string> => {
+    const result = await generateText({
+      ...modelSettings,
+      model: configuredModel.model,
+      instructions: DEFAULT_COMPACTION_PROMPT,
+      runtimeContext: runtimeContext,
+      telemetry: telemetry,
+      // Per-call data rides the user message so the static system prompt stays cacheable.
+      messages: [
+        {
+          role: "user",
+          content: `${blocks.join(COMPACTION_MESSAGE_SEPARATOR)}${suffix}`,
+        },
+      ],
+      ...(flatProviderOptions
+        ? { providerOptions: flatProviderOptions as never }
+        : {}),
+      ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
+    });
+    recordCallUsage(result);
 
     return result.text;
+  };
+  const requestCachedSummary = async (
+    prefix: CompactionPrefix,
+  ): Promise<string | undefined> => {
+    const cachedProviderOptions = providerOptionsFromModelConfig(
+      input.agentConfig,
+      input.conversationKey,
+    );
+    const tools = stripToolExecutors(prefix.tools);
+    const prompt = `${DEFAULT_COMPACTION_PROMPT}${suffix}${tools ? CACHED_COMPACTION_TOOL_GUARD : ""}`;
+    // Omit toolChoice: changing it invalidates Anthropic's tool-layer prompt cache.
+    const result = await generateText({
+      ...modelSettings,
+      model: configuredModel.model,
+      instructions: prefix.instructions,
+      messages: [...prefix.messages, { role: "user", content: prompt }],
+      ...(tools ? { tools: tools } : {}),
+      runtimeContext: runtimeContext,
+      telemetry: telemetry,
+      ...(cachedProviderOptions
+        ? { providerOptions: cachedProviderOptions as never }
+        : {}),
+      ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
+    });
+    recordCallUsage(result);
+    const trimmed = result.text.trim();
+
+    return result.finishReason === "stop" && trimmed ? result.text : undefined;
   };
   const spent = (): CompactionUsage => ({
     usage: usage,
@@ -158,12 +281,26 @@ export async function summarizeConversation(
     modelProvider: configuredModel.providerName,
     modelId: configuredModel.model.modelId,
   });
-  let text: string;
+  let text: string | undefined;
   try {
-    text = await summarizeBlocks(
-      formatMessagesForCompaction(compactableContext),
-      requestSummary,
-    );
+    if (input.prefix && input.prefix.messages.length > 0) {
+      try {
+        text = await requestCachedSummary(input.prefix);
+      } catch (error) {
+        if (
+          input.abortSignal?.aborted ||
+          !isContextLengthError(toErrorMessage(error))
+        ) {
+          throw error;
+        }
+      }
+    }
+    if (text === undefined) {
+      text = await summarizeBlocks(
+        formatMessagesForCompaction(compactableContext),
+        requestSummary,
+      );
+    }
   } catch (error) {
     throw new CompactionError(error, spent());
   }

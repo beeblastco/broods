@@ -87,7 +87,7 @@ export interface RunSpanTracker {
     label: string,
     startMs: number,
     endMs: number,
-    extraAttributes?: Record<string, number>,
+    extraAttributes?: SpanAttributes,
   ) => void;
   retry: (toolCallId: string, waitMs: number) => void;
 }

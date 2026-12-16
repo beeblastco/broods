@@ -108,6 +108,9 @@ def project (sameModel : Bool) (results pending : List Nat) (items : List Item) 
 def autoCompact (enabled overflow : Bool) (last : Option Nat) (threshold : Nat := 500000) : Bool :=
   enabled && (overflow || (last.map (fun n => decide (threshold ≤ n))).getD false)
 
+def idleCompact (enabled optedIn : Bool) (last : Nat) (threshold : Nat := 50000) : Bool :=
+  enabled && optedIn && decide (threshold ≤ last)
+
 inductive Split where
   | fail | truncate (chars : Nat) | halves (older newer : Nat)
   deriving DecidableEq, Repr
