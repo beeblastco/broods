@@ -723,7 +723,7 @@ private def takeNextIngress (call : Json) : Prog Json := do
     ([("leaseTtlMs", toJson (900000 : Nat))] ++
       (if truthy settle then [("settle", stored)] else []) ++
       (if (items events).isEmpty then [] else [("events", events)]))]
-  let _ ← Prog.effect "forgetOwner" [options]
+  let _ ← Prog.effect "forgetOwner" [options, .bool (next == .null)]
   if truthy next then
     let _ ← Prog.effect "trackOwner"
       [ownerOf (field options "conversationKey") (field next "eventId") (field next "ownerGeneration")]
@@ -735,7 +735,7 @@ private def releaseIngressOwner (call : Json) : Prog Json := do
     (field owner "ownerGeneration")
   let _ ← Prog.effect "runtime.mutate" [.str "releaseIngressOwner",
     if truthy (Twin.callArg call 1) then spread released [("requeue", .bool true)] else released]
-  let _ ← Prog.effect "forgetOwner" [owner]
+  let _ ← Prog.effect "forgetOwner" [owner, .bool (!truthy (Twin.callArg call 1))]
   return Twin.undefinedJson
 
 private def loadChannelSessionConfig (call : Json) : Prog Json := do

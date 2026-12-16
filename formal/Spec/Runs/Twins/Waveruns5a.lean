@@ -263,6 +263,8 @@ private def channelCommandReply (event token : Json) : Prog Json := do
             ("accountId", accountId)]]
     if !truthy (← Prog.effect "claimSession" [session]) then
       return Twin.undefinedJson
+  if token == "/new" || token == "/clear" then
+    let _ ← Prog.effect "cancelIdleCompaction" [field event "conversationKey"]
   let extracted ← Prog.effect "extractText" [field event "content"]
   let text ← Prog.effect "commandText" [token, extracted]
   let _ ← Prog.effect "executeCommand"

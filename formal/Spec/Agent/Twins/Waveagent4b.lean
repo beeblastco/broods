@@ -685,24 +685,35 @@ def validateSkillBundle (call : Json) : Prog Json := do
       let metadata ← Prog.effect "parseSkillMarkdown" [toJson decoded]
       return Json.mkObj [("metadata", metadata), ("files", arr files)]
 
-/-- The `/compact` body inside `runWithObservabilityScope`. -/
-private def compactBody (session input kindValue root startedAt instructions : Json) :
+/-- The shared compaction body inside `runWithObservabilityScope`. -/
+private def compactBody (session input kindValue root startedAt instructions idle : Json) (aborted : Bool) :
     Prog Json := do
   let outcome : Option Json ←
-    match ← Prog.attempt "session.compactConversation" [instructions] with
+    match ← (if truthy idle then Prog.attempt "session.compactIdleConversation" [idle]
+             else Prog.attempt "session.compactConversation" [instructions]) with
     | .ok result =>
       pure (if truthy result then some (Json.mkObj [("result", result)]) else none)
     | .pending => Prog.unsupported "compaction never finished"
     | .threw error _ =>
-      if isUndef (field error "$error") then do
+      let body := field error "$error"
+      let spent := field (field body "fields") "spent"
+      if truthy idle && aborted &&
+          (field body "$class" != "CompactionError" || !truthy (field spent "modelCalls")) then
+        pure none
+      else if isUndef body then do
         let message ← Prog.effect "errorMessage" [error]
         pure (some (Json.mkObj [("error", Prog.errorJson "Error" (text message))]))
       else pure (some (Json.mkObj [("error", error)]))
   match outcome with
   | none => return toJson (0 : Nat)
   | some value =>
+    let extra := if truthy idle then Json.mkObj
+      [("compaction.trigger", toJson "idle"),
+       ("compaction.input_tokens", field idle "lastInputTokens"),
+       ("compaction.dropped", .bool (field (field value "result") "committed" != .bool true))]
+      else undef
     match ← Prog.attempt "recordCompactionTask"
-        [session, input, kindValue, root, startedAt, value] with
+        [session, input, kindValue, root, startedAt, value, extra] with
     | .threw error _ =>
       let _ ← Prog.effect "errorMessage" [error]
     | _ => pure ()
@@ -713,6 +724,11 @@ private def compactBody (session input kindValue root startedAt instructions : J
 /-- `runCompactCommand` -/
 def runCompactCommand (call : Json) : Prog Json := do
   let session := Twin.callArg call 0
+  let _ ← Prog.effect "cancelIdleCompaction" [prop session "conversationKey"]
+  Prog.effect "runCompactionTask" [session, Twin.callArg call 1, Twin.callArg call 2]
+
+def runCompactionTask (call : Json) : Prog Json := do
+  let session := Twin.callArg call 0
   let input := Twin.callArg call 1
   let startedAt ← Prog.effect "Date.now"
   let trigger := prop session "trigger"
@@ -721,7 +737,9 @@ def runCompactCommand (call : Json) : Prog Json := do
   let _ ← Prog.effect "sessionObservabilityScope" [session]
   let _ ← Prog.effect "session.secretValues"
   .input fun
-    | some ("arg0", _) => compactBody session input kind root startedAt (Twin.callArg call 2)
+    | some ("arg0", _) =>
+      compactBody session input kind root startedAt (Twin.callArg call 2) (Twin.callArg call 3)
+        (Twin.abortedRead call 0)
     | _ => Prog.unsupported "the scope did not enter its callback"
 
 private def isolatedSandboxReleaseSeconds : Nat := 24 * 60 * 60
@@ -845,6 +863,7 @@ def twins : List Spec.Twin :=
   , Twin.traced "apps/core/src/harness/harness.ts#startRunRoot" startRunRoot
   , Twin.traced "apps/core/src/shared/skills.ts#validateSkillBundle" validateSkillBundle
   , Twin.traced "apps/core/src/harness/harness.ts#runCompactCommand" runCompactCommand
+  , Twin.traced "apps/core/src/harness/harness.ts#runCompactionTask" runCompactionTask
   , Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#prepareHarnessTurn" prepareHarnessTurn
   ]
 

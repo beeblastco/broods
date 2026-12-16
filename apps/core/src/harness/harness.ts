@@ -1987,7 +1987,8 @@ async function runCompactionTask(
         outcome = result ? { result: result } : undefined;
       } catch (err) {
         if (
-          idle?.abortSignal.aborted &&
+          idle &&
+          idle.abortSignal.aborted &&
           (!(err instanceof CompactionError) || !err.spent.modelCalls)
         )
           return 0;
