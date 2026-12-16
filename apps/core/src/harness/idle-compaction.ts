@@ -18,6 +18,7 @@ interface IdleCompactionEntry {
 }
 
 const idleEntries = new Map<string, IdleCompactionEntry>();
+let shuttingDown = false;
 
 export function cancelIdleCompaction(conversationKey: string): void {
   const entry = idleEntries.get(conversationKey);
@@ -40,6 +41,7 @@ export function notifyConversationIdle(conversationKey: string): void {
 export function scheduleIdleCompaction(
   options: ScheduleIdleCompactionOptions,
 ): void {
+  if (shuttingDown) return;
   cancelIdleCompaction(options.conversationKey);
   const entry: IdleCompactionEntry = {
     fireAt: options.fireAt,
@@ -56,6 +58,11 @@ export function scheduleIdleCompaction(
   if (!options.waitForIdle) {
     armTimer(options.conversationKey, entry);
   }
+}
+
+export function shutdownIdleCompactions(): void {
+  shuttingDown = true;
+  stopAllIdleCompactions();
 }
 
 export function stopAllIdleCompactions(): void {

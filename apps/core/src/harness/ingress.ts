@@ -261,7 +261,6 @@ export interface IngressStatusRecord {
 export async function acceptIngress(
   input: IngressCandidate,
 ): Promise<IngressAdmission> {
-  cancelIdleCompaction(input.conversationKey);
   // A command waits its own turn: steered, the model would read it as text; collected, batched.
   const candidate: IngressCandidate = queuedCommand(
     input.events,
@@ -314,6 +313,8 @@ export async function acceptIngress(
     maxQueuedCount: DEFAULT_INGRESS_MAX_COUNT,
     maxQueuedBytes: DEFAULT_INGRESS_MAX_BYTES,
   });
+  if (admission.outcome === "queued")
+    cancelIdleCompaction(candidate.conversationKey);
   if (admission.recovered) {
     trackOwner({
       conversationKey: candidate.conversationKey,

@@ -143,6 +143,7 @@ async function turn(
   eventId: string,
   text: string,
   config = agentConfig,
+  options?: Parameters<typeof runAgentLoop>[4],
 ): Promise<string> {
   const session = new Session({
     eventId: eventId,
@@ -156,7 +157,7 @@ async function turn(
     [],
     [{ role: "user", content: text }],
   );
-  const loop = await runAgentLoop(session, context, config);
+  const loop = await runAgentLoop(session, context, config, undefined, options);
   await loop.consumeStream();
 
   return loop.text;
@@ -227,7 +228,7 @@ describe("idle compaction end-to-end", () => {
     expect(prompt).not.toContain("Turn reply.");
   });
 
-  it("does nothing when idle compaction is not configured", async () => {
+  it("skips unconfigured turns and hook-replaced histories", async () => {
     const generateCalls: LanguageModelV4CallOptions[] = [];
     currentModel = new MockLanguageModelV4({
       provider: "anthropic",
@@ -241,6 +242,15 @@ describe("idle compaction end-to-end", () => {
     });
 
     await turn("turn-plain", "Hello.", { ...agentConfig, session: undefined });
+    await Bun.sleep(60);
+    await turn("turn-override", "Remember me", agentConfig, {
+      hooks: {
+        hasHooksFor: (event): boolean => event === "agent.started",
+        runMutation: async () => ({
+          messages: [{ role: "user", content: "replacement" }],
+        }),
+      },
+    });
     await Bun.sleep(60);
     expect(generateCalls).toHaveLength(0);
   });

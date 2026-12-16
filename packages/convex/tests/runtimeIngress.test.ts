@@ -4041,12 +4041,26 @@ describe("appendIdleCompactionEvent", () => {
     expect(await commit(turn2.ownerGeneration!, "cursor-0")).toBe(false);
     expect(await commit(turn2.ownerGeneration!)).toBe(true);
     expect(await commit(turn2.ownerGeneration!)).toBe(false);
+    // A context write started after the turn but reached storage after the summary.
+    await t.mutation(internal.runtime.appendConversationEvent, {
+      conversationKey: conversationKey,
+      events: [
+        {
+          cursor: "cursor-2",
+          event: {
+            version: 1,
+            message: { role: "user", content: "late context" },
+          },
+        },
+      ],
+    });
     const listed = await t.query(internal.runtime.listConversationEvents, {
       conversationKey: conversationKey,
+      fromSystemPrefix: "<session-compaction-summary>",
     });
     expect(listed.page.map((row) => row.cursor)).toEqual([
-      "cursor-1",
-      "cursor-summary",
+      "cursor-1#idle",
+      "cursor-2",
     ]);
   });
 });

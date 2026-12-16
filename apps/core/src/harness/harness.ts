@@ -848,6 +848,7 @@ export async function runAgentLoop(
     modelId: agentConfig.model?.modelId,
   };
   // A harness adapter keeps its own context, so its turns never compact the stored one.
+  let messagesOverridden = false;
   let lastStepStartedAt = 0;
   let lastStepInstructions: SystemModelMessage[] = turnContext.system;
   let lastStepMessages: ModelMessage[] | undefined;
@@ -860,6 +861,7 @@ export async function runAgentLoop(
     if (usesAiSdkHarness) return;
     if (!shouldAutoCompact(agentConfig, lastInputTokens, contextExceeded)) {
       if (
+        !messagesOverridden &&
         expectedLastCursor &&
         trailingMessages &&
         lastStepMessages &&
@@ -928,7 +930,9 @@ export async function runAgentLoop(
       system: turnContext.system.map((message) => message.content).join("\n\n"),
       messages: toLifecycleValue(turnContext.messages),
     });
+    const originalMessages = turnContext.messages;
     applyAgentStartedMutation(turnContext, mutation);
+    messagesOverridden = turnContext.messages !== originalMessages;
   }
 
   let activeHarnessSession: HarnessAgentSession | undefined;

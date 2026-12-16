@@ -462,13 +462,13 @@ export const appendIdleCompactionEvent = internalMutation({
     if (!latest || latest.cursor !== args.expectedLastCursor) {
       return false;
     }
+    const [summary] = args.events;
+    if (!summary || args.events.length !== 1) return false;
     const accountId = await requireActiveKeyAccount(ctx, args.conversationKey);
-    await insertConversationEvents(
-      ctx,
-      accountId,
-      args.conversationKey,
-      args.events,
-    );
+    // Keep later context visible even if its append reaches storage after the summary.
+    await insertConversationEvents(ctx, accountId, args.conversationKey, [
+      { ...summary, cursor: `${latest.cursor}#idle` },
+    ]);
 
     return true;
   },

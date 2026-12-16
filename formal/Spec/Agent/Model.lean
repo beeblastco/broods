@@ -108,6 +108,7 @@ def project (sameModel : Bool) (results pending : List Nat) (items : List Item) 
 def autoCompact (enabled overflow : Bool) (last : Option Nat) (threshold : Nat := 500000) : Bool :=
   enabled && (overflow || (last.map (fun n => decide (threshold ≤ n))).getD false)
 
+/-- compaction.ts shouldIdleCompact checks opt-in and input size. Provider timing is separate. -/
 def idleCompact (enabled optedIn : Bool) (last : Nat) (threshold : Nat := 50000) : Bool :=
   enabled && optedIn && decide (threshold ≤ last)
 
