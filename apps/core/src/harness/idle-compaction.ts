@@ -4,13 +4,13 @@ const MAX_IDLE_COMPACTIONS = 512;
 
 export interface ScheduleIdleCompactionOptions {
   conversationKey: string;
-  delayMs: number;
+  fireAt: number;
   waitForIdle: boolean;
   run: (signal: AbortSignal) => Promise<void>;
 }
 
 interface IdleCompactionEntry {
-  delayMs: number;
+  fireAt: number;
   waitingForIdle: boolean;
   timer?: ReturnType<typeof setTimeout>;
   abort?: AbortController;
@@ -42,7 +42,7 @@ export function scheduleIdleCompaction(
 ): void {
   cancelIdleCompaction(options.conversationKey);
   const entry: IdleCompactionEntry = {
-    delayMs: options.delayMs,
+    fireAt: options.fireAt,
     waitingForIdle: options.waitForIdle,
     run: options.run,
   };
@@ -65,26 +65,29 @@ export function stopAllIdleCompactions(): void {
 }
 
 function armTimer(conversationKey: string, entry: IdleCompactionEntry): void {
-  const timer = setTimeout((): void => {
-    if (idleEntries.get(conversationKey) !== entry) return;
-    entry.timer = undefined;
-    const abort = new AbortController();
-    entry.abort = abort;
-    void entry
-      .run(abort.signal)
-      .catch((error: unknown): void => {
-        if (abort.signal.aborted) return;
-        logError("Idle compaction failed", {
-          conversationKey: conversationKey,
-          error: error instanceof Error ? error.message : String(error),
+  const timer = setTimeout(
+    (): void => {
+      if (idleEntries.get(conversationKey) !== entry) return;
+      entry.timer = undefined;
+      const abort = new AbortController();
+      entry.abort = abort;
+      void entry
+        .run(abort.signal)
+        .catch((error: unknown): void => {
+          if (abort.signal.aborted) return;
+          logError("Idle compaction failed", {
+            conversationKey: conversationKey,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })
+        .finally((): void => {
+          if (idleEntries.get(conversationKey) === entry) {
+            idleEntries.delete(conversationKey);
+          }
         });
-      })
-      .finally((): void => {
-        if (idleEntries.get(conversationKey) === entry) {
-          idleEntries.delete(conversationKey);
-        }
-      });
-  }, entry.delayMs);
+    },
+    Math.max(0, entry.fireAt - Date.now()),
+  );
   timer.unref?.();
   entry.timer = timer;
 }

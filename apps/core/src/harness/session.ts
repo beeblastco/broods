@@ -808,14 +808,14 @@ export class Session {
   // Commits only if no turn started or wrote rows while summarizing.
   async compactIdleConversation(options: {
     expectedOwnerGeneration?: number;
+    expectedLastCursor: string;
     prefix?: CompactionPrefix;
     abortSignal?: AbortSignal;
   }): Promise<(CompactionResult & { committed: boolean }) | null> {
     if (options.abortSignal?.aborted) return null;
     const entries = await this.loadConversationEntries();
     if (options.abortSignal?.aborted) return null;
-    const expectedLastCursor = entries.at(-1)?.createdAt;
-    if (!expectedLastCursor) return null;
+    if (entries.at(-1)?.createdAt !== options.expectedLastCursor) return null;
     const summary = await this.summarizeEntries(
       entries,
       "",
@@ -836,7 +836,7 @@ export class Session {
       ...(options.expectedOwnerGeneration !== undefined
         ? { expectedOwnerGeneration: options.expectedOwnerGeneration }
         : {}),
-      expectedLastCursor: expectedLastCursor,
+      expectedLastCursor: options.expectedLastCursor,
       events: rows,
     });
     if (committed) {

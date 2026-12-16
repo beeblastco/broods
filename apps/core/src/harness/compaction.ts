@@ -10,7 +10,6 @@ import { isContextLengthError, toErrorMessage } from "../shared/errors.ts";
 import { logInfo } from "../shared/log.ts";
 import {
   modelSettingsFromModelConfig,
-  promptCacheTtlMsFromModelConfig,
   providerOptionsFromModelConfig,
   resolveConfiguredModel,
 } from "./provider.ts";
@@ -79,15 +78,7 @@ export interface SummarizeConversationInput {
   abortSignal?: AbortSignal;
 }
 
-export function idleCompactionDelayMs(
-  agentConfig: AgentConfig,
-): number | undefined {
-  const config = agentConfig.session?.autoCompaction;
-  if (config?.enabled === false) return undefined;
-  const idle = config?.idle;
-  if (!idle || idle.enabled === false) return undefined;
-  const ttlMs = promptCacheTtlMsFromModelConfig(agentConfig);
-  if (ttlMs === undefined) return undefined;
+export function idleCompactionDelayMs(ttlMs: number): number {
   const marginMs =
     ttlMs <= SHORT_CACHE_TTL_MAX_MS
       ? IDLE_COMPACTION_SHORT_MARGIN_MS
@@ -124,10 +115,15 @@ export function shouldIdleCompact(
   lastInputTokens: number | undefined,
 ): boolean {
   if (lastInputTokens === undefined) return false;
-  if (idleCompactionDelayMs(agentConfig) === undefined) return false;
+  const config = agentConfig.session?.autoCompaction;
+  if (
+    !config?.idle ||
+    config.enabled === false ||
+    config.idle.enabled === false
+  )
+    return false;
   const minContextLength =
-    agentConfig.session?.autoCompaction?.idle?.minContextLength ??
-    DEFAULT_IDLE_COMPACTION_MIN_CONTEXT_LENGTH;
+    config.idle.minContextLength ?? DEFAULT_IDLE_COMPACTION_MIN_CONTEXT_LENGTH;
 
   return lastInputTokens >= minContextLength;
 }
@@ -188,30 +184,46 @@ export async function summarizeConversation(
     input.agentConfig,
     input.accountId,
   );
-  const flatProviderOptions = providerOptionsFromModelConfig(input.agentConfig);
+  const { prefix } = input;
+  const providerOptions = providerOptionsFromModelConfig(
+    input.agentConfig,
+    prefix ? input.conversationKey : undefined,
+  );
   const startedAt = Date.now();
   const suffix = formatInstructions(input.instructions);
-  const modelSettings = modelSettingsFromModelConfig(input.agentConfig);
-  const runtimeContext = {
-    traceName: "harness.compaction",
-    properties: process.env.DEPLOYMENT_ENVIRONMENT
-      ? { environment: process.env.DEPLOYMENT_ENVIRONMENT }
-      : {},
-  };
-  const telemetry = {
-    functionId: "harness.compaction",
-    includeRuntimeContext: {
-      traceName: true,
-      properties: true,
-    },
-    recordInputs: false,
-    recordOutputs: false,
-  };
   let usage = usageTokenTotals(undefined);
   let modelCalls = 0;
-  const recordCallUsage = (
-    result: Awaited<ReturnType<typeof generateText>>,
-  ): void => {
+  const requestSummary = async (blocks: string[]): Promise<string> => {
+    const result = await generateText({
+      ...modelSettingsFromModelConfig(input.agentConfig),
+      model: configuredModel.model,
+      instructions: prefix?.instructions ?? DEFAULT_COMPACTION_PROMPT,
+      tools: prefix?.tools,
+      abortSignal: input.abortSignal,
+      runtimeContext: {
+        traceName: "harness.compaction",
+        properties: process.env.DEPLOYMENT_ENVIRONMENT
+          ? { environment: process.env.DEPLOYMENT_ENVIRONMENT }
+          : {},
+      },
+      telemetry: {
+        functionId: "harness.compaction",
+        includeRuntimeContext: {
+          traceName: true,
+          properties: true,
+        },
+        recordInputs: false,
+        recordOutputs: false,
+      },
+      messages: [
+        ...(prefix?.messages ?? []),
+        {
+          role: "user",
+          content: `${blocks.join(COMPACTION_MESSAGE_SEPARATOR)}${suffix}`,
+        },
+      ],
+      ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
+    });
     const callUsage = usageTokenTotals(result.usage);
     usage = addUsageTokenTotals(usage, {
       ...callUsage,
@@ -223,57 +235,11 @@ export async function summarizeConversation(
         ),
     });
     modelCalls += 1;
-  };
-  const requestSummary = async (blocks: string[]): Promise<string> => {
-    const result = await generateText({
-      ...modelSettings,
-      model: configuredModel.model,
-      instructions: DEFAULT_COMPACTION_PROMPT,
-      runtimeContext: runtimeContext,
-      telemetry: telemetry,
-      // Per-call data rides the user message so the static system prompt stays cacheable.
-      messages: [
-        {
-          role: "user",
-          content: `${blocks.join(COMPACTION_MESSAGE_SEPARATOR)}${suffix}`,
-        },
-      ],
-      ...(flatProviderOptions
-        ? { providerOptions: flatProviderOptions as never }
-        : {}),
-      ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
-    });
-    recordCallUsage(result);
+    if (prefix && (result.finishReason !== "stop" || !result.text.trim())) {
+      throw new Error("Idle compaction did not return a complete summary");
+    }
 
     return result.text;
-  };
-  const requestCachedSummary = async (
-    prefix: CompactionPrefix,
-  ): Promise<string | undefined> => {
-    const cachedProviderOptions = providerOptionsFromModelConfig(
-      input.agentConfig,
-      input.conversationKey,
-    );
-    const tools = stripToolExecutors(prefix.tools);
-    const prompt = `${DEFAULT_COMPACTION_PROMPT}${suffix}${tools ? CACHED_COMPACTION_TOOL_GUARD : ""}`;
-    // Omit toolChoice: changing it invalidates Anthropic's tool-layer prompt cache.
-    const result = await generateText({
-      ...modelSettings,
-      model: configuredModel.model,
-      instructions: prefix.instructions,
-      messages: [...prefix.messages, { role: "user", content: prompt }],
-      ...(tools ? { tools: tools } : {}),
-      runtimeContext: runtimeContext,
-      telemetry: telemetry,
-      ...(cachedProviderOptions
-        ? { providerOptions: cachedProviderOptions as never }
-        : {}),
-      ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
-    });
-    recordCallUsage(result);
-    const trimmed = result.text.trim();
-
-    return result.finishReason === "stop" && trimmed ? result.text : undefined;
   };
   const spent = (): CompactionUsage => ({
     usage: usage,
@@ -281,26 +247,18 @@ export async function summarizeConversation(
     modelProvider: configuredModel.providerName,
     modelId: configuredModel.model.modelId,
   });
-  let text: string | undefined;
+  let text: string;
   try {
-    if (input.prefix && input.prefix.messages.length > 0) {
-      try {
-        text = await requestCachedSummary(input.prefix);
-      } catch (error) {
-        if (
-          input.abortSignal?.aborted ||
-          !isContextLengthError(toErrorMessage(error))
-        ) {
-          throw error;
-        }
-      }
-    }
-    if (text === undefined) {
-      text = await summarizeBlocks(
-        formatMessagesForCompaction(compactableContext),
-        requestSummary,
-      );
-    }
+    // A background attempt must never retry the whole history at uncached rates.
+    text = prefix
+      ? await requestSummary([
+          DEFAULT_COMPACTION_PROMPT +
+            (prefix.tools ? CACHED_COMPACTION_TOOL_GUARD : ""),
+        ])
+      : await summarizeBlocks(
+          formatMessagesForCompaction(compactableContext),
+          requestSummary,
+        );
   } catch (error) {
     throw new CompactionError(error, spent());
   }

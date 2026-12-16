@@ -102,6 +102,66 @@ afterEach(() => {
   Object.assign(process.env, ORIGINAL_ENV);
 });
 
+const agentConfig: AgentConfig = {
+  provider: { anthropic: { apiKey: "sk-ant-test" } },
+  model: { provider: "anthropic", modelId: "claude-sonnet-5-5" },
+  session: { autoCompaction: { idle: { minContextLength: 20_000 } } },
+};
+let idleWrites = 0;
+
+beforeEach(() => {
+  idleWrites = 0;
+  const storedRows: Array<{ cursor: string; event: unknown }> = [];
+  runtime.query = (async (name: string) => {
+    if (name === "listConversationEvents") {
+      return { page: [...storedRows], isDone: true, continueCursor: null };
+    }
+
+    return null;
+  }) as typeof runtime.query;
+  runtime.mutate = (async (
+    name: string,
+    args: { events?: Array<{ cursor: string; event: unknown }> },
+  ) => {
+    if (name === "appendConversationEvent") {
+      storedRows.push(...(args.events ?? []));
+
+      return null;
+    }
+    if (name === "appendIdleCompactionEvent") {
+      idleWrites++;
+      storedRows.push(...(args.events ?? []));
+
+      return true;
+    }
+
+    return null;
+  }) as typeof runtime.mutate;
+});
+
+async function turn(
+  eventId: string,
+  text: string,
+  config = agentConfig,
+): Promise<string> {
+  const session = new Session({
+    eventId: eventId,
+    conversationKey: "acct:a:agent:b:api:idle-e2e",
+    accountId: "a",
+    agentId: "b",
+    agentConfig: config,
+    persist: true,
+  });
+  const context = await session.createTurnContext(
+    [],
+    [{ role: "user", content: text }],
+  );
+  const loop = await runAgentLoop(session, context, config);
+  await loop.consumeStream();
+
+  return loop.text;
+}
+
 describe("idle compaction end-to-end", () => {
   it("compacts an idle conversation once with the warm prefix and meters cached usage", async () => {
     const streamCalls: LanguageModelV4CallOptions[] = [];
@@ -126,32 +186,6 @@ describe("idle compaction end-to-end", () => {
       },
     });
 
-    const storedRows: Array<{ cursor: string; event: unknown }> = [];
-    runtime.query = (async (name: string) => {
-      if (name === "listConversationEvents") {
-        return { page: [...storedRows], isDone: true, continueCursor: null };
-      }
-
-      return null;
-    }) as typeof runtime.query;
-    runtime.mutate = (async (
-      name: string,
-      args: { events?: Array<{ cursor: string; event: unknown }> },
-    ) => {
-      if (name === "appendConversationEvent") {
-        storedRows.push(...(args.events ?? []));
-
-        return null;
-      }
-      if (name === "appendIdleCompactionEvent") {
-        storedRows.push(...(args.events ?? []));
-
-        return true;
-      }
-
-      return null;
-    }) as typeof runtime.mutate;
-
     const usageWrites: TaskUsageInput[] = [];
     setStorageForTests({
       taskUsage: {
@@ -162,32 +196,7 @@ describe("idle compaction end-to-end", () => {
       },
     } as unknown as Storage);
 
-    const agentConfig: AgentConfig = {
-      provider: { anthropic: { apiKey: "sk-ant-test" } },
-      model: { provider: "anthropic", modelId: "claude-sonnet-5-5" },
-      agent: { system: "Be concise." },
-      session: {
-        autoCompaction: {
-          idle: { enabled: true, minContextLength: 20_000 },
-        },
-      },
-    };
-
-    const session = new Session({
-      eventId: "turn-1",
-      conversationKey: "acct:a:agent:b:api:idle-e2e",
-      accountId: "a",
-      agentId: "b",
-      agentConfig: agentConfig,
-      persist: true,
-    });
-    const turnContext = await session.createTurnContext(
-      [],
-      [{ role: "user", content: "Long conversation message." }],
-    );
-    const loop = await runAgentLoop(session, turnContext, agentConfig);
-    await loop.consumeStream();
-
+    await turn("turn-1", "Long conversation message.");
     await committedPromise;
 
     expect(streamCalls).toHaveLength(1);
@@ -201,18 +210,7 @@ describe("idle compaction end-to-end", () => {
       type: "ephemeral",
     });
 
-    // Summary was persisted once as a system compaction message.
-    const summaryRows = storedRows.filter(
-      (row) =>
-        typeof (row.event as { message?: { content?: unknown } }).message
-          ?.content === "string" &&
-        String(
-          (row.event as { message: { content: string } }).message.content,
-        ).startsWith("<session-compaction-summary>"),
-    );
-    expect(summaryRows).toHaveLength(1);
-
-    // Usage row recorded cached input tokens for the idle compaction run.
+    expect(idleWrites).toBe(1);
     const compactionUsage = usageWrites.find(
       (row) => row.stepCount === 0 && row.cachedInputTokens === 29_800,
     );
@@ -221,20 +219,7 @@ describe("idle compaction end-to-end", () => {
     expect(generateCalls[0]!.tools).toEqual(streamCalls[0]!.tools);
     expect(JSON.stringify(generateCalls[0]!.prompt)).toContain("Turn reply.");
 
-    const next = new Session({
-      eventId: "turn-2",
-      conversationKey: session.conversationKey,
-      accountId: "a",
-      agentId: "b",
-      agentConfig: agentConfig,
-      persist: true,
-    });
-    const context = await next.createTurnContext(
-      [],
-      [{ role: "user", content: "Follow up." }],
-    );
-    const followUp = await runAgentLoop(next, context, agentConfig);
-    await followUp.consumeStream();
+    await turn("turn-2", "Follow up.");
     const prompt = JSON.stringify(streamCalls[1]!.prompt);
     expect(prompt).toContain("Durable summary of turn 1.");
     expect(prompt).toContain("Follow up.");
@@ -255,45 +240,7 @@ describe("idle compaction end-to-end", () => {
       },
     });
 
-    const storedRows: Array<{ cursor: string; event: unknown }> = [];
-    runtime.query = (async (name: string) => {
-      if (name === "listConversationEvents") {
-        return { page: [...storedRows], isDone: true, continueCursor: null };
-      }
-
-      return null;
-    }) as typeof runtime.query;
-    runtime.mutate = (async (
-      name: string,
-      args: { events?: Array<{ cursor: string; event: unknown }> },
-    ) => {
-      if (name === "appendConversationEvent") {
-        storedRows.push(...(args.events ?? []));
-      }
-
-      return null;
-    }) as typeof runtime.mutate;
-
-    const agentConfig: AgentConfig = {
-      provider: { anthropic: { apiKey: "sk-ant-test" } },
-      model: { provider: "anthropic", modelId: "claude-sonnet-5-5" },
-    };
-
-    const session = new Session({
-      eventId: "turn-plain",
-      conversationKey: "acct:a:agent:b:api:no-idle",
-      accountId: "a",
-      agentId: "b",
-      agentConfig: agentConfig,
-      persist: true,
-    });
-    const turnContext = await session.createTurnContext(
-      [],
-      [{ role: "user", content: "Hello." }],
-    );
-    const loop = await runAgentLoop(session, turnContext, agentConfig);
-    await loop.consumeStream();
-
+    await turn("turn-plain", "Hello.", { ...agentConfig, session: undefined });
     await Bun.sleep(60);
     expect(generateCalls).toHaveLength(0);
   });
@@ -304,7 +251,6 @@ describe("idle compaction end-to-end", () => {
       generateStarted = resolve;
     });
     let generateAborted = false;
-    let idleWrites = 0;
 
     currentModel = new MockLanguageModelV4({
       provider: "anthropic",
@@ -323,75 +269,9 @@ describe("idle compaction end-to-end", () => {
       },
     });
 
-    const storedRows: Array<{ cursor: string; event: unknown }> = [];
-    runtime.query = (async (name: string) => {
-      if (name === "listConversationEvents") {
-        return { page: [...storedRows], isDone: true, continueCursor: null };
-      }
-
-      return null;
-    }) as typeof runtime.query;
-    runtime.mutate = (async (
-      name: string,
-      args: { events?: Array<{ cursor: string; event: unknown }> },
-    ) => {
-      if (name === "appendConversationEvent") {
-        storedRows.push(...(args.events ?? []));
-
-        return null;
-      }
-      if (name === "appendIdleCompactionEvent") {
-        idleWrites += 1;
-
-        return true;
-      }
-
-      return null;
-    }) as typeof runtime.mutate;
-
-    const agentConfig: AgentConfig = {
-      provider: { anthropic: { apiKey: "sk-ant-test" } },
-      model: { provider: "anthropic", modelId: "claude-sonnet-5-5" },
-      session: {
-        autoCompaction: {
-          idle: { enabled: true, minContextLength: 20_000 },
-        },
-      },
-    };
-
-    const convKey = "acct:a:agent:b:api:idle-race";
-    const turn1Session = new Session({
-      eventId: "turn-1",
-      conversationKey: convKey,
-      accountId: "a",
-      agentId: "b",
-      agentConfig: agentConfig,
-      persist: true,
-    });
-    const ctx1 = await turn1Session.createTurnContext(
-      [],
-      [{ role: "user", content: "First message" }],
-    );
-    const loop1 = await runAgentLoop(turn1Session, ctx1, agentConfig);
-    await loop1.consumeStream();
-
+    await turn("turn-1", "First message");
     await startedPromise;
-
-    const turn2Session = new Session({
-      eventId: "turn-2",
-      conversationKey: convKey,
-      accountId: "a",
-      agentId: "b",
-      agentConfig: agentConfig,
-      persist: true,
-    });
-    const ctx2 = await turn2Session.createTurnContext(
-      [],
-      [{ role: "user", content: "Second message during compaction" }],
-    );
-    const loop2 = await runAgentLoop(turn2Session, ctx2, agentConfig);
-    const turn2Text = await loop2.text;
-
+    const turn2Text = await turn("turn-2", "Second message during compaction");
     expect(generateAborted).toBe(true);
     expect(idleWrites).toBe(0);
     expect(turn2Text).toBe("Reply.");

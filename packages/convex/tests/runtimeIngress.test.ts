@@ -3967,69 +3967,7 @@ describe.each(LATE_RESULT_KINDS)("a late $name's resume", (kind) => {
 });
 
 describe("appendIdleCompactionEvent", () => {
-  test("commits when the conversation is idle at the expected cursor and generation", async (): Promise<void> => {
-    const t = runtimeTest();
-    const accountId = await createActiveAccount(t);
-    const conversationKey = conversationKeyFor(accountId);
-    const admitted = await t.mutation(
-      internal.runtimeIngress.accept,
-      admission({
-        accountId: accountId,
-        conversationKey: conversationKey,
-        eventId: "turn-1",
-        mode: "followup",
-      }),
-    );
-    await t.mutation(internal.runtimeIngress.appendConversationEvent, {
-      conversationKey: conversationKey,
-      ownerEventId: "turn-1",
-      ownerGeneration: admitted.ownerGeneration!,
-      events: [
-        {
-          cursor: "cursor-1",
-          event: { version: 1, message: { role: "user", content: "hello" } },
-        },
-      ],
-    });
-    await t.mutation(internal.runtimeIngress.releaseOwner, {
-      conversationKey: conversationKey,
-      ownerEventId: "turn-1",
-      ownerGeneration: admitted.ownerGeneration!,
-    });
-
-    const committed = await t.mutation(
-      internal.runtimeIngress.appendIdleCompactionEvent,
-      {
-        conversationKey: conversationKey,
-        expectedOwnerGeneration: admitted.ownerGeneration!,
-        expectedLastCursor: "cursor-1",
-        events: [
-          {
-            cursor: "cursor-2",
-            event: {
-              version: 1,
-              message: {
-                role: "system",
-                content:
-                  "<session-compaction-summary>\nSummary\n</session-compaction-summary>",
-              },
-            },
-          },
-        ],
-      },
-    );
-
-    expect(committed).toBe(true);
-    const listed = await t.query(internal.runtime.listConversationEvents, {
-      conversationKey: conversationKey,
-    });
-    expect(listed.page.map((row) => row.cursor)).toEqual([
-      "cursor-1",
-      "cursor-2",
-    ]);
-  });
-
-  test("drops the write when a new turn started or moved the cursor", async (): Promise<void> => {
+  test("only commits at the idle generation and cursor, once", async (): Promise<void> => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);
     const conversationKey = conversationKeyFor(accountId);
@@ -4068,17 +4006,17 @@ describe("appendIdleCompactionEvent", () => {
       },
     ];
 
-    // Active owner holds the lease.
-    expect(
-      await t.mutation(internal.runtimeIngress.appendIdleCompactionEvent, {
+    const commit = (
+      generation: number,
+      cursor = "cursor-1",
+    ): Promise<boolean> =>
+      t.mutation(internal.runtimeIngress.appendIdleCompactionEvent, {
         conversationKey: conversationKey,
-        expectedOwnerGeneration: turn1.ownerGeneration!,
-        expectedLastCursor: "cursor-1",
+        expectedOwnerGeneration: generation,
+        expectedLastCursor: cursor,
         events: summaryEvent,
-      }),
-    ).toBe(false);
-
-    // Release turn 1, then start and release turn 2 (advancing ownerGeneration).
+      });
+    expect(await commit(turn1.ownerGeneration!)).toBe(false);
     await t.mutation(internal.runtimeIngress.releaseOwner, {
       conversationKey: conversationKey,
       ownerEventId: "turn-1",
@@ -4099,29 +4037,16 @@ describe("appendIdleCompactionEvent", () => {
       ownerGeneration: turn2.ownerGeneration!,
     });
 
-    // Stale generation is refused even when idle.
-    expect(
-      await t.mutation(internal.runtimeIngress.appendIdleCompactionEvent, {
-        conversationKey: conversationKey,
-        expectedOwnerGeneration: turn1.ownerGeneration!,
-        expectedLastCursor: "cursor-1",
-        events: summaryEvent,
-      }),
-    ).toBe(false);
-
-    // Wrong last cursor is refused even with current generation.
-    expect(
-      await t.mutation(internal.runtimeIngress.appendIdleCompactionEvent, {
-        conversationKey: conversationKey,
-        expectedOwnerGeneration: turn2.ownerGeneration!,
-        expectedLastCursor: "cursor-0",
-        events: summaryEvent,
-      }),
-    ).toBe(false);
-
+    expect(await commit(turn1.ownerGeneration!)).toBe(false);
+    expect(await commit(turn2.ownerGeneration!, "cursor-0")).toBe(false);
+    expect(await commit(turn2.ownerGeneration!)).toBe(true);
+    expect(await commit(turn2.ownerGeneration!)).toBe(false);
     const listed = await t.query(internal.runtime.listConversationEvents, {
       conversationKey: conversationKey,
     });
-    expect(listed.page.map((row) => row.cursor)).toEqual(["cursor-1"]);
+    expect(listed.page.map((row) => row.cursor)).toEqual([
+      "cursor-1",
+      "cursor-summary",
+    ]);
   });
 });

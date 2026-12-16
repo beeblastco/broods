@@ -330,37 +330,17 @@ export function cacheBreakpointFromProviderOptions(
 export function promptCacheTtlMsFromModelConfig(
   agentConfig: AgentConfig,
 ): number | undefined {
-  if (!agentConfig.model) return undefined;
-  const {
-    provider: providerName,
-    providerOptions: configured,
-    modelId,
-  } = agentConfig.model;
-  if (providerName === undefined) return undefined;
-  if (providerName === "anthropic") {
-    return cacheControlTtlMs(configured?.anthropic?.cacheControl);
+  const model = agentConfig.model;
+  if (model?.provider === "anthropic") {
+    return cacheControlTtlMs(model.providerOptions?.anthropic?.cacheControl);
   }
-  if (providerName === "custom") {
-    const servedId = servedModelId(modelId);
-    if (CLAUDE_MODEL_PATTERN.test(servedId)) {
-      return cacheControlTtlMs(
-        configured?.[CUSTOM_CACHE_PROVIDER]?.[CUSTOM_CACHE_FIELD],
-      );
-    }
-    if (GPT_VERSION_PATTERN.test(servedId)) {
-      const retention =
-        configured?.[customProviderName(agentConfig.provider?.custom)]
-          ?.prompt_cache_retention;
-
-      return retention === "24h" ? undefined : PROMPT_CACHE_TTL_5M_MS;
-    }
-
-    return undefined;
-  }
-  if (STORED_ITEM_PROVIDERS.has(providerName) || providerName === "chatgpt") {
-    return configured?.openai?.promptCacheRetention === "24h"
-      ? undefined
-      : PROMPT_CACHE_TTL_5M_MS;
+  if (
+    model?.provider === "custom" &&
+    CLAUDE_MODEL_PATTERN.test(servedModelId(model.modelId))
+  ) {
+    return cacheControlTtlMs(
+      model.providerOptions?.[CUSTOM_CACHE_PROVIDER]?.[CUSTOM_CACHE_FIELD],
+    );
   }
 
   return undefined;

@@ -151,7 +151,7 @@ import {
   type ConversationIngressEvent,
   type TurnContextSnapshot,
 } from "./session.ts";
-import { rootEventId, type AsyncToolDelivery } from "./async-tool-result.ts";
+import { rootEventId } from "./async-tool-result.ts";
 import { rehydrateStoredMedia } from "./channel-media.ts";
 import {
   openWorkAfterRun,
@@ -855,10 +855,12 @@ export async function runAgentLoop(
     lastInputTokens: number | undefined,
     contextExceeded = false,
     trailingMessages?: ModelMessage[],
+    expectedLastCursor?: string,
   ): Promise<void> => {
     if (usesAiSdkHarness) return;
     if (!shouldAutoCompact(agentConfig, lastInputTokens, contextExceeded)) {
       if (
+        expectedLastCursor &&
         trailingMessages &&
         lastStepMessages &&
         lastInputTokens !== undefined &&
@@ -875,6 +877,7 @@ export async function runAgentLoop(
           },
           lastInputTokens,
           lastStepStartedAt,
+          expectedLastCursor,
         );
       }
 
@@ -1496,15 +1499,13 @@ export async function runAgentLoop(
           questionSummaries.length === 0 &&
           parentQuestion === undefined &&
           options.pendingWork?.() === undefined;
-        if (canDeferPersist) {
-          await session.stageModelMessages(toPersist, {
-            dedupeKeys: dedupeKeys,
-          });
-        } else {
-          await session.persistModelMessages(toPersist, {
-            dedupeKeys: dedupeKeys,
-          });
-        }
+        const cursors = canDeferPersist
+          ? await session.stageModelMessages(toPersist, {
+              dedupeKeys: dedupeKeys,
+            })
+          : await session.persistModelMessages(toPersist, {
+              dedupeKeys: dedupeKeys,
+            });
         persistedResponseCount = responseMessages.length;
 
         // A yielded run's next pass answers from these results; a pending approval wins.
@@ -1626,6 +1627,7 @@ export async function runAgentLoop(
             steps.at(-1)?.usage.inputTokens,
             false,
             unpersisted,
+            cursors?.at(-1),
           );
 
           return;
@@ -1642,7 +1644,12 @@ export async function runAgentLoop(
           toolCalls: toLifecycleValue(tools.toolCalls),
           response: toLifecycleValue(finalResponse),
         });
-        await autoCompact(steps.at(-1)?.usage.inputTokens, false, unpersisted);
+        await autoCompact(
+          steps.at(-1)?.usage.inputTokens,
+          false,
+          unpersisted,
+          cursors?.at(-1),
+        );
       } catch (err) {
         const errorText = errorMessage(err);
         const tools = summarizeToolsUsed(toolCallSummaries);
@@ -1943,6 +1950,22 @@ export function runCompactCommand(
   instructions: string,
 ): Promise<number> {
   cancelIdleCompaction(session.conversationKey);
+
+  return runCompactionTask(session, input, instructions);
+}
+
+async function runCompactionTask(
+  session: Session,
+  input: string,
+  instructions: string,
+  idle?: {
+    prefix: CompactionPrefix;
+    expectedOwnerGeneration?: number;
+    expectedLastCursor: string;
+    abortSignal: AbortSignal;
+    lastInputTokens: number;
+  },
+): Promise<number> {
   const startedAt = Date.now();
   const kind: ObservabilitySpanRow["kind"] = session.trigger ?? "task";
   const root = startRunRoot(session, `agent.${kind}`, startedAt);
@@ -1950,10 +1973,20 @@ export function runCompactCommand(
   return runWithObservabilityScope(
     async (): Promise<number> => {
       let outcome: CompactionOutcome | undefined;
+      let committed = false;
       try {
-        const result = await session.compactConversation(instructions);
+        const result = idle
+          ? await session.compactIdleConversation(idle)
+          : await session.compactConversation(instructions);
+        if (result && "committed" in result)
+          committed = result.committed === true;
         outcome = result ? { result: result } : undefined;
       } catch (err) {
+        if (
+          idle?.abortSignal.aborted &&
+          (!(err instanceof CompactionError) || !err.spent.modelCalls)
+        )
+          return 0;
         outcome = {
           error: err instanceof Error ? err : new Error(errorMessage(err)),
         };
@@ -1967,8 +2000,15 @@ export function runCompactCommand(
           root,
           startedAt,
           outcome,
+          idle
+            ? {
+                "compaction.trigger": "idle",
+                "compaction.input_tokens": idle.lastInputTokens,
+                "compaction.dropped": !committed,
+              }
+            : undefined,
         ).catch((err: unknown): void => {
-          logError("Recording the /compact run failed", {
+          logError("Recording the compaction run failed", {
             conversationKey: session.conversationKey,
             error: errorMessage(err),
           });
@@ -2716,128 +2756,54 @@ function toolOutputWithoutMediaBytes(
   };
 }
 
-interface IdleCompactionTaskInput {
-  accountId?: string;
-  agentId?: string;
-  agentConfig: AgentConfig;
-  conversationKey: string;
-  endpointId?: string;
-  projectSlug?: string;
-  stageSlug?: string;
-  delivery?: AsyncToolDelivery;
-  ownerGeneration?: number;
-  lastInputTokens: number;
-  prefix: CompactionPrefix;
-}
-
 function schedulePostTurnCompaction(
   session: Session,
   agentConfig: AgentConfig,
   prefix: CompactionPrefix,
   lastInputTokens: number,
   startedAt: number,
+  expectedLastCursor: string,
 ): void {
-  const delayMs = idleCompactionDelayMs(agentConfig);
   const ttlMs = promptCacheTtlMsFromModelConfig(agentConfig);
-  if (delayMs === undefined || ttlMs === undefined) return;
-  const taskInput: IdleCompactionTaskInput = {
-    accountId: session.accountId,
-    agentId: session.agentId,
-    agentConfig: agentConfig,
-    conversationKey: session.conversationKey,
-    endpointId: session.endpointId,
-    projectSlug: session.projectSlug,
-    stageSlug: session.stageSlug,
-    delivery: session.delivery,
-    ownerGeneration: session.ownerGeneration,
-    lastInputTokens: lastInputTokens,
-    prefix: prefix,
-  };
-  scheduleIdleCompaction({
-    conversationKey: session.conversationKey,
-    delayMs: Math.max(0, startedAt + delayMs - Date.now()),
-    waitForIdle:
-      session.ownerGeneration !== undefined &&
-      hasLiveOwner(session.conversationKey),
-    run: (signal: AbortSignal): Promise<void> =>
-      Date.now() >= startedAt + ttlMs
-        ? Promise.resolve()
-        : runIdleCompaction(taskInput, signal),
-  });
-}
-
-async function runIdleCompaction(
-  input: IdleCompactionTaskInput,
-  abortSignal: AbortSignal,
-): Promise<void> {
-  if (abortSignal.aborted || hasLiveOwner(input.conversationKey)) return;
+  if (!ttlMs) return;
+  const {
+    conversationKey,
+    accountId,
+    agentId,
+    endpointId,
+    projectSlug,
+    stageSlug,
+    delivery,
+    ownerGeneration,
+  } = session;
   const idleSession = new Session({
     eventId: `idle-compact:${crypto.randomUUID()}`,
-    conversationKey: input.conversationKey,
-    accountId: input.accountId,
-    agentId: input.agentId,
-    agentConfig: input.agentConfig,
-    delivery: input.delivery,
-    endpointId: input.endpointId,
-    projectSlug: input.projectSlug,
-    stageSlug: input.stageSlug,
+    conversationKey: conversationKey,
+    accountId: accountId,
+    agentId: agentId,
+    agentConfig: agentConfig,
+    delivery: delivery,
+    endpointId: endpointId,
+    projectSlug: projectSlug,
+    stageSlug: stageSlug,
     persist: true,
   });
-  const startedAt = Date.now();
-  const root = startRunRoot(idleSession, "agent.task", startedAt);
-
-  return runWithObservabilityScope(
-    async (): Promise<void> => {
-      let outcome: CompactionOutcome | undefined;
-      let committed = false;
-      try {
-        const result = await idleSession.compactIdleConversation({
-          expectedOwnerGeneration: input.ownerGeneration,
-          prefix: input.prefix,
-          abortSignal: abortSignal,
-        });
-        if (result) {
-          committed = result.committed;
-          outcome = { result: result };
-        }
-      } catch (err) {
-        if (
-          abortSignal.aborted &&
-          (!(err instanceof CompactionError) || err.spent.modelCalls === 0)
-        ) {
-          return;
-        }
-        outcome = {
-          error: err instanceof Error ? err : new Error(errorMessage(err)),
-        };
-      }
-      if (!outcome) return;
-      await recordCompactionTask(
-        idleSession,
-        "[idle compaction]",
-        "task",
-        root,
-        startedAt,
-        outcome,
-        {
-          "compaction.trigger": "idle",
-          "compaction.input_tokens": input.lastInputTokens,
-          ...(committed ? {} : { "compaction.dropped": true }),
-        },
-      ).catch((err: unknown): void => {
-        logError("Recording the idle compaction run failed", {
-          conversationKey: input.conversationKey,
-          error: errorMessage(err),
-        });
+  scheduleIdleCompaction({
+    conversationKey: conversationKey,
+    fireAt: startedAt + idleCompactionDelayMs(ttlMs),
+    waitForIdle: ownerGeneration !== undefined && hasLiveOwner(conversationKey),
+    run: async (signal: AbortSignal): Promise<void> => {
+      if (Date.now() >= startedAt + ttlMs || hasLiveOwner(conversationKey))
+        return;
+      await runCompactionTask(idleSession, "[idle compaction]", "", {
+        expectedOwnerGeneration: ownerGeneration,
+        expectedLastCursor: expectedLastCursor,
+        prefix: prefix,
+        abortSignal: signal,
+        lastInputTokens: lastInputTokens,
       });
     },
-    {
-      ...sessionObservabilityScope(idleSession),
-      traceId: root.traceId,
-      otelContext: root.otelContext,
-      secretValues: idleSession.secretValues(),
-    },
-  );
+  });
 }
 
 function recordCompactionTask(

@@ -2186,8 +2186,18 @@ describe("auto-compaction after a turn", () => {
     }) as typeof runtime.mutate;
     try {
       const session = await newSession(compactingAgentConfig);
+      const expectedLastCursor = rows[1]!.cursor;
+      generateTextMock.mockClear();
+      expect(
+        await session.compactIdleConversation({
+          expectedOwnerGeneration: 4,
+          expectedLastCursor: rows[0]!.cursor,
+        }),
+      ).toBeNull();
+      expect(generateTextMock).not.toHaveBeenCalled();
       const committed = await session.compactIdleConversation({
         expectedOwnerGeneration: 4,
+        expectedLastCursor: expectedLastCursor,
       });
       expect(committed?.committed).toBe(true);
       expect(committed?.messageCount).toBe(2);
@@ -2202,6 +2212,7 @@ describe("auto-compaction after a turn", () => {
       allowCommit = false;
       const dropped = await session.compactIdleConversation({
         expectedOwnerGeneration: 4,
+        expectedLastCursor: expectedLastCursor,
       });
       expect(dropped?.committed).toBe(false);
       expect(dropped?.modelCalls).toBe(1);
@@ -2212,6 +2223,7 @@ describe("auto-compaction after a turn", () => {
       expect(
         await session.compactIdleConversation({
           expectedOwnerGeneration: 4,
+          expectedLastCursor: expectedLastCursor,
           abortSignal: aborted.signal,
         }),
       ).toBeNull();

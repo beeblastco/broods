@@ -2166,6 +2166,7 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
     return;
   }
 
+  cancelIdleCompaction(event.conversationKey);
   // Context is stored, never run, so only the durable `events` matter.
   await session.appendIngressEvents(
     (
@@ -3155,9 +3156,6 @@ async function commandOutcome(
   send?: (chunk: TextStreamPart<ToolSet>) => Promise<void>,
 ): Promise<AsyncAgentOutcome> {
   try {
-    if (command.commandToken === "/new" || command.commandToken === "/clear") {
-      cancelIdleCompaction(session.conversationKey);
-    }
     const result = await executeCommand(command.commandToken, {
       conversationKey: session.conversationKey,
       channel: session.channelActions,
