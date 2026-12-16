@@ -470,7 +470,7 @@ private def sendTrace (call : Json) : Prog Json := do
     let rows ← Prog.effect "fetchTempoTrace" [str tempoUrl, Twin.callArg call 2]
     let kept ← inScope (Twin.callArg call 1) (items rows)
     if kept.isEmpty then
-      throw (classedError "Trace not found in this stage. Traces are kept 30 days")
+      throw (classedError "Trace not found in this stage. Traces are kept 90 days")
     let _ ← Prog.effect "sendObs"
       [socket, Json.mkObj [("type", str "backfill"), ("stream", str "traces"),
         ("entries", Json.arr kept.toArray)]]

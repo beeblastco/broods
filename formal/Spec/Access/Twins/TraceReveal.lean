@@ -69,10 +69,6 @@ def revealScope (call : Json) : Prog Json := do
      ("viewerAuthId", field viewer "authId")]
 
 /-- `String(error)` for the error the recorder wrote: `name: message`. -/
-private def errorString (error : Json) : String :=
-  let inner := field error "$error"
-  s!"{text (field inner "name")}: {text (field inner "message")}"
-
 private def refusal (scope : Json) : String :=
   let orUnknown (value : Json) : String := if text value == "" then "?" else text value
   s!"You can't see sensitive trace content in project {orUnknown (field scope "project")} " ++
@@ -91,8 +87,8 @@ def handleTraceRevealRequest (call : Json) : Prog Json := do
     return ← Prog.effect "errorResponse" [toJson 401, toJson "Unauthorized"]
   let body ← match ← Prog.attempt "parseJsonBody" [request] with
     | .ok value => pure value
-    | .threw error _ =>
-      return ← Prog.effect "errorResponse" [toJson 400, toJson (errorString error)]
+    | .threw _ _ =>
+      return ← Prog.effect "errorResponse" [toJson 400, toJson "Invalid body"]
     | .pending => Prog.unsupported "a body parse that never finished"
   let parsed ← Prog.effect "REVEAL_BODY.safeParse" [body]
   if field parsed "success" != toJson true then

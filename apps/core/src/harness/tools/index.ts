@@ -349,12 +349,17 @@ export async function createTools(
     fileContext: sandboxContext,
     standIns: standIns,
   });
-  finalizeComputerStandIns(tools, agentConfig, context, {
+  const nativeComputer = finalizeComputerStandIns(tools, agentConfig, context, {
     machines: machines,
     sandboxTools: sandboxTools,
     fileContext: sandboxContext,
     standIns: standIns,
   });
+
+  if (nativeComputer) {
+    tools[COMPUTER_TOOL_NAME] = nativeComputer.tool;
+    standIns.set(COMPUTER_TOOL_NAME, nativeComputer.standIn);
+  }
 
   // Needs a delivery to resume on; a subagent has none and a cron-fired run has nobody to answer.
   const session = context.session;
@@ -425,7 +430,7 @@ function finalizeComputerStandIns(
     fileContext: SandboxToolContext;
     standIns: Map<string, SandboxStandIn>;
   },
-): void {
+): { tool: ToolSet[string]; standIn: SandboxStandIn } | undefined {
   for (const [toolName, standIn] of options.standIns) {
     if (standIn.toModelOutput && tools[toolName]) {
       tools[toolName] = {
@@ -468,10 +473,13 @@ function finalizeComputerStandIns(
     ...build.args,
     execute: standIn.execute.bind(standIn),
   });
-  tools[COMPUTER_TOOL_NAME] = standIn.toModelOutput
-    ? { ...built, toModelOutput: standIn.toModelOutput }
-    : built;
-  options.standIns.set(COMPUTER_TOOL_NAME, standIn);
+
+  return {
+    tool: standIn.toModelOutput
+      ? { ...built, toModelOutput: standIn.toModelOutput }
+      : built,
+    standIn: standIn,
+  };
 }
 
 const ANTHROPIC_20251124_PREFIXES = [

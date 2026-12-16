@@ -49,7 +49,16 @@ def flushBatch (call : Json) : Prog Json := do
       [toJson "abort", fn "", obj [("once", toJson true)]]
   let requests := live.zipIdx.map fun (entry, index) =>
     obj [("id", toJson (toString (index + 1))), ("mcpRequest", field entry "request")]
-  Prog.spawn "send" [batch, .arr requests.toArray, obj [("$signal", toJson false)]]
+  let mut traces : List Json := []
+  for entry in live do
+    let trace := field entry "trace"
+    if !undef trace && trace != .null then
+      let same := fun t => field t "traceId" == field trace "traceId"
+      traces := if traces.any same then traces.map (fun t => if same t then trace else t)
+                else traces ++ [trace]
+  let contributors := Json.arr traces.toArray
+  Prog.setChanged "args.1.contributors" (field batch "contributors") contributors
+  Prog.spawn "send" [batch.setObjVal! "contributors" contributors, .arr requests.toArray, obj [("$signal", toJson false)]]
   undefinedResult
 
 /-- `AccountCipher.dataKey`: a cached promise wins, then the unknown and retired checks. -/

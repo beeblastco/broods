@@ -281,6 +281,7 @@ private def cleanupObs (call : Json) : Prog Json := do
   let _ ← Prog.effect "clearTimeout" [f state "lifetime"]
   let _ ← Prog.effect "cleanupObservabilityStream" [sock, j "logs"]
   let _ ← Prog.effect "cleanupObservabilityStream" [sock, j "traces"]
+  let _ ← Prog.effect "notifyObservabilityDrain" [sock]
   let _ ← Prog.effect "obsState.delete" [sock]
   pure Twin.undefinedJson
 
@@ -454,11 +455,17 @@ private def embeddableDenial (call : Json) : Prog Json := do
 private def publicDenial (call : Json) : Prog Json := do
   let auth := Twin.callArg call 0
   let req := Twin.callArg call 1
-  let agent ← Prog.effect "context.agentLoader" [f req "accountId", f req "agentId"]
+  let args := [f req "accountId", f req "agentId"]
+  let answers ← Prog.all [("context.agentLoader", args), ("context.deploymentLoader", args)]
+  let values ← answers.mapM fun answer => match answer with
+    | .ok value => pure value
+    | .threw error _ => Prog.fail error
+    | .pending => Prog.unsupported "unfinished public agent lookup"
+  let agent := values[0]!
+  let deployment := values[1]!
   if !truth agent || (f (f agent "config") "publicAccess" != toJson true && !truth (f auth "stageTicket")) then
     return Json.mkObj [("code", j "public_access_disabled"),
       ("message", j ("Agent " ++ s (f req "agentId") ++ " is not publicly accessible."))]
-  let deployment ← Prog.effect "context.deploymentLoader" [f req "accountId", f req "agentId"]
   let matched ← Prog.effect "deploymentScopeMatches" [auth, deployment]
   if !truth matched then return ← Prog.effect "accessDenied"
   let ingress := f (f req "ingress") "publicDeploymentIngress"
@@ -642,9 +649,19 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
     if n now >= deadline then return undef
     Prog.input fun
       | none => Prog.unsupported "the promise executor was not entered"
-      | some (_, entered) => do
-        let _ ← Prog.effect "setTimeout" [Twin.arg entered 0, num 20]
-        drainPolls socket limit deadline fuel
+      | some (_, _) => do
+        let waiters ← Prog.effect "obsDrainWaiters.get" [socket]
+        if u waiters then
+          let _ ← Prog.effect "obsDrainWaiters.set" [socket, Json.mkObj [("$set", .arr #[])]]
+        let started ← Prog.effect "Date.now"
+        let delay := Js.floatJson (min 20.0 (max 1.0 (deadline - n started)))
+        let timer ← Prog.effect "setTimeout" [Json.mkObj [("$fn", j "wake")], delay]
+        Prog.input fun
+          | some ("wake", _) => do
+            let _ ← Prog.effect "clearTimeout" [timer]
+            let _ ← Prog.effect "resolve"
+            drainPolls socket limit deadline fuel
+          | _ => Prog.unsupported "drain timer did not wake"
 
 private def waitDrain (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0

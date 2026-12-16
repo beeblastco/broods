@@ -89,10 +89,6 @@ def dispatchInProcessWorker (call : Json) : Prog Json := do
 /-- `USAGE_INPUT_PREVIEW_CHARS`. -/
 private def usageInputPreviewChars : Nat := 160
 
-/-- `Math.round(rss / 1024 / 1024)` over a whole number of bytes. -/
-private def roundedMb (rss : Nat) : Nat :=
-  (rss * 2 + 1048576) / 2097152
-
 /-- `settleRun`: the root span, sealed through `inputs.seal` when the run passes one, and the usage
 row of a finished run. -/
 def settleRun (call : Json) : Prog Json := do
@@ -125,58 +121,63 @@ def settleRun (call : Json) : Prog Json := do
   let _ ← Prog.effect "inputs.spans.closeOrphans"
     [endTimeMs, status, sanitized, field (field inputs "stepTiming") "attemptAttributes"]
   let _ ← Prog.effect "inputs.stepTiming.clear"
-  let rootAttributes ← Prog.effect "inputs.rootAttributes"
-  let questionAttributes ←
-    if (items questions).isEmpty then pure []
-    else do
-      let formatted ← Prog.effect "formatQuestionsText" [questions]
-      let serialized ← Prog.effect "inputs.serialize" [formatted]
-      pure [("task.questions", serialized)]
-  let cpuAttributes ← Prog.effect "inputs.sandboxCpu.typeAttributes"
   let tokenField := fun (key : String) => field tokens key
-  let unsealed := merge [entriesOf rootAttributes,
-    if truthy waitingOn then [("task.state", rootStatus), ("task.waiting_on", waitingOn)]
-    else [("task.state", status)],
-    questionAttributes,
-    [("agent.step_count", steps), ("agent.tool_call_count", toolCalls),
-     ("agent.model_provider", field inputs "modelProvider"),
-     ("agent.model_id", field inputs "modelId"),
-     ("usage.input_tokens", tokenField "inputTokens"),
-     ("usage.output_tokens", tokenField "outputTokens"),
-     ("usage.reasoning_tokens", tokenField "reasoningTokens"),
-     ("usage.cached_input_tokens", tokenField "cachedInputTokens"),
-     ("usage.total_tokens", tokenField "totalTokens")],
-    entriesOf cpuAttributes]
-  -- A sensitive run's port seals the root's hashed content and its error beside the hashes.
-  let attributes ← if nullish (field inputs "seal") then pure unsealed
-    else Prog.effect "inputs.seal" [unsealed, if hasError then sanitized else Twin.undefinedJson]
-  let row := obj ([("traceId", field root "traceId"), ("spanId", field root "spanId"),
-    ("name", field root "name"), ("kind", field root "kind"),
-    ("startTimeMs", field root "startTimeMs"), ("endTimeMs", endTimeMs),
-    ("durationMs", durationMs), ("status", rootStatus),
-    ("endpointId", prop session "endpointId"), ("agentId", prop session "agentId"),
-    ("conversationKey", prop session "conversationKey"), ("attributes", attributes)] ++
-    (if hasError then [("error", sanitized)] else []))
-  Prog.catchFail (do
-    let _ ← Prog.effect "root.span.setAttributes" [attributes]
-    if failed then
-      if hasError then
-        let _ ← Prog.effect "root.span.recordException" [Prog.errorJson "Error" (text sanitized)]
-      let _ ← Prog.effect "root.span.setStatus" [obj [("code", toJson (2 : Nat)), ("message", sanitized)]]
-    else
-      let _ ← Prog.effect "root.span.setStatus" [obj [("code", toJson (1 : Nat))]]
-    let _ ← Prog.effect "root.span.end" [endTimeMs]
-    pure ()) (fun _ => pure ())
+  let row ← if field inputs "tracingActive" == .bool false then do
+    let _ ← Prog.attempt "root.span.end" [endTimeMs]
+    pure Json.null
+  else do
+    let rootAttributes ← Prog.effect "inputs.rootAttributes"
+    let questionAttributes ←
+      if (items questions).isEmpty then pure []
+      else do
+        let formatted ← Prog.effect "formatQuestionsText" [questions]
+        let serialized ← Prog.effect "inputs.serialize" [formatted]
+        pure [("task.questions", serialized)]
+    let cpuAttributes ← Prog.effect "inputs.sandboxCpu.typeAttributes"
+    let unsealed := merge [entriesOf rootAttributes,
+      if truthy waitingOn then [("task.state", rootStatus), ("task.waiting_on", waitingOn)]
+      else [("task.state", status)],
+      questionAttributes,
+      [("agent.step_count", steps), ("agent.tool_call_count", toolCalls),
+       ("agent.model_provider", field inputs "modelProvider"),
+       ("agent.model_id", field inputs "modelId"),
+       ("usage.input_tokens", tokenField "inputTokens"),
+       ("usage.output_tokens", tokenField "outputTokens"),
+       ("usage.reasoning_tokens", tokenField "reasoningTokens"),
+       ("usage.cached_input_tokens", tokenField "cachedInputTokens"),
+       ("usage.total_tokens", tokenField "totalTokens")],
+      entriesOf cpuAttributes]
+    -- A sensitive run's port seals the root's hashed content and its error beside the hashes.
+    let attributes ← if nullish (field inputs "seal") then pure unsealed
+      else Prog.effect "inputs.seal" [unsealed, if hasError then sanitized else Twin.undefinedJson]
+    let row := obj ([("traceId", field root "traceId"), ("spanId", field root "spanId"),
+      ("name", field root "name"), ("kind", field root "kind"),
+      ("startTimeMs", field root "startTimeMs"), ("endTimeMs", endTimeMs),
+      ("durationMs", durationMs), ("status", rootStatus),
+      ("endpointId", prop session "endpointId"), ("agentId", prop session "agentId"),
+      ("conversationKey", prop session "conversationKey"), ("attributes", attributes)] ++
+      (if hasError then [("error", sanitized)] else []))
+    Prog.catchFail (do
+      let _ ← Prog.effect "root.span.setAttributes" [attributes]
+      if failed then
+        if hasError then
+          let _ ← Prog.effect "root.span.recordException" [Prog.errorJson "Error" (text sanitized)]
+        let _ ← Prog.effect "root.span.setStatus" [obj [("code", toJson (2 : Nat)), ("message", sanitized)]]
+      else
+        let _ ← Prog.effect "root.span.setStatus" [obj [("code", toJson (1 : Nat))]]
+      let _ ← Prog.effect "root.span.end" [endTimeMs]
+      pure ()) (fun _ => pure ())
+    pure row
   -- A publish that never settles is recorded before the usage callback, not around it.
   let recordUsage : String → Json → Prog Unit := fun label _ => do
     if label != "arg0" then Prog.unsupported s!"callback {label}"
     let cacheWrite ← Prog.effect "inputs.taskTotals.cacheWriteTokens"
-    let memory ← Prog.effect "process.memoryUsage"
+    let memory ← Prog.effect "currentRssMb" [endTimeMs]
     let sandboxUsage ← Prog.effect "inputs.sandboxCpu.usage"
     let accountId := prop session "accountId"
     let agentId := prop session "agentId"
     let modelId := field inputs "modelId"
-    Prog.spawn "inputs.recordUsage" [obj [
+    Prog.spawn "inputs.recordUsage" [obj ((if truthy waitingOn then [("waiting", .bool true)] else []) ++ [
       ("accountId", if nullish accountId then .str "" else accountId),
       ("endpointId", prop session "endpointId"),
       ("agentId", if nullish agentId then .str "unknown" else agentId),
@@ -191,11 +192,11 @@ def settleRun (call : Json) : Prog Json := do
       ("cachedInputTokens", tokenField "cachedInputTokens"),
       ("cacheWriteTokens", cacheWrite), ("totalTokens", tokenField "totalTokens"),
       ("runtimeKind", .str "container"), ("runtimeWallMs", durationMs),
-      ("runtimeMemoryMb", toJson (roundedMb (nat (field memory "rss")))),
+      ("runtimeMemoryMb", memory),
       ("sandboxUsage", sandboxUsage), ("stepCount", steps), ("toolCallCount", toolCalls),
-      ("inputPreview", .str (String.ofList ((text (field inputs "taskInput")).toList.take usageInputPreviewChars)))]]
+      ("inputPreview", .str (String.ofList ((text (field inputs "taskInput")).toList.take usageInputPreviewChars)))])]
   Prog.drain recordUsage 1
-  Prog.spawn "inputs.publish" [row]
+  if row != .null then Prog.spawn "inputs.publish" [row]
   Prog.drain recordUsage 1
   let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", .str "Promise")]]
   return Twin.undefinedJson

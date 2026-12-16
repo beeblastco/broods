@@ -118,6 +118,8 @@ private def handleCallback (c : Ctx) (occupied : Bool) (label : String) (args : 
     pure occupied
   | "onOccupied" => pure true
   | "release" =>
+    if isUndefined (get c.agentConfig "harness") then
+      let _ ← Prog.effect "streamWatchdog?.stop"
     if truthy (get c.options "abortSignal") then
       let _ ← Prog.effect "options.abortSignal?.removeEventListener" [toJson "abort", fn "abortRun"]
     if occupied then
@@ -211,20 +213,20 @@ private def errorDetails (c : Ctx) (error : Json) : Prog Unit := do
   if !c.holds then
     let _ ← Prog.effect "serializeError" [error]
 
-private def systemAttributesKept (c : Ctx) (nested : Bool := false) :
+private def systemAttributesKept (c : Ctx) :
     Prog (Json × List (Json × Json)) := do
   let system := get c.turnContext "system"
   let text := "\n\n".intercalate ((system.getArr?.toOption.getD #[]).toList.map
     fun part => (get part "content").getStr?.toOption.getD "")
-  if nested then
-    let attributes ← Prog.effect "systemTraceAttributes" [system, fn "contentAttribute"]
-    let (_, kept) ← contentKept c (toJson text)
-    return (attributes, kept)
-  let (_, kept) ← contentKept c (toJson text)
-  return (← Prog.effect "systemTraceAttributes" [system, fn "contentAttribute"], kept)
+  let (value, kept) ← contentKept c (toJson text)
+  let parts := (system.getArr?.toOption.getD #[]).toList
+  let chars := parts.foldl (fun total part =>
+    total + ((get part "content").getStr?.toOption.getD "").length) 0
+  return (obj [("model.system", value), ("model.system_part_count", toJson parts.length),
+    ("model.system_chars", toJson chars)], kept)
 
-private def systemAttributes (c : Ctx) (nested : Bool := false) : Prog Json := do
-  pure (← systemAttributesKept c nested).1
+private def systemAttributes (c : Ctx) : Prog Json := do
+  pure (← systemAttributesKept c).1
 
 /-- `.slice(0, n)` counts UTF-16 units, which equal characters unless a long text is astral. -/
 private def sliceText (value : Json) (limit : Nat) : Prog Json :=
@@ -238,6 +240,7 @@ private def sliceText (value : Json) (limit : Nat) : Prog Json :=
 
 /-- What the run's callbacks share. `Ctx` plus the values they read from the run's body. -/
 structure Run where
+  tracing : Bool
   c : Ctx
   hooks : Json
   providerName : Json
@@ -416,14 +419,15 @@ private def onStepStart (r : Run) (st : St) (args : Json) : Prog (St × Option R
   let _ ← Prog.effect "startApprovalStep"
   let now ← Prog.effect "Date.now"
   let _ ← Prog.effect "stepTiming.startStep" [stepNumber, now]
-  let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [Twin.arg args 1]
-  let input ← content r.c mediaFree
-  let system ← systemAttributes r.c true
-  let _ ← Prog.effect "spans.open"
-    [toJson "model.step", stepNumber, now, undef,
-     obj ([("agent.step_number", stepNumber), ("step.state", toJson "running"),
-           ("model.input", input)] ++ entries system)]
-  drainSpanSeal r.c
+  if r.tracing then
+    let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [Twin.arg args 1]
+    let input ← content r.c mediaFree
+    let system ← systemAttributes r.c
+    let _ ← Prog.effect "spans.open"
+      [toJson "model.step", stepNumber, now, undef,
+       obj ([("agent.step_number", stepNumber), ("step.state", toJson "running"),
+             ("model.input", input)] ++ entries system)]
+    drainSpanSeal r.c
   pure (st, none)
 
 /-- `onStepEnd`, up to the `await` of its lifecycle event. -/
@@ -476,14 +480,15 @@ private def onToolStart (r : Run) (st : St) (args : Json) : Prog (St × Option R
   if hasStep then
     if isUndefined (← Prog.effect "stepTiming.stepStartMs" [stepNumber]) then
       let _ ← Prog.effect "stepTiming.startStep" [stepNumber, now]
-  let parent ← if hasStep then Prog.effect "spans.get" [stepNumber] else pure undef
-  let input ← content r.c (get toolCall "input")
-  let _ ← Prog.effect "spans.open"
-    [toJson "tool.call", toolCallId, now, parent,
-     obj ([("tool.name", get toolCall "toolName"), ("tool.call_id", toolCallId),
-           ("tool.state", toJson "running"), ("tool.input", input)] ++
-          (if hasStep then [("agent.step_number", stepNumber)] else []))]
-  drainSpanSeal r.c
+  if r.tracing then
+    let parent ← if hasStep then Prog.effect "spans.get" [stepNumber] else pure undef
+    let input ← content r.c (get toolCall "input")
+    let _ ← Prog.effect "spans.open"
+      [toJson "tool.call", toolCallId, now, parent,
+       obj ([("tool.name", get toolCall "toolName"), ("tool.call_id", toolCallId),
+             ("tool.state", toJson "running"), ("tool.input", input)] ++
+            (if hasStep then [("agent.step_number", stepNumber)] else []))]
+    drainSpanSeal r.c
   if st.summaries then
     Prog.unsupported "a tool summary map with entries"
   let _ ← Prog.effect "recordToolCallSummary"
@@ -624,55 +629,66 @@ def runAgentLoop (call : Json) : Prog Json := do
   if truthy agentMachine then
     Prog.unsupported "a live agent machine status"
   let environment ← Prog.effect "session.environmentText" [Json.arr #[]]
+  let recording ← Prog.effect "otelRootSpan.isRecording"
+  let tracing ← if truthy recording then pure true else do
+    pure (truthy (← Prog.effect "hasTracePublisher"))
   let latest ← Prog.effect "latestUserText" [messages]
   let (tracedLatest, keptLatest) ← contentKept c latest
   let taskInput ← sliceText tracedLatest maxTaskInputChars
   let principal := sessionField session "principal"
   let principalChain ←
     if truthy principal then Prog.effect "principalChainLabel" [principal] else pure undef
-  let tracedEnvironment ← trace c environment
-  let scheduled ← Prog.effect "scheduleAttributes" [session]
-  let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [messages]
-  let (tracedMessages, keptMessages) ← contentKept c mediaFree
-  let (system1, keptSystem1) ← systemAttributesKept c
-  let rootId ← Prog.effect "rootEventId" [eventId]
-  let rootIdEntries ←
-    if rootId.compress != eventId.compress then do
-      let again ← Prog.effect "rootEventId" [eventId]
-      pure [("task.root_id", again)]
-    else pure []
-  let delivery := get (sessionField session "delivery") "kind"
-  let running := obj
-    ([("agent.environment", tracedEnvironment)] ++
-     (if truthy principal then [("principal.agentId", get principal "agentId")] else []) ++
-     (if truthy principalChain then [("principal.chain", principalChain)] else []) ++
-     entries scheduled ++
-     [("task.id", eventId), ("task.state", toJson "running"),
-      ("task.delivery", if nullish delivery then toJson "direct" else delivery),
-      ("task.input", taskInput), ("agent.message_count", toJson (lengthOf messages)),
-      ("model.provider", providerName),
-      ("model.id", if nullish modelId then toJson "unknown" else modelId),
-      ("model.input", tracedMessages)] ++
-     entries system1 ++ rootIdEntries ++
-     (if truthy subagentParent then
-        [("parent.task_id", get subagentParent "parentTaskId"),
-         ("parent.trace_id", get subagentParent "parentTraceId")]
-      else []))
   let nonEmpty (value : Json) : Json := if nullish value then toJson "" else value
   let sealScope := obj
     [("accountId", nonEmpty accountId), ("endpointId", nonEmpty endpointId),
      ("traceId", traceId), ("spanId", rootSpanId)]
-  let (running, pending) ←
+  let (running, pending) ← if !tracing then pure (Json.mkObj [], keep [] keptLatest) else do
+    let tracedEnvironment ← trace c environment
+    let scheduled ← Prog.effect "scheduleAttributes" [session]
+    let mediaFree ← Prog.effect "messagesWithoutMediaBytes" [messages]
+    let (tracedMessages, keptMessages) ← contentKept c mediaFree
+    let (system1, keptSystem1) ← systemAttributesKept c
+    let rootId ← Prog.effect "rootEventId" [eventId]
+    let rootIdEntries ←
+      if rootId.compress != eventId.compress then do
+        let again ← Prog.effect "rootEventId" [eventId]
+        pure [("task.root_id", again)]
+      else pure []
+    let delivery := get (sessionField session "delivery") "kind"
+    let running := obj
+      ([("agent.environment", tracedEnvironment)] ++
+       (if truthy principal then [("principal.agentId", get principal "agentId")] else []) ++
+       (if truthy principalChain then [("principal.chain", principalChain)] else []) ++
+       entries scheduled ++
+       [("task.id", eventId), ("task.state", toJson "running"),
+        ("task.delivery", if nullish delivery then toJson "direct" else delivery),
+        ("task.input", taskInput), ("agent.message_count", toJson (lengthOf messages)),
+        ("model.provider", providerName),
+        ("model.id", if nullish modelId then toJson "unknown" else modelId),
+        ("model.input", tracedMessages)] ++
+       entries system1 ++ rootIdEntries ++
+       (if truthy subagentParent then
+          [("parent.task_id", get subagentParent "parentTaskId"),
+           ("parent.trace_id", get subagentParent "parentTraceId")]
+        else []))
     sealRoot c sealScope running (keep [] (keptLatest ++ keptMessages ++ keptSystem1))
   let runningRow (attributes : Json) : Json := obj
     [("traceId", traceId), ("spanId", rootSpanId), ("name", rootName), ("kind", rootKind),
      ("startTimeMs", startedAt), ("endTimeMs", startedAt), ("durationMs", toJson (0 : Nat)),
      ("status", toJson "running"), ("endpointId", endpointId), ("agentId", agentId),
      ("conversationKey", conversationKey), ("attributes", attributes)]
-  let _ ← Prog.effect "otelRootSpan.setAttributes" [running]
-  Prog.spawn "publishSpan" [runningRow running]
-  if truthy (get turnContext "timings") then
-    Prog.unsupported "prepared context timings"
+  if tracing then
+    let _ ← Prog.effect "otelRootSpan.setAttributes" [running]
+    Prog.spawn "publishSpan" [runningRow running]
+  let timings := get turnContext "timings"
+  if truthy timings then
+    let phases := get timings "phases"
+    let keys := [("history_ms", "historyMs"), ("history_rows", "historyRows"),
+      ("media_ms", "mediaMs"), ("memory_ms", "memoryMs"), ("runtime_ms", "runtimeMs"),
+      ("skills_ms", "skillsMs"), ("subagents_ms", "subagentsMs")]
+    let _ ← Prog.effect "spans.phase" [toJson "phase.context_prepare", toJson "Context prepare",
+      get timings "prepareStartedMs", get timings "prepareEndedMs",
+      obj (keys.map fun (name, key) => ("prepare." ++ name, get phases key))]
   let stepTiming ← Prog.effect "createStepTimingTracker" [fn "contentAttribute"]
   let abortSignal := get options "abortSignal"
   if truthy abortSignal then
@@ -681,18 +697,27 @@ def runAgentLoop (call : Json) : Prog Json := do
     let _ ← Prog.effect "options.abortSignal?.addEventListener"
       [toJson "abort", fn "abortRun",
        obj [("once", toJson true), ("signal", runSignal)]]
+  let configuredTurns := get (get agentConfig "agent") "maxTurn"
+  let maxTurn := if nullish configuredTurns then toJson maxAgentIterations else configuredTurns
+  let _ ← Prog.effect "createDeadlinePolicy"
+    [obj
+      [("deadlineMs", get options "deadlineMs"),
+       ("canYield", toJson ((get options "canYield").compress == (toJson true).compress)),
+       ("windDownMs", toJson deadlineWindDownMs), ("maxTurn", maxTurn), ("now", fn "now")]]
+  if !usesHarness then
+    let _ ← Prog.effect "createStreamWatchdog" [fn ""]
   let _ ← Prog.effect "createRunFinalizer"
     [obj
       [("session", session),
        ("root", obj
          [("span", get root "span"), ("traceId", traceId), ("spanId", rootSpanId),
           ("name", rootName), ("kind", rootKind), ("startTimeMs", startedAt)]),
-       ("rootAttributes", fn "rootAttributes"), ("modelProvider", providerName),
+       ("rootAttributes", fn "rootAttributes"), ("tracingActive", toJson tracing), ("modelProvider", providerName),
        ("modelId", modelId), ("taskInput", taskInput), ("serialize", fn "contentAttribute"),
        ("seal", fn "seal"), ("recordError", fn "recordedError"),
        ("spans", spans), ("stepTiming", stepTiming), ("taskTotals", taskTotals),
        ("sandboxCpu", sandboxCpu), ("openWork", fn "openWork"), ("publish", fn "publishSpan"),
-       ("recordUsage", fn "recordTaskUsage"), ("release", fn "release"),
+       ("recordUsage", fn "recordUsage"), ("release", fn "release"),
        ("restoreObservabilityContext", fn "restoreObservabilityContext")]]
   let deliveryValue := sessionField session "delivery"
   let channelDelivery := (get deliveryValue "kind").compress == (toJson "channel").compress
@@ -725,7 +750,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let built ← setupStep c startedAt "createTools" [toolArgs, agentConfig]
   let hooked ← Prog.effect "wrapToolsWithHooks" [obj (entries built), hooks, emptyMap]
   let fenced ← Prog.effect "wrapToolsWithOwnerFence" [hooked, session]
-  let serialized ← Prog.effect "serializeToolCalls" [fenced, toJson computerToolName]
+  let serialized ← Prog.effect "serializeToolCalls" [fenced, obj [("$set", toJson [computerToolName])]]
   let tools := get serialized "tools"
   let policyDelivery := sessionField session "policyDelivery"
   let policyKind := get policyDelivery "kind"
@@ -762,34 +787,30 @@ def runAgentLoop (call : Json) : Prog Json := do
   let startedHooks ← Prog.effect "hooks.hasHooksFor" [toJson "agent.started"]
   if truthy startedHooks then
     Prog.unsupported "an agent.started hook"
-  let (system2, keptSystem2) ← systemAttributesKept c
   let toolNames := keysOf tools
-  let tracedTools ← trace c (Json.arr toolNames.toArray)
-  let (runningWithTools, _) ← sealRoot c sealScope
-    (Json.mkObj
-      (entries running ++ entries system2 ++
-       [("agent.tools", tracedTools), ("agent.tool_count", toJson toolNames.length)]))
-    (keep pending keptSystem2)
-  let _ ← Prog.effect "otelRootSpan.setAttributes" [runningWithTools]
-  Prog.spawn "publishSpan" [runningRow runningWithTools]
+  let runningWithTools ← if !tracing then pure running else do
+    let (system2, keptSystem2) ← systemAttributesKept c
+    let tracedTools ← trace c (Json.arr toolNames.toArray)
+    let (runningWithTools, _) ← sealRoot c sealScope
+      (Json.mkObj
+        (entries running ++ entries system2 ++
+         [("agent.tools", tracedTools), ("agent.tool_count", toJson toolNames.length)]))
+      (keep pending keptSystem2)
+    let _ ← Prog.effect "otelRootSpan.setAttributes" [runningWithTools]
+    Prog.spawn "publishSpan" [runningRow runningWithTools]
+    pure runningWithTools
   let middleware ← Prog.effect "attemptRecordingMiddleware" [get stepTiming "recordAttempt", fn ""]
   let wrapped ← Prog.effect "wrapLanguageModel"
     [obj [("model", get configuredModel "model"), ("middleware", middleware)]]
-  let configuredTurns := get (get agentConfig "agent") "maxTurn"
-  let maxTurn := if nullish configuredTurns then toJson maxAgentIterations else configuredTurns
-  let _ ← Prog.effect "createDeadlinePolicy"
-    [obj
-      [("deadlineMs", get options "deadlineMs"),
-       ("canYield", toJson ((get options "canYield").compress == (toJson true).compress)),
-       ("windDownMs", toJson deadlineWindDownMs), ("maxTurn", maxTurn), ("now", fn "now")]]
   let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [messages]
   let withEnv ← Prog.effect "withEnvironment" [stripped, environment, cacheBreakpoint]
+  let telemetry ← Prog.effect "isOtelTelemetryRegistered"
   let unlimited := maxTurn.compress == (toJson (0 : Nat)).compress
   let stepCount ← if unlimited then pure [] else do
     let stop ← Prog.effect "isStepCount" [maxTurn]
     pure [stop]
   let run : Run :=
-    { c := c, hooks := hooks, providerName := providerName, startedAt := startedAt,
+    { c := c, tracing := tracing, hooks := hooks, providerName := providerName, startedAt := startedAt,
       responseRunKey := responseRunKey, modelOutput := modelOutput,
       deadlineRun := !isUndefined (get options "deadlineMs") }
   if usesHarness then
@@ -840,7 +861,7 @@ def runAgentLoop (call : Json) : Prog Json := do
      (if truthy (get runtimeApproval "approval") then
         [("toolApproval", get runtimeApproval "approval")] else []) ++
      (if truthy providerOptions then [("providerOptions", providerOptions)] else []) ++
-     [("runtimeContext", obj
+     (if truthy telemetry then [("runtimeContext", obj
         [("traceName", rootName),
          ("properties",
           if truthy deployment then obj [("environment", deployment)] else Json.mkObj [])]),
@@ -848,8 +869,8 @@ def runAgentLoop (call : Json) : Prog Json := do
         [("functionId", toJson "harness.agent"),
          ("includeRuntimeContext",
           obj [("traceName", toJson true), ("properties", toJson true)]),
-         ("recordInputs", toJson false), ("recordOutputs", toJson false)]),
-      ("stopWhen", Json.arr (stepCount ++ [fn "", fn ""]).toArray),
+         ("recordInputs", toJson false), ("recordOutputs", toJson false)])] else []) ++
+     [("stopWhen", Json.arr (stepCount ++ [fn "", fn ""]).toArray),
       ("abortSignal", runSignal), ("prepareStep", fn "prepareStep"), ("onChunk", fn "onChunk"),
       ("onStepStart", fn "onStepStart"),
       ("onToolExecutionStart", fn "onToolExecutionStart"),
@@ -862,9 +883,7 @@ def runAgentLoop (call : Json) : Prog Json := do
     | .pending => return ← Prog.unsupported "streamText never returned"
     | .ok value => pure value
   let isClass := !isUndefined (get stream "$opaque")
-  let fullStream :=
-    if isClass then Json.mkObj [("$opaque", toJson "ReadableStream")] else get stream "fullStream"
-  Prog.spawn "watchModelStream" [fullStream, toJson false, fn ""]
+  let _ ← Prog.effect "streamWatchdog?.start"
   Prog.spawn "stream.consumeStream.bind" [stream]
   let resumed ← resumes.foldlM (fun st resume => resume st) entered
   let _ ← enterAll run maxCallbacks resumed []

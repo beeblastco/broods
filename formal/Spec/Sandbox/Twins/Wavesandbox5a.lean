@@ -39,15 +39,8 @@ private abbrev Loaded := Json × Json
 
 private abbrev SandboxCache := List (String × Loaded)
 
-/-- `loadSandbox`: at most one read per id, cached with what it resolved to. -/
-private def loadSandbox (accountId : Json) (cache : SandboxCache) (sandboxId : String) :
-    Prog (Loaded × SandboxCache) := do
-  if !truthy accountId then
-    Prog.throwError "Error" "Cannot resolve sandbox reference without an account"
-  match cache.lookup sandboxId with
-  | some loaded => return (loaded, cache)
-  | none =>
-    let record ← Prog.effect "storage.sandboxConfigs .getById" [accountId, toJson sandboxId]
+private def finishSandbox (accountId : Json) (sandboxId : String) (record : Json) :
+    Prog (String × Loaded) := do
     if !truthy record then
       Prog.throwError "Error" s!"Referenced sandbox not found: {sandboxId}"
     let config := field record "config"
@@ -56,28 +49,21 @@ private def loadSandbox (accountId : Json) (cache : SandboxCache) (sandboxId : S
       [field config "provider", if isUndefined options || options == .null then Json.mkObj [] else options]
     let controlPlane ← Prog.effect "sandboxControlPlane" [accountId, record]
     let loaded : Loaded := (record, spread config [("controlPlane", controlPlane)])
-    return (loaded, (sandboxId, loaded) :: cache)
+    return (sandboxId, loaded)
 
 /-- One entry of `loadWorkspaces`' loop. -/
 private def loadWorkspace (accountId agentId scope : Json) (fallback : Option Json) (ref : Json)
-    (cache : SandboxCache) : Prog (Json × SandboxCache) := do
-  if !truthy accountId then
-    Prog.throwError "Error" "Cannot resolve workspace reference without an account"
+    (cache : SandboxCache) (record : Json) : Prog Json := do
   let name := field ref "name"
   let workspaceId := field ref "workspaceId"
-  let record ← Prog.effect "storage.workspaceConfigs.getById" [accountId, workspaceId]
   if !truthy record then
     Prog.throwError "Error"
       s!"Referenced workspace not found: {stringOf workspaceId} (as \"{stringOf name}\")"
   let chosen := field ref "sandbox"
-  let (effective, cache) ← match chosen with
-    | .null => pure (none, cache)
-    | .str id =>
-      if id.isEmpty then pure (fallback, cache)
-      else do
-        let (loaded, cache) ← loadSandbox accountId cache id
-        pure (some loaded.2, cache)
-    | _ => pure (fallback, cache)
+  let effective := match chosen with
+    | .null => none
+    | .str id => if id.isEmpty then fallback else (cache.lookup id).map (·.2)
+    | _ => fallback
   let config := field record "config"
   let storage := field config "storage"
   let ownBucket := truthy (field storage "bucket")
@@ -102,15 +88,7 @@ private def loadWorkspace (accountId agentId scope : Json) (fallback : Option Js
       [("readMount", Json.mkObj
         [("provider", toJson "lambda"), ("network", Json.mkObj [("mode", toJson "deny-all")])])]
      else [])
-  return (Json.mkObj entries, cache)
-
-private def loadWorkspaces (accountId agentId scope : Json) (fallback : Option Json) :
-    List Json → SandboxCache → Prog (List Json)
-  | [], _ => pure []
-  | ref :: rest, cache => do
-    let (workspace, cache) ← loadWorkspace accountId agentId scope fallback ref cache
-    let others ← loadWorkspaces accountId agentId scope fallback rest cache
-    return workspace :: others
+  return Json.mkObj entries
 
 private def jsonList (value : Json) : List Json :=
   match value with
@@ -120,16 +98,18 @@ private def jsonList (value : Json) : List Json :=
 private def agentSandbox (accountId agentId scope : Json) (sandboxId : String) (loaded : Loaded) :
     Prog Json := do
   let record := loaded.1
+  let plane := field loaded.2 "controlPlane"
+  let config := if field loaded.2 "provider" == .str "machine" && truthy plane && truthy agentId then
+      spread loaded.2 [("controlPlane", spread plane [("agentId", agentId)])]
+    else loaded.2
   let sandbox ← Prog.effect "reservedAgentSandbox"
-    [loaded.2, accountId, agentId, toJson sandboxId, field scope "userConversationKey"]
+    [config, accountId, agentId, toJson sandboxId, field scope "userConversationKey"]
   let description := field record "description"
   return spread (Json.mkObj [])
     ([("name", field record "name")] ++
      (if truthy description then [("description", description)] else []) ++
      [("sandbox", sandbox)])
 
-/-- `resolveAgentRuntime`. Sandboxes load concurrently, and two distinct ones interleave their
-reads with validation that needs the answers, which one overlap group cannot express. -/
 def resolveAgentRuntime (call : Json) : Prog Json := do
   let agentConfig := Twin.callArg call 0
   let identity := Twin.callArg call 1
@@ -139,16 +119,26 @@ def resolveAgentRuntime (call : Json) : Prog Json := do
   let scope := if isUndefined rawScope then Json.mkObj [] else rawScope
   let _ ← Prog.effect "getStorage"
   let sandboxIds := (jsonList (field agentConfig "sandboxes")).map stringOf
-  if sandboxIds.eraseDups.length > 1 then
-    Prog.unsupported "several distinct sandboxes load concurrently"
-  let (sandboxes, fallback, cache) ← match sandboxIds with
-    | [] => pure ([], none, [])
-    | first :: _ => do
-      let (loaded, cache) ← loadSandbox accountId [] first
-      let sandboxes ← sandboxIds.mapM fun id => agentSandbox accountId agentId scope id loaded
-      pure (sandboxes, some loaded.2, cache)
-  let workspaces ←
-    loadWorkspaces accountId agentId scope fallback (jsonList (field agentConfig "workspaces")) cache
+  let refs := jsonList (field agentConfig "workspaces")
+  if !truthy accountId && !sandboxIds.isEmpty then
+    Prog.throwError "Error" "Cannot resolve sandbox reference without an account"
+  if !truthy accountId && !refs.isEmpty then
+    Prog.throwError "Error" "Cannot resolve workspace reference without an account"
+  let custom := refs.map fun ref => stringOf (field ref "sandbox")
+  let ids := (sandboxIds ++ custom.filter (!·.isEmpty)).eraseDups
+  let replies ← Prog.all ((ids.map fun id =>
+      ("storage.sandboxConfigs .getById", [accountId, toJson id])) ++
+    (refs.map fun ref => ("storage.workspaceConfigs.getById", [accountId, field ref "workspaceId"])))
+  let values ← replies.mapM fun outcome => match outcome with
+    | .ok value => pure value
+    | .threw error _ => Prog.fail error
+    | .pending => Prog.unsupported "unfinished workspace lookup"
+  let cache ← (ids.zip values).mapM fun (id, record) => finishSandbox accountId id record
+  let sandboxes ← sandboxIds.mapM fun id =>
+    agentSandbox accountId agentId scope id (cache.lookup id).get!
+  let fallback := sandboxIds.head?.bind fun id => (cache.lookup id).map (·.2)
+  let workspaces ← (refs.zip (values.drop ids.length)).mapM fun (ref, record) =>
+    loadWorkspace accountId agentId scope fallback ref cache record
   let _ ← Prog.effect "assertDistinctSandboxNames" [.arr sandboxes.toArray]
   return Json.mkObj
     [("sandboxes", .arr sandboxes.toArray), ("workspaces", .arr workspaces.toArray)]

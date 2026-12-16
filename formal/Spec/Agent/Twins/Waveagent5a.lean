@@ -165,26 +165,13 @@ private def normalizeEnvKey (key : String) : String :=
 private def envContainerKeys : List String :=
   ["env", "envvars", "environmentvariables", "runtimevariables"]
 
-/-- The `[name, value]` pairs of an env block, asking `entryName` of each array entry. -/
-private def envEntries (nested : Json) : Prog (List (Json × Json)) := do
-  if isArray nested then
-    let mut pairs : List (Json × Json) := []
-    for entry in items nested do
-      if isPlainObject entry && !isUndef (field entry "value") then
-        let name ← Prog.effect "entryName" [entry]
-        pairs := pairs ++ [(name, field entry "value")]
-      else
-        pairs := pairs ++ [(undef, undef)]
-    return pairs
-  return (ownKeys nested).map fun key => (toJson key, field nested key)
-
 /-- Adds an env value unless its name marks it as public. -/
 private def addEnvValue (found : List String) (name value : Json) : Prog (List String) := do
   let some text := asString value | return found
   match truthyString name with
   | none => return addSecret found text
   | some envName =>
-    let secret ← Prog.effect "isSecretName" [toJson envName]
+    let secret ← Prog.effect "isSecretKey" [toJson envName]
     if isTrue secret || !publicEnvName envName then
       return addSecret found text
     return found
@@ -210,10 +197,15 @@ private def visitSecrets : Nat → Json → List String → Prog (List String)
     for key in ownKeys current do
       let nested := field current key
       if envContainerKeys.contains (normalizeEnvKey key) && setOf nested then
-        let pairs ← envEntries nested
-        for (name, value) in pairs do
-          acc ← addEnvValue acc name value
-      let secretKey ← Prog.effect "isSecretName" [toJson key]
+        if isArray nested then
+          for entry in items nested do
+            if isPlainObject entry && !isUndef (field entry "value") then
+              let name ← Prog.effect "entryName" [entry]
+              acc ← addEnvValue acc name (field entry "value")
+        else
+          for key in ownKeys nested do
+            acc ← addEnvValue acc (toJson key) (field nested key)
+      let secretKey ← Prog.effect "isSecretKey" [toJson key]
       if isTrue secretKey then
         if let some text := asString nested then
           acc := addSecret acc text
@@ -289,10 +281,6 @@ private def serializedText (value : Json) : Prog String := do
     (fun error =>
       if isCycleSignal error then pure "[object Object]" else throw error)
 
-private def escapedForm (secret : Json) : Json :=
-  let quoted := secret.compress.toList
-  toJson (String.ofList ((quoted.drop 1).take (quoted.length - 2)))
-
 private def truncatedAt (text : String) (limit : Nat) : Json :=
   toJson (takeChars text limit ++ "...[truncated]")
 
@@ -317,16 +305,16 @@ private def scrubWindows (text : List Char) (secrets : Json) (limit overlap : Na
 straddle its end. -/
 def redactSerialized (call : Json) : Prog Json := do
   let text ← serializedText (Twin.callArg call 0)
-  let values := items (Twin.callArg call 1)
-  let expanded := values.flatMap fun secret => [secret, escapedForm secret]
-  let secrets ← Prog.effect "matchableSecrets" [.arr expanded.toArray]
+  let values := Twin.callArg call 1
+  let secrets ← if (items values).isEmpty then pure (Twin.moduleValue call "EMPTY_COMPILED_SECRETS")
+                else Prog.effect "compileSerializedSecrets" [values]
   let limit := ((Twin.callArg call 2).getNat?).toOption.getD 0
-  let overlap := (((items secrets).head?).bind asString).map (·.length) |>.getD 0
+  let overlap := (field secrets "maxLen").getNat?.toOption.getD 0
   scrubWindows text.toList secrets limit overlap walkFuel (limit + overlap)
 
 /-- `redactWithRunSecrets`. -/
 def redactWithRunSecrets (call : Json) : Prog Json := do
-  let secrets ← Prog.effect "matchableSecrets" [Twin.param call 1]
+  let secrets ← Prog.effect "compileSecrets" [Twin.param call 1]
   Prog.effect "redactRunValue" [Twin.callArg call 0, secrets]
 
 private def pad (width value : Nat) : String :=

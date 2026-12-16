@@ -81,7 +81,10 @@ def runBatch (call : Json) : Prog Json := do
            ("hostedMcpRequests", toJson (1 : Nat))],
          Json.mkObj ([("projectId", field record "projectId"),
            ("mcpServerId", field record "serverId")] ++
-           (if agentId == Twin.undefinedJson then [] else [("agentId", agentId)]))]
+           (if agentId == Twin.undefinedJson then [] else [("agentId", agentId)])),
+         match field (Twin.callArg call 0) "contributors" with
+         | .arr values => .arr values
+         | _ => .arr #[]]
   let transportError : Option Json := match outcomes.head? with
     | some (.threw error _) => some error
     | _ => none
