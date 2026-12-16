@@ -2216,6 +2216,17 @@ describe("auto-compaction after a turn", () => {
       });
       expect(dropped?.committed).toBe(false);
       expect(dropped?.modelCalls).toBe(1);
+      runtime.mutate = async (): Promise<never> => {
+        throw new Error("storage unavailable");
+      };
+      await expect(
+        session.compactIdleConversation({
+          expectedLastCursor: expectedLastCursor,
+        }),
+      ).rejects.toMatchObject({
+        message: "storage unavailable",
+        spent: { modelCalls: 1 },
+      });
 
       const aborted = new AbortController();
       aborted.abort();

@@ -37,6 +37,7 @@ const CACHED_COMPACTION_TOOL_GUARD =
 
 /** Exact last-step prompt shape so compaction reads the warm prompt cache. */
 export interface CompactionPrefix {
+  channelContextCursor?: string;
   instructions: SystemModelMessage[];
   messages: ModelMessage[];
   tools?: ToolSet;

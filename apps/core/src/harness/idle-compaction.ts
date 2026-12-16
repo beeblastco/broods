@@ -1,3 +1,4 @@
+import { waitUntil } from "../shared/in-flight.ts";
 import { logError } from "../shared/log.ts";
 
 const MAX_IDLE_COMPACTIONS = 512;
@@ -78,7 +79,7 @@ function armTimer(conversationKey: string, entry: IdleCompactionEntry): void {
       entry.timer = undefined;
       const abort = new AbortController();
       entry.abort = abort;
-      void entry
+      const running = entry
         .run(abort.signal)
         .catch((error: unknown): void => {
           if (abort.signal.aborted) return;
@@ -92,6 +93,7 @@ function armTimer(conversationKey: string, entry: IdleCompactionEntry): void {
             idleEntries.delete(conversationKey);
           }
         });
+      waitUntil(running);
     },
     Math.max(0, entry.fireAt - Date.now()),
   );

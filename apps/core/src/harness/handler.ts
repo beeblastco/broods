@@ -2168,7 +2168,7 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
 
   cancelIdleCompaction(event.conversationKey);
   // Context is stored, never run, so only the durable `events` matter.
-  await session.appendIngressEvents(
+  await session.appendChannelContext(
     (
       await ingestChannelAttachments(event.events, event.attachments, {
         accountId: event.accountId,

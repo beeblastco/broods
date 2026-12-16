@@ -15,6 +15,8 @@ import {
 } from "../src/harness/idle-compaction.ts";
 import { promptCacheTtlMsFromModelConfig } from "../src/harness/provider.ts";
 
+import { inFlightForTests } from "../src/shared/in-flight.ts";
+
 afterEach(stopAllIdleCompactions);
 
 describe("idle compaction", () => {
@@ -116,6 +118,7 @@ describe("idle compaction scheduler", () => {
     notifyConversationIdle("conv-1");
     await ran;
     expect(runs).toBe(1);
+    expect(inFlightForTests().size).toBeGreaterThan(0);
   });
 
   it("cancels a pending timer when the conversation becomes active again", async () => {

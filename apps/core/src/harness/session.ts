@@ -57,6 +57,7 @@ import {
 } from "./channel-media.ts";
 import {
   COMPACTION_MARKER,
+  CompactionError,
   type CompactionPrefix,
   type CompactionResult,
   type ConversationSummary,
@@ -163,6 +164,7 @@ export interface StepBoundary {
 }
 
 export interface TurnContextSnapshot {
+  channelContextCursor?: string;
   messages: ModelMessage[];
   system: SystemModelMessage[];
   // Also inside `system`; kept apart so a prepareStep rebuild does not drop them.
@@ -552,6 +554,14 @@ export class Session {
     await this.writeFenced([], (inline) => this.appendStoredEvents(inline));
   }
 
+  async appendChannelContext(
+    events: ConversationIngressEvent[],
+  ): Promise<void> {
+    const rows = await this.storedEvents(splitIngressEvents(events).persisted);
+    for (const row of rows) row.cursor += "#context";
+    await this.appendStoredEvents(rows);
+  }
+
   async appendIngressEvents(
     events: ConversationIngressEvent[],
   ): Promise<SystemModelMessage[]> {
@@ -816,6 +826,11 @@ export class Session {
     const entries = await this.loadConversationEntries();
     if (options.abortSignal?.aborted) return null;
     if (entries.at(-1)?.createdAt !== options.expectedLastCursor) return null;
+    if (
+      options.prefix &&
+      channelContextCursor(entries) !== options.prefix.channelContextCursor
+    )
+      return null;
     const summary = await this.summarizeEntries(
       entries,
       "",
@@ -827,23 +842,27 @@ export class Session {
     if (options.abortSignal?.aborted) {
       return { ...cost, committed: false };
     }
-    const rows = await this.storedEvents([message]);
-    if (rows.length === 0 || options.abortSignal?.aborted) {
-      return { ...cost, committed: false };
-    }
-    const committed = await runtime.mutate("appendIdleCompactionEvent", {
-      conversationKey: this.conversationKey,
-      ...(options.expectedOwnerGeneration !== undefined
-        ? { expectedOwnerGeneration: options.expectedOwnerGeneration }
-        : {}),
-      expectedLastCursor: options.expectedLastCursor,
-      events: rows,
-    });
-    if (committed) {
-      forgetMemoryIndexSnapshots(this.conversationKey);
-    }
+    try {
+      const rows = await this.storedEvents([message]);
+      if (rows.length === 0 || options.abortSignal?.aborted) {
+        return { ...cost, committed: false };
+      }
+      const committed = await runtime.mutate("appendIdleCompactionEvent", {
+        conversationKey: this.conversationKey,
+        ...(options.expectedOwnerGeneration !== undefined
+          ? { expectedOwnerGeneration: options.expectedOwnerGeneration }
+          : {}),
+        expectedLastCursor: options.expectedLastCursor,
+        events: rows,
+      });
+      if (committed) {
+        forgetMemoryIndexSnapshots(this.conversationKey);
+      }
 
-    return { ...cost, committed: committed };
+      return { ...cost, committed: committed };
+    } catch (error) {
+      throw new CompactionError(error, cost);
+    }
   }
 
   async createEphemeralTurnContext(
@@ -918,6 +937,9 @@ export class Session {
       system: system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: systemContextSnapshot,
+      ...(this.agentConfig.session?.autoCompaction?.idle
+        ? { channelContextCursor: channelContextCursor(history.entries) }
+        : {}),
       timings: {
         prepareStartedMs: prepareStartedMs,
         prepareEndedMs: Date.now(),
@@ -1661,6 +1683,14 @@ export class Session {
         : [];
     });
   }
+}
+
+function channelContextCursor(
+  entries: StoredConversationEntry[],
+): string | undefined {
+  return entries.findLast((entry): boolean =>
+    entry.createdAt.endsWith("#context"),
+  )?.createdAt;
 }
 
 export function createStoredEventFromModelMessage(

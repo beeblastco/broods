@@ -862,6 +862,7 @@ export async function runAgentLoop(
     if (!shouldAutoCompact(agentConfig, lastInputTokens, contextExceeded)) {
       if (
         !messagesOverridden &&
+        !deadline.isWindingDown() &&
         expectedLastCursor &&
         trailingMessages &&
         lastStepMessages &&
@@ -873,6 +874,7 @@ export async function runAgentLoop(
           session,
           agentConfig,
           {
+            channelContextCursor: turnContext.channelContextCursor,
             instructions: lastStepInstructions,
             messages: [...lastStepMessages, ...trailingMessages],
             tools: stripToolExecutors(enabledTools),

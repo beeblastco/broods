@@ -14,6 +14,15 @@ import {
   type TaskUsageInput,
 } from "../src/shared/storage.ts";
 
+let windDown = false;
+void mock.module("../src/harness/deadline-policy.ts", () => ({
+  createDeadlinePolicy: () => ({
+    shouldStop: (): boolean => false,
+    isWindingDown: (): boolean => windDown,
+    hasYielded: (): boolean => false,
+  }),
+}));
+
 let currentModel!: MockLanguageModelV4;
 
 void mock.module("@ai-sdk/anthropic", () => ({
@@ -110,6 +119,7 @@ const agentConfig: AgentConfig = {
 let idleWrites = 0;
 
 beforeEach(() => {
+  windDown = false;
   idleWrites = 0;
   const storedRows: Array<{ cursor: string; event: unknown }> = [];
   runtime.query = (async (name: string) => {
@@ -228,7 +238,39 @@ describe("idle compaction end-to-end", () => {
     expect(prompt).not.toContain("Turn reply.");
   });
 
-  it("skips unconfigured turns and hook-replaced histories", async () => {
+  it("keeps context added while the reply streams", async () => {
+    let calls = 0;
+    currentModel = new MockLanguageModelV4({
+      provider: "anthropic",
+      modelId: "claude-sonnet-5-5",
+      doStream: async () => {
+        const channel = new Session({
+          conversationKey: "acct:a:agent:b:api:idle-e2e",
+          eventId: "other",
+          accountId: "a",
+          agentId: "b",
+          agentConfig: agentConfig,
+          persist: true,
+        });
+        await channel.appendChannelContext([
+          { role: "user", content: "extra" },
+        ]);
+
+        return { stream: makeStream("Reply.", 30_000) };
+      },
+      doGenerate: async () => {
+        calls++;
+
+        return makeGenerateResult("Missing context", 0, 0);
+      },
+    });
+    await turn("turn-stream", "Hello");
+    await Bun.sleep(75);
+    expect(calls).toBe(0);
+    expect(idleWrites).toBe(0);
+  });
+
+  it("skips unconfigured turns, hook-replaced histories and wind-down prompts", async () => {
     const generateCalls: LanguageModelV4CallOptions[] = [];
     currentModel = new MockLanguageModelV4({
       provider: "anthropic",
@@ -252,6 +294,9 @@ describe("idle compaction end-to-end", () => {
       },
     });
     await Bun.sleep(60);
+    windDown = true;
+    await turn("turn-wind-down", "Finish.");
+    await Bun.sleep(75);
     expect(generateCalls).toHaveLength(0);
   });
 
