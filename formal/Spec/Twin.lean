@@ -365,6 +365,15 @@ private def removeFirst (fn : String) (args : Json) : List Recorded → List Rec
 
 private def callbackPrefix : String := "$enter:"
 
+/-- A synchronous throw stops evaluation of the remaining Promise.all arguments. -/
+private def syncFailure : List (String × Json) → List Recorded → Option (Nat × Outcome)
+  | (fn, args) :: calls, head :: rest =>
+    if !agrees fn args head then none else
+    match head.outcome with
+    | .threw _ true => some (1, head.outcome)
+    | _ => (syncFailure calls rest).map fun (count, error) => (count + 1, error)
+  | _, _ => none
+
 /-- Pairs each asked-for effect with an unused recorded one. Effects that overlap have no fixed order,
 so only the set of them matters. Gives the outcomes in the order asked. -/
 private def matchGroup : List (String × Json) → List Recorded → Option (List Outcome)
@@ -430,6 +439,8 @@ def Prog.replay (fuel : Nat) (prog : Prog Json) (recorded : List Recorded) (at_ 
       let group := taken.head?.map (·.block)
       if calls.isEmpty then
         (next []).replay fuel recorded at_ changes checked
+      else if let some (count, error) := (if failFast then syncFailure calls taken else none) then
+        (next [error]).replay fuel (recorded.drop count) (at_ + count) changes checked
       else if taken.length != calls.length then
         diverged at_ "asked for more effects than the recording has" Json.null
       else if failFast && taken.all (fun head => some head.block == group && head.blockSize > calls.length)
