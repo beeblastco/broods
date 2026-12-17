@@ -40,12 +40,7 @@ export type {
 } from "@broods/convex/model/modelProviders";
 
 export const AGENT_MAX_TURN_UNLIMITED = 0;
-export const RUN_OVERRIDE_RESERVED_MODEL_KEYS = [
-  "provider",
-  "modelId",
-  "output",
-  "apiKey",
-] as const;
+export const RUN_OVERRIDE_RESERVED_MODEL_KEYS = ["output", "apiKey"] as const;
 // Core checks every run, so only core pays the ~30 ms compile; Convex and the dashboard interpret.
 export const COMPILED_AGENT_CONFIG = z.compile(AGENT_CONFIG);
 
@@ -86,6 +81,7 @@ export interface AgentConfig {
   /** Opens the runtime-key path; account keys, cron and channel webhooks never need it. */
   publicAccess?: boolean;
   allowRunOverrides?: boolean;
+  runTools?: RunOverrides["tools"];
   [key: string]: unknown;
 }
 
@@ -129,6 +125,7 @@ export interface AgentHarnessDebugConfig {
 }
 
 export interface RunOverrides {
+  tools?: import("@broods/convex/model/cronRules").RunTools;
   system?: SystemModelMessage[];
   model?: Partial<AgentModelConfig>;
 }
@@ -171,6 +168,7 @@ export interface AgentModelConfig
     // Partial: when `ai` does not resolve, `Pick<any, K>` would make both keys required.
     Partial<Pick<RequestOptions, "maxRetries" | "timeout">> {
   provider?: AccountModelProviderName;
+
   modelId?: string;
   providerOptions?: AgentModelProviderOptions;
   output?: AgentModelOutputConfig;
@@ -604,6 +602,7 @@ export function applyRunOverrides(
   config: AgentConfig,
   overrides?: RunOverrides,
 ): AgentConfig {
+  if (overrides?.tools) config = { ...config, runTools: overrides.tools };
   if (
     !overrides ||
     !(overrides.model && Object.keys(overrides.model).length > 0)

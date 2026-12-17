@@ -336,7 +336,7 @@ paths:
                 runOverridesDisabled:
                   value:
                     error:
-                      message: "Agent agent_... does not accept system messages or model overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them."
+                      message: "Agent agent_... does not accept system messages, model or tool overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them."
                       type: permission_error
                       code: run_overrides_disabled
                       param: allowRunOverrides
@@ -4870,6 +4870,23 @@ paths:
           description: Cron job deleted
 
   /v1/crons/{cronId}/runs:
+    post:
+      tags: [Cron Jobs]
+      summary: Start a saved recurring job once, even if its timer is paused
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: cronId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Dispatch accepted. The timer and saved inputs remain unchanged.
+        "400":
+          description: One-time job
+        "404":
+          description: Job not found
     get:
       tags:
         - Cron Jobs
@@ -5278,6 +5295,27 @@ components:
         model:
           $ref: "#/components/schemas/RunModelOverrides"
 
+        tools:
+          $ref: "#/components/schemas/RunToolOverrides"
+
+    RunToolOverrides:
+      type: object
+      additionalProperties: false
+      properties:
+        activeTools:
+          type: array
+          items: { type: string }
+        denyTools:
+          type: array
+          items: { type: string }
+        needsApproval:
+          type: array
+          items: { type: string }
+
+        requireHook:
+          type: array
+          items: { type: string }
+          description: Each named tool requires an explicit allow from onToolCall.
     RunModelOverrides:
       type: object
       description: >-
@@ -5290,9 +5328,8 @@ components:
         | low | medium | high | xhigh`) over per-provider reasoning settings in
         `providerOptions`; when both are set the provider-specific setting wins.
         An agent with `config.harness` refuses `providerOptions` here (400).
-        The reserved keys `provider`, `modelId`, `output`, and `apiKey` are
-        rejected so a request cannot swap the model, provider, structured output
-        contract, or credentials.
+        Changing provider or modelId requires an enforcing agent.invoke allow rule.
+        output and apiKey remain reserved.
       example:
         temperature: 0.3
         maxOutputTokens: 4096
@@ -5940,6 +5977,10 @@ components:
         conversationKey:
           type: string
           description: Optional public conversation key. Defaults to `cron:{cronId}`.
+        model:
+          $ref: "#/components/schemas/RunModelOverrides"
+        tools:
+          $ref: "#/components/schemas/RunToolOverrides"
         scheduleExpression:
           type: string
           description: Schedule expression, such as `cron(...)`, `rate(...)`, or `at(...)`
@@ -6013,6 +6054,10 @@ components:
         conversationKey:
           type: string
           example: cron:daily-maintenance
+        model:
+          $ref: "#/components/schemas/RunModelOverrides"
+        tools:
+          $ref: "#/components/schemas/RunToolOverrides"
         scheduleExpression:
           type: string
           example: cron(0 8 * * ? *)
@@ -6044,6 +6089,10 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        model:
+          $ref: "#/components/schemas/RunModelOverrides"
+        tools:
+          $ref: "#/components/schemas/RunToolOverrides"
         scheduleExpression:
           type: string
         timezone:

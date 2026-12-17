@@ -632,7 +632,12 @@ export type ChannelMessageReceived =
  */
 export interface AgentHooks {
   onStart?: Handler<
-    { system: string; messages: unknown[] },
+    {
+      system: string;
+      messages: unknown[];
+      cronName?: string;
+      cronManagedBy?: "cli";
+    },
     { system?: string; messages?: unknown[] }
   >;
   onStepFinish?: Handler<
@@ -653,7 +658,7 @@ export interface AgentHooks {
     }
   >;
   onToolResult?: Handler<
-    { toolName: string; output: unknown },
+    { toolName: string; output: unknown; filePath?: string },
     { output?: unknown }
   >;
   onFinish?: Handler<
@@ -729,7 +734,7 @@ export type AgentDefinitionConfig = EnvRefString<
   policies?: readonly (PolicyResource | string)[];
   /** Serve this agent on the public runtime endpoint. Off by default. */
   publicAccess?: boolean;
-  /** Accept `system` and `model` run overrides; off answers `403 run_overrides_disabled`. */
+  /** Accept `system`, `model` and `tools` overrides from runtime and scoped keys. */
   allowRunOverrides?: boolean;
 };
 

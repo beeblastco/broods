@@ -354,6 +354,7 @@ http.route({
 http.route({ path: "/v1/crons", method: "GET", handler: configHttp });
 http.route({ path: "/v1/crons", method: "POST", handler: configHttp });
 http.route({ pathPrefix: "/v1/crons/", method: "GET", handler: configHttp });
+http.route({ pathPrefix: "/v1/crons/", method: "POST", handler: configHttp });
 http.route({ pathPrefix: "/v1/crons/", method: "PATCH", handler: configHttp });
 http.route({ pathPrefix: "/v1/crons/", method: "DELETE", handler: configHttp });
 http.route({ path: "/v1/audit", method: "GET", handler: configHttp });

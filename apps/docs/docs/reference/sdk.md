@@ -126,7 +126,11 @@ Pass exactly one of `input` or `events`.
 | `model`           | Per-run call settings such as `temperature`, `maxOutputTokens`, `reasoning`, `providerOptions`                                                                                                                                                                                                   |
 | `signal`          | `AbortSignal`. On `run` and `stream`, aborting closes the stream and core fails the run when it next writes a frame, so a running tool call finishes first. On `runAsync` it cancels only the request: a run core already accepted keeps going, so pass an `eventId` and retry with the same one |
 
-`model` rejects `provider`, `modelId`, `output` and `apiKey`, so a request cannot swap the model or credentials. With a runtime key, `system` and `model` need `allowRunOverrides: true` on the agent, or the run fails with `403 run_overrides_disabled`.
+Runs and `defineCron` accept `model` and `tools`. A provider or model ID change, tool limits or any scheduled override requires an enforcing `agent.invoke` allow rule. Keep credentials and output contracts on the agent. With a runtime or scoped key, `system`, `tools` and `model` need `allowRunOverrides: true` on the agent, or the run fails with `403 run_overrides_disabled`.
+
+Check `trigger` on invocation and tool calls for `channel`, `direct` or `cron`. For scheduled work check both `cronName` and `cronManagedBy` (set to `cli` for project schedules). On direct or scheduled invocation, conditions can inspect `override.model.modelId`, `override.model.provider`, `override.tools.activeTools`, `override.hasModel`, `override.hasTools` and `override.hasSystem`. A broad allow also allows selection, so scope the rule to approved values.
+
+`tools: { activeTools: ["read"], needsApproval: ["read"] }` keeps only an already available read tool and requests approval. An empty active list removes all tools. Agent and channel denials still apply. Requests with model or tool changes run separately when a turn is busy.
 
 ```ts
 await client.run(api.agents.myAgent, {
@@ -391,3 +395,5 @@ if (page.nextTo !== undefined) {
 `nextTo` means more of the requested range remains to be searched, even when the page has no matching rows. Keep the original `from` and pass `nextTo` as the next `to`. Do not advance after `incomplete`; retry the same range. `readLogPage` accepts `level` and `sandboxId`; `listRuns` accepts `agentId` and `status`. Status filters apply to the fetched page, so a filtered page can contain fewer than `limit` runs.
 
 The MCP tools `read-logs` and `list-runs` use these bounded pages, default to the last hour, and return the requested `range` plus `nextTo` when available. Pass `from` and `to` to query older history. The array-returning `readLogs` and unbounded `listRuns` remain available for existing SDK callers.
+
+Use `account.runCron(cronId)` to dispatch a saved recurring job once, including a paused timer. It takes no input overrides. Use `listCronRuns` to check completion.

@@ -2,6 +2,7 @@ import {
   isOneTimeSchedule,
   normalizeUpdateCronInput as normalizeUpdateCronInputRule,
 } from "@broods/convex/model/cronRules";
+import type { RunOverrides } from "./agent-config.ts";
 import type { JSONValue, ModelMessage } from "ai";
 
 export { isOneTimeSchedule };
@@ -10,6 +11,7 @@ export type CronStatus = "active" | "paused";
 export type CronLastStatus = "started" | "completed" | "failed";
 
 export interface CronRecord {
+  managedBy?: "cli";
   accountId: string;
   cronId: string;
   name: string;
@@ -17,6 +19,8 @@ export interface CronRecord {
   agentId: string;
   events: ModelMessage[];
   conversationKey?: string;
+  model?: RunOverrides["model"];
+  tools?: RunOverrides["tools"];
   scheduleExpression: string;
   timezone?: string;
   status: CronStatus;
@@ -51,6 +55,8 @@ export type CreateCronInput = {
   description?: string;
   agentId: string;
   conversationKey?: string;
+  model?: RunOverrides["model"];
+  tools?: RunOverrides["tools"];
   scheduleExpression: string;
   timezone?: string;
   status?: CronStatus;
@@ -61,6 +67,8 @@ export type UpdateCronInput = {
   description?: string | null;
   agentId?: string;
   conversationKey?: string | null;
+  model?: RunOverrides["model"] | null;
+  tools?: RunOverrides["tools"] | null;
   scheduleExpression?: string;
   timezone?: string | null;
   status?: CronStatus;
@@ -75,6 +83,8 @@ export interface NormalizedCronUpdate {
   agentId?: string;
   events?: ModelMessage[];
   conversationKey?: string | null;
+  model?: RunOverrides["model"] | null;
+  tools?: RunOverrides["tools"] | null;
   scheduleExpression?: string;
   timezone?: string | null;
   status?: CronStatus;

@@ -23,6 +23,41 @@ const t = () => {
 };
 type T = ReturnType<typeof t>;
 
+test("manual dispatch forwards only the owned job and keeps its timer paused", async () => {
+  const tt = t();
+  const { accountId, cronId } = await firstCron(tt);
+  const secret = "bask_secret_run_test";
+  await tt.run(async (ctx) => {
+    await ctx.db.patch(accountId, { secretHash: await sha256Hex(secret) });
+    await ctx.db.patch(cronId, { status: "paused" });
+  });
+  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "https://core.test");
+  vi.stubEnv("SERVICE_AUTH_SECRET", "test-service");
+  const post = vi.fn(
+    async (_url: string, _init: { body: string }): Promise<Response> =>
+      new Response(null, { status: 204 }),
+  );
+  vi.stubGlobal("fetch", post);
+  try {
+    const response = await tt.fetch(`/v1/crons/${cronId}/runs`, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + secret },
+      body: JSON.stringify({ input: "replacement" }),
+    });
+    expect(response.status).toBe(200);
+    expect(JSON.parse(post.mock.calls[0]![1].body)).toEqual({
+      kind: "cron",
+      accountId: accountId,
+      cronId: cronId,
+      manual: true,
+    });
+    expect((await tt.run((ctx) => ctx.db.get(cronId)))?.status).toBe("paused");
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
 describe("sweepDeadRuns", () => {
   test("fails a run whose envelope expired long ago, and shows it on the cron", async () => {
     const tt = t();
@@ -337,6 +372,41 @@ describe("one-time jobs", () => {
 });
 
 describe("getById", () => {
+  test("round trips project overrides and clears removed limits on sync", async (): Promise<void> => {
+    const tt = t();
+    const { accountId, cronId } = await firstCron(tt);
+    const patch = {
+      model: { provider: "anthropic", modelId: "small" },
+      tools: { activeTools: ["read"] },
+    };
+    await tt.mutation(internal.agent.crons.update, {
+      accountId: accountId,
+      cronId: cronId,
+      managedBy: "cli",
+      patch: patch,
+    });
+    expect(
+      await tt.query(internal.agent.crons.getById, {
+        accountId: accountId,
+        cronId: cronId,
+      }),
+    ).toMatchObject(patch);
+    await expect(
+      tt.mutation(internal.agent.crons.update, {
+        accountId: accountId,
+        cronId: cronId,
+        patch: { input: "changed" },
+      }),
+    ).rejects.toThrow("project definition");
+    const removed = await tt.mutation(internal.agent.crons.update, {
+      accountId: accountId,
+      cronId: cronId,
+      managedBy: "cli",
+      patch: { model: null, tools: null },
+    });
+    expect(removed?.tools).toBeUndefined();
+    expect(removed?.model).toBeUndefined();
+  });
   test("answers null for an id that is not a cron id", async () => {
     const tt = t();
     const { accountId } = await firstCron(tt);

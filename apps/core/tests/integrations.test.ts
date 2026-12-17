@@ -676,6 +676,26 @@ describe("direct API ingress", () => {
     }
   });
 
+  it("requires a policy for tool limits and model selection even with overrides enabled", async (): Promise<void> => {
+    for (const change of [
+      { model: { provider: "anthropic", modelId: "small" } },
+      { tools: { activeTools: ["read"] } },
+    ]) {
+      const response = await runtimeKeyRequest(
+        { ...USER_TURN, ...change },
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: { ...TEST_AGENT.config, allowRunOverrides: true },
+          }),
+        },
+      );
+      expect(response.statusCode).toBe(403);
+      expect(responseJson(response)).toMatchObject({
+        error: { code: "invocation_denied" },
+      });
+    }
+  });
   it("refuses per-run providerOptions for a harness agent", async () => {
     const response = await runtimeKeyRequest(
       {

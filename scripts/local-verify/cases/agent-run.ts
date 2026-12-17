@@ -37,6 +37,25 @@ export async function agentRun(context: VerifyContext): Promise<void> {
         },
       }),
   );
+  const refused = await fetch(context.edgeUrl + "/v1/runs", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + context.accountSecret,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      agentId: agentId,
+      eventId: key + "-override",
+      conversationKey: key,
+      events: [{ role: "user", content: "Say OK." }],
+      tools: { activeTools: [] },
+    }),
+  });
+  assertStep(
+    "tool overrides require an enforcing policy",
+    refused.status === 403,
+    await refused.text(),
+  );
   const turns = [
     { eventId: key, step: "cold run", text: "Say OK." },
     { eventId: `${key}-warm`, step: "warm run", text: "Say OK again." },

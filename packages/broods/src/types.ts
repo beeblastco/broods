@@ -80,6 +80,8 @@ export interface Cron {
   agentId: string;
   events: ModelMessage[];
   conversationKey?: string;
+  model?: import("./contracts.ts").CreateCronInput["model"];
+  tools?: import("./contracts.ts").CreateCronInput["tools"];
   scheduleExpression: string;
   timezone?: string;
   status: CronStatus;

@@ -34,6 +34,16 @@ export interface PolicyDecisionInput {
   principal?: Principal;
   conversationKey?: string;
   delivery?: string;
+  trigger?: "channel" | "direct" | "cron";
+  cronName?: string;
+  cronManagedBy?: "cli";
+  override?: {
+    model?: import("./agent-config.ts").RunOverrides["model"];
+    tools?: import("./agent-config.ts").RunOverrides["tools"];
+    hasModel: boolean;
+    hasTools: boolean;
+    hasSystem: boolean;
+  };
   /** Adapter name, e.g. "slack". The place is `channelId`, not this. */
   channel?: string;
   channelId?: string;

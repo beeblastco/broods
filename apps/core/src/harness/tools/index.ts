@@ -404,7 +404,19 @@ export async function createTools(
   }
 
   // Withhold last, so a channel's deny list also covers sandbox and MCP tools.
-  withholdTools(tools, agentConfig.denyTools, standIns, sandboxTools);
+  const limits = agentConfig.runTools;
+  withholdTools(
+    tools,
+    [...(agentConfig.denyTools ?? []), ...(limits?.denyTools ?? [])],
+    standIns,
+    sandboxTools,
+  );
+  if (limits?.activeTools) {
+    for (const name of Object.keys(tools))
+      if (!limits.activeTools.includes(name)) delete tools[name];
+  }
+  for (const name of limits?.needsApproval ?? [])
+    if (tools[name]) context.approvalRequirements?.set(name, true);
 
   return tools;
 }

@@ -116,6 +116,8 @@ export const create = internalMutation({
       agentId: agent._id,
       events: normalized.events,
       conversationKey: normalized.conversationKey,
+      model: normalized.model,
+      tools: normalized.tools,
       scheduleExpression: normalized.scheduleExpression,
       timezone: normalized.timezone,
       status: normalized.status ?? "active",
@@ -579,6 +581,14 @@ export const update = internalMutation({
   handler: async (ctx, args): Promise<CronResponse | null> => {
     const existing = await getOwnedByString(ctx, args.accountId, args.cronId);
     if (!existing) return null;
+    if (
+      existing.managedBy === "cli" &&
+      (existing.tools || existing.model) &&
+      args.managedBy !== "cli"
+    )
+      throw new ClientError(
+        "Update this scheduled override in the project definition",
+      );
     const patch = normalizeUpdateCronInput(args.patch);
     if (patch.agentId !== undefined) {
       await getOwnedAgent(ctx, args.accountId, patch.agentId);

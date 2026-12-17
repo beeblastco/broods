@@ -1,3 +1,5 @@
+import { applyRunOverrides } from "../shared/domain/agent-config.ts";
+import { evaluateChannelInvoke } from "./policy.ts";
 import { APPLY_RUN_PATH, handleApplyRunRequest } from "./apply-runs.ts";
 import type {
   JSONValue,
@@ -269,6 +271,7 @@ interface CronInvocation {
   accountId: string;
   cronId: string;
   scheduledTime?: string;
+  manual?: boolean;
 }
 
 interface DirectTurn {
@@ -496,7 +499,7 @@ async function handleScheduledCron(
 
     return null;
   }
-  if (job.status !== "active") {
+  if (job.status !== "active" && event.manual !== true) {
     logInfo("Cron job skipped because it is paused", {
       accountId: event.accountId,
       cronId: event.cronId,
@@ -2941,6 +2944,31 @@ async function createCronDirectEvent(
     agentConfig: toRuntimeAgentConfig(agent.config),
   });
 
+  const decision = await evaluateChannelInvoke(target.agentConfig, {
+    accountId: job.accountId,
+    agentId: job.agentId,
+    conversationKey: target.conversationKey,
+    trigger: "cron",
+    cronName: job.name,
+    cronManagedBy: job.managedBy,
+    delivery: "direct",
+    override: {
+      model: job.model,
+      tools: job.tools,
+      hasModel: !!job.model,
+      hasTools: !!job.tools,
+      hasSystem: job.events.some((event): boolean => event.role === "system"),
+    },
+  });
+  if (
+    (decision?.mode === "enforce" && !decision.allowed) ||
+    ((job.model || job.tools) && decision?.mode !== "enforce")
+  )
+    throw new Error("Scheduled invocation requires an enforcing allow policy");
+  const overrides = { model: job.model, tools: job.tools };
+  target.agentConfig = applyRunOverrides(target.agentConfig, overrides);
+  target.configRef = { ...target.configRef, ...overrides };
+
   return {
     accountId: job.accountId,
     agentId: job.agentId,
@@ -2957,6 +2985,7 @@ async function createCronDirectEvent(
     schedule: {
       name: job.name,
       expression: job.scheduleExpression,
+      ...(job.managedBy ? { managedBy: job.managedBy } : {}),
       ...(job.timezone ? { timezone: job.timezone } : {}),
     },
     ...target,

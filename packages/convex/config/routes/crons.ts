@@ -1,3 +1,4 @@
+import { serviceEnv, serviceHeaders } from "../../model/serviceBridge";
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
@@ -21,6 +22,29 @@ export async function handleCronRoute(
   runs: boolean,
   role: RolePrincipal | undefined,
 ): Promise<Response> {
+  if (runs && cronId && req.method === "POST") {
+    const job = await ctx.runQuery(internal.agent.crons.getById, {
+      accountId: accountId,
+      cronId: cronId,
+    });
+    if (!job) return jsonError(404, "Cron job not found");
+    if (job.scheduleExpression.startsWith("at("))
+      return jsonError(400, "Only recurring jobs can run on demand");
+    const service = serviceEnv();
+    const response = await fetch(service.url + "/v1/cron-runs", {
+      method: "POST",
+      headers: serviceHeaders(accountId, service.secret),
+      body: JSON.stringify({
+        kind: "cron",
+        accountId: accountId,
+        cronId: job._id,
+        manual: true,
+      }),
+    });
+    if (!response.ok) return jsonError(response.status, "Cron dispatch failed");
+
+    return json({ accepted: true });
+  }
   if (runs && cronId)
     return await handleCronRunsRoute(ctx, req, accountId, cronId);
   if (!cronId)

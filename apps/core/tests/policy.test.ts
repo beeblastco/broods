@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { policyInputForTool } from "../src/harness/policy.ts";
+import {
+  compatibilityApprovalStatus,
+  policyInputForTool,
+} from "../src/harness/policy.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
 
 const workspaces: ResolvedWorkspace[] = [
@@ -278,4 +281,14 @@ describe("agent policy input", () => {
       },
     });
   });
+});
+
+it("honors extra approval even for read-only browser actions", (): void => {
+  expect(
+    compatibilityApprovalStatus(
+      "browse",
+      { mode: "read" },
+      { configuredApprovals: new Map([["browse", true]]), workspaces: [] },
+    ),
+  ).toBe("user-approval");
 });

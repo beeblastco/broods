@@ -138,6 +138,80 @@ afterEach(() => {
 });
 
 describe("handleScheduledCron", () => {
+  it("checks a project schedule with its overrides before queuing the exact limits", async (): Promise<void> => {
+    const overrides = {
+      model: { modelId: "small" },
+      tools: { activeTools: ["read"] },
+    };
+    const previous = process.env.OPA_BASE_URL;
+    const requests: unknown[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request): Promise<Response> => {
+        requests.push(await request.json());
+        return Response.json({
+          result: { allowed: true, matchedRuleIds: ["scheduled"] },
+        });
+      },
+    });
+    try {
+      process.env.OPA_BASE_URL = server.url.origin;
+      getStorage().agents.getById = async (): Promise<AgentRecord> => ({
+        ...AGENT,
+        config: { ...AGENT.config, policies: ["policy"] },
+      });
+      getStorage().agentPolicies = {
+        getById: async () => ({
+          accountId: AGENT.accountId,
+          policyId: "policy",
+          name: "policy",
+          document: {
+            version: 1,
+            mode: "enforce",
+            rules: [
+              { id: "scheduled", actions: ["agent.invoke"], effect: "allow" },
+            ],
+          },
+          status: "active",
+          createdAt: AGENT.createdAt,
+          updatedAt: AGENT.updatedAt,
+        }),
+      };
+      getStorage().crons.getById = async (): Promise<CronRecord> => ({
+        ...cron(),
+        managedBy: "cli",
+        ...overrides,
+      });
+      await expect(invokeCron()).rejects.toThrow(
+        "Cron conversation is already processing another turn",
+      );
+      expect(requests[0]).toMatchObject({
+        input: {
+          action: "agent.invoke",
+          trigger: "cron",
+          cronName: cron().name,
+          cronManagedBy: "cli",
+          override: { ...overrides, hasModel: true, hasTools: true },
+        },
+      });
+      expect(admitted[0]?.configRef).toEqual(overrides);
+    } finally {
+      await server.stop(true);
+      if (previous === undefined) delete process.env.OPA_BASE_URL;
+      else process.env.OPA_BASE_URL = previous;
+    }
+  });
+  it("refuses a scheduled override before admission without an enforcing policy", async (): Promise<void> => {
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      tools: { activeTools: ["read"] },
+      model: { modelId: "small" },
+    });
+    await expect(invokeCron()).rejects.toThrow("enforcing allow policy");
+    expect(admitted).toHaveLength(0);
+  });
+
   it("resumes the channel session named by the cron and replies there", async () => {
     channelTarget = CHANNEL_TARGET;
     conversationKey = "slack:T1:C1";
@@ -161,6 +235,19 @@ describe("handleScheduledCron", () => {
     expect(failures).toEqual([
       "Cron conversation is already processing another turn",
     ]);
+  });
+
+  it("runs a paused timer only on explicit dispatch", async (): Promise<void> => {
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      status: "paused",
+    });
+    await invokeCron();
+    expect(admitted).toHaveLength(0);
+    await expect(invokeCron({ manual: true })).rejects.toThrow(
+      "Cron conversation is already processing another turn",
+    );
+    expect(admitted).toHaveLength(1);
   });
 
   it("admits a run under the same id its own status URL names", async () => {
@@ -534,7 +621,7 @@ function cron(): CronRecord {
 }
 
 function invokeCron(
-  overrides: { scheduledTime?: string } = {},
+  overrides: { scheduledTime?: string; manual?: boolean } = {},
 ): Promise<Response> {
   return handler({
     kind: "cron",
