@@ -509,7 +509,7 @@ private structure Spent where
 
 /-- One `requestSummary`: a failed model call goes back to `summarizeBlocks`, spending nothing. -/
 private def requestSummary (call : Json) (configured providerOptions : Json) (suffix : String)
-    (spent : Spent) (blocks : Json) : Prog Spent := do
+    (blocks : Json) : Prog Outcome := do
   let input := Twin.callArg call 0
   let settings ← Prog.effect "modelSettingsFromModelConfig" [field input "agentConfig"]
   let environment := Twin.env call "DEPLOYMENT_ENVIRONMENT"
@@ -528,7 +528,10 @@ private def requestSummary (call : Json) (configured providerOptions : Json) (su
      ("messages", arr [Json.mkObj [("role", toJson "user"), ("content", toJson content)]])]
   let withOptions := if truthy providerOptions
     then request.setObjVal! "providerOptions" providerOptions else request
-  let result ← Prog.effect "generateText" [withOptions]
+  Prog.attempt "generateText" [withOptions]
+
+private def chargeSummary (configured : Json) (spent : Spent) (reply : Outcome) : Prog Spent := do
+  let .ok result := reply | return spent
   let callUsage ← Prog.effect "usageTokenTotals" [field result "usage"]
   let written := field callUsage "cacheWriteTokens"
   let cacheWrite ←
@@ -546,12 +549,19 @@ private def drainSummaries (call : Json) (configured providerOptions : Json) (su
   | limit + 1, spent =>
     .input fun
       | none => pure spent
-      | some ("requestSummary", args) =>
-        Prog.bind
-          (Prog.catchFail (requestSummary call configured providerOptions suffix spent (Twin.arg args 0))
-            (fun error =>
-              if isUndef (field error "$unsupported") then pure spent else throw error))
-          (drainSummaries call configured providerOptions suffix limit)
+      | some ("requestSummary", args) => do
+        let request := requestSummary call configured providerOptions suffix
+        let charge := chargeSummary configured
+        let first ← request (Twin.arg args 0)
+        let next ← match first with
+          | .ok _ => Prog.input fun
+            | some ("requestSummary", more) => do
+              let second ← request (Twin.arg more 0)
+              charge (← charge spent first) second
+            | none => charge spent first
+            | some (other, _) => Prog.unsupported s!"callback {other}"
+          | _ => charge spent first
+        drainSummaries call configured providerOptions suffix limit next
       | some (other, _) => Prog.unsupported s!"callback {other}"
 
 private def spentJson (configured : Json) (spent : Spent) : List (String × Json) :=

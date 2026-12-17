@@ -248,15 +248,24 @@ def close (call : Json) : Prog Json := do
 def publish (call : Json) : Prog Json := do
   let self := Twin.self call
   let data := Twin.callArg call 0
-  match ← Prog.attempt "this.getConnection" with
+  let cached := Twin.field self "resolvedConnection"
+  let result ← if truthy cached then pure (Outcome.ok cached) else Prog.attempt "this.getConnection"
+  match result with
   | .ok connection =>
     if !truthy connection then
       return Twin.undefinedJson
+    let ready := Twin.field self "streamReady"
+    if !truthy (Twin.field self "isStreamReady") && truthy ready &&
+        ((field ready "$fields").getObjVal? "$resolved").toOption.isNone then
+      return ← Prog.unsupported "stored stream setup promise has no recorded resolution"
     Prog.catchFail
       (do
-        if !truthy (Twin.field self "streamReady") then
-          Prog.setState "self.streamReady" promiseTag
-          let _ ← Prog.effect "ensureResponseStream" [connection]
+        Prog.setChanged "self.resolvedConnection" cached connection
+        if !truthy (Twin.field self "isStreamReady") then
+          if !truthy ready then
+            Prog.setState "self.streamReady" promiseTag
+            let _ ← Prog.effect "ensureResponseStream" [connection]
+          Prog.setState "self.isStreamReady" (.bool true)
         let hdrs ← Prog.effect "natsHeaders"
         let sequence := nat (Twin.field self "sequence") + 1
         Prog.setState "self.sequence" (toJson sequence)

@@ -444,8 +444,9 @@ def handleAsyncWorkerRequest (call : Json) : Prog Json := do
   let asyncId := field event "asyncResultEventId"
   let pendingId := if nullish asyncId then field event "eventId" else asyncId
   let start : AsyncRun := {}
-  match ← Prog.attempt "createPendingAsyncAgentResult"
-      [obj [("eventId", pendingId), ("conversationKey", field event "conversationKey")]] with
+  let created ← if truthy (field event "pendingResultCreated") then pure (Outcome.ok Twin.undefinedJson)
+    else Prog.attempt "createPendingAsyncAgentResult" [obj [("eventId", pendingId), ("conversationKey", field event "conversationKey")]]
+  match created with
   | .threw error _ => asyncFailure event start error
   | .pending => Prog.unsupported "pending row never finished"
   | .ok _ =>
@@ -512,7 +513,7 @@ def streamDirectContinuation (call : Json) : Prog Json := do
           ("initialTurnContext", Twin.callArg call 2),
           ("agentConfig", field event "agentConfig"),
           ("dependencies", dependencies),
-          ("context", context),
+          ("context", context), ("deferFinalPersist", .bool true),
           ("consumeStream", named "consumeStream"),
           ("onHeartbeat", named "onHeartbeat")]]
   match looped with

@@ -481,8 +481,7 @@ export async function runAgentLoop(
   const environment = session.environmentText(
     agentMachine ? formatSandboxStatus(agentMachine) : [],
   );
-  const tracingActive =
-    otelRootSpan.isRecording() || getSharedNatsConn() !== null;
+  const tracingActive = otelRootSpan.isRecording() || hasTracePublisher();
   let cachedSystemRef: SystemModelMessage[] | undefined;
   let cachedSystemText = "";
   let cachedSystemChars = 0;
@@ -632,7 +631,7 @@ export async function runAgentLoop(
     },
     rootAttributes: (): Record<string, string | number | boolean> => ({
       ...rootRunningAttributes,
-      ...cachedSystemTraceAttributes(turnContext.system),
+      ...systemTraceAttributes(turnContext.system, contentAttribute),
     }),
     tracingActive: tracingActive,
     modelProvider: configuredModel.providerName,
@@ -2454,6 +2453,10 @@ function formatUsageSummary(usage: LanguageModelUsage | undefined): string {
   const totals = usageTokenTotals(usage);
 
   return `${totals.inputTokens} in / ${totals.outputTokens} out / ${totals.totalTokens} total token(s)`;
+}
+
+function hasTracePublisher(): boolean {
+  return getSharedNatsConn() !== null;
 }
 
 function publishSpan(row: ObservabilitySpanRow): Promise<void> {

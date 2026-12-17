@@ -861,7 +861,9 @@ private def pushReplyToChannel (call : Json) : Prog Json := do
 private def handleStatusRequest (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let result := field event "ingress"
-  let asyncResult ← Prog.effect "getAsyncAgentResult" [field event "eventId"]
+  let asyncResult ← if undef (field result "asyncResult") then
+      Prog.effect "getAsyncAgentResult" [field event "eventId"]
+    else pure (field result "asyncResult")
   let held := field asyncResult "status"
   let status := if truthy asyncResult && (held == .str "awaiting_approval" || held == .str "awaiting_input" ||
       (held == .str "processing" && field result "status" != .str "failed" &&
@@ -963,7 +965,9 @@ private def directSession (call : Json) : Prog Json := do
      ("principal", principal), ("userCredential", field event "userCredential")])]
 
 private def settleFailedIngressAndDrain (call : Json) : Prog Json := do
-  let _ ← Prog.attempt "session.settleIngress" [.str "failed", obj [("error", Twin.callArg call 1)]]
+  let asyncResult := Twin.callArg call 3
+  let _ ← Prog.attempt "session .settleIngress" [.str "failed", obj ([("error", Twin.callArg call 1)] ++
+    if truthy asyncResult then [("asyncResult", asyncResult)] else [])]
   let transferred ← match ← Prog.attempt "dispatchNext" with
     | .ok value => pure value
     | .threw _ _ => pure (.bool false)
@@ -1113,7 +1117,7 @@ private def failOwnedIngress (call : Json) : Prog Json := do
     if label == "arg2" then
       Prog.catchFail (do let _ ← Prog.effect "dispatchNextIngress" [session, event]; pure ()) (fun _ => pure ())
     else Prog.unsupported s!"callback {label}") 4
-  let _ ← Prog.effect "settleFailedIngressAndDrain" [session, Twin.callArg call 1, obj [("$fn", .str "")]]
+  let _ ← Prog.effect "settleFailedIngressAndDrain" [session, Twin.callArg call 1, obj [("$fn", .str "")], Twin.callArg call 2]
   return Twin.undefinedJson
 
 private def admitInternalContinuation (call : Json) : Prog Json := do
@@ -1161,7 +1165,7 @@ private def startOwnedAsyncRun (call : Json) : Prog Json := do
   let created ← Prog.effect "createPendingAsyncAgentResult" [obj [("eventId", field event "eventId"),
     ("conversationKey", field event "conversationKey")]]
   if !truthy created then return Twin.undefinedJson
-  match ← Prog.attempt "invokeAsyncWorker" [event] with
+  match ← Prog.attempt "invokeAsyncWorker" [spread event [("pendingResultCreated", .bool true)]] with
   | .threw error _ =>
     let message := Json.str (errorMessageOr "Failed to start async worker" error)
     let _ ← Prog.effect "recordAsyncRun" [event, obj [("status", .str "failed"), ("error", message)]]
@@ -1351,7 +1355,7 @@ private def dispatchAppliedIngress (call : Json) : Prog Json := do
          else field delivery "source")] ++
       if truthy (field delivery "identity") then [("identity", field delivery "identity")] else []))] else []))
   let owner := ownerOf (field base "conversationKey") (field next "eventId") (field next "ownerGeneration")
-  let fail := fun (current : Json) (error : Json) => do
+  let fail := fun (current : Json) (error : Json) (pending : Bool) => do
     let shed := field (field error "$error") "message" == .str workerQueueFull
     let requeued ← if shed then
         match ← Prog.attempt "releaseIngressOwner" [owner, .bool true] with
@@ -1360,26 +1364,30 @@ private def dispatchAppliedIngress (call : Json) : Prog Json := do
         | .pending => Prog.unsupported "requeue release is unfinished"
       else pure false
     if !requeued then
-      let _ ← Prog.effect "failOwnedIngress"
-        [current, .str (errorMessageOr "Failed to schedule queued ingress" error)]
+      let failure := Json.str (errorMessageOr "Failed to schedule queued ingress" error)
+      let result ← if pending then do
+          let ids ← Prog.effect "asyncResultEventIds" [current]
+          pure (obj [("eventIds", ids), ("outcome", obj [("status", .str "failed"), ("error", failure)])])
+        else pure Twin.undefinedJson
+      let _ ← Prog.effect "failOwnedIngress" [current, failure, result]
     (throw error : Prog Json)
   match ← Prog.attempt "loadAppliedIngressConfig" [obj [("accountId", field base "accountId"),
       ("agentId", field base "agentId"), ("configRef", field next "configRef")]] with
   | .pending => Prog.unsupported "config load is unfinished"
-  | .threw error _ => fail event error
+  | .threw error _ => fail event error false
   | .ok config =>
     let loaded := spread event [("agentConfig", config)]
     if kind == .str "websocket" then
       match ← Prog.attempt "invokeNatsWorker" [loaded] with
-      | .threw error _ => fail loaded error
+      | .threw error _ => fail loaded error false
       | _ => return Twin.undefinedJson
     else
       match ← Prog.attempt "createPendingAsyncAgentResult" [obj [("eventId", field next "eventId"),
           ("conversationKey", field base "conversationKey")]] with
-      | .threw error _ => fail loaded error
+      | .threw error _ => fail loaded error false
       | _ =>
-        match ← Prog.attempt "invokeAsyncWorker" [loaded] with
-        | .threw error _ => fail loaded error
+        match ← Prog.attempt "invokeAsyncWorker" [spread loaded [("pendingResultCreated", .bool true)]] with
+        | .threw error _ => fail loaded error true
         | _ => return Twin.undefinedJson
 
 private def resumeConversation (call : Json) : Prog Json := do
@@ -1426,7 +1434,7 @@ private def resumeConversation (call : Json) : Prog Json := do
     (do
       let _ ← Prog.effect "createPendingAsyncAgentResult" [obj [("eventId", field owned "eventId"),
         ("conversationKey", field owned "conversationKey")]]
-      let _ ← Prog.effect "invokeContinuationWorker" [owned, delivery]
+      let _ ← Prog.effect "invokeContinuationWorker" [spread owned [("pendingResultCreated", .bool true)], delivery]
       return ready true)
     fun err => do
       let message := match field (field err "$error") "message" with
@@ -1646,7 +1654,15 @@ def twins : List Twin := [
   plain "harness/handler" "hasRunnableDirectEvents" (fun a => toJson ((items (field (Twin.arg a 0) "events")).any runnable)),
   plain "harness/handler" "asyncResultEventIds" asyncResultEventIds,
   traced "harness/ingress" "getConversationDispatchTarget" (queryOptions "getConversationTarget"),
-  traced "harness/ingress" "getIngressStatus" (queryOptions "getIngressStatus"),
+  traced "harness/ingress" "getIngressStatus" (fun c => do
+    let result ← Prog.effect "runtime.query" [.str "getIngressStatusWithResult", Twin.callArg c 0]
+    if !truthy result then return .null
+    let row := field result "asyncResult"
+    let asyncResult ← if !truthy row then pure Json.null else if truthy (field row "approvals") then do
+        let restored ← Prog.effect "restoredKeys" [field row "approvals"]
+        pure (spread row [("approvals", restored)])
+      else pure row
+    return spread (field result "ingress") [("asyncResult", asyncResult)]),
   traced "harness/ingress" "getIngressStatusByEventId" (queryOptions "getIngressStatusByEventId"),
   traced "harness/ingress" "renewIngressOwner" renewIngressOwner,
   traced "harness/ingress" "settleIngress" (fun c => do

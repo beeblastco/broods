@@ -350,16 +350,14 @@ private def machineComputerAction (call : Json) : Prog Json := do
   let input := Twin.callArg call 1
   let connection ← Prog.effect "connectedMachine" [Twin.callArg call 0]
   if !truthy (field connection "computer") then
-    let name := str (field connection "name")
-    let error ← Prog.effect "new ClientError"
-      [jsStr s!"computer use is off on machine sandbox \"{name}\". On that computer, turn on \"Let agents control the screen\" in the Broods menu, or restart a terminal session with `broods machine {name} --computer`.",
-       jsStr "conflict"]
+    let message ← Prog.effect "computerOffMessage" [connection]
+    let error ← Prog.effect "new ClientError" [message, jsStr "conflict"]
     return ← Prog.fail error
-  let action := field input "action"
-  let listed := match field (field connection "computerActions") "$set" with
-    | .arr values => values.contains action
-    | _ => false
-  if !listed then
+  let required ← Prog.effect "requiredComputerActions" [input]
+  let supported := field (field connection "computerActions") "$set"
+  let actions := required.getArr?.toOption.getD #[]
+  if let some action := actions.find? (fun action =>
+      !(supported.getArr?.toOption.getD #[]).contains action) then
     let name := str (field connection "name")
     let error ← Prog.effect "new ClientError"
       [jsStr s!"the broods CLI on machine sandbox \"{name}\" is too old for {str action}. On that computer, update it with `npm install -g broods`, then restart it: `broods machine start`, or stop it in its terminal and rerun `broods machine {name} --computer`.",
@@ -369,6 +367,9 @@ private def machineComputerAction (call : Json) : Prog Json := do
   let duration := field input "duration"
   let some seconds := (if nullish duration then some 0 else wholeNumber duration)
     | Prog.unsupported "a fractional duration"
+  let steps := (field input "actions").getArr?.toOption.getD #[]
+  let seconds := steps.foldl (fun total step =>
+    total + (wholeNumber (field step "duration")).getD 0) seconds
   let frame := spread input (Json.mkObj [("type", jsStr "computer"), ("id", id)])
   let reply ← Prog.effect "sendFrame" [connection, frame, toJson (30000 + seconds * 1000)]
   checkReply reply "computer-result" "a computer action"

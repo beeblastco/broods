@@ -197,7 +197,9 @@ private def noteFromChild (call : Json) : Prog Json := do
   return noteRefusal message s!"Your parent could not take the note: {outcome.getStr?.toOption.getD ""}."
 
 /-- `emitOtelLog`: asks the OpenTelemetry logs API for the harness logger, then emits through it. -/
-private def emitOtelLog (_ : Json) : Prog Json := do
+private def emitOtelLog (call : Json) : Prog Json := do
+  let provider := Twin.moduleValue call "_loggerProvider"
+  if provider == .null || isUndef provider then return undef
   let _ ← Prog.attempt "logs.getLogger" [toJson "broods-harness"]
   return undef
 

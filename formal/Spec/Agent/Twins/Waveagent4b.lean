@@ -448,6 +448,7 @@ def strictestSensitive (call : Json) : Prog Json :=
 def compactConversation (call : Json) : Prog Json := do
   let config := thisField call "agentConfig"
   if truncated config then return ← Prog.unsupported "agentConfig is cut off in the recording"
+  let _ ← Prog.effect "this.flushPendingStoredEvents"
   let entries ← Prog.effect "this.loadConversationEntries"
   let _ ← Prog.effect "this.noteSensitiveEntries" [entries]
   let active ← Prog.effect "projectActiveConversationEntries" [entries]

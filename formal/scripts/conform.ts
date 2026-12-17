@@ -69,6 +69,7 @@ interface RecordedEffect {
     threw?: unknown;
     sync?: boolean;
     pending?: boolean;
+    awaited?: boolean;
   };
   start: number;
   settle: number | null;
@@ -684,6 +685,7 @@ async function checkTraced(
           fn: effect.fn,
           args: effect.args,
           outcome: effect.outcome,
+          settle: effect.settle,
           block: effect.block,
           blockSize: effect.blockSize,
         })),
@@ -1072,16 +1074,19 @@ function withBlocks(
   const blocks: number[] = [];
   let block = -1;
   let end = -1;
+  let pendingSibling = false;
   for (const effect of effects) {
     if (effect.nested) {
       block += 1;
       blocks.push(block);
       end = -1;
+      pendingSibling = false;
       continue;
     }
-    if (effect.start >= end) block += 1;
+    if (!pendingSibling && effect.start >= end) block += 1;
     blocks.push(block);
-    // An effect the function never waited for overlaps nothing it waited on.
+    // A pending Promise.all member still overlaps the sibling that rejects.
+    pendingSibling = effect.outcome.awaited === true && effect.settle === null;
     end = Math.max(end, effect.settle ?? effect.start + 1);
   }
 
