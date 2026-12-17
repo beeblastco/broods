@@ -57,7 +57,10 @@ import {
 } from "./channel-media.ts";
 import {
   COMPACTION_MARKER,
+  CompactionError,
+  type CompactionPrefix,
   type CompactionResult,
+  type ConversationSummary,
   isCompactionSummaryMessage,
   summarizeConversation,
 } from "./compaction.ts";
@@ -161,6 +164,7 @@ export interface StepBoundary {
 }
 
 export interface TurnContextSnapshot {
+  channelContextCursor?: string;
   messages: ModelMessage[];
   system: SystemModelMessage[];
   // Also inside `system`; kept apart so a prepareStep rebuild does not drop them.
@@ -391,6 +395,10 @@ export class Session {
     return this.#userCredential;
   }
 
+  persistsHistory(): boolean {
+    return this.persist;
+  }
+
   // Called per exec, so no `brt_` token ages in the queue while the run waits for a slot.
   sandboxPrincipal(): SandboxRunPrincipal | undefined {
     if (!this.principal) return undefined;
@@ -544,6 +552,14 @@ export class Session {
   async flushPendingStoredEvents(): Promise<void> {
     if (this.pendingStoredEvents.length === 0) return;
     await this.writeFenced([], (inline) => this.appendStoredEvents(inline));
+  }
+
+  async appendChannelContext(
+    events: ConversationIngressEvent[],
+  ): Promise<void> {
+    const rows = await this.storedEvents(splitIngressEvents(events).persisted);
+    for (const row of rows) row.cursor += "#context";
+    await this.appendStoredEvents(rows);
   }
 
   async appendIngressEvents(
@@ -788,27 +804,7 @@ export class Session {
   ): Promise<CompactionResult | null> {
     await this.flushPendingStoredEvents();
     const entries = await this.loadConversationEntries();
-    this.noteSensitiveEntries(entries);
-    const activeEntries = projectActiveConversationEntries(entries);
-    const systemContextSnapshot = createSystemContextSnapshot(entries);
-    // Not rehydrated: the summarizer needs only the text around stored media.
-    const messages = projectEntriesToMessages(
-      activeEntries,
-      modelIdentityFromModelConfig(this.agentConfig),
-    );
-    if (messages.length === 0 || hasPendingToolApprovalResponse(messages)) {
-      return null;
-    }
-    const summary = await summarizeConversation({
-      accountId: this.accountId,
-      conversationKey: this.conversationKey,
-      priorSummaries: systemContextSnapshot.messages.filter(
-        isCompactionSummaryMessage,
-      ),
-      messages: stripEnvelopeFieldsFromMessages(messages),
-      agentConfig: this.agentConfig,
-      instructions: instructions,
-    });
+    const summary = await this.summarizeEntries(entries, instructions);
     if (!summary) {
       return null;
     }
@@ -816,7 +812,57 @@ export class Session {
     await this.persistModelMessages([message]);
     forgetMemoryIndexSnapshots(this.conversationKey);
 
-    return { ...cost, messageCount: messages.length };
+    return cost;
+  }
+
+  // Commits only if no turn started or wrote rows while summarizing.
+  async compactIdleConversation(options: {
+    expectedOwnerGeneration?: number;
+    expectedLastCursor: string;
+    prefix?: CompactionPrefix;
+    abortSignal?: AbortSignal;
+  }): Promise<(CompactionResult & { committed: boolean }) | null> {
+    if (options.abortSignal?.aborted) return null;
+    const entries = await this.loadConversationEntries();
+    if (options.abortSignal?.aborted) return null;
+    if (entries.at(-1)?.createdAt !== options.expectedLastCursor) return null;
+    if (
+      options.prefix &&
+      channelContextCursor(entries) !== options.prefix.channelContextCursor
+    )
+      return null;
+    const summary = await this.summarizeEntries(
+      entries,
+      "",
+      options.prefix,
+      options.abortSignal,
+    );
+    if (!summary) return null;
+    const { message, ...cost } = summary;
+    if (options.abortSignal?.aborted) {
+      return { ...cost, committed: false };
+    }
+    try {
+      const rows = await this.storedEvents([message]);
+      if (rows.length === 0 || options.abortSignal?.aborted) {
+        return { ...cost, committed: false };
+      }
+      const committed = await runtime.mutate("appendIdleCompactionEvent", {
+        conversationKey: this.conversationKey,
+        ...(options.expectedOwnerGeneration !== undefined
+          ? { expectedOwnerGeneration: options.expectedOwnerGeneration }
+          : {}),
+        expectedLastCursor: options.expectedLastCursor,
+        events: rows,
+      });
+      if (committed) {
+        forgetMemoryIndexSnapshots(this.conversationKey);
+      }
+
+      return { ...cost, committed: committed };
+    } catch (error) {
+      throw new CompactionError(error, cost);
+    }
   }
 
   async createEphemeralTurnContext(
@@ -891,6 +937,9 @@ export class Session {
       system: system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: systemContextSnapshot,
+      ...(this.agentConfig.session?.autoCompaction?.idle
+        ? { channelContextCursor: channelContextCursor(history.entries) }
+        : {}),
       timings: {
         prepareStartedMs: prepareStartedMs,
         prepareEndedMs: Date.now(),
@@ -1544,6 +1593,39 @@ export class Session {
     });
   }
 
+  private async summarizeEntries(
+    entries: StoredConversationEntry[],
+    instructions: string,
+    prefix?: CompactionPrefix,
+    abortSignal?: AbortSignal,
+  ): Promise<(ConversationSummary & { messageCount: number }) | null> {
+    this.noteSensitiveEntries(entries);
+    const activeEntries = projectActiveConversationEntries(entries);
+    const systemContextSnapshot = createSystemContextSnapshot(entries);
+    // Not rehydrated: the summarizer needs only the text around stored media.
+    const messages = projectEntriesToMessages(
+      activeEntries,
+      modelIdentityFromModelConfig(this.agentConfig),
+    );
+    if (messages.length === 0 || hasPendingToolApprovalResponse(messages)) {
+      return null;
+    }
+    const summary = await summarizeConversation({
+      accountId: this.accountId,
+      conversationKey: this.conversationKey,
+      priorSummaries: systemContextSnapshot.messages.filter(
+        isCompactionSummaryMessage,
+      ),
+      messages: stripEnvelopeFieldsFromMessages(messages),
+      agentConfig: this.agentConfig,
+      instructions: instructions,
+      prefix: prefix,
+      abortSignal: abortSignal,
+    });
+
+    return summary ? { ...summary, messageCount: messages.length } : null;
+  }
+
   /**
    * The rows a persisting session writes for these messages, cursors minted
    * here. Media carried as bytes is stored first, so the row keeps its link.
@@ -1601,6 +1683,14 @@ export class Session {
         : [];
     });
   }
+}
+
+function channelContextCursor(
+  entries: StoredConversationEntry[],
+): string | undefined {
+  return entries.findLast((entry): boolean =>
+    entry.createdAt.endsWith("#context"),
+  )?.createdAt;
 }
 
 export function createStoredEventFromModelMessage(

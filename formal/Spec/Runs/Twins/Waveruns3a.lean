@@ -101,6 +101,8 @@ def forgetOwner (call : Json) : Prog Json := do
       field held "ownerGeneration" == field owner "ownerGeneration" && !undef held then
     Prog.setState "module.liveOwners" (Json.mkObj [("$map", toJson
       ((mapEntries old).filter fun entry => Twin.arg entry 0 != key))])
+    let action := if Twin.callArg call 1 == .bool false then "cancelIdleCompaction" else "notifyConversationIdle"
+    let _ ← Prog.effect action [key]
   return Twin.undefinedJson
 
 /-- Tracking replaces the value without changing an existing map key's insertion order. -/
@@ -114,6 +116,7 @@ def trackOwner (call : Json) : Prog Json := do
     else entries ++ [toJson [key, owner]]
   let value := Json.mkObj [("$map", toJson next)]
   Waveruns8a.changed "module.liveOwners" old value
+  let _ ← Prog.effect "cancelIdleCompaction" [key]
   return Twin.undefinedJson
 
 /-- `STRUCTURAL_FRAME_FIELDS` in `nats-publisher.ts`. -/
@@ -490,6 +493,8 @@ def acceptIngress (call : Json) : Prog Json := do
         [("payloadDigest", digest),
          ("sizeBytes", toJson (Access.Crypto.utf8 serialized).length)] ++ ingressLimits)]
   let conversationKey := look "conversationKey"
+  if field admission "outcome" == "queued" then
+    let _ ← Prog.effect "cancelIdleCompaction" [conversationKey]
   let recovered := field admission "recovered"
   if truthy recovered then
     let _ ← Prog.effect "trackOwner" [Json.mkObj

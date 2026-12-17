@@ -2170,6 +2170,80 @@ describe("auto-compaction after a turn", () => {
       history.restore();
     }
   });
+
+  it("commits idle compaction with expected cursor and generation, and drops on race", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const rows = userRows(2);
+    const history = await stubHistory(rows);
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const calls: Array<{ name: string; args: unknown }> = [];
+    let allowCommit = true;
+    runtime.mutate = (async (name: string, args: unknown) => {
+      calls.push({ name: name, args: args });
+
+      return allowCommit;
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession(compactingAgentConfig);
+      const expectedLastCursor = rows[1]!.cursor;
+      generateTextMock.mockClear();
+      expect(
+        await session.compactIdleConversation({
+          expectedOwnerGeneration: 4,
+          expectedLastCursor: rows[0]!.cursor,
+        }),
+      ).toBeNull();
+      expect(generateTextMock).not.toHaveBeenCalled();
+      const committed = await session.compactIdleConversation({
+        expectedOwnerGeneration: 4,
+        expectedLastCursor: expectedLastCursor,
+      });
+      expect(committed?.committed).toBe(true);
+      expect(committed?.messageCount).toBe(2);
+      expect(calls[0]?.name).toBe("appendIdleCompactionEvent");
+      expect(calls[0]?.args).toEqual(
+        expect.objectContaining({
+          expectedOwnerGeneration: 4,
+          expectedLastCursor: rows.at(-1)?.cursor,
+        }),
+      );
+
+      allowCommit = false;
+      const dropped = await session.compactIdleConversation({
+        expectedOwnerGeneration: 4,
+        expectedLastCursor: expectedLastCursor,
+      });
+      expect(dropped?.committed).toBe(false);
+      expect(dropped?.modelCalls).toBe(1);
+      runtime.mutate = async (): Promise<never> => {
+        throw new Error("storage unavailable");
+      };
+      await expect(
+        session.compactIdleConversation({
+          expectedLastCursor: expectedLastCursor,
+        }),
+      ).rejects.toMatchObject({
+        message: "storage unavailable",
+        spent: { modelCalls: 1 },
+      });
+
+      const aborted = new AbortController();
+      aborted.abort();
+      generateTextMock.mockClear();
+      expect(
+        await session.compactIdleConversation({
+          expectedOwnerGeneration: 4,
+          expectedLastCursor: expectedLastCursor,
+          abortSignal: aborted.signal,
+        }),
+      ).toBeNull();
+      expect(generateTextMock).not.toHaveBeenCalled();
+    } finally {
+      runtime.mutate = originalMutate;
+      history.restore();
+    }
+  });
 });
 
 describe("conversation summary", () => {

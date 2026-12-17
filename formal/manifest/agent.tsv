@@ -17,6 +17,7 @@ apps/core/src/harness/deadline-policy.ts	decision	replayed	Spec.Agent.Model.dead
 apps/core/src/harness/harness.ts	decision	open	Spec.Agent.Model		Stop predicates and finite fuel modelled; remaining: full run orchestration, stream terminal/error paths, approval persistence, hook application, finalization and adapter branch.
 apps/core/src/harness/hook-dispatcher.ts	decision	open	Spec.Agent.Model		Remaining: dispatcher queue, event index, shallow merge, state propagation, sending hooks and execution wrappers.
 apps/core/src/harness/hook-runner.ts	decision	open	Spec.Agent.Model	formal/replay/agent.test.ts	Mutable-field whitelist replayed; remaining: state size/error fallback, bundle digest/cache and runner outcome model/replay.
+apps/core/src/harness/idle-compaction.ts	decision	open	Spec.Agent.Model		The token threshold is replayed in compaction.ts. Timer cancellation and eviction are not modelled.
 apps/core/src/harness/lifecycle.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.
 apps/core/src/harness/plan-limits.ts	decision	open	Spec.Agent.Model		Admission precedence modelled; remaining: TTL/window/cache/refund/warning behavior, recordUsage and response formatting replay.
 apps/core/src/harness/policy.ts	decision	open	Spec.Agent.Model	formal/replay/agent.test.ts	Gate order/computer waiting replayed; remaining: complete target resolution/input sanitization, policy loading/outages and channel invoke exported replay.

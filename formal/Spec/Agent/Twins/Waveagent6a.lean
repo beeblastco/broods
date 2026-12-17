@@ -575,6 +575,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let endpointId := sessionField session "endpointId"
   let eventId := sessionField session "eventId"
   let conversationKey := sessionField session "conversationKey"
+  let _ ← Prog.effect "cancelIdleCompaction" [conversationKey]
   let messages := get turnContext "messages"
   let modelId := get (get agentConfig "model") "modelId"
   let suppliedStop := get options "stopMessage"
@@ -1011,6 +1012,10 @@ def recordCompactionTask (call : Json) : Prog Json := do
     else undef
   if hasResult then
     let attributes ← Prog.effect "compactionSpanAttributes" [result]
+    let extra := Twin.callArg call 6
+    let attributes := if isUndefined extra then attributes else
+      (extra.getObj?.toOption.map (·.toList) |>.getD []).foldl
+        (fun acc pair => acc.setObjVal! pair.1 pair.2) attributes
     let _ ← Prog.effect "root.spans.phase"
       [toJson "phase.compaction", toJson "Compaction", startedAt, endMs, attributes]
   let taskTotals ← Prog.effect "createTaskTotals"

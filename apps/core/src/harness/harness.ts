@@ -102,10 +102,19 @@ import {
 import { configString } from "./sandbox/utils.ts";
 import {
   CompactionError,
+  type CompactionPrefix,
   type CompactionResult,
   compactionSpanAttributes,
+  idleCompactionDelayMs,
   shouldAutoCompact,
+  shouldIdleCompact,
+  stripToolExecutors,
 } from "./compaction.ts";
+import {
+  cancelIdleCompaction,
+  scheduleIdleCompaction,
+} from "./idle-compaction.ts";
+import { hasLiveOwner } from "./ingress.ts";
 import {
   createAgentLifecycleEmitter,
   toLifecycleValue,
@@ -123,6 +132,7 @@ import {
   markedForCache,
   modelOutputFromModelConfig,
   modelSettingsFromModelConfig,
+  promptCacheTtlMsFromModelConfig,
   providerOptionsFromModelConfig,
   resolveConfiguredModel,
   withCacheBreakpoint,
@@ -136,9 +146,9 @@ import {
   type RunSpanTracker,
 } from "./run-spans.ts";
 import {
+  Session,
   stripEnvelopeFieldsFromMessages,
   type ConversationIngressEvent,
-  type Session,
   type TurnContextSnapshot,
 } from "./session.ts";
 import { rootEventId } from "./async-tool-result.ts";
@@ -327,6 +337,7 @@ export async function runAgentLoop(
   reply?: AgentReplyHooks,
   options: AgentLoopOptions = {},
 ): Promise<AgentLoopStream> {
+  cancelIdleCompaction(session.conversationKey);
   let didFail = false;
   let failureText: string | null = null;
   const stopMessage = options.stopMessage ?? USER_STOP_MESSAGE;
@@ -836,14 +847,43 @@ export async function runAgentLoop(
     modelId: agentConfig.model?.modelId,
   };
   // A harness adapter keeps its own context, so its turns never compact the stored one.
+  let messagesOverridden = false;
+  let lastStepStartedAt = 0;
+  let lastStepInstructions: SystemModelMessage[] = turnContext.system;
+  let lastStepMessages: ModelMessage[] | undefined;
   const autoCompact = async (
     lastInputTokens: number | undefined,
     contextExceeded = false,
+    trailingMessages?: ModelMessage[],
+    expectedLastCursor?: string,
   ): Promise<void> => {
-    if (
-      usesAiSdkHarness ||
-      !shouldAutoCompact(agentConfig, lastInputTokens, contextExceeded)
-    ) {
+    if (usesAiSdkHarness) return;
+    if (!shouldAutoCompact(agentConfig, lastInputTokens, contextExceeded)) {
+      if (
+        !messagesOverridden &&
+        !deadline.isWindingDown() &&
+        expectedLastCursor &&
+        trailingMessages &&
+        lastStepMessages &&
+        lastInputTokens !== undefined &&
+        shouldIdleCompact(agentConfig, lastInputTokens) &&
+        session.persistsHistory()
+      ) {
+        schedulePostTurnCompaction(
+          session,
+          agentConfig,
+          {
+            channelContextCursor: turnContext.channelContextCursor,
+            instructions: lastStepInstructions,
+            messages: [...lastStepMessages, ...trailingMessages],
+            tools: stripToolExecutors(enabledTools),
+          },
+          lastInputTokens,
+          lastStepStartedAt,
+          expectedLastCursor,
+        );
+      }
+
       return;
     }
     const startedMs = Date.now();
@@ -891,7 +931,9 @@ export async function runAgentLoop(
       system: turnContext.system.map((message) => message.content).join("\n\n"),
       messages: toLifecycleValue(turnContext.messages),
     });
+    const originalMessages = turnContext.messages;
     applyAgentStartedMutation(turnContext, mutation);
+    messagesOverridden = turnContext.messages !== originalMessages;
   }
 
   let activeHarnessSession: HarnessAgentSession | undefined;
@@ -1048,6 +1090,7 @@ export async function runAgentLoop(
         cacheBreakpoint,
         refreshed.storedSystemEnd,
       );
+      lastStepInstructions = instructions;
       turnContext.system = refreshed.system;
       if (deadline.isWindingDown()) {
         logInfo("Run winding down before its deadline", {
@@ -1076,7 +1119,9 @@ export async function runAgentLoop(
     },
     onStepStart: async ({ stepNumber, messages }) => {
       startApprovalStep();
+      lastStepMessages = messages;
       const now = Date.now();
+      lastStepStartedAt = now;
       stepTiming.startStep(stepNumber, now);
       if (tracingActive) {
         spans.open("model.step", stepNumber, now, undefined, {
@@ -1459,15 +1504,13 @@ export async function runAgentLoop(
           questionSummaries.length === 0 &&
           parentQuestion === undefined &&
           options.pendingWork?.() === undefined;
-        if (canDeferPersist) {
-          await session.stageModelMessages(toPersist, {
-            dedupeKeys: dedupeKeys,
-          });
-        } else {
-          await session.persistModelMessages(toPersist, {
-            dedupeKeys: dedupeKeys,
-          });
-        }
+        const cursors = canDeferPersist
+          ? await session.stageModelMessages(toPersist, {
+              dedupeKeys: dedupeKeys,
+            })
+          : await session.persistModelMessages(toPersist, {
+              dedupeKeys: dedupeKeys,
+            });
         persistedResponseCount = responseMessages.length;
 
         // A yielded run's next pass answers from these results; a pending approval wins.
@@ -1585,7 +1628,12 @@ export async function runAgentLoop(
             toolCalls: toLifecycleValue(tools.toolCalls),
             response: toLifecycleValue(finalResponse),
           });
-          await autoCompact(steps.at(-1)?.usage.inputTokens);
+          await autoCompact(
+            steps.at(-1)?.usage.inputTokens,
+            false,
+            unpersisted,
+            cursors?.at(-1),
+          );
 
           return;
         }
@@ -1601,7 +1649,12 @@ export async function runAgentLoop(
           toolCalls: toLifecycleValue(tools.toolCalls),
           response: toLifecycleValue(finalResponse),
         });
-        await autoCompact(steps.at(-1)?.usage.inputTokens);
+        await autoCompact(
+          steps.at(-1)?.usage.inputTokens,
+          false,
+          unpersisted,
+          cursors?.at(-1),
+        );
       } catch (err) {
         const errorText = errorMessage(err);
         const tools = summarizeToolsUsed(toolCallSummaries);
@@ -1901,6 +1954,23 @@ export function runCompactCommand(
   input: string,
   instructions: string,
 ): Promise<number> {
+  cancelIdleCompaction(session.conversationKey);
+
+  return runCompactionTask(session, input, instructions);
+}
+
+async function runCompactionTask(
+  session: Session,
+  input: string,
+  instructions: string,
+  idle?: {
+    prefix: CompactionPrefix;
+    expectedOwnerGeneration?: number;
+    expectedLastCursor: string;
+    abortSignal: AbortSignal;
+    lastInputTokens: number;
+  },
+): Promise<number> {
   const startedAt = Date.now();
   const kind: ObservabilitySpanRow["kind"] = session.trigger ?? "task";
   const root = startRunRoot(session, `agent.${kind}`, startedAt);
@@ -1908,10 +1978,21 @@ export function runCompactCommand(
   return runWithObservabilityScope(
     async (): Promise<number> => {
       let outcome: CompactionOutcome | undefined;
+      let committed = false;
       try {
-        const result = await session.compactConversation(instructions);
+        const result = idle
+          ? await session.compactIdleConversation(idle)
+          : await session.compactConversation(instructions);
+        if (result && "committed" in result)
+          committed = result.committed === true;
         outcome = result ? { result: result } : undefined;
       } catch (err) {
+        if (
+          idle &&
+          idle.abortSignal.aborted &&
+          (!(err instanceof CompactionError) || !err.spent.modelCalls)
+        )
+          return 0;
         outcome = {
           error: err instanceof Error ? err : new Error(errorMessage(err)),
         };
@@ -1925,8 +2006,15 @@ export function runCompactCommand(
           root,
           startedAt,
           outcome,
+          idle
+            ? {
+                "compaction.trigger": "idle",
+                "compaction.input_tokens": idle.lastInputTokens,
+                "compaction.dropped": !committed,
+              }
+            : undefined,
         ).catch((err: unknown): void => {
-          logError("Recording the /compact run failed", {
+          logError("Recording the compaction run failed", {
             conversationKey: session.conversationKey,
             error: errorMessage(err),
           });
@@ -2678,6 +2766,56 @@ function toolOutputWithoutMediaBytes(
   };
 }
 
+function schedulePostTurnCompaction(
+  session: Session,
+  agentConfig: AgentConfig,
+  prefix: CompactionPrefix,
+  lastInputTokens: number,
+  startedAt: number,
+  expectedLastCursor: string,
+): void {
+  const ttlMs = promptCacheTtlMsFromModelConfig(agentConfig);
+  if (!ttlMs) return;
+  const {
+    conversationKey,
+    accountId,
+    agentId,
+    endpointId,
+    projectSlug,
+    stageSlug,
+    delivery,
+    ownerGeneration,
+  } = session;
+  const idleSession = new Session({
+    eventId: `idle-compact:${crypto.randomUUID()}`,
+    conversationKey: conversationKey,
+    accountId: accountId,
+    agentId: agentId,
+    agentConfig: agentConfig,
+    delivery: delivery,
+    endpointId: endpointId,
+    projectSlug: projectSlug,
+    stageSlug: stageSlug,
+    persist: true,
+  });
+  scheduleIdleCompaction({
+    conversationKey: conversationKey,
+    fireAt: startedAt + idleCompactionDelayMs(ttlMs),
+    waitForIdle: ownerGeneration !== undefined && hasLiveOwner(conversationKey),
+    run: async (signal: AbortSignal): Promise<void> => {
+      if (Date.now() >= startedAt + ttlMs || hasLiveOwner(conversationKey))
+        return;
+      await runCompactionTask(idleSession, "[idle compaction]", "", {
+        expectedOwnerGeneration: ownerGeneration,
+        expectedLastCursor: expectedLastCursor,
+        prefix: prefix,
+        abortSignal: signal,
+        lastInputTokens: lastInputTokens,
+      });
+    },
+  });
+}
+
 function recordCompactionTask(
   session: Session,
   input: string,
@@ -2685,6 +2823,7 @@ function recordCompactionTask(
   root: RunRoot,
   startedAt: number,
   outcome: CompactionOutcome,
+  extraSpanAttributes?: Record<string, string | number | boolean>,
 ): Promise<void> {
   const context = getObservabilityContext();
   const serialize = (value: unknown): string =>
@@ -2702,13 +2841,10 @@ function recordCompactionTask(
         ? outcome.error.spent
         : undefined;
   if ("result" in outcome) {
-    root.spans.phase(
-      "phase.compaction",
-      "Compaction",
-      startedAt,
-      endMs,
-      compactionSpanAttributes(outcome.result),
-    );
+    root.spans.phase("phase.compaction", "Compaction", startedAt, endMs, {
+      ...compactionSpanAttributes(outcome.result),
+      ...extraSpanAttributes,
+    });
   }
   const taskTotals = createTaskTotals();
   if (spent) taskTotals.addCompaction(spent.usage);

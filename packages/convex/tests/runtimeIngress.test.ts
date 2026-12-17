@@ -3965,3 +3965,115 @@ describe.each(LATE_RESULT_KINDS)("a late $name's resume", (kind) => {
     }
   });
 });
+
+describe("appendIdleCompactionEvent", () => {
+  test("only commits at the idle generation and cursor, once", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    const turn1 = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "turn-1",
+        mode: "followup",
+      }),
+    );
+    await t.mutation(internal.runtimeIngress.appendConversationEvent, {
+      conversationKey: conversationKey,
+      ownerEventId: "turn-1",
+      ownerGeneration: turn1.ownerGeneration!,
+      events: [
+        {
+          cursor: "cursor-1",
+          event: { version: 1, message: { role: "user", content: "hello" } },
+        },
+      ],
+    });
+
+    const summaryEvent = [
+      {
+        cursor: "cursor-summary",
+        event: {
+          version: 1,
+          message: {
+            role: "system",
+            content:
+              "<session-compaction-summary>\nStale\n</session-compaction-summary>",
+          },
+        },
+      },
+    ];
+
+    const commit = (
+      generation: number,
+      cursor = "cursor-1",
+    ): Promise<boolean> =>
+      t.mutation(internal.runtimeIngress.appendIdleCompactionEvent, {
+        conversationKey: conversationKey,
+        expectedOwnerGeneration: generation,
+        expectedLastCursor: cursor,
+        events: summaryEvent,
+      });
+    expect(await commit(turn1.ownerGeneration!)).toBe(false);
+    await t.mutation(internal.runtimeIngress.releaseOwner, {
+      conversationKey: conversationKey,
+      ownerEventId: "turn-1",
+      ownerGeneration: turn1.ownerGeneration!,
+    });
+    const turn2 = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "turn-2",
+        mode: "followup",
+      }),
+    );
+    await t.mutation(internal.runtimeIngress.releaseOwner, {
+      conversationKey: conversationKey,
+      ownerEventId: "turn-2",
+      ownerGeneration: turn2.ownerGeneration!,
+    });
+
+    expect(await commit(turn1.ownerGeneration!)).toBe(false);
+    expect(await commit(turn2.ownerGeneration!, "cursor-0")).toBe(false);
+    expect(await commit(turn2.ownerGeneration!)).toBe(true);
+    expect(await commit(turn2.ownerGeneration!)).toBe(false);
+    // The context cursor predates the reply, but its write arrives after the summary.
+    await t.mutation(internal.runtime.appendConversationEvent, {
+      conversationKey: conversationKey,
+      events: [
+        {
+          cursor: "cursor-0#context",
+          event: {
+            version: 1,
+            message: { role: "user", content: "late context" },
+          },
+        },
+      ],
+    });
+    await t.mutation(internal.runtime.appendConversationEvent, {
+      conversationKey: conversationKey,
+      events: [
+        {
+          cursor: "cursor-2#context",
+          event: {
+            version: 1,
+            message: { role: "user", content: "next context" },
+          },
+        },
+      ],
+    });
+    const listed = await t.query(internal.runtime.listConversationEvents, {
+      conversationKey: conversationKey,
+      fromSystemPrefix: "<session-compaction-summary>",
+    });
+    expect(listed.page.map((row) => row.cursor)).toEqual([
+      "cursor-1#idle",
+      "cursor-1#idle#cursor-0#context",
+      "cursor-2#context",
+    ]);
+  });
+});

@@ -747,6 +747,14 @@ const AGENT_CONFIG = z.looseObject({
             maxContextLength: z.optional(
               positiveInteger(SESSION_MAX_CONTEXT_LENGTH_LIMIT),
             ),
+            idle: z.nullish(
+              z.looseObject({
+                enabled: optionalBoolean,
+                minContextLength: z.optional(
+                  positiveInteger(SESSION_MAX_CONTEXT_LENGTH_LIMIT),
+                ),
+              }),
+            ),
           }),
         ),
       })

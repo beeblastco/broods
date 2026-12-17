@@ -7188,6 +7188,22 @@ components:
               minimum: 1
               maximum: 10000000
               description: "Input tokens of the turn's last model call that trigger compaction (default: `500000`). Set it below the model's context window for models under 500k tokens"
+            idle:
+              type: object
+              description: >-
+                Compacts an idle conversation in the background shortly before
+                its prompt cache expires so the summary reads from cache and
+                the next turn starts small. Delay follows the agent's prompt
+                cache TTL (4.5m on a 5m cache, 55m on a 1h cache).
+              properties:
+                enabled:
+                  type: boolean
+                  description: "Idle compaction (default: `false`; defaults to `true` when the `idle` object is set)"
+                minContextLength:
+                  type: integer
+                  minimum: 1
+                  maximum: 10000000
+                  description: "Minimum last-call input tokens required before arming idle compaction (default: `50000`)"
 
     ToolsConfig:
       type: object

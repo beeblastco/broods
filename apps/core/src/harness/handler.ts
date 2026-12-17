@@ -106,6 +106,7 @@ import {
   applyMessageSendingHook,
   createAgentHookDispatcher,
 } from "./hook-dispatcher.ts";
+import { cancelIdleCompaction } from "./idle-compaction.ts";
 import {
   acceptIngress,
   getConversationDispatchTarget,
@@ -1663,6 +1664,9 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       conversationKey: event.conversationKey,
       commandToken: outcome.commandToken,
     });
+    if (outcome.commandToken === "/new" || outcome.commandToken === "/clear") {
+      cancelIdleCompaction(event.conversationKey);
+    }
     await executeCommand(outcome.commandToken, {
       conversationKey: event.conversationKey,
       channel: event.channel,
@@ -2162,8 +2166,9 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
     return;
   }
 
+  cancelIdleCompaction(event.conversationKey);
   // Context is stored, never run, so only the durable `events` matter.
-  await session.appendIngressEvents(
+  await session.appendChannelContext(
     (
       await ingestChannelAttachments(event.events, event.attachments, {
         accountId: event.accountId,

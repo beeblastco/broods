@@ -71,7 +71,7 @@ The agent's model, instructions, tools, and what it can reach. See [Agents](../g
 | `skills`            | `enabled`, `allowed` skill resources                                                                                                                                         |
 | `scheduler`         | `{ enabled: true }` gives the agent scheduling tools                                                                                                                         |
 | `browser`           | `{ enabled: true }` gives the agent `browse`. The first sandbox is a `lambda` sandbox with `image: "obscura"` and `allow-all`, or a `machine` sandbox with obscura installed |
-| `session`           | `pruning.enabled`, `autoCompaction.enabled`, `autoCompaction.maxContextLength`                                                                                               |
+| `session`           | `pruning.enabled`, `autoCompaction.enabled`, `autoCompaction.maxContextLength`, `autoCompaction.idle.enabled`, `autoCompaction.idle.minContextLength`                        |
 | `hooks`             | Code hook callbacks and `webhooks` for lifecycle events                                                                                                                      |
 | `policies`          | Policies that gate the agent. Each carries its own mode                                                                                                                      |
 | `publicAccess`      | Open the agent to the runtime key. Default `false`                                                                                                                           |
