@@ -575,6 +575,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let endpointId := sessionField session "endpointId"
   let eventId := sessionField session "eventId"
   let conversationKey := sessionField session "conversationKey"
+  let _ ← Prog.effect "cancelIdleCompaction" [conversationKey]
   let messages := get turnContext "messages"
   let modelId := get (get agentConfig "model") "modelId"
   let suppliedStop := get options "stopMessage"

@@ -345,14 +345,6 @@ def storedEvents (call : Json) : Prog Json := do
 private def objDefined (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
 
-/-- `COMPACTION_MARKER` in `compaction.ts`. -/
-private def compactionMarker : String := "<session-compaction-summary>"
-
-private def isCompactionSummary (message : Json) : Bool :=
-  match (field message "content").getStr? with
-  | .ok content => content.startsWith compactionMarker
-  | _ => false
-
 private def systemMessage (content : Json) : Json :=
   Json.mkObj [("role", toJson "system"), ("content", content)]
 
@@ -446,27 +438,9 @@ def strictestSensitive (call : Json) : Prog Json :=
 
 /-- `Session.compactConversation` -/
 def compactConversation (call : Json) : Prog Json := do
-  let config := thisField call "agentConfig"
-  if truncated config then return ← Prog.unsupported "agentConfig is cut off in the recording"
   let _ ← Prog.effect "this.flushPendingStoredEvents"
   let entries ← Prog.effect "this.loadConversationEntries"
-  let _ ← Prog.effect "this.noteSensitiveEntries" [entries]
-  let active ← Prog.effect "projectActiveConversationEntries" [entries]
-  let snapshot ← Prog.effect "createSystemContextSnapshot" [entries]
-  let identity ← Prog.effect "modelIdentityFromModelConfig" [config]
-  let messages ← Prog.effect "projectEntriesToMessages" [active, identity]
-  if (items messages).isEmpty then return Json.null
-  let pending ← Prog.effect "hasPendingToolApprovalResponse" [messages]
-  if truthy pending then return Json.null
-  let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [messages]
-  let summary ← Prog.effect "summarizeConversation"
-    [objDefined
-      [("accountId", thisField call "accountId"),
-       ("conversationKey", thisField call "conversationKey"),
-       ("priorSummaries", arr ((items (field snapshot "messages")).filter isCompactionSummary)),
-       ("messages", stripped),
-       ("agentConfig", config),
-       ("instructions", Twin.callArg call 0)]]
+  let summary ← Prog.effect "this.summarizeEntries" [entries, Twin.callArg call 0]
   if !truthy summary then return Json.null
   let _ ← Prog.effect "this.persistModelMessages" [arr [field summary "message"]]
   let _ ← Prog.effect "forgetMemoryIndexSnapshots" [thisField call "conversationKey"]
@@ -474,7 +448,7 @@ def compactConversation (call : Json) : Prog Json := do
     | .obj kvs => kvs.foldl (fun (acc : Json) key value =>
         if key == "message" then acc else acc.setObjVal! key value) (Json.mkObj [])
     | _ => Json.mkObj []
-  return cost.setObjVal! "messageCount" (toJson (items messages).length)
+  return cost
 
 /-- The callback `stepBoundary` hands to `writeFenced`. -/
 private def stepBoundaryWrite (call : Json) (options : Json) (generation : Json) (args : Json) :
