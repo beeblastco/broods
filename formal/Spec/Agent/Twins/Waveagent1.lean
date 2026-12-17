@@ -42,7 +42,8 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
        obj [("workspace", workspace), ("sandbox", target)]]
     return if truth needed then approval else Twin.undefinedJson
   if name == "computer" then
-    if ["cursor_position", "screenshot", "wait", "zoom"].contains (str (field input "action")) then
+    if !(arr (field input "safetyChecks")).isEmpty then return approval
+    if truth (← Prog.effect "isComputerReadOnly" [input]) then
       return Twin.undefinedJson
     let machines ← Prog.effect "machineSandboxes" [field opts "sandboxes"]
     let machine ← Prog.effect "computerSandboxTarget" [machines, field input "sandbox"]

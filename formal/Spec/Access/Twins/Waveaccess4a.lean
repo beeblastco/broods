@@ -119,6 +119,7 @@ private def createGateway (call : Json) : Prog Json := do
           ("idleTimeout", field limits "idleTimeoutSeconds"),
           ("open", fnJson "open"),
           ("message", fnJson "message"),
+          ("drain", fnJson "drain"),
           ("close", fnJson "close")])]
 
 /-- A plain `Error` as the recorder writes it, class name included. -/

@@ -123,7 +123,7 @@ private def assumeScopedMountCredentials (call : Json) : Prog Json := do
   let role := field params "roleArn"
   let env ← Prog.effect "optionalEnv" [toJson "SANDBOX_MOUNT_ROLE_ARN"]
   let platformRole := role == env
-  let client ← Prog.effect "new STSClient" [Json.mkObj []]
+  let client ← Prog.effect "getStsClient"
   let _ := client
   let policy := Json.mkObj [("Version", toJson "2012-10-17"),
     ("Statement", mountStatements (str (field params "bucket")) pref),
@@ -144,7 +144,7 @@ private def assumeScopedMountCredentials (call : Json) : Prog Json := do
      (if attributed && platformRole then
         [("SourceIdentity", identity), ("Tags", .arr tags.toArray)] else []))
   let built ← Prog.effect "new AssumeRoleCommand" [command]
-  let result ← Prog.effect "new STSClient({}).send" [built]
+  let result ← Prog.effect "getStsClient().send" [built]
   let credentials := field result "Credentials"
   let access := field credentials "AccessKeyId"
   let secret := field credentials "SecretAccessKey"

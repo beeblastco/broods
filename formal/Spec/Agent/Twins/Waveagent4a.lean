@@ -116,15 +116,22 @@ def requireEnv (call : Json) : Prog Json := do
 /-- `isSensitiveEnvName` -/
 def isSensitiveEnvName (call : Json) : Prog Json := do
   let name := text (Twin.callArg call 0)
+  let cache := items (field (Twin.moduleValue call "sensitiveNameCache") "$map")
+  if let some pair := cache.find? (fun p => Twin.arg p 0 == str name) then
+    return Twin.arg pair 1
   let normalized := String.ofList (name.toLower.toList.filter fun char =>
     ('a' ≤ char && char ≤ 'z') || ('0' ≤ char && char ≤ '9'))
   let secret ← Prog.effect "isSecretName" [str name]
-  return toJson (truthy secret ||
+  let result := toJson (truthy secret ||
     containsText normalized "credential" ||
     containsText normalized "authorization" ||
     normalized.endsWith "headers" ||
     normalized.endsWith "providerconfigjson" ||
     normalized.endsWith "toolsjson")
+  let entries := if cache.length >= 1024 then [] else cache
+  Prog.setState "module.sensitiveNameCache" (Json.mkObj
+    [("$map", arr (entries ++ [arr [str name, result]]))])
+  return result
 
 private def dedupe (values : List String) : List String :=
   (values.foldl (fun seen value => if seen.contains value then seen else seen ++ [value]) [])
@@ -136,12 +143,30 @@ def matchableSecrets (call : Json) : Prog Json := do
   let sorted := unique.toArray.insertionSort fun a b => jsLength a > jsLength b
   return toJson sorted.toList
 
+/-- A single global replacement never scans the replacement text. -/
+private def replaceMatches (secrets : List String) (input : String) : String := Id.run do
+  let mut result := ""
+  let mut skip := 0
+  for pos in input.positions do
+    if skip > 0 then
+      skip := skip - 1
+    else
+      match secrets.find? (fun secret => (input.sliceFrom pos).startsWith secret) with
+      | some secret =>
+        result := result ++ "[redacted]"
+        skip := secret.length - 1
+      | none => result := result.push (pos.val.get pos.property)
+  return result
+
 /-- `replaceSecretValues` -/
 def replaceSecretValues (call : Json) : Prog Json := do
-  let secrets := (items (Twin.callArg call 1)).map text
+  let secrets := (items (field (Twin.callArg call 1) "secrets")).map text
   if secrets.any (· == "") then
     return ← Prog.unsupported "splitting on an empty secret"
-  let replaced := secrets.foldl replaceAll (text (Twin.callArg call 0))
+  let input := text (Twin.callArg call 0)
+  let replaced := if truthy (field (Twin.callArg call 1) "hasOverlap") then
+      secrets.foldl replaceAll input
+    else replaceMatches secrets input
   if ["sk_", "ask_", "pdk_", "cli_", "code_", "sts_", "dts_", "rt_"].any
       (fun tag => containsText replaced ("b" ++ tag)) then
     return ← Prog.unsupported "text a broods credential pattern could match"
@@ -169,7 +194,7 @@ def redactValue (call : Json) : Prog Json := do
     return arr out
   let mut out : Json := Json.mkObj []
   for key in keysOf value do
-    let secret ← Prog.effect "isSecretName" [str key]
+    let secret ← Prog.effect "isSecretKey" [str key]
     let next ←
       if truthy secret then pure (str "[redacted]")
       else Prog.effect "redactValue" [field value key, secrets]
@@ -183,7 +208,7 @@ def redactString (call : Json) : Prog Json := do
 
 /-- `redact` -/
 def redact (call : Json) : Prog Json := do
-  let secrets ← Prog.effect "matchableSecrets" [Twin.param call 1]
+  let secrets ← Prog.effect "compileSecrets" [Twin.param call 1]
   Prog.effect "redactValue" [Twin.callArg call 0, secrets]
 
 /-- `logError` -/
@@ -423,9 +448,9 @@ def fitPiEntry (call : Json) : Prog Json := do
   let trimmed ← Prog.effect "trimEntry" [data]
   return str (stringify trimmed)
 
-/-- `runSecretValues`. The observability context is not recorded, so its secrets are taken as none. -/
-def runSecretValues (_ : Json) : Prog Json :=
-  Prog.effect "sensitiveEnvValues"
+def runSecretValues (call : Json) : Prog Json := do
+  let env ← Prog.effect "sensitiveEnvValues"
+  Prog.effect "mergeSecretArrays" [env, field (Twin.observabilityContext call) "secretValues"]
 
 private def pad (width value : Nat) : String :=
   let digits := toString value
@@ -454,8 +479,9 @@ def emit (call : Json) : Prog Json := do
   let logId ← Prog.effect "crypto.randomUUID"
   let service := orElse (Twin.env call "SERVICE_NAME") (str "broods-core")
   let secrets ← Prog.effect "runSecretValues"
-  let message ← Prog.effect "redactString" [Twin.callArg call 1, secrets]
-  let redacted ← if truthy data then Prog.effect "redact" [data, secrets] else pure undef
+  let compiled ← Prog.effect "compileSecrets" [secrets]
+  let message ← Prog.effect "scrubSecrets" [Twin.callArg call 1, compiled]
+  let redacted ← if truthy data then Prog.effect "redactRecord" [data, compiled] else pure undef
   let added : List (String × Json) :=
     [("logId", logId), ("time", str (isoFromMs ((ts.getNat?).toOption.getD 0))), ("level", level),
      ("message", message), ("service", service), ("service.name", service)]
@@ -466,7 +492,7 @@ def emit (call : Json) : Prog Json := do
     added.filter fun entry => !dataKeys.contains entry.1
   let entry := Json.mkObj (fields ++ [("$keys", toJson (fields.map (·.1)))])
   let _ ← Prog.effect "process.stdout.write" [str (stringify entry ++ "\n")]
-  let _ ← Prog.effect "emitOtelLog" [level, entry]
+  let _ ← Prog.effect "emitOtelLog" [level, entry, ts]
   return undef
 
 /-- `loadConfiguredSkillPrompt` -/

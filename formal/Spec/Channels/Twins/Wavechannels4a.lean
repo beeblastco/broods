@@ -312,14 +312,14 @@ private def socketScopeBody (auth : Json) : Prog Json := do
     (if live ticket then [("expiresAt", get ticket "expiresAt")] else []) ++ userFields)
 
 /-- The direct API: `parseDirectPayload`, then the sync or async handler. -/
-private def directRoute (request handlers context auth : Json) : Prog Json := do
+private def directRoute (request handlers context auth preloaded : Json) : Prog Json := do
   let kind := text (get auth "kind")
   let deployment := if kind == "deployment" then auth else undef
   let user := get deployment "user"
   orBadRequest do
     let payload ← Prog.effect "parseDirectPayload"
       [get request "body", get request "headers", get auth "account", context, deployment,
-       if kind == "role" then get auth "role" else undef]
+       (if kind == "role" then get auth "role" else undef), preloaded]
     let chain : List Json :=
       (if live user then [obj [("kind", .str "user"), ("id", get user "userId")]] else []) ++
       [obj [("kind", .str "api"), ("keyKind", .str kind)]]
@@ -407,7 +407,18 @@ private def handleHttpRequest (c : Json) : Prog Json := do
       let readOnly ← Prog.effect "observabilityTicketScope" [get request "headers"]
       if live readOnly then
         return ← Prog.effect "jsonResponse" [num 200, readOnly]
-    let auth ← Prog.effect "context.authResolver" [get request "headers"]
+    let parsed := if !live scope && live (get context "useCombinedDirectLookup") && method == .str "POST"
+      then (Json.parse (text (get request "body"))).toOption else none
+    let combined ← match parsed with
+      | none => pure undef
+      | some body => Prog.catchFail (do
+        let record ← Prog.effect "parseOr" [obj [("$opaque", .str "ZodMiniRecord")], body]
+        let agent := get record "agentId"
+        if (jsTrim (text agent)).isEmpty then return undef
+        let id ← Prog.effect "normalizeDirectIdentifier" [.str "agentId", agent]
+        Prog.effect "resolveDirectAuthAndAgent" [get request "headers", id]) (fun _ => pure undef)
+    let auth ← if isUndef combined then Prog.effect "context.authResolver" [get request "headers"]
+      else pure (get combined "auth")
     let kind := text (get auth "kind")
     if live scope then
       if kind != "deployment" || (scope == .str "observability" && !live (get auth "stageTicket")) then
@@ -425,7 +436,12 @@ private def handleHttpRequest (c : Json) : Prog Json := do
       if !live matched then return ← Prog.effect "unauthorizedResponse"
     if kind != "deployment" && kind != "account" && kind != "role" then
       return ← Prog.effect "unauthorizedResponse"
-    directRoute request handlers context auth
+    let preload := match parsed with
+      | none => undef
+      | some body => obj ([("parsedBody", body)] ++
+          (["preloadedAgent", "preloadedDeployment"].filterMap fun k =>
+            if isUndef (get combined k) then none else some (k, get combined k)))
+    directRoute request handlers context auth preload
 
 /-! ## The channel webhook path -/
 
