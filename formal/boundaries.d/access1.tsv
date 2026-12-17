@@ -36,3 +36,4 @@ external	^socket\.close$	WebSocket close is delegated to the transport with the 
 external	^socket\.getBufferedAmount$	The transport reports its buffered bytes; the twin compares them against the checked limit.
 external	^\$enter:arg1$	Entering a worker carries no data; the twin only counts that each worker started.
 external	^mapper$	The caller supplies the mapper; the twin checks each item is passed once and records its outcome.
+external	^obsDrainWaiters\.(get|set)$	The socket WeakMap stores drain waiters. The twin checks the socket and the initial set.

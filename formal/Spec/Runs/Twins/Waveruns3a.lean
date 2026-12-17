@@ -251,11 +251,15 @@ def publish (call : Json) : Prog Json := do
   | .ok connection =>
     if !truthy connection then
       return Twin.undefinedJson
+    let ready := Twin.field self "streamReady"
+    if !truthy (Twin.field self "isStreamReady") && truthy ready &&
+        ((field ready "$fields").getObjVal? "$resolved").toOption.isNone then
+      return ← Prog.unsupported "stored stream setup promise has no recorded resolution"
     Prog.catchFail
       (do
         Prog.setChanged "self.resolvedConnection" cached connection
         if !truthy (Twin.field self "isStreamReady") then
-          if !truthy (Twin.field self "streamReady") then
+          if !truthy ready then
             Prog.setState "self.streamReady" promiseTag
             let _ ← Prog.effect "ensureResponseStream" [connection]
           Prog.setState "self.isStreamReady" (.bool true)

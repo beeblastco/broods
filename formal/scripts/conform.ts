@@ -684,6 +684,7 @@ async function checkTraced(
           fn: effect.fn,
           args: effect.args,
           outcome: effect.outcome,
+          settle: effect.settle,
           block: effect.block,
           blockSize: effect.blockSize,
         })),

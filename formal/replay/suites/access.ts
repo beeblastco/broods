@@ -81,8 +81,8 @@ export const suite: Suite = {
     {
       name: "runtime user token ignored",
       file: "apps/core/src/shared/auth.ts",
-      find: "if (userTokenHeader !== undefined) {",
-      replace: "if (false) {",
+      find: "\n  if (userTokenHeader !== undefined) {",
+      replace: "\n  if (false) {",
     },
     {
       name: "API deny ignored",

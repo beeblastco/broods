@@ -456,11 +456,7 @@ private def publicDenial (call : Json) : Prog Json := do
   let auth := Twin.callArg call 0
   let req := Twin.callArg call 1
   let args := [f req "accountId", f req "agentId"]
-  let answers ← Prog.all [("context.agentLoader", args), ("context.deploymentLoader", args)]
-  let values ← answers.mapM fun answer => match answer with
-    | .ok value => pure value
-    | .threw error _ => Prog.fail error
-    | .pending => Prog.unsupported "unfinished public agent lookup"
+  let values ← Prog.joinAll [("context.agentLoader", args), ("context.deploymentLoader", args)]
   let agent := values[0]!
   let deployment := values[1]!
   if !truth agent || (f (f agent "config") "publicAccess" != toJson true && !truth (f auth "stageTicket")) then

@@ -24,7 +24,7 @@ inductive Prog (α : Type) where
   | done (value : α)
   | fail (error : Json)
   | call (fn : String) (args : Json) (next : Outcome → Prog α)
-  | par (calls : List (String × Json)) (next : List Outcome → Prog α)
+  | par (calls : List (String × Json)) (failFast : Bool) (next : List Outcome → Prog α)
   /-- Starts an effect and does not wait for it, as `void f()` does. Its answer cannot be read. -/
   | detach (fn : String) (args : Json) (next : Prog α)
   /-- Says the call left this field or module binding holding this value. -/
@@ -42,7 +42,7 @@ def bind : Prog α → (α → Prog β) → Prog β
   | .done value, f => f value
   | .fail error, _ => .fail error
   | .call fn args next, f => .call fn args fun outcome => (next outcome).bind f
-  | .par calls next, f => .par calls fun outcomes => (next outcomes).bind f
+  | .par calls failFast next, f => .par calls failFast fun outcomes => (next outcomes).bind f
   | .detach fn args next, f => .detach fn args (next.bind f)
   | .state path value next, f => .state path value (next.bind f)
   | .input next, f => .input fun entered => (next entered).bind f
@@ -52,7 +52,7 @@ def catchFail : Prog α → (Json → Prog α) → Prog α
   | .done value, _ => .done value
   | .fail error, handler => handler error
   | .call fn args next, handler => .call fn args fun outcome => (next outcome).catchFail handler
-  | .par calls next, handler => .par calls fun outcomes => (next outcomes).catchFail handler
+  | .par calls failFast next, handler => .par calls failFast fun outcomes => (next outcomes).catchFail handler
   | .detach fn args next, handler => .detach fn args (next.catchFail handler)
   | .state path value next, handler => .state path value (next.catchFail handler)
   | .input next, handler => .input fun entered => (next entered).catchFail handler
@@ -87,7 +87,7 @@ def spawn (fn : String) (args : List Json := []) : Prog Unit :=
 
 /-- Starts effects together and hands back their outcomes in the same order. -/
 def all (calls : List (String × List Json)) : Prog (List Outcome) :=
-  .par (calls.map fun (fn, args) => (fn, Json.arr args.toArray)) .done
+  .par (calls.map fun (fn, args) => (fn, Json.arr args.toArray)) false .done
 
 /-- Handles every callback entered since the last check, in order. `limit` bounds how many. -/
 def drain (handle : String → Json → Prog Unit) : Nat → Prog Unit
@@ -100,6 +100,14 @@ def drain (handle : String → Json → Prog Unit) : Nat → Prog Unit
 /-- Stops on a call the model does not cover, which `conform.ts` counts as unsupported. -/
 def unsupported (reason : String) : Prog α :=
   .fail (Json.mkObj [("$unsupported", toJson reason)])
+
+/-- Promise.all reports the earliest rejection even when a sibling is still pending. -/
+def joinAll (calls : List (String × List Json)) : Prog (List Json) := do
+  let replies ← Prog.par (calls.map fun (fn, args) => (fn, Json.arr args.toArray)) true .done
+  replies.mapM fun answer => match answer with
+    | .ok value => pure value
+    | .threw error _ => Prog.fail error
+    | .pending => Prog.unsupported "unfinished parallel lookup"
 
 /-- The JSON the recorder writes for a thrown `Error`. -/
 def errorJson (name message : String) (fields : List (String × Json) := []) : Json :=
@@ -241,6 +249,7 @@ structure Recorded where
   fn : String
   args : Json
   outcome : Outcome
+  settle : Nat
   block : Nat
   blockSize : Nat
 
@@ -256,6 +265,7 @@ def Recorded.ofJson (json : Json) : Recorded :=
   { fn := (json.getObjValAs? String "fn").toOption.getD ""
     args := (json.getObjVal? "args").toOption.getD Json.null
     outcome := Outcome.ofJson ((json.getObjVal? "outcome").toOption.getD Json.null)
+    settle := (json.getObjValAs? Nat "settle").toOption.getD 0
     block := (json.getObjValAs? Nat "block").toOption.getD 0
     blockSize := (json.getObjValAs? Nat "blockSize").toOption.getD 1 }
 
@@ -415,21 +425,32 @@ def Prog.replay (fuel : Nat) (prog : Prog Json) (recorded : List Recorded) (at_ 
         -- A twin that reads the answer through `Prog.effect` fails on `.pending`, so it mismatches.
         -- `Prog.attempt` sees `.pending` and must say what happens when an await never settles.
         (next head.outcome).replay fuel rest (at_ + 1) changes checked
-    | .par calls next, recorded =>
+    | .par calls failFast next, recorded =>
       let taken := recorded.take calls.length
       let group := taken.head?.map (·.block)
       if calls.isEmpty then
         (next []).replay fuel recorded at_ changes checked
       else if taken.length != calls.length then
         diverged at_ "asked for more effects than the recording has" Json.null
+      else if failFast && taken.all (fun head => some head.block == group && head.blockSize > calls.length)
+          && (matchGroup calls taken).isSome then
+        Twin.unsupported "a lookup continuation overlaps another outstanding lookup"
       else if !taken.all (fun head => some head.block == group && head.blockSize == calls.length) then
         diverged at_ "par is not one whole overlap group in the recording" Json.null
-      else if taken.any (fun head => match head.outcome with | .pending => true | _ => false) then
+      else if !failFast && taken.any (fun head => match head.outcome with | .pending => true | _ => false) then
         diverged at_ "the recording never saw one of these effects finish" Json.null
       else
         match matchGroup calls taken with
         | none => diverged at_ "par does not match the recording" Json.null
         | some outcomes =>
-          (next outcomes).replay fuel (recorded.drop calls.length) (at_ + calls.length) changes checked
+          let replies := if failFast then
+              let errors := taken.filterMap fun row => match row.outcome with
+                | .threw .. => some (row.settle, row.outcome)
+                | _ => none
+              match (errors.mergeSort (fun a b => a.1 ≤ b.1)).head? with
+              | some (_, first) => [first]
+              | none => outcomes
+            else outcomes
+          (next replies).replay fuel (recorded.drop calls.length) (at_ + calls.length) changes checked
 
 end Spec

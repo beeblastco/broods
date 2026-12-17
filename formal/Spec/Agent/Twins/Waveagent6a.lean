@@ -221,7 +221,8 @@ private def systemAttributesKept (c : Ctx) :
   let (value, kept) ← contentKept c (toJson text)
   let parts := (system.getArr?.toOption.getD #[]).toList
   let chars := parts.foldl (fun total part =>
-    total + ((get part "content").getStr?.toOption.getD "").length) 0
+    ((get part "content").getStr?.toOption.getD "").toList.foldl
+      (fun n ch => n + if ch.toNat > 0xFFFF then 2 else 1) total) 0
   return (obj [("model.system", value), ("model.system_part_count", toJson parts.length),
     ("model.system_chars", toJson chars)], kept)
 

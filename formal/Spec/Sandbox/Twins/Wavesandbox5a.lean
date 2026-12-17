@@ -126,13 +126,9 @@ def resolveAgentRuntime (call : Json) : Prog Json := do
     Prog.throwError "Error" "Cannot resolve workspace reference without an account"
   let custom := refs.map fun ref => stringOf (field ref "sandbox")
   let ids := (sandboxIds ++ custom.filter (!·.isEmpty)).eraseDups
-  let replies ← Prog.all ((ids.map fun id =>
+  let values ← Prog.joinAll ((ids.map fun id =>
       ("storage.sandboxConfigs .getById", [accountId, toJson id])) ++
     (refs.map fun ref => ("storage.workspaceConfigs.getById", [accountId, field ref "workspaceId"])))
-  let values ← replies.mapM fun outcome => match outcome with
-    | .ok value => pure value
-    | .threw error _ => Prog.fail error
-    | .pending => Prog.unsupported "unfinished workspace lookup"
   let cache ← (ids.zip values).mapM fun (id, record) => finishSandbox accountId id record
   let sandboxes ← sandboxIds.mapM fun id =>
     agentSandbox accountId agentId scope id (cache.lookup id).get!

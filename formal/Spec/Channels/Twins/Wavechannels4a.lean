@@ -414,7 +414,7 @@ private def handleHttpRequest (c : Json) : Prog Json := do
       | some body => Prog.catchFail (do
         let record ← Prog.effect "parseOr" [obj [("$opaque", .str "ZodMiniRecord")], body]
         let agent := get record "agentId"
-        if (text agent).trimAscii.isEmpty then return undef
+        if (jsTrim (text agent)).isEmpty then return undef
         let id ← Prog.effect "normalizeDirectIdentifier" [.str "agentId", agent]
         Prog.effect "resolveDirectAuthAndAgent" [get request "headers", id]) (fun _ => pure undef)
     let auth ← if isUndef combined then Prog.effect "context.authResolver" [get request "headers"]

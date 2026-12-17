@@ -143,12 +143,30 @@ def matchableSecrets (call : Json) : Prog Json := do
   let sorted := unique.toArray.insertionSort fun a b => jsLength a > jsLength b
   return toJson sorted.toList
 
+/-- A single global replacement never scans the replacement text. -/
+private def replaceMatches (secrets : List String) (input : String) : String := Id.run do
+  let mut result := ""
+  let mut skip := 0
+  for pos in input.positions do
+    if skip > 0 then
+      skip := skip - 1
+    else
+      match secrets.find? (fun secret => (input.sliceFrom pos).startsWith secret) with
+      | some secret =>
+        result := result ++ "[redacted]"
+        skip := secret.length - 1
+      | none => result := result.push (pos.val.get pos.property)
+  return result
+
 /-- `replaceSecretValues` -/
 def replaceSecretValues (call : Json) : Prog Json := do
   let secrets := (items (field (Twin.callArg call 1) "secrets")).map text
   if secrets.any (· == "") then
     return ← Prog.unsupported "splitting on an empty secret"
-  let replaced := secrets.foldl replaceAll (text (Twin.callArg call 0))
+  let input := text (Twin.callArg call 0)
+  let replaced := if truthy (field (Twin.callArg call 1) "hasOverlap") then
+      secrets.foldl replaceAll input
+    else replaceMatches secrets input
   if ["sk_", "ask_", "pdk_", "cli_", "code_", "sts_", "dts_", "rt_"].any
       (fun tag => containsText replaced ("b" ++ tag)) then
     return ← Prog.unsupported "text a broods credential pattern could match"
