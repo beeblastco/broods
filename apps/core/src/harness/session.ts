@@ -307,7 +307,7 @@ export interface SessionOptions {
   schedule?: RunSchedule;
   persist?: boolean;
   principal?: Principal;
-  /** Hooks must not trust `principal.chain`: someone else steered the run that started this one. */
+  /** Hooks must not trust `principal.chain`: it is unknown, or someone else steered its sender. */
   startedByUnknown?: boolean;
   /** A subagent mounts the folder of the user conversation that started it. */
   userConversationKey?: string | undefined;

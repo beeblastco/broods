@@ -190,7 +190,7 @@ export interface IngressCandidate {
   ephemeralSystem?: SystemModelMessage[];
   // Who sent it, so a queued or steered turn's hooks still know who drives the run.
   principalChain?: PrincipalLink[];
-  // A session message from a run someone else steered: hooks must not trust the chain.
+  // Hooks must not trust the chain, as when someone else steered the run that sent it.
   startedByUnknown?: boolean;
   channelTarget?: ChannelTargetRefs;
   // Late subagent and async tool results: admitted only while the parent has not stored them.

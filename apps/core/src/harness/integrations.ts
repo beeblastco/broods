@@ -271,7 +271,7 @@ export interface DirectInboundEvent {
   schedule?: RunSchedule;
   // Stored on its envelope, so a queued or resumed run keeps it; nothing is guessed.
   principalChain?: PrincipalLink[];
-  // Sent by a run someone else steered: the run's hooks must not trust the chain.
+  // Hooks must not trust the chain, as when someone else steered the run that sent it.
   startedByUnknown?: boolean;
   // The user token's credential: in memory only, never on an envelope, ledger row or log.
   userCredential?: string;

@@ -373,7 +373,6 @@ export async function createTools(
         conversationKey: context.conversationKey,
         eventId: session.eventId,
         delivery: session.delivery,
-        startedBy: (): PrincipalLink[] | undefined => session.startedBy,
         ...(context.channel ? { channel: context.channel } : {}),
         ...(context.onBlockingQuestion
           ? { onBlockingQuestion: context.onBlockingQuestion }

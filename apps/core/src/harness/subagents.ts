@@ -1534,8 +1534,13 @@ export class SubagentCoordinator {
     };
   }
 
-  // The polling row of one child turn, `pending` for this parent from the start.
+  // The polling row of one child turn, `pending` for this parent from the start. Its chain is the
+  // one the live path resumes as: the paying run's requester, none once someone else steered.
   private createChildResultRow(task: ResolvedSubagentTask): Promise<boolean> {
+    const chain = task.startedByUnknown
+      ? undefined
+      : (task.payer ?? this).parentSession.startedBy;
+
     return createPendingAsyncAgentResult({
       eventId: task.eventId,
       conversationKey: task.conversationKey,
@@ -1545,9 +1550,7 @@ export class SubagentCoordinator {
         ...(this.parentSession.delivery
           ? { parentDelivery: this.parentSession.delivery }
           : {}),
-        ...(this.parentSession.startedBy
-          ? { parentPrincipalChain: this.parentSession.startedBy }
-          : {}),
+        ...(chain ? { parentPrincipalChain: chain } : {}),
       },
     });
   }
@@ -1692,16 +1695,17 @@ export class SubagentCoordinator {
     this.hooksPromise = Promise.resolve(hooks);
   }
 
-  private getHooks(): Promise<HookDispatcher> {
-    if (!this.hooksPromise) {
-      this.hooksPromise = createAgentHookDispatcher(
-        this.parentSession.accountId,
-        this.parentAgentConfig,
-        this.parentSession.startedBy,
-      );
-    }
+  // Read on each dispatch, so a steer since the dispatcher was made still drops who started it.
+  private async getHooks(): Promise<HookDispatcher> {
+    this.hooksPromise ??= createAgentHookDispatcher(
+      this.parentSession.accountId,
+      this.parentAgentConfig,
+      this.parentSession.startedBy,
+    );
+    const hooks = await this.hooksPromise;
+    hooks.setStartedBy(this.parentSession.startedBy);
 
-    return this.hooksPromise;
+    return hooks;
   }
 
   // Who a message from this run counts as in its child: unknown once someone else steered it.

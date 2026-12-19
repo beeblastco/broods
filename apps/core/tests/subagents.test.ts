@@ -200,6 +200,7 @@ describe("SubagentCoordinator", () => {
         incoming: ModelMessage[],
       ): Promise<never> => ({ messages: incoming }) as never;
       coordinator.attachHooks({
+        setStartedBy: (): void => {},
         runMutation: async (): Promise<undefined> => undefined,
       } as never);
       await coordinator.dispatch([{ prompt: "research" }], []);
@@ -251,6 +252,43 @@ describe("SubagentCoordinator", () => {
     expect(children[1]?.principal?.chain).toEqual(
       children[0]?.principal?.chain,
     );
+  });
+
+  it("tells onSubagentFinish hooks who started the run as of each dispatch, not as of the first", async (): Promise<void> => {
+    const { SubagentCoordinator } = await import("../src/harness/subagents.ts");
+    const chain: PrincipalLink[] = [
+      { kind: "user", id: "user_01", channel: "mcp" },
+    ];
+    const session: { startedBy?: PrincipalLink[] } = parentSession({
+      startedBy: chain,
+    });
+    const seen: Array<PrincipalLink[] | undefined> = [];
+    const hooks = spyOn(
+      hookDispatcher,
+      "createAgentHookDispatcher",
+    ).mockResolvedValue({
+      hasHooksFor: (): boolean => true,
+      setStartedBy: (startedBy): void => {
+        seen.push(startedBy);
+      },
+      runMutation: async (): Promise<undefined> => undefined,
+    });
+    try {
+      const coordinator = new SubagentCoordinator(
+        session as never,
+        { subagent: { enabled: true } },
+        Date.now() + 1_000,
+      );
+      await coordinator["getHooks"]();
+      // Someone else steers the run between two subagents finishing.
+      delete session.startedBy;
+      await coordinator["getHooks"]();
+    } finally {
+      hooks.mockRestore();
+    }
+
+    expect(seen.at(-1)).toBeUndefined();
+    expect(seen).toContainEqual(chain);
   });
 
   it("pipes reasoning, text, tool, and structured output parts unchanged", async () => {
@@ -2000,6 +2038,7 @@ describe("SubagentCoordinator", () => {
     const internals = coordinator as unknown as CoordinatorInternals;
     internals.pending.set("subagent~task_1", Promise.resolve());
     coordinator.attachHooks({
+      setStartedBy: (): void => {},
       runMutation: async () => {
         throw new Error("hook record unreadable");
       },
@@ -3093,7 +3132,10 @@ describe("message-agents in the coordinator", () => {
     const { coordinator, key, turns } = await parentRun({
       resumeParent: resumeParent,
     });
-    coordinator.attachHooks({ runMutation: async () => undefined } as never);
+    coordinator.attachHooks({
+      setStartedBy: (): void => {},
+      runMutation: async (): Promise<undefined> => undefined,
+    } as never);
     const first = waitingChild(key, createSubagentTaskId(PARENT_EVENT));
     const laterTurn = createSubagentTaskId(PARENT_EVENT);
     coordinator["detached"].set(first.taskId, first);
@@ -3236,6 +3278,7 @@ describe("message-agents in the coordinator", () => {
           incoming: ModelMessage[],
         ): Promise<never> => ({ messages: incoming }) as never;
         coordinator.attachHooks({
+          setStartedBy: (): void => {},
           runMutation: async (): Promise<undefined> => undefined,
         } as never);
       }
@@ -3382,6 +3425,12 @@ describe("message-agents in the coordinator", () => {
       runtimeState.turns[0]?.answer("first");
       await until((): boolean => runtimeState.turns.length === 2);
       expect(runtimeState.turns[1]?.session.startedBy).toBeUndefined();
+      // Its row, which a restart resumes the parent from, names no requester either.
+      const rows = spyOn(asyncAgentResults, "createPendingAsyncAgentResult")
+        .mock.calls;
+      expect(rows.at(-1)?.[0].subagent).not.toHaveProperty(
+        "parentPrincipalChain",
+      );
     });
 
     it("tells a later parent run that a child an earlier run left running replies later", async (): Promise<void> => {

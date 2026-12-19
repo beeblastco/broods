@@ -1174,7 +1174,7 @@ export const runtimeIngressEnvelopesFields = {
   ephemeralSystem: v.optional(v.array(systemModelMessageValidator)),
   // Who sent it, so a queued or steered turn's hooks know who drives the run; cleared at settle.
   principalChain: v.optional(v.array(principalLinkValidator)),
-  // A session message from a run someone else steered: its hooks must not trust the chain.
+  // Hooks must not trust the chain, as when someone else steered the run that sent it.
   startedByUnknown: v.optional(v.boolean()),
   // A queued resume marks its result stored only once applied; an expired one is left to recovery.
   resultEventId: v.optional(v.string()),
