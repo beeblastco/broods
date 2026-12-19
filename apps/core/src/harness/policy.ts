@@ -432,7 +432,9 @@ async function evaluateAction(
       // No decision means OPA does not carry the package.
       allowed: decision ? decision.allowed === true : mode === "audit",
       mode: mode,
-      reason: decision?.reason ?? "No allow policy rule matched",
+      reason: decision
+        ? (decision.reason ?? "No allow policy rule matched")
+        : POLICY_EVALUATION_FAILED,
       matchedRuleIds: decision?.matchedRuleIds ?? [],
       auditedRuleIds: decision?.auditedRuleIds ?? [],
     };

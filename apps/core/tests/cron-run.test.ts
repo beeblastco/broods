@@ -244,6 +244,43 @@ describe("handleScheduledCron", () => {
     ]);
   });
 
+  it("answers 400 to an on-demand run whose limits the agent cannot take", async (): Promise<void> => {
+    getStorage().agents.getById = async (): Promise<AgentRecord> => ({
+      ...AGENT,
+      config: {
+        ...AGENT.config,
+        harness: { type: "codex", permissionMode: "allow-all" },
+        sandboxes: ["sandbox_1"],
+      },
+    });
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      tools: { requireHook: ["read"] },
+    });
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    try {
+      const response = await handler({
+        method: "POST",
+        path: "/v1/cron-runs",
+        search: "",
+        query: new URLSearchParams(),
+        headers: { authorization: "Bearer service-secret" },
+        body: JSON.stringify({
+          kind: "cron",
+          accountId: "acct_1",
+          cronId: "cron_1",
+          manual: true,
+        }),
+        clientIp: "",
+      });
+
+      expect(response.status).toBe(400);
+      expect(admitted).toHaveLength(0);
+    } finally {
+      delete process.env.SERVICE_AUTH_SECRET;
+    }
+  });
+
   it("skips an on-demand dispatch once the job became one-time", async (): Promise<void> => {
     scheduleExpression = "at(2027-01-01T09:00:00)";
     await invokeCron({ manual: true });

@@ -444,6 +444,13 @@ describe("getById", () => {
     });
     expect(removed?.tools).toBeUndefined();
     expect(removed?.model).toBeUndefined();
+    await expect(
+      tt.mutation(internal.agent.crons.update, {
+        accountId: accountId,
+        cronId: cronId,
+        patch: { model: { provider: "anthropic", modelId: "small" } },
+      }),
+    ).rejects.toThrow("project definition");
   });
   test("answers null for an id that is not a cron id", async () => {
     const tt = t();

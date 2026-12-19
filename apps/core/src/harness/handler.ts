@@ -257,6 +257,7 @@ const CONTINUATION_DEPENDENCIES: ContinuationDependencies = {
 };
 
 class CronInvocationDeniedError extends Error {}
+class CronOverridesRejectedError extends Error {}
 
 interface AsyncWorkerInvocation {
   kind: "direct-api-async-worker";
@@ -485,6 +486,8 @@ async function handleCronHttpRequest(request: CoreRequest): Promise<Response> {
   try {
     refusal = await handleScheduledCron(payload);
   } catch (err) {
+    if (err instanceof CronOverridesRejectedError)
+      return errorResponse(400, err.message);
     if (!(err instanceof CronInvocationDeniedError)) throw err;
 
     return errorResponse(403, err.message, { code: "invocation_denied" });
@@ -2988,7 +2991,13 @@ async function createCronDirectEvent(
       "Scheduled invocation was refused by an agent policy",
     );
   const overrides = { model: job.model, tools: job.tools };
-  target.agentConfig = applyRunOverrides(target.agentConfig, overrides);
+  try {
+    target.agentConfig = applyRunOverrides(target.agentConfig, overrides);
+  } catch (err) {
+    throw new CronOverridesRejectedError(
+      err instanceof Error ? err.message : String(err),
+    );
+  }
   target.configRef = { ...target.configRef, ...overrides };
 
   return {

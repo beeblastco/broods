@@ -584,7 +584,10 @@ export const update = internalMutation({
     // Pausing stays open to everyone: it is how a misbehaving restricted schedule gets stopped.
     if (
       existing.managedBy === "cli" &&
-      (existing.tools || existing.model) &&
+      (existing.tools ||
+        existing.model ||
+        args.patch.tools ||
+        args.patch.model) &&
       args.managedBy !== "cli" &&
       Object.keys(args.patch).some((key): boolean => key !== "status")
     )

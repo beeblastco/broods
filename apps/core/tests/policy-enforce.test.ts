@@ -5,6 +5,7 @@ import {
   createPolicyToolApproval,
   evaluateChannelInvoke,
   policyDecisionLogMessage,
+  refusesInvocation,
 } from "../src/harness/policy.ts";
 import {
   getStorage,
@@ -599,6 +600,7 @@ describe("agent.invoke gate", () => {
 
       expect(enforced?.allowed).toBe(false);
       expect(enforced?.mode).toBe("enforce");
+      expect(refusesInvocation(enforced, false)).toBe(true);
       expect(audited?.allowed).toBe(true);
       expect(audited?.mode).toBe("audit");
     } finally {
