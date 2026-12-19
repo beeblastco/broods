@@ -564,6 +564,7 @@ Gotchas:
 - With `isolation` set, only the shared files are indexed, not each agent's or conversation's own folder.
 - Changing `search` walks the folders again. Turning `vectors` on embeds every indexed file once, which the operator's model bills.
 - `index.upToDate` is false while the index catches up with the latest change.
+- The index checks for changes every 2 seconds while the workspace changes, and slows down to once a minute while it stays quiet. A search that finds the index behind makes it catch up at once, so the next search sees the change. A workspace without `search` is never checked.
 
 ## Deleted workspaces
 

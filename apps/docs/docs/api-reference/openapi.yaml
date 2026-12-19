@@ -3878,7 +3878,7 @@ paths:
                             description: "One `${NAME}` env reference, sent as a bearer token to the source's own host only. The token itself is refused."
                     search:
                       type: object
-                      description: "Indexes these folders for `GET /v1/workspaces/{workspaceId}/search`, within seconds of each change. Files up to 1 MiB of UTF-8 text, at most 10,000. Off by default."
+                      description: "Indexes these folders for `GET /v1/workspaces/{workspaceId}/search`, within seconds of each change while the workspace changes, up to a minute after a quiet spell. Files up to 1 MiB of UTF-8 text, at most 10,000. Off by default."
                       properties:
                         folders:
                           type: array
@@ -4484,7 +4484,8 @@ paths:
         first, each with its file path and the line it starts at. `text`
         matches words; `vector` matches meaning and needs
         `config.search.vectors` and the deployment's embedding model. The
-        index follows the workspace's changes within seconds; `index.upToDate`
+        index follows the workspace's changes within seconds, up to a minute after a
+        quiet spell, and a search that finds it behind starts it at once; `index.upToDate`
         is false while it catches up. Agents read it through the SDK
         (`searchWorkspace`), `broods workspace search`, and the
         `workspace-files` MCP tool's `search` action.

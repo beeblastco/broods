@@ -1,6 +1,11 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
 import { broodsCli } from "../cli.ts";
-import { assertStep, pollUntil, type VerifyContext } from "../harness.ts";
+import {
+  assertStep,
+  convexResult,
+  pollUntil,
+  type VerifyContext,
+} from "../harness.ts";
 import { broodsMcpTools } from "../mcp-client.ts";
 
 // Words of one meaning share a dimension, so a query finds a synonym it never spells.
@@ -11,6 +16,8 @@ const MEANINGS = [
 ];
 const DIMENSIONS = 64;
 const FOUND_WITHIN_MS = 15_000;
+// An idle chain waits 2, 4, 8 then 16 s: past this, it has backed off.
+const BACKED_OFF_MS = 16_000;
 
 // BR-42: files written to a workspace's indexed folders are found by words and by meaning within
 // seconds, on the API, SDK, CLI and MCP; other folders and changes since are kept out.
@@ -139,6 +146,13 @@ export async function workspaceSearch(context: VerifyContext): Promise<void> {
       "a deleted file leaves the index",
       async () => (await paths("tires")).length === 0,
     );
+
+    await quietIndex(context, workspaceId, plain.workspaceId);
+    await write("docs/late.md", "The okapis arrived late.\n");
+    await waitFor(
+      "after a quiet spell, a search that finds the index behind catches it up at once",
+      async () => (await paths("okapis")).includes("docs/late.md:1"),
+    );
   } finally {
     context.convex(["env", "remove", "BROODS_EMBEDDING_URL"]);
     context.convex(["env", "remove", "BROODS_EMBEDDING_MODEL"]);
@@ -146,6 +160,52 @@ export async function workspaceSearch(context: VerifyContext): Promise<void> {
     await account.deleteWorkspace(workspaceId, { purge: true });
     await account.deleteWorkspace(plain.workspaceId, { purge: true });
   }
+}
+
+// With nothing changing the chain backs off; a workspace without search has no chain at all.
+async function quietIndex(
+  context: VerifyContext,
+  workspaceId: string,
+  plainId: string,
+): Promise<void> {
+  const state = (id: string): { tick?: string } | null =>
+    convexResult(
+      context,
+      "workspace/search:state",
+      { workspaceId: id },
+      "read the search state",
+    );
+  const idleMs = (): number => {
+    const tick = state(workspaceId)?.tick;
+    const row = context
+      .convex([
+        "data",
+        "_scheduled_functions",
+        "--limit",
+        "200",
+        "--format",
+        "jsonl",
+      ])
+      .output.split("\n")
+      .find((line) => tick !== undefined && line.includes(tick));
+    const args = row
+      ? (JSON.parse(row) as { args: { idleMs?: number }[] }).args[0]
+      : undefined;
+
+    return args?.idleMs ?? 0;
+  };
+  const backedOff = await context.measure("the idle index backs off", () =>
+    pollUntil(
+      { initialIntervalMs: 2_000, maxIntervalMs: 4_000, timeoutMs: 60_000 },
+      async (): Promise<true | null> =>
+        idleMs() >= BACKED_OFF_MS ? true : null,
+    ),
+  );
+  assertStep(
+    "an idle index checks less and less often, and a workspace without search is never checked",
+    backedOff === true && state(plainId) === null,
+    `idleMs ${idleMs()}`,
+  );
 }
 
 // An OpenAI-compatible `/embeddings` the backend reaches at host.docker.internal. The host lets

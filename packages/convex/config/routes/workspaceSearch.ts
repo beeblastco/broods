@@ -52,6 +52,10 @@ export async function handleWorkspaceSearchRoute(
       : await ctx.runQuery(internal.workspace.search.searchText, args);
   const disk = await byeolDisk(await workspaceNamespace(accountId, record._id));
   const head = (await disk.headSeq()) ?? 0;
+  if (state.seq !== head)
+    await ctx.runMutation(internal.workspace.search.nudge, {
+      workspaceId: record._id,
+    });
 
   return json({
     results: results,
