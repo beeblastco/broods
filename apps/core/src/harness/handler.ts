@@ -508,6 +508,14 @@ async function handleScheduledCron(
 
     return null;
   }
+  if (event.manual === true && isOneTimeSchedule(job.scheduleExpression)) {
+    logInfo("Cron job skipped because a one-time job cannot run on demand", {
+      accountId: event.accountId,
+      cronId: event.cronId,
+    });
+
+    return null;
+  }
   if (job.status !== "active" && event.manual !== true) {
     logInfo("Cron job skipped because it is paused", {
       accountId: event.accountId,

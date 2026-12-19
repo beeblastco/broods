@@ -244,6 +244,13 @@ describe("handleScheduledCron", () => {
     ]);
   });
 
+  it("skips an on-demand dispatch once the job became one-time", async (): Promise<void> => {
+    scheduleExpression = "at(2027-01-01T09:00:00)";
+    await invokeCron({ manual: true });
+    expect(admitted).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+  });
+
   it("runs a paused timer only on explicit dispatch", async (): Promise<void> => {
     getStorage().crons.getById = async (): Promise<CronRecord> => ({
       ...cron(),
