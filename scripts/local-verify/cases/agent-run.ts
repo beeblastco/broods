@@ -37,7 +37,7 @@ export async function agentRun(context: VerifyContext): Promise<void> {
         },
       }),
   );
-  const refused = await fetch(context.edgeUrl + "/v1/runs", {
+  const limited = await fetch(context.edgeUrl + "/v1/runs", {
     method: "POST",
     headers: {
       Authorization: "Bearer " + context.accountSecret,
@@ -46,15 +46,15 @@ export async function agentRun(context: VerifyContext): Promise<void> {
     body: JSON.stringify({
       agentId: agentId,
       eventId: key + "-override",
-      conversationKey: key,
+      conversationKey: key + "-override",
       events: [{ role: "user", content: "Say OK." }],
       tools: { activeTools: [] },
     }),
   });
   assertStep(
-    "tool overrides require an enforcing policy",
-    refused.status === 403,
-    await refused.text(),
+    "an account key limits tools on an agent with no policy",
+    limited.status === 200,
+    await limited.text(),
   );
   const turns = [
     { eventId: key, step: "cold run", text: "Say OK." },
