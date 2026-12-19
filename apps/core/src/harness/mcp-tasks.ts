@@ -48,7 +48,11 @@ import {
 } from "../shared/runtime-keys.ts";
 import { asyncToolContinuationEventId } from "./async-tool-result.ts";
 import { getIngressStatusByEventId } from "./ingress.ts";
-import { listRunnableAgents, roleMayRun } from "./integrations.ts";
+import {
+  listRunnableAgents,
+  READ_ONLY_SESSION_MESSAGE,
+  roleMayRun,
+} from "./integrations.ts";
 import {
   MCP_PATH,
   mcpUnauthorized,
@@ -554,6 +558,12 @@ async function cancelTask(caller: McpCaller, taskId: string): Promise<void> {
     throw unknownTask(taskId);
   }
   const { root, current } = await resolveTask(caller, taskId);
+  if (auth.kind === "deployment" && auth.stageTicket?.readOnly) {
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
+      READ_ONLY_SESSION_MESSAGE,
+    );
+  }
   if (
     auth.kind === "role" &&
     !(await roleMayRun(auth.role, root.agentId, ["runs:write"]))

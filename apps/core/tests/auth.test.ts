@@ -382,20 +382,21 @@ describe("stage session tickets", () => {
         projectId: "proj_shop",
         stageId: "stage_dev",
         sandboxWrite: false,
+        readOnly: false,
         expiresAt: ticket.expiresAt,
       },
     });
   });
 
-  it("carries sandboxWrite only when the minter was given it", async () => {
+  it("carries sandboxWrite and readOnly only when the minter was given them", async () => {
     const token = await sealStageSessionTicket(
-      { ...ticket, sandboxWrite: true },
+      { ...ticket, sandboxWrite: true, readOnly: true },
       "stage-secret",
     );
 
     expect(
       await resolveBearerAuth({ authorization: `Bearer ${token}` }),
-    ).toMatchObject({ stageTicket: { sandboxWrite: true } });
+    ).toMatchObject({ stageTicket: { sandboxWrite: true, readOnly: true } });
   });
 
   it("rejects a ticket signed with another secret, expired, or for a disabled account", async () => {

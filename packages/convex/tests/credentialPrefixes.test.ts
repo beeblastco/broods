@@ -291,7 +291,7 @@ describe("a custom-role member's CLI login", () => {
     expect((await get(t, "/v1/agents", MEMBER)).status).toBe(403);
   });
 
-  test("a stage session needs runs:read there, and claims machines only with sandboxes:write", async () => {
+  test("a stage session needs runs:read there, is read-only without runs:write, and claims machines only with sandboxes:write", async () => {
     vi.stubEnv("STAGE_TICKET_SECRET", "test-ticket-secret");
     const t = prefixTest();
     await seed(t, {
@@ -314,8 +314,9 @@ describe("a custom-role member's CLI login", () => {
         "test-ticket-secret",
       );
 
-    const owner = await session(`bcli_${BODY}`);
-    expect((await ticket(owner))?.sandboxWrite).toBe(true);
+    const owner = await ticket(await session(`bcli_${BODY}`));
+    expect(owner?.sandboxWrite).toBe(true);
+    expect(owner?.readOnly).toBeUndefined();
 
     const policyId = await seedMember(t, ["traces:reveal"]);
     const refused = await session(MEMBER);
@@ -326,9 +327,18 @@ describe("a custom-role member's CLI login", () => {
     const reader = await ticket(await session(MEMBER));
     expect(reader?.viewer).toEqual({ kind: "cli", authId: "auth_member" });
     expect(reader?.sandboxWrite).toBeUndefined();
+    expect(reader?.readOnly).toBe(true);
 
     await setActions(t, policyId, ["runs:read", "sandboxes:write"]);
     expect((await ticket(await session(MEMBER)))?.sandboxWrite).toBe(true);
+    await setActions(t, policyId, [
+      "runs:read",
+      "runs:write",
+      "sandboxes:write",
+    ]);
+    const writer = await ticket(await session(MEMBER));
+    expect(writer?.readOnly).toBeUndefined();
+    expect(writer?.sandboxWrite).toBe(true);
 
     // A stage-wide grant ignores allows and denies naming one resource, so any deny refuses.
     await addPolicy(t, deny(["sandboxes:write"], ["sbx_secret"]), "org");

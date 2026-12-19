@@ -107,7 +107,11 @@ async function authorizedRecord(
   serverId: string,
 ): Promise<McpRecord | null> {
   if (auth.kind !== "account" && auth.kind !== "deployment") return null;
-  if (auth.kind === "deployment" && !auth.stageTicket) return null;
+  if (
+    auth.kind === "deployment" &&
+    (!auth.stageTicket || auth.stageTicket.readOnly)
+  )
+    return null;
   const record = await getStorage().mcp.getById(
     auth.account.accountId,
     serverId,

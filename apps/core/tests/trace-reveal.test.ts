@@ -34,6 +34,7 @@ const TICKET: Context = {
     projectId: "proj_1",
     stageId: "stage_1",
     sandboxWrite: false,
+    readOnly: false,
     viewer: { kind: "dashboardUser", authId: "user_1" },
     expiresAt: Date.now() + 60_000,
   },
@@ -65,7 +66,10 @@ function signedIn(context: Context | null): void {
 }
 
 // A real stage ticket, as the dashboard's or `broods login`'s mint seals it.
-async function ticket(viewer?: typeof VIEWER): Promise<void> {
+async function ticket(
+  viewer?: typeof VIEWER,
+  grants: { readOnly?: true } = {},
+): Promise<void> {
   bearer = await sealStageSessionTicket(
     {
       accountId: "acct_1",
@@ -75,6 +79,7 @@ async function ticket(viewer?: typeof VIEWER): Promise<void> {
       stageId: "stage_1",
       stageSlug: "development",
       ...(viewer ? { viewer: viewer } : {}),
+      ...grants,
       expiresAt: Date.now() + 60_000,
     },
     "stage-secret",
@@ -112,8 +117,9 @@ afterEach((): void => {
 });
 
 describe("handleTraceRevealRequest", (): void => {
+  // A read-only CLI session reveals too: a reveal is a read with its own permission.
   test("opens a permitted viewer's step after auditing which fields opened", async (): Promise<void> => {
-    await ticket(VIEWER);
+    await ticket(VIEWER, { readOnly: true });
     const response = await handleTraceRevealRequest(
       request({
         spanId: SPAN_ID,

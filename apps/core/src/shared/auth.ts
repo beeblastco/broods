@@ -62,6 +62,8 @@ export interface StageTicketScope {
   projectId: string;
   stageId: string;
   sandboxWrite: boolean;
+  // Reads the stage's runs and traces, but starts, answers and stops none.
+  readOnly: boolean;
   viewer?: TicketViewer;
   expiresAt: number;
 }
@@ -366,6 +368,7 @@ async function resolveStageSessionAuth(
       projectId: ticket.projectId,
       stageId: ticket.stageId,
       sandboxWrite: ticket.sandboxWrite === true,
+      readOnly: ticket.readOnly === true,
       ...(ticket.viewer ? { viewer: ticket.viewer } : {}),
       expiresAt: ticket.expiresAt,
     },

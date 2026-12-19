@@ -1689,6 +1689,9 @@ paths:
         runtime key. Mint a new ticket before `expiresAt` to reconnect. A
         member below admin gets one only where their role allows `runs:read`,
         and it claims machine sandboxes only where it allows `sandboxes:write`.
+        Where the role does not allow `runs:write` the ticket is read-only: it
+        reads runs and traces but starts, answers and cancels no run (403
+        `read_only_session`) and lists no agent on `/mcp`.
       security:
         - BearerAuth: []
       requestBody:

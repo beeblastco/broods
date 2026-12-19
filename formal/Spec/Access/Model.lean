@@ -109,6 +109,8 @@ structure Credential where
   runStage : Option Nat := none
   /-- An AuthKit subject below admin in the org: `getForUser` returns its role with the row. -/
   member : Bool := false
+  /-- A stage ticket minted for a member whose role lacks `runs:write`: it starts no run. -/
+  readOnly : Bool := false
   deriving Repr
 
 structure Request where

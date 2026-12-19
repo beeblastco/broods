@@ -223,7 +223,8 @@ private def listRunnable (call : Json) : Prog Json := do
          ("stageId", stageId)]]
       return get decision "allow" == .bool true
     return jarr kept
-  if get auth "kind" != .str "deployment" then return Json.arr #[]
+  if get auth "kind" != .str "deployment" || jsTruthy (get (get auth "stageTicket") "readOnly") then
+    return Json.arr #[]
   let ticket := jsTruthy (get auth "stageTicket")
   let user := get auth "user"
   if !ticket && !missing (get user "conversations") then return Json.arr #[]

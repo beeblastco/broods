@@ -25,7 +25,7 @@ A custom role, made under Organization settings, Roles, sits on the member tier 
 | Call an MCP tool from the explorer. Create or revoke project keys and roles.            | no     | yes          |
 | Reveal a sensitive trace step (see [Sensitive tools](observability.md#sensitive-tools)) | no     | yes          |
 
-The CLI and `/mcp` sign in any member. Owners and admins get everything above. Another member gets the account API routes their custom role's policies allow (`agents:read`, `env:write` and the like), a stage session where it allows `runs:read`, and `broods trace --reveal` where it also grants "See sensitive trace content". What has no policy action (deploys, env sync, keys, roles, projects, stages, `broods org`, machines, connections, GitHub) stays with owners and admins.
+The CLI and `/mcp` sign in any member. Owners and admins get everything above. Another member gets the account API routes their custom role's policies allow (`agents:read`, `env:write` and the like), a stage session where it allows `runs:read` (read-only, starting no run, unless it also allows `runs:write`), and `broods trace --reveal` where it also grants "See sensitive trace content". What has no policy action (deploys, env sync, keys, roles, projects, stages, `broods org`, machines, connections, GitHub) stays with owners and admins.
 
 ## Credentials
 

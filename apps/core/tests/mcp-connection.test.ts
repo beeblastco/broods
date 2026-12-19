@@ -31,7 +31,9 @@ await mock.module("../src/shared/auth.ts", () => ({
   ): Promise<AuthContext | null> =>
     headers.authorization === "Bearer key"
       ? { kind: "account", account: ACCOUNT }
-      : null,
+      : headers.authorization?.startsWith("Bearer ticket")
+        ? stageTicket(headers.authorization === "Bearer ticket-read")
+        : null,
 }));
 await mock.module("../src/shared/http.ts", () => ({
   ...httpModule,
@@ -233,6 +235,16 @@ describe("MCP connections", () => {
     expect(response.status).toBe(401);
   });
 
+  it("lets a stage ticket sign its stage's server in, but not a read-only one", async () => {
+    const start = (token: string): Promise<Response> =>
+      handleMcpConnectionRequest(
+        request("POST", "/v1/mcp-connections/server_1", "", token),
+      );
+
+    expect((await start("ticket")).status).toBe(200);
+    expect((await start("ticket-read")).status).toBe(404);
+  });
+
   it("answers a malformed escape in the server id as not found", async () => {
     const response = await handleMcpConnectionRequest(
       request("GET", "/v1/mcp-connections/%E0"),
@@ -333,6 +345,23 @@ async function startedState(): Promise<string | null> {
   const { authorizeUrl } = (await started.json()) as { authorizeUrl: string };
 
   return new URL(authorizeUrl).searchParams.get("state");
+}
+
+function stageTicket(readOnly: boolean): AuthContext {
+  return {
+    kind: "deployment",
+    account: ACCOUNT,
+    endpointId: "env_1",
+    projectSlug: "demo",
+    stageSlug: "dev",
+    stageTicket: {
+      projectId: "project_1",
+      stageId: "stage_1",
+      sandboxWrite: false,
+      readOnly: readOnly,
+      expiresAt: 1_900_000_000_000,
+    },
+  };
 }
 
 function record(): McpRecord {
