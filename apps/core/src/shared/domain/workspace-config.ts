@@ -44,6 +44,12 @@ export function workspaceCheckpointTool(
   return config?.checkpoints?.tool === true;
 }
 
+export function workspaceSearchTool(
+  config: WorkspaceConfig | undefined,
+): boolean {
+  return config?.search !== undefined;
+}
+
 export function workspaceMemoryHarnessEnabled(
   config: WorkspaceConfig | undefined,
 ): boolean {

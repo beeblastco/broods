@@ -26,7 +26,7 @@ type WireArgs<Args> =
         ? { [Key in keyof Args]: WireArgs<Args[Key]> }
         : Args;
 
-type AdminRef<Type extends "query" | "mutation"> = FunctionReference<
+type AdminRef<Type extends "query" | "mutation" | "action"> = FunctionReference<
   Type,
   "internal"
 >;
@@ -61,6 +61,20 @@ export function resetConvexClientForTests(): void {
 }
 
 // The client's typings take public refs only; the deploy key may call internal ones.
+export function adminAction<Ref extends AdminRef<"action">>(
+  ref: Ref,
+  args: WireArgs<FunctionArgs<Ref>>,
+): Promise<FunctionReturnType<Ref>> {
+  return getConvexClient().action(
+    makeFunctionReference<
+      "action",
+      DefaultFunctionArgs,
+      FunctionReturnType<Ref>
+    >(getFunctionName(ref)),
+    args,
+  );
+}
+
 export function adminQuery<Ref extends AdminRef<"query">>(
   ref: Ref,
   args: WireArgs<FunctionArgs<Ref>>,

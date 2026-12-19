@@ -450,6 +450,31 @@ describe("createTools", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("adds workspace_search only for a workspace that sets config.search", async () => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+
+    const base = sandboxContext(
+      [{ name: "notes", workspaceId: "ws_a", namespace: "fs-a" }],
+      "bypass",
+    );
+    const searched: Omit<ToolContext, "config"> = {
+      ...base,
+      workspaces: (base.workspaces ?? []).map(
+        (workspace): ResolvedWorkspace => ({
+          ...workspace,
+          config: { storage: { provider: "s3" }, search: { folders: ["/"] } },
+        }),
+      ),
+    };
+
+    expect(Object.keys(await createTools(searched, {}))).toContain(
+      "workspace_search",
+    );
+    expect(Object.keys(await createTools(base, {}))).not.toContain(
+      "workspace_search",
+    );
+  });
+
   it("git_remote asks for approval as bash does in that workspace", async () => {
     const workspaces = [
       { name: "notes", workspaceId: "ws_a", namespace: "fs-a" },

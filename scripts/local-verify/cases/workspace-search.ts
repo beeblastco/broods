@@ -1,6 +1,12 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
 import { broodsCli } from "../cli.ts";
-import { assertStep, pollUntil, type VerifyContext } from "../harness.ts";
+import {
+  MODEL_KEY_HINT,
+  assertStep,
+  pollUntil,
+  runToTerminal,
+  type VerifyContext,
+} from "../harness.ts";
 import { broodsMcpTools } from "../mcp-client.ts";
 
 // Words of one meaning share a dimension, so a query finds a synonym it never spells.
@@ -134,6 +140,8 @@ export async function workspaceSearch(context: VerifyContext): Promise<void> {
       JSON.stringify([...embeddings.models]),
     );
 
+    await agentSearches(context, workspaceId);
+
     await account.deleteWorkspaceFiles(workspaceId, ["docs/garage.md"]);
     await waitFor(
       "a deleted file leaves the index",
@@ -146,6 +154,45 @@ export async function workspaceSearch(context: VerifyContext): Promise<void> {
     await account.deleteWorkspace(workspaceId, { purge: true });
     await account.deleteWorkspace(plain.workspaceId, { purge: true });
   }
+}
+
+// The workspace_search tool answers the run the same path:line, by meaning.
+async function agentSearches(
+  context: VerifyContext,
+  workspaceId: string,
+): Promise<void> {
+  if (!context.hasModelKey) {
+    console.log(`  skip the workspace_search tool call (${MODEL_KEY_HINT})`);
+
+    return;
+  }
+  const key = `search-tool-${context.runId}`;
+  const { agentId } = await context.account.createAgent({
+    name: key,
+    config: {
+      ...context.model,
+      agent: {
+        system:
+          "When asked, call workspace_search with mode vector and the query you are given, then reply with its first line exactly.",
+      },
+      workspaces: [{ name: "notes", workspaceId: workspaceId, sandbox: null }],
+    },
+  });
+  const status = await context.measure("workspace_search tool run", () =>
+    runToTerminal(context, {
+      agentId: agentId,
+      conversationKey: key,
+      eventId: key,
+      text: "Search for: automobile",
+    }),
+  );
+  const reply = JSON.stringify(status.response ?? "");
+  assertStep(
+    "an agent's workspace_search call finds the file by meaning as path:line",
+    status.status === "completed" && reply.includes("docs/garage.md:1"),
+    reply,
+  );
+  await context.account.deleteAgent(agentId);
 }
 
 // An OpenAI-compatible `/embeddings` the backend reaches at host.docker.internal. The host lets
