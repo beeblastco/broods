@@ -17,9 +17,11 @@ import { wrapToolExecute } from "./tool-execute.ts";
 
 export interface HookDispatcher {
   hasHooksFor(event: AgentHookEventName): boolean;
+  /** `asked` names who this one call runs for, without changing it for other fire-points. */
   runMutation(
     event: AgentHookEventName,
     payload: AgentLifecycleEventPayload,
+    asked?: { startedBy: PrincipalLink[] | undefined },
   ): Promise<Record<string, unknown> | undefined>;
   /** Who later hooks see started the run; undefined once input of unknown origin joins it. */
   setStartedBy(startedBy: PrincipalLink[] | undefined): void;
@@ -90,13 +92,14 @@ export function createHookDispatcher(
     runMutation: async function (
       event,
       payload,
+      asked,
     ): Promise<Record<string, unknown> | undefined> {
       const records = index.get(event);
       if (!records || records.length === 0) {
         return undefined;
       }
       // Read now: a queued hook keeps the requester it was asked under.
-      const askedBy = startedBy;
+      const askedBy = asked ? asked.startedBy : startedBy;
       const run = queue.then(async () => {
         let merged: Record<string, unknown> | undefined;
         for (const record of records) {

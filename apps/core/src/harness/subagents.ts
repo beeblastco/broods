@@ -759,7 +759,11 @@ export class SubagentCoordinator {
     for (const { message, completion } of this.outbox.splice(0)) {
       if (completion.status === "running") continue;
       await markAsyncAgentHandback(completion.eventId, "detached");
-      await this.resumeParentWith(message, completion);
+      await this.resumeParentWith(
+        message,
+        completion,
+        this.parentSession.startedBy,
+      );
     }
   }
 
@@ -1107,7 +1111,7 @@ export class SubagentCoordinator {
           error: toErrorMessage(error),
         }));
       turn = this.takeFollowUp(current, completion);
-      await this.completeTask(completion, current.payer ?? this);
+      await this.completeTask(completion, current);
       if (completion.status === "failed" && !state.emittedError) {
         await publisher?.publish({ type: "error", error: completion.error });
       }
@@ -1534,12 +1538,9 @@ export class SubagentCoordinator {
     };
   }
 
-  // The polling row of one child turn, `pending` for this parent from the start. Its chain is the
-  // one the live path resumes as: the paying run's requester, none once someone else steered.
+  // The polling row of one child turn, `pending` for this parent from the start.
   private createChildResultRow(task: ResolvedSubagentTask): Promise<boolean> {
-    const chain = task.startedByUnknown
-      ? undefined
-      : (task.payer ?? this).parentSession.startedBy;
+    const chain = this.turnStartedBy(task);
 
     return createPendingAsyncAgentResult({
       eventId: task.eventId,
@@ -1583,10 +1584,15 @@ export class SubagentCoordinator {
   }
 
   // `payer` resumes the parent with what no pass of this run reads, and wakes a question's child.
+  // `turn` is the child turn that produced it, when known: its payer and requester then apply.
   private async completeTask(
     completion: SubagentCompletion,
-    payer: SubagentCoordinator = this,
+    turn?: ResolvedSubagentTask,
   ): Promise<void> {
+    const payer = turn?.payer ?? this;
+    const startedBy = turn
+      ? this.turnStartedBy(turn)
+      : this.parentSession.startedBy;
     // Before any await: a next turn's admission must find it to clear it.
     if (completion.status === "awaiting_input") {
       unanswered.set(completion.conversationKey, completion.eventId);
@@ -1628,6 +1634,7 @@ export class SubagentCoordinator {
       finished,
       this.parentAgentConfig,
       this.getHooks(),
+      startedBy,
     );
     // Read after the hook: the parent may have stopped waiting meanwhile. A detached child's
     // question still goes to a live pass, this run's or else its payer's.
@@ -1644,6 +1651,7 @@ export class SubagentCoordinator {
         await payer.resumeParentWith(
           completionToParentMessage(visible),
           visible,
+          startedBy,
         );
       }
     } else {
@@ -1695,17 +1703,23 @@ export class SubagentCoordinator {
     this.hooksPromise = Promise.resolve(hooks);
   }
 
-  // Read on each dispatch, so a steer since the dispatcher was made still drops who started it.
-  private async getHooks(): Promise<HookDispatcher> {
+  private getHooks(): Promise<HookDispatcher> {
     this.hooksPromise ??= createAgentHookDispatcher(
       this.parentSession.accountId,
       this.parentAgentConfig,
       this.parentSession.startedBy,
     );
-    const hooks = await this.hooksPromise;
-    hooks.setStartedBy(this.parentSession.startedBy);
 
-    return hooks;
+    return this.hooksPromise;
+  }
+
+  // Who a child turn runs for: its payer's requester, or none after a foreign message.
+  private turnStartedBy(
+    task: ResolvedSubagentTask,
+  ): PrincipalLink[] | undefined {
+    return task.startedByUnknown
+      ? undefined
+      : (task.payer ?? this).parentSession.startedBy;
   }
 
   // Who a message from this run counts as in its child: unknown once someone else steered it.
@@ -1722,6 +1736,7 @@ export class SubagentCoordinator {
   private async resumeParentWith(
     message: IngressUserMessage,
     completion: SubagentCompletion,
+    startedBy: PrincipalLink[] | undefined,
   ): Promise<void> {
     const question = completion.status === "awaiting_input";
     if (question) {
@@ -1731,8 +1746,16 @@ export class SubagentCoordinator {
     }
     // Keyed by the turn's own row, as the sweep keys it: a later turn shares its first's taskId.
     const taskId = rowTaskId(completion.eventId) || completion.taskId;
+    const parent = this.parentSession;
     await this.resumeParent(
-      this.parentSession,
+      {
+        accountId: parent.accountId,
+        agentId: parent.agentId,
+        eventId: parent.eventId,
+        conversationKey: parent.conversationKey,
+        delivery: parent.delivery,
+        startedBy: startedBy,
+      },
       taskId,
       completion.sensitive
         ? { ...message, sensitive: completion.sensitive }
@@ -1910,6 +1933,7 @@ async function parentVisibleCompletion(
   completion: SubagentCompletion,
   parentAgentConfig: AgentConfig,
   hooks: Promise<HookDispatcher>,
+  startedBy: PrincipalLink[] | undefined,
 ): Promise<SubagentCompletion | null> {
   if (stoppedOnPurpose(completion)) return null;
   if (completion.status !== "completed") return completion;
@@ -1917,14 +1941,18 @@ async function parentVisibleCompletion(
   try {
     const mutation = await (
       await hooks
-    ).runMutation("subagent.task.finished", {
-      taskId: completion.taskId,
-      agentId: completion.agentId,
-      result:
-        completion.response === undefined
-          ? null
-          : toLifecycleValue(completion.response),
-    });
+    ).runMutation(
+      "subagent.task.finished",
+      {
+        taskId: completion.taskId,
+        agentId: completion.agentId,
+        result:
+          completion.response === undefined
+            ? null
+            : toLifecycleValue(completion.response),
+      },
+      { startedBy: startedBy },
+    );
     visibleResult = toLifecycleValue(mutation?.visibleResult);
   } catch (error) {
     logError("Subagent finish hook failed", {
@@ -2007,6 +2035,7 @@ async function resumeLostSubagentResult(
         target.agentConfig,
         task.parentPrincipalChain,
       ),
+      task.parentPrincipalChain,
     ).then((visible): IngressUserMessage | undefined =>
       visible ? completionToParentMessage(visible) : undefined,
     ));

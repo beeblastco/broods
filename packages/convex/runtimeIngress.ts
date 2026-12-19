@@ -1859,7 +1859,8 @@ function contiguousModePrefix(
   return end === -1 ? rows : rows.slice(0, end);
 }
 
-// The sender of a batch only when every message in it names the same one.
+// The sender of a batch only when every message in it names the same one. Stricter than core's
+// sameChain (a renamed user counts as another), which only ever leaves a batch untrusted.
 function sharedSender(rows: Doc<"runtimeIngressEnvelopes">[]): {
   principalChain?: PrincipalLink[];
   startedByUnknown?: boolean;

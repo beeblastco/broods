@@ -54,7 +54,7 @@ Each hook gets `(ctx, event)` and returns only the fields it may change. A wrong
 
 A person's `id` means something only with its `channel`: a Slack user id with `channel: "slack"`, or a WorkOS user id with `channel: "mcp"` for someone who signed in to the MCP server with OAuth. A person with no `channel` comes from a user token your stage signed. Never trust `name`, which the sender picks.
 
-A run keeps it while it waits in the queue, when someone steers it with their own message, and when it resumes: an answered question resumes as whoever answered it, and a background job or a late subagent result as whoever started the run that launched it.
+A run keeps it while it waits in the queue, when someone steers it with their own message, and when it resumes: an answered question resumes as whoever answered it, and a background job or a late subagent result as whoever started the run that launched it. A result keeps that requester even if someone else steers the run after launching it, unless it arrives while that run is still going.
 
 It is absent when Broods does not know, such as a question that resumes with no answer, and stays absent for the rest of the run once anyone else steers it. A message from a parent agent counts as a steer for its subagent. Subagents and messages to other conversations started after that get none either. A guard should refuse then, and refuse runs another agent delegated:
 

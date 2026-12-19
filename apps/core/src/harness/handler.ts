@@ -915,8 +915,9 @@ async function handleDirectAnswers(
   for (const row of settled) {
     if (!row) continue;
     last = row;
+    const sender = senderFields(event);
     const next = await continueAfterAsyncToolSettlement(row, {
-      chain: senderFields(event).principalChain,
+      chain: sender.startedByUnknown ? undefined : sender.principalChain,
     });
     const started =
       next.kind === "ready" && !NO_RUN_OUTCOMES.has(next.admission);

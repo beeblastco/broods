@@ -23,6 +23,7 @@ import { Session } from "../src/harness/session.ts";
 import type {
   SubagentCoordinator,
   SubagentCoordinatorDependencies,
+  SubagentParent,
   SubagentResumeOutcome,
 } from "../src/harness/subagents.ts";
 import type { AgentMessage } from "../src/harness/tools/utils.ts";
@@ -252,43 +253,6 @@ describe("SubagentCoordinator", () => {
     expect(children[1]?.principal?.chain).toEqual(
       children[0]?.principal?.chain,
     );
-  });
-
-  it("tells onSubagentFinish hooks who started the run as of each dispatch, not as of the first", async (): Promise<void> => {
-    const { SubagentCoordinator } = await import("../src/harness/subagents.ts");
-    const chain: PrincipalLink[] = [
-      { kind: "user", id: "user_01", channel: "mcp" },
-    ];
-    const session: { startedBy?: PrincipalLink[] } = parentSession({
-      startedBy: chain,
-    });
-    const seen: Array<PrincipalLink[] | undefined> = [];
-    const hooks = spyOn(
-      hookDispatcher,
-      "createAgentHookDispatcher",
-    ).mockResolvedValue({
-      hasHooksFor: (): boolean => true,
-      setStartedBy: (startedBy): void => {
-        seen.push(startedBy);
-      },
-      runMutation: async (): Promise<undefined> => undefined,
-    });
-    try {
-      const coordinator = new SubagentCoordinator(
-        session as never,
-        { subagent: { enabled: true } },
-        Date.now() + 1_000,
-      );
-      await coordinator["getHooks"]();
-      // Someone else steers the run between two subagents finishing.
-      delete session.startedBy;
-      await coordinator["getHooks"]();
-    } finally {
-      hooks.mockRestore();
-    }
-
-    expect(seen.at(-1)).toBeUndefined();
-    expect(seen).toContainEqual(chain);
   });
 
   it("pipes reasoning, text, tool, and structured output parts unchanged", async () => {
@@ -555,15 +519,15 @@ describe("SubagentCoordinator", () => {
 
       return completedTurn();
     });
-    internals.completeTask = mock(async () => {});
+    const completeTask = mock(
+      async (_completion: TestCompletion): Promise<void> => {},
+    );
+    internals.completeTask = completeTask;
 
     internals.startTask(resolvedTask());
 
     await expect(coordinator.waitForIdle()).resolves.toBe("idle");
-    expect(internals.completeTask).toHaveBeenCalledWith(
-      completedTurn(),
-      coordinator,
-    );
+    expect(completeTask.mock.calls[0]?.[0]).toEqual(completedTurn());
     expect(publisher.publish).toHaveBeenCalledTimes(2);
     expect(publisher.close).toHaveBeenCalledTimes(1);
   });
@@ -823,7 +787,7 @@ describe("SubagentCoordinator", () => {
     );
     const resumeParent = mock(
       async (
-        _parent: unknown,
+        _parent: SubagentParent,
         _taskId: string,
         _message: UserModelMessage,
         _resultEventId: string | undefined,
@@ -832,6 +796,7 @@ describe("SubagentCoordinator", () => {
     const session = parentSession({
       persistModelMessages: persistModelMessages,
     });
+    const parentFields: SubagentParent = session;
     const coordinator = new SubagentCoordinator(session, {}, Date.now() + 10, {
       lifecycle: { emit: async (): Promise<void> => {} },
       resumeParent: resumeParent,
@@ -879,7 +844,7 @@ describe("SubagentCoordinator", () => {
       expect(
         resumeParent.mock.calls.map(
           ([parent, taskId, message, resultEventId]) => [
-            parent === session,
+            parent.eventId === parentFields.eventId,
             taskId,
             resultEventId,
             messageText(message).split("Result:\n")[1],
@@ -1133,13 +1098,14 @@ describe("SubagentCoordinator", () => {
     const { SubagentCoordinator } = await import("../src/harness/subagents.ts");
     const resumeParent = mock(
       async (
-        _parent: unknown,
+        _parent: SubagentParent,
         _taskId: string,
         _message: UserModelMessage,
         _resultEventId: string | undefined,
       ): Promise<SubagentResumeOutcome> => "queued",
     );
     const session = parentSession();
+    const parentFields: SubagentParent = session;
     const coordinator = new SubagentCoordinator(session, {}, Date.now(), {
       lifecycle: { emit: async (): Promise<void> => {} },
       resumeParent: resumeParent,
@@ -1158,7 +1124,7 @@ describe("SubagentCoordinator", () => {
       expect(resumeParent).toHaveBeenCalledTimes(1);
       const [parent, taskId, message, resultEventId] =
         resumeParent.mock.calls[0]!;
-      expect(parent).toBe(session);
+      expect(parent.eventId).toBe(parentFields.eventId);
       expect(taskId).toBe(late.taskId);
       // Convex admits it only while the parent has not read this row.
       expect(resultEventId).toBe(late.eventId);
@@ -3120,6 +3086,61 @@ describe("message-agents in the coordinator", () => {
     expect(resume.mock.calls[0]?.[1]).toContain("No reply from your parent");
     // The parent's new turn and the child's each take a message turn.
     expect(turns.get("lineage")).toBe(2);
+  });
+
+  it("finishes a child turn as the requester it ran for, never changing a dispatcher other turns share", async (): Promise<void> => {
+    const owner: PrincipalLink[] = [
+      { kind: "user", id: "owner", channel: "mcp" },
+    ];
+    const resumeParent = mock(
+      async (_parent: SubagentParent): Promise<SubagentResumeOutcome> =>
+        "owner",
+    );
+    const { coordinator, key } = await parentRun({
+      resumeParent: resumeParent,
+      session: { eventId: PARENT_EVENT, startedBy: owner },
+    });
+    const asked: Array<PrincipalLink[] | undefined> = [];
+    const set = mock((_startedBy: PrincipalLink[] | undefined): void => {});
+    coordinator.attachHooks({
+      hasHooksFor: (): boolean => true,
+      setStartedBy: set,
+      runMutation: async (_event, _payload, call): Promise<undefined> => {
+        asked.push(call?.startedBy);
+
+        return undefined;
+      },
+    });
+    const child = waitingChild(key);
+    coordinator["detached"].set(child.taskId, child);
+
+    // A turn a foreign message started, then one run for the owner.
+    await coordinator["completeTask"](
+      { ...child, status: "completed", response: "foreign" },
+      {
+        ...resolvedTask(),
+        runId: "run_foreign",
+        isolatedSandbox: false,
+        lastTurn: true,
+        startedByUnknown: true,
+      },
+    );
+    await coordinator["completeTask"]({
+      ...child,
+      eventId: scopedDirectEventId(
+        "account_1",
+        CHILD_AGENT,
+        createSubagentTaskId(PARENT_EVENT),
+      ),
+      status: "completed",
+      response: "owner's",
+    });
+
+    expect(asked).toEqual([undefined, owner]);
+    expect(resumeParent.mock.calls.map(([parent]) => parent.startedBy)).toEqual(
+      [undefined, owner],
+    );
+    expect(set).not.toHaveBeenCalled();
   });
 
   it("resumes the parent with a later turn's result under that turn's own row", async (): Promise<void> => {
