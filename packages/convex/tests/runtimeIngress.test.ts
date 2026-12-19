@@ -1629,7 +1629,11 @@ describe("runtime ingress", () => {
       result: "answer",
       asyncResult: {
         eventIds: ["owner"],
-        outcome: { status: "completed" as const, response: "answer" },
+        outcome: {
+          status: "completed" as const,
+          response: "answer",
+          sensitive: "hash-only" as const,
+        },
       },
     };
 
@@ -1659,8 +1663,37 @@ describe("runtime ingress", () => {
     ).toMatchObject({
       status: "completed",
       response: "answer",
+      sensitive: "hash-only",
       handback: "pending",
     });
+  });
+
+  test("keeps a result's strictest sensitive mark across later writes", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    await t.mutation(internal.runtime.createAsyncAgentResult, {
+      eventId: "marked",
+      conversationKey: conversationKeyFor(accountId),
+    });
+    const write = async (sensitive?: true | "hash-only"): Promise<unknown> => {
+      await t.mutation(internal.runtime.updateAsyncAgentResult, {
+        eventId: "marked",
+        status: "failed",
+        error: "boom",
+        ...(sensitive ? { sensitive: sensitive } : {}),
+      });
+
+      return (
+        await t.query(internal.runtime.getAsyncAgentResult, {
+          eventId: "marked",
+        })
+      )?.sensitive;
+    };
+
+    expect(await write(true)).toBe(true);
+    expect(await write("hash-only")).toBe("hash-only");
+    expect(await write(true)).toBe("hash-only");
+    expect(await write()).toBe("hash-only");
   });
 
   test("admits a late subagent result only while its parent has not stored it", async (): Promise<void> => {

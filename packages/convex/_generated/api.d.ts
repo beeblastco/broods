@@ -7547,6 +7547,7 @@ export declare const internal: {
           statusId: string;
         }>;
         response?: any;
+        sensitive?: true | "hash-only";
         status:
           | "processing"
           | "awaiting_approval"
@@ -7874,6 +7875,7 @@ export declare const internal: {
             statusId: string;
           }>;
           response?: any;
+          sensitive?: true | "hash-only";
           status:
             | "processing"
             | "awaiting_approval"
@@ -8127,6 +8129,7 @@ export declare const internal: {
           statusId: string;
         }>;
         response?: any;
+        sensitive?: true | "hash-only";
         status:
           | "processing"
           | "awaiting_approval"
@@ -8855,6 +8858,7 @@ export declare const internal: {
               statusId: string;
             }>;
             response?: any;
+            sensitive?: true | "hash-only";
             status:
               | "processing"
               | "awaiting_approval"
