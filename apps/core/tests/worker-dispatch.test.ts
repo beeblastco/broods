@@ -469,6 +469,39 @@ describe("streamed runs", (): void => {
     expect(session.startedBy).toBeUndefined();
   });
 
+  it("does not let a queued envelope that names no sender borrow its reply target's", async (): Promise<void> => {
+    spyOn(ingress, "acceptIngress").mockResolvedValue({
+      outcome: "queued",
+      recovered: {
+        eventId: "acct:acct_1:agent:agent_1:queued",
+        events: [{ role: "user", content: "queued before the deploy" }],
+        delivery: {
+          kind: "channel",
+          channel: "slack",
+          identity: { userId: "U1" },
+          source: { channelId: "C1" },
+        },
+        requestedMode: "followup",
+        appliedMode: "followup",
+        appliedToEventId: "acct:acct_1:agent:agent_1:queued",
+        contributingEventIds: ["acct:acct_1:agent:agent_1:queued"],
+        ownerGeneration: 2,
+        configRef: {},
+      },
+    });
+
+    const response = await streamedRun(1);
+    await drainWorkerQueue();
+    await response.text();
+
+    const [session] = agentLoop.mock.calls[0]!;
+    // The ledger still names the delivery's user; hooks trust nobody.
+    expect(session.principal?.chain).toEqual([
+      { kind: "user", id: "U1", channel: "slack" },
+    ]);
+    expect(session.startedBy).toBeUndefined();
+  });
+
   it("tells a session message's run not to trust its sender once someone else steered the sending run", async (): Promise<void> => {
     const response = await streamedRun(1);
     await drainWorkerQueue();
@@ -499,7 +532,9 @@ describe("streamed runs", (): void => {
       conversationKey: "C2",
       message: "hi",
     });
-    session.steeredBy([{ kind: "user", id: "U9", channel: "slack" }]);
+    session.steeredBy({
+      principalChain: [{ kind: "user", id: "U9", channel: "slack" }],
+    });
     await options?.dispatchSessionMessage?.({
       conversationKey: "C2",
       message: "hi",
@@ -1026,8 +1061,12 @@ describe("streamed runs", (): void => {
       row("async_tool_bg", "bash", launcher),
     );
     await continueAfterAsyncToolSettlement(row("async_tool_old", "bash"));
+    // A recovery sweep resumes an answered question without the answer's request.
+    await continueAfterAsyncToolSettlement(
+      row("async_tool_swept", "ask_questions", launcher),
+    );
 
-    const [answered, background, unknown] = admit.mock.calls.map(
+    const [answered, background, unknown, swept] = admit.mock.calls.map(
       ([candidate]) => candidate,
     );
     expect(answered?.principalChain).toEqual([
@@ -1037,6 +1076,8 @@ describe("streamed runs", (): void => {
     expect(background?.principalChain).toEqual(launcher);
     expect(unknown?.principalChain).toBeUndefined();
     expect(unknown?.startedByUnknown).toBe(true);
+    expect(swept?.principalChain).toBeUndefined();
+    expect(swept?.startedByUnknown).toBe(true);
   });
 
   it("gives back the per-minute run count of an answer request that resumed nothing", async (): Promise<void> => {

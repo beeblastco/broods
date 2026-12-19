@@ -16,7 +16,12 @@ import {
   type AgentConfig,
 } from "../shared/domain/agent-config.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
-import { delegatedChain, runPrincipal } from "../shared/domain/principal.ts";
+import {
+  delegatedChain,
+  runPrincipal,
+  sameChain,
+  type PrincipalLink,
+} from "../shared/domain/principal.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { collectSecretValues, logError, logInfo } from "../shared/log.ts";
 import type { NatsPublisher } from "../shared/nats.ts";
@@ -207,6 +212,8 @@ interface ResolvedSubagentTask extends SubagentChild {
   lastTurn: boolean;
   /** The run that pays for this turn, and whose stop and line to the parent it runs under. */
   payer?: SubagentCoordinator;
+  /** A message from a run its launcher's hooks would not trust started this turn. */
+  startedByUnknown?: boolean;
 }
 
 interface LiveChild {
@@ -215,6 +222,8 @@ interface LiveChild {
   started: Promise<boolean>;
   settle: (started: boolean) => void;
   inbox: string[];
+  // Who sent each inbox message, read like a steer's sender; undefined when unknown.
+  senders: Array<PrincipalLink[] | undefined>;
   // Who pays the next turn: the first sender since the inbox was last read.
   sender?: SubagentCoordinator;
 }
@@ -467,6 +476,7 @@ export class SubagentCoordinator {
           continue;
         }
         live.inbox.push(text);
+        live.senders.push(this.messageSender());
         live.sender ??= this;
 
         return result(
@@ -1127,6 +1137,10 @@ export class SubagentCoordinator {
       return undefined;
     }
     Object.assign(live, pendingAdmission());
+    const sentBy = this.messageSender();
+    const foreign = live.senders
+      .splice(0)
+      .some((chain): boolean => !sameChain(chain, sentBy));
     const next: ResolvedSubagentTask = {
       ...turn,
       eventId: scopedDirectEventId(
@@ -1141,6 +1155,7 @@ export class SubagentCoordinator {
       resuming: true,
       // Unless its sender pays for it, it answers with no line to its parent.
       lastTurn: true,
+      ...(foreign ? { startedByUnknown: true } : {}),
     };
     live.sender = undefined;
     // From here the task is this turn: the last turn's queued result no longer answers it.
@@ -1159,6 +1174,7 @@ export class SubagentCoordinator {
     const live = liveChildren.get(task.conversationKey);
     if (live?.taskId !== task.taskId || live.inbox.length === 0) return [];
     const texts = live.inbox.splice(0);
+    const senders = live.senders.splice(0);
     const sender = live.sender;
     live.sender = undefined;
     const messages = texts.map(userText);
@@ -1166,9 +1182,12 @@ export class SubagentCoordinator {
       .persistModelMessages(messages)
       .catch((error: unknown): never => {
         live.inbox.unshift(...texts);
+        live.senders.unshift(...senders);
         live.sender ??= sender;
         throw error;
       });
+    for (const chain of senders)
+      childSession.steeredBy({ principalChain: chain });
 
     return messages;
   }
@@ -1240,7 +1259,9 @@ export class SubagentCoordinator {
       // Its task and inherited context may quote what a sensitive tool returned.
       holdsSensitiveContent: this.parentSession.holdsSensitiveContent,
       // A child started after someone else steered the parent cannot trust who drives it either.
-      startedByUnknown: this.parentSession.startedBy === undefined,
+      startedByUnknown:
+        this.parentSession.startedBy === undefined ||
+        task.startedByUnknown === true,
       principal: this.parentSession.principal
         ? runPrincipal(
             {
@@ -1681,6 +1702,15 @@ export class SubagentCoordinator {
     }
 
     return this.hooksPromise;
+  }
+
+  // Who a message from this run counts as in its child: unknown once someone else steered it.
+  private messageSender(): PrincipalLink[] | undefined {
+    const principal = this.parentSession.principal;
+
+    return this.parentSession.startedBy && principal
+      ? delegatedChain(principal)
+      : undefined;
   }
 
   // Failures are only logged: the row holds it for the sweep. A question's parent turn takes a
@@ -2154,6 +2184,7 @@ function reserveLive(key: string, task: ResolvedSubagentTask): LiveChild {
   const live: LiveChild = {
     taskId: task.taskId,
     inbox: [],
+    senders: [],
     ...pendingAdmission(),
   };
   liveChildren.set(key, live);

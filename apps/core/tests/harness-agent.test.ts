@@ -106,13 +106,13 @@ it("asks the run who drives it after a steer, before or during a turn", async ()
     { startedBy: startedBy, steeredBy: steeredBy },
   );
   expect(steeredBy).toStrictEqual([sender]);
-  expect(startedBy).toStrictEqual([undefined]);
+  expect(startedBy).toStrictEqual([sender]);
 
   queued = true;
   await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
 
   expect(steeredBy).toStrictEqual([sender, sender]);
-  expect(startedBy).toStrictEqual([undefined, undefined]);
+  expect(startedBy).toStrictEqual([sender, sender]);
 });
 
 it("leaves steering queued for the next turn on an adapter that cannot take it", async () => {
@@ -254,10 +254,11 @@ async function runHarnessTurn(
         persistModelMessages: async () => {},
         flushPendingStoredEvents: async () => {},
         applySteeringIngress: applySteeringIngress,
-        steeredBy: (chain: unknown): undefined => {
-          options.steeredBy?.push(chain);
+        // Echoes the sender back, so a test sees hooks get what the session decided.
+        steeredBy: (steer: { principalChain?: unknown }): unknown => {
+          options.steeredBy?.push(steer.principalChain);
 
-          return undefined;
+          return steer.principalChain;
         },
         appendIngressEvents: appendIngressEvents,
         loadHarnessSession: async () => null,

@@ -409,9 +409,17 @@ export class Session {
     return this.#userCredential;
   }
 
-  /** Called per claimed steer; returns who later hooks may trust started the run. */
-  steeredBy(chain: PrincipalLink[] | undefined): PrincipalLink[] | undefined {
-    if (!sameChain(chain, this.principal?.chain)) this.#startedByUnknown = true;
+  /** Called per claimed steer or parent message; returns who later hooks may trust. */
+  steeredBy(steer: {
+    principalChain?: PrincipalLink[] | undefined;
+    startedByUnknown?: boolean | undefined;
+  }): PrincipalLink[] | undefined {
+    if (
+      steer.startedByUnknown ||
+      !sameChain(steer.principalChain, this.principal?.chain)
+    ) {
+      this.#startedByUnknown = true;
+    }
 
     return this.startedBy;
   }

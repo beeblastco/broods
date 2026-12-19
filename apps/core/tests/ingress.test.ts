@@ -1081,7 +1081,7 @@ describe("channel senders", (): void => {
     expect(senders).toEqual([{ userId: "U1", userRoles: ["admin"] }, bob]);
   });
 
-  it("tells a queued message's hooks its own sender started it", async (): Promise<void> => {
+  it("tells a queued turn's hooks the sender its envelope stored, never its reply target's", async (): Promise<void> => {
     const startedBy: unknown[] = [];
     spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(
       async (
@@ -1100,24 +1100,26 @@ describe("channel senders", (): void => {
         };
       },
     );
-    let taken = false;
-    runtime.mutate = (async (name: string): Promise<unknown> => {
-      if (name === "acceptIngress") {
-        return { outcome: "owner", ownerGeneration: 1 };
-      }
-      if (name !== "takeNextIngress" || taken) return null;
-      taken = true;
+    const carol = [{ kind: "user" as const, id: "U3", channel: "slack" }];
+    // Bob's delivery, but Carol answered: the resume is hers. Then one naming nobody.
+    for (const stored of [{ principalChain: carol }, {}]) {
+      let taken = false;
+      runtime.mutate = (async (name: string): Promise<unknown> => {
+        if (name === "acceptIngress") {
+          return { outcome: "owner", ownerGeneration: 1 };
+        }
+        if (name !== "takeNextIngress" || taken) return null;
+        taken = true;
 
-      return queued;
-    }) as never;
+        return { ...queued, ...stored };
+      }) as never;
 
-    await handleChannelRequest(aliceMessage());
-    await drainInProcessWorkers();
+      await handleChannelRequest(aliceMessage());
+      await drainInProcessWorkers();
+    }
 
-    expect(startedBy).toEqual([
-      [{ kind: "user", id: "U1", channel: "slack" }],
-      [{ kind: "user", id: "U2", channel: "slack" }],
-    ]);
+    const alice = [{ kind: "user", id: "U1", channel: "slack" }];
+    expect(startedBy).toEqual([alice, carol, alice, undefined]);
   });
 
   it("stores a channel message's sender on its envelope", async (): Promise<void> => {

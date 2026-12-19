@@ -358,6 +358,54 @@ describe("runtime persistence", () => {
     ).toEqual({ deleted: 1, hasMore: false });
   });
 
+  test("keeps who started the launching run on async tool and subagent rows", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const chain = [
+      { kind: "user" as const, id: "user_01", channel: "mcp" },
+      { kind: "api" as const, keyKind: "account" as const },
+    ];
+    await t.mutation(internal.runtime.createAsyncToolResult, {
+      resultId: "result-chain",
+      parentEventId: `acct:${accountId}:parent`,
+      conversationKey: conversationKeyFor(accountId),
+      toolName: "bash",
+      toolCallId: "call-1",
+      input: {},
+      principalChain: chain,
+    });
+    await t.mutation(internal.runtime.createAsyncAgentResult, {
+      eventId: "child-chain",
+      conversationKey: conversationKeyFor(accountId),
+      subagent: {
+        parentConversationKey: conversationKeyFor(accountId),
+        parentPrincipalChain: chain,
+      },
+    });
+
+    expect(
+      await t.query(internal.runtime.getAsyncToolResult, {
+        resultId: "result-chain",
+      }),
+    ).toMatchObject({ principalChain: chain });
+    expect(
+      await t.query(internal.runtime.getAsyncAgentResult, {
+        eventId: "child-chain",
+      }),
+    ).toMatchObject({ subagent: { parentPrincipalChain: chain } });
+    await expect(
+      t.mutation(internal.runtime.createAsyncToolResult, {
+        resultId: "result-bad-chain",
+        parentEventId: `acct:${accountId}:parent`,
+        conversationKey: conversationKeyFor(accountId),
+        toolName: "bash",
+        toolCallId: "call-2",
+        input: {},
+        principalChain: [{ kind: "user", name: "no id" }] as never,
+      }),
+    ).rejects.toThrow();
+  });
+
   test("marking an async tool row stored moves a finished row and leaves a running one", async (): Promise<void> => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);

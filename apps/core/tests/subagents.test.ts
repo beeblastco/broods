@@ -27,6 +27,7 @@ import type {
 } from "../src/harness/subagents.ts";
 import type { AgentMessage } from "../src/harness/tools/utils.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
+import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import * as log from "../src/shared/log.ts";
 import type { NatsPublisher } from "../src/shared/nats.ts";
@@ -2349,6 +2350,7 @@ describe("message-agents in the coordinator", () => {
     conversationKey?: string;
     turns?: Map<string, number>;
     resumeParent?: SubagentCoordinatorDependencies["resumeParent"];
+    session?: Record<string, unknown>;
   }): Promise<ParentRun> {
     const turns = options.turns ?? new Map<string, number>();
     const { SubagentCoordinator } = await import("../src/harness/subagents.ts");
@@ -2366,6 +2368,7 @@ describe("message-agents in the coordinator", () => {
         releaseMessageTurn: async (): Promise<void> => {
           turns.set("lineage", (turns.get("lineage") ?? 1) - 1);
         },
+        ...options.session,
       }),
       { subagent: { enabled: true, mode: "persistent" } },
       Date.now() + 60_000,
@@ -3167,6 +3170,7 @@ describe("message-agents in the coordinator", () => {
 
   describe("a message to a live child", () => {
     interface ChildTurn {
+      session: Session;
       prompt: string;
       options: AgentLoopOptions;
       answer(text: string): void;
@@ -3237,7 +3241,7 @@ describe("message-agents in the coordinator", () => {
       }
       spyOn(harness, "runAgentLoop").mockImplementation(
         async (
-          _session,
+          session,
           turnContext,
           _config,
           reply,
@@ -3254,6 +3258,7 @@ describe("message-agents in the coordinator", () => {
             },
           );
           runtimeState.turns.push({
+            session: session,
             prompt: messageText(turnContext.messages[0] as UserModelMessage),
             options: options ?? {},
             answer: (text: string): void => end(text),
@@ -3329,6 +3334,54 @@ describe("message-agents in the coordinator", () => {
       ]);
       expect(run.coordinator["waitDeadlines"].size).toBe(0);
       expect(run.coordinator.pendingCount).toBe(1);
+    });
+
+    it("stops a child trusting who started it once a run its launcher's hooks would not trust messages it", async (): Promise<void> => {
+      const ann = [{ kind: "user" as const, id: "U1", channel: "slack" }];
+      const trusted = (eventId: string, startedBy: typeof ann | undefined) => ({
+        eventId: eventId,
+        principal: {
+          kind: "agent",
+          accountId: "account_1",
+          agentId: "agent_parent",
+          chain: ann,
+        },
+        startedBy: startedBy,
+      });
+      const launcher = await parentRun({ session: trusted(PARENT_EVENT, ann) });
+      // A later run of the same conversation, steered by someone else meanwhile.
+      const steered = await parentRun({
+        eventId: `${PARENT_EVENT}:later`,
+        session: trusted(`${PARENT_EVENT}:later`, undefined),
+      });
+      const runtimeState = childRuntime([
+        launcher.coordinator,
+        steered.coordinator,
+      ]);
+      const child = await liveChild(launcher, runtimeState);
+      const childSession = runtimeState.turns[0]!.session;
+      const watch = runtimeState.turns[0]!.options.subagentWatch!;
+      const childChain: PrincipalLink[] = [
+        ...ann,
+        { kind: "agent", agentId: "agent_parent" },
+      ];
+      expect(childSession.startedBy).toEqual(childChain);
+
+      await launcher.coordinator.messageChild(child.address, message());
+      await watch.takeParentMessages();
+      expect(childSession.startedBy).toEqual(childChain);
+
+      await steered.coordinator.messageChild(child.address, message());
+      await watch.takeParentMessages();
+      expect(childSession.startedBy).toBeUndefined();
+      // The ledger keeps the chain it started with.
+      expect(childSession.principal?.chain).toEqual(childChain);
+
+      // A turn that a message from the steered run starts is untrusted from its first step.
+      await steered.coordinator.messageChild(child.address, message());
+      runtimeState.turns[0]?.answer("first");
+      await until((): boolean => runtimeState.turns.length === 2);
+      expect(runtimeState.turns[1]?.session.startedBy).toBeUndefined();
     });
 
     it("tells a later parent run that a child an earlier run left running replies later", async (): Promise<void> => {

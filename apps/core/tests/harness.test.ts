@@ -695,8 +695,8 @@ describe("runAgentLoop", () => {
         persistModelMessages: async () => [],
         stepBoundary: stepBoundary,
         appendIngressEvents: appendIngressEvents,
-        steeredBy: (chain: unknown): PrincipalLink[] => {
-          steeredBy.push(chain);
+        steeredBy: (steer: { principalChain?: unknown }): PrincipalLink[] => {
+          steeredBy.push(steer.principalChain);
 
           return sender;
         },

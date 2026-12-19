@@ -698,7 +698,12 @@ export async function continueAfterAsyncToolSettlement(
       ...(settled.error ? { error: settled.error } : {}),
     }),
     requestedMode: question ? "steer" : "followup",
-    startedBy: answerer ? answerer.chain : settled.principalChain,
+    // A question resumed without its answer's request (a recovery sweep) no longer knows who.
+    startedBy: answerer
+      ? answerer.chain
+      : question
+        ? undefined
+        : settled.principalChain,
   });
 }
 
@@ -2131,8 +2136,13 @@ async function runChannelTurns(
         channelActions: event.channelFactory?.(source) ?? event.channel,
         principal: runPrincipal(
           event,
-          channelPrincipalChain(identity, event.channelName),
+          next.principalChain ??
+            channelPrincipalChain(identity, event.channelName),
         ),
+        // A resume or an older envelope may name no sender: its hooks trust nobody then.
+        ...(next.startedByUnknown || !next.principalChain
+          ? { startedByUnknown: true }
+          : {}),
       });
       hooks.setStartedBy(session.startedBy);
       incoming = next.events as ConversationIngressEvent[];
@@ -2338,16 +2348,23 @@ function directSession(event: DirectInboundEvent): Session {
     trigger: event.cronRun ? "cron" : undefined,
     schedule: event.schedule,
     principal: runPrincipal(event, directPrincipalChain(event)),
-    ...(event.startedByUnknown ? { startedByUnknown: true } : {}),
+    // Hooks trust only a chain the request or its envelope named, never a reply target's sender.
+    ...(event.startedByUnknown || (!event.principalChain && !event.cronRun)
+      ? { startedByUnknown: true }
+      : {}),
     userCredential: event.userCredential,
   });
 }
 
-// Stored on the envelope, so a queued, promoted or steered turn keeps who sent it.
+// Stored on the envelope, so a queued, promoted or steered turn keeps who sent it. Never the
+// reply target's sender: that says where to answer, not who asked.
 function senderFields(
   event: DirectInboundEvent,
 ): Pick<IngressCandidate, "principalChain" | "startedByUnknown"> {
-  const chain = directPrincipalChain(event);
+  const chain = directPrincipalChain({
+    principalChain: event.principalChain,
+    cronRun: event.cronRun,
+  });
 
   return {
     ...(chain ? { principalChain: chain } : {}),

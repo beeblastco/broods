@@ -1053,7 +1053,7 @@ export async function runAgentLoop(
       let stepMessages = messages;
       if (steering) {
         // Anyone but the run's requester steering it ends hooks' trust in who drives it.
-        hooks.setStartedBy(session.steeredBy(steering.principalChain));
+        hooks.setStartedBy(session.steeredBy(steering));
         const steeringEvents = steering.events as ConversationIngressEvent[];
         const steeringSystem =
           await session.appendIngressEvents(steeringEvents);
@@ -1076,6 +1076,8 @@ export async function runAgentLoop(
       const parentMessages =
         (await options.subagentWatch?.takeParentMessages()) ?? [];
       if (parentMessages.length > 0) {
+        // Read like steers: a parent its launcher would not trust ends the child's trust.
+        hooks.setStartedBy(session.startedBy);
         stepMessages = [
           ...stepMessages,
           ...stripEnvelopeFieldsFromMessages(parentMessages),
@@ -2120,7 +2122,7 @@ async function applyHarnessSteeringBeforeTurn(
       break;
     }
     // Anyone but the run's requester steering it ends hooks' trust in who drives it.
-    hooks.setStartedBy(session.steeredBy(steering.principalChain));
+    hooks.setStartedBy(session.steeredBy(steering));
     const events = steering.events as ConversationIngressEvent[];
     const ephemeralSystem = await session.appendIngressEvents(events);
     turnContext.ephemeralSystem.push(...ephemeralSystem);

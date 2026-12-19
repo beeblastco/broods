@@ -24,23 +24,30 @@ describe("principal chain", () => {
 
     // A new display name is still the same person.
     expect(
-      session.steeredBy([
-        { kind: "user", id: "U1", name: "Annie", channel: "slack" },
-      ]),
+      session.steeredBy({
+        principalChain: [
+          { kind: "user", id: "U1", name: "Annie", channel: "slack" },
+        ],
+      }),
     ).toEqual(ann);
     expect(
-      session.steeredBy([{ kind: "user", id: "U1", channel: "telegram" }]),
+      session.steeredBy({
+        principalChain: [{ kind: "user", id: "U1", channel: "telegram" }],
+      }),
     ).toBeUndefined();
-    expect(session.steeredBy(ann)).toBeUndefined();
+    expect(session.steeredBy({ principalChain: ann })).toBeUndefined();
     expect(session.startedBy).toBeUndefined();
     expect(session.principal?.chain).toEqual(ann);
 
-    const unknownSteer = new Session({
-      eventId: "event-2",
-      conversationKey: "acct:acct_1:agent:agent_1:slack:c1",
-      principal: runPrincipal(RUN, ann),
-    });
-    expect(unknownSteer.steeredBy(undefined)).toBeUndefined();
+    // A steer naming nobody, or marked unknown even with the same person, ends trust too.
+    for (const steer of [{}, { principalChain: ann, startedByUnknown: true }]) {
+      const fresh = new Session({
+        eventId: "event-2",
+        conversationKey: "acct:acct_1:agent:agent_1:slack:c1",
+        principal: runPrincipal(RUN, ann),
+      });
+      expect(fresh.steeredBy(steer)).toBeUndefined();
+    }
   });
 
   it("names the channel sender on a channel turn, and no chain when the adapter gave none", () => {

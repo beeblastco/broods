@@ -324,7 +324,7 @@ export async function steerHarnessTurn(
     return;
   }
   // Anyone but the run's requester steering it ends hooks' trust in who drives it.
-  hooks.setStartedBy(session.steeredBy(steering.principalChain));
+  hooks.setStartedBy(session.steeredBy(steering));
   const events = steering.events as ConversationIngressEvent[];
   const text = events
     .flatMap((event): string[] =>
