@@ -184,7 +184,8 @@ private def upgradeMachineSocket (call : Json) : Prog Json := do
       [("accountId", accountId), ("authorization", authorization),
        ("expiresAt", field ticket "expiresAt"),
        ("stage", Json.mkObj
-         [("projectId", field ticket "projectId"), ("stageId", field ticket "stageId")])]
+         [("projectId", field ticket "projectId"), ("stageId", field ticket "stageId")])] ++
+      (if jsTrue (field ticket "admin") then [] else [("stageOnly", toJson true)])
     else []
   let upgraded ← Prog.effect "server.upgrade"
     [request, Json.mkObj [("data", Json.mkObj data)]]

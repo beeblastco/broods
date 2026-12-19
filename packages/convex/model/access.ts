@@ -11,6 +11,7 @@ import {
   DASHBOARD_POLICY_ACTIONS,
   type rolePrincipalValidator,
   type DashboardPolicyAction,
+  type PolicyCondition,
   type PolicyDocument,
   type PolicyEffect,
   type PolicyRule,
@@ -348,7 +349,11 @@ function denyReaches(
 ): boolean {
   if (scope === null) return true;
   if (!scopeHolds(policy, scope)) return false;
-  if ((rule.conditions ?? []).length > 0) return true;
+  // A condition on anything but the project or stage has no value here, so it reaches.
+  const conditions = rule.conditions ?? [];
+  if (conditions.length > 0) {
+    return !conditions.every(isScopeCondition) || ruleApplies(rule, scope);
+  }
   const ids = rule.resources?.resourceIds;
 
   return (
@@ -356,6 +361,13 @@ function denyReaches(
     ids.includes("*") ||
     resource.id === undefined ||
     ids.includes(resource.id)
+  );
+}
+
+function isScopeCondition(condition: PolicyCondition): boolean {
+  return (
+    condition.operator === "equals" &&
+    (condition.attribute === "project.id" || condition.attribute === "stage.id")
   );
 }
 

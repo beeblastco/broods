@@ -342,6 +342,15 @@ describe("a custom-role member's CLI login", () => {
     expect(writer?.sandboxWrite).toBe(true);
     expect(writer?.admin).toBeUndefined();
 
+    // A deny conditioned on another stage leaves this one alone; on this stage it refuses.
+    const stageId = await t.run(
+      async (ctx) => (await ctx.db.query("stages").first())!._id,
+    );
+    await addPolicy(t, onStage(deny(["runs:read"]), "stage_elsewhere"), "org");
+    expect((await session(MEMBER)).status).toBe(200);
+    await addPolicy(t, onStage(deny(["runs:write"]), stageId), "org");
+    expect((await ticket(await session(MEMBER)))?.readOnly).toBe(true);
+
     // A stage-wide grant ignores allows and denies naming one resource, so any deny refuses.
     await addPolicy(t, deny(["sandboxes:write"], ["sbx_secret"]), "org");
     expect((await ticket(await session(MEMBER)))?.sandboxWrite).toBeUndefined();
@@ -543,6 +552,16 @@ describe("a custom-role member's CLI login", () => {
       effect: "deny",
       actions: actions,
       ...(resourceIds ? { resources: { resourceIds: resourceIds } } : {}),
+    };
+  }
+
+  function onStage(rule: PolicyRule, stageId: string): PolicyRule {
+    return {
+      ...rule,
+      id: `${rule.id}-${stageId}`,
+      conditions: [
+        { attribute: "stage.id", operator: "equals", value: stageId },
+      ],
     };
   }
 

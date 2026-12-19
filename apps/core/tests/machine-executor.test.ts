@@ -496,7 +496,11 @@ describe("a stage ticket", () => {
     else process.env.STAGE_TICKET_SECRET = previousSecret;
   });
 
-  const ticket = (stageId: string, sandboxWrite: boolean): Promise<string> =>
+  const ticket = (
+    stageId: string,
+    sandboxWrite: boolean,
+    admin = false,
+  ): Promise<string> =>
     sealStageSessionTicket(
       {
         accountId: MACHINE_ACCOUNT_ID,
@@ -506,6 +510,7 @@ describe("a stage ticket", () => {
         stageId: stageId,
         stageSlug: stageId === "stage_dev" ? "development" : "production",
         ...(sandboxWrite ? { sandboxWrite: true as const } : {}),
+        ...(admin ? { admin: true as const } : {}),
         expiresAt: Date.now() + 60_000,
       },
       "stage-secret",
@@ -565,12 +570,22 @@ describe("a stage ticket", () => {
     ).toEqual([]);
   });
 
-  test("from broods login still claims an account-level record", async () => {
+  test("from an owner or admin's broods login still claims an account-level record", async () => {
     const daemon = await connectDaemon(core(), "my-mac", () => {}, {
-      token: await ticket("stage_dev", true),
+      token: await ticket("stage_dev", true, true),
     });
 
     expect(daemon.ready.sandboxId).toBe(MACHINE_SANDBOX_ID);
+  });
+
+  test("from a member's broods login never claims an account-level record", async () => {
+    const socket = openSocket(core(), await ticket("stage_dev", true));
+    socket.onopen = (): void =>
+      socket.send(JSON.stringify({ type: "hello", sandbox: "my-mac" }));
+
+    expect((await closeOf(socket)).code).toBe(
+      MACHINE_CLOSE.unknownSandbox.code,
+    );
   });
 });
 
