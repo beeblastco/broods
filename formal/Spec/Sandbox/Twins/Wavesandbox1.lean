@@ -1320,6 +1320,8 @@ private def sandboxControlPlane (call : Json) : Prog Json := do
     [Json.mkObj ([("provider", get config "provider")] ++ present "size" (get config "size") ++
       present "options" (get config "options"))]
   let own ← Prog.effect "runsOnOwnCredentials" [config]
+  let ingressPorts := (items (get config "services")).filterMap fun service =>
+    if truthy (get service "ingress") && truthy (get service "port") then some (get service "port") else none
   return Json.mkObj
     ([("accountId", Twin.callArg call 0)] ++ whenTruthy "projectId" (get record "projectId") ++
      whenTruthy "stageId" (get record "stageId") ++
@@ -1331,7 +1333,8 @@ private def sandboxControlPlane (call : Json) : Prog Json := do
      (if truthy own then [("ownCredentials", toJson true)] else []) ++
      [("idleTimeoutSeconds", idle)] ++
      (if get (get config "lifecycle") "onTimeout" == .str "terminate" then
-       [("releaseAfterIdleSeconds", idle)] else []))
+       [("releaseAfterIdleSeconds", idle)] else []) ++
+     (if ingressPorts.isEmpty then [] else [("ingressPorts", Json.arr ingressPorts.toArray)]))
 
 /-- `sandboxesNote`. `choice === context.sandboxes[0]` is compared by value. -/
 private def sandboxesNote (call : Json) : Prog Json := do
@@ -1406,7 +1409,7 @@ private def upsertSandboxInstance (call : Json) : Prog Json := do
       ("specs", if nullish specs then get plane "specs" else specs)] ++
      (if missing specs then [] else [("specsVerified", toJson true)]) ++
      fromPlane "sandboxConfigId" ++ fromPlane "snapshotId" ++ fromPlane "egress" ++
-     fromPlane "permissionMode" ++ fromPlane "ownCredentials" ++ fromPlane "idleTimeoutSeconds" ++
+     fromPlane "permissionMode" ++ fromPlane "ownCredentials" ++ fromPlane "idleTimeoutSeconds" ++ fromPlane "ingressPorts" ++
      fromMeta "traceId" "lastUsedTraceId" ++ fromMeta "traceId" "createdByTraceId" ++
      fromMeta "taskId" "lastUsedTaskId" ++ fromMeta "taskId" "createdByTaskId" ++
      fromMeta "agentId" "agentId" ++ fromMeta "conversationKey" "conversationKey" ++

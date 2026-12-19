@@ -497,7 +497,9 @@ private def lifecycleScript (call : Json) : Prog Json := do
   let workDir := str (Twin.callArg call 0)
   let onCreate := (items (Twin.callArg call 1)).map str
   let onResume := (items (Twin.callArg call 2)).map str
-  if onCreate.isEmpty && onResume.isEmpty then return Twin.undefinedJson
+  let services := Twin.callArg call 3
+  let list := field services "list"
+  if onCreate.isEmpty && onResume.isEmpty && (items list).isEmpty then return Twin.undefinedJson
   let marker ← Prog.effect "shellQuote" [toJson (workDir ++ "/.fp-setup-done")]
   let lock ← Prog.effect "shellQuote" [toJson (workDir ++ "/.fp-setup-lock")]
   let mkdir ← Prog.effect "shellQuote" [toJson workDir]
@@ -510,7 +512,10 @@ private def lifecycleScript (call : Json) : Prog Json := do
         "    if [ \"$__waited\" -ge 600 ]; then break; fi", "    sleep 1", "    __waited=$((__waited + 1))",
         "  done", s!"  trap 'rmdir {lock} 2>/dev/null' EXIT", s!"  if [ ! -f {marker} ]; then"] ++
       onCreate ++ [s!"    touch {marker}", "  fi", s!"  rmdir {lock} 2>/dev/null || true", "  trap - EXIT", "fi"]) ++ onResume
-  return toJson (String.intercalate "\n" commands)
+  let supervise ← if (items list).isEmpty then pure [] else do
+      let script ← Prog.effect "ensureServicesScript" [field services "dir", list]
+      pure ["(\nset +e\n" ++ str script ++ "\n)"]
+  return toJson (String.intercalate "\n" (commands ++ supervise))
 
 private def e2bBackgroundCommand (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
@@ -703,6 +708,8 @@ private def statusScript (call : Json) : Prog Json := do
   let boot ← quoteVia "shellQuote" bootIdFile
   let pid1 ← f "pid"
   let pid2 ← f "pid"
+  let exit3 ← f "exit"
+  let exit4 ← f "exit"
   let pid3 ← f "pid"
   return toJson (String.intercalate "\n" [
     "if [ -f " ++ exit1 ++ " ]; then echo \"done $(cat " ++ exit2 ++ ")\";",
@@ -711,6 +718,7 @@ private def statusScript (call : Json) : Prog Json := do
     "  current=$(cat " ++ boot ++ " 2>/dev/null);",
     "  if [ -n \"$current\" ] && [ -n \"$stored\" ] && [ \"$stored\" != \"$current\" ]; then echo \"done 137\";",
     "  elif [ -f " ++ pid1 ++ " ] && kill -0 \"$(cat " ++ pid2 ++ ")\" 2>/dev/null; then echo running;",
+    "  elif [ -f " ++ exit3 ++ " ]; then echo \"done $(cat " ++ exit4 ++ ")\";",
     "  elif [ -f " ++ pid3 ++ " ]; then echo \"done 137\";",
     "  else echo running; fi;",
     "else echo unknown; fi"])
@@ -740,30 +748,56 @@ private def launchScript (call : Json) : Prog Json := do
   let options := Twin.callArg call 4
   let _ ← Prog.effect "assertSafeJobId" [Twin.callArg call 1]
   let f := fun ext => quoteVia "q" (dir ++ "/" ++ id ++ "." ++ ext)
+  let stdin := truthy (field options "stdin")
   let pid ← f "pid"
   let work ← quoteVia "q" (str (Twin.callArg call 2))
+  let feeder ← if stdin then do
+      let eof ← f "eof"
+      let size ← f "stdin"
+      let tail ← f "stdin"
+      let fifo ← f "fifo"
+      let tailPid ← f "tail"
+      pure [s!"( o=0; while :; do e=; [ -f {eof} ] && e=1; s=$(($(wc -c < {size}))); if [ \"$s\" -gt \"$o\" ]; then tail -c +$((o + 1)) {tail} | head -c $((s - o)) || exit; o=$s; elif [ -n \"$e\" ]; then exit 0; else sleep 0.1; fi; done ) > {fifo} &",
+        s!"echo $! > {tailPid}"]
+    else pure []
+  let input ← if stdin then do
+      let fifo ← f "fifo"
+      pure ("< " ++ fifo ++ " ")
+    else pure ""
   let log ← f "log"
+  let kill ← if stdin then do
+      let tailPid ← f "tail"
+      pure [s!"kill \"$(cat {tailPid})\" 2>/dev/null"]
+    else pure []
+  let exitTmp1 ← f "exit.tmp"
+  let exitTmp2 ← f "exit.tmp"
   let exit ← f "exit"
   let callback ← if truthy (field options "callback") then do
       let snippet ← Prog.effect "callbackSnippet" [field options "callback", toJson (dir ++ "/" ++ id ++ ".log")]
       pure [str snippet]
     else pure []
   let running ← f "running"
-  let wrapper := String.intercalate "\n" (["echo $$ > " ++ pid, "cd " ++ work,
-    "{\n" ++ str (Twin.callArg call 3) ++ "\n} > " ++ log ++ " 2>&1", "__rc=$?",
-    "echo $__rc > " ++ exit] ++ callback ++ ["rm -f " ++ running])
+  let wrapper := String.intercalate "\n" (["echo $$ > " ++ pid, "cd " ++ work] ++ feeder ++
+    ["(\n" ++ str (Twin.callArg call 3) ++ "\n) " ++ input ++ "> " ++ log ++ " 2>&1", "__rc=$?"] ++ kill ++
+    [s!"echo $__rc > {exitTmp1} && mv -f {exitTmp2} {exit}"] ++ callback ++ ["rm -f " ++ running])
   let max := (field options "maxConcurrentJobs").compress
   let mkdir ← quoteVia "q" dir
   let ls ← quoteVia "q" dir
+  let fifoSetup ← if stdin then do
+      let stdinFile ← f "stdin"
+      let fifo ← f "fifo"
+      pure [s!": > {stdinFile} && mkfifo {fifo} || exit 1"]
+    else pure []
   let boot ← quoteVia "q" bootIdFile
   let running1 ← f "running"
   let running2 ← f "running"
   let encoded ← quoteVia "q" (Tools.toBase64 wrapper)
-  return toJson (String.intercalate "\n" ["mkdir -p " ++ mkdir,
+  return toJson (String.intercalate "\n" (["mkdir -p " ++ mkdir,
     "__running=$(ls " ++ ls ++ "/*.running 2>/dev/null | wc -l)",
-    "if [ \"$__running\" -ge " ++ max ++ " ]; then echo \"background job limit reached (" ++ max ++ " concurrent)\" >&2; exit 1; fi",
+    "if [ \"$__running\" -ge " ++ max ++ " ]; then echo \"background job limit reached (" ++ max ++ " concurrent)\" >&2; exit 1; fi"] ++
+    fifoSetup ++ [
     "cat " ++ boot ++ " > " ++ running1 ++ " 2>/dev/null || : > " ++ running2,
-    "setsid bash -c \"$(printf %s " ++ encoded ++ " | base64 -d)\" < /dev/null > /dev/null 2>&1 &"])
+    "setsid bash -c \"$(printf %s " ++ encoded ++ " | base64 -d)\" < /dev/null > /dev/null 2>&1 &"]))
 
 private def readS3Body (call : Json) : Prog Json := do
   let key := Twin.callArg call 1

@@ -744,6 +744,7 @@ private def routers : List Json :=
      rule "/v1/webhooks/.*[^/]" ["GET"]] true,
    router "webhooks" "core" "none" [rule "/v1/webhooks/.*[^/]"],
    router "media" "core" "none" [rule "/v1/media/.*[^/]" ["GET", "HEAD"], rule "/v1/mcp-connections/callback" ["GET"]] true,
+   router "ports" "core" "http" [rule s!"/v1/ports/{segment}/{segment}(?:/.*)?"],
    router "core" "core" "http"
     [rule "/v1(?:/.*)?", rule "/mcp", rule "/\\.well-known/oauth-protected-resource(?:/mcp)?"]]
 
@@ -929,10 +930,14 @@ private def lifecycleHandler (action context : Json) : String × List Json :=
   | _ => ("terminateSandbox", [context])
 
 /-- `handleSandboxLifecycleRoute`: POST only; the verb's handler runs on the context
-`sandboxLifecycleContext` builds, or the refusal it answers is the response. -/
+`sandboxLifecycleContext` builds, or the refusal it answers is the response. `services` is a GET read
+`readSandboxServices` answers. -/
 private def handleSandboxLifecycleRoute (call : Json) : Prog Json := do
   let auth := Twin.callArg call 0
   let method := Twin.callArg call 1
+  if Twin.callArg call 3 == .str "services" then
+    return ← Prog.effect "readSandboxServices"
+      [auth, method, Twin.callArg call 2, Twin.callArg call 4]
   if method != .str "POST" then
     let _ ← Prog.effect "requireRouteAccount" [auth]
     return ← Prog.effect "methodNotAllowed" [toJson ["POST"]]
@@ -946,7 +951,7 @@ private def handleSandboxLifecycleRoute (call : Json) : Prog Json := do
 
 private def lifecycleActions : List String :=
   ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal", "stop", "start",
-   "fork", "timeout", "network"]
+   "fork", "timeout", "network", "services"]
 
 private def accountRoutes (request auth : Json) (method rawPath : String) : Prog Json := do
   let mcp ← Prog.effect "handleMcpServiceRoute" [auth, .str method, .str rawPath, request]
@@ -1436,6 +1441,6 @@ def twins : List Spec.Twin :=
    plain (edge ++ "headersMiddleware") headersMiddleware,
    plain (edge ++ "middlewareName") (fun a => .str ("broods-edge-" ++ text (Twin.arg a 0))),
    plain (edge ++ "observability") (fun a => if truth (field (Twin.arg a 0) "secretPath") then obj [("observability", obj [("accessLogs", .bool false)])] else obj []),
-   plain (edge ++ "priority") (fun a => match Twin.arg a 0 with | .num n => .num (numAdd (natNum 1008) ⟨-n.mantissa, n.exponent⟩) | _ => .null),
+   plain (edge ++ "priority") (fun a => match Twin.arg a 0 with | .num n => .num (numAdd (natNum (1000 + routers.length)) ⟨-n.mantissa, n.exponent⟩) | _ => .null),
    plain (principal ++ "delegatedChain") delegatedChain]
 end Spec.Access.Waveaccess2

@@ -125,6 +125,8 @@ private def sandboxSection (context agentConfig sandboxContext : Json) (hasBackg
       tools ← assignFrom tools "memoryDeleteTool" [fsContext]
   if ← someEffect "workspaceCheckpointTool" (get · "config") (items workspaces) then
     tools ← assignFrom tools "workspaceCheckpointToolSet" [workspaces]
+  if !(items (← Prog.effect "searchableWorkspaces" [workspaces])).isEmpty then
+    tools ← assignFrom tools "workspaceSearchToolSet" [workspaces]
   let githubApp := get (get agentConfig "channels") "github"
   if truthy (get tools "bash") && truthy (get githubApp "appId") && truthy (get githubApp "privateKey")
       && truthy session then
@@ -254,8 +256,51 @@ def createTools (call : Json) : Prog Json := do
   let _ ← Prog.effect "withholdTools" [finished, denyTools, standIns, sandboxTools]
   return withheld finished denyTools
 
+/-- `searchableWorkspaces`: workspaces with `config.search` on the shared disk (no `/` in the
+namespace, which an isolated attach has). -/
+private def searchableWorkspaces (call : Json) : Prog Json := do
+  let mut kept : List Json := []
+  for workspace in items (Twin.callArg call 0) do
+    let on ← Prog.effect "workspaceSearchTool" [get workspace "config"]
+    let namespace_ := (get workspace "namespace").getStr?.toOption.getD ""
+    if isTrue on && !namespace_.contains '/' then kept := kept ++ [workspace]
+  return Json.arr kept.toArray
+
+/-- `MAX_SEARCH_RESULTS`, packages/convex/model/workspaceSearch.ts. -/
+private def maxSearchResults : Nat := 100
+
+/-- `inputSchema` of `workspace_search`: `mode` only when a workspace indexes vectors. -/
+private def searchInputSchema (call : Json) : Prog Json := do
+  let workspaces := items (Twin.callArg call 0)
+  let workspaceProp ← Prog.effect "workspaceParamSchema" [Twin.callArg call 0]
+  let vectors := workspaces.any fun workspace => isTrue (get (get (get workspace "config") "search") "vectors")
+  let properties := Json.mkObj
+    ([("query", Json.mkObj [("type", toJson "string"), ("minLength", toJson (1 : Nat)), ("maxLength", toJson (500 : Nat))])] ++
+     (if vectors then [("mode", Json.mkObj [("type", toJson "string"), ("enum", toJson ["text", "vector"])])] else []) ++
+     [("folder", Json.mkObj [("type", toJson "string"), ("description", toJson "Only matches under this folder.")]),
+      ("limit", Json.mkObj [("type", toJson "integer"), ("minimum", toJson (1 : Nat)), ("maximum", toJson maxSearchResults)])] ++
+     (if truthy workspaceProp then [("workspace", workspaceProp)] else []))
+  return Json.mkObj
+    [("type", toJson "object"), ("properties", properties), ("required", toJson ["query"]),
+     ("additionalProperties", toJson false)]
+
+/-- `workspaceSearchToolSet`: one `workspace_search` tool over the searchable workspaces. -/
+private def workspaceSearchToolSet (call : Json) : Prog Json := do
+  let offered ← Prog.effect "searchableWorkspaces" [Twin.callArg call 0]
+  let schema ← Prog.effect "inputSchema" [offered]
+  let input ← Prog.effect "jsonSchema" [schema]
+  let built ← Prog.effect "tool"
+    [Json.mkObj [("description", toJson "Searches the workspace's indexed folders and answers path:line matches, best first. mode text matches words; vector matches meaning."),
+      ("inputSchema", input), ("execute", Json.mkObj [("$fn", toJson "execute")])]]
+  return Json.mkObj [("workspace_search", built)]
+
 /-- This wave's twins. -/
 def twins : List Twin :=
-  [Twin.traced "apps/core/src/harness/tools/index.ts#createTools" createTools]
+  [Twin.traced "apps/core/src/harness/tools/index.ts#createTools" createTools,
+   Twin.traced "apps/core/src/harness/tools/workspace-search.tool.ts#searchableWorkspaces"
+     searchableWorkspaces,
+   Twin.traced "apps/core/src/harness/tools/workspace-search.tool.ts#inputSchema" searchInputSchema,
+   Twin.traced "apps/core/src/harness/tools/workspace-search.tool.ts#workspaceSearchToolSet"
+     workspaceSearchToolSet]
 
 end Spec.Sandbox.Waveroots9sandbox

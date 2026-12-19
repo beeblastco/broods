@@ -1,0 +1,3 @@
+kind	name	reason
+external	^createHash\("sha256"\) \.update\(JSON\.stringify\(\[service\.command, service\.cwd \?\? ""\]\)\) \.digest$	Node SHA-256 digest is trusted after the twin checks the update input and the hex encoding.
+external	^executor\.run$	A parameter: the sandbox provider readServices is handed runs the status script; the twin checks the request and parses the recorded answer.

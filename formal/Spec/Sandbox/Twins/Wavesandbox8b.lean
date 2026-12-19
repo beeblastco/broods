@@ -154,7 +154,8 @@ private def vercelKeepAlive (self sandbox : Json) (seconds : Int) : Prog Unit :=
 private def vercelLifecycle (config sandbox : Json) (key : String) : Prog Unit := do
   let onCreate := (field config "onCreate").getArr?.toOption.getD #[]
   let onResume := (field config "onResume").getArr?.toOption.getD #[]
-  if onCreate.isEmpty && onResume.isEmpty then return
+  let services ← Prog.effect "declaredServices" [config]
+  if onCreate.isEmpty && onResume.isEmpty && !truthy services then return
   let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ key
   let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ key
   let marker := jobsDir ++ "/.fp-lifecycle-created"
@@ -166,13 +167,17 @@ private def vercelLifecycle (config sandbox : Json) (key : String) : Prog Unit :
   let quotedCd ← quote workDir
   let quotedMarker ← quote marker
   let quotedTouch ← quote marker
+  let supervise ← if truthy services then do
+      let text ← Prog.effect "ensureServicesScript" [field services "dir", field services "list"]
+      pure ["(\nset +e\n" ++ string text ++ "\n)"]
+    else pure []
   let script := "\n".intercalate
     (["set -e", s!"mkdir -p {quotedWork} {quotedJobs}", s!"exec 9>{quotedLock}", "flock 9",
       s!"cd {quotedCd}", "{", s!"if [ ! -f {quotedMarker} ]; then"] ++
       (onCreate.toList.map fun command => "  " ++ string command) ++
       [s!"  touch {quotedTouch}", "else"] ++
       (onResume.toList.map fun command => "  " ++ string command) ++
-      ["fi", "} 9>&-"])
+      ["fi"] ++ supervise ++ ["} 9>&-"])
   let _ ← vercelShell config sandbox script (some "/") []
 
 /-- `#ensureMount`: a resumed session loses its FUSE mount; the token rides only this setup's env.

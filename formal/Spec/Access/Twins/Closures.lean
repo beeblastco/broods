@@ -74,6 +74,14 @@ def createRouteReturn (call : Json) : Prog Json := do
     let response ← Prog.effect "handlers.handleSandboxFilesRequest" [request]
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToSandboxProcesses" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleSandboxProcessRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToSandboxPorts" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleSandboxPortRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
   if (← Prog.effect "handlers.routesToGit" [toJson path]) == toJson true then
     let response ← Prog.effect "handlers.handleGitRequest" [request]
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]

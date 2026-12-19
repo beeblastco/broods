@@ -564,6 +564,8 @@ private def extraTwins : List Twin :=
      if value == toJson (0 : Nat) then toJson (9007199254740991 : Nat) else if undef value then Json.null else value),
    plain "apps/core/src/shared/domain/workspace-config.ts#workspaceGuidanceEnabled" (fun args =>
      toJson (field (field (field (Twin.arg args 0) "harness") "workspace") "enabled" != toJson false)),
+   plain "apps/core/src/shared/domain/workspace-config.ts#workspaceSearchTool" (fun args =>
+     toJson (!undef (field (Twin.arg args 0) "search"))),
    plain "apps/core/src/shared/domain/workspace-config.ts#workspaceMemoryHarnessEnabled" (fun args =>
      toJson (field (field (Twin.arg args 0) "storage") "provider" != toJson "disk" &&
        field (field (field (Twin.arg args 0) "harness") "memory") "enabled" != toJson false)),

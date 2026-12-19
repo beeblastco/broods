@@ -174,7 +174,8 @@ private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg : Json) (dir : String) : Prog Unit := do
-  let script ← Prog.effect "lifecycleScript" [jsStr dir, field cfg "onCreate", field cfg "onResume"]
+  let services ← Prog.effect "declaredServices" [cfg]
+  let script ← Prog.effect "lifecycleScript" [jsStr dir, field cfg "onCreate", field cfg "onResume", services]
   if !truthy script then return
   let result ← Prog.effect "sandbox.exec" [script]
   if field result "exit_code" != toJson (0 : Nat) then
@@ -394,10 +395,28 @@ private def checkReply (reply : Json) (wanted what : String) : Prog Unit := do
   if field reply "type" != jsStr wanted then
     let _ ← fail s!"machine sandbox answered {what} with {str (field reply "type")}"
 
+/-- `#ensureServices`: a machine starts any declared service that is down before each command. -/
+private def machineEnsureServices (cfg connection : Json) : Prog Unit := do
+  let services ← Prog.effect "declaredServices" [cfg]
+  if !truthy services then return
+  let id ← Prog.effect "crypto.randomUUID"
+  let code ← Prog.effect "ensureServicesScript" [field services "dir", field services "list"]
+  let cwd ← Prog.effect "configString" [field (field cfg "options") "cwd"]
+  let env ← Prog.effect "mergeSandboxEnv" [field cfg "envVars"]
+  let reply ← Prog.effect "sendFrame"
+    [connection, obj [("type", jsStr "exec"), ("id", id), ("code", code), ("cwd", cwd), ("env", env),
+      ("timeoutSeconds", toJson (30 : Nat)), ("outputLimitBytes", toJson (65536 : Nat))],
+     toJson (35000 : Nat)]
+  if field reply "type" != jsStr "result" || field reply "exitCode" != toJson (0 : Nat) then
+    let detail := if field reply "type" == jsStr "result" then str (field reply "stderr")
+      else str (field reply "type")
+    Prog.throwError "Error" s!"machine services did not start\n{detail}"
+
 private def machineExecutorRun (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
   let connection ← Prog.effect "connectedMachine" [cfg]
+  machineEnsureServices cfg connection
   -- Its own exec: a token in the command's env stays readable in /proc after `unset`.
   let mount : Option Json ← if truthy (field request "namespace") then do
       let attribution ← Prog.effect "mountAttribution" [cfg, request]
@@ -424,7 +443,9 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   let id ← Prog.effect "crypto.randomUUID"
   let cwd ← Prog.effect "configString" [field (field cfg "options") "cwd"]
   let env ← Prog.effect "mergeSandboxEnv"
-    [field cfg "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
+    [field cfg "envVars", (Json.mkObj
+      ((if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]) ++
+       (if truthy (field request "env") then [("requestEnv", field request "env")] else [])))]
   let seconds := field request "timeoutSeconds"
   let some whole := wholeNumber seconds | Prog.unsupported "a fractional timeout"
   let frame := obj

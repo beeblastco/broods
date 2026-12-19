@@ -45,6 +45,12 @@ where providerRetiredOptions (provider : String) : List (String × String) :=
   | "vercel" => [("image", bootHint), ("runtime", bootHint)]
   | _ => []
 
+/-- `SERVICE_SANDBOX_PROVIDERS`, in its `Set` order. -/
+def serviceProviders : List String := ["sandbox", "lambda", "daytona", "vercel", "machine"]
+
+/-- `MAX_SANDBOX_SERVICES`. -/
+def maxSandboxServices : Nat := 10
+
 def providerMaxIdle (provider : String) : Option Nat :=
   match provider with
   | "cloudflare" => some (6 * 60 * 60)
@@ -134,6 +140,25 @@ def checkHookList (path : String) (value : Option Json) : R Unit :=
       else fail s!"{path} must be a non-empty array of non-empty strings"
     | none => fail s!"{path} must be a non-empty array of non-empty strings"
 
+/-- The `services` entry of `SANDBOX_CONFIG_INPUT`: an array of objects, keys in shape order. -/
+def checkServicesShape (value : Option Json) : R Unit := do
+  match value with
+  | none => pure ()
+  | some list =>
+    match arrayOf list with
+    | none => fail "config.services must be an array"
+    | some items =>
+      for (service, index) in items.zipIdx do
+        let at_ := s!"config.services[{index}]"
+        if !isObj service then fail s!"{at_} must be an object"
+        for key in ["name", "command"] do
+          if !isNonEmptyString (get service key) then fail s!"{at_}.{key} must be a non-empty string"
+        match opt service "cwd" with
+        | none => pure ()
+        | some cwd => if !isNonEmptyString cwd then fail s!"{at_}.cwd must be a non-empty string"
+        checkPositive s!"{at_}.port" (opt service "port")
+        checkBool s!"{at_}.ingress" (opt service "ingress")
+
 /-- `SANDBOX_SIZE_NAMES`, smallest first. -/
 def sandboxSizeNames : List String :=
   ["tiny", "xsmall", "small", "medium", "large", "xlarge", "2xlarge", "4xlarge"]
@@ -167,6 +192,7 @@ def checkConfigShape (config : Json) : R Unit := do
     checkBounded "config.lifecycle.maxLifetimeSeconds" (30 * 24 * 60 * 60) (opt lifecycle "maxLifetimeSeconds")
   checkHookList "config.onCreate" (opt config "onCreate")
   checkHookList "config.onResume" (opt config "onResume")
+  checkServicesShape (opt config "services")
   match opt config "runtimes" with
   | none => pure ()
   | some list =>
@@ -271,6 +297,55 @@ def stripLifecycle (lifecycle : Json) : Json :=
   objOf [("idleTimeoutSeconds", opt lifecycle "idleTimeoutSeconds"),
     ("maxLifetimeSeconds", opt lifecycle "maxLifetimeSeconds")]
 
+/-- `SANDBOX_SERVICE_NAME`: `^[a-z0-9][a-z0-9-]{0,62}$`. -/
+def isServiceName (name : String) : Bool :=
+  let lowerOrDigit := fun (c : Char) => ('a' ≤ c && c ≤ 'z') || c.isDigit
+  match name.toList with
+  | [] => false
+  | first :: rest => lowerOrDigit first && rest.length ≤ 62 && rest.all fun c => lowerOrDigit c || c == '-'
+
+/-- `normalizeServices`, over services already past the schema. -/
+def normalizeServices (config : Json) (provider : String) : R (Option Json) := do
+  match opt config "services" with
+  | none => pure none
+  | some list =>
+    if !serviceProviders.contains provider then
+      fail s!"config.services is not supported by the {provider} provider; use one of {", ".intercalate serviceProviders}"
+    if get config "persistent" != .bool true && provider != "machine" then
+      fail "config.services requires config.persistent to be true"
+    let services := (arrayOf list).getD []
+    if services.length > maxSandboxServices then
+      fail s!"config.services takes at most {maxSandboxServices} services"
+    let mut names : List String := []
+    let mut ports : List Json := []
+    let mut out : List Json := []
+    for (service, index) in services.zipIdx do
+      let at_ := s!"config.services[{index}]"
+      let name := (strOf (get service "name")).getD ""
+      if !isServiceName name || names.contains name then
+        fail s!"{at_}.name must be unique, lowercase letters, digits and dashes, at most 63 characters"
+      names := names ++ [name]
+      let port := opt service "port"
+      match port with
+      | some (.num number) =>
+        if !numLe number (numOfInt 65535) then fail s!"{at_}.port must be at most 65535"
+      | _ => pure ()
+      let ingress := get service "ingress" == .bool true
+      if ingress then
+        match port with
+        | none => fail s!"{at_}.ingress requires {at_}.port"
+        | some value =>
+          if ports.contains value then fail s!"{at_}.port is already another service's ingress"
+          ports := ports ++ [value]
+      let cwd := (strOf (get service "cwd")).getD ""
+      out := out ++ [objOf
+        [("name", some (.str name)),
+         ("command", some (.str (jsTrim ((strOf (get service "command")).getD "")))),
+         ("cwd", if cwd.isEmpty then none else some (.str (jsTrim cwd))),
+         ("port", port),
+         ("ingress", if ingress then some (.bool true) else none)]]
+    pure (some (Json.arr out.toArray))
+
 /-- `normalizePersistentFields`. -/
 def normalizePersistentFields (config : Json) (provider : String) : R (List (String × Option Json)) := do
   let lifecycle := opt config "lifecycle"
@@ -293,7 +368,9 @@ def normalizePersistentFields (config : Json) (provider : String) : R (List (Str
   | _, _ => pure ()
   if provider == "e2b" && (onCreate.isSome || onResume.isSome) then
     fail "config.onCreate and config.onResume are not supported by the e2b provider; use an E2B template or run setup commands explicitly"
-  pure [("lifecycle", lifecycle.map stripLifecycle), ("onCreate", onCreate), ("onResume", onResume)]
+  let services ← normalizeServices config provider
+  pure [("lifecycle", lifecycle.map stripLifecycle), ("onCreate", onCreate), ("onResume", onResume),
+    ("services", services)]
 
 /-- `requireString`. -/
 def requireString (value : Json) (name : String) : R String :=

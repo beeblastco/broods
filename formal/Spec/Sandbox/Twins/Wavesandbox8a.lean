@@ -239,8 +239,9 @@ def acquireWithState (call request : Json) : Prog (Json × Bool) := do
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (call : Json) (dir : String) : Prog Unit := do
+  let services ← Prog.effect "declaredServices" [config call]
   let script ← Prog.effect "lifecycleScript"
-    [toJson dir, field (config call) "onCreate", field (config call) "onResume"]
+    [toJson dir, field (config call) "onCreate", field (config call) "onResume", services]
   if !truthy script then return ()
   let result ← Prog.effect "sandbox.exec" [script]
   if !same (field result "exit_code") (toJson (0 : Nat)) then

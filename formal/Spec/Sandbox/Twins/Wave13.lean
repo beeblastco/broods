@@ -308,6 +308,8 @@ private def cachedWarmupBudgetMs : Int := 1200
 private def retryMinDelayMs : Int := 150
 private def retryMaxDelayMs : Int := 750
 private def execGraceMs : Int := 15000
+/-- `SERVICES_POST_MS`. -/
+private def servicesPostMs : Int := 30000
 private def endpointTtlMs : Int := 180000
 private def authTtlMs : Int := 600000
 private def defaultWorkspaceRoot : String := "/mnt/workspaces"
@@ -648,15 +650,27 @@ private def refreshMountToken (cfg request id endpoint : Json) : M Unit := do
 private def runLifecycle (cfg id endpoint : Json) (workDir : String)
     (budgetMs : Int := warmupBudgetMs) : M Unit := do
   let script ← effect "lifecycleScript" [toJson workDir, field cfg "onCreate", field cfg "onResume"]
-  if isUndef script then return
-  let seconds := match field cfg "timeout" with
-    | .num _ => intOf (field cfg "timeout")
-    | _ => 120
-  let (stdout, stderr, code) ← shell cfg id endpoint (str script) seconds budgetMs undef (toJson workDir)
-  if code != Json.null && code != toJson (0 : Nat) then
-    let message := if truthy stderr then stderr else if truthy stdout then stdout
-      else toJson "MicroVM lifecycle hook failed"
-    return ← fail (str message)
+  if !isUndef script then
+    let seconds := match field cfg "timeout" with
+      | .num _ => intOf (field cfg "timeout")
+      | _ => 120
+    let (stdout, stderr, code) ← shell cfg id endpoint (str script) seconds budgetMs undef (toJson workDir)
+    if code != Json.null && code != toJson (0 : Nat) then
+      let message := if truthy stderr then stderr else if truthy stdout then stdout
+        else toJson "MicroVM lifecycle hook failed"
+      return ← fail (str message)
+  let services ← effect "declaredServices" [cfg]
+  if !truthy services then return
+  let _ ← whileWarming id budgetMs (do
+    let merged ← sandboxEnv cfg undef
+    let homeVars ← effect "homeEnv" [toJson workDir]
+    let list := (items (field services "list")).map fun service =>
+      ordered ([("name", field service "name"), ("command", field service "command")] ++
+        (if truthy (field service "cwd") then [("cwd", field service "cwd")] else []))
+    let body := ordered
+      [("dir", field services "dir"), ("work_dir", toJson workDir),
+       ("env", ordered (spreadAll [merged, homeVars])), ("services", Json.arr list.toArray)]
+    post id endpoint "/services" body servicesPostMs undef false fun _ _ => pure undef)
 
 /-- The VM a call acquired. -/
 structure Acquired where
