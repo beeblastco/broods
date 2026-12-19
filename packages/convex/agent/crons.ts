@@ -581,15 +581,9 @@ export const update = internalMutation({
   handler: async (ctx, args): Promise<CronResponse | null> => {
     const existing = await getOwnedByString(ctx, args.accountId, args.cronId);
     if (!existing) return null;
-    // Pausing stays open to everyone: it is how a misbehaving restricted schedule gets stopped.
     if (
-      existing.managedBy === "cli" &&
-      (existing.tools ||
-        existing.model ||
-        args.patch.tools ||
-        args.patch.model) &&
       args.managedBy !== "cli" &&
-      Object.keys(args.patch).some((key): boolean => key !== "status")
+      changesProjectOverride(existing, args.patch)
     )
       throw new ClientError(
         "Update this scheduled override in the project definition",
@@ -832,4 +826,16 @@ async function settleRun(
   }
 
   return null;
+}
+
+// Pausing stays open to everyone: it is how a misbehaving restricted schedule gets stopped.
+function changesProjectOverride(
+  existing: Doc<"crons">,
+  patch: Record<string, unknown>,
+): boolean {
+  return (
+    existing.managedBy === "cli" &&
+    !!(existing.tools || existing.model || patch.tools || patch.model) &&
+    Object.keys(patch).some((key): boolean => key !== "status")
+  );
 }
