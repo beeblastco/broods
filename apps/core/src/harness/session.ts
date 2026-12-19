@@ -27,7 +27,11 @@ import {
   type AgentConfig,
   type ChannelPartition,
 } from "../shared/domain/agent-config.ts";
-import type { Principal } from "../shared/domain/principal.ts";
+import {
+  sameChain,
+  type Principal,
+  type PrincipalLink,
+} from "../shared/domain/principal.ts";
 import { getHarnessPublicUrl } from "../shared/env.ts";
 import { S3ObjectTooLargeError } from "../shared/errors.ts";
 import {
@@ -303,6 +307,8 @@ export interface SessionOptions {
   schedule?: RunSchedule;
   persist?: boolean;
   principal?: Principal;
+  /** Hooks must not trust `principal.chain`: someone else steered the run that started this one. */
+  startedByUnknown?: boolean;
   /** A subagent mounts the folder of the user conversation that started it. */
   userConversationKey?: string | undefined;
   /** From the live request's user token only; never stored, so a rebuilt run has none. */
@@ -336,6 +342,8 @@ export class Session {
   holdsSensitiveContent: SensitiveContent | false;
   // A # field, so no JSON.stringify or log of the session carries it.
   readonly #userCredential: string | undefined;
+  // Set for good once a steer from anyone but the run's requester joins it.
+  #startedByUnknown: boolean;
   private readonly agentConfig: AgentConfig;
   private readonly persist: boolean;
   private messageSequence = 0;
@@ -382,6 +390,7 @@ export class Session {
     this.schedule = options.schedule;
     this.principal = options.principal;
     this.#userCredential = options.userCredential;
+    this.#startedByUnknown = options.startedByUnknown ?? false;
     this.persist = options.persist ?? true;
     this.holdsSensitiveContent = options.holdsSensitiveContent ?? false;
     this.userConversationKey =
@@ -391,8 +400,20 @@ export class Session {
         : undefined);
   }
 
+  /** Who hooks may trust started the run: absent when unknown or once someone else steered it. */
+  get startedBy(): PrincipalLink[] | undefined {
+    return this.#startedByUnknown ? undefined : this.principal?.chain;
+  }
+
   get userCredential(): string | undefined {
     return this.#userCredential;
+  }
+
+  /** Called per claimed steer; returns who later hooks may trust started the run. */
+  steeredBy(chain: PrincipalLink[] | undefined): PrincipalLink[] | undefined {
+    if (!sameChain(chain, this.principal?.chain)) this.#startedByUnknown = true;
+
+    return this.startedBy;
   }
 
   persistsHistory(): boolean {

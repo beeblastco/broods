@@ -189,6 +189,30 @@ describe("ingress admission payloads", () => {
     );
   });
 
+  it("stores who sent it and covers that in the digest", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    runtime.mutate = (async (_name: string, args: Record<string, unknown>) => {
+      calls.push(args);
+
+      return { outcome: "queued" };
+    }) as never;
+    const ann = [{ kind: "user" as const, id: "U1", channel: "mcp" }];
+
+    await acceptIngress({ ...candidate(), principalChain: ann });
+    await acceptIngress({
+      ...candidate(),
+      principalChain: ann,
+      startedByUnknown: true,
+    });
+    await acceptIngress(candidate());
+
+    const [sent, untrusted, unnamed] = calls;
+    expect(sent!.principalChain).toEqual(ann);
+    expect(untrusted!.startedByUnknown).toBe(true);
+    expect(sent!.payloadDigest).not.toBe(untrusted!.payloadDigest);
+    expect(sent!.payloadDigest).not.toBe(unnamed!.payloadDigest);
+  });
+
   it("keeps the digest stable when no overrides are supplied", async () => {
     const calls: Array<Record<string, unknown>> = [];
     runtime.mutate = (async (_name: string, args: Record<string, unknown>) => {
@@ -1093,6 +1117,25 @@ describe("channel senders", (): void => {
     expect(startedBy).toEqual([
       [{ kind: "user", id: "U1", channel: "slack" }],
       [{ kind: "user", id: "U2", channel: "slack" }],
+    ]);
+  });
+
+  it("stores a channel message's sender on its envelope", async (): Promise<void> => {
+    const admitted: Array<Record<string, unknown>> = [];
+    runtime.mutate = (async (
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<unknown> => {
+      if (name !== "acceptIngress") return null;
+      admitted.push(args);
+
+      return { outcome: "queued" };
+    }) as never;
+
+    await handleChannelRequest(aliceMessage());
+
+    expect(admitted[0]?.principalChain).toEqual([
+      { kind: "user", id: "U1", channel: "slack" },
     ]);
   });
 

@@ -170,6 +170,88 @@ describe("SubagentCoordinator", () => {
     }
   });
 
+  it("hands a child the parent's requester only while the parent's hooks still trust it", async (): Promise<void> => {
+    const chain = [
+      { kind: "user" as const, id: "user_01", channel: "mcp" },
+      { kind: "api" as const, keyKind: "account" as const },
+    ];
+    const rows: Array<Record<string, unknown>> = [];
+    const children: Session[] = [];
+    const run = async (startedBy: typeof chain | undefined): Promise<void> => {
+      const { SubagentCoordinator } =
+        await import("../src/harness/subagents.ts");
+      const coordinator = new SubagentCoordinator(
+        parentSession({
+          principal: {
+            kind: "agent",
+            accountId: "account_1",
+            agentId: "agent_parent",
+            chain: chain,
+          },
+          startedBy: startedBy,
+        }),
+        { subagent: { enabled: true } },
+        Date.now() + 1_000,
+      );
+      coordinator["createChildTurnContext"] = async (
+        _session: unknown,
+        _task: unknown,
+        incoming: ModelMessage[],
+      ): Promise<never> => ({ messages: incoming }) as never;
+      coordinator.attachHooks({
+        runMutation: async (): Promise<undefined> => undefined,
+      } as never);
+      await coordinator.dispatch([{ prompt: "research" }], []);
+      await coordinator.waitForIdle();
+    };
+    const created = spyOn(
+      asyncAgentResults,
+      "createPendingAsyncAgentResult",
+    ).mockImplementation(async (options): Promise<boolean> => {
+      rows.push(options as Record<string, unknown>);
+
+      return true;
+    });
+    const spies = [
+      created,
+      spyOn(asyncAgentResults, "recordAsyncAgentResult").mockResolvedValue(
+        undefined,
+      ),
+      spyOn(ingress, "acceptIngress").mockResolvedValue({
+        outcome: "owner",
+        ownerGeneration: 1,
+      }),
+      spyOn(Session.prototype, "settleIngress").mockResolvedValue(true),
+      spyOn(Session.prototype, "releaseConversationLease").mockResolvedValue(),
+      spyOn(Session.prototype, "persistModelMessages").mockResolvedValue([]),
+      spyOn(harness, "runAgentLoop").mockImplementation(
+        async (session): Promise<never> => {
+          children.push(session);
+          throw new Error("child stops here");
+        },
+      ),
+    ];
+    try {
+      await run(chain);
+      await run(undefined);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+
+    expect(rows.map((row) => row.subagent)).toMatchObject([
+      { parentPrincipalChain: chain },
+      expect.not.objectContaining({ parentPrincipalChain: expect.anything() }),
+    ]);
+    expect(children.map((child) => child.startedBy)).toEqual([
+      [...chain, { kind: "agent", agentId: "agent_parent" }],
+      undefined,
+    ]);
+    // The ledger still records the whole chain.
+    expect(children[1]?.principal?.chain).toEqual(
+      children[0]?.principal?.chain,
+    );
+  });
+
   it("pipes reasoning, text, tool, and structured output parts unchanged", async () => {
     const { pipeSubagentNatsStream } =
       await import("../src/harness/subagents.ts");

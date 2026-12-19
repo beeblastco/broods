@@ -1,3 +1,4 @@
+import type { PrincipalLink } from "../shared/domain/principal.ts";
 import type {
   Handback,
   HandbackMove,
@@ -42,6 +43,7 @@ export interface AsyncToolResultRecord {
   response?: JSONValue;
   error?: string;
   delivery?: AsyncToolDelivery;
+  principalChain?: PrincipalLink[];
   handback?: Handback;
   // The settle fails once the reservation stops naming this machine. Vercel reuses one id
   // across replacements, so the fence never trips there.
@@ -67,6 +69,8 @@ export function createDetachedAsyncToolResult(options: {
   toolCallId: string;
   input: unknown;
   delivery: AsyncToolDelivery;
+  // Who started the launching run: the resume this row causes keeps that requester.
+  principalChain?: PrincipalLink[] | undefined;
   completionToken?: string;
 }): Promise<boolean> {
   const { eventId, tag, ...row } = options;

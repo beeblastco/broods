@@ -20,10 +20,11 @@ import type { PendingQuestionInput } from "../src/harness/questions.ts";
 import { Session } from "../src/harness/session.ts";
 import { createTools } from "../src/harness/tools/index.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
+import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import { getStorage, resetStorageForTests } from "../src/shared/storage.ts";
 import { coreRequest } from "./helpers/http.ts";
 
-const { handleChannelRequest, handler } =
+const { continueAfterAsyncToolSettlement, handleChannelRequest, handler } =
   await import("../src/harness/handler.ts");
 const { dispatchInProcessWorker, drainInProcessWorkers, workerQueueFull } =
   await import("../src/harness/worker-queue.ts");
@@ -429,6 +430,92 @@ describe("streamed runs", (): void => {
       {},
     );
     expect(Object.keys(tools)).toEqual(["ask_questions"]);
+  });
+
+  it("runs a queued envelope as whoever sent it, trusting hooks no more than it was told", async (): Promise<void> => {
+    const sender: PrincipalLink[] = [
+      { kind: "user", id: "user_01", channel: "mcp" },
+      { kind: "api", keyKind: "account" },
+      { kind: "agent", agentId: "agent_0" },
+    ];
+    spyOn(ingress, "acceptIngress").mockResolvedValue({
+      outcome: "queued",
+      recovered: {
+        eventId: "acct:acct_1:agent:agent_1:queued",
+        events: [{ role: "user", content: "queued earlier" }],
+        delivery: {
+          kind: "async",
+          publicEventId: "queued",
+          publicConversationKey: "conversation-9",
+          statusUrl: "/v1/runs/run_queued",
+        },
+        requestedMode: "followup",
+        appliedMode: "followup",
+        appliedToEventId: "acct:acct_1:agent:agent_1:queued",
+        contributingEventIds: ["acct:acct_1:agent:agent_1:queued"],
+        ownerGeneration: 2,
+        configRef: {},
+        principalChain: sender,
+        startedByUnknown: true,
+      },
+    });
+
+    const response = await streamedRun(1);
+    await drainWorkerQueue();
+    await response.text();
+
+    const [session] = agentLoop.mock.calls[0]!;
+    expect(session.principal?.chain).toEqual(sender);
+    expect(session.startedBy).toBeUndefined();
+  });
+
+  it("tells a session message's run not to trust its sender once someone else steered the sending run", async (): Promise<void> => {
+    const response = await streamedRun(1);
+    await drainWorkerQueue();
+    await response.text();
+    const [session, , , , options] = agentLoop.mock.calls[0]!;
+    spyOn(ingress, "prepareSessionMessage").mockResolvedValue({
+      candidate: {
+        accountId: "acct_1",
+        agentId: "agent_1",
+        eventId: "acct:acct_1:agent:agent_1:message-1",
+        runId: "run_message_1",
+        conversationKey: "acct:acct_1:agent:agent_1:slack:C2",
+        events: [{ role: "user", content: "from the other run" }],
+        requestedMode: "followup",
+        idempotencyKey: "message-1",
+        configRef: { channel: { channelName: "slack" } },
+        delivery: { kind: "channel", channel: "slack" },
+      },
+      agentConfig: {},
+      publicEventId: "message-1",
+      publicConversationKey: "C2",
+    });
+    const admit = spyOn(ingress, "acceptIngress").mockResolvedValue({
+      outcome: "queued",
+    });
+
+    await options?.dispatchSessionMessage?.({
+      conversationKey: "C2",
+      message: "hi",
+    });
+    session.steeredBy([{ kind: "user", id: "U9", channel: "slack" }]);
+    await options?.dispatchSessionMessage?.({
+      conversationKey: "C2",
+      message: "hi",
+    });
+
+    // The spy also saw the sending run's own admission, first.
+    const [trusted, untrusted] = admit.mock.calls
+      .slice(-2)
+      .map(([candidate]) => candidate);
+    expect(trusted?.principalChain).toEqual([
+      ...session.principal!.chain!,
+      { kind: "agent", agentId: "agent_1" },
+    ]);
+    expect(trusted?.startedByUnknown).toBeUndefined();
+    expect(untrusted?.principalChain).toEqual(trusted?.principalChain);
+    expect(untrusted?.startedByUnknown).toBe(true);
   });
 
   it("starts nothing for a client that left while it waited", async (): Promise<void> => {
@@ -873,6 +960,83 @@ describe("streamed runs", (): void => {
     } finally {
       delete process.env.PUBLIC_BASE_URL;
     }
+  });
+
+  it("resumes an answer as whoever answered it, and other results as whoever launched them", async (): Promise<void> => {
+    const launcher: PrincipalLink[] = [
+      { kind: "user", id: "user_launch", channel: "mcp" },
+      { kind: "api", keyKind: "account" },
+    ];
+    const row = (
+      resultId: string,
+      toolName: string,
+      principalChain?: PrincipalLink[],
+    ): AsyncToolResultRecord => ({
+      resultId: resultId,
+      parentEventId: `acct:acct_1:agent:agent_1:api:conversation-1:async-bg:${resultId}`,
+      conversationKey: "acct:acct_1:agent:agent_1:api:conversation-1",
+      toolName: toolName,
+      toolCallId: `call_${resultId}`,
+      input: {
+        questions: [{ id: "q", header: "Q", question: "Which?", options: [] }],
+        blocking: false,
+        answerBy: new Date(Date.now() + 60_000).toISOString(),
+      },
+      status: "completed",
+      delivery: { kind: "async" },
+      ...(principalChain ? { principalChain: principalChain } : {}),
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+      expiresAt: Date.now() + 60_000,
+    });
+    spyOn(asyncToolResult, "getAsyncToolResult").mockImplementation(
+      async (resultId): Promise<AsyncToolResultRecord> => ({
+        ...row(resultId, "ask_questions", launcher),
+        status: "processing",
+      }),
+    );
+    spyOn(
+      asyncToolResult,
+      "settleAsyncToolResultFromCallback",
+    ).mockImplementation(async ({ resultId }): Promise<AsyncToolResultRecord> =>
+      row(resultId, "ask_questions", launcher),
+    );
+    spyOn(getStorage().agentDeployments, "getByAgentId").mockResolvedValue(
+      null,
+    );
+    spyOn(ingress, "getIngressStatusByEventId").mockResolvedValue(null);
+    const admit = spyOn(ingress, "acceptIngress").mockResolvedValue({
+      outcome: "queued",
+    });
+
+    await handler(
+      coreRequest(
+        "POST",
+        "/v1/runs",
+        { authorization: "Bearer service-secret", "x-account-id": "acct_1" },
+        {
+          agentId: "agent_1",
+          eventId: "answer-1",
+          conversationKey: "conversation-1",
+          answers: [{ statusId: "async_tool_a", answers: { q: ["yes"] } }],
+        },
+      ),
+    );
+    await continueAfterAsyncToolSettlement(
+      row("async_tool_bg", "bash", launcher),
+    );
+    await continueAfterAsyncToolSettlement(row("async_tool_old", "bash"));
+
+    const [answered, background, unknown] = admit.mock.calls.map(
+      ([candidate]) => candidate,
+    );
+    expect(answered?.principalChain).toEqual([
+      { kind: "api", keyKind: "account" },
+    ]);
+    expect(answered?.startedByUnknown).toBeUndefined();
+    expect(background?.principalChain).toEqual(launcher);
+    expect(unknown?.principalChain).toBeUndefined();
+    expect(unknown?.startedByUnknown).toBe(true);
   });
 
   it("gives back the per-minute run count of an answer request that resumed nothing", async (): Promise<void> => {

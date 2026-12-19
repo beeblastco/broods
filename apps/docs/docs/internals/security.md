@@ -270,16 +270,19 @@ flowchart LR
 
 Every run acts as one agent of one account. Core builds a `Principal` (`apps/core/src/shared/domain/principal.ts`), `{ kind: "agent", accountId, agentId, chain }`, where the chain records who asked, oldest first:
 
-| Run                                  | Chain                                                                    |
-| ------------------------------------ | ------------------------------------------------------------------------ |
-| Channel turn                         | `[{ kind: "user", id, name?, channel }]`                                 |
-| Direct API                           | `[{ kind: "api", keyKind: "account" \| "deployment" }]`                  |
-| Direct API with a user token         | `[{ kind: "user", id: userId }, { kind: "api", keyKind: "deployment" }]` |
-| Cron firing                          | `[{ kind: "api", keyKind: "cron" }]`                                     |
-| Subagent, or a session-messaging run | the parent's chain, then `{ kind: "agent", agentId: parent }`            |
-| Requester not known                  | no chain                                                                 |
+| Run                                  | Chain                                                                                       |
+| ------------------------------------ | ------------------------------------------------------------------------------------------- |
+| Channel turn                         | `[{ kind: "user", id, name?, channel }]`                                                    |
+| Direct API                           | `[{ kind: "api", keyKind: "account" \| "deployment" }]`                                     |
+| Direct API with a user token         | `[{ kind: "user", id: userId }, { kind: "api", keyKind: "deployment" }]`                    |
+| MCP server, signed in with OAuth     | `[{ kind: "user", id: workosUserId, channel: "mcp" }, { kind: "api", keyKind: "account" }]` |
+| Cron firing                          | `[{ kind: "api", keyKind: "cron" }]`                                                        |
+| Subagent, or a session-messaging run | the parent's chain, then `{ kind: "agent", agentId: parent }`                               |
+| Requester not known                  | no chain                                                                                    |
 
-Core never guesses a link: a rebuilt queued envelope, an async-tool continuation or a channel re-entry without a stored sender runs with no chain, since the hash-chained ledger could never correct a guess. The link shape is `principalLinkValidator` in `packages/convex/model/principal.ts`. The principal reaches:
+Core never guesses a link, since the hash-chained ledger could never correct a guess. Each ingress envelope stores its sender's chain until it settles, so a queued or steered turn keeps it. Async tool rows and a subagent's result row store the launching run's chain: a background result resumes as that requester, an answered question as whoever answered. A row with no stored chain resumes with none.
+
+Hooks see the chain as `ctx.startedBy` only while the run trusts it. A steer from another sender (`sameChain` compares ids and channels, never names) ends that for the rest of the run, the subagents and session messages it starts afterwards carry `startedByUnknown`, and its async rows store no chain. The ledger, OPA and MCP headers keep the full chain either way. The link shape is `principalLinkValidator` in `packages/convex/model/principal.ts`. The principal reaches:
 
 ```mermaid
 flowchart LR

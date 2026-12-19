@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ModelMessage, SystemModelMessage, UserModelMessage } from "ai";
 import type { ChannelIdentity } from "../shared/channels.ts";
 import { queuedCommand } from "../shared/commands.ts";
+import type { PrincipalLink } from "../shared/domain/principal.ts";
 import {
   applyRunOverrides,
   toRuntimeAgentConfig,
@@ -187,6 +188,10 @@ export interface IngressCandidate {
   // So a queued request runs on its own config; absent only on a subagent's envelopes.
   configRef?: IngressConfigRef;
   ephemeralSystem?: SystemModelMessage[];
+  // Who sent it, so a queued or steered turn's hooks still know who drives the run.
+  principalChain?: PrincipalLink[];
+  // A session message from a run someone else steered: hooks must not trust the chain.
+  startedByUnknown?: boolean;
   channelTarget?: ChannelTargetRefs;
   // Late subagent and async tool results: admitted only while the parent has not stored them.
   resultEventId?: string;
@@ -204,6 +209,9 @@ export interface AppliedIngress {
   ownerGeneration: number;
   configRef?: IngressConfigRef;
   ephemeralSystem?: SystemModelMessage[];
+  // Set only when every message in the batch names the same sender.
+  principalChain?: PrincipalLink[];
+  startedByUnknown?: boolean;
 }
 
 export type IngressAdmission = {
@@ -289,6 +297,8 @@ export async function acceptIngress(
         ownerTaskId: candidate.ownerTaskId,
         configRef: candidate.configRef,
         ephemeralSystem: candidate.ephemeralSystem,
+        principalChain: candidate.principalChain,
+        startedByUnknown: candidate.startedByUnknown,
       }),
     )
     .digest("hex");

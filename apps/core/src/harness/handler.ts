@@ -39,6 +39,7 @@ import {
   delegatedChain,
   directPrincipalChain,
   runPrincipal,
+  type PrincipalLink,
 } from "../shared/domain/principal.ts";
 import { booleanEnv, optionalEnv } from "../shared/env.ts";
 import { toErrorMessage } from "../shared/errors.ts";
@@ -646,8 +647,10 @@ async function finishSandboxJob(
     });
 }
 
+// An answer resumes as its answerer's run; any other result as the launching run's requester's.
 export async function continueAfterAsyncToolSettlement(
   settled: AsyncToolResultRecord,
+  answerer?: { chain: PrincipalLink[] | undefined },
 ): Promise<ContinuationOutcome> {
   const scope = parseAccountAgentFromScopedKey(settled.parentEventId);
   // Stored by async_status or the parent's append: resuming would answer it twice.
@@ -695,6 +698,7 @@ export async function continueAfterAsyncToolSettlement(
       ...(settled.error ? { error: settled.error } : {}),
     }),
     requestedMode: question ? "steer" : "followup",
+    startedBy: answerer ? answerer.chain : settled.principalChain,
   });
 }
 
@@ -723,6 +727,7 @@ export async function resumeAfterSubagentResult(
     requestedMode: resultEventId === undefined ? "steer" : "followup",
     resultEventId: resultEventId,
     target: target,
+    startedBy: parent.startedBy,
   });
 
   return outcome.kind === "skip" ? "skip" : outcome.admission;
@@ -764,6 +769,8 @@ async function resumeConversation(options: {
   resultEventId?: string;
   toolResultId?: string;
   target?: ReentryTarget;
+  // Who the resumed run is started by; undefined means unknown, never the delivery's sender.
+  startedBy: PrincipalLink[] | undefined;
 }): Promise<ContinuationOutcome> {
   const target =
     options.target ??
@@ -815,6 +822,9 @@ async function resumeConversation(options: {
     events: [options.message],
     requestedMode: options.requestedMode,
     idempotencyKey: options.eventId,
+    ...(options.startedBy
+      ? { principalChain: options.startedBy }
+      : { startedByUnknown: true }),
   };
 
   const { admission, owned: ownedContinuation } =
@@ -900,7 +910,9 @@ async function handleDirectAnswers(
   for (const row of settled) {
     if (!row) continue;
     last = row;
-    const next = await continueAfterAsyncToolSettlement(row);
+    const next = await continueAfterAsyncToolSettlement(row, {
+      chain: directPrincipalChain(event),
+    });
     const started =
       next.kind === "ready" && !NO_RUN_OUTCOMES.has(next.admission);
     // A later answer that starts nothing must not hide the turn an earlier one started.
@@ -975,7 +987,9 @@ async function settleChannelQuestion(
 
     return false;
   }
-  const outcome = await continueAfterAsyncToolSettlement(settled);
+  const outcome = await continueAfterAsyncToolSettlement(settled, {
+    chain: channelPrincipalChain(event.identity, event.channelName),
+  });
   if (outcome.kind === "skip" || NO_RUN_OUTCOMES.has(outcome.admission)) {
     refundRun(plan, accountId);
   }
@@ -1046,6 +1060,7 @@ async function handleDirectRequest(
     ...(event.ephemeralSystem
       ? { ephemeralSystem: event.ephemeralSystem }
       : {}),
+    ...senderFields(event),
   });
   await dispatchRecoveredIngress(event, admission);
   if (NO_RUN_OUTCOMES.has(admission.outcome)) refundRun(plan, event.accountId);
@@ -1256,6 +1271,7 @@ async function handleAsyncRequest(
     ...(event.ephemeralSystem
       ? { ephemeralSystem: event.ephemeralSystem }
       : {}),
+    ...senderFields(event),
   });
   await dispatchRecoveredIngress(event, admission);
   if (NO_RUN_OUTCOMES.has(admission.outcome)) refundRun(plan, event.accountId);
@@ -1760,6 +1776,7 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       channel: { channelName: event.channelName, ...event.channelTarget },
     },
     channelTarget: event.channelTarget,
+    principalChain: channelPrincipalChain(event.identity, event.channelName),
   });
   const scope: IngressDispatchScope = {
     accountId: event.accountId,
@@ -1899,7 +1916,7 @@ async function runChannelTurns(
   const hooks = await createAgentHookDispatcher(
     event.accountId,
     event.agentConfig ?? {},
-    owned.principal?.chain,
+    owned.startedBy,
   );
 
   try {
@@ -2117,7 +2134,7 @@ async function runChannelTurns(
           channelPrincipalChain(identity, event.channelName),
         ),
       });
-      hooks.setStartedBy(session.principal?.chain);
+      hooks.setStartedBy(session.startedBy);
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
     }
@@ -2321,8 +2338,21 @@ function directSession(event: DirectInboundEvent): Session {
     trigger: event.cronRun ? "cron" : undefined,
     schedule: event.schedule,
     principal: runPrincipal(event, directPrincipalChain(event)),
+    ...(event.startedByUnknown ? { startedByUnknown: true } : {}),
     userCredential: event.userCredential,
   });
+}
+
+// Stored on the envelope, so a queued, promoted or steered turn keeps who sent it.
+function senderFields(
+  event: DirectInboundEvent,
+): Pick<IngressCandidate, "principalChain" | "startedByUnknown"> {
+  const chain = directPrincipalChain(event);
+
+  return {
+    ...(chain ? { principalChain: chain } : {}),
+    ...(event.startedByUnknown ? { startedByUnknown: true } : {}),
+  };
 }
 
 async function failOwnedIngress(
@@ -2437,6 +2467,7 @@ async function pushReplyToChannel(
       channelName: event.replyTarget.channelName,
       source: event.replyTarget.source,
       text: text,
+      startedBy: session.startedBy,
     });
   } catch (err) {
     logError("Background job channel reply failed", {
@@ -2523,6 +2554,8 @@ export async function dispatchAppliedIngress(
     idempotencyKey: next.eventId,
     ownerGeneration: next.ownerGeneration,
     ...(next.ephemeralSystem ? { ephemeralSystem: next.ephemeralSystem } : {}),
+    ...(next.principalChain ? { principalChain: next.principalChain } : {}),
+    ...(next.startedByUnknown ? { startedByUnknown: true } : {}),
     ...(delivery.kind === "websocket"
       ? { connectionId: delivery.connectionId }
       : {}),
@@ -2659,8 +2692,13 @@ async function dispatchSessionMessage(
       source: delivery.source ?? {},
     },
     ...(senderChain ? { principalChain: senderChain } : {}),
+    // Its hooks trust the sender no more than the sending run's hooks do.
+    ...(senderChain && !session.startedBy ? { startedByUnknown: true } : {}),
   };
-  const admission = await acceptIngress(candidate);
+  const admission = await acceptIngress({
+    ...candidate,
+    ...senderFields(event),
+  });
   await dispatchRecoveredIngress(event, admission);
   if (admission.outcome === "capacity") {
     throw new Error("Target conversation queue is full");
@@ -2723,6 +2761,7 @@ async function admitInternalContinuation(
     ...(event.ephemeralSystem
       ? { ephemeralSystem: event.ephemeralSystem }
       : {}),
+    ...senderFields(event),
   });
   await dispatchRecoveredIngress(event, admission);
   if (admission.outcome !== "owner") {

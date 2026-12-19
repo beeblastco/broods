@@ -1,3 +1,4 @@
+import type { PrincipalLink } from "../../shared/domain/principal.ts";
 import type { JSONSchema7 } from "ai";
 import type { AgentConfig } from "../../shared/domain/agent-config.ts";
 import type { SandboxPermissionMode } from "../../shared/domain/sandbox-config.ts";
@@ -80,6 +81,8 @@ export interface SandboxToolContext {
     eventId: string;
     conversationKey: string;
     delivery?: AsyncToolDelivery;
+    // Read at launch: a steer since the turn began may have ended the run's trust.
+    startedBy: () => PrincipalLink[] | undefined;
     onDetachedResult?: (resultId: string) => void;
   };
   onSandboxCpu?: (sample: SandboxCpuSample) => void;

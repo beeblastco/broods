@@ -7323,6 +7323,14 @@ export declare const internal: {
                 kind: "channel";
                 source: Record<string, any>;
               };
+          parentPrincipalChain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
         };
       },
       boolean
@@ -7356,6 +7364,11 @@ export declare const internal: {
             };
         input: any;
         parentEventId: string;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
         resultId: string;
         toolCallId: string;
         toolName: string;
@@ -7496,6 +7509,14 @@ export declare const internal: {
                 kind: "channel";
                 source: Record<string, any>;
               };
+          parentPrincipalChain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
         };
         updatedAt: string;
       } | null
@@ -7536,6 +7557,11 @@ export declare const internal: {
         handback?: "pending" | "detached" | "stored";
         input: any;
         parentEventId: string;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
         response?: any;
         resultId: string;
         sandbox?: {
@@ -7824,6 +7850,14 @@ export declare const internal: {
                   kind: "channel";
                   source: Record<string, any>;
                 };
+            parentPrincipalChain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
           };
           updatedAt: string;
         }>;
@@ -7874,6 +7908,14 @@ export declare const internal: {
           handback?: "pending" | "detached" | "stored";
           input: any;
           parentEventId: string;
+          principalChain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
           response?: any;
           resultId: string;
           sandbox?: {
@@ -7933,6 +7975,11 @@ export declare const internal: {
         handback?: "pending" | "detached" | "stored";
         input: any;
         parentEventId: string;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
         response?: any;
         resultId: string;
         sandbox?: {
@@ -8100,6 +8147,11 @@ export declare const internal: {
         handback?: "pending" | "detached" | "stored";
         input: any;
         parentEventId: string;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
         response?: any;
         resultId: string;
         sandbox?: {
@@ -8212,10 +8264,16 @@ export declare const internal: {
         maxQueuedCount: number;
         ownerTaskId?: string;
         payloadDigest: string;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
         requestedMode: "reject" | "followup" | "collect" | "steer";
         resultEventId?: string;
         runId: string;
         sizeBytes: number;
+        startedByUnknown?: boolean;
         statusTtlMs: number;
         toolResultId?: string;
       },
@@ -8302,7 +8360,16 @@ export declare const internal: {
           eventId: string;
           events: Array<any>;
           ownerGeneration: number;
+          principalChain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
           requestedMode: "reject" | "followup" | "collect" | "steer";
+          startedByUnknown?: boolean;
         };
         runId?: string;
         sequence?: number;
@@ -8460,7 +8527,13 @@ export declare const internal: {
         eventId: string;
         events: Array<any>;
         ownerGeneration: number;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
         requestedMode: "reject" | "followup" | "collect" | "steer";
+        startedByUnknown?: boolean;
       } | null
     >;
     clearConversation: FunctionReference<
@@ -8700,7 +8773,16 @@ export declare const internal: {
             eventId: string;
             events: Array<any>;
             ownerGeneration: number;
+            principalChain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
             requestedMode: "reject" | "followup" | "collect" | "steer";
+            startedByUnknown?: boolean;
           };
           conversationKey: string;
         }>;
@@ -8889,7 +8971,16 @@ export declare const internal: {
           eventId: string;
           events: Array<any>;
           ownerGeneration: number;
+          principalChain?: Array<
+            | { channel?: string; id: string; kind: "user"; name?: string }
+            | {
+                keyKind: "account" | "deployment" | "cron" | "role";
+                kind: "api";
+              }
+            | { agentId: string; kind: "agent" }
+          >;
           requestedMode: "reject" | "followup" | "collect" | "steer";
+          startedByUnknown?: boolean;
         } | null;
       }
     >;
@@ -8996,7 +9087,13 @@ export declare const internal: {
         eventId: string;
         events: Array<any>;
         ownerGeneration: number;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
         requestedMode: "reject" | "followup" | "collect" | "steer";
+        startedByUnknown?: boolean;
       } | null
     >;
   };

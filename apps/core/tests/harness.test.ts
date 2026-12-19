@@ -665,6 +665,9 @@ describe("runAgentLoop", () => {
     installHarnessEnv();
     const { runAgentLoop } = await import("../src/harness/harness.ts");
     const appendIngressEvents = mock(async () => []);
+    const sender: PrincipalLink[] = [
+      { kind: "user", id: "U1", channel: "slack" },
+    ];
     const stepBoundary = mock(async () => ({
       renewal: "renewed",
       steering: {
@@ -676,9 +679,11 @@ describe("runAgentLoop", () => {
         appliedToEventId: "owner",
         contributingEventIds: ["steer-1"],
         ownerGeneration: 3,
+        principalChain: sender,
       },
     }));
     const startedBy: unknown[] = [];
+    const steeredBy: unknown[] = [];
     const stream = await runAgentLoop(
       {
         conversationKey: "acct:test:agent:test:api:conversation",
@@ -690,6 +695,11 @@ describe("runAgentLoop", () => {
         persistModelMessages: async () => [],
         stepBoundary: stepBoundary,
         appendIngressEvents: appendIngressEvents,
+        steeredBy: (chain: unknown): PrincipalLink[] => {
+          steeredBy.push(chain);
+
+          return sender;
+        },
         loadRefreshedSystemPromptParts: async () => ({
           systemContextSnapshot: { cursor: null, messages: [] },
           system: [],
@@ -754,8 +764,9 @@ describe("runAgentLoop", () => {
     expect(appendIngressEvents).toHaveBeenCalledWith([
       { role: "user", content: "new direction" },
     ]);
-    // A steer does not say who sent it, so hooks stop trusting who started the run.
-    expect(startedBy).toStrictEqual([undefined]);
+    // The run decides from the steer's sender whom later hooks may trust.
+    expect(steeredBy).toStrictEqual([sender]);
+    expect(startedBy).toStrictEqual([sender]);
     await stream.consumeStream();
   });
 
@@ -780,6 +791,7 @@ describe("runAgentLoop", () => {
             agentId: "agent_test",
             chain: chain,
           },
+          startedBy: chain,
           filesystemNamespace: () => "fs-test",
           resolvedWorkspaces: () => [],
           sandboxes: () => [],

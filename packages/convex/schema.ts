@@ -1172,6 +1172,10 @@ export const runtimeIngressEnvelopesFields = {
   // Rebuilt into the config at dispatch, so the resolved config and its secrets never sit here.
   configRef: v.optional(ingressConfigRefValidator),
   ephemeralSystem: v.optional(v.array(systemModelMessageValidator)),
+  // Who sent it, so a queued or steered turn's hooks know who drives the run; cleared at settle.
+  principalChain: v.optional(v.array(principalLinkValidator)),
+  // A session message from a run someone else steered: its hooks must not trust the chain.
+  startedByUnknown: v.optional(v.boolean()),
   // A queued resume marks its result stored only once applied; an expired one is left to recovery.
   resultEventId: v.optional(v.string()),
   toolResultId: v.optional(v.string()),
@@ -1219,6 +1223,8 @@ export const subagentTaskValidator = v.object({
   description: v.optional(v.string()),
   parentConversationKey: v.string(),
   parentDelivery: v.optional(asyncToolDeliveryValidator),
+  // Who started the parent run, so the resume a late result causes keeps that requester.
+  parentPrincipalChain: v.optional(v.array(principalLinkValidator)),
 });
 const toolApprovalSummaryValidator = v.object({
   approvalId: v.string(),
@@ -1288,6 +1294,8 @@ export const runtimeAsyncToolResultsFields = {
   response: v.optional(v.any()),
   error: v.optional(v.string()),
   delivery: v.optional(asyncToolDeliveryValidator),
+  // Who started the run that launched it, so the resume it causes keeps that requester.
+  principalChain: v.optional(v.array(principalLinkValidator)),
   completionTokenHash: v.optional(v.string()),
   handback: v.optional(handbackValidator),
   // A settle after the reservation stopped naming this machine fails the row.

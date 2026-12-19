@@ -239,7 +239,12 @@ type SubagentPublisherFactory = (
 ) => NatsPublisher | undefined;
 export type SubagentParent = Pick<
   Session,
-  "accountId" | "agentId" | "eventId" | "conversationKey" | "delivery"
+  | "accountId"
+  | "agentId"
+  | "eventId"
+  | "conversationKey"
+  | "delivery"
+  | "startedBy"
 >;
 export type SubagentResumeOutcome = IngressAdmission["outcome"] | "skip";
 /** Once per `taskId`, and never when the parent already read row `resultEventId`. */
@@ -1234,6 +1239,8 @@ export class SubagentCoordinator {
       userCredential: this.parentSession.userCredential,
       // Its task and inherited context may quote what a sensitive tool returned.
       holdsSensitiveContent: this.parentSession.holdsSensitiveContent,
+      // A child started after someone else steered the parent cannot trust who drives it either.
+      startedByUnknown: this.parentSession.startedBy === undefined,
       principal: this.parentSession.principal
         ? runPrincipal(
             {
@@ -1517,6 +1524,9 @@ export class SubagentCoordinator {
         ...(this.parentSession.delivery
           ? { parentDelivery: this.parentSession.delivery }
           : {}),
+        ...(this.parentSession.startedBy
+          ? { parentPrincipalChain: this.parentSession.startedBy }
+          : {}),
       },
     });
   }
@@ -1666,7 +1676,7 @@ export class SubagentCoordinator {
       this.hooksPromise = createAgentHookDispatcher(
         this.parentSession.accountId,
         this.parentAgentConfig,
-        this.parentSession.principal?.chain,
+        this.parentSession.startedBy,
       );
     }
 
@@ -1958,7 +1968,11 @@ async function resumeLostSubagentResult(
         ...rowOutcome(row),
       },
       target.agentConfig,
-      createAgentHookDispatcher(scope.accountId, target.agentConfig),
+      createAgentHookDispatcher(
+        scope.accountId,
+        target.agentConfig,
+        task.parentPrincipalChain,
+      ),
     ).then((visible): IngressUserMessage | undefined =>
       visible ? completionToParentMessage(visible) : undefined,
     ));
@@ -1976,6 +1990,7 @@ async function resumeLostSubagentResult(
         eventId: parentEventId,
         conversationKey: task.parentConversationKey,
         delivery: task.parentDelivery,
+        startedBy: task.parentPrincipalChain,
       },
       taskId,
       row.sensitive ? { ...message, sensitive: row.sensitive } : message,

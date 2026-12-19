@@ -269,8 +269,10 @@ export interface DirectInboundEvent {
   };
   cronRun?: { cronId: string; runId: string };
   schedule?: RunSchedule;
-  // Absent on a rebuilt envelope: nothing is guessed.
+  // Stored on its envelope, so a queued or resumed run keeps it; nothing is guessed.
   principalChain?: PrincipalLink[];
+  // Sent by a run someone else steered: the run's hooks must not trust the chain.
+  startedByUnknown?: boolean;
   // The user token's credential: in memory only, never on an envelope, ledger row or log.
   userCredential?: string;
   // Settles open ask_questions prompts and resumes; it runs no turn of its own.
@@ -2109,6 +2111,7 @@ export async function sendChannelReply(options: {
   channelName: string;
   source: Record<string, unknown>;
   text: string;
+  startedBy?: PrincipalLink[] | undefined;
 }): Promise<void> {
   const registry = createChannelRegistry(options.config);
   const adapter = registry.webhookChannels.find(
@@ -2123,6 +2126,7 @@ export async function sendChannelReply(options: {
   const hooks = await createAgentHookDispatcher(
     options.accountId,
     options.config,
+    options.startedBy,
   );
   const text = await applyMessageSendingHook(
     hooks,

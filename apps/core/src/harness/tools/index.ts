@@ -1,3 +1,4 @@
+import type { PrincipalLink } from "../../shared/domain/principal.ts";
 import type { ToolSet } from "ai";
 import {
   harnessToolNameProblem,
@@ -175,6 +176,8 @@ export async function createTools(
           ...(context.session.delivery
             ? { delivery: context.session.delivery }
             : {}),
+          startedBy: (): PrincipalLink[] | undefined =>
+            context.session?.startedBy,
           ...(context.onDetachedResult
             ? { onDetachedResult: context.onDetachedResult }
             : {}),
@@ -370,6 +373,7 @@ export async function createTools(
         conversationKey: context.conversationKey,
         eventId: session.eventId,
         delivery: session.delivery,
+        startedBy: (): PrincipalLink[] | undefined => session.startedBy,
         ...(context.channel ? { channel: context.channel } : {}),
         ...(context.onBlockingQuestion
           ? { onBlockingQuestion: context.onBlockingQuestion }

@@ -1,3 +1,4 @@
+import type { PrincipalLink } from "../../shared/domain/principal.ts";
 import { tool, zodSchema, type ToolSet } from "ai";
 import { z } from "zod";
 import type { ChannelQuestion } from "../../shared/channels.ts";
@@ -81,6 +82,8 @@ export interface AskQuestionsContext {
   conversationKey: string;
   eventId: string;
   delivery?: AsyncToolDelivery;
+  // Read when asked: who started the run, kept for a resume nobody answers.
+  startedBy?: () => PrincipalLink[] | undefined;
   channel?: ChannelToolContext;
   onBlockingQuestion?: (question: PendingQuestionSummary) => void;
   onDetachedResult?: (resultId: string) => void;
@@ -127,6 +130,7 @@ The tool returns a statusId at once and the answer is delivered into this conver
           toolCallId: options.toolCallId,
           input: pending,
           delivery: context.delivery ?? { kind: "async" },
+          principalChain: context.startedBy?.(),
         });
         context.onDetachedResult?.(resultId);
 

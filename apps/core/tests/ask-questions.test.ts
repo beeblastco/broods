@@ -1,3 +1,4 @@
+import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import { asSchema, type ToolExecuteFunction, type ToolSet } from "ai";
 import {
@@ -128,6 +129,31 @@ describe("ask_questions tool", () => {
       [
         "Which stage should this go to?\n1. dev - current default\n2. prod\nOr reply with your own answer.",
       ],
+    ]);
+  });
+
+  it("keeps who started the run when it asks, for a resume nobody answers", async () => {
+    stubMutations();
+    let startedBy: PrincipalLink[] | undefined = [
+      { kind: "user", id: "user_01", channel: "mcp" },
+    ];
+    const execute = toolExecute(
+      askQuestionsTool({
+        conversationKey: CONVERSATION_KEY,
+        eventId: "event-1",
+        delivery: { kind: "async" },
+        startedBy: (): PrincipalLink[] | undefined => startedBy,
+      }),
+    );
+
+    await execute({ questions: [QUESTION] });
+    // Someone else steered the run before it asked again.
+    startedBy = undefined;
+    await execute({ questions: [QUESTION] });
+
+    expect(mutations.map((mutation) => mutation.args.principalChain)).toEqual([
+      [{ kind: "user", id: "user_01", channel: "mcp" }],
+      undefined,
     ]);
   });
 

@@ -60,8 +60,8 @@
     "packages/convex/runtimeIngress.ts": {
       "TERMINAL_STATUSES": "38500a684bf76c53",
       "applySteering": "b0549cb62b9991b8",
-      "claimSteering": "7117241d181d0045",
-      "promoteQueuedGroup": "a4e9fe7786577337",
+      "claimSteering": "9ebb4187705c8490",
+      "promoteQueuedGroup": "976077cf485d7f8a",
       "settleAppliedEnvelopes": "499a3b42677771bf",
       "expireQueuedEnvelopes": "9fcfa7acaa0bf0b5",
       "expireStaleOwner": "7fbf1f799a9db5f2",
