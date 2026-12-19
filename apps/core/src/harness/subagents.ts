@@ -1413,10 +1413,12 @@ export class SubagentCoordinator {
   ): Promise<void> {
     if (this.recorded.has(task.eventId)) return;
     const { status, ...settlement } = outcomeSettlement(outcome);
+    const sensitive = childSession.holdsSensitiveContent;
+    const stored = sensitive ? { ...outcome, sensitive: sensitive } : outcome;
     const settled = await childSession
       .settleIngress(status, {
         ...settlement,
-        asyncResult: { eventIds: [task.eventId], outcome: outcome },
+        asyncResult: { eventIds: [task.eventId], outcome: stored },
       })
       .catch((error: unknown): boolean => {
         logError("Failed to settle subagent ingress", {
@@ -1434,7 +1436,7 @@ export class SubagentCoordinator {
     if (!settled) {
       await recordAsyncAgentResult(
         task.eventId,
-        outcome,
+        stored,
         toolResultIds.length > 0 ? { toolResultIds: toolResultIds } : {},
       );
     }
@@ -1965,7 +1967,7 @@ async function resumeLostSubagentResult(
         delivery: task.parentDelivery,
       },
       taskId,
-      message,
+      row.sensitive ? { ...message, sensitive: row.sensitive } : message,
       row.eventId,
       target,
     );

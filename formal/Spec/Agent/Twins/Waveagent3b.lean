@@ -942,7 +942,9 @@ def recordOutcome (call : Json) : Prog Json := do
   let eventId := field task "eventId"
   if (setItems (thisField call "recorded")).contains eventId then return undef
   let settlement ← Prog.effect "outcomeSettlement" [outcome]
-  let asyncResult := Json.mkObj [("eventIds", arr [eventId]), ("outcome", outcome)]
+  let sensitive := Twin.field childSession "holdsSensitiveContent"
+  let stored := if truthy sensitive then setKey outcome "sensitive" sensitive else outcome
+  let asyncResult := Json.mkObj [("eventIds", arr [eventId]), ("outcome", stored)]
   let settled ← Prog.attempt "childSession .settleIngress"
     [field settlement "status",
      setKey (withoutKeys settlement ["status"]) "asyncResult" asyncResult]
@@ -955,7 +957,7 @@ def recordOutcome (call : Json) : Prog Json := do
     else []
   if !wasSettled then
     let _ ← Prog.effect "recordAsyncAgentResult"
-      [eventId, outcome,
+      [eventId, stored,
        if ids.isEmpty then Json.mkObj [] else Json.mkObj [("toolResultIds", arr ids)]]
   let _ ← Prog.effect "this.notifyCompletion"
   return undef

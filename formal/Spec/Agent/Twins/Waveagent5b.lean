@@ -42,6 +42,9 @@ private def truthy (value : Json) : Bool :=
   | other => !isUndef other
 
 /-- An object literal: a key whose value is `undefined` is not recorded. -/
+private def setKey (value : Json) (key : String) (next : Json) : Json :=
+  value.setObjVal! key next
+
 private def obj (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
 
@@ -411,7 +414,9 @@ def resumeLostSubagentResult (call : Json) : Prog Json := do
   let parent := obj
     [("accountId", accountId), ("agentId", agentId), ("eventId", parentEventId),
      ("conversationKey", parentKey), ("delivery", field task "parentDelivery")]
-  match ← Prog.attempt "resumeParent" [parent, taskId, message, eventId, target] with
+  let mark := field row "sensitive"
+  let sent := if truthy mark then setKey message "sensitive" mark else message
+  match ← Prog.attempt "resumeParent" [parent, taskId, sent, eventId, target] with
   | .threw _ _ => return message
   | .pending => Prog.unsupported "unfinished resume"
   | .ok outcome =>

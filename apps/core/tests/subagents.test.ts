@@ -1452,6 +1452,7 @@ describe("SubagentCoordinator", () => {
   it("the sweep resumes the parent with a lost child question", async (): Promise<void> => {
     const row: AsyncAgentResultRecord = {
       ...lostRow("event_question"),
+      sensitive: "hash-only",
       status: "awaiting_input",
       response: undefined,
       question: "Which region?",
@@ -1495,6 +1496,7 @@ describe("SubagentCoordinator", () => {
       );
 
       expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ sensitive: "hash-only" });
       expect(messageText(messages[0])).toContain("Which region?");
       expect(messageText(messages[0])).toContain("Subagent message");
     } finally {
@@ -2547,6 +2549,9 @@ describe("message-agents in the coordinator", () => {
     const failed = run("event_failed");
     await delivered(answered.session);
     await delivered(failed.session);
+    answered.session.markSensitive(true);
+    failed.session.markSensitive("hash-only");
+    failed.session.markSensitive(true);
 
     await coordinator["completeRun"](answered.session, answered.task, {
       status: "completed",
@@ -2560,11 +2565,15 @@ describe("message-agents in the coordinator", () => {
     expect(record.mock.calls).toEqual([
       [
         "event_answered",
-        { status: "completed", response: "answer" },
+        { status: "completed", response: "answer", sensitive: true },
         { toolResultIds: ["async_tool_1"] },
       ],
       // Its read is left to the recovery sweep: the failure holds nothing the model was told.
-      ["event_failed", { status: "failed", error: "provider down" }, {}],
+      [
+        "event_failed",
+        { status: "failed", error: "provider down", sensitive: "hash-only" },
+        {},
+      ],
     ]);
   });
 
@@ -3762,6 +3771,7 @@ function parentSession(overrides: Record<string, unknown> = {}) {
     persistModelMessages: mock(async () => []),
     renewConversationLease: async (): Promise<string> => "renewed",
     claimMessageTurn: async (): Promise<boolean> => true,
+    markSensitive: mock((): void => {}),
     ...overrides,
   } as never;
 }
