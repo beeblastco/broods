@@ -24,6 +24,7 @@ import {
   type Storage,
 } from "../src/shared/storage.ts";
 import type { McpRecord } from "../src/shared/domain/mcp.ts";
+import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import {
   callMcpTool,
   mcpConnection,
@@ -1537,6 +1538,53 @@ describe("connected MCP servers", () => {
         }),
       ),
     ).toEqual([]);
+  });
+
+  it("treats the account owner signed in over MCP as the owner who may sign a server in", async () => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+    setMcpForTests({
+      listTools: async function () {
+        throw new Error("HTTP 401 Unauthorized");
+      },
+    });
+    const told = async (chain: PrincipalLink[]): Promise<string> => {
+      setStorageForTests(storageWithMcp(mcpRecord()));
+      const offered = await createTools(
+        {
+          ...createToolContext(),
+          session: {
+            principal: {
+              kind: "agent",
+              accountId: "acct_test",
+              agentId: "agent_test",
+              chain: chain,
+            },
+            delivery: { kind: "http" },
+          } as never,
+        },
+        { mcp: { [serverId]: {} } },
+      );
+
+      return String(
+        await (offered.search__sign_in as unknown as ChannelTestTool).execute(
+          {},
+          {} as never,
+        ),
+      );
+    };
+
+    expect(
+      await told([
+        { kind: "user", id: "user_01", channel: "mcp" },
+        { kind: "api", keyKind: "account" },
+      ]),
+    ).not.toContain("the owner of this agent has to connect it");
+    expect(
+      await told([
+        { kind: "user", id: "user_42" },
+        { kind: "api", keyKind: "deployment" },
+      ]),
+    ).toContain("the owner of this agent has to connect it");
   });
 
   it("surfaces an isError tool result as a thrown error", async () => {

@@ -195,6 +195,7 @@ async function runIsolateJob(
         config: $0,
         fetch: __fetch,
         state: $5,
+        ...($9 ? { startedBy: Object.freeze($9.map((link) => Object.freeze(link))) } : {}),
       };
       globalThis.__input = $1;
       globalThis.__toolCallId = $6;
@@ -337,6 +338,7 @@ async function runIsolateJob(
         new ivm.ExternalCopy(payload.toolCallId ?? null).copyInto(),
         new ivm.ExternalCopy(payload.messages ?? null).copyInto(),
         new ivm.ExternalCopy(payload.experimentalContext ?? null).copyInto(),
+        new ivm.ExternalCopy(payload.startedBy ?? null).copyInto(),
       ],
       { timeout: 1_000 },
     );

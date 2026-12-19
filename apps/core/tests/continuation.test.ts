@@ -98,6 +98,7 @@ describe("runAgentLoopUntilSubagentsIdle", () => {
     });
     spyOn(hookDispatcher, "createAgentHookDispatcher").mockResolvedValue({
       hasHooksFor: (): boolean => false,
+      setStartedBy: (): void => {},
       runMutation: async (): Promise<Record<string, unknown>> => ({}),
     });
     let passes = 0;
