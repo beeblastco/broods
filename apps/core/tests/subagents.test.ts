@@ -2577,8 +2577,18 @@ describe("message-agents in the coordinator", () => {
     ]);
   });
 
-  it("keeps the mark on a failure the coordinator writes after the child's own write failed", async (): Promise<void> => {
-    const { coordinator, key } = await parentRun({});
+  it("keeps the mark on a failure the coordinator writes and resumes a closed parent with", async (): Promise<void> => {
+    const resumeParent = mock(
+      async (
+        _parent: unknown,
+        _taskId: string,
+        _message: UserModelMessage,
+        _resultEventId: string | undefined,
+      ): Promise<SubagentResumeOutcome> => "owner",
+    );
+    const { coordinator, key } = await parentRun({
+      resumeParent: resumeParent,
+    });
     const record = spyOn(
       asyncAgentResults,
       "recordAsyncAgentResult",
@@ -2586,16 +2596,23 @@ describe("message-agents in the coordinator", () => {
     Object.assign(coordinator["parentSession"], {
       holdsSensitiveContent: "hash-only",
     });
+    const task = childTask(key);
+    coordinator["detached"].set(task.taskId, task);
+    coordinator["closed"] = true;
 
     await coordinator["completeTask"]({
-      ...childTask(key),
+      ...task,
       status: "failed",
       error: "provider down",
     });
 
-    expect(record).toHaveBeenCalledWith(childTask(key).eventId, {
+    expect(record).toHaveBeenCalledWith(task.eventId, {
       status: "failed",
       error: "provider down",
+      sensitive: "hash-only",
+    });
+    expect(resumeParent).toHaveBeenCalledTimes(1);
+    expect(resumeParent.mock.calls[0]?.[2]).toMatchObject({
       sensitive: "hash-only",
     });
   });

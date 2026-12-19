@@ -328,9 +328,14 @@ def completeTask (call : Json) : Prog Json := do
   let pending := thisField call "pending"
   let shouldInject := isBig pending || mapHas pending taskId || mapHas detached taskId
   let recorded := thisField call "recorded"
+  let own := field completion "sensitive"
+  let mark :=
+    if !isStr status "failed" then undef
+    else if truthy own then own
+    else member (parentSession call) "holdsSensitiveContent"
+  let finished := if truthy mark then setKey completion "sensitive" mark else completion
   if isStr status "failed" && !isBig recorded && !setCapped recorded && !setHas recorded eventId then
     let error := field completion "error"
-    let mark := member (parentSession call) "holdsSensitiveContent"
     let _ ← Prog.attempt "recordAsyncAgentResult"
       [eventId,
        obj [("status", toJson "failed"),
@@ -339,7 +344,7 @@ def completeTask (call : Json) : Prog Json := do
   if !shouldInject then return undef
   let results ← allOk
     [("this.getHooks", []),
-     ("parentVisibleCompletion", [completion, thisField call "parentAgentConfig", promiseValue])]
+     ("parentVisibleCompletion", [finished, thisField call "parentAgentConfig", promiseValue])]
   let visible := results.getD 1 undef
   let question := isStr (field visible "status") "awaiting_input"
   let runs : List Json := [self, payer]

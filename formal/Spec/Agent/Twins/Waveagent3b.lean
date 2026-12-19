@@ -1239,8 +1239,10 @@ def resumeParentWith (call : Json) : Prog Json := do
     let _ ← Prog.attempt "this.parentSession .claimMessageTurn" [toJson (40 : Nat)]
   let rowId ← Prog.effect "rowTaskId" [field completion "eventId"]
   let taskId := if truthy rowId then rowId else field completion "taskId"
+  let mark := field completion "sensitive"
+  let sent := if truthy mark then setKey message "sensitive" mark else message
   let _ ← Prog.attempt "this.resumeParent"
-    [parentSession call, taskId, message, field completion "eventId"]
+    [parentSession call, taskId, sent, field completion "eventId"]
   if question then
     let _ ← Prog.effect "this.wakeChild" [completion]
   return undef
