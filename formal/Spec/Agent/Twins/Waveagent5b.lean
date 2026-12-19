@@ -41,6 +41,9 @@ private def truthy (value : Json) : Bool :=
   | .num number => number != 0
   | other => !isUndef other
 
+private def setKey (value : Json) (key : String) (next : Json) : Json :=
+  value.setObjVal! key next
+
 /-- An object literal: a key whose value is `undefined` is not recorded. -/
 private def obj (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
@@ -325,16 +328,23 @@ def completeTask (call : Json) : Prog Json := do
   let pending := thisField call "pending"
   let shouldInject := isBig pending || mapHas pending taskId || mapHas detached taskId
   let recorded := thisField call "recorded"
+  let own := field completion "sensitive"
+  let mark :=
+    if !isStr status "failed" then undef
+    else if truthy own then own
+    else member (parentSession call) "holdsSensitiveContent"
+  let finished := if truthy mark then setKey completion "sensitive" mark else completion
   if isStr status "failed" && !isBig recorded && !setCapped recorded && !setHas recorded eventId then
     let error := field completion "error"
     let _ ← Prog.attempt "recordAsyncAgentResult"
       [eventId,
-       Json.mkObj [("status", toJson "failed"),
-                   ("error", if isUndef error then toJson "Subagent task failed" else error)]]
+       obj [("status", toJson "failed"),
+            ("error", if isUndef error then toJson "Subagent task failed" else error),
+            ("sensitive", if truthy mark then mark else undef)]]
   if !shouldInject then return undef
   let results ← allOk
     [("this.getHooks", []),
-     ("parentVisibleCompletion", [completion, thisField call "parentAgentConfig", promiseValue])]
+     ("parentVisibleCompletion", [finished, thisField call "parentAgentConfig", promiseValue])]
   let visible := results.getD 1 undef
   let question := isStr (field visible "status") "awaiting_input"
   let runs : List Json := [self, payer]
@@ -411,7 +421,9 @@ def resumeLostSubagentResult (call : Json) : Prog Json := do
   let parent := obj
     [("accountId", accountId), ("agentId", agentId), ("eventId", parentEventId),
      ("conversationKey", parentKey), ("delivery", field task "parentDelivery")]
-  match ← Prog.attempt "resumeParent" [parent, taskId, message, eventId, target] with
+  let mark := field row "sensitive"
+  let sent := if truthy mark then setKey message "sensitive" mark else message
+  match ← Prog.attempt "resumeParent" [parent, taskId, sent, eventId, target] with
   | .threw _ _ => return message
   | .pending => Prog.unsupported "unfinished resume"
   | .ok outcome =>
