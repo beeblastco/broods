@@ -1028,6 +1028,9 @@ def completeRun (call : Json) : Prog Json := do
   let finish := Twin.callArg call 2
   let completed := isStr (field finish "status") "completed"
   let message := field finish "message"
+  let sensitive := Twin.field childSession "holdsSensitiveContent"
+  if truthy sensitive then
+    let _ ← Prog.effect "this.parentSession.markSensitive" [sensitive]
   if !completed then
     let line := s!"I messaged my parent and am waiting for the reply (exchange {text (field message "exchangeId")}): {text (field message "text")}"
     let saved ← Prog.attempt "childSession .persistModelMessages"
@@ -1043,7 +1046,8 @@ def completeRun (call : Json) : Prog Json := do
   let _ ← Prog.effect "this.recordOutcome" [childSession, task, if completed then finish else waiting]
   let _ ← Prog.attempt "childSession.releaseConversationLease"
   let metadata ← Prog.effect "taskMetadata" [task]
-  let extra : List (String × Json) :=
+  let mark : List (String × Json) := if truthy sensitive then [("sensitive", sensitive)] else []
+  let extra : List (String × Json) := mark ++
     if completed then [("status", field finish "status"), ("response", field finish "response")]
     else
       [("status", toJson "awaiting_input"),
