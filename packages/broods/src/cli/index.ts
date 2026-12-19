@@ -374,6 +374,7 @@ service: run setup again to change what it serves.
   status                Show whether the service is connected and how it is set up
   start                 Run the service after stop, or resume it after a menu-bar pause
   stop                  Stop the service until start or the next setup
+  no-sleep on|off       macOS: keep it awake on battery too, like No sleep in the menu
   uninstall [--revoke]  Remove the service; --revoke also revokes the registration and key
 
   setup options:
@@ -3164,6 +3165,9 @@ async function machineService(args: string[]): Promise<boolean> {
       break;
     case "agents":
       await service.machineAgents(rest);
+      break;
+    case "no-sleep":
+      service.machineNoSleep(rest);
       break;
     default:
       return false;

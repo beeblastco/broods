@@ -160,6 +160,21 @@ export async function machineAgents(args: string[]): Promise<void> {
   );
 }
 
+/** Turns No sleep on or off like the menu-bar item, and restarts the service to apply it. */
+export function machineNoSleep(args: string[]): void {
+  const [value] = positionalArgs(args);
+  if (LINUX || (value !== "on" && value !== "off")) {
+    throw new Error("Run `broods machine no-sleep on` or `off` on macOS.");
+  }
+  const config = readConfig();
+  writePrivate(
+    CONFIG_FILE,
+    JSON.stringify({ ...config, noSleep: value === "on" }, null, 2),
+  );
+  if (serviceLoaded()) installService(config.menu);
+  printSuccess(`No sleep is ${value}`);
+}
+
 /** What launchd runs. Serves until stopped, and exits 0 on a refusal a restart cannot fix. */
 export async function machineServe(): Promise<void> {
   const config = readConfig();
