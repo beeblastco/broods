@@ -358,17 +358,17 @@ export const myAgent = defineAgent({ name: "my-agent", policies: [guard] });
 
 Runs an agent on a schedule. Give `input` or `events`. See [Scheduling](../guides/scheduling.md).
 
-| Field                | Description                                                                                                                                                                                                                 |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent`              | Agent resource or name. Required                                                                                                                                                                                            |
-| `model`              | Optional per-run provider, model ID and settings. Requires an enforcing invocation policy.                                                                                                                                  |
-| `tools`              | Optional `activeTools`, `denyTools`, `needsApproval` and `requireHook` lists. Tools in `requireHook` need an explicit allow from onToolCall, even if the hook is missing or fails. Requires an enforcing invocation policy. |
-| `scheduleExpression` | `cron(...)`, `rate(...)` or `at(...)`. Required                                                                                                                                                                             |
-| `input` / `events`   | One text message, or full model messages                                                                                                                                                                                    |
-| `timezone`           | IANA name. Default UTC                                                                                                                                                                                                      |
-| `conversationKey`    | Conversation to run in. Default `cron:<cronId>`                                                                                                                                                                             |
-| `status`             | `active` or `paused`                                                                                                                                                                                                        |
-| `description`        | Free text                                                                                                                                                                                                                   |
+| Field                | Description                                                                                                                                                                                                           |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`              | Agent resource or name. Required                                                                                                                                                                                      |
+| `model`              | Optional per-run provider, model ID and settings. An enforcing policy must allow it.                                                                                                                                  |
+| `tools`              | Optional `activeTools`, `denyTools`, `needsApproval` and `requireHook` lists. Tools in `requireHook` need an explicit allow from onToolCall, even if the hook is missing or fails. An enforcing policy must allow it. |
+| `scheduleExpression` | `cron(...)`, `rate(...)` or `at(...)`. Required                                                                                                                                                                       |
+| `input` / `events`   | One text message, or full model messages                                                                                                                                                                              |
+| `timezone`           | IANA name. Default UTC                                                                                                                                                                                                |
+| `conversationKey`    | Conversation to run in. Default `cron:<cronId>`                                                                                                                                                                       |
+| `status`             | `active` or `paused`                                                                                                                                                                                                  |
+| `description`        | Free text                                                                                                                                                                                                             |
 
 ```ts
 export const dailyDigest = defineCron({

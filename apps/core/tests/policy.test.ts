@@ -312,16 +312,22 @@ describe("refusesInvocation", () => {
     expect(refusesInvocation(undefined, false)).toBe(false);
   });
 
-  it("refuses a plain run an invoke rule denies", () => {
+  it("refuses a plain run an invoke rule denies or a failed evaluation", () => {
     expect(refusesInvocation(decision(false, ["no-prod"]), false)).toBe(true);
+    expect(
+      refusesInvocation(
+        { ...decision(false), reason: "Policy evaluation failed" },
+        false,
+      ),
+    ).toBe(true);
   });
 
-  it("refuses an override unless an enforcing allow covers it", () => {
-    expect(refusesInvocation(undefined, true)).toBe(true);
-    expect(refusesInvocation(decision(false), true)).toBe(true);
-    expect(refusesInvocation({ ...decision(true), mode: "audit" }, true)).toBe(
-      true,
+  it("refuses an override any enforced policy refuses, never without policies", () => {
+    expect(refusesInvocation(undefined, true)).toBe(false);
+    expect(refusesInvocation({ ...decision(false), mode: "audit" }, true)).toBe(
+      false,
     );
+    expect(refusesInvocation(decision(false), true)).toBe(true);
     expect(refusesInvocation(decision(true, ["allow"]), true)).toBe(false);
   });
 });

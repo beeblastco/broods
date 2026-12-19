@@ -58,6 +58,38 @@ test("manual dispatch forwards only the owned job and keeps its timer paused", a
   }
 });
 
+test("manual dispatch passes core's refusal and its wait headers through", async () => {
+  const tt = t();
+  const { accountId, cronId } = await firstCron(tt);
+  const secret = "bask_secret_run_refused";
+  await tt.run(async (ctx) => {
+    await ctx.db.patch(accountId, { secretHash: await sha256Hex(secret) });
+  });
+  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "https://core.test");
+  vi.stubEnv("SERVICE_AUTH_SECRET", "test-service");
+  vi.stubGlobal(
+    "fetch",
+    async (): Promise<Response> =>
+      new Response(JSON.stringify({ error: { code: "rate_limited" } }), {
+        status: 429,
+        headers: { "retry-after": "30", "x-internal": "1" },
+      }),
+  );
+  try {
+    const response = await tt.fetch(`/v1/crons/${cronId}/runs`, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + secret },
+    });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("30");
+    expect(response.headers.get("x-internal")).toBeNull();
+    expect(await response.json()).toEqual({ error: { code: "rate_limited" } });
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
 describe("sweepDeadRuns", () => {
   test("fails a run whose envelope expired long ago, and shows it on the cron", async () => {
     const tt = t();

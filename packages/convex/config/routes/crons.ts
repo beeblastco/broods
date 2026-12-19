@@ -46,7 +46,7 @@ export async function handleCronRoute(
     if (!response.ok)
       return new Response(await response.text(), {
         status: response.status,
-        headers: { "content-type": "application/json" },
+        headers: refusalHeaders(response.headers),
       });
     await writeAudit(ctx, {
       accountId: accountId,
@@ -206,4 +206,14 @@ async function patchCronRoute(
   }
 
   return cron ? json(cron) : jsonError(404, "Cron job not found");
+}
+
+// A plan refusal's wait headers tell the client when to retry.
+function refusalHeaders(source: Headers): Headers {
+  const headers = new Headers({ "content-type": "application/json" });
+  for (const [name, value] of source)
+    if (name === "retry-after" || name.startsWith("ratelimit"))
+      headers.set(name, value);
+
+  return headers;
 }

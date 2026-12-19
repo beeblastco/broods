@@ -2975,7 +2975,7 @@ async function createCronDirectEvent(
   });
   if (refusesInvocation(decision, !!(job.model || job.tools)))
     throw new CronInvocationDeniedError(
-      "Scheduled invocation requires an enforcing allow policy",
+      "Scheduled invocation was refused by an agent policy",
     );
   const overrides = { model: job.model, tools: job.tools };
   target.agentConfig = applyRunOverrides(target.agentConfig, overrides);

@@ -2402,7 +2402,7 @@ async function parseDirectPayload(
     )
   ) {
     throw new DirectForbiddenError(
-      "Invocation requires an enforcing allow policy",
+      "Invocation was refused by an agent policy",
       { code: "invocation_denied" },
     );
   }

@@ -61,6 +61,7 @@ export type OutcomeName =
   | "codexDefault"
   | "openCodeExplicit"
   | "openCodeRunLimited"
+  | "openCodeRunInactive"
   | "openCodeRunHooked"
   | "ephemeral";
 
@@ -167,6 +168,10 @@ const outcomes: Partial<Record<OutcomeName, Outcome>> = {
   openCodeRunLimited: configured(
     { type: "opencode", activeTools: ["bash", "read"] },
     { ...OPENAI, runTools: { activeTools: ["read"] } },
+  ),
+  openCodeRunInactive: configured(
+    { type: "opencode", inactiveTools: ["bash"] },
+    { ...OPENAI, runTools: { activeTools: ["bash", "read"] } },
   ),
   openCodeRunHooked: configured(
     { type: "opencode" },

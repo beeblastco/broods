@@ -267,6 +267,7 @@ function resolveHarnessToolFiltering(
       "A harness agent cannot take requireHook or needsApproval run limits",
     );
   const denied = new Set([
+    ...(agentConfig.harness?.inactiveTools ?? []),
     ...(agentConfig.denyTools ?? []),
     ...(limits?.denyTools ?? []),
   ]);
@@ -280,14 +281,8 @@ function resolveHarnessToolFiltering(
       activeTools: activeTools.filter((toolName) => !denied.has(toolName)),
     };
   }
-  const inactiveTools = [
-    ...(agentConfig.harness?.inactiveTools ?? []),
-    ...denied,
-  ];
 
-  return inactiveTools.length > 0
-    ? { inactiveTools: [...new Set(inactiveTools)] }
-    : {};
+  return denied.size > 0 ? { inactiveTools: [...denied] } : {};
 }
 
 function withoutHarnessBuiltinTools(
