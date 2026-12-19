@@ -125,6 +125,24 @@ describe("sandbox processes", () => {
     expect(await writeProcessStdin(target, id, "late", false)).toBe("exited");
   });
 
+  it("delivers stdin written just before a close even when the feeder lags", async () => {
+    const target = hostTarget("lag");
+    const id = await start(target, "cat");
+    const feeder = (
+      await Bun.file(`/tmp/broods-processes/${id}.tail`).text()
+    ).trim();
+    Bun.spawnSync(["kill", "-STOP", feeder]);
+    const written = writeProcessStdin(target, id, "late close\n", true);
+    await Bun.sleep(200);
+    Bun.spawnSync(["kill", "-CONT", feeder]);
+    expect(await written).toBe("written");
+    const exited = await until(
+      () => readProcess(target, id, 0, 0),
+      (read) => read.state === "exited",
+    );
+    expect(exited).toMatchObject({ exitCode: 0, output: "late close\n" });
+  });
+
   it("gives the process its own env and records an exit inside the command", async () => {
     const target = hostTarget("env");
     const id = await start(target, 'echo "$GREETING"; exit 3', {

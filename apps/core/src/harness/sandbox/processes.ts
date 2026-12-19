@@ -236,9 +236,7 @@ export async function writeProcessStdin(
             `printf %s ${shellQuote(Buffer.from(data, "utf8").toString("base64"))} | base64 -d >> ${f("stdin")} || exit 1`,
           ]
         : []),
-      ...(close
-        ? [`: > ${f("eof")}`, `kill "$(cat ${f("tail")})" 2>/dev/null`]
-        : []),
+      ...(close ? [`: > ${f("eof")}`] : []),
       `echo written`,
       `fi`,
     ].join("\n"),

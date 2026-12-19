@@ -69,7 +69,8 @@ export function launchScript(
     `cd ${q(workDir)}`,
     ...(options.stdin
       ? [
-          `( [ -f ${f("eof")} ] || exec tail -c +1 -f ${f("stdin")} ) > ${f("fifo")} &`,
+          // Exits only once eof is set and every byte before it is copied: a close drops no data.
+          `( o=0; while :; do e=; [ -f ${f("eof")} ] && e=1; s=$(($(wc -c < ${f("stdin")}))); if [ "$s" -gt "$o" ]; then tail -c +$((o + 1)) ${f("stdin")} | head -c $((s - o)) || exit; o=$s; elif [ -n "$e" ]; then exit 0; else sleep 0.1; fi; done ) > ${f("fifo")} &`,
           `echo $! > ${f("tail")}`,
         ]
       : []),
