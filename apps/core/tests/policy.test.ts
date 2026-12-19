@@ -2,7 +2,9 @@ import { describe, expect, it } from "bun:test";
 import {
   compatibilityApprovalStatus,
   policyInputForTool,
+  refusesInvocation,
 } from "../src/harness/policy.ts";
+import type { PolicyDecision } from "../src/shared/domain/policy.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
 
 const workspaces: ResolvedWorkspace[] = [
@@ -291,4 +293,35 @@ it("honors extra approval even for read-only browser actions", (): void => {
       { configuredApprovals: new Map([["browse", true]]), workspaces: [] },
     ),
   ).toBe("user-approval");
+});
+
+describe("refusesInvocation", () => {
+  const decision = (
+    allowed: boolean,
+    matchedRuleIds: string[] = [],
+  ): PolicyDecision => ({
+    allowed: allowed,
+    mode: "enforce",
+    reason: "",
+    matchedRuleIds: matchedRuleIds,
+    auditedRuleIds: [],
+  });
+
+  it("lets a plain run through an enforcing policy with no invoke rule", () => {
+    expect(refusesInvocation(decision(false), false)).toBe(false);
+    expect(refusesInvocation(undefined, false)).toBe(false);
+  });
+
+  it("refuses a plain run an invoke rule denies", () => {
+    expect(refusesInvocation(decision(false, ["no-prod"]), false)).toBe(true);
+  });
+
+  it("refuses an override unless an enforcing allow covers it", () => {
+    expect(refusesInvocation(undefined, true)).toBe(true);
+    expect(refusesInvocation(decision(false), true)).toBe(true);
+    expect(refusesInvocation({ ...decision(true), mode: "audit" }, true)).toBe(
+      true,
+    );
+    expect(refusesInvocation(decision(true, ["allow"]), true)).toBe(false);
+  });
 });

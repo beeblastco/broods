@@ -18,6 +18,7 @@ import type {
 } from "ai";
 import { z } from "zod/mini";
 import type { AgentHookEventName } from "@broods/convex/model/accountHooks";
+import type { RunTools } from "@broods/convex/model/cronRules";
 import { partitionAlias } from "@broods/convex/model/channelRules";
 import { parseOr } from "@broods/convex/model/storedJson";
 import {
@@ -125,7 +126,7 @@ export interface AgentHarnessDebugConfig {
 }
 
 export interface RunOverrides {
-  tools?: import("@broods/convex/model/cronRules").RunTools;
+  tools?: RunTools;
   system?: SystemModelMessage[];
   model?: Partial<AgentModelConfig>;
 }

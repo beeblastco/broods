@@ -209,7 +209,18 @@ describe("handleScheduledCron", () => {
       tools: { activeTools: ["read"] },
       model: { modelId: "small" },
     });
+    const failures: string[] = [];
+    getStorage().crons.markFailed = async (
+      _accountId: string,
+      _cronId: string,
+      error: string,
+    ): Promise<void> => {
+      failures.push(error);
+    };
     await expect(invokeCron()).rejects.toThrow("enforcing allow policy");
+    expect(failures).toEqual([
+      "Scheduled invocation requires an enforcing allow policy",
+    ]);
     process.env.SERVICE_AUTH_SECRET = "service-secret";
     try {
       const response = await handler({

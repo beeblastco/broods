@@ -1,7 +1,11 @@
 // Mirrors apps/docs/docs/api-reference/openapi.yaml; never import core's runtime types.
 
 import type { ModelMessage } from "ai";
-import type { CronLastStatus, CronStatus } from "./contracts.ts";
+import type {
+  CreateCronInput,
+  CronLastStatus,
+  CronStatus,
+} from "./contracts.ts";
 import type { PendingQuestion } from "./websocket-contracts.ts";
 
 export interface Account {
@@ -80,8 +84,8 @@ export interface Cron {
   agentId: string;
   events: ModelMessage[];
   conversationKey?: string;
-  model?: import("./contracts.ts").CreateCronInput["model"];
-  tools?: import("./contracts.ts").CreateCronInput["tools"];
+  model?: CreateCronInput["model"];
+  tools?: CreateCronInput["tools"];
   scheduleExpression: string;
   timezone?: string;
   status: CronStatus;

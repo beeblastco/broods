@@ -4,6 +4,7 @@ import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import type { RolePrincipal } from "../../model/apiAuthorization";
+import { isOneTimeSchedule } from "../../model/cronRules";
 import { toCronResponse, toCronRunResponse } from "../../model/responses";
 import {
   json,
@@ -28,7 +29,7 @@ export async function handleCronRoute(
       cronId: cronId,
     });
     if (!job) return jsonError(404, "Cron job not found");
-    if (job.scheduleExpression.startsWith("at("))
+    if (isOneTimeSchedule(job.scheduleExpression))
       return jsonError(400, "Only recurring jobs can run on demand");
     const service = serviceEnv();
     const response = await fetch(service.url + "/v1/cron-runs", {
@@ -41,7 +42,20 @@ export async function handleCronRoute(
         manual: true,
       }),
     });
-    if (!response.ok) return jsonError(response.status, "Cron dispatch failed");
+    // Core's body already carries the API error shape, e.g. 403 invocation_denied.
+    if (!response.ok)
+      return new Response(await response.text(), {
+        status: response.status,
+        headers: { "content-type": "application/json" },
+      });
+    await writeAudit(ctx, {
+      accountId: accountId,
+      actor: actor,
+      action: "run",
+      resource: { kind: "cron", id: job._id, name: job.name },
+      summary: "Cron job run on demand",
+      detailsJson: auditDetailsJson({ cronId: job._id }),
+    });
 
     return json({ accepted: true });
   }

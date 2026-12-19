@@ -4,6 +4,7 @@ import type {
   PolicyAction,
   PolicyDocument,
 } from "@broods/convex/model/policyRules";
+import type { RunOverrides } from "./agent-config.ts";
 import type { Principal } from "./principal.ts";
 
 export type {
@@ -38,8 +39,8 @@ export interface PolicyDecisionInput {
   cronName?: string;
   cronManagedBy?: "cli";
   override?: {
-    model?: import("./agent-config.ts").RunOverrides["model"];
-    tools?: import("./agent-config.ts").RunOverrides["tools"];
+    model?: RunOverrides["model"];
+    tools?: RunOverrides["tools"];
     hasModel: boolean;
     hasTools: boolean;
     hasSystem: boolean;

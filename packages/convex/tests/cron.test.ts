@@ -398,6 +398,12 @@ describe("getById", () => {
         patch: { input: "changed" },
       }),
     ).rejects.toThrow("project definition");
+    const paused = await tt.mutation(internal.agent.crons.update, {
+      accountId: accountId,
+      cronId: cronId,
+      patch: { status: "paused" },
+    });
+    expect(paused?.status).toBe("paused");
     const removed = await tt.mutation(internal.agent.crons.update, {
       accountId: accountId,
       cronId: cronId,

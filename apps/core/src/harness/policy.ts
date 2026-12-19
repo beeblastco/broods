@@ -380,6 +380,22 @@ export async function allowedWorkspaces(
   );
 }
 
+// Direct and cron runs predate agent.invoke rules: only an explicit deny refuses a plain run,
+// while a model or tool override needs an enforcing allow.
+export function refusesInvocation(
+  decision: PolicyDecision | undefined,
+  overridesModelOrTools: boolean,
+): boolean {
+  if (overridesModelOrTools)
+    return decision?.mode !== "enforce" || !decision.allowed;
+
+  return (
+    decision?.mode === "enforce" &&
+    !decision.allowed &&
+    decision.matchedRuleIds.length > 0
+  );
+}
+
 export async function evaluateChannelInvoke(
   agentConfig: AgentConfig,
   input: Omit<PolicyDecisionInput, "action">,

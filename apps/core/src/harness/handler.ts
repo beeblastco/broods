@@ -1,5 +1,5 @@
 import { applyRunOverrides } from "../shared/domain/agent-config.ts";
-import { evaluateChannelInvoke } from "./policy.ts";
+import { evaluateChannelInvoke, refusesInvocation } from "./policy.ts";
 import { APPLY_RUN_PATH, handleApplyRunRequest } from "./apply-runs.ts";
 import type {
   JSONValue,
@@ -2973,10 +2973,7 @@ async function createCronDirectEvent(
       hasSystem: job.events.some((event): boolean => event.role === "system"),
     },
   });
-  if (
-    (decision?.mode === "enforce" && !decision.allowed) ||
-    ((job.model || job.tools) && decision?.mode !== "enforce")
-  )
+  if (refusesInvocation(decision, !!(job.model || job.tools)))
     throw new CronInvocationDeniedError(
       "Scheduled invocation requires an enforcing allow policy",
     );

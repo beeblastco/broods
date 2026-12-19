@@ -168,6 +168,7 @@ import {
   channelPolicyIdentity,
   evaluateChannelInvoke,
   isPolicyEnabled,
+  refusesInvocation,
 } from "./policy.ts";
 import type { ConversationIngressEvent, RunSchedule } from "./session.ts";
 import { WORKER_QUEUE_FULL } from "./worker-queue.ts";
@@ -2391,11 +2392,14 @@ async function parseDirectPayload(
     },
   });
   if (
-    (decision?.mode === "enforce" && !decision.allowed) ||
-    ((overrides?.model?.provider ||
-      overrides?.model?.modelId ||
-      overrides?.tools) &&
-      decision?.mode !== "enforce")
+    refusesInvocation(
+      decision,
+      !!(
+        overrides?.model?.provider ||
+        overrides?.model?.modelId ||
+        overrides?.tools
+      ),
+    )
   ) {
     throw new DirectForbiddenError(
       "Invocation requires an enforcing allow policy",

@@ -415,14 +415,20 @@ export async function createTools(
     for (const name of Object.keys(tools))
       if (!limits.activeTools.includes(name)) delete tools[name];
   }
-  for (const name of limits?.needsApproval ?? []) {
-    if (!tools[name]) continue;
-    if (typeof tools[name].execute !== "function")
+  // A stand-in counts as each Broods tool it runs as; a provider-run tool cannot be gated at all.
+  const gated = (listed: readonly string[] = []): string[] =>
+    Object.keys(tools).filter((name): boolean =>
+      [name, ...(standIns.get(name)?.runsAs ?? [])].some((gate): boolean =>
+        listed.includes(gate),
+      ),
+    );
+  const approved = gated(limits?.needsApproval);
+  for (const name of [...approved, ...gated(limits?.requireHook)])
+    if (typeof tools[name]?.execute !== "function")
       throw new Error(
-        `runTools.needsApproval: ${name} runs on the provider, no approval can gate it`,
+        `runTools: ${name} runs on the provider, no approval or hook can gate it`,
       );
-    context.approvalRequirements?.set(name, true);
-  }
+  for (const name of approved) context.approvalRequirements?.set(name, true);
 
   return tools;
 }

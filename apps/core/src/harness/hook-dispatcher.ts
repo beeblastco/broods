@@ -114,11 +114,6 @@ export function wrapToolsWithHooks(
   standIns?: ReadonlyMap<string, SandboxStandIn>,
   requireHook: readonly string[] = [],
 ): ToolSet {
-  for (const name of requireHook)
-    if (tools[name] && typeof tools[name].execute !== "function")
-      throw new Error(
-        `runTools.requireHook: ${name} runs on the provider, no hook can gate it`,
-      );
   const wantsStart = hooks.hasHooksFor("tool.call.started");
   const wantsResult = hooks.hasHooksFor("tool.result");
   if (!wantsStart && !wantsResult && !requireHook.length) {
@@ -127,7 +122,9 @@ export function wrapToolsWithHooks(
 
   return wrapToolExecute(tools, (name) => ({
     before: async (input: unknown) => {
-      const required = requireHook.includes(name);
+      const required = [name, ...(standIns?.get(name)?.runsAs ?? [])].some(
+        (gate): boolean => requireHook.includes(gate),
+      );
       if (!wantsStart && !required) return input;
       const runsAs = standIns?.get(name)?.toSandboxCall(input);
       const mutation = await hooks.runMutation("tool.call.started", {
