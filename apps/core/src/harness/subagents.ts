@@ -1666,6 +1666,7 @@ export class SubagentCoordinator {
       this.hooksPromise = createAgentHookDispatcher(
         this.parentSession.accountId,
         this.parentAgentConfig,
+        this.parentSession.principal?.chain,
       );
     }
 

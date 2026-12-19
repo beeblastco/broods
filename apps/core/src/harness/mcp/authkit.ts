@@ -88,7 +88,7 @@ export async function resolveAuthKitAuth(
     kind: "signed-in",
     auth: login.role
       ? { kind: "role", account: login.account, role: login.role }
-      : { kind: "account", account: login.account },
+      : { kind: "account", account: login.account, signedInUserId: subject },
   };
 }
 

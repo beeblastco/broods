@@ -124,7 +124,11 @@ describe("AuthKit sign-in at /mcp", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(replayed[0]).toEqual({ kind: "account", account: ACCOUNT });
+    expect(replayed[0]).toEqual({
+      kind: "account",
+      account: ACCOUNT,
+      signedInUserId: "user_admin",
+    });
   });
 
   it("signs in to the org the MCP URL names", async () => {

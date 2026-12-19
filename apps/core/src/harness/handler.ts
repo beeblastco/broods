@@ -1899,6 +1899,7 @@ async function runChannelTurns(
   const hooks = await createAgentHookDispatcher(
     event.accountId,
     event.agentConfig ?? {},
+    owned.principal?.chain,
   );
 
   try {
@@ -2116,6 +2117,7 @@ async function runChannelTurns(
           channelPrincipalChain(identity, event.channelName),
         ),
       });
+      hooks.setStartedBy(session.principal?.chain);
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
     }

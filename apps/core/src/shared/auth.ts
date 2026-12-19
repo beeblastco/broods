@@ -33,7 +33,13 @@ const keyLastUsedWrites = new Map<string, number>();
 
 export type AuthContext =
   | { kind: "admin" }
-  | { kind: "account"; account: AccountRecord; viaServiceToken?: boolean }
+  | {
+      kind: "account";
+      account: AccountRecord;
+      viaServiceToken?: boolean;
+      // The WorkOS user an MCP OAuth sign-in proved; absent for an account key.
+      signedInUserId?: string;
+    }
   | {
       kind: "deployment";
       account: AccountRecord;

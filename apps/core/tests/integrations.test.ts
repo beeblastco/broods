@@ -2916,6 +2916,33 @@ describe("run token (auth kind agent)", () => {
     expect(handled.map((event) => event.userCredential)).toEqual(["bcli_user"]);
   });
 
+  it("puts the user an MCP sign-in proved ahead of the account key", async () => {
+    const handled: DirectInboundEvent[] = [];
+    await routeIncomingEvent(
+      createEvent(USER_TURN, { authorization: "Bearer token" }),
+      createHandlers({
+        handleDirectRequest: async (event) => {
+          handled.push(event);
+
+          return { statusCode: 200, body: "ok" };
+        },
+      }),
+      {
+        authResolver: async (): Promise<AuthContext> => ({
+          kind: "account",
+          account: TEST_ACCOUNT,
+          signedInUserId: "user_01",
+        }),
+      },
+    );
+    expect(handled.map((event) => event.principalChain)).toEqual([
+      [
+        { kind: "user", id: "user_01", channel: "mcp" },
+        { kind: "api", keyKind: "account" },
+      ],
+    ]);
+  });
+
   it("reads its own agent's runs and nothing else", async () => {
     const own = await routeIncomingEvent(
       createEvent(

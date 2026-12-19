@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
 import { createServer as createHttpsServer, type Server } from "node:https";
 import { requestBodyText } from "./helpers/http.ts";
 import { loopbackTransport, TLS_CERT, TLS_KEY } from "./helpers/tls.ts";
@@ -24,6 +32,7 @@ import type { CompactionResult } from "../src/harness/compaction.ts";
 import { pruneSessionMessages } from "../src/harness/pruning.ts";
 import type { SystemContextSnapshot } from "../src/harness/session.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
+import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import {
   setStorageForTests,
   type Storage,
@@ -669,6 +678,7 @@ describe("runAgentLoop", () => {
         ownerGeneration: 3,
       },
     }));
+    const startedBy: unknown[] = [];
     const stream = await runAgentLoop(
       {
         conversationKey: "acct:test:agent:test:api:conversation",
@@ -694,6 +704,16 @@ describe("runAgentLoop", () => {
       {
         provider: { google: { apiKey: "google-key" } },
         model: { provider: "google", modelId: "gemini-test" },
+      },
+      undefined,
+      {
+        hooks: {
+          hasHooksFor: (): boolean => false,
+          runMutation: async (): Promise<undefined> => undefined,
+          setStartedBy: (chain): void => {
+            startedBy.push(chain);
+          },
+        },
       },
     );
 
@@ -734,7 +754,60 @@ describe("runAgentLoop", () => {
     expect(appendIngressEvents).toHaveBeenCalledWith([
       { role: "user", content: "new direction" },
     ]);
+    // A steer does not say who sent it, so hooks stop trusting who started the run.
+    expect(startedBy).toStrictEqual([undefined]);
     await stream.consumeStream();
+  });
+
+  it("hands the run's hooks the chain of whoever started it", async () => {
+    installHarnessEnv();
+    const { runAgentLoop } = await import("../src/harness/harness.ts");
+    const hookDispatcher = await import("../src/harness/hook-dispatcher.ts");
+    const created = spyOn(hookDispatcher, "createAgentHookDispatcher");
+    const chain: PrincipalLink[] = [
+      { kind: "user", id: "user_01", channel: "mcp" },
+      { kind: "api", keyKind: "account" },
+    ];
+    try {
+      const stream = await runAgentLoop(
+        {
+          conversationKey: "acct:test:agent:test:api:conversation",
+          eventId: "owner",
+          accountId: "acct_test",
+          principal: {
+            kind: "agent",
+            accountId: "acct_test",
+            agentId: "agent_test",
+            chain: chain,
+          },
+          filesystemNamespace: () => "fs-test",
+          resolvedWorkspaces: () => [],
+          sandboxes: () => [],
+          environmentText: () => "<environment>",
+          persistModelMessages: async () => [],
+          stepBoundary: async () => ({ renewal: "renewed", steering: null }),
+          loadRefreshedSystemPromptParts: async () => ({
+            systemContextSnapshot: { cursor: null, messages: [] },
+            system: [],
+          }),
+        } as never,
+        {
+          messages: [{ role: "user", content: "hi" }],
+          system: [],
+          ephemeralSystem: [],
+          systemContextSnapshot: { cursor: null, messages: [] },
+        },
+        {
+          provider: { google: { apiKey: "google-key" } },
+          model: { provider: "google", modelId: "gemini-test" },
+        },
+      );
+
+      expect(created.mock.calls[0]?.[2]).toEqual(chain);
+      await stream.consumeStream();
+    } finally {
+      created.mockRestore();
+    }
   });
 
   it("adds subagent results and questions at the next step boundary", async () => {
@@ -1432,6 +1505,7 @@ describe("runAgentLoop", () => {
       {
         hooks: {
           hasHooksFor: (event) => event === "agent.failed",
+          setStartedBy: (): void => {},
           runMutation: async (event, payload) => {
             fired.push({ event: event, error: payload.error });
 
