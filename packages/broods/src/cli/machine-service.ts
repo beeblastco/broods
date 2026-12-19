@@ -51,8 +51,8 @@ import {
   positionalArgs,
 } from "./utils.ts";
 
-const AUDIT_DETAIL_MAX = 4_000;
 const AGENT_WORK = new Set(["computer", "exec", "exit", "mcp"]);
+const AUDIT_DETAIL_MAX = 4_000;
 const AUDIT_MAX_BYTES = 10 * 1024 ** 2;
 const CAFFEINATE = "/usr/bin/caffeinate";
 const CONNECT_WAIT_MS = 20_000;
@@ -1095,7 +1095,7 @@ function setupKey(args: string[]): NonNullable<MachineServiceConfig["key"]> {
     (flag): boolean => hasFlag(args, flag),
   );
   if (macOnly.length > 0) {
-    throw new Error(`${macOnly.join(" and ")} work on macOS only.`);
+    throw new Error(`${macOnly.join(", ")} work on macOS only.`);
   }
   const software = hasFlag(args, "--software-key");
   const key = software ? undefined : tpmProblem();
@@ -1126,9 +1126,14 @@ function setupNotices(config: MachineServiceConfig, agents: number): void {
       "Its key is a file in ~/.broods, not in a TPM chip: anyone who copies the file can connect as this computer.",
     );
   }
+  if (!LINUX && !config.noSleep) {
+    console.log(
+      "On battery it may sleep 15 minutes after agents stop working. Add --no-sleep to keep it awake.",
+    );
+  }
   if (!LINUX && !config.lidClosed) {
     console.log(
-      "It stays awake on power with the lid open, and on battery while agents work. Add --lid-closed to keep it reachable with the lid closed while charging.",
+      "It stays awake on power with the lid open. Add --lid-closed to keep it reachable with the lid closed while charging.",
     );
   }
 }
@@ -1248,8 +1253,8 @@ function watchSleep(
     if (flags && wanted) {
       log(
         busy
-          ? "staying awake on battery too"
-          : "no agent work for 15 minutes: idle sleep is back on, on battery",
+          ? "agents at work: idle sleep is off on battery too"
+          : "no agent work for 15 minutes: idle sleep is allowed on battery",
       );
     }
     flags = wanted;
@@ -1266,7 +1271,11 @@ function watchSleep(
       if (entry.kind === "exit") running = Math.max(0, running - 1);
       lastWork = Date.now();
       clearTimeout(grace);
-      grace = setTimeout(apply, IDLE_GRACE_MS);
+      // The timer is reset on every entry, so when it fires the work is 15 minutes old.
+      grace = setTimeout((): void => {
+        lastWork = 0;
+        apply();
+      }, IDLE_GRACE_MS);
       apply();
     },
     stop: (): void => {

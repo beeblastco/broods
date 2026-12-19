@@ -259,6 +259,41 @@ test("a service daemon keeps its instance, audits each command and can refuse ba
   expect(audit[1]).toMatchObject({ detail: "echo never-runs", exitCode: null });
 });
 
+test("a command that cannot start still answers the agent and ends in the audit", async (): Promise<void> => {
+  const core = startFakeCore((frame): MachineCoreFrame | null =>
+    frame.type === "hello"
+      ? {
+          type: "exec",
+          id: "exec_1",
+          code: "true",
+          env: { BAD: "a\u0000b" },
+          timeoutSeconds: 5,
+          outputLimitBytes: 1024,
+        }
+      : null,
+  );
+  servers.push(core.server);
+  const audit: MachineAuditEntry[] = [];
+
+  await expect(
+    runMachineDaemon({
+      audit: (entry): void => {
+        audit.push(entry);
+      },
+      credential: async (): Promise<string> => "key",
+      baseUrl: core.url,
+      cwd: process.cwd(),
+      instance: "kept-instance",
+      log: (): void => {},
+      sandbox: "my-mac",
+      signal: new AbortController().signal,
+    }),
+  ).rejects.toThrow("Replaced by a newer connection");
+
+  expect(core.received[1]).toMatchObject({ type: "result", exitCode: null });
+  expect(audit.map((entry): string => entry.kind)).toContain("exit");
+});
+
 test("a daemon reports why computer use is unavailable in its hello frame", async (): Promise<void> => {
   const core = startFakeCore((): MachineCoreFrame | null => null);
   servers.push(core.server);
