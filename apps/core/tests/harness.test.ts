@@ -781,6 +781,7 @@ describe("runAgentLoop", () => {
             agentId: "agent_test",
             chain: chain,
           },
+          policyContext: () => ({}),
           filesystemNamespace: () => "fs-test",
           resolvedWorkspaces: () => [],
           sandboxes: () => [],
