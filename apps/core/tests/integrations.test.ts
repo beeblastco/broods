@@ -676,6 +676,23 @@ describe("direct API ingress", () => {
     }
   });
 
+  it("accepts tool limits and model selection under allowRunOverrides when no policy is set", async (): Promise<void> => {
+    for (const change of [
+      { model: { provider: "anthropic", modelId: "small" } },
+      { tools: { activeTools: ["read"] } },
+    ]) {
+      const response = await runtimeKeyRequest(
+        { ...USER_TURN, ...change },
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: { ...TEST_AGENT.config, allowRunOverrides: true },
+          }),
+        },
+      );
+      expect(response.statusCode).toBe(200);
+    }
+  });
   it("refuses per-run providerOptions for a harness agent", async () => {
     const response = await runtimeKeyRequest(
       {
@@ -1112,6 +1129,31 @@ describe("direct API ingress", () => {
       error: {
         message:
           "Request body must include a non-empty events or answers array",
+      },
+    });
+  });
+
+  it("returns 400 when answers carry run overrides the resumed run would drop", async (): Promise<void> => {
+    const response = await routeIncomingEvent(
+      createEvent(
+        {
+          eventId: "one",
+          conversationKey: "alpha",
+          answers: [{ statusId: "status_1", answers: { q1: ["yes"] } }],
+          system: { role: "system", content: "Be brief." },
+        },
+        {
+          authorization: "Bearer secret",
+        },
+      ),
+      createHandlers(),
+    );
+
+    expect(response.statusCode).toBe(400);
+    expect(responseJson(response)).toMatchObject({
+      error: {
+        message:
+          "Request body cannot combine continue or answers with system, model or tool overrides",
       },
     });
   });

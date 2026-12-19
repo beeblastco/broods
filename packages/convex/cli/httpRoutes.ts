@@ -104,6 +104,8 @@ type CronResponse = {
   agentId: string;
   events: unknown[];
   conversationKey?: string;
+  model?: unknown;
+  tools?: unknown;
   scheduleExpression: string;
   timezone?: string;
   status: "active" | "paused";
@@ -606,6 +608,8 @@ function desiredCrons(
         agentId: agentId,
         events: cronEvents(config, `cron:${resource.name}`),
         conversationKey: optionalStringField(config.conversationKey),
+        model: config.model,
+        tools: config.tools,
         scheduleExpression: stringField(
           config.scheduleExpression,
           `cron:${resource.name}.scheduleExpression`,
@@ -1168,7 +1172,14 @@ async function syncCrons(
       await ctx.runMutation(internal.agent.crons.update, {
         accountId: accountId,
         cronId: existingJob._id,
-        patch: job,
+        patch: {
+          ...job,
+          model: job.model ?? null,
+          tools: job.tools ?? null,
+          ...(job.model || job.tools
+            ? { conversationKey: job.conversationKey ?? null }
+            : {}),
+        },
         managedBy: "cli",
       });
       cronIds[job.name] = existingJob._id;

@@ -257,25 +257,32 @@ function logHarnessDiagnostic(diagnostic: HarnessDiagnostic): void {
   }
 }
 
+// A run's tool limits reach the harness builtins too; hooks and approvals cannot gate them.
 function resolveHarnessToolFiltering(
   agentConfig: AgentConfig,
 ): HarnessToolFiltering {
-  const activeTools = agentConfig.harness?.activeTools;
-  const inactiveTools = [
+  const limits = agentConfig.runTools;
+  if (limits?.requireHook?.length || limits?.needsApproval?.length)
+    throw new Error(
+      "A harness agent cannot take requireHook or needsApproval run limits",
+    );
+  const denied = new Set([
     ...(agentConfig.harness?.inactiveTools ?? []),
     ...(agentConfig.denyTools ?? []),
-  ];
+    ...(limits?.denyTools ?? []),
+  ]);
+  const configured = agentConfig.harness?.activeTools;
+  const activeTools =
+    configured && limits?.activeTools
+      ? configured.filter((name) => limits.activeTools?.includes(name))
+      : (configured ?? limits?.activeTools);
   if (activeTools) {
-    const denied = new Set(agentConfig.denyTools ?? []);
-
     return {
       activeTools: activeTools.filter((toolName) => !denied.has(toolName)),
     };
   }
 
-  return inactiveTools.length > 0
-    ? { inactiveTools: [...new Set(inactiveTools)] }
-    : {};
+  return denied.size > 0 ? { inactiveTools: [...denied] } : {};
 }
 
 function withoutHarnessBuiltinTools(

@@ -58,6 +58,48 @@ afterEach(() => {
 });
 
 describe("createTools", () => {
+  it("intersects the final registry and never restores denied tools", async (): Promise<void> => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+    const context = {
+      ...createToolContext(),
+      sandboxes: [
+        {
+          name: "web",
+          sandbox: {
+            provider: "lambda" as const,
+            image: "obscura" as const,
+            network: { mode: "allow-all" as const },
+          },
+        },
+      ],
+    };
+    const requirements = new Map<string, true>();
+    const config = {
+      browser: { enabled: true },
+      runTools: {
+        activeTools: ["browse", "absent"],
+        needsApproval: ["browse"],
+      },
+    };
+    const tools = await createTools(
+      { ...context, approvalRequirements: requirements },
+      config,
+    );
+    expect(Object.keys(tools)).toEqual(["browse"]);
+    expect(requirements.get("browse")).toBe(true);
+    expect(
+      await createTools(context, {
+        ...config,
+        denyTools: ["browse"],
+      }),
+    ).toEqual({});
+    expect(
+      await createTools(context, {
+        ...config,
+        runTools: { activeTools: [] },
+      }),
+    ).toEqual({});
+  });
   it("returns no tools when agent config does not list tools", async () => {
     const { createTools } = await import("../src/harness/tools/index.ts");
 
@@ -344,6 +386,21 @@ describe("createTools", () => {
       (tools.urlContext as { needsApproval?: unknown })?.needsApproval,
     ).toBeUndefined();
     expect(urlContextMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses run-level approval or a required hook on a tool the provider runs", async (): Promise<void> => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+
+    for (const runTools of [
+      { needsApproval: ["urlContext"] },
+      { requireHook: ["urlContext"] },
+    ])
+      await expect(
+        createTools(sandboxContext() as never, {
+          tools: { urlContext: {} },
+          runTools: runTools,
+        }),
+      ).rejects.toThrow("runs on the provider");
   });
 
   it("withholds denied tools including sandbox ones config.tools cannot name", async () => {

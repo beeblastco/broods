@@ -29,6 +29,46 @@ function dispatcherReturning(
 }
 
 describe("wrapToolsWithHooks", () => {
+  it("pairs each read result with the path actually executed", async (): Promise<void> => {
+    const wrapped = wrapToolsWithHooks(
+      { read: fakeTool((): string => "contents") },
+      dispatcherReturning((event, payload) =>
+        event === "tool.call.started"
+          ? { args: { file_path: "memory/entry.md" } }
+          : { output: payload.filePath },
+      ),
+    );
+    const read = wrapped.read!.execute as (
+      input: unknown,
+      options: unknown,
+    ) => Promise<unknown>;
+    expect(await read({ file_path: "other.md" }, {})).toBe("memory/entry.md");
+  });
+
+  it("refuses a required tool when its hook is missing or returns no decision", async (): Promise<void> => {
+    for (const events of [
+      [],
+      ["tool.call.started"],
+    ] as AgentHookEventName[][]) {
+      const wrapped = wrapToolsWithHooks(
+        { send: fakeTool((): string => "ran") },
+        dispatcherReturning((): undefined => undefined, events),
+        undefined,
+        ["send"],
+      );
+      await expect(
+        Promise.resolve(
+          (
+            wrapped.send!.execute as (
+              input: unknown,
+              options: unknown,
+            ) => Promise<unknown>
+          )({}, {}),
+        ),
+      ).rejects.toThrow("requires an explicit allow");
+    }
+  });
+
   it("denies a tool call when the hook returns decision: deny", async () => {
     const tools: ToolSet = { bash: fakeTool(() => "ran") };
     const wrapped = wrapToolsWithHooks(

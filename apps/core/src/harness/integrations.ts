@@ -163,7 +163,13 @@ import {
   resolveS3ReadTarget,
   workspaceReadContext,
 } from "./sandbox/s3-mount.ts";
-import { channelPolicyIdentity, evaluateChannelInvoke } from "./policy.ts";
+import { RUN_TOOLS } from "@broods/convex/model/cronRules";
+import {
+  channelPolicyIdentity,
+  evaluateChannelInvoke,
+  isPolicyEnabled,
+  refusesInvocation,
+} from "./policy.ts";
 import type { ConversationIngressEvent, RunSchedule } from "./session.ts";
 import { WORKER_QUEUE_FULL } from "./worker-queue.ts";
 import {
@@ -1251,6 +1257,7 @@ async function refuseChannelInvoke(
   identity: ChannelIdentity | undefined,
 ): Promise<string | null> {
   const decision = await evaluateChannelInvoke(agentConfig, {
+    trigger: "channel",
     accountId: account.accountId,
     agentId: agentId,
     channel: channelName,
@@ -2359,6 +2366,46 @@ async function parseDirectPayload(
     overrides,
     events,
   );
+  const runtimeConfig = toRuntimeAgentConfig(agent.config);
+  const scope =
+    deployment ??
+    (isPolicyEnabled(runtimeConfig)
+      ? await context.deploymentLoader(account.accountId, agent.agentId)
+      : null);
+  const decision = await evaluateChannelInvoke(runtimeConfig, {
+    accountId: account.accountId,
+    agentId: agent.agentId,
+    project: scope?.projectSlug,
+    stage: scope?.stageSlug,
+    endpointId: scope?.endpointId,
+    trigger: "direct",
+    delivery: "direct",
+    conversationKey: conversation.conversationKey,
+    override: {
+      model: overrides?.model,
+      tools: overrides?.tools,
+      hasModel: !!overrides?.model,
+      hasTools: !!overrides?.tools,
+      hasSystem:
+        !!overrides?.system ||
+        events.some((event): boolean => event.role === "system"),
+    },
+  });
+  if (
+    refusesInvocation(
+      decision,
+      !!(
+        overrides?.model?.provider ||
+        overrides?.model?.modelId ||
+        overrides?.tools
+      ),
+    )
+  ) {
+    throw new DirectForbiddenError(
+      "Invocation was refused by an agent policy",
+      { code: "invocation_denied" },
+    );
+  }
   assertOneDirectPayloadShape(continuation, {
     eventCount: events.length,
     answerCount: answers.length,
@@ -2385,11 +2432,8 @@ async function parseDirectPayload(
   return {
     accountId: account.accountId,
     agentId: agent.agentId,
-    agentConfig: applyRunOverrides(
-      toRuntimeAgentConfig(agent.config),
-      overrides,
-    ),
-    configRef: { model: overrides?.model },
+    agentConfig: applyRunOverrides(runtimeConfig, overrides),
+    configRef: { model: overrides?.model, tools: overrides?.tools },
     eventId: scopedDirectEventId(account.accountId, agent.agentId, rawEventId),
     publicEventId: rawEventId,
     runId: createRunId(),
@@ -2499,9 +2543,9 @@ function assertOneDirectPayloadShape(
       "Request body cannot combine continue with events or answers",
     );
   }
-  if (continuation && hasOverrides) {
+  if ((continuation || answerCount > 0) && hasOverrides) {
     throw new Error(
-      "Request body cannot combine continue with system or model overrides",
+      "Request body cannot combine continue or answers with system, model or tool overrides",
     );
   }
   if (!continuation && eventCount === 0 && answerCount === 0) {
@@ -2627,7 +2671,7 @@ function assertRunOverridesAllowed(
     (overrides !== undefined || events.some((event) => event.role === "system"))
   ) {
     throw new DirectForbiddenError(
-      `Agent ${agent.agentId} does not accept system messages or model overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.`,
+      `Agent ${agent.agentId} does not accept system messages, model or tool overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.`,
       { code: "run_overrides_disabled", param: "allowRunOverrides" },
     );
   }
@@ -2686,6 +2730,8 @@ export function parseRunOverrides(
   }
   const overrides: RunOverrides = {};
 
+  if (record.tools !== undefined)
+    overrides.tools = RUN_TOOLS.parse(record.tools);
   if (record.system !== undefined) {
     overrides.system = parseSystemOverride(record.system);
   }
