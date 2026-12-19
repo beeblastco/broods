@@ -387,6 +387,7 @@ service: run setup again to change what it serves.
   --allow-apps <ids>    Bundle ids removed from the default sensitive-app blocklist (* clears all)
   --lid-closed          macOS: also stay awake with the lid closed, on power only.
                         Asks for your password once to install the sleep rule
+  --no-sleep            macOS: never idle-sleep, also on battery when agents are idle
   --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
   --no-sandbox          Run bash outside the lock that hides ~/.broods from agents
   --no-menu             Do not show the menu-bar icon
