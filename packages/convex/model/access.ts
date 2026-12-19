@@ -40,14 +40,36 @@ export function tierPermissions(tier: OrgRole): DashboardPolicyAction[] {
   return tier === "member" ? [] : [...DASHBOARD_POLICY_ACTIONS];
 }
 
-// With `resource`, a rule naming `resourceIds` holds only for those ids, as for an API key.
 export function policiesAllow(
   policies: readonly ScopedPolicy[],
   action: string,
   scope: DashboardScope = {},
-  resource?: { id?: string },
 ): boolean {
-  return ruleVerdict(policies, action, scope, resource) === "allow";
+  return ruleVerdict(policies, action, scope) === "allow";
+}
+
+// A member passes only where the role allows all it can reach. Without a resolved `scope`,
+// only org-wide, unconditional allows count; a deny that may touch the request refuses.
+export function memberGrants(
+  policies: readonly ScopedPolicy[],
+  action: string,
+  scope: DashboardScope | null,
+  resource: { id?: string },
+): boolean {
+  let allowed = false;
+  for (const policy of policies) {
+    if (policy.document.mode !== "enforce") continue;
+    for (const rule of policy.document.rules) {
+      if (!rule.actions.includes(action)) continue;
+      if (rule.effect === "deny") {
+        if (denyReaches(policy, rule, scope, resource)) return false;
+      } else if (allowCovers(policy, rule, scope, resource)) {
+        allowed = true;
+      }
+    }
+  }
+
+  return allowed;
 }
 
 // A below-admin `bcli_` login's config-plane request, judged by its role's live policies.
@@ -55,21 +77,22 @@ export function memberDenial(
   policies: readonly ScopedPolicy[],
   method: string,
   resource: { type: ApiResourceType; id?: string },
-  scope: DashboardScope = {},
+  scope: DashboardScope | null = null,
 ): string | null {
   const action = apiActionForRequest(method, resource.type);
 
-  return policiesAllow(policies, action, scope, resource)
+  return memberGrants(policies, action, scope, resource)
     ? null
     : `Your role does not allow ${action}`;
 }
 
-// One document `authorize` can judge: a scoped allow drops out and a scoped deny holds
-// everywhere, so it never reaches past the role. Unpinned, so core runs no agent with it.
+// One document `authorize` can judge, pinned to `scope`: every deny holds everywhere, and an
+// allow counts when org-wide and unconditional, or when it holds in `scope`.
 export function memberRolePrincipal(
   accountId: Id<"accounts">,
   roleId: string,
   policies: readonly ScopedPolicy[],
+  scope: DashboardScope | null,
 ): Infer<typeof rolePrincipalValidator> {
   const rules = policies
     .filter((policy) => policy.document.mode === "enforce")
@@ -79,7 +102,10 @@ export function memberRolePrincipal(
           rule.effect === "deny" ||
           (!policy.projectId &&
             !policy.stageId &&
-            (rule.conditions ?? []).length === 0),
+            (rule.conditions ?? []).length === 0) ||
+          (scope !== null &&
+            scopeHolds(policy, scope) &&
+            ruleApplies(rule, scope)),
       ),
     );
 
@@ -87,6 +113,8 @@ export function memberRolePrincipal(
     accountId: accountId,
     roleId: roleId,
     policy: { version: 1, mode: "enforce", rules: rules },
+    ...(scope?.projectId ? { projectId: scope.projectId } : {}),
+    ...(scope?.stageId ? { stageId: scope.stageId } : {}),
   };
 }
 
@@ -273,7 +301,6 @@ function ruleVerdict(
   policies: readonly ScopedPolicy[],
   action: string,
   scope: DashboardScope,
-  resource?: { id?: string },
 ): PolicyEffect | null {
   let verdict: PolicyEffect | null = null;
   for (const policy of policies) {
@@ -281,12 +308,7 @@ function ruleVerdict(
       continue;
     }
     for (const rule of policy.document.rules) {
-      if (
-        !rule.actions.includes(action) ||
-        !ruleApplies(rule, scope) ||
-        !resourceHolds(rule, resource)
-      )
-        continue;
+      if (!rule.actions.includes(action) || !ruleApplies(rule, scope)) continue;
       if (rule.effect === "deny") return "deny";
       verdict = "allow";
     }
@@ -295,14 +317,46 @@ function ruleVerdict(
   return verdict;
 }
 
-function resourceHolds(
+function allowCovers(
+  policy: ScopedPolicy,
   rule: PolicyRule,
-  resource: { id?: string } | undefined,
+  scope: DashboardScope | null,
+  resource: { id?: string },
 ): boolean {
   const ids = rule.resources?.resourceIds;
-  if (!resource || ids === undefined || ids.includes("*")) return true;
+  const coversResource =
+    ids === undefined ||
+    ids.includes("*") ||
+    (resource.id !== undefined && ids.includes(resource.id));
+  if (!coversResource) return false;
+  if (scope === null) {
+    return (
+      !policy.projectId &&
+      !policy.stageId &&
+      (rule.conditions ?? []).length === 0
+    );
+  }
 
-  return resource.id !== undefined && ids.includes(resource.id);
+  return scopeHolds(policy, scope) && ruleApplies(rule, scope);
+}
+
+function denyReaches(
+  policy: ScopedPolicy,
+  rule: PolicyRule,
+  scope: DashboardScope | null,
+  resource: { id?: string },
+): boolean {
+  if (scope === null) return true;
+  if (!scopeHolds(policy, scope)) return false;
+  if ((rule.conditions ?? []).length > 0) return true;
+  const ids = rule.resources?.resourceIds;
+
+  return (
+    ids === undefined ||
+    ids.includes("*") ||
+    resource.id === undefined ||
+    ids.includes(resource.id)
+  );
 }
 
 function scopeHolds(policy: DashboardScope, scope: DashboardScope): boolean {

@@ -4,6 +4,7 @@ import { convexTest, type TestConvex } from "convex-test";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
+import type { PolicyRule } from "../model/policyDocument";
 import {
   openStageSessionTicket,
   type StageSessionTicket,
@@ -328,6 +329,97 @@ describe("a custom-role member's CLI login", () => {
 
     await setActions(t, policyId, ["runs:read", "sandboxes:write"]);
     expect((await ticket(await session(MEMBER)))?.sandboxWrite).toBe(true);
+
+    // A stage-wide grant ignores allows and denies naming one resource, so any deny refuses.
+    await addPolicy(t, deny(["sandboxes:write"], ["sbx_secret"]), "org");
+    expect((await ticket(await session(MEMBER)))?.sandboxWrite).toBeUndefined();
+    await addPolicy(t, deny(["runs:read"], ["secret-agent"]), "org");
+    expect((await session(MEMBER)).status).toBe(403);
+  });
+
+  test("a deny scoped to one project refuses lists and creates an org-wide allow would pass", async () => {
+    const t = prefixTest();
+    await seed(t, {
+      accountKey: `bask_${BODY}`,
+      runtimeKey: `bsk_${BODY}`,
+      projectKey: `bpdk_${BODY}`,
+      cliToken: `bcli_${BODY}`,
+    });
+    await seedMember(t, ["agents:read", "agents:write"]);
+    expect((await get(t, "/v1/agents", MEMBER)).status).toBe(200);
+
+    await addPolicy(t, deny(["agents:read", "agents:write"]), "project");
+    expect((await get(t, "/v1/agents", MEMBER)).status).toBe(403);
+    const create = await t.fetch("/v1/agents", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${MEMBER}` },
+      body: "{}",
+    });
+    expect(create.status).toBe(403);
+    expect(await create.text()).toContain("does not allow agents:write");
+  });
+
+  test("a role allowed in one stage cannot point its agent outside that stage", async () => {
+    const t = prefixTest();
+    await seed(t, {
+      accountKey: `bask_${BODY}`,
+      runtimeKey: `bsk_${BODY}`,
+      projectKey: `bpdk_${BODY}`,
+      cliToken: `bcli_${BODY}`,
+    });
+    await seedMember(t, []);
+    await addPolicy(
+      t,
+      { id: "a", effect: "allow", actions: ["agents:read", "agents:write"] },
+      "stage",
+    );
+    const { agentId, otherSandbox } = await t.run(async (ctx) => {
+      const stage = await ctx.db.query("stages").first();
+      const account = await ctx.db.query("accounts").first();
+      const production = await ctx.db.insert("stages", {
+        authId: AUTH_ID,
+        projectId: stage!.projectId,
+        name: "production",
+        kind: "production" as const,
+        isDefault: false,
+        updatedAt: Date.now(),
+      });
+      const agentId = await ctx.db.insert("agents", {
+        accountId: account!._id,
+        name: "helper",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      await ctx.db.insert("agentConfigs", {
+        authId: AUTH_ID,
+        name: "helper",
+        agentId: agentId,
+        projectId: stage!.projectId,
+        stageId: stage!._id,
+        updatedAt: Date.now(),
+      });
+      const otherSandbox = await ctx.db.insert("sandboxConfigs", {
+        accountId: account!._id,
+        projectId: stage!.projectId,
+        stageId: production,
+        name: "prod-box",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+
+      return { agentId: agentId, otherSandbox: otherSandbox };
+    });
+
+    const patched = await t.fetch(`/v1/agents/${agentId}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${MEMBER}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ config: { sandboxes: [otherSandbox] } }),
+    });
+    expect(patched.status).toBe(400);
+    expect(await patched.text()).toContain(`sandboxes ${otherSandbox}`);
   });
 
   test("stops resolving once the member is removed", async () => {
@@ -405,6 +497,41 @@ describe("a custom-role member's CLI login", () => {
 
       return policyId;
     });
+  }
+
+  // Adds a policy to the member's role, org-wide or scoped to the seeded project or stage.
+  async function addPolicy(
+    t: T,
+    rule: PolicyRule,
+    scope: "org" | "project" | "stage",
+  ): Promise<void> {
+    await t.run(async (ctx) => {
+      const account = await ctx.db.query("accounts").first();
+      const stage = await ctx.db.query("stages").first();
+      const role = await ctx.db.query("orgRoles").first();
+      const policyId = await ctx.db.insert("agentPolicies", {
+        accountId: account!._id,
+        name: rule.id,
+        document: { version: 1, mode: "enforce", rules: [rule] },
+        status: "active",
+        ...(scope === "org" ? {} : { projectId: stage!.projectId }),
+        ...(scope === "stage" ? { stageId: stage!._id } : {}),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      await ctx.db.patch(role!._id, {
+        policyIds: [...role!.policyIds, policyId],
+      });
+    });
+  }
+
+  function deny(actions: string[], resourceIds?: string[]): PolicyRule {
+    return {
+      id: `deny-${actions.join("-")}`,
+      effect: "deny",
+      actions: actions,
+      ...(resourceIds ? { resources: { resourceIds: resourceIds } } : {}),
+    };
   }
 
   async function setActions(

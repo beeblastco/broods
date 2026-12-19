@@ -260,7 +260,7 @@ async function revealAsMembers(
   );
   const supportReveal = await context.measure(
     "reveal a step as a member whose role grants it",
-    async () =>
+    async (): Promise<string> =>
       reveal(
         (await asMember(support.token).mintStageSession(project, "development"))
           .token,

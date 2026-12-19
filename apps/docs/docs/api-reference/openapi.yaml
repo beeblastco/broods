@@ -503,8 +503,9 @@ paths:
         stage, the runtime key its stage's public agents. A run token lists no
         agents yet. With `WORKOS_AUTHKIT_DOMAIN` set, a 401 names
         `/.well-known/oauth-protected-resource/mcp`, and an AuthKit access
-        token for an org owner or admin acts as that org's account. 2025-era
-        (`initialize`) traffic is refused with `-32022`.
+        token for an org owner or admin acts as that org's account; another
+        member's acts as their role, judged on each request, and starts no
+        agent yet. 2025-era (`initialize`) traffic is refused with `-32022`.
       requestBody:
         required: true
         content:
@@ -4930,8 +4931,10 @@ components:
         rule, and it cannot assume roles, manage roles or rotate the account
         key.
         A CLI login token (`bcli_...`, from `broods login`) works on every
-        account route like the account key, for its owner or admin while they
-        keep that role, except rotating the account key (403). The login the
+        account route like the account key for an org owner or admin, except
+        rotating the account key (403). For another member it works only where
+        their role's live policies allow the route's action, refused wherever
+        a deny could apply; a route with no policy action answers 403. The
         dashboard lends its agent also gets 403 on role writes, assume-role
         and connection writes, and 401 on the CLI routes.
         A runtime key (`bsk_...`) works only on `/v1/runs`,

@@ -21,7 +21,7 @@ import {
   removeStage,
 } from "../stage";
 import { stageNameEquals, resolveProject } from "../model/projectScope";
-import { memberAccess, policiesAllow } from "../model/access";
+import { memberAccess, memberGrants } from "../model/access";
 import {
   getOrgMembership,
   orgIdOf,
@@ -273,14 +273,14 @@ export const mintSessionByAccount = internalMutation({
         : [];
     const scope = { projectId: projectDoc._id, stageId: stage._id };
     // Below admin the role decides, read live; a ticket keeps what it got for its short TTL.
-    if (!admin && !policiesAllow(policies, "runs:read", scope, {})) {
+    if (!admin && !memberGrants(policies, "runs:read", scope, {})) {
       throw new ClientError(
         `Your role does not allow runs:read on ${args.project}/${args.stage}`,
         "forbidden",
       );
     }
     const sandboxWrite =
-      admin || policiesAllow(policies, "sandboxes:write", scope, {});
+      admin || memberGrants(policies, "sandboxes:write", scope, {});
 
     return await mintStageSessionTicket(ctx, projectDoc._id, stage._id, {
       ...(sandboxWrite ? { sandboxWrite: true as const } : {}),
@@ -318,7 +318,7 @@ export const mintObservabilityByLogin = internalMutation({
     if (!deployment) return null;
     if (
       resolved.memberPolicies &&
-      !policiesAllow(
+      !memberGrants(
         resolved.memberPolicies,
         "runs:read",
         { projectId: projectDoc._id, stageId: deployment.stageId },

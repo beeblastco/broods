@@ -482,7 +482,12 @@ export const resolveUserLogin = internalQuery({
 
     return {
       account: account,
-      role: memberRolePrincipal(account._id, user._id, access?.policies ?? []),
+      role: memberRolePrincipal(
+        account._id,
+        authId,
+        access?.policies ?? [],
+        null,
+      ),
     };
   },
 });

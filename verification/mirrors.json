@@ -153,7 +153,7 @@
       "listOrCreate": "0567bd0fb7cce260"
     },
     "packages/convex/cli/stages.ts": {
-      "mintObservabilityByLogin": "4f9fe00d51a5eb38"
+      "mintObservabilityByLogin": "3aef87fd2b7ee316"
     },
     "packages/convex/config/routes/shared.ts": {
       "observedLoginRefusal": "6f42af687cf5a249"

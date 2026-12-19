@@ -410,7 +410,7 @@ describe("an AuthKit user at /mcp", () => {
       [AUTH_ID]: "owner",
       auth_member: "member",
     });
-    const memberUserId = await t.run(async (ctx) => {
+    await t.run(async (ctx) => {
       const user = await ctx.db
         .query("users")
         .withIndex("by_authId", (q) => q.eq("authId", "auth_member"))
@@ -464,8 +464,6 @@ describe("an AuthKit user at /mcp", () => {
         updatedAt: 1,
       });
       await ctx.db.patch(membership!._id, { roleId: roleId });
-
-      return user!._id;
     });
 
     const owner = await signIn(t, AUTH_ID);
@@ -480,7 +478,7 @@ describe("an AuthKit user at /mcp", () => {
     expect("account" in member && member.account._id).toBe(accountId);
     expect("account" in member && member.role).toEqual({
       accountId: accountId,
-      roleId: memberUserId,
+      roleId: "auth_member",
       policy: {
         version: 1,
         mode: "enforce",

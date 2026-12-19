@@ -229,8 +229,13 @@ async function routeAccess(
     const scope = await resourceStageScope(ctx, accountId, resource);
 
     return {
-      denial: memberDenial(policies, method, resource, scope ?? {}),
-      role: memberRolePrincipal(accountId, auth.cliLogin.authId, policies),
+      denial: memberDenial(policies, method, resource, scope),
+      role: memberRolePrincipal(
+        accountId,
+        auth.cliLogin.authId,
+        policies,
+        scope,
+      ),
       readsPolicyReferences:
         memberDenial(policies, "GET", { type: "agents" }) === null &&
         memberDenial(policies, "GET", { type: "channels" }) === null,
