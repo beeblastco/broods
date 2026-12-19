@@ -5821,6 +5821,7 @@ components:
                 | `invalid_range` | 400 | `fromSeq` or `toSeq` is not a positive integer, or `fromSeq` is past `toSeq` (audit verify). |
                 | `invalid_request` | 400 | Default for a 400 and any unmapped 4xx: the request is malformed. |
                 | `invalid_since` | 400 | `since` is not a non-negative integer (audit ledger). |
+                | `invocation_denied` | 403 | An enforcing policy denies this invocation, or the run sends model or tool overrides that no enforcing allow policy covers. |
                 | `job_result_not_found` | 404 | Unknown background job result, or its completion token does not match. |
                 | `job_result_settled` | 409 | The background job result was already completed. |
                 | `manifest_conflict` | 409 | The stage changed since the CLI read it. Re-read and retry the sync. |
