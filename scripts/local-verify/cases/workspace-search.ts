@@ -183,7 +183,7 @@ async function agentSearches(
       ...context.model,
       agent: {
         system:
-          "When asked, call workspace_search with mode vector and the query you are given, then reply with its first line exactly.",
+          "When asked, call workspace_search with mode vector and the query you are given. Each result line reads path:line: text. Reply with only the path:line of the first result, such as dir/file.md:3, and nothing else.",
       },
       workspaces: [{ name: "notes", workspaceId: workspaceId, sandbox: null }],
     },
