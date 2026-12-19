@@ -5817,6 +5817,7 @@ components:
                 | `sandbox_instance_reserved` | 409 | The sandbox still has a reserved instance that could not be terminated. |
                 | `scope_mismatch` | 403 | The WebSocket credential is scoped to a different project, stage or endpoint. |
                 | `read_only_after_logs` | 403 | This dock conversation read logs, so its login may only read. Propose the change. Reloading the page starts a new conversation. |
+                | `read_only_session` | 403 | A stage session ticket for a member without `runs:write` may read runs and traces but not run or cancel an agent. |
                 | `service_unavailable` | 503 | Default for a 503: the service is overloaded or starting. Retry. |
                 | `skill_upload_required` | 409 | A CLI sync sent a skill without its files, and the account no longer holds them. The body lists those skills in `skills`. Upload them and retry the sync. |
                 | `slack_error` | 502 | Slack returned another error or did not answer in time (channel directory). |
