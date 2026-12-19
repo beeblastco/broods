@@ -10964,6 +10964,12 @@ export declare const internal: {
         { workspaceId: Id<"workspaceConfigs"> },
         Array<{ path: string; stamp: string }>
       >;
+      nudge: FunctionReference<
+        "mutation",
+        "internal",
+        { workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
       removeFiles: FunctionReference<
         "mutation",
         "internal",
@@ -11049,7 +11055,7 @@ export declare const internal: {
       tick: FunctionReference<
         "action",
         "internal",
-        { workspaceId: Id<"workspaceConfigs"> },
+        { idleMs?: number; workspaceId: Id<"workspaceConfigs"> },
         null
       >;
     };

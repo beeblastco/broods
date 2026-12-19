@@ -103,6 +103,8 @@ Set `BROODS_ACCOUNT_SECRET` (and `BROODS_BASE_URL` for a self-hosted Broods), or
 
 Each command runs on a fresh sandbox of the `sandbox` config with the workspace mounted, the same as [`POST /v1/exec`](workspaces.md#run-a-command-on-a-workspace), so files persist between commands and processes do not. The workspace appears at `/tmp/broods-eve/<workspace id>`, and `$HOME` is `.home` inside it, so skills and tool caches persist too. A command takes no stdin, its output arrives when it ends, and stopping one early stops waiting for it, not the command. eve never has to pause an idle session: nothing runs between commands.
 
+The provider adds two calls to the session. `grep({ pattern, directory, globs })` searches its files on the file server without running a command, and answers paths under the session's root. `mountToken({ readOnly, once, allowedIps })` answers a token to `byeol mount` the session's files on another machine.
+
 ## Any other framework
 
 `workspaceTools` returns plain objects: `name`, `description`, `inputSchema` (JSON Schema) and `execute(input)`, which resolves to the text the model should see. Wrap them in your framework's own tool type.

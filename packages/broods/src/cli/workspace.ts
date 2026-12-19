@@ -21,6 +21,7 @@ import {
   confirmed,
   printResult,
   positionalArgs,
+  wantsJson,
 } from "./utils.ts";
 
 const LINK_SECONDS = 86_400;
@@ -48,6 +49,8 @@ export const WORKSPACE_VERBS = [
   "undelete",
   "relist",
   "search",
+  "grep",
+  "immutable",
 ] as const;
 export const WORKSPACE_HELP = `Usage: broods workspace <verb> [workspace] [args]
 
@@ -64,11 +67,15 @@ Workspaces:
   delete <workspace> [--purge]           Delete it. Files sit in the trash for 7 days unless --purge
   trash                                  Deleted workspaces still in the trash
   undelete <workspace-id>                Bring one back from the trash, its files with it
+  immutable <workspace> <on|off>         Read-only for every writer (mounts, the file API, S3), or writable again
 
 Files:
   ls <workspace> [prefix]                Files and folders, optionally under a prefix
   search <workspace> <query>             Indexed files that match, as path:line (config.search turns the
                                          index on; --vector matches meaning, --folder <path>, --limit <n>)
+  grep <workspace> <pattern> [dir]       Lines that match a ripgrep regex, as path:line:text; exit 1 when none
+                                         (-i, -U multiline, -g <glob>, -t/-T <type>, -A/-B/-C <n> up to 10,
+                                         --no-recursive, --max-results <n>, --max-duration <seconds>)
   put <workspace> <path> [file]          Write a local file, or stdin when the file is - or left out (up to 64 MiB)
   append <workspace> <path> [file]       Append a local file or stdin to the end, creating the file
   cat <workspace> <path>                 Print a file to stdout
@@ -87,7 +94,9 @@ Run:
                                          none do, and :ro ones refuse writes
 
 Mount from anywhere (when the deployment lets mounts in from outside):
-  token create <workspace>               A mount token for byeol mount (--name, --read-only, --expires up to 24h)
+  token create <workspace>               A mount token for byeol mount (--name, --read-only, --expires up to 24h,
+                                         --once: only the first mount gets in, --allowed-ip <cidr>...: set the
+                                         workspace's outside-mount address list)
   token list <workspace>                 Its tokens: active, expired or revoked
   token revoke <workspace> <token-id>    End the token's mounts and refuse it
   mount <workspace> <dir>                Mount it at <dir> with byeol until Ctrl-C or the token expires
@@ -175,6 +184,25 @@ export async function workspaceCommand(args: string[]): Promise<void> {
       if (!path) throw new Error(`Missing query.\n\n${WORKSPACE_HELP}`);
 
       return await searchWorkspace(args, client, workspaceId, path);
+    case "grep":
+      if (!path) throw new Error(`Missing pattern.\n\n${WORKSPACE_HELP}`);
+
+      return await grepWorkspace(args, client, workspaceId, path, target);
+    case "immutable": {
+      if (path !== "on" && path !== "off")
+        throw new Error(`Say on or off.\n\n${WORKSPACE_HELP}`);
+      const result = await client.setWorkspaceImmutable(
+        workspaceId,
+        path === "on",
+      );
+      printResult(
+        args,
+        result,
+        `${needle} is ${result.immutable ? "read-only for every writer" : "writable"}`,
+      );
+
+      return;
+    }
     case "delete":
       return await deleteWorkspace(args, client, workspaceId, needle);
     case "ls":
@@ -473,6 +501,57 @@ async function getWorkspace(
   printWorkspace(args, workspace);
 }
 
+// Exits 1 when nothing matches, like grep and rg.
+async function grepWorkspace(
+  args: string[],
+  client: BroodsAccountClient,
+  workspaceId: string,
+  pattern: string,
+  directory: string | undefined,
+): Promise<void> {
+  const count = (flag: string): number | undefined => {
+    const value = optionValue(args, flag);
+
+    return value === undefined ? undefined : Number(value);
+  };
+  const globs = optionValues(args, "-g");
+  const types = optionValues(args, "-t");
+  const typesNot = optionValues(args, "-T");
+  const before = count("-B") ?? count("-C");
+  const after = count("-A") ?? count("-C");
+  const maxResults = count("--max-results");
+  const maxDuration = count("--max-duration");
+  const result = await client.grepWorkspace(workspaceId, {
+    pattern: pattern,
+    ...(directory ? { directory: directory } : {}),
+    ...(hasFlag(args, "--no-recursive") ? { recursive: false } : {}),
+    ...(hasFlag(args, "-i") ? { ignoreCase: true } : {}),
+    ...(hasFlag(args, "-U") ? { multiline: true } : {}),
+    ...(globs.length > 0 ? { globs: globs } : {}),
+    ...(types.length > 0 ? { types: types } : {}),
+    ...(typesNot.length > 0 ? { typesNot: typesNot } : {}),
+    ...(before === undefined ? {} : { contextBefore: before }),
+    ...(after === undefined ? {} : { contextAfter: after }),
+    ...(maxResults === undefined ? {} : { maxResults: maxResults }),
+    ...(maxDuration === undefined ? {} : { maxDurationSeconds: maxDuration }),
+  });
+  const lines = result.groups
+    ? result.groups.flatMap((group): string[] =>
+        group.lines.map(
+          (line): string =>
+            `${group.path}${line.match ? ":" : "-"}${line.line}${line.match ? ":" : "-"}${line.text}`,
+        ),
+      )
+    : result.matches.map(
+        (found): string => `${found.path}:${found.line}:${found.text}`,
+      );
+  if (result.stoppedReason !== "completed")
+    lines.push(`(stopped early: ${result.stoppedReason})`);
+  if (lines.length > 0 || wantsJson(args))
+    printResult(args, result, lines.join("\n"));
+  if (result.matches.length === 0) process.exitCode = 1;
+}
+
 function printWorkspace(args: string[], workspace: AccountWorkspace): void {
   const status = workspace.status;
   const copy = status?.import;
@@ -647,13 +726,16 @@ async function mountWorkspace(
 function mountTokenOptions(
   args: string[],
   name: string,
-): { name: string; readOnly: boolean; ttlSeconds?: number } {
+): Parameters<BroodsAccountClient["createWorkspaceMountToken"]>[1] {
   const expires = optionValue(args, "--expires");
+  const allowedIps = optionValues(args, "--allowed-ip");
 
   return {
     name: optionValue(args, "--name") ?? name,
     readOnly: hasFlag(args, "--read-only"),
     ...(expires ? { ttlSeconds: expirySeconds(expires) } : {}),
+    ...(hasFlag(args, "--once") ? { once: true } : {}),
+    ...(allowedIps.length > 0 ? { allowedIps: allowedIps } : {}),
   };
 }
 

@@ -66,6 +66,8 @@ client.delete_workspace_file(workspace_id, path="notes/todo.md")
 
 With `config.search` set, `client.search_workspace(workspace_id, "refund policy")` finds indexed files by their words, and `mode="vector"` by meaning; see [Search](../guides/workspaces.md#search).
 
+`client.grep_workspace(workspace_id, "TODO", directory="src", globs=["*.py"], context_after=2)` runs a ripgrep regex on the file server, so a read-only workspace can be searched too. `set_workspace_immutable(workspace_id, True)` makes the workspace read-only for every writer until set back to `False`.
+
 `write_workspace_file` takes `bytes` or `str` and writes up to 64 MiB a call. `upload_workspace_file` sends a small file in one JSON call and returns its entry. `stat_workspace_file` returns the size and `etag`; pass the etag as `if_match` to write only over that version.
 
 ## Checkpoints
@@ -88,7 +90,7 @@ result = client.exec_sandbox(sandbox["sandboxId"], reservation_key=instances[0][
 result["ok"], result["stdout"]  # a non-zero exit is ok=False, not an error
 ```
 
-`suspend_sandbox`, `resume_sandbox`, `terminate_sandbox`, `refresh_sandbox` and `snapshot_sandbox` act on one reservation the same way.
+`suspend_sandbox`, `resume_sandbox`, `stop_sandbox`, `start_sandbox`, `fork_sandbox`, `reset_sandbox_timeout`, `apply_sandbox_network`, `terminate_sandbox`, `refresh_sandbox` and `snapshot_sandbox` act on one reservation the same way. `upload_sandbox_file(sandbox_id, reservation_key, "/tmp/data.csv", content)` writes a file of up to 32 MiB at an absolute path, and `download_sandbox_file` reads one back as `bytes`, or `None` when it is missing.
 
 ## Agents
 
@@ -193,7 +195,7 @@ client.create_cron(name="daily-report", agent_id=agent["agentId"], schedule_expr
 client.read_audit(agent_id=agent["agentId"], limit=10)  # newest first, without the hash chain
 ```
 
-Workspaces also have `list_deleted_workspaces`, `undelete_workspace`, `exec_workspace`, `exec_workspaces` and mount tokens (`create_workspace_mount_token`, `list_workspace_mount_tokens`, `revoke_workspace_mount_token`).
+Workspaces also have `list_deleted_workspaces`, `undelete_workspace`, `exec_workspace`, `exec_workspaces` and mount tokens (`create_workspace_mount_token`, with `once=True` for a one-mount token and `allowed_ips` for the workspace's outside-mount address list, `list_workspace_mount_tokens`, `revoke_workspace_mount_token`).
 
 ## Keys and usage
 

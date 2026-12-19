@@ -1,3 +1,4 @@
+import { readFile, writeFile } from "node:fs/promises";
 import { buffer } from "node:stream/consumers";
 import type { BroodsAccountClient } from "../account.ts";
 import { accountClient } from "./account.ts";
@@ -23,6 +24,13 @@ export const SANDBOX_VERBS = [
   "resume",
   "terminate",
   "snapshot",
+  "stop",
+  "start",
+  "fork",
+  "timeout",
+  "network",
+  "upload",
+  "download",
 ] as const;
 export const SANDBOX_HELP = `Usage: broods sandbox <verb> [sandbox] [args]
 
@@ -45,6 +53,15 @@ Persistent reservations (--key is the reservation key, like an agent's conversat
   resume <sandbox> --key <key>           Start it again where it stopped
   terminate <sandbox> --key <key>        Drop it and its state
   snapshot <sandbox> <name> --key <key>  Save it as an image this provider's sandboxes can pin
+  stop <sandbox> --key <key>             Drop memory and processes, keep the disk (daytona, vercel)
+  start <sandbox> --key <key>            Boot a stopped reservation from its disk
+  fork <sandbox> [fork-key] --key <key>  Copy it into a new reservation (sandbox, daytona)
+  timeout <sandbox> --key <key>          Restart its idle countdown from now
+  network <sandbox> --key <key>          Put the config's current network on it (daytona, vercel)
+  upload <sandbox> <local|-> <path> --key <key>
+                                         Write a local file, or stdin for -, at an absolute path
+  download <sandbox> <path> [local] --key <key>
+                                         Read a file to a local path, or to stdout
 
 These verbs print JSON when stdout is not a terminal.
 
@@ -57,7 +74,7 @@ Options:
 ${GLOBAL_OPTIONS}`;
 
 export async function sandboxCommand(args: string[]): Promise<void> {
-  const [verb, needle, name] = positionalArgs(args);
+  const [verb, needle, name, extra] = positionalArgs(args);
   if (verb === undefined) {
     console.log(SANDBOX_HELP);
 
@@ -133,6 +150,74 @@ export async function sandboxCommand(args: string[]): Promise<void> {
         result,
         `${name}: ${result.status}${result.snapshotId ? ` (${result.snapshotId})` : ""}`,
       );
+
+      return;
+    }
+    case "stop":
+    case "start": {
+      const result =
+        verb === "stop"
+          ? await client.stopSandbox(sandboxId, key)
+          : await client.startSandbox(sandboxId, key);
+      printResult(args, result, `${needle} ${key}: ${result.status}`);
+
+      return;
+    }
+    case "fork": {
+      const result = await client.forkSandbox(
+        sandboxId,
+        key,
+        name ? { forkKey: name } : {},
+      );
+      printResult(
+        args,
+        result,
+        `${needle} ${key} forked to ${result.reservationKey}`,
+      );
+
+      return;
+    }
+    case "timeout": {
+      const result = await client.resetSandboxTimeout(sandboxId, key);
+      printResult(
+        args,
+        result,
+        `${needle} ${key}: idle countdown restarted (${result.idleTimeoutSeconds}s)`,
+      );
+
+      return;
+    }
+    case "network": {
+      const result = await client.applySandboxNetwork(sandboxId, key);
+      printResult(
+        args,
+        result,
+        `${needle} ${key}: network ${result.network?.mode ?? "unset"}`,
+      );
+
+      return;
+    }
+    case "upload": {
+      if (!name || !extra)
+        throw new Error(`Missing local file or path.\n\n${SANDBOX_HELP}`);
+      const bytes =
+        name === "-" ? await buffer(process.stdin) : await readFile(name);
+      const result = await client.uploadSandboxFile(
+        sandboxId,
+        key,
+        extra,
+        bytes,
+      );
+      printResult(args, result, `${result.path}: ${result.bytes} bytes`);
+
+      return;
+    }
+    case "download": {
+      if (!name) throw new Error(`Missing path.\n\n${SANDBOX_HELP}`);
+      const bytes = await client.downloadSandboxFile(sandboxId, key, name);
+      if (!bytes) throw new Error(`No file at ${name}.`);
+      if (extra) await writeFile(extra, bytes);
+      else process.stdout.write(bytes);
     }
   }
 }

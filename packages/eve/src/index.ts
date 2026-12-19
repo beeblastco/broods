@@ -4,7 +4,10 @@ import {
   BroodsAccountApiError,
   BroodsAccountClient,
   type AccountWorkspace,
+  type CreatedWorkspaceMountToken,
   type WorkspaceExecResult,
+  type WorkspaceGrepInput,
+  type WorkspaceGrepResult,
 } from "broods";
 import {
   defineSandboxProvider,
@@ -28,11 +31,13 @@ export type BroodsWorkspaceClient = Pick<
   BroodsAccountClient,
   | "createWorkspace"
   | "createWorkspaceCheckpoint"
+  | "createWorkspaceMountToken"
   | "deleteWorkspace"
   | "deleteWorkspaceFile"
   | "execWorkspace"
   | "forkWorkspaceCheckpoint"
   | "getWorkspace"
+  | "grepWorkspace"
   | "listWorkspaceCheckpoints"
   | "listWorkspaceFilesPage"
   | "listWorkspaces"
@@ -50,6 +55,16 @@ export interface BroodsSandboxOptions {
   readonly sandbox?: string;
   /** Seconds one command may run. Defaults to the sandbox config's timeout. */
   readonly timeoutSeconds?: number;
+}
+
+/** Calls eve merges onto a session, beside its own file and command methods. */
+export interface BroodsSandboxExtensions {
+  /** Ripgrep regex over the session's files on the file server; `directory` is absolute. */
+  readonly grep: (input: WorkspaceGrepInput) => Promise<WorkspaceGrepResult>;
+  /** A token to `byeol mount` the session's files elsewhere, for up to 24 hours. */
+  readonly mountToken: (
+    options?: Parameters<BroodsWorkspaceClient["createWorkspaceMountToken"]>[1],
+  ) => Promise<CreatedWorkspaceMountToken>;
 }
 
 interface TemplateArtifact {
@@ -86,13 +101,15 @@ export function broodsSandboxLifecycle(
   undefined,
   TemplateArtifact,
   SessionState,
-  object
+  BroodsSandboxExtensions
 > {
   const client = options.client ?? new BroodsAccountClient();
   const namespace = options.namespace ?? "eve";
   const sessionName = (ctx: SandboxSessionContext): string =>
     `${namespace}-${digest(ctx.session.id)}`;
-  const open = (workspaceId: string): SandboxConnection =>
+  const open = (
+    workspaceId: string,
+  ): SandboxConnection<BroodsSandboxExtensions> =>
     connection(client, workspaceId, options);
 
   return {
@@ -129,7 +146,10 @@ export function broodsSandboxLifecycle(
       ctx,
       _open,
       artifact,
-    ): Promise<{ connection: SandboxConnection; state: SessionState }> => {
+    ): Promise<{
+      connection: SandboxConnection<BroodsSandboxExtensions>;
+      state: SessionState;
+    }> => {
       const name = sessionName(ctx);
       const workspace =
         (await findWorkspace(client, name)) ??
@@ -140,7 +160,11 @@ export function broodsSandboxLifecycle(
         state: { workspaceId: workspace.workspaceId },
       };
     },
-    resume: async (_ctx, _artifact, state): Promise<SandboxConnection> => {
+    resume: async (
+      _ctx,
+      _artifact,
+      state,
+    ): Promise<SandboxConnection<BroodsSandboxExtensions>> => {
       if (!(await client.getWorkspace(state.workspaceId)))
         throw new SandboxSessionGoneError(
           `Broods workspace ${state.workspaceId} is gone.`,
@@ -163,7 +187,7 @@ function connection(
   client: BroodsWorkspaceClient,
   workspaceId: string,
   options: BroodsSandboxOptions,
-): SandboxConnection {
+): SandboxConnection<BroodsSandboxExtensions> {
   const root = `${ROOT_BASE}/${workspaceId}`;
   const relative = (path: string): string => workspacePath(root, path);
 
@@ -221,6 +245,26 @@ function connection(
     },
     // Nothing runs between commands, so there is no compute to stop.
     stop: async (): Promise<void> => {},
+    extensions: {
+      grep: async (input): Promise<WorkspaceGrepResult> => {
+        const found = await client.grepWorkspace(workspaceId, {
+          ...input,
+          directory: relative(input.directory ?? root),
+        });
+        const absolute = <T extends { path: string }>(row: T): T => ({
+          ...row,
+          path: `${root}/${row.path}`,
+        });
+
+        return {
+          ...found,
+          matches: found.matches.map(absolute),
+          ...(found.groups ? { groups: found.groups.map(absolute) } : {}),
+        };
+      },
+      mountToken: async (tokenOptions): Promise<CreatedWorkspaceMountToken> =>
+        await client.createWorkspaceMountToken(workspaceId, tokenOptions),
+    },
   };
 }
 

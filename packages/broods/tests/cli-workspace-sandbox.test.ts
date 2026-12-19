@@ -118,6 +118,66 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
         });
       if (route === "POST /v1/sandboxes/sb_1/suspend")
         return Response.json({ status: "suspended" });
+      if (route === "POST /v1/sandboxes/sb_1/stop")
+        return Response.json({ status: "stopped" });
+      if (route === "POST /v1/sandboxes/sb_1/fork")
+        return Response.json({
+          status: "running",
+          reservationKey:
+            (JSON.parse(body) as { forkKey?: string }).forkKey ?? "conv-1-fork",
+          externalId: "x",
+        });
+      if (route === "POST /v1/sandboxes/sb_1/timeout")
+        return Response.json({ idleTimeoutSeconds: 600 });
+      if (route === "POST /v1/sandboxes/sb_1/network")
+        return Response.json({ network: { mode: "deny-all" } });
+      if (route === "PUT /v1/sandboxes/sb_1/files") {
+        files.set(`sandbox:${filePath}`, body);
+
+        return Response.json({ path: filePath, bytes: body.length });
+      }
+      if (route === "GET /v1/sandboxes/sb_1/files")
+        return files.has(`sandbox:${filePath}`)
+          ? new Response(files.get(`sandbox:${filePath}`))
+          : Response.json({ error: "not found" }, { status: 404 });
+      if (route === "POST /v1/workspaces/ws_docs/grep") {
+        const input = JSON.parse(body) as { pattern: string };
+        const hit = input.pattern === "answer";
+
+        return Response.json({
+          matches: hit
+            ? [{ path: "src/a.ts", line: 1, text: "answer = 42" }]
+            : [],
+          stoppedReason: "completed",
+          filesScanned: 1,
+          filesSkipped: 0,
+          durationMs: 1,
+          ...(hit && "contextAfter" in input
+            ? {
+                groups: [
+                  {
+                    path: "src/a.ts",
+                    lines: [
+                      { line: 1, text: "answer = 42", match: true },
+                      { line: 2, text: "", match: false },
+                    ],
+                  },
+                ],
+              }
+            : {}),
+        });
+      }
+      if (route === "PUT /v1/workspaces/ws_docs/immutable")
+        return Response.json(JSON.parse(body));
+      if (route === "POST /v1/workspaces/ws_docs/mount-tokens")
+        return Response.json({
+          tokenId: "mt_1",
+          token: "secret-token",
+          server: "byeol.example:7000",
+          tls: true,
+          expiresAt: 0,
+          ...(JSON.parse(body) as Record<string, unknown>),
+        });
 
       return Response.json({ error: "unexpected" }, { status: 500 });
     },
@@ -347,6 +407,138 @@ test("bash completion offers commands, then the command's verbs", async (): Prom
   };
 
   expect(await complete("broods work")).toBe("workspace");
-  expect(await complete("broods sandbox s")).toBe("suspend snapshot");
+  expect(await complete("broods sandbox s")).toBe(
+    "suspend snapshot stop start",
+  );
   expect(await complete("broods deploy --verb")).toBe("--verbose");
+});
+
+test("workspace grep prints path:line:text and exits 1 without a match, like rg", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const found = await runCli(baseUrl, [
+    "workspace",
+    "grep",
+    "docs",
+    "answer",
+    "src",
+    "-i",
+    "-g",
+    "*.ts",
+    "-g",
+    "!*.d.ts",
+    "--max-results",
+    "5",
+    "--output",
+    "text",
+  ]);
+  const context = await runCli(baseUrl, [
+    "workspace",
+    "grep",
+    "docs",
+    "answer",
+    "-C",
+    "1",
+    "--output",
+    "text",
+  ]);
+  const missed = await runCli(baseUrl, [
+    "workspace",
+    "grep",
+    "docs",
+    "absent",
+    "--output",
+    "text",
+  ]);
+
+  expect(found.exitCode).toBe(0);
+  expect(found.stdout).toBe("src/a.ts:1:answer = 42\n");
+  expect(context.stdout).toBe("src/a.ts:1:answer = 42\nsrc/a.ts-2-\n");
+  expect(missed.exitCode).toBe(1);
+  expect(missed.stdout).toBe("");
+  expect(calls).toContain("POST /v1/workspaces/ws_docs/grep");
+});
+
+test("workspace immutable on/off and token create --once --allowed-ip send the flags", async (): Promise<void> => {
+  const { baseUrl } = serveBackend();
+
+  const on = await runCli(baseUrl, ["workspace", "immutable", "docs", "on"]);
+  const off = await runCli(baseUrl, [
+    "workspace",
+    "immutable",
+    "docs",
+    "off",
+    "--output",
+    "text",
+  ]);
+  const wrong = await runCli(baseUrl, [
+    "workspace",
+    "immutable",
+    "docs",
+    "yes",
+  ]);
+  const token = await runCli(baseUrl, [
+    "workspace",
+    "token",
+    "create",
+    "docs",
+    "--once",
+    "--allowed-ip",
+    "10.0.0.0/8",
+    "--allowed-ip",
+    "192.0.2.1",
+  ]);
+
+  expect(JSON.parse(on.stdout)).toEqual({ immutable: true });
+  expect(off.stdout.trim()).toBe("docs is writable");
+  expect(wrong.exitCode).not.toBe(0);
+  expect(JSON.parse(token.stdout)).toMatchObject({
+    once: true,
+    allowedIps: ["10.0.0.0/8", "192.0.2.1"],
+  });
+});
+
+test("sandbox stop, fork, timeout, network, upload and download act on one reservation", async (): Promise<void> => {
+  const { baseUrl } = serveBackend();
+  const key = ["--key", "conv-1", "--output", "text"];
+
+  const stopped = await runCli(baseUrl, ["sandbox", "stop", "box", ...key]);
+  const forked = await runCli(baseUrl, [
+    "sandbox",
+    "fork",
+    "box",
+    "copy",
+    ...key,
+  ]);
+  const timeout = await runCli(baseUrl, ["sandbox", "timeout", "box", ...key]);
+  const network = await runCli(baseUrl, ["sandbox", "network", "box", ...key]);
+  const uploaded = await runCli(
+    baseUrl,
+    ["sandbox", "upload", "box", "-", "/tmp/in.txt", ...key],
+    "hello",
+  );
+  const downloaded = await runCli(baseUrl, [
+    "sandbox",
+    "download",
+    "box",
+    "/tmp/in.txt",
+    ...key,
+  ]);
+  const missing = await runCli(baseUrl, [
+    "sandbox",
+    "download",
+    "box",
+    "/nope",
+    ...key,
+  ]);
+
+  expect(stopped.stdout.trim()).toBe("box conv-1: stopped");
+  expect(forked.stdout.trim()).toBe("box conv-1 forked to copy");
+  expect(timeout.stdout.trim()).toBe(
+    "box conv-1: idle countdown restarted (600s)",
+  );
+  expect(network.stdout.trim()).toBe("box conv-1: network deny-all");
+  expect(uploaded.stdout.trim()).toBe("/tmp/in.txt: 5 bytes");
+  expect(downloaded.stdout).toBe("hello");
+  expect(missing.exitCode).not.toBe(0);
 });

@@ -119,6 +119,13 @@ export function createRoute(
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
+    // Before the body is read as text: a push and an LFS upload are bytes, streamed through.
+    if (handlers.routesToGit(url.pathname)) {
+      return withRequestId(
+        await handlers.handleGitRequest(request),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
     if (handlers.routesToSandboxFiles(url.pathname)) {
       return withRequestId(
         await handlers.handleSandboxFilesRequest(request),
@@ -136,13 +143,6 @@ export function createRoute(
     if (handlers.routesToSandboxPorts(url.pathname)) {
       return withRequestId(
         await handlers.handleSandboxPortRequest(request),
-        resolveRequestId(request.headers.get("x-request-id")),
-      );
-    }
-    // Before the body is read as text: a push and an LFS upload are bytes, streamed through.
-    if (handlers.routesToGit(url.pathname)) {
-      return withRequestId(
-        await handlers.handleGitRequest(request),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }

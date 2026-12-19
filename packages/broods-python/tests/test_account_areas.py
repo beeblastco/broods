@@ -231,3 +231,51 @@ def test_search_workspace(api: FakeApi, client: Broods) -> None:
 
     assert found["results"][0]["path"] == "docs/a.md"
     assert api.last.url.query == b"query=striped+horses&mode=vector&folder=docs&limit=5"
+
+
+def test_grep_immutable_and_mount_token_rules(api: FakeApi, client: Broods) -> None:
+    grep = {"matches": [{"path": "src/a.ts", "line": 1, "text": "answer"}], "stoppedReason": "completed"}
+    api.on("POST /v1/workspaces/ws/grep", ok({**grep, "filesScanned": 1, "filesSkipped": 0, "durationMs": 2}))
+    api.on("PUT /v1/workspaces/ws/immutable", ok({"immutable": True}))
+    api.on("POST /v1/workspaces/ws/mount-tokens", ok({"tokenId": "t", "token": "x", "once": True}, status=201))
+
+    found = client.grep_workspace("ws", "answer", directory="src", ignore_case=True, globs=["*.ts"], context_after=2)
+    assert found["matches"][0]["path"] == "src/a.ts"
+    assert body_of(api.last) == {
+        "pattern": "answer",
+        "directory": "src",
+        "ignoreCase": True,
+        "globs": ["*.ts"],
+        "contextAfter": 2,
+    }
+    assert client.set_workspace_immutable("ws", True) is True
+    assert body_of(api.last) == {"immutable": True}
+    client.create_workspace_mount_token("ws", once=True, allowed_ips=["10.0.0.0/8"])
+    assert body_of(api.last) == {"once": True, "allowedIps": ["10.0.0.0/8"]}
+
+
+def test_sandbox_lifecycle_and_file_transfer(api: FakeApi, client: Broods) -> None:
+    api.on("POST /v1/sandboxes/sb/stop", ok({"status": "stopped"}))
+    api.on("POST /v1/sandboxes/sb/start", ok({"status": "running"}))
+    api.on("POST /v1/sandboxes/sb/fork", ok({"status": "running", "reservationKey": "copy", "externalId": "e"}))
+    api.on("POST /v1/sandboxes/sb/timeout", ok({"idleTimeoutSeconds": 600}))
+    api.on("POST /v1/sandboxes/sb/network", ok({"network": {"mode": "deny-all"}}))
+    api.on("PUT /v1/sandboxes/sb/files", ok({"path": "/tmp/a", "bytes": 3}))
+    api.on(
+        "GET /v1/sandboxes/sb/files",
+        httpx.Response(status_code=200, content=b"\x00ab"),
+        ok({"error": "not found"}, status=404),
+    )
+
+    assert client.stop_sandbox("sb", "k")["status"] == "stopped"
+    assert client.start_sandbox("sb", "k")["status"] == "running"
+    assert client.fork_sandbox("sb", "k", fork_key="copy")["reservationKey"] == "copy"
+    assert body_of(api.last) == {"reservationKey": "k", "forkKey": "copy"}
+    assert client.reset_sandbox_timeout("sb", "k")["idleTimeoutSeconds"] == 600
+    network = client.apply_sandbox_network("sb", "k")["network"]
+    assert network is not None and network["mode"] == "deny-all"
+    assert client.upload_sandbox_file("sb", "k", "/tmp/a", b"\x00ab") == {"path": "/tmp/a", "bytes": 3}
+    assert api.last.content == b"\x00ab"
+    assert api.last.url.params == httpx.QueryParams({"reservationKey": "k", "path": "/tmp/a"})
+    assert client.download_sandbox_file("sb", "k", "/tmp/a") == b"\x00ab"
+    assert client.download_sandbox_file("sb", "k", "/nope") is None

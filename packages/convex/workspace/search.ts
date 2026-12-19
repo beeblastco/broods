@@ -1,6 +1,7 @@
 // Full-text and vector search over a workspace's folders. A workspace with `config.search` has
 // one tick chain: each tick compares the disk's head seq with the seq its index reached and,
-// when the disk moved, indexes the files whose stamp changed.
+// when the disk moved, indexes the files whose stamp changed. An idle chain slows down to a tick
+// a minute; a search that finds the index behind runs the next tick at once.
 
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
@@ -32,7 +33,9 @@ import {
 import { workspaceSearchStatesFields } from "../schema";
 
 const TICK_MS = 2_000;
+const IDLE_MAX_MS = 60_000;
 const ERROR_BACKOFF_MS = 30_000;
+const FEED_LIMIT = 1_000;
 // One tick's work, so a large change set finishes over several ticks, none near the timeout.
 const TICK_FILE_BUDGET = 200;
 const TICK_TIME_BUDGET_MS = 60_000;
@@ -56,6 +59,15 @@ const chunkInput = v.object({
   embedding: v.optional(v.array(v.float64())),
 });
 
+// What one tick indexes: `files` whose stamp it checks, and the indexed paths it drops.
+interface TickPlan {
+  files: ByeolFile[];
+  removed: (indexed: string[]) => string[];
+  to: number;
+  more: boolean;
+  error?: string;
+}
+
 interface SearchTarget {
   accountId: Id<"accounts">;
   search: NonNullable<WorkspaceConfig["search"]> | null;
@@ -74,24 +86,37 @@ export async function scheduleWorkspaceSearch(
 ): Promise<void> {
   if (!config?.search) return;
   const state = await stateOf(ctx, workspaceId);
-  if (state) await ctx.db.patch(state._id, { seq: NEVER_INDEXED });
-  const pending = state?.tick ? await ctx.db.system.get(state.tick) : null;
-  if (pending?.state.kind === "pending" || pending?.state.kind === "inProgress")
+  if (state) {
+    await ctx.db.patch(state._id, { seq: NEVER_INDEXED });
+    await tickNow(ctx, state);
+
     return;
+  }
   const tick = await ctx.scheduler.runAfter(0, internal.workspace.search.tick, {
     workspaceId: workspaceId,
   });
-  if (state) await ctx.db.patch(state._id, { tick: tick });
-  else
-    await ctx.db.insert("workspaceSearchStates", {
-      accountId: accountId,
-      workspaceId: workspaceId,
-      seq: NEVER_INDEXED,
-      files: 0,
-      vectors: false,
-      tick: tick,
-    });
+
+  await ctx.db.insert("workspaceSearchStates", {
+    accountId: accountId,
+    workspaceId: workspaceId,
+    seq: NEVER_INDEXED,
+    files: 0,
+    vectors: false,
+    tick: tick,
+  });
 }
+
+/** A search found the index behind its disk: the next tick runs now, not after an idle wait. */
+export const nudge = internalMutation({
+  args: { workspaceId: v.id("workspaceConfigs") },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const state = await stateOf(ctx, args.workspaceId);
+    if (state) await tickNow(ctx, state);
+
+    return null;
+  },
+});
 
 export const target = internalQuery({
   args: { workspaceId: v.id("workspaceConfigs") },
@@ -203,10 +228,15 @@ export const finishTick = internalMutation({
   handler: async (ctx, args): Promise<null> => {
     const state = await stateOf(ctx, args.workspaceId);
     if (!state) return null;
+    // A config write during the tick reset `seq`: walk again now, not after an idle wait.
+    const reset = state.seq !== args.fromSeq;
     const tick = await ctx.scheduler.runAfter(
-      args.delayMs,
+      reset ? 0 : args.delayMs,
       internal.workspace.search.tick,
-      { workspaceId: args.workspaceId },
+      {
+        workspaceId: args.workspaceId,
+        ...(args.indexed || reset ? {} : { idleMs: args.delayMs }),
+      },
     );
     if (!args.indexed) {
       await ctx.db.patch(state._id, { tick: tick });
@@ -214,7 +244,7 @@ export const finishTick = internalMutation({
       return null;
     }
     await ctx.db.patch(state._id, {
-      seq: state.seq === args.fromSeq ? args.seq : state.seq,
+      seq: reset ? state.seq : args.seq,
       vectors: args.vectors,
       ...(args.files !== undefined ? { files: args.files } : {}),
       indexedAt: Date.now(),
@@ -253,15 +283,23 @@ export const dropBatch = internalMutation({
 });
 
 export const tick = internalAction({
-  args: { workspaceId: v.id("workspaceConfigs") },
+  // How long this tick waited after one that found no change.
+  args: {
+    workspaceId: v.id("workspaceConfigs"),
+    idleMs: v.optional(v.number()),
+  },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const found = await ctx.runQuery(internal.workspace.search.target, args);
+    const workspace = { workspaceId: args.workspaceId };
+    const found = await ctx.runQuery(
+      internal.workspace.search.target,
+      workspace,
+    );
     if (!found?.state) return null;
     const { search, state } = found;
     if (!search) {
       while (
-        !(await ctx.runMutation(internal.workspace.search.dropBatch, args))
+        !(await ctx.runMutation(internal.workspace.search.dropBatch, workspace))
       );
 
       return null;
@@ -291,31 +329,35 @@ export const tick = internalAction({
           seq: state.seq,
           vectors: vectors,
           indexed: false,
-          delayMs: TICK_MS,
+          delayMs: Math.min(
+            IDLE_MAX_MS,
+            Math.max(TICK_MS, (args.idleMs ?? 0) * 2),
+          ),
         });
 
         return null;
       }
-      const files = await listFolders(disk, search.folders);
+      const reindexAll = vectors !== state.vectors;
+      const plan =
+        (state.seq !== NEVER_INDEXED && !reindexAll
+          ? await fedChanges(disk, search.folders, state.seq, state.files)
+          : null) ?? (await walkFolders(disk, search.folders, head));
       const result = await indexChanges(ctx, {
         accountId: found.accountId,
         workspaceId: args.workspaceId,
-        files: files.slice(0, MAX_SEARCH_FILES),
-        reindexAll: vectors !== state.vectors,
+        files: plan.files,
+        removed: plan.removed,
+        reindexAll: reindexAll,
         vectors: vectors,
         read: async (path) => await disk.read(path, MAX_SEARCH_FILE_BYTES),
       });
       await finish({
-        seq: result.done ? head : state.seq,
+        seq: result.done ? plan.to : state.seq,
         vectors: vectors,
         indexed: true,
-        delayMs: result.done ? TICK_MS : 0,
-        files: Math.min(files.length, MAX_SEARCH_FILES),
-        ...(files.length > MAX_SEARCH_FILES
-          ? {
-              error: `The search folders hold more than ${MAX_SEARCH_FILES} files; only the first ${MAX_SEARCH_FILES} are indexed`,
-            }
-          : {}),
+        delayMs: result.done && !plan.more ? TICK_MS : 0,
+        files: result.files,
+        ...(plan.error ? { error: plan.error } : {}),
       });
     } catch (error) {
       await finish({
@@ -445,11 +487,12 @@ async function indexChanges(
     accountId: Id<"accounts">;
     workspaceId: Id<"workspaceConfigs">;
     files: ByeolFile[];
+    removed: TickPlan["removed"];
     reindexAll: boolean;
     vectors: boolean;
     read: (path: string) => Promise<Uint8Array | null>;
   },
-): Promise<{ done: boolean }> {
+): Promise<{ done: boolean; files: number }> {
   const indexed = new Map(
     (
       await ctx.runQuery(internal.workspace.search.indexedFiles, {
@@ -457,8 +500,9 @@ async function indexChanges(
       })
     ).map((file) => [file.path, file.stamp]),
   );
-  const present = new Set(run.files.map((file) => file.path));
-  const removed = [...indexed.keys()].filter((path) => !present.has(path));
+  const removed = run.removed([...indexed.keys()]);
+  const files = new Set([...indexed.keys(), ...run.files.map((f) => f.path)]);
+  for (const path of removed) files.delete(path);
   for (let at = 0; at < removed.length; at += DROP_BATCH)
     await ctx.runMutation(internal.workspace.search.removeFiles, {
       workspaceId: run.workspaceId,
@@ -470,7 +514,7 @@ async function indexChanges(
   const started = Date.now();
   for (const [count, file] of changed.entries()) {
     if (count >= TICK_FILE_BUDGET || Date.now() - started > TICK_TIME_BUDGET_MS)
-      return { done: false };
+      return { done: false, files: files.size };
     const bytes = await run.read(file.path);
     const text = bytes ? searchableText(bytes) : null;
     const chunks = text ? chunkText(text) : [];
@@ -490,7 +534,7 @@ async function indexChanges(
     });
   }
 
-  return { done: true };
+  return { done: true, files: files.size };
 }
 
 function inFolder<T extends { path: string }>(
@@ -502,17 +546,90 @@ function inFolder<T extends { path: string }>(
     : rows;
 }
 
-async function listFolders(
+// The files the commits after `since` touched in the folders, from Byeol's change feed; null when
+// the server has no feed that far back, or the index would pass its cap, so the tick walks.
+async function fedChanges(
   disk: Awaited<ReturnType<typeof byeolDisk>>,
   folders: string[],
-): Promise<ByeolFile[]> {
+  since: number,
+  indexedFiles: number,
+): Promise<TickPlan | null> {
+  const feed = await disk.changeFeed(since, FEED_LIMIT);
+  if (!feed) return null;
+  const gone: string[] = [];
+  const touched = new Map<string, string[]>();
+  const madeDirs: string[] = [];
+  for (const change of feed.changes) {
+    const path = change.path.replace(/^\/+/, "");
+    if (change.change === "removed") gone.push(path);
+    else if (change.kind !== "dir") {
+      if (!inSearchFolders(path, folders)) continue;
+      const parent = path.includes("/")
+        ? path.slice(0, path.lastIndexOf("/"))
+        : "";
+      touched.set(parent, [...(touched.get(parent) ?? []), path]);
+    } else if (
+      change.change === "created" &&
+      folders.some(
+        (folder) =>
+          inSearchFolders(path, [folder]) || folder.startsWith(`${path}/`),
+      )
+    )
+      madeDirs.push(path);
+  }
+  const files = new Map<string, ByeolFile>();
+  for (const [parent, paths] of touched)
+    for (const entry of await disk.entries(parent))
+      if (paths.includes(entry.path)) files.set(entry.path, entry);
+  for (const dir of madeDirs)
+    for (const entry of await disk.list(dir))
+      if (inSearchFolders(entry.path, folders)) files.set(entry.path, entry);
+  for (const [path, entry] of files)
+    if (entry.isFolder || entry.size > MAX_SEARCH_FILE_BYTES) {
+      files.delete(path);
+      gone.push(path);
+    }
+  if (indexedFiles + files.size > MAX_SEARCH_FILES) return null;
+
+  return {
+    files: [...files.values()],
+    removed: (indexed) =>
+      indexed.filter((path) =>
+        gone.some((dead) => path === dead || path.startsWith(`${dead}/`)),
+      ),
+    to: feed.to,
+    more: feed.more,
+  };
+}
+
+async function walkFolders(
+  disk: Awaited<ReturnType<typeof byeolDisk>>,
+  folders: string[],
+  head: number,
+): Promise<TickPlan> {
   const files = new Map<string, ByeolFile>();
   for (const folder of folders)
     for (const entry of await disk.list(folder === "/" ? "" : folder))
       if (!entry.isFolder && entry.size <= MAX_SEARCH_FILE_BYTES)
         files.set(entry.path, entry);
+  const sorted = [...files.values()].sort((a, b) =>
+    a.path.localeCompare(b.path),
+  );
+  const kept = new Set(
+    sorted.slice(0, MAX_SEARCH_FILES).map((file) => file.path),
+  );
 
-  return [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
+  return {
+    files: sorted.slice(0, MAX_SEARCH_FILES),
+    removed: (indexed) => indexed.filter((path) => !kept.has(path)),
+    to: head,
+    more: false,
+    ...(sorted.length > MAX_SEARCH_FILES
+      ? {
+          error: `The search folders hold more than ${MAX_SEARCH_FILES} files; only the first ${MAX_SEARCH_FILES} are indexed`,
+        }
+      : {}),
+  };
 }
 
 async function stateOf(
@@ -523,4 +640,19 @@ async function stateOf(
     .query("workspaceSearchStates")
     .withIndex("by_workspaceId", (q) => q.eq("workspaceId", workspaceId))
     .unique();
+}
+
+// Runs the chain's next tick now: a pending one is replaced, a running one schedules its own.
+async function tickNow(
+  ctx: MutationCtx,
+  state: Doc<"workspaceSearchStates">,
+): Promise<void> {
+  const pending = state.tick ? await ctx.db.system.get(state.tick) : null;
+  if (pending?.state.kind === "inProgress") return;
+  if (pending?.state.kind === "pending")
+    await ctx.scheduler.cancel(pending._id);
+  const tick = await ctx.scheduler.runAfter(0, internal.workspace.search.tick, {
+    workspaceId: state.workspaceId,
+  });
+  await ctx.db.patch(state._id, { tick: tick });
 }

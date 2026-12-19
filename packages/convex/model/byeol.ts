@@ -55,6 +55,21 @@ export interface ByeolChanges {
   truncated: boolean;
 }
 
+/** A page of Byeol's change feed: the paths the commits after `since` touched, up to `to`. */
+export interface ByeolChangeFeed {
+  since: number;
+  to: number;
+  head_seq: number;
+  more: boolean;
+  /** `path` starts at the disk root with a slash; `version` is set for a path still there. */
+  changes: {
+    path: string;
+    change: "created" | "changed" | "removed";
+    kind: "file" | "dir" | "symlink";
+    version?: string;
+  }[];
+}
+
 export interface ByeolFile {
   path: string;
   isFolder: boolean;
@@ -889,7 +904,28 @@ export class ByeolDisk {
     return status ? (status.revoked ?? {}) : null;
   }
 
-  /** Null for a disk that was never made. */
+  /**
+   * What the commits after `since` touched, or null when the server cannot say: a Byeol
+   * without the feed, a `since` older than the history it keeps (410), or a missing disk.
+   */
+  async changeFeed(
+    since: number,
+    limit: number,
+  ): Promise<ByeolChangeFeed | null> {
+    const response = await this.#call(
+      "GET",
+      `/changes?since=${since}&limit=${limit}`,
+    );
+    if ([400, 404, 405, 410].includes(response.status)) {
+      await response.body?.cancel();
+
+      return null;
+    }
+    await settled(response, "change feed");
+
+    return (await response.json()) as ByeolChangeFeed;
+  }
+
   /** The seq of the disk's latest commit, which moves on every change; null for a missing disk. */
   async headSeq(): Promise<number | null> {
     return (await this.#status())?.head_seq ?? null;

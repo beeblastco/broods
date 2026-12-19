@@ -79,3 +79,18 @@ def test_run_streams_and_polls(api: FakeApi, async_client: AsyncBroods) -> None:
         "conversationKey": streamed["eventId"],
         "events": [{"role": "user", "content": "Hi"}],
     }
+
+
+def test_grep_and_sandbox_files(api: FakeApi, async_client: AsyncBroods) -> None:
+    api.on("POST /v1/workspaces/ws/grep", ok({"matches": [], "stoppedReason": "completed"}))
+    api.on("PUT /v1/sandboxes/sb/files", ok({"path": "/a", "bytes": 2}))
+    api.on("POST /v1/sandboxes/sb/stop", ok({"status": "stopped"}))
+
+    async def scenario() -> None:
+        async with async_client as client:
+            assert (await client.grep_workspace("ws", "x", recursive=False))["matches"] == []
+            assert body_of(api.last) == {"pattern": "x", "recursive": False}
+            assert (await client.upload_sandbox_file("sb", "k", "/a", "hi"))["bytes"] == 2
+            assert (await client.stop_sandbox("sb", "k"))["status"] == "stopped"
+
+    asyncio.run(scenario())

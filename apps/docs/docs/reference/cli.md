@@ -385,8 +385,10 @@ broods workspace delete <workspace> [--purge] [--yes]
 broods workspace trash
 broods workspace undelete <workspace-id>
 broods workspace relist <workspace>
+broods workspace immutable <workspace> <on|off>
 broods workspace ls <workspace> [prefix]
 broods workspace search <workspace> <query> [--vector] [--folder <path>] [--limit <n>]
+broods workspace grep <workspace> <pattern> [dir] [-i] [-U] [-g <glob>]... [-t <type>]... [-T <type>]... [-A|-B|-C <n>] [--no-recursive] [--max-results <n>] [--max-duration <s>]
 broods workspace put <workspace> <path> [file]
 broods workspace append <workspace> <path> [file]
 broods workspace cat <workspace> <path>
@@ -397,7 +399,7 @@ broods workspace rm <workspace> <path>...
 broods workspace exec <workspace> [--read-only] [--sandbox <id>] [--timeout <s>] [--changes] -- <command>
 broods workspace exec --mount <path>=<workspace>[:ro]... [--sandbox <id>] -- <command>
 broods workspace mount <workspace> <dir> [--read-only] [--expires <n>h] [--byeol <path>]
-broods workspace token create <workspace> [--name <name>] [--read-only] [--expires <n>h]
+broods workspace token create <workspace> [--name <name>] [--read-only] [--expires <n>h] [--once] [--allowed-ip <cidr>]...
 broods workspace token list <workspace>
 broods workspace token revoke <workspace> <token-id>
 broods workspace checkpoint list <workspace> [--json]
@@ -436,26 +438,29 @@ broods workspace cat notes docs/hello.txt
 curl "$(broods workspace link notes docs/hello.txt --output text)"
 ```
 
-| Verb          | What it does                                                                                                                                                                  |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now        |
-| `relist`      | Lists a workspace's own bucket now instead of at its next 5-minute listing, and prints its status with the names that stay on one side                                        |
-| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                  |
-| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                   |
-| `cat`         | Writes the file's bytes to stdout                                                                                                                                             |
-| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file  |
-| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                 |
-| `rm`          | Deletes each path given and says which were missing                                                                                                                           |
-| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                 |
-| `exec`        | Runs a bash command on a fresh sandbox with the workspace as its working directory, or with each `--mount` at its path, and exits with its code. Quote a pipeline as one word |
+| Verb          | What it does                                                                                                                                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now                                           |
+| `immutable`   | `on` makes the workspace read-only for every writer: mounts answer `EROFS`, the file API 403, S3 `AccessDenied`. Reads, grep and checkpoints go on. `off` lets writes in again                                   |
+| `relist`      | Lists a workspace's own bucket now instead of at its next 5-minute listing, and prints its status with the names that stay on one side                                                                           |
+| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                                                     |
+| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                                                      |
+| `cat`         | Writes the file's bytes to stdout                                                                                                                                                                                |
+| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file                                     |
+| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                                                    |
+| `rm`          | Deletes each path given and says which were missing                                                                                                                                                              |
+| `grep`        | Prints lines that match a ripgrep regex as `path:line:text`, context lines as `path-line-text`, searched on the file server so read-only workspaces work too. Exits 1 when nothing matches, like `grep` and `rg` |
+| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                                                    |
+| `exec`        | Runs a bash command on a fresh sandbox with the workspace as its working directory, or with each `--mount` at its path, and exits with its code. Quote a pipeline as one word                                    |
 
 - `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
+- `token create --once` lets only the first mount in. Each `--allowed-ip` sets the workspace's outside-mount address list (an IP or CIDR); a sandbox's own mounts skip it.
 - `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.
 - Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `fork` makes a new workspace with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
 
 ## sandbox
 
-Reads and deletes the sandboxes your agent code declares, lists their live reservations, and runs a command on, refreshes, suspends, resumes, terminates or snapshots one reservation of a persistent sandbox. `<sandbox>` is its id or its name. See [Sandboxes](../guides/sandboxes/index.md).
+Reads and deletes the sandboxes your agent code declares, lists their live reservations, and runs a command on, refreshes, suspends, resumes, stops, starts, forks, terminates or snapshots one reservation of a persistent sandbox, or moves files in and out of it. `<sandbox>` is its id or its name. See [Sandboxes](../guides/sandboxes/index.md).
 
 ```bash
 broods sandbox list [--name-prefix <prefix>] [--label <key>=<value>]...
@@ -468,6 +473,13 @@ broods sandbox suspend <sandbox> --key <reservation-key>
 broods sandbox resume <sandbox> --key <reservation-key>
 broods sandbox terminate <sandbox> --key <reservation-key> [--yes]
 broods sandbox snapshot <sandbox> <name> --key <reservation-key>
+broods sandbox stop <sandbox> --key <reservation-key>
+broods sandbox start <sandbox> --key <reservation-key>
+broods sandbox fork <sandbox> [fork-key] --key <reservation-key>
+broods sandbox timeout <sandbox> --key <reservation-key>
+broods sandbox network <sandbox> --key <reservation-key>
+broods sandbox upload <sandbox> <local|-> <path> --key <reservation-key>
+broods sandbox download <sandbox> <path> [local] --key <reservation-key>
 ```
 
 - `--key` names the reservation, the key a persistent sandbox keeps one machine under, such as a conversation.
@@ -476,6 +488,10 @@ broods sandbox snapshot <sandbox> <name> --key <reservation-key>
 - `instances` lists live reservations with their state and key, as the dashboard's Sandboxes tab does.
 - `exec` runs bash on the reservation, reading the code from stdin when it is left out. It prints stdout and stderr and exits with the command's exit code.
 - `snapshot` makes an image that this provider's sandboxes can pin. On `lambda` it builds for a few minutes.
+- `stop` drops memory and processes and keeps the disk; `start` boots it again from that disk. Providers `daytona` and `vercel`.
+- `fork` copies the reservation into a new one under `fork-key` (a generated key when left out). Providers `sandbox` and `daytona`.
+- `timeout` restarts the reservation's idle countdown from now. `network` puts the config's current `network` on the running reservation (`daytona`, `vercel`).
+- `upload` writes a local file, or stdin for `-`, at an absolute path, parent folders made, up to 32 MiB. `download` writes the file to `local`, or to stdout.
 - `delete` and `terminate` ask first; without a terminal they need `--yes`.
 
 ## audit
