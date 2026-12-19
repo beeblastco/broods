@@ -89,7 +89,7 @@ it("stops trusting who started the run once a steer joins it, before or during a
   const startedBy: unknown[] = [];
   await runHarnessTurn(
     "claude-code",
-    async () => {
+    async (): Promise<unknown> => {
       if (!queued) return null;
       queued = false;
 

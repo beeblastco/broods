@@ -624,9 +624,13 @@ async function registerMcpTools(
             !authorizationHeaderName(record.headers) &&
             MCP_AUTH_FAILURE_PATTERN.test(message)
           ) {
-            // Owner only: an account key started the run and its reply stays off channels.
+            // Owner only: an account key started the run (behind its MCP sign-in, if any)
+            // and its reply stays off channels.
             const session = context.session;
-            const requester = session?.principal?.chain?.[0];
+            const chain = session?.principal?.chain;
+            const signedIn =
+              chain?.[0]?.kind === "user" && chain[0].channel === "mcp";
+            const requester = chain?.[signedIn ? 1 : 0];
             tools[mcpToolName(record.name, "sign_in")] = mcpSignInTool(
               record,
               requester?.kind === "api" &&

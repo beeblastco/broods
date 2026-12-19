@@ -293,7 +293,10 @@ describe("hook ctx.startedBy", () => {
         )?.output;
 
       expect(await fire()).toEqual({ startedBy: chain, frozen: true });
+      // A hook already asked for keeps the requester it was asked under.
+      const asked = fire();
       dispatcher.setStartedBy(undefined);
+      expect(await asked).toEqual({ startedBy: chain, frozen: true });
       expect(await fire()).toEqual({ startedBy: null, frozen: false });
     },
   );

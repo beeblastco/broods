@@ -1060,7 +1060,11 @@ describe("channel senders", (): void => {
   it("tells a queued message's hooks its own sender started it", async (): Promise<void> => {
     const startedBy: unknown[] = [];
     spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(
-      async (_accountId, _config, chain) => {
+      async (
+        _accountId,
+        _config,
+        chain,
+      ): Promise<hookDispatcher.HookDispatcher> => {
         startedBy.push(chain);
 
         return {

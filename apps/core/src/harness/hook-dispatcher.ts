@@ -95,6 +95,8 @@ export function createHookDispatcher(
       if (!records || records.length === 0) {
         return undefined;
       }
+      // Read now: a queued hook keeps the requester it was asked under.
+      const askedBy = startedBy;
       const run = queue.then(async () => {
         let merged: Record<string, unknown> | undefined;
         for (const record of records) {
@@ -105,7 +107,7 @@ export function createHookDispatcher(
             payload: payload,
             config: config,
             state: runState,
-            startedBy: startedBy,
+            startedBy: askedBy,
           });
           runState = state;
           if (mutation) merged = Object.assign(merged ?? {}, mutation);

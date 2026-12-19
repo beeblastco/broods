@@ -54,7 +54,7 @@ Each hook gets `(ctx, event)` and returns only the fields it may change. A wrong
 
 A person's `id` means something only with its `channel`: a Slack user id with `channel: "slack"`, or a WorkOS user id with `channel: "mcp"` for someone who signed in to the MCP server with OAuth. A person with no `channel` comes from a user token your stage signed. Never trust `name`, which the sender picks.
 
-It is absent when Broods does not know, such as a resumed run, or once a message steers a run that is already going. A guard should refuse then, and refuse runs another agent delegated:
+It is absent when Broods does not know, such as a direct or MCP run resumed after a question or a background result, or once a message steers a run that is already going. A channel run keeps its sender when it resumes. A guard should refuse then, and refuse runs another agent delegated:
 
 ```ts
 onToolCall: (ctx, event) => {
