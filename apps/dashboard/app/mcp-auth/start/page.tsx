@@ -200,5 +200,5 @@ function OrgPicker({
 }
 
 function roleLabel(role: OrgRole): string {
-  return role === "owner" ? "Owner" : "Admin";
+  return role === "owner" ? "Owner" : role === "admin" ? "Admin" : "Member";
 }
