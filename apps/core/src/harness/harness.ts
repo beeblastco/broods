@@ -1704,7 +1704,12 @@ export async function runAgentLoop(
         agentConfig: agentConfig,
         agentReservationKey: agentMachineKey,
         applySteering: (): Promise<void> =>
-          applyHarnessSteeringBeforeTurn(session, turnContext, agentConfig),
+          applyHarnessSteeringBeforeTurn(
+            session,
+            turnContext,
+            agentConfig,
+            hooks,
+          ),
         configuredApprovals: configuredApprovals,
         createAgent: createConfiguredHarnessAgent,
         isolated: options.isolatedSandbox === true,
@@ -1746,6 +1751,7 @@ export async function runAgentLoop(
                     session,
                     activeHarnessSession!,
                     agentConfig.harness!.type,
+                    hooks,
                   ).catch((error: unknown): void => runAbort.abort(error));
                 }
               : streamOptions.onStepStart,
@@ -2105,6 +2111,7 @@ async function applyHarnessSteeringBeforeTurn(
   session: Session,
   turnContext: TurnContextSnapshot,
   agentConfig: AgentConfig,
+  hooks: HookDispatcher,
 ): Promise<void> {
   let steeringEventCount = 0;
   for (;;) {
@@ -2112,6 +2119,8 @@ async function applyHarnessSteeringBeforeTurn(
     if (!steering) {
       break;
     }
+    // As at a step boundary: a steer does not say who sent it.
+    hooks.setStartedBy(undefined);
     const events = steering.events as ConversationIngressEvent[];
     const ephemeralSystem = await session.appendIngressEvents(events);
     turnContext.ephemeralSystem.push(...ephemeralSystem);

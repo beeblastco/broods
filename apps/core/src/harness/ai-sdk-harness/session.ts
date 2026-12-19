@@ -27,6 +27,7 @@ import type { AgentConfig } from "../../shared/domain/agent-config.ts";
 import { logInfo, logWarn } from "../../shared/log.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
 import type { ResolvedAgentSandbox } from "../../shared/workspaces.ts";
+import type { HookDispatcher } from "../hook-dispatcher.ts";
 import {
   harnessSessionParking,
   harnessSharesSandbox,
@@ -316,11 +317,14 @@ export async function steerHarnessTurn(
   session: Session,
   harnessSession: HarnessAgentSession,
   type: AiSdkHarnessType,
+  hooks: HookDispatcher,
 ): Promise<void> {
   const steering = await session.applySteeringIngress({ textOnly: true });
   if (!steering) {
     return;
   }
+  // A steer does not say who sent it, so later hooks no longer trust who started the run.
+  hooks.setStartedBy(undefined);
   const events = steering.events as ConversationIngressEvent[];
   const text = events
     .flatMap((event): string[] =>
