@@ -888,6 +888,13 @@ export interface WorkspaceExecStream {
   kill(): Promise<void>;
 }
 
+/** A `config.services` entry on one instance: `backoff` waits to restart it after an exit. */
+export interface SandboxServiceStatus {
+  name: string;
+  state: "running" | "backoff" | "stopped";
+  restarts: number;
+}
+
 /** An exposed port: private ones need a port token, public ones answer anyone. */
 export interface SandboxPort {
   port: number;
@@ -2785,6 +2792,22 @@ export class BroodsAccountClient {
       `processes/${encodeURIComponent(processId)}/kill`,
       { reservationKey: reservationKey },
     );
+  }
+
+  /** The declared services' state; reading it runs a command, so it wakes a suspended instance. */
+  async getSandboxServices(
+    sandboxId: string,
+    reservationKey: string,
+  ): Promise<SandboxServiceStatus[]> {
+    const path = `/v1/sandboxes/${encodeURIComponent(sandboxId)}/services?${new URLSearchParams({ reservationKey: reservationKey }).toString()}`;
+    const read = await this.request<{ services: SandboxServiceStatus[] }>(
+      "GET",
+      path,
+    );
+    if (!read)
+      throw new BroodsAccountApiError("GET", path, 404, "Sandbox not found");
+
+    return read.services;
   }
 
   /**

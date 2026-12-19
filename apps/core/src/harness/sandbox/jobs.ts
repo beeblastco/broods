@@ -1,4 +1,6 @@
 import { Buffer } from "node:buffer";
+import type { SandboxService } from "@broods/convex/model/sandboxRules";
+import { ensureServicesScript } from "./services.ts";
 import type { SandboxJobCallback, SandboxJobStatus } from "./types.ts";
 import { shellQuote } from "./utils.ts";
 
@@ -94,12 +96,15 @@ export function launchScript(
   ].join("\n");
 }
 
+// `services` start last, from `workDir`, once onCreate and onResume succeed.
 export function lifecycleScript(
   workDir: string,
   onCreate?: string[],
   onResume?: string[],
+  services?: { dir: string; list: readonly SandboxService[] },
 ): string | undefined {
-  if (!onCreate?.length && !onResume?.length) return undefined;
+  if (!onCreate?.length && !onResume?.length && !services?.list.length)
+    return undefined;
   const marker = shellQuote(`${workDir}/.fp-setup-done`);
   // Runs sharing a machine run onCreate once; a lock held 10 minutes was left by a killed run.
   const lock = shellQuote(`${workDir}/.fp-setup-lock`);
@@ -128,6 +133,9 @@ export function lifecycleScript(
         ]
       : []),
     ...(onResume ?? []),
+    ...(services?.list.length
+      ? [`(\nset +e\n${ensureServicesScript(services.dir, services.list)}\n)`]
+      : []),
   ].join("\n");
 }
 

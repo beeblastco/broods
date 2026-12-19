@@ -62,6 +62,7 @@ import type {
   SandboxSnapshotResult,
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
+import { declaredServices } from "./services.ts";
 import {
   assertSnapshotBootable,
   configString,
@@ -677,6 +678,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       workDir,
       this.#config.onCreate,
       this.#config.onResume,
+      declaredServices(this.#config),
     );
     if (!script) return;
     const response = await sandbox.process.run(script);

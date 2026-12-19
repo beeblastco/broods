@@ -388,6 +388,9 @@ export function sandboxControlPlane(
   const { idleTimeoutSeconds } = resolveSandboxLifecycle(
     record.config.lifecycle,
   );
+  const ingressPorts = (record.config.services ?? []).flatMap((service) =>
+    service.ingress && service.port ? [service.port] : [],
+  );
 
   return {
     accountId: accountId,
@@ -411,6 +414,7 @@ export function sandboxControlPlane(
     ...(record.config.lifecycle?.onTimeout === "terminate"
       ? { releaseAfterIdleSeconds: idleTimeoutSeconds }
       : {}),
+    ...(ingressPorts.length ? { ingressPorts: ingressPorts } : {}),
   };
 }
 

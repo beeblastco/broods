@@ -47,6 +47,16 @@ export function sandboxHoldsWorkspace(sandbox: { provider: string }): boolean {
 export const SHELL_ONLY_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
   new Set<SandboxProvider>(["worker"]);
 
+// Where core keeps `config.services` running: lifecycle hooks, or every command on a machine.
+export const SERVICE_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
+  new Set<SandboxProvider>([
+    "sandbox",
+    "lambda",
+    "daytona",
+    "vercel",
+    "machine",
+  ]);
+
 export const SUSPEND_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
   new Set<SandboxProvider>(["sandbox", "lambda"]);
 

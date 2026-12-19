@@ -45,6 +45,8 @@ export interface SandboxControlPlane {
   ownCredentials?: true;
   releaseAfterIdleSeconds?: number;
   idleTimeoutSeconds?: number;
+  // Ports of `ingress` services, exposed on each instance row this plane writes.
+  ingressPorts?: number[];
 }
 
 // Every disk must stay in workdir's allowed set {8, 16, 32, 64}.

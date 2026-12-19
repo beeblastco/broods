@@ -84,6 +84,7 @@ import { sandboxEgress } from "./sandbox-egress.ts";
 import { sandboxInstances } from "./sandbox-instances.ts";
 import { sandboxProcess } from "./sandbox-process.ts";
 import { sandboxPorts } from "./sandbox-ports.ts";
+import { sandboxServices } from "./sandbox-services.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
 import { workspaceAccess } from "./workspace-access.ts";
@@ -168,6 +169,7 @@ export const verifyCases: readonly VerifyCase[] = [
   sandboxInstances,
   sandboxProcess,
   sandboxPorts,
+  sandboxServices,
   sandboxEgress,
   billing,
   ssoSignIn,

@@ -66,6 +66,7 @@ import type {
   SandboxSnapshotResult,
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
+import { declaredServices } from "./services.ts";
 import {
   assertSnapshotBootable,
   cidrsWithout,
@@ -825,6 +826,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       workDir,
       this.#config.onCreate,
       this.#config.onResume,
+      declaredServices(this.#config),
     );
     if (!script) return;
     const result = await sandbox.exec(script);

@@ -78,6 +78,12 @@ describe("routesToAccountManage", () => {
     expect(routesToAccountManage("POST", "/v1/sandboxes/sbx/terminate")).toBe(
       true,
     );
+    expect(routesToAccountManage("GET", "/v1/sandboxes/sbx/services")).toBe(
+      true,
+    );
+    expect(routesToAccountManage("POST", "/v1/sandboxes/sbx/services")).toBe(
+      false,
+    );
   });
 
   it("routes config-plane CRUD paths and invocations to the harness", () => {

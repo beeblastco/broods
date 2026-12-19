@@ -6,7 +6,11 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
-import { appendAuditEvent, auditDetailsJson } from "../model/auditEvents";
+import {
+  appendAuditEvent,
+  auditDetailsJson,
+  type AuditActor,
+} from "../model/auditEvents";
 import { ClientError } from "../model/clientError";
 
 const MAX_PORTS = 20;
@@ -222,6 +226,34 @@ export const revokeToken = internalMutation({
   },
 });
 
+// A service with `ingress` keeps its port exposed, private, on every instance of its sandbox.
+export async function exposeIngressPorts(
+  ctx: Pick<MutationCtx, "db">,
+  instanceId: Id<"sandboxInstances">,
+  ports: number[] | undefined,
+  now: number,
+): Promise<void> {
+  const instance = ports?.length ? await ctx.db.get(instanceId) : null;
+  if (!instance || instance.ephemeral) return;
+  for (const port of ports ?? []) {
+    if (await portRow(ctx, instance._id, port)) continue;
+    await ctx.db.insert("sandboxPorts", {
+      accountId: instance.accountId,
+      instanceId: instance._id,
+      port: port,
+      public: false,
+      createdAt: now,
+    });
+    await audit(
+      ctx,
+      { accountId: instance.accountId, actor: { kind: "service" } },
+      instance,
+      "sandbox-port-exposed",
+      { port: port, public: false, ingress: true },
+    );
+  }
+}
+
 // The instance's ports and port tokens go with it.
 export async function deleteInstancePorts(
   ctx: Pick<MutationCtx, "db">,
@@ -240,7 +272,7 @@ export async function deleteInstancePorts(
 
 async function audit(
   ctx: Pick<MutationCtx, "db">,
-  args: { accountId: Id<"accounts">; actor: Infer<typeof portActor> },
+  args: { accountId: Id<"accounts">; actor: AuditActor },
   instance: Doc<"sandboxInstances">,
   action: string,
   details: Record<string, unknown>,

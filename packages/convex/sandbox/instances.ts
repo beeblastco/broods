@@ -25,7 +25,7 @@ import {
 } from "../runtime";
 import { sandboxInstancesFields } from "../schema";
 import { recordRuntimeAction } from "./auditEvents";
-import { deleteInstancePorts } from "./ports";
+import { deleteInstancePorts, exposeIngressPorts } from "./ports";
 
 // Every unreleased sandbox (suspended ones still store a snapshot) plus two missed hourly runs.
 const ACCRUE_LOOKBACK_MS =
@@ -346,6 +346,7 @@ export const upsert = internalMutation({
     ephemeral: sandboxInstancesFields.ephemeral,
     ownCredentials: sandboxInstancesFields.ownCredentials,
     idleTimeoutSeconds: sandboxInstancesFields.idleTimeoutSeconds,
+    ingressPorts: v.optional(v.array(v.number())),
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
@@ -398,6 +399,7 @@ export const upsert = internalMutation({
       if (action) {
         await recordRuntimeAction(ctx, { ...existing, ...patch }, action);
       }
+      await exposeIngressPorts(ctx, existing._id, args.ingressPorts, now);
 
       return true;
     }
@@ -417,7 +419,11 @@ export const upsert = internalMutation({
         : {}),
       ...fields,
     };
-    await ctx.db.insert("sandboxInstances", { ...row, meteredUntil: now });
+    const instanceId = await ctx.db.insert("sandboxInstances", {
+      ...row,
+      meteredUntil: now,
+    });
+    await exposeIngressPorts(ctx, instanceId, args.ingressPorts, now);
     await addUsage(
       ctx,
       args.accountId,

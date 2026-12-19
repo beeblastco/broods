@@ -2,6 +2,7 @@ import type {
   SandboxImage,
   SandboxLifecycleConfig as SandboxLifecycle,
   SandboxNetworkConfig,
+  SandboxService,
 } from "@broods/convex/model/sandboxRules";
 import type {
   SandboxProvider,
@@ -39,6 +40,7 @@ export interface SandboxExecutorConfig {
   lifecycle?: SandboxLifecycle;
   onCreate?: string[];
   onResume?: string[];
+  services?: SandboxService[];
   envVars?: Record<string, string | undefined>;
   options?: Record<string, unknown>;
   storage?: WorkspaceStorageConfig;

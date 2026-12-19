@@ -230,6 +230,9 @@ export function routesToAccountManage(
   if (ACCOUNT_RESOURCE_PATTERNS.some((pattern) => pattern.test(pathname))) {
     return upperMethod === "POST";
   }
+  if (/^\/v1\/sandboxes\/[^/]+\/services$/.test(pathname)) {
+    return upperMethod === "GET";
+  }
 
   return false;
 }

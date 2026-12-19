@@ -16,6 +16,7 @@ import { normalizeHeaders } from "./mcp";
 import {
   PLATFORM_WORKER_SANDBOX_PROVIDERS,
   SANDBOX_PROVIDERS,
+  SERVICE_SANDBOX_PROVIDERS,
   SNAPSHOT_SANDBOX_PROVIDERS,
   STATELESS_SANDBOX_PROVIDERS,
   type SandboxProvider,
@@ -90,6 +91,8 @@ export const MAX_SANDBOX_LABEL_VALUE_BYTES = 256;
 export const SANDBOX_NAME = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
 // No dot: a list filter reads a label as the field path `labels.<key>`.
 export const SANDBOX_LABEL_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+export const SANDBOX_SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const MAX_SANDBOX_SERVICES = 10;
 const PLATFORM_OPTION_KEYS: ReadonlySet<string> = new Set([
   "reservationKey",
   "workspaceRoot",
@@ -166,6 +169,17 @@ const SANDBOX_CONFIG_INPUT = z.looseObject({
   ),
   onCreate: z.optional(HOOK_LIST),
   onResume: z.optional(HOOK_LIST),
+  services: z.optional(
+    z.array(
+      z.object({
+        name: nonEmptyString,
+        command: nonEmptyString,
+        cwd: z.optional(nonEmptyString),
+        port: z.optional(POSITIVE_INTEGER),
+        ingress: z.optional(z.boolean()),
+      }),
+    ),
+  ),
   runtimes: z.optional(
     wholeValue(
       z.array(z.enum(SANDBOX_RUNTIMES)).check(z.minLength(1)),
@@ -179,6 +193,11 @@ const SANDBOX_CONFIG_INPUT = z.looseObject({
 });
 
 type SandboxConfigInput = z.output<typeof SANDBOX_CONFIG_INPUT>;
+
+type PersistentFields = Pick<
+  SandboxConfig,
+  "lifecycle" | "onCreate" | "onResume" | "services"
+>;
 
 export type RuntimeName = (typeof SANDBOX_RUNTIMES)[number];
 
@@ -196,6 +215,16 @@ export interface SandboxLifecycleConfig {
   idleTimeoutSeconds?: number;
   maxLifetimeSeconds?: number;
   onTimeout?: SandboxTimeoutAction;
+}
+
+// A long-running command core keeps alive, restarting it with backoff when it exits.
+export interface SandboxService {
+  name: string;
+  command: string;
+  cwd?: string;
+  port?: number;
+  // Exposes `port` through the instance's private port route while the instance lives.
+  ingress?: boolean;
 }
 
 // A deny entry wins over an allow entry. `*.example.com` matches subdomains, never the apex.
@@ -220,6 +249,7 @@ export interface SandboxConfig {
   lifecycle?: SandboxLifecycleConfig;
   onCreate?: string[];
   onResume?: string[];
+  services?: SandboxService[];
   timeout?: number;
   outputLimitBytes?: number;
   envVars?: Record<string, undefined | string>;
@@ -700,7 +730,7 @@ function buildNormalizedConfig(
   network: SandboxNetworkConfig,
   image: SandboxImage | undefined,
   snapshot: string | undefined,
-  persistentFields: Pick<SandboxConfig, "lifecycle" | "onCreate" | "onResume">,
+  persistentFields: PersistentFields,
 ): SandboxConfig {
   return {
     provider: provider,
@@ -852,7 +882,7 @@ function assertWorkerLifecycle(
 function normalizePersistentFields(
   config: SandboxConfigInput,
   provider: SandboxProvider,
-): Pick<SandboxConfig, "lifecycle" | "onCreate" | "onResume"> {
+): PersistentFields {
   const { lifecycle } = config;
   if (lifecycle && config.persistent !== true) {
     throw new ClientError(
@@ -879,11 +909,64 @@ function normalizePersistentFields(
     );
   }
 
+  const services = normalizeServices(config, provider);
+
   return {
     ...(lifecycle ? { lifecycle: lifecycle } : {}),
     ...(onCreate ? { onCreate: onCreate } : {}),
     ...(onResume ? { onResume: onResume } : {}),
+    ...(services ? { services: services } : {}),
   };
+}
+
+// A machine is always on, so it takes services without `persistent`.
+function normalizeServices(
+  config: SandboxConfigInput,
+  provider: SandboxProvider,
+): SandboxService[] | undefined {
+  if (config.services === undefined) return undefined;
+  if (!SERVICE_SANDBOX_PROVIDERS.has(provider))
+    throw new ClientError(
+      `config.services is not supported by the ${provider} provider; use one of ${[...SERVICE_SANDBOX_PROVIDERS].join(", ")}`,
+    );
+  if (config.persistent !== true && provider !== "machine")
+    throw new ClientError(
+      "config.services requires config.persistent to be true",
+    );
+  if (config.services.length > MAX_SANDBOX_SERVICES)
+    throw new ClientError(
+      `config.services takes at most ${MAX_SANDBOX_SERVICES} services`,
+    );
+  const names = new Set<string>();
+  const ports = new Set<number>();
+
+  return config.services.map((service, index): SandboxService => {
+    const at = `config.services[${index}]`;
+    if (!SANDBOX_SERVICE_NAME.test(service.name) || names.has(service.name))
+      throw new ClientError(
+        `${at}.name must be unique, lowercase letters, digits and dashes, at most 63 characters`,
+      );
+    names.add(service.name);
+    if (service.port !== undefined && service.port > 65_535)
+      throw new ClientError(`${at}.port must be at most 65535`);
+    if (service.ingress === true) {
+      if (service.port === undefined)
+        throw new ClientError(`${at}.ingress requires ${at}.port`);
+      if (ports.has(service.port))
+        throw new ClientError(
+          `${at}.port is already another service's ingress`,
+        );
+      ports.add(service.port);
+    }
+
+    return {
+      name: service.name,
+      command: service.command.trim(),
+      ...(service.cwd ? { cwd: service.cwd.trim() } : {}),
+      ...(service.port !== undefined ? { port: service.port } : {}),
+      ...(service.ingress === true ? { ingress: true } : {}),
+    };
+  });
 }
 
 function optionalString(value: unknown, name: string): string | undefined {

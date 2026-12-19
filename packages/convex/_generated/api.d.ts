@@ -9946,6 +9946,7 @@ export declare const internal: {
           ephemeral?: boolean;
           externalId: string;
           idleTimeoutSeconds?: number;
+          ingressPorts?: Array<number>;
           lastUsedTaskId?: string;
           lastUsedTraceId?: string;
           logStream?: string;

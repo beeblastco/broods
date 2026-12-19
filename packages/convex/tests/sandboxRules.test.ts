@@ -1200,3 +1200,59 @@ describe("sandbox names and labels", () => {
     ).toEqual([["web", 2]]);
   });
 });
+
+describe("sandbox config services", () => {
+  it("takes services on a persistent sandbox or a machine, trimmed", () => {
+    expect(
+      normalizeSandboxConfig({
+        provider: "sandbox",
+        persistent: true,
+        services: [
+          { name: "web", command: " npm start ", port: 3000, ingress: true },
+          { name: "worker", command: "node worker.js", cwd: "app" },
+        ],
+      }).services,
+    ).toEqual([
+      { name: "web", command: "npm start", port: 3000, ingress: true },
+      { name: "worker", command: "node worker.js", cwd: "app" },
+    ]);
+    expect(
+      normalizeSandboxConfig({
+        provider: "machine",
+        network: { mode: "allow-all" },
+        services: [{ name: "web", command: "npm start" }],
+      }).services,
+    ).toEqual([{ name: "web", command: "npm start" }]);
+  });
+
+  it("refuses services a provider cannot keep running, or that are ill-formed", () => {
+    const refusal = (config: Record<string, unknown>): string => {
+      try {
+        normalizeSandboxConfig(config);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+
+      return "";
+    };
+    const web = { name: "web", command: "serve" };
+    expect(refusal({ provider: "sandbox", services: [web] })).toContain(
+      "requires config.persistent",
+    );
+    expect(
+      refusal({ provider: "e2b", persistent: true, services: [web] }),
+    ).toContain("not supported by the e2b provider");
+    expect(
+      refusal({ provider: "machine", services: [web, { ...web }] }),
+    ).toContain("must be unique");
+    expect(
+      refusal({ provider: "machine", services: [{ ...web, name: "Web" }] }),
+    ).toContain("lowercase");
+    expect(
+      refusal({ provider: "machine", services: [{ ...web, ingress: true }] }),
+    ).toContain("ingress requires");
+    expect(
+      refusal({ provider: "machine", services: [{ ...web, port: 70_000 }] }),
+    ).toContain("at most 65535");
+  });
+});

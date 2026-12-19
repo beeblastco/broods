@@ -54,6 +54,7 @@ import {
   statusScript,
   stopScript,
 } from "./jobs.ts";
+import { declaredServices } from "./services.ts";
 import {
   byeolDrainScript,
   byeolMountTarget,
@@ -173,6 +174,7 @@ const GUEST_ROUTE_RETRY: GuestRetry = {
 };
 
 const GUEST_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
+const SERVICES_POST_MS = 30_000;
 
 const burstTotals = z.object({
   vcpu_seconds: z.number(),
@@ -1616,17 +1618,42 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       this.#config.onCreate,
       this.#config.onResume,
     );
-    if (!script) return;
-    const result = await this.#shell(microvmId, endpoint, script, {
-      timeoutSeconds: this.#config.timeout ?? 120,
-      budgetMs: budgetMs,
-      home: workDir,
-    });
-    if (result.exitCode !== null && result.exitCode !== 0) {
-      throw new Error(
-        result.stderr || result.stdout || "MicroVM lifecycle hook failed",
-      );
+    if (script) {
+      const result = await this.#shell(microvmId, endpoint, script, {
+        timeoutSeconds: this.#config.timeout ?? 120,
+        budgetMs: budgetMs,
+        home: workDir,
+      });
+      if (result.exitCode !== null && result.exitCode !== 0) {
+        throw new Error(
+          result.stderr || result.stdout || "MicroVM lifecycle hook failed",
+        );
+      }
     }
+    const services = declaredServices(this.#config);
+    if (!services) return;
+    // The image supervises them itself and writes the files `readServices` reads.
+    await this.#whileWarming(microvmId, budgetMs, () =>
+      this.#post(
+        { microvmId: microvmId, endpoint: endpoint },
+        {
+          path: "/services",
+          body: {
+            dir: services.dir,
+            work_dir: workDir,
+            env: { ...this.#sandboxEnvVars(), ...homeEnv(workDir) },
+            services: services.list.map((service) => ({
+              name: service.name,
+              command: service.command,
+              ...(service.cwd ? { cwd: service.cwd } : {}),
+            })),
+          },
+          timeoutMs: SERVICES_POST_MS,
+        },
+        GUEST_ROUTE_RETRY,
+        (): undefined => undefined,
+      ),
+    );
   }
 
   async #jobContext(

@@ -62,6 +62,7 @@ export async function upsertSandboxInstance(
         permissionMode: controlPlane.permissionMode,
         ownCredentials: controlPlane.ownCredentials,
         idleTimeoutSeconds: controlPlane.idleTimeoutSeconds,
+        ingressPorts: controlPlane.ingressPorts,
         lastUsedTraceId: meta.traceId,
         createdByTraceId: meta.traceId,
         lastUsedTaskId: meta.taskId,

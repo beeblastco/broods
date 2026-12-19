@@ -130,3 +130,60 @@ test("a port route lets in a live token of its own port, or anyone when public",
   }));
   expect(left).toEqual({ ports: 0, tokens: 0 });
 });
+
+test("an instance row of a sandbox with an ingress service exposes that port, private", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const { accountId, sandboxConfigId } = await t.run(async (ctx) => {
+    const orgId = await ctx.db.insert("orgs", {
+      name: "corp",
+      slug: "corp",
+      ownerAuthId: "owner",
+      plan: "free",
+      createdAt: 1,
+    });
+    const accountId = await ctx.db.insert("accounts", {
+      orgId: orgId,
+      username: "corp",
+      secretHash: "hash",
+      status: "active",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    await ctx.db.insert("sandboxReservations", {
+      accountId: accountId,
+      provider: "sandbox",
+      reservationKey: "web-key",
+      externalId: "ext",
+      expiresAt: Date.now() + 60_000,
+    });
+
+    return {
+      accountId: accountId,
+      sandboxConfigId: await ctx.db.insert("sandboxConfigs", {
+        accountId: accountId,
+        name: "web",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    };
+  });
+  const written = await t.mutation(internal.sandbox.instances.upsert, {
+    accountId: accountId,
+    provider: "sandbox",
+    reservationKey: "web-key",
+    externalId: "ext",
+    name: "web",
+    specs: { vcpu: 1, memoryMb: 1024 },
+    sandboxConfigId: sandboxConfigId,
+    ingressPorts: [8080],
+  });
+  expect(written).toBe(true);
+  const ports = await t.query(internal.sandbox.ports.list, {
+    accountId: accountId,
+    sandboxConfigId: sandboxConfigId,
+    reservationKey: "web-key",
+  });
+  expect(ports.map((port) => [port.port, port.public])).toEqual([
+    [8080, false],
+  ]);
+});

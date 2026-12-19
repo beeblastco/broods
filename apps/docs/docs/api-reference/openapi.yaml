@@ -2929,6 +2929,33 @@ paths:
                       type: array
                       description: "Persistent-only shell commands run on every resume/acquire."
                       items: { type: string }
+                    services:
+                      type: array
+                      maxItems: 10
+                      description: "Long-running commands Broods keeps running on each instance, started after onCreate and onResume with the config's envVars. One that exits starts again after 1 s, doubling to 30 s, back to 1 s after a run of 10 s. Needs persistent: true, except on machine, where they start on the first command. Supported on sandbox, lambda, daytona, vercel and machine. State: GET /v1/sandboxes/{sandboxId}/services."
+                      items:
+                        type: object
+                        required: [name, command]
+                        properties:
+                          name:
+                            {
+                              type: string,
+                              pattern: "^[a-z0-9][a-z0-9-]{0,62}$",
+                              description: "Unique in the config",
+                            }
+                          command:
+                            { type: string, description: "Run with bash" }
+                          cwd:
+                            {
+                              type: string,
+                              description: "Relative to the instance's work directory",
+                            }
+                          port: { type: integer, minimum: 1, maximum: 65535 }
+                          ingress:
+                            {
+                              type: boolean,
+                              description: "Exposes `port` through /v1/ports, private, on every instance of the sandbox. Needs `port`.",
+                            }
                     runtimes:
                       type: array
                       items: { type: string, enum: [bash, python, node] }
@@ -3847,6 +3874,56 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SandboxProcessStatus" }
         "404": { description: No such process on this instance }
+
+  /v1/sandboxes/{sandboxId}/services:
+    get:
+      tags: [Sandboxes]
+      summary: Read the state of a sandbox instance's services
+      description: "One entry per `config.services` entry. Runs a command in the instance, so on most providers it wakes a suspended one. A scoped key or role session needs `sandboxes:read` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: reservationKey,
+            in: query,
+            required: true,
+            schema: { type: string },
+          }
+      responses:
+        "200":
+          description: Service states
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  services:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        state:
+                          {
+                            type: string,
+                            enum: [running, backoff, stopped],
+                            description: "backoff: waiting to restart after an exit. stopped: not running on this instance yet.",
+                          }
+                        restarts:
+                          {
+                            type: integer,
+                            description: "Exits since its supervisor started",
+                          }
+        "403":
+          {
+            description: "reservationKey does not belong to this account or sandbox",
+          }
+        "404": { description: Sandbox not found }
 
   /v1/sandboxes/{sandboxId}/ports:
     get:

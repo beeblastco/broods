@@ -25,6 +25,7 @@ import {
   writeProcessStdin,
   type ProcessTarget,
 } from "../harness/sandbox/processes.ts";
+import { readServices } from "../harness/sandbox/services.ts";
 import {
   MAX_RELAY_BODY_BYTES,
   openPortToken,
@@ -136,7 +137,7 @@ import {
 } from "./cleanup.ts";
 
 const SANDBOX_LIFECYCLE_ROUTE =
-  /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal|stop|start|fork|timeout|network)$/;
+  /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal|stop|start|fork|timeout|network|services)$/;
 const SANDBOX_FILES_ROUTE = /^\/v1\/sandboxes\/([^/]+)\/files$/;
 const SANDBOX_PROCESS_ROUTE =
   /^\/v1\/sandboxes\/([^/]+)\/processes(?:\/([^/]+)(?:\/(attach|stdin|kill))?)?$/;
@@ -171,9 +172,13 @@ type SandboxLifecycleAction =
   | "start"
   | "fork"
   | "timeout"
-  | "network";
+  | "network"
+  | "services";
 
-type SandboxAuditAction = SandboxLifecycleAction | "upload" | "download";
+type SandboxAuditAction =
+  | Exclude<SandboxLifecycleAction, "services">
+  | "upload"
+  | "download";
 
 interface SandboxAuditDetails {
   durationMs?: number;
@@ -362,6 +367,8 @@ async function handleSandboxLifecycleRoute(
   action: SandboxLifecycleAction,
   request: CoreRequest,
 ): Promise<Response> {
+  if (action === "services")
+    return await readSandboxServices(auth, method, rawSandboxId, request);
   if (method !== "POST") {
     requireRouteAccount(auth);
 
@@ -388,6 +395,36 @@ async function handleSandboxLifecycleRoute(
   if (action === "timeout") return resetSandboxTimeout(context);
 
   return terminateSandbox(context);
+}
+
+// Runs a status read in the instance, so on most providers it wakes a suspended one.
+async function readSandboxServices(
+  auth: AuthContext,
+  method: string,
+  rawSandboxId: string,
+  request: CoreRequest,
+): Promise<Response> {
+  if (method !== "GET") {
+    requireRouteAccount(auth);
+
+    return methodNotAllowed(["GET"]);
+  }
+  const context = await sandboxLifecycleContext(
+    auth,
+    method,
+    rawSandboxId,
+    "refresh",
+    { reservationKey: request.query.get("reservationKey") },
+  );
+  if (context instanceof Response) return context;
+
+  return jsonResponse(200, {
+    services: await readServices(
+      context.executor,
+      { ...context.config, controlPlane: context.controlPlane },
+      context.reservationKey,
+    ),
+  });
 }
 
 // Bytes in and out of one reservation, streamed past the text body every other verb takes.

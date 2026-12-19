@@ -40,6 +40,7 @@ import type {
   SandboxRunResult,
 } from "./types.ts";
 import { deleteSandboxInstance } from "./instance-store.ts";
+import { declaredServices, ensureServicesScript } from "./services.ts";
 import {
   configString,
   mergeSandboxEnv,
@@ -132,6 +133,7 @@ export class MachineSandboxExecutor implements SandboxExecutor {
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const connection = connectedMachine(this.#config);
+    await this.#ensureServices(connection);
     const mount = request.namespace
       ? await byeolMount(
           this.#config.storage,
@@ -200,6 +202,30 @@ export class MachineSandboxExecutor implements SandboxExecutor {
       truncated: reply.truncated || stdout.truncated || stderr.truncated,
       provider: "machine",
     };
+  }
+
+  // A machine has no acquire to hang services on, so every command starts any that are down.
+  // Its own exec with the config's env only: a run's token must not reach a service.
+  async #ensureServices(connection: MachineConnection): Promise<void> {
+    const services = declaredServices(this.#config);
+    if (!services) return;
+    const reply = await sendFrame(
+      connection,
+      {
+        type: "exec",
+        id: crypto.randomUUID(),
+        code: ensureServicesScript(services.dir, services.list),
+        cwd: configString(this.#config.options?.cwd),
+        env: mergeSandboxEnv(this.#config.envVars),
+        timeoutSeconds: MOUNT_TIMEOUT_SECONDS,
+        outputLimitBytes: 64 * 1024,
+      },
+      MOUNT_TIMEOUT_SECONDS * 1000 + REPLY_GRACE_MS,
+    );
+    if (reply.type !== "result" || reply.exitCode !== 0)
+      throw new Error(
+        `machine services did not start\n${reply.type === "result" ? reply.stderr : reply.type}`,
+      );
   }
 }
 

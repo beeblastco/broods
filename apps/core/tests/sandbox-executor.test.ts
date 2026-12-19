@@ -1150,6 +1150,35 @@ describe("createSandboxExecutor", () => {
     ).rejects.toThrow("passed the exec cap");
   });
 
+  it("hands a persistent MicroVM's services to its own supervisor on acquire", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const executor = createSandboxExecutor({
+      provider: "lambda",
+      persistent: true,
+      envVars: { CONFIGURED: "base" },
+      services: [{ name: "web", command: "npm start", cwd: "app" }],
+    });
+
+    await executor.acquireHarnessReservation({
+      reservationKey: "acct:agent:services",
+    });
+    const call = microvmFetchMock.mock.calls.find((entry): boolean =>
+      String(entry[0]).endsWith("/services"),
+    );
+    expect(JSON.parse(call?.[1]?.body ?? "{}")).toEqual({
+      dir: "/tmp/broods-services",
+      work_dir: "/mnt/workspaces/acct:agent:services",
+      env: {
+        CONFIGURED: "base",
+        HOME: "/mnt/workspaces/acct:agent:services",
+        TMPDIR: "/tmp",
+      },
+      services: [{ name: "web", command: "npm start", cwd: "app" }],
+    });
+  });
+
   it("exposes persistent MicroVM reservations and port-scoped auth to the Harness driver", async () => {
     const {
       createSandboxExecutor,

@@ -54,6 +54,7 @@ import type {
   SandboxSnapshotResult,
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
+import { declaredServices, ensureServicesScript } from "./services.ts";
 import {
   assertSnapshotBootable,
   configString,
@@ -572,7 +573,12 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   }
 
   async #runLifecycle(sandbox: VercelSandbox, key: string): Promise<void> {
-    if (!this.#config.onCreate?.length && !this.#config.onResume?.length)
+    const services = declaredServices(this.#config);
+    if (
+      !this.#config.onCreate?.length &&
+      !this.#config.onResume?.length &&
+      !services
+    )
       return;
     const workDir = this.#workDir(key);
     const jobsDir = this.#jobsDir(key);
@@ -593,6 +599,9 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       "else",
       ...resumeCommands.map((cmd) => `  ${cmd}`),
       "fi",
+      ...(services
+        ? [`(\nset +e\n${ensureServicesScript(services.dir, services.list)}\n)`]
+        : []),
       "} 9>&-",
     ].join("\n");
     await this.#shell(sandbox, script, { cwd: "/" });

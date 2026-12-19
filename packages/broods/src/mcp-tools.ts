@@ -181,6 +181,33 @@ interface ResourceSpec {
   remove: (client: BroodsAccountClient, id: string) => Promise<boolean>;
 }
 
+type ReservationAction = (
+  client: BroodsAccountClient,
+  sandboxId: string,
+  reservationKey: string,
+) => Promise<unknown>;
+
+// The sandbox-action verbs that take nothing but the reservation.
+const RESERVATION_ACTIONS: Partial<Record<string, ReservationAction>> = {
+  refresh: (client, id, key): Promise<unknown> =>
+    client.refreshSandbox(id, key),
+  services: (client, id, key): Promise<unknown> =>
+    client.getSandboxServices(id, key),
+  suspend: (client, id, key): Promise<unknown> =>
+    client.suspendSandbox(id, key),
+  resume: (client, id, key): Promise<unknown> => client.resumeSandbox(id, key),
+  terminate: (client, id, key): Promise<unknown> =>
+    client.terminateSandbox(id, key),
+  "open-terminal": (client, id, key): Promise<unknown> =>
+    client.openSandboxTerminal(id, key),
+  stop: (client, id, key): Promise<unknown> => client.stopSandbox(id, key),
+  start: (client, id, key): Promise<unknown> => client.startSandbox(id, key),
+  "reset-timeout": (client, id, key): Promise<unknown> =>
+    client.resetSandboxTimeout(id, key),
+  "apply-network": (client, id, key): Promise<unknown> =>
+    client.applySandboxNetwork(id, key),
+};
+
 // Wire bodies are untyped JSON; the config plane re-validates each one.
 const RESOURCES: Record<ResourceName, ResourceSpec> = {
   agent: {
@@ -609,7 +636,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "sandbox-action",
     {
       description:
-        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. stop drops memory and processes but keeps the disk, start boots it again (daytona, vercel). fork copies it into a new reservation, forkKey optional (sandbox, daytona). reset-timeout restarts its idle countdown. apply-network puts the config's current network on it (daytona, vercel). upload writes content (text, or base64 with encoding base64) to an absolute path, up to 32 MiB; download answers that file as text, or base64 when it is not UTF-8. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes). process-start runs `code` detached with stdin open and no time limit (env, cwd optional) and answers processId. process-read answers state, exitCode and output from a byte cursor (default 0) with the cursor to read on from. process-stdin appends content to its stdin, close: true ends it. process-kill stops it and everything it started. port-expose makes `port` reachable at the answered url, private unless public: true; port-list lists them; port-unexpose closes one and revokes its tokens. port-token-create mints a token for an exposed port (ttlSeconds, default a day), sent as the X-Broods-Port-Token header; port-token-list lists live ones; port-token-revoke with tokenId refuses new requests with it.",
+        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. stop drops memory and processes but keeps the disk, start boots it again (daytona, vercel). fork copies it into a new reservation, forkKey optional (sandbox, daytona). reset-timeout restarts its idle countdown. apply-network puts the config's current network on it (daytona, vercel). upload writes content (text, or base64 with encoding base64) to an absolute path, up to 32 MiB; download answers that file as text, or base64 when it is not UTF-8. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes). process-start runs `code` detached with stdin open and no time limit (env, cwd optional) and answers processId. process-read answers state, exitCode and output from a byte cursor (default 0) with the cursor to read on from. process-stdin appends content to its stdin, close: true ends it. process-kill stops it and everything it started. port-expose makes `port` reachable at the answered url, private unless public: true; port-list lists them; port-unexpose closes one and revokes its tokens. port-token-create mints a token for an exposed port (ttlSeconds, default a day), sent as the X-Broods-Port-Token header; port-token-list lists live ones; port-token-revoke with tokenId refuses new requests with it. services answers each config.services entry's name, state (running, backoff, stopped) and restart count.",
       inputSchema: {
         action: z.enum([
           "exec",
@@ -636,6 +663,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "port-token-create",
           "port-token-list",
           "port-token-revoke",
+          "services",
         ]),
         ...LIFECYCLE_FIELDS,
         name: z.string().min(1).optional(),
@@ -682,21 +710,13 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
             code: code,
             content: content,
           });
+        const simple = RESERVATION_ACTIONS[action];
+        if (simple) return await simple(client, sandboxId, reservationKey);
         switch (action) {
           case "exec":
             if (!code) throw new Error("exec needs code");
 
             return await client.execSandbox(sandboxId, reservationKey, code);
-          case "refresh":
-            return await client.refreshSandbox(sandboxId, reservationKey);
-          case "suspend":
-            return await client.suspendSandbox(sandboxId, reservationKey);
-          case "resume":
-            return await client.resumeSandbox(sandboxId, reservationKey);
-          case "terminate":
-            return await client.terminateSandbox(sandboxId, reservationKey);
-          case "open-terminal":
-            return await client.openSandboxTerminal(sandboxId, reservationKey);
           case "snapshot":
             if (!name) throw new Error("snapshot needs a name for the image");
 
@@ -705,20 +725,12 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
               reservationKey,
               name,
             );
-          case "stop":
-            return await client.stopSandbox(sandboxId, reservationKey);
-          case "start":
-            return await client.startSandbox(sandboxId, reservationKey);
           case "fork":
             return await client.forkSandbox(
               sandboxId,
               reservationKey,
               forkKey ? { forkKey: forkKey } : {},
             );
-          case "reset-timeout":
-            return await client.resetSandboxTimeout(sandboxId, reservationKey);
-          case "apply-network":
-            return await client.applySandboxNetwork(sandboxId, reservationKey);
           case "upload":
           case "download":
             return await sandboxFileAction(client, action, {

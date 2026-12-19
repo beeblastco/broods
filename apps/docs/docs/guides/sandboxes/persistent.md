@@ -235,6 +235,45 @@ await forward.close();
 - Requests are plain HTTP and run through the instance's shell with `curl`, so the image needs `curl`. A request body takes up to 96 KiB and the answer is held whole, up to the provider's output limit; no WebSocket and no streaming yet.
 - The route ends when the instance does: a new reservation gets a new route and needs its ports exposed again.
 
+## Services
+
+A service is a long-running command declared in the sandbox config. Broods keeps it running: when it exits it starts again after 1 s, then twice as long each time up to 30 s, back to 1 s after a run of 10 s or more.
+
+```ts
+await account.createSandbox({
+  name: "app",
+  config: {
+    provider: "sandbox",
+    persistent: true,
+    services: [
+      {
+        name: "web",
+        command: "npm start",
+        cwd: "app",
+        port: 3000,
+        ingress: true,
+      },
+      { name: "worker", command: "node worker.js" },
+    ],
+  },
+});
+const services = await account.getSandboxServices(sandboxId, key);
+// [{ name: "web", state: "running", restarts: 0 }, { name: "worker", state: "backoff", restarts: 4 }]
+```
+
+| Interface | Services                                                                   |
+| --------- | -------------------------------------------------------------------------- |
+| API       | `services` in the sandbox config, `GET /v1/sandboxes/{sandboxId}/services` |
+| SDK       | `getSandboxServices`                                                       |
+| MCP       | the `sandbox-action` tool's `services` action                              |
+
+- Services start when the instance is acquired, after `onCreate` and `onResume`, from the work directory (`cwd` is relative to it) with the config's `envVars`; a run's own variables and tokens never reach them. Each acquire starts any that are down, restarts one whose command or `cwd` changed, and stops one no longer declared.
+- `state` is `running`, `backoff` (waiting to restart after an exit) or `stopped` (not running on this instance yet, for example after a cold boot before the next acquire). Reading the state runs a command in the instance, so it wakes a suspended one.
+- A suspend keeps services running where the provider keeps memory (`sandbox`, `lambda`). A stop, or a provider that boots fresh, starts them again on the next acquire, with the restart count from 0.
+- `ingress: true` exposes the service's `port` through [Ports](#ports), private, on every instance of the sandbox. Mint a port token to reach it, or expose it again with `public: true`.
+- Output goes to `/tmp/broods-services/<name>.log` in the instance, cut to its last 512 KiB past 1 MiB.
+- Up to 10 services, names in lowercase letters, digits and dashes. Supported on `sandbox`, `lambda` (the image supervises them itself, so its image must have `POST /services`), `daytona`, `vercel`, and `machine`, where they need no `persistent` and start on the first command; each machine sandbox keeps its files under `/tmp/broods-services/<sandboxId>/`.
+
 ## Terminals
 
 `bash` with `pty: true` gives the agent a real terminal for programs that need one. It works on every provider. See [What the model sees](index.md#what-the-model-sees).
