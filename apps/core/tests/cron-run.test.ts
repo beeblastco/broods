@@ -192,6 +192,7 @@ describe("handleScheduledCron", () => {
           trigger: "cron",
           cronName: cron().name,
           cronManagedBy: "cli",
+          delivery: "direct",
           override: { ...overrides, hasModel: true, hasTools: true },
         },
       });
@@ -209,6 +210,29 @@ describe("handleScheduledCron", () => {
       model: { modelId: "small" },
     });
     await expect(invokeCron()).rejects.toThrow("enforcing allow policy");
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    try {
+      const response = await handler({
+        method: "POST",
+        path: "/v1/cron-runs",
+        search: "",
+        query: new URLSearchParams(),
+        headers: { authorization: "Bearer service-secret" },
+        body: JSON.stringify({
+          kind: "cron",
+          accountId: "acct_1",
+          cronId: "cron_1",
+          manual: true,
+        }),
+        clientIp: "",
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        error: { code: "invocation_denied" },
+      });
+    } finally {
+      delete process.env.SERVICE_AUTH_SECRET;
+    }
     expect(admitted).toHaveLength(0);
   });
 

@@ -439,7 +439,7 @@ async function evaluateAction(
   }
 }
 
-function isPolicyEnabled(agentConfig: AgentConfig): boolean {
+export function isPolicyEnabled(agentConfig: AgentConfig): boolean {
   return (agentConfig.policies?.length ?? 0) > 0;
 }
 

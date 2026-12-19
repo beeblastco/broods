@@ -388,6 +388,17 @@ describe("createTools", () => {
     expect(urlContextMock).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses run-level approval on a tool the provider runs", async (): Promise<void> => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+
+    await expect(
+      createTools(sandboxContext() as never, {
+        tools: { urlContext: {} },
+        runTools: { needsApproval: ["urlContext"] },
+      }),
+    ).rejects.toThrow("runs on the provider");
+  });
+
   it("withholds denied tools including sandbox ones config.tools cannot name", async () => {
     const { createTools } = await import("../src/harness/tools/index.ts");
     const context = sandboxContext() as never;

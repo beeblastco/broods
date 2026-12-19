@@ -69,6 +69,21 @@ describe("wrapToolsWithHooks", () => {
     }
   });
 
+  it("refuses to require a hook on a tool the provider runs", (): void => {
+    const search = {
+      type: "provider",
+      id: "google.search",
+    } as unknown as ToolSet[string];
+    expect(() =>
+      wrapToolsWithHooks(
+        { search: search },
+        dispatcherReturning((): undefined => undefined, []),
+        undefined,
+        ["search"],
+      ),
+    ).toThrow("runs on the provider");
+  });
+
   it("denies a tool call when the hook returns decision: deny", async () => {
     const tools: ToolSet = { bash: fakeTool(() => "ran") };
     const wrapped = wrapToolsWithHooks(

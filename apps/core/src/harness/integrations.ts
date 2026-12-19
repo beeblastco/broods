@@ -164,7 +164,11 @@ import {
   workspaceReadContext,
 } from "./sandbox/s3-mount.ts";
 import { RUN_TOOLS } from "@broods/convex/model/cronRules";
-import { channelPolicyIdentity, evaluateChannelInvoke } from "./policy.ts";
+import {
+  channelPolicyIdentity,
+  evaluateChannelInvoke,
+  isPolicyEnabled,
+} from "./policy.ts";
 import type { ConversationIngressEvent, RunSchedule } from "./session.ts";
 import { WORKER_QUEUE_FULL } from "./worker-queue.ts";
 import {
@@ -2362,9 +2366,17 @@ async function parseDirectPayload(
     events,
   );
   const runtimeConfig = toRuntimeAgentConfig(agent.config);
+  const scope =
+    deployment ??
+    (isPolicyEnabled(runtimeConfig)
+      ? await context.deploymentLoader(account.accountId, agent.agentId)
+      : null);
   const decision = await evaluateChannelInvoke(runtimeConfig, {
     accountId: account.accountId,
     agentId: agent.agentId,
+    project: scope?.projectSlug,
+    stage: scope?.stageSlug,
+    endpointId: scope?.endpointId,
     trigger: "direct",
     delivery: "direct",
     conversationKey: conversation.conversationKey,
@@ -2527,9 +2539,9 @@ function assertOneDirectPayloadShape(
       "Request body cannot combine continue with events or answers",
     );
   }
-  if (continuation && hasOverrides) {
+  if ((continuation || answerCount > 0) && hasOverrides) {
     throw new Error(
-      "Request body cannot combine continue with system, model or tool overrides",
+      "Request body cannot combine continue or answers with system, model or tool overrides",
     );
   }
   if (!continuation && eventCount === 0 && answerCount === 0) {

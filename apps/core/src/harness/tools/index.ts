@@ -415,8 +415,14 @@ export async function createTools(
     for (const name of Object.keys(tools))
       if (!limits.activeTools.includes(name)) delete tools[name];
   }
-  for (const name of limits?.needsApproval ?? [])
-    if (tools[name]) context.approvalRequirements?.set(name, true);
+  for (const name of limits?.needsApproval ?? []) {
+    if (!tools[name]) continue;
+    if (typeof tools[name].execute !== "function")
+      throw new Error(
+        `runTools.needsApproval: ${name} runs on the provider, no approval can gate it`,
+      );
+    context.approvalRequirements?.set(name, true);
+  }
 
   return tools;
 }

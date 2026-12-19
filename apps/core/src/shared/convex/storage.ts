@@ -507,7 +507,8 @@ function workspaceConfigFromConvex(
   doc: ConvexWorkspaceConfigDoc | null,
 ): WorkspaceConfigRecord | null {
   if (!doc) return null;
-  const config = doc.config ?? { storage: { provider: "s3" } };
+  const stored = doc.config ?? { storage: { provider: "s3" } };
+  const config = { ...stored, storage: stored.storage ?? { provider: "s3" } };
 
   return {
     accountId: doc.accountId,

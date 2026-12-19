@@ -6091,9 +6091,13 @@ components:
             - type: string
             - type: "null"
         model:
-          $ref: "#/components/schemas/RunModelOverrides"
+          oneOf:
+            - $ref: "#/components/schemas/RunModelOverrides"
+            - type: "null"
         tools:
-          $ref: "#/components/schemas/RunToolOverrides"
+          oneOf:
+            - $ref: "#/components/schemas/RunToolOverrides"
+            - type: "null"
         scheduleExpression:
           type: string
         timezone:

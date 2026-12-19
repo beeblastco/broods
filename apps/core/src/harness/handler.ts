@@ -256,6 +256,8 @@ const CONTINUATION_DEPENDENCIES: ContinuationDependencies = {
   subagents: { resumeParent: resumeAfterSubagentResult },
 };
 
+class CronInvocationDeniedError extends Error {}
+
 interface AsyncWorkerInvocation {
   kind: "direct-api-async-worker";
   event: DirectInboundEvent;
@@ -479,7 +481,14 @@ async function handleCronHttpRequest(request: CoreRequest): Promise<Response> {
     return errorResponse(400, "Invalid cron invocation");
   }
 
-  const refusal = await handleScheduledCron(payload);
+  let refusal: PlanRefusal | null;
+  try {
+    refusal = await handleScheduledCron(payload);
+  } catch (err) {
+    if (!(err instanceof CronInvocationDeniedError)) throw err;
+
+    return errorResponse(403, err.message, { code: "invocation_denied" });
+  }
 
   return refusal
     ? planRefusalResponse(refusal)
@@ -2947,11 +2956,15 @@ async function createCronDirectEvent(
   const decision = await evaluateChannelInvoke(target.agentConfig, {
     accountId: job.accountId,
     agentId: job.agentId,
+    project: target.projectSlug,
+    stage: target.stageSlug,
+    endpointId: target.endpointId,
     conversationKey: target.conversationKey,
     trigger: "cron",
     cronName: job.name,
     cronManagedBy: job.managedBy,
-    delivery: "direct",
+    delivery: target.replyTarget ? "channel" : "direct",
+    channel: target.replyTarget?.channelName,
     override: {
       model: job.model,
       tools: job.tools,
@@ -2964,7 +2977,9 @@ async function createCronDirectEvent(
     (decision?.mode === "enforce" && !decision.allowed) ||
     ((job.model || job.tools) && decision?.mode !== "enforce")
   )
-    throw new Error("Scheduled invocation requires an enforcing allow policy");
+    throw new CronInvocationDeniedError(
+      "Scheduled invocation requires an enforcing allow policy",
+    );
   const overrides = { model: job.model, tools: job.tools };
   target.agentConfig = applyRunOverrides(target.agentConfig, overrides);
   target.configRef = { ...target.configRef, ...overrides };

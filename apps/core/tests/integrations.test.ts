@@ -1136,6 +1136,31 @@ describe("direct API ingress", () => {
     });
   });
 
+  it("returns 400 when answers carry run overrides the resumed run would drop", async (): Promise<void> => {
+    const response = await routeIncomingEvent(
+      createEvent(
+        {
+          eventId: "one",
+          conversationKey: "alpha",
+          answers: [{ statusId: "status_1", answers: { q1: ["yes"] } }],
+          system: { role: "system", content: "Be brief." },
+        },
+        {
+          authorization: "Bearer secret",
+        },
+      ),
+      createHandlers(),
+    );
+
+    expect(response.statusCode).toBe(400);
+    expect(responseJson(response)).toMatchObject({
+      error: {
+        message:
+          "Request body cannot combine continue or answers with system, model or tool overrides",
+      },
+    });
+  });
+
   it("returns 400 when a direct event is not an object", async () => {
     const response = await routeIncomingEvent(
       createEvent(
