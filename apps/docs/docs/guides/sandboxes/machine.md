@@ -104,7 +104,7 @@ The same `broods machine setup` runs on Linux, on Intel, AMD and ARM alike. It i
 - Clearing the TPM, which some firmware updates do, makes the key unusable. Run setup again with `--rotate`.
 - A computer without a TPM, like most single-board computers, is refused. `--software-key` keeps the key in that file instead. Anyone who copies the file can then connect as the computer.
 - Agent commands run in [bubblewrap](https://github.com/containers/bubblewrap) with an empty `~/.broods`, read-only systemd and `environment.d` folders, and no access to your systemd user manager, which would run commands outside the lock. Like the Mac sandbox, it stops a direct read, not an agent set on getting out. Like it, `sudo` and other setuid programs fail inside. Ubuntu 24.04 lets bubblewrap start only with an AppArmor profile, and setup prints the two commands that add one. `--no-sandbox` turns the lock off.
-- `--computer`, `--lid-closed`, `--no-sleep` and the menu are macOS only. `broods machine stop` disables the service until `start`.
+- `--computer`, `--lid-closed`, `--no-sleep`, `broods machine no-sleep` and the menu are macOS only. `broods machine stop` disables the service until `start`.
 
 Anywhere else, or for your own daemon, use the API and the SDK. Register the computer on the account, with no project or stage, then name the agents it serves. This takes the account key or a `broods login`, not a scoped key or a role session:
 

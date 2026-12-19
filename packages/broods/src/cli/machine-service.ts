@@ -167,11 +167,27 @@ export function machineNoSleep(args: string[]): void {
     throw new Error("Run `broods machine no-sleep on` or `off` on macOS.");
   }
   const config = readConfig();
+  if (Boolean(config.noSleep) === (value === "on")) {
+    console.log(`No sleep is already ${value}.`);
+
+    return;
+  }
   writePrivate(
     CONFIG_FILE,
     JSON.stringify({ ...config, noSleep: value === "on" }, null, 2),
   );
-  if (serviceLoaded()) installService(config.menu);
+  if (!serviceLoaded()) {
+    printSuccess(`No sleep is ${value} from the next \`broods machine start\``);
+
+    return;
+  }
+  // launchd restarts the job itself, so the menu reloads and nothing is rebuilt.
+  const restart = launchctl(["kickstart", "-k", serviceTarget()]);
+  if (restart.status !== 0) {
+    throw new Error(
+      `No sleep is ${value}, but the restart failed: ${restart.stderr.trim()}`,
+    );
+  }
   printSuccess(`No sleep is ${value}`);
 }
 
