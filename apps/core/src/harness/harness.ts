@@ -353,7 +353,11 @@ export async function runAgentLoop(
   );
   const hooks =
     options.hooks ??
-    (await createAgentHookDispatcher(session.accountId, agentConfig));
+    (await createAgentHookDispatcher(
+      session.accountId,
+      agentConfig,
+      session.principal?.chain,
+    ));
   const taskTotals = createTaskTotals();
   const sandboxCpu = createSandboxCpuLedger();
 

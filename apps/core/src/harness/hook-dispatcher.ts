@@ -1,5 +1,6 @@
 import { asSchema, type JSONValue, type Tool, type ToolSet } from "ai";
 import type { AccountHookRecord } from "../shared/domain/account-hooks.ts";
+import type { PrincipalLink } from "../shared/domain/principal.ts";
 import type {
   AgentCodeHookConfig,
   AgentConfig,
@@ -45,9 +46,11 @@ export async function applyMessageSendingHook(
   return typeof mutation?.text === "string" ? mutation.text : text;
 }
 
+/** `startedBy` is who started the run, requester first; omit it when that is not known. */
 export async function createAgentHookDispatcher(
   accountId: string | undefined,
   agentConfig: AgentConfig,
+  startedBy?: PrincipalLink[],
 ): Promise<HookDispatcher> {
   const refs = (agentConfig.hooks?.code ?? []).filter(
     (ref) => ref.enabled !== false,
@@ -61,13 +64,19 @@ export async function createAgentHookDispatcher(
     return NO_HOOKS;
   }
 
-  return createHookDispatcher(accountId, index, hookVisibleConfig(agentConfig));
+  return createHookDispatcher(
+    accountId,
+    index,
+    hookVisibleConfig(agentConfig),
+    startedBy,
+  );
 }
 
 export function createHookDispatcher(
   accountId: string,
   index: Map<AgentHookEventName, AccountHookRecord[]>,
   config: HookAgentConfig,
+  startedBy?: PrincipalLink[],
 ): HookDispatcher {
   let runState: Record<string, unknown> = {};
   // Fire-points overlap (parallel tool calls), so runs queue: no two update runState at once.
@@ -93,6 +102,7 @@ export function createHookDispatcher(
             payload: payload,
             config: config,
             state: runState,
+            startedBy: startedBy,
           });
           runState = state;
           if (mutation) merged = Object.assign(merged ?? {}, mutation);

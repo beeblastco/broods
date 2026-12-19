@@ -48,6 +48,22 @@ Each hook gets `(ctx, event)` and returns only the fields it may change. A wrong
 
 `metadata` returned from `onMessageReceived` shows up on that message in `onStart`'s `messages`, so a later hook can read who sent it without parsing text.
 
+## Who started the run
+
+`ctx.startedBy` lists who started the run, requester first, then each agent that delegated it. Each entry is a person `{ kind: "user", id, name?, channel? }`, a key `{ kind: "api", keyKind }`, or an agent `{ kind: "agent", agentId }`. A person who signed in to the MCP server with OAuth has `channel: "mcp"` and their WorkOS user id. Trust `id`, never `name`, which the sender picks.
+
+It is absent when Broods does not know, such as a resumed run, so a guard should refuse then:
+
+```ts
+onToolCall: (ctx, event) => {
+  const owner = ctx.startedBy?.[0];
+  const trusted = owner?.kind === "user" && owner.channel === "mcp" && owner.id === "user_01ABC";
+  return event.toolName === "bash" && !trusted
+    ? { decision: "deny", denyReason: "Only the owner may run commands here." }
+    : { decision: "allow" };
+},
+```
+
 ## Sharing state across a run
 
 `ctx.state` is an object every hook in one run shares:

@@ -1899,6 +1899,7 @@ async function runChannelTurns(
   const hooks = await createAgentHookDispatcher(
     event.accountId,
     event.agentConfig ?? {},
+    owned.principal?.chain,
   );
 
   try {

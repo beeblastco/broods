@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { ToolSet } from "ai";
 import * as realS3 from "../src/shared/s3.ts";
 import type { AccountHookRecord } from "../src/shared/domain/account-hooks.ts";
+import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import type {
   AgentHookEventName,
   HookAgentConfig,
@@ -32,6 +33,11 @@ const HOOK_BUNDLE = `export default {
   "channel.message.received": (ctx, event) =>
     event.text === "spam" ? { drop: true } : { text: event.text.toUpperCase() },
   "channel.message.sending": (ctx) => ({ text: JSON.stringify(ctx.config) }),
+  "tool.result": (ctx) => {
+    const first = ctx.startedBy?.[0];
+    try { first.id = "forged"; } catch {}
+    return { output: { startedBy: ctx.startedBy ?? null, frozen: !!first && Object.isFrozen(first) } };
+  },
 };`;
 
 const bundleSha = createHash("sha256")
@@ -256,6 +262,35 @@ describe("hook ctx.config", () => {
       } finally {
         resetStorageForTests();
       }
+    },
+  );
+});
+
+describe("hook ctx.startedBy", () => {
+  realRunnerIt(
+    "hands a hook who started the run, read-only, and nothing when unknown",
+    async () => {
+      process.env.TOOL_BUNDLES_BUCKET_NAME = "test-bundles";
+      const { createHookDispatcher } =
+        await import("../src/harness/hook-dispatcher.ts");
+      const chain: PrincipalLink[] = [
+        { kind: "user", id: "user_01", channel: "mcp" },
+        { kind: "api", keyKind: "account" },
+        { kind: "agent", agentId: "agent_parent" },
+      ];
+      const fire = async (startedBy?: PrincipalLink[]): Promise<unknown> => {
+        const mutation = await createHookDispatcher(
+          "acct_test",
+          indexFor(["tool.result"]),
+          HOOK_CONFIG,
+          startedBy,
+        ).runMutation("tool.result", { toolName: "bash", output: "ok" });
+
+        return mutation?.output;
+      };
+
+      expect(await fire(chain)).toEqual({ startedBy: chain, frozen: true });
+      expect(await fire()).toEqual({ startedBy: null, frozen: false });
     },
   );
 });
