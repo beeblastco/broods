@@ -393,11 +393,11 @@ broods workspace exec notes -- 'wc -l docs/*.txt'
 broods workspace exec --mount out=notes --mount ref=handbook:ro -- 'cp ref/policy.md out/'
 ```
 
-| Interface | Workspace exec                             |
-| --------- | ------------------------------------------ |
-| SDK       | `execWorkspace`, `execWorkspaces`          |
-| CLI       | `broods workspace exec`                    |
-| MCP       | the `workspace-files` tool's `exec` action |
+| Interface | Workspace exec                                           |
+| --------- | -------------------------------------------------------- |
+| SDK       | `execWorkspace`, `execWorkspaces`, `execWorkspaceStream` |
+| CLI       | `broods workspace exec`                                  |
+| MCP       | the `workspace-files` tool's `exec` action               |
 
 - One workspace is the working directory. Several each mount at their own path under it; all mount or none do.
 - A read-only workspace (`:ro`, `readOnly`) answers `EROFS` to a write. Byeol refuses it, not the sandbox.
@@ -405,6 +405,8 @@ broods workspace exec --mount out=notes --mount ref=handbook:ro -- 'cp ref/polic
 - `--sandbox` (`sandbox`) picks the sandbox config that runs it, so its size, image and network apply. Without it, the deployment's default provider runs it with no network. `network` per call can only narrow what the config allows.
 - The answer has `exitCode`, `stdout`, `stderr` and `timing` (`mountMs`, `commandMs`, `totalMs`); `--changes` (`listChanges`) adds the files the command created or changed, up to 200.
 - A save that fails makes the exit code non-zero and says so in `stderr`.
+- `env` sets variables for this command only, over the sandbox config's `envVars`.
+- `stream: true` (SDK `execWorkspaceStream`) answers once the command starts: output streams as it comes, stdin stays open (`sendInput`, `closeStdin`), and `kill` stops it. Its sandbox lives as long as the command, and closing the stream stops both; the workspace writes are saved either way. The MCP tool has no stream.
 
 ## Mount a workspace anywhere
 

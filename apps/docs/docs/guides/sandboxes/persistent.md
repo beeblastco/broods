@@ -151,6 +151,57 @@ The model does not have to poll, though it can. `async_status` is added automati
 - No account key enters the sandbox. The job reports back with a short-lived token of its own.
 - Discord delivers a late reply with the bot token, so the bot needs the Send Messages permission in that channel.
 
+## Processes
+
+A process runs as long as it likes on a persistent instance, with stdin open, and any client can attach to it later and read on from where it left off:
+
+```ts
+const { processId } = await account.startSandboxProcess(
+  sandboxId,
+  key,
+  "python3 -i",
+  {
+    env: { DEBUG: "1" },
+  },
+);
+await account.writeSandboxProcessStdin(
+  sandboxId,
+  key,
+  processId,
+  "print(6 * 7)\n",
+);
+let cursor = 0;
+for await (const event of account.attachSandboxProcess(
+  sandboxId,
+  key,
+  processId,
+)) {
+  if (event.type === "output") cursor = event.cursor;
+  break; // disconnect: the process keeps running
+}
+for await (const event of account.attachSandboxProcess(
+  sandboxId,
+  key,
+  processId,
+  { cursor },
+)) {
+  // output after `cursor` only, then `exit` once it ends
+}
+await account.killSandboxProcess(sandboxId, key, processId);
+```
+
+| Interface | Processes                                                                                                                         |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| API       | `POST /v1/sandboxes/{sandboxId}/processes`, then `GET …/processes/{processId}` (`/attach` streams), `POST …/stdin`, `POST …/kill` |
+| SDK       | `startSandboxProcess`, `readSandboxProcess`, `attachSandboxProcess`, `writeSandboxProcessStdin`, `killSandboxProcess`             |
+| MCP       | the `sandbox-action` tool's `process-start`, `process-read`, `process-stdin` and `process-kill` actions                           |
+
+- The cursor counts bytes of output, stdout and stderr merged, and never splits a character. Reading from cursor 0 replays everything.
+- An attach takes over from the one before, which ends with `detached`, unless it passes `shared`. Each instance holds up to 32 attached sessions; detached processes do not count.
+- `env` is laid over the sandbox config's `envVars` for that process only, as it is on `execSandbox`.
+- There is no time limit. A kill stops the process and everything it started; its exit code is then 143. Up to 64 run at once per instance.
+- Processes and their output live in `/tmp/broods-processes` on the instance. It needs a provider whose instance keeps processes between commands, so not `worker`.
+
 ## Terminals
 
 `bash` with `pty: true` gives the agent a real terminal for programs that need one. It works on every provider. See [What the model sees](index.md#what-the-model-sees).

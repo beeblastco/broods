@@ -1,5 +1,8 @@
 // One command on a throwaway sandbox with workspaces mounted: `POST /v1/exec`.
 
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+
 import {
   roleDenial,
   rolePrincipal,
@@ -8,7 +11,11 @@ import {
   ClientError,
   clientErrorResponse,
 } from "@broods/convex/model/clientError";
-import { nonEmptyString, parseInput } from "@broods/convex/model/inputSchema";
+import {
+  nonEmptyString,
+  parseInput,
+  stringRecord,
+} from "@broods/convex/model/inputSchema";
 import {
   SHELL_ONLY_SANDBOX_PROVIDERS,
   sandboxHoldsWorkspace,
@@ -25,6 +32,14 @@ import {
   byeolMountScript,
 } from "./harness/sandbox/byeol-mount.ts";
 import { createSandboxExecutor } from "./harness/sandbox/index.ts";
+import {
+  attachProcess,
+  killProcess,
+  MAX_STDIN_BYTES,
+  startProcess,
+  writeProcessStdin,
+  type ProcessTarget,
+} from "./harness/sandbox/processes.ts";
 import type {
   SandboxExecutorConfig,
   SandboxNetworkConfig,
@@ -51,6 +66,7 @@ import {
 import { callerAuth, roleRefusal } from "./workspace-files.ts";
 
 const EXEC_ROUTE = "/v1/exec";
+const STREAM_ROUTE = /^\/v1\/exec\/(proc_[a-f0-9]{32})\/(stdin|kill)$/;
 const MAX_COMMAND_LENGTH = 20_000;
 const MAX_WORKSPACES = 8;
 const MAX_CHANGED_PATHS = 200;
@@ -78,13 +94,26 @@ const EXEC_INPUT = z.object(
     outputLimitBytes: z.optional(z.number()),
     network: z.optional(NETWORK),
     listChanges: z.optional(z.boolean()),
+    env: z.optional(stringRecord("must be an object with string values")),
+    stream: z.optional(z.boolean()),
   },
+  { error: "Request body must be an object" },
+);
+const STDIN_INPUT = z.object(
+  { data: z.optional(z.string()), close: z.optional(z.boolean()) },
   { error: "Request body must be an object" },
 );
 
 type ExecInput = z.output<typeof EXEC_INPUT>;
 
 type ExecAuth = Extract<AuthContext, { kind: "account" | "role" }>;
+
+// Core runs one replica, so a streaming exec's stdin and kill find it in this process.
+interface StreamingExec {
+  // Only the credential that started it may write its stdin or kill it.
+  caller: string;
+  target: ProcessTarget;
+}
 
 interface ExecMount {
   /** Relative to the exec root; empty for the one workspace mounted as the root itself. */
@@ -111,8 +140,10 @@ export interface WorkspaceExecResult {
   timing: ExecTiming;
 }
 
+const streamingExecs = new Map<string, StreamingExec>();
+
 export function routesToWorkspaceExec(pathname: string): boolean {
-  return pathname === EXEC_ROUTE;
+  return pathname === EXEC_ROUTE || STREAM_ROUTE.test(pathname);
 }
 
 /** Mounts every workspace or none, runs the command, saves the writes, then answers. */
@@ -124,6 +155,15 @@ export async function handleWorkspaceExecRequest(
   try {
     const auth = await callerAuth(request);
     if (auth instanceof Response) return auth;
+    const caller = callerKey(auth, request);
+    const control = STREAM_ROUTE.exec(new URL(request.url).pathname);
+    if (control?.[1])
+      return await streamControl(
+        caller,
+        control[1],
+        control[2] === "kill",
+        await request.json().catch((): null => null),
+      );
     const input = parseInput(
       EXEC_INPUT,
       await request.json().catch((): null => null),
@@ -136,6 +176,13 @@ export async function handleWorkspaceExecRequest(
     const mounts = await resolveMounts(auth, input);
     const config = await execSandbox(auth, input.sandbox);
     const network = narrowedNetwork(config.network, input.network);
+    if (input.stream === true)
+      return await streamExec(
+        { ...config, ...(network ? { network: network } : {}) },
+        mounts,
+        input,
+        caller,
+      );
     const result = await runExec(
       { ...config, ...(network ? { network: network } : {}) },
       mounts,
@@ -199,6 +246,141 @@ async function execSandbox(
     ...record.config,
     persistent: false,
     controlPlane: sandboxControlPlane(accountId, record),
+  };
+}
+
+// The command runs as a process on its own reservation, released when the stream ends.
+async function streamExec(
+  config: SandboxExecutorConfig,
+  mounts: ExecMount[],
+  input: ExecInput,
+  caller: string,
+): Promise<Response> {
+  if (input.listChanges === true)
+    throw new ClientError("listChanges is not available with stream");
+  const { timeoutSeconds } = execLimits(config, input);
+  const prepared = await shellMounts(
+    config,
+    mounts,
+    streamCommandScript(input.command, timeoutSeconds),
+    timeoutSeconds,
+    `[ -f "$t/e" ] && cat "$t/e" >&2; rm -rf "$t"; exit "$rc"`,
+  );
+  const executor = createSandboxExecutor({
+    ...config,
+    persistent: true,
+    envVars: { ...config.envVars, ...prepared.envVars },
+  });
+  const reservationKey = `exec-${crypto.randomUUID()}`;
+  const target: ProcessTarget = {
+    executor: executor,
+    reservationKey: reservationKey,
+    scope: reservationKey,
+  };
+  const release = async (): Promise<void> => {
+    await executor.release?.({ reservationKey: reservationKey });
+  };
+  const processId = await startProcess(
+    target,
+    prepared.code,
+    input.env ? { env: input.env } : {},
+  ).catch(async (err: unknown): Promise<never> => {
+    await release().catch((): undefined => undefined);
+    throw err;
+  });
+  streamingExecs.set(processId, { caller: caller, target: target });
+  const stream = attachProcess(target, processId, 0, {
+    first: { type: "started", processId: processId },
+    onClose: async (): Promise<void> => {
+      streamingExecs.delete(processId);
+      try {
+        await killProcess(target, processId);
+        await executor.run({
+          code: prepared.cleanup,
+          reservationKey: reservationKey,
+          timeoutSeconds: MOUNT_AND_SAVE_SECONDS,
+          outputLimitBytes: 4096,
+        });
+      } finally {
+        await release();
+      }
+    },
+  });
+  if (!stream) throw new Error("a streaming exec has its own reservation");
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+async function streamControl(
+  caller: string,
+  processId: string,
+  kill: boolean,
+  body: unknown,
+): Promise<Response> {
+  const exec = streamingExecs.get(processId);
+  if (!exec || exec.caller !== caller)
+    return errorResponse(404, "Streaming exec not found");
+  if (kill) return jsonResponse(200, await killProcess(exec.target, processId));
+  const input = parseInput(STDIN_INPUT, body ?? {}, "");
+  const data = input.data ?? "";
+  const bytes = Buffer.byteLength(data, "utf8");
+  if (bytes > MAX_STDIN_BYTES)
+    return errorResponse(
+      413,
+      `stdin takes up to ${MAX_STDIN_BYTES / 1024} KiB per call`,
+    );
+  const result = await writeProcessStdin(
+    exec.target,
+    processId,
+    data,
+    input.close === true,
+  );
+  if (result !== "written")
+    return errorResponse(409, `The exec's stdin is ${result}`);
+
+  return jsonResponse(200, {
+    processId: processId,
+    bytes: bytes,
+    closed: input.close === true,
+  });
+}
+
+function callerKey(auth: ExecAuth, request: Request): string {
+  const credential = request.headers.get("authorization") ?? "";
+
+  return `${auth.account.accountId}:${createHash("sha256").update(credential).digest("hex")}`;
+}
+
+function execLimits(
+  config: SandboxExecutorConfig,
+  input: ExecInput,
+): { timeoutSeconds: number; outputLimitBytes: number } {
+  if (
+    !sandboxHoldsWorkspace(config) ||
+    SHELL_ONLY_SANDBOX_PROVIDERS.has(config.provider)
+  )
+    throw new ClientError(
+      `Workspace exec needs a sandbox that mounts workspaces with a shell, not ${config.provider}`,
+    );
+  const limits = workspaceSandboxLimits(config.provider);
+
+  return {
+    timeoutSeconds: boundedInteger(
+      input.timeoutSeconds,
+      config.timeout ?? limits.defaultTimeoutSeconds,
+      limits.maxTimeoutSeconds,
+    ),
+    outputLimitBytes: boundedInteger(
+      input.outputLimitBytes,
+      config.outputLimitBytes ?? limits.defaultOutputLimitBytes,
+      limits.maxOutputLimitBytes,
+    ),
   };
 }
 
@@ -294,24 +476,7 @@ async function runExec(
   mounts: ExecMount[],
   input: ExecInput,
 ): Promise<Omit<WorkspaceExecResult, "timing"> & { timing: ExecTiming }> {
-  if (
-    !sandboxHoldsWorkspace(config) ||
-    SHELL_ONLY_SANDBOX_PROVIDERS.has(config.provider)
-  )
-    throw new ClientError(
-      `Workspace exec needs a sandbox that mounts workspaces with a shell, not ${config.provider}`,
-    );
-  const limits = workspaceSandboxLimits(config.provider);
-  const timeoutSeconds = boundedInteger(
-    input.timeoutSeconds,
-    config.timeout ?? limits.defaultTimeoutSeconds,
-    limits.maxTimeoutSeconds,
-  );
-  const outputLimitBytes = boundedInteger(
-    input.outputLimitBytes,
-    config.outputLimitBytes ?? limits.defaultOutputLimitBytes,
-    limits.maxOutputLimitBytes,
-  );
+  const { timeoutSeconds, outputLimitBytes } = execLimits(config, input);
   const nonce = `broods-exec-${crypto.randomUUID()}`;
   const command = commandScript(
     input.command,
@@ -323,7 +488,13 @@ async function runExec(
   const native = mounts.length === 1 && only?.path === "" && !only.readOnly;
   const prepared = native
     ? { code: nativeScript(nonce, command), envVars: {} }
-    : await shellMounts(config, mounts, nonce, command, timeoutSeconds);
+    : await shellMounts(
+        config,
+        mounts,
+        command,
+        timeoutSeconds,
+        outputScript(nonce),
+      );
   const executor = createSandboxExecutor({
     ...config,
     envVars: { ...config.envVars, ...prepared.envVars },
@@ -351,6 +522,7 @@ async function runExec(
         }),
     timeoutSeconds: timeoutSeconds + MOUNT_AND_SAVE_SECONDS,
     outputLimitBytes: outputLimitBytes,
+    ...(input.env ? { env: input.env } : {}),
   });
 
   return {
@@ -366,10 +538,10 @@ async function runExec(
 async function shellMounts(
   config: SandboxExecutorConfig,
   mounts: ExecMount[],
-  nonce: string,
   command: string,
   timeoutSeconds: number,
-): Promise<{ code: string; envVars: Record<string, string> }> {
+  finish: string,
+): Promise<{ code: string; envVars: Record<string, string>; cleanup: string }> {
   const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
   if (!address)
     throw new Error(
@@ -403,9 +575,15 @@ async function shellMounts(
       `( ${byeolDrainScript(path)} ) || { echo "broods: the workspace at ${path.replace('"$root"', ".")} may not have been saved" >>"$t/e"; [ "$rc" = 0 ] && rc=1; }; fusermount3 -uz ${path} 2>/dev/null; mountpoint -q ${path} || { rm -rf ${path}.cache; rm -f ${path}.token ${path}.token-at ${path}.log ${path}.lock ${path}.pid; }`,
   );
 
+  const root = `root="\${TMPDIR:-/tmp}/broods-exec/${crypto.randomUUID()}"`;
+  const unmount = [
+    `cd / && ${drains.join("\n")}`,
+    `find "$root" -depth -type d -empty -delete 2>/dev/null`,
+  ];
+
   return {
     code: [
-      `root="\${TMPDIR:-/tmp}/broods-exec/${crypto.randomUUID()}"`,
+      root,
       `mkdir -p "$root" && t=$(mktemp -d) || exit 1`,
       `fail=0; rc=0; s0=$(date +%s%3N)`,
       ...steps,
@@ -413,11 +591,18 @@ async function shellMounts(
       `if [ "$fail" = 0 ]; then cd "$root" || exit 1`,
       command,
       `else echo "broods: a workspace did not mount, so the command did not run" >"$t/e"; rc=1; s2=$s1; changed=; fi`,
-      `cd / && ${drains.join("\n")}`,
-      `find "$root" -depth -type d -empty -delete 2>/dev/null`,
-      outputScript(nonce),
+      ...unmount,
+      finish,
     ].join("\n"),
     envVars: envVars,
+    // Saves and unmounts what a killed command left mounted; nothing once it ran to the end.
+    cleanup: [
+      root,
+      `t=$(mktemp -d) || exit 1`,
+      `rc=0`,
+      ...unmount,
+      `[ -f "$t/e" ] && cat "$t/e" >&2; rm -rf "$t"`,
+    ].join("\n"),
   };
 }
 
@@ -445,6 +630,14 @@ function commandScript(
     listChanges
       ? `changed=$(find . ! -type d -newer "$t/m" 2>/dev/null | sed 's|^\\./||' | head -n ${MAX_CHANGED_PATHS})`
       : `changed=`,
+  ].join("\n");
+}
+
+// Stdio stays the process's own; `--foreground` keeps the command in the group a kill reaches.
+function streamCommandScript(command: string, timeoutSeconds: number): string {
+  return [
+    `if command -v timeout >/dev/null 2>&1; then timeout --foreground -k 5 ${timeoutSeconds} bash -c ${shellQuote(command)}; else bash -c ${shellQuote(command)}; fi`,
+    `rc=$?; s2=$(date +%s%3N); changed=`,
   ].join("\n");
 }
 

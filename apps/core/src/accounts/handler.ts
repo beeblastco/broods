@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { LIVE_TERMINAL_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { isUnreachableError } from "../shared/errors.ts";
 import {
@@ -13,6 +14,17 @@ import { cloudflareConnection } from "../harness/sandbox/cloudflare-executor.ts"
 import { signTerminalToken } from "../../../cloudflare-sandbox/src/terminal-token.ts";
 import { createSandboxExecutor } from "../harness/sandbox/index.ts";
 import { recheckMachine } from "../harness/sandbox/machine-executor.ts";
+import {
+  attachProcess,
+  killProcess,
+  MAX_ATTACHED_PROCESSES,
+  MAX_STDIN_BYTES,
+  PROCESS_ID,
+  readProcess,
+  startProcess,
+  writeProcessStdin,
+  type ProcessTarget,
+} from "../harness/sandbox/processes.ts";
 import type { SandboxExecutor } from "../harness/sandbox/types.ts";
 import {
   downloadSandboxFile,
@@ -75,6 +87,7 @@ import {
 } from "../shared/http.ts";
 import { logDebug, logError, logWarn } from "../shared/log.ts";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
+import { parseInput, stringRecord } from "@broods/convex/model/inputSchema";
 import { runWithObservabilityScope } from "../shared/otel.ts";
 import {
   resolveSandboxLifecycle,
@@ -112,6 +125,10 @@ import {
 const SANDBOX_LIFECYCLE_ROUTE =
   /^\/v1\/sandboxes\/([^/]+)\/(suspend|resume|terminate|snapshot|refresh|exec|terminal|stop|start|fork|timeout|network)$/;
 const SANDBOX_FILES_ROUTE = /^\/v1\/sandboxes\/([^/]+)\/files$/;
+const SANDBOX_PROCESS_ROUTE =
+  /^\/v1\/sandboxes\/([^/]+)\/processes(?:\/([^/]+)(?:\/(attach|stdin|kill))?)?$/;
+const MAX_COMMAND_LENGTH = 20_000;
+const ENV_INPUT = stringRecord("must be an object with string values");
 const COMPUTE_ACTIONS: ReadonlySet<SandboxAuditAction> = new Set([
   "download",
   "exec",
@@ -428,6 +445,62 @@ export function routesToSandboxFiles(pathname: string): boolean {
   return SANDBOX_FILES_ROUTE.test(pathname);
 }
 
+export function routesToSandboxProcesses(pathname: string): boolean {
+  return SANDBOX_PROCESS_ROUTE.test(pathname);
+}
+
+// Start, read, attach to, write stdin to and kill a long-lived process on one reservation.
+export async function handleSandboxProcessRequest(
+  request: Request,
+): Promise<Response> {
+  try {
+    const url = new URL(request.url);
+    const [, rawSandboxId = "", processId, verb] =
+      SANDBOX_PROCESS_ROUTE.exec(url.pathname) ?? [];
+    const headers: Record<string, string> = {};
+    request.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    const auth =
+      (await resolveBearerAuth(headers)) ??
+      (await resolveCliLoginAuth(headers.authorization, request.method));
+    if (auth instanceof Response) return auth;
+    if (!auth) return errorResponse(401, "Unauthorized");
+    const reads = processId !== undefined && (verb ?? "attach") === "attach";
+    const method = reads ? "GET" : "POST";
+    if (request.method !== method) return methodNotAllowed([method]);
+    if (processId !== undefined && !PROCESS_ID.test(processId))
+      return errorResponse(404, "Process not found");
+    const body = reads
+      ? { reservationKey: url.searchParams.get("reservationKey") }
+      : parseOr(configObject, await request.json().catch((): null => null), {});
+    const context = await sandboxLifecycleContext(
+      auth,
+      method,
+      rawSandboxId,
+      "exec",
+      body,
+    );
+    if (context instanceof Response) return context;
+    const target: ProcessTarget = {
+      executor: context.executor,
+      reservationKey: context.reservationKey,
+      scope: `${context.accountId}\n${rawSandboxId}\n${context.reservationKey}`,
+    };
+    if (processId === undefined)
+      return await startSandboxProcess(context, target);
+    if (verb === "kill" || verb === "stdin")
+      return await controlSandboxProcess(context, target, processId, verb);
+
+    return await readSandboxProcess(context, target, processId, url, verb);
+  } catch (err) {
+    if (!clientErrorData(err))
+      logError("Sandbox process call failed", { error: errorText(err) });
+
+    return errorResponseForError(err);
+  }
+}
+
 // The role is judged before any 404, so the status never reveals ids it may not act on.
 async function sandboxLifecycleContext(
   auth: AuthContext,
@@ -545,7 +618,7 @@ async function execSandbox(
 
     return errorResponse(400, "code is required");
   }
-  if (code.length > 20_000) {
+  if (code.length > MAX_COMMAND_LENGTH) {
     await context.audit("error", {
       errorMessage: "code must be 20000 characters or less",
     });
@@ -564,12 +637,17 @@ async function execSandbox(
     context.config.outputLimitBytes ?? limits.defaultOutputLimitBytes,
     limits.maxOutputLimitBytes,
   );
+  const env =
+    context.body.env === undefined
+      ? undefined
+      : parseInput(ENV_INPUT, context.body.env, "env ");
   const result = await auditedSandboxCall(context, () =>
     context.executor.run({
       code: code,
       reservationKey: context.reservationKey,
       timeoutSeconds: timeoutSeconds,
       outputLimitBytes: outputLimitBytes,
+      ...(env ? { env: env } : {}),
     }),
   );
   await queueMirrorStatus(context, "running");
@@ -589,6 +667,123 @@ async function execSandbox(
     durationMs: result.durationMs,
     truncated: result.truncated === true,
     provider: result.provider,
+  });
+}
+
+async function startSandboxProcess(
+  context: SandboxLifecycleContext,
+  target: ProcessTarget,
+): Promise<Response> {
+  const command =
+    typeof context.body.command === "string" ? context.body.command : "";
+  if (!command.trim() || command.length > MAX_COMMAND_LENGTH)
+    return errorResponse(
+      400,
+      `command is required, ${MAX_COMMAND_LENGTH} characters or less`,
+    );
+  const env =
+    context.body.env === undefined
+      ? undefined
+      : parseInput(ENV_INPUT, context.body.env, "env ");
+  const cwd =
+    typeof context.body.cwd === "string" && context.body.cwd.trim()
+      ? context.body.cwd
+      : undefined;
+  const processId = await auditedSandboxCall(context, () =>
+    startProcess(target, command, {
+      ...(cwd ? { cwd: cwd } : {}),
+      ...(env ? { env: env } : {}),
+    }),
+  );
+  await queueMirrorStatus(context, "running");
+  await context.audit("ok", { status: "running" });
+
+  return jsonResponse(201, {
+    processId: processId,
+    state: "running",
+    cursor: 0,
+  });
+}
+
+async function controlSandboxProcess(
+  context: SandboxLifecycleContext,
+  target: ProcessTarget,
+  processId: string,
+  verb: "kill" | "stdin",
+): Promise<Response> {
+  if (verb === "stdin")
+    return await writeSandboxProcessStdin(context, target, processId);
+  const killed = await auditedSandboxCall(context, () =>
+    killProcess(target, processId),
+  );
+
+  return killed.state === "unknown"
+    ? errorResponse(404, "Process not found")
+    : jsonResponse(200, killed);
+}
+
+// One read from `cursor`, or with `attach` a stream of everything from there on.
+async function readSandboxProcess(
+  context: SandboxLifecycleContext,
+  target: ProcessTarget,
+  processId: string,
+  url: URL,
+  verb: string | undefined,
+): Promise<Response> {
+  const cursor = Number(url.searchParams.get("cursor") ?? 0);
+  if (!Number.isSafeInteger(cursor) || cursor < 0)
+    return errorResponse(400, "cursor must be a byte offset of 0 or more");
+  const read = await auditedSandboxCall(context, () =>
+    readProcess(target, processId, cursor, 0),
+  );
+  if (read.state === "unknown") return errorResponse(404, "Process not found");
+  if (verb === undefined) return jsonResponse(200, read);
+  const stream = attachProcess(target, processId, cursor, {
+    shared: url.searchParams.get("shared") === "true",
+  });
+  if (!stream)
+    return errorResponse(
+      429,
+      `This instance already has ${MAX_ATTACHED_PROCESSES} attached process sessions`,
+    );
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+async function writeSandboxProcessStdin(
+  context: SandboxLifecycleContext,
+  target: ProcessTarget,
+  processId: string,
+): Promise<Response> {
+  const data = typeof context.body.data === "string" ? context.body.data : "";
+  const close = context.body.close === true;
+  if (!data && !close)
+    return errorResponse(400, "Give data, close: true, or both");
+  if (Buffer.byteLength(data, "utf8") > MAX_STDIN_BYTES)
+    return errorResponse(
+      413,
+      `stdin takes up to ${MAX_STDIN_BYTES / 1024} KiB per call`,
+    );
+  const result = await auditedSandboxCall(context, () =>
+    writeProcessStdin(target, processId, data, close),
+  );
+  if (result === "unknown") return errorResponse(404, "Process not found");
+  if (result !== "written")
+    return errorResponse(
+      409,
+      result === "exited" ? "The process has exited" : "Its stdin is closed",
+    );
+
+  return jsonResponse(200, {
+    processId: processId,
+    bytes: Buffer.byteLength(data, "utf8"),
+    closed: close,
   });
 }
 

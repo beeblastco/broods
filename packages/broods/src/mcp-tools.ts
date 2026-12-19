@@ -609,7 +609,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "sandbox-action",
     {
       description:
-        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. stop drops memory and processes but keeps the disk, start boots it again (daytona, vercel). fork copies it into a new reservation, forkKey optional (sandbox, daytona). reset-timeout restarts its idle countdown. apply-network puts the config's current network on it (daytona, vercel). upload writes content (text, or base64 with encoding base64) to an absolute path, up to 32 MiB; download answers that file as text, or base64 when it is not UTF-8. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes).",
+        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. stop drops memory and processes but keeps the disk, start boots it again (daytona, vercel). fork copies it into a new reservation, forkKey optional (sandbox, daytona). reset-timeout restarts its idle countdown. apply-network puts the config's current network on it (daytona, vercel). upload writes content (text, or base64 with encoding base64) to an absolute path, up to 32 MiB; download answers that file as text, or base64 when it is not UTF-8. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes). process-start runs `code` detached with stdin open and no time limit (env, cwd optional) and answers processId. process-read answers state, exitCode and output from a byte cursor (default 0) with the cursor to read on from. process-stdin appends content to its stdin, close: true ends it. process-kill stops it and everything it started.",
       inputSchema: {
         action: z.enum([
           "exec",
@@ -626,10 +626,19 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "apply-network",
           "upload",
           "download",
+          "process-start",
+          "process-read",
+          "process-stdin",
+          "process-kill",
         ]),
         ...LIFECYCLE_FIELDS,
         name: z.string().min(1).optional(),
         code: z.string().min(1).max(20_000).optional(),
+        processId: z.string().min(1).optional(),
+        cursor: z.number().int().min(0).optional(),
+        close: z.boolean().optional(),
+        env: z.record(z.string(), z.string()).optional(),
+        cwd: z.string().min(1).optional(),
         forkKey: z.string().min(1).optional(),
         path: z.string().min(1).optional(),
         content: z.string().optional(),
@@ -646,8 +655,17 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
       path,
       reservationKey,
       sandboxId,
+      ...process
     }): Promise<CallToolResult> =>
       await attempt(async (): Promise<unknown> => {
+        if (action.startsWith("process-"))
+          return await sandboxProcessAction(client, action, {
+            ...process,
+            sandboxId: sandboxId,
+            reservationKey: reservationKey,
+            code: code,
+            content: content,
+          });
         switch (action) {
           case "exec":
             if (!code) throw new Error("exec needs code");
@@ -823,7 +841,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "workspace-files",
     {
       description:
-        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to), grep (pattern, a ripgrep regex, on the file server so read-only workspaces too; path is the directory, default the root; globs as rg -g, ignoreCase, contextLines up to 10). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default; once lets only the first mount in; allowedIps sets the workspace's outside-mount address list) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too. search (query, vector, folder, limit up to 100) answers the chunks of the folders config.search indexes that match, as path and starting line, best first, with the index state (upToDate false while it catches up); vector matches meaning and needs config.search.vectors and the deployment's embedding model; 409 when search is off. exec runs one bash command on a fresh sandbox with this workspace as the working directory (readOnly refuses writes), or with workspaces (a relative path to a workspace id or {workspace, readOnly}) mounted instead, all or none; only workspace writes last, saved before it answers. sandbox picks a sandbox config (default: the deployment's own, no network), network only narrows its egress, listChanges returns the files it changed. immutable (immutable true or false) makes the workspace read-only for every writer, or writable again.",
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to), grep (pattern, a ripgrep regex, on the file server so read-only workspaces too; path is the directory, default the root; globs as rg -g, ignoreCase, contextLines up to 10). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default; once lets only the first mount in; allowedIps sets the workspace's outside-mount address list) answers once a token for `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too. search (query, vector, folder, limit up to 100) answers the chunks of the folders config.search indexes that match, as path and starting line, best first, with the index state (upToDate false while it catches up); vector matches meaning and needs config.search.vectors and the deployment's embedding model; 409 when search is off. exec runs one bash command on a fresh sandbox with this workspace as the working directory (readOnly refuses writes), or with workspaces (a relative path to a workspace id or {workspace, readOnly}) mounted instead, all or none; only workspace writes last, saved before it answers. sandbox picks a sandbox config (default: the deployment's own, no network), network only narrows its egress, listChanges returns the files it changed, env sets variables for this command only. immutable (immutable true or false) makes the workspace read-only for every writer, or writable again.",
       inputSchema: {
         action: z.enum([
           "list",
@@ -877,6 +895,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           })
           .optional(),
         listChanges: z.boolean().optional(),
+        env: z.record(z.string(), z.string()).optional(),
         tokenId: z.string().min(1).optional(),
         name: z.string().min(1).optional(),
         readOnly: z.boolean().optional(),
@@ -1773,6 +1792,63 @@ async function repoAction(
   }
 }
 
+async function sandboxProcessAction(
+  client: BroodsAccountClient,
+  action: string,
+  input: {
+    sandboxId: string;
+    reservationKey: string;
+    code?: string;
+    content?: string;
+    processId?: string;
+    cursor?: number;
+    close?: boolean;
+    env?: Record<string, string>;
+    cwd?: string;
+  },
+): Promise<unknown> {
+  const { sandboxId, reservationKey, processId } = input;
+  if (action === "process-start") {
+    if (!input.code) throw new Error("process-start needs code");
+
+    return await client.startSandboxProcess(
+      sandboxId,
+      reservationKey,
+      input.code,
+      {
+        ...(input.env ? { env: input.env } : {}),
+        ...(input.cwd ? { cwd: input.cwd } : {}),
+      },
+    );
+  }
+  if (!processId) throw new Error(`${action} needs processId`);
+  if (action === "process-kill")
+    return await client.killSandboxProcess(
+      sandboxId,
+      reservationKey,
+      processId,
+    );
+  if (action === "process-stdin")
+    return await client.writeSandboxProcessStdin(
+      sandboxId,
+      reservationKey,
+      processId,
+      input.content ?? "",
+      input.close ? { close: true } : {},
+    );
+  const read = await client.readSandboxProcess(
+    sandboxId,
+    reservationKey,
+    processId,
+    {
+      cursor: input.cursor ?? 0,
+    },
+  );
+  if (!read) throw new Error(`No process ${processId} on this reservation`);
+
+  return read;
+}
+
 async function workspaceExec(
   client: BroodsAccountClient,
   input: {
@@ -1789,6 +1865,7 @@ async function workspaceExec(
     ...(input.timeoutSeconds ? { timeoutSeconds: input.timeoutSeconds } : {}),
     ...(input.network ? { network: input.network } : {}),
     ...(input.listChanges ? { listChanges: true } : {}),
+    ...(input.env ? { env: input.env } : {}),
   };
   if (workspaces)
     return await client.execWorkspaces(command, workspaces, options);

@@ -30,6 +30,7 @@ import {
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
+import { readSseStream } from "./stream.ts";
 import { sendWithRetry, type TransportOptions } from "./transport.ts";
 import type { Cron, CronRun, Skill } from "./types.ts";
 import type {
@@ -204,6 +205,8 @@ export interface WorkspaceExecOptions {
   };
   /** Lists the files the command created or changed, up to 200. */
   listChanges?: boolean;
+  /** Variables for this command only, laid over the sandbox config's `envVars`. */
+  env?: Record<string, string>;
 }
 
 export interface WorkspaceExecResult {
@@ -852,6 +855,34 @@ export interface SandboxExecResult {
   durationMs: number;
   truncated: boolean;
   provider: string;
+}
+
+export type SandboxProcessState = "running" | "exited" | "unknown";
+
+/** Output from a byte `cursor`; pass the returned `cursor` back to read on without rereading. */
+export interface SandboxProcessRead {
+  processId: string;
+  state: SandboxProcessState;
+  exitCode: number | null;
+  output: string;
+  cursor: number;
+}
+
+/** One frame of an attached process or a streaming exec; stdout and stderr come merged. */
+export type SandboxProcessEvent =
+  | { type: "started"; processId: string }
+  | { type: "output"; data: string; cursor: number }
+  | { type: "exit"; exitCode: number | null; cursor: number }
+  | { type: "detached"; reason: string }
+  | { type: "error"; message: string };
+
+/** A running `execWorkspaceStream`: iterate `events`; leaving the loop stops the command. */
+export interface WorkspaceExecStream {
+  processId: string;
+  events: AsyncGenerator<SandboxProcessEvent>;
+  sendInput(data: string): Promise<void>;
+  closeStdin(): Promise<void>;
+  kill(): Promise<void>;
 }
 
 export interface SandboxRefreshResult {
@@ -1965,6 +1996,55 @@ export class BroodsAccountClient {
     });
   }
 
+  /**
+   * `execWorkspace` that answers once the command starts: output streams in `events`, stdin
+   * stays open. Its sandbox lives as long as the command; leaving the loop stops both.
+   */
+  async execWorkspaceStream(
+    workspaceId: string,
+    command: string,
+    options: Omit<WorkspaceExecOptions, "listChanges"> & {
+      readOnly?: boolean;
+    } = {},
+  ): Promise<WorkspaceExecStream> {
+    const path = "/v1/exec";
+    const events = this.processEvents(
+      "POST",
+      path,
+      await this.send(
+        "POST",
+        path,
+        { "Content-Type": "application/json" },
+        JSON.stringify({
+          command: command,
+          workspace: workspaceId,
+          stream: true,
+          ...options,
+        }),
+      ),
+    );
+    const first = await events.next();
+    if (first.done || first.value.type !== "started")
+      throw new BroodsAccountApiError(
+        "POST",
+        path,
+        502,
+        "The exec stream did not start",
+      );
+    const processId = first.value.processId;
+    const control = async (verb: string, body: unknown): Promise<void> => {
+      await this.request("POST", `/v1/exec/${processId}/${verb}`, body);
+    };
+
+    return {
+      processId: processId,
+      events: events,
+      sendInput: (data): Promise<void> => control("stdin", { data: data }),
+      closeStdin: (): Promise<void> => control("stdin", { close: true }),
+      kill: (): Promise<void> => control("kill", {}),
+    };
+  }
+
   /** Makes the agent's own org this login's; it then lives on without the signup caps. */
   async claimAgentSignup(
     code: string,
@@ -2589,13 +2669,95 @@ export class BroodsAccountClient {
     sandboxId: string,
     reservationKey: string,
     code: string,
-    options: { timeoutSeconds?: number; outputLimitBytes?: number } = {},
+    options: {
+      timeoutSeconds?: number;
+      outputLimitBytes?: number;
+      env?: Record<string, string>;
+    } = {},
   ): Promise<SandboxExecResult> {
     return await this.sandboxAction<SandboxExecResult>(sandboxId, "exec", {
       reservationKey: reservationKey,
       code: code,
       ...options,
     });
+  }
+
+  /**
+   * Starts `command` detached on the reservation, stdin open, with no time limit.
+   * `env` is laid over the sandbox config's `envVars` for this process only.
+   */
+  async startSandboxProcess(
+    sandboxId: string,
+    reservationKey: string,
+    command: string,
+    options: { env?: Record<string, string>; cwd?: string } = {},
+  ): Promise<{ processId: string; state: "running"; cursor: number }> {
+    return await this.sandboxAction(sandboxId, "processes", {
+      reservationKey: reservationKey,
+      command: command,
+      ...options,
+    });
+  }
+
+  /** The process's state and its output from `cursor` (default 0), or null when unknown. */
+  async readSandboxProcess(
+    sandboxId: string,
+    reservationKey: string,
+    processId: string,
+    options: { cursor?: number } = {},
+  ): Promise<SandboxProcessRead | null> {
+    return await this.request<SandboxProcessRead>(
+      "GET",
+      processPath(sandboxId, reservationKey, processId, "", options),
+    );
+  }
+
+  /**
+   * Streams output from `cursor` until the process exits. Leaving the loop disconnects and
+   * keeps the process running. A second attach takes over unless `shared`.
+   */
+  async *attachSandboxProcess(
+    sandboxId: string,
+    reservationKey: string,
+    processId: string,
+    options: { cursor?: number; shared?: boolean } = {},
+  ): AsyncGenerator<SandboxProcessEvent> {
+    const path = processPath(
+      sandboxId,
+      reservationKey,
+      processId,
+      "/attach",
+      options,
+    );
+    yield* this.processEvents("GET", path, await this.send("GET", path));
+  }
+
+  /** Appends `data` to the process's stdin; `close: true` sends end of file. */
+  async writeSandboxProcessStdin(
+    sandboxId: string,
+    reservationKey: string,
+    processId: string,
+    data: string,
+    options: { close?: boolean } = {},
+  ): Promise<{ processId: string; bytes: number; closed: boolean }> {
+    return await this.sandboxAction(
+      sandboxId,
+      `processes/${encodeURIComponent(processId)}/stdin`,
+      { reservationKey: reservationKey, data: data, ...options },
+    );
+  }
+
+  /** Stops the process and everything it started; answers its final state. */
+  async killSandboxProcess(
+    sandboxId: string,
+    reservationKey: string,
+    processId: string,
+  ): Promise<Omit<SandboxProcessRead, "output" | "cursor">> {
+    return await this.sandboxAction(
+      sandboxId,
+      `processes/${encodeURIComponent(processId)}/kill`,
+      { reservationKey: reservationKey },
+    );
   }
 
   /** Asks the provider for the reservation's state and records it. */
@@ -3149,6 +3311,22 @@ export class BroodsAccountClient {
     return result;
   }
 
+  private async *processEvents(
+    method: string,
+    path: string,
+    response: Response,
+  ): AsyncGenerator<SandboxProcessEvent> {
+    if (!response.ok || !response.body)
+      throw new BroodsAccountApiError(
+        method,
+        path,
+        response.status,
+        await response.text(),
+      );
+    for await (const data of readSseStream(response.body))
+      yield JSON.parse(data) as SandboxProcessEvent;
+  }
+
   // Waits past the command's own timeout: the default request timeout would cut a long command.
   private async postExec(
     body: WorkspaceExecOptions & {
@@ -3410,6 +3588,20 @@ function workspaceFilePath(
   query.set("path", path);
 
   return `/v1/workspaces/${encodeURIComponent(workspaceId)}/file?${query.toString()}`;
+}
+
+function processPath(
+  sandboxId: string,
+  reservationKey: string,
+  processId: string,
+  suffix: string,
+  options: { cursor?: number; shared?: boolean },
+): string {
+  const query = new URLSearchParams({ reservationKey: reservationKey });
+  if (options.cursor !== undefined) query.set("cursor", String(options.cursor));
+  if (options.shared) query.set("shared", "true");
+
+  return `/v1/sandboxes/${encodeURIComponent(sandboxId)}/processes/${encodeURIComponent(processId)}${suffix}?${query.toString()}`;
 }
 
 function sandboxFilePath(

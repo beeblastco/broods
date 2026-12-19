@@ -3289,6 +3289,12 @@ paths:
               properties:
                 reservationKey: { type: string }
                 code: { type: string, maxLength: 20000 }
+                env:
+                  {
+                    type: object,
+                    additionalProperties: { type: string },
+                    description: "Variables for this command only, laid over the sandbox config's `envVars`.",
+                  }
                 timeoutSeconds:
                   {
                     type: integer,
@@ -3637,6 +3643,210 @@ paths:
             description: Reservation does not belong to this account or sandbox config,
           }
         "413": { description: The body is past 32 MiB }
+
+  /v1/sandboxes/{sandboxId}/processes:
+    post:
+      tags: [Sandboxes]
+      summary: Start a process in a sandbox instance
+      description: "Starts `command` with bash, detached, stdin open and no time limit, and answers once it runs. Its stdout and stderr go to one log read by byte cursor, so any client can attach later and read on without rereading. `env` is laid over the sandbox config's `envVars` for this process only. Up to 64 run at once per instance. A scoped key or role session needs `sandboxes:write` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey, command]
+              properties:
+                reservationKey: { type: string }
+                command: { type: string, maxLength: 20000 }
+                env: { type: object, additionalProperties: { type: string } }
+                cwd:
+                  {
+                    type: string,
+                    description: "Default: the provider's working directory",
+                  }
+      responses:
+        "201":
+          description: Running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  processId: { type: string }
+                  state: { type: string, enum: [running] }
+                  cursor: { type: integer }
+        "400": { description: "`command` is missing or past 20,000 characters" }
+        "402":
+          {
+            description: "The account has reached one of its monthly resource caps (`budget_exhausted`)",
+          }
+        "403":
+          {
+            description: Reservation does not belong to this account or sandbox config,
+          }
+
+  /v1/sandboxes/{sandboxId}/processes/{processId}:
+    get:
+      tags: [Sandboxes]
+      summary: Read a process's state and output
+      description: "Answers at once with up to 64 KiB of output from `cursor`. The answered `cursor` never splits a UTF-8 character; pass it back to read on. A scoped key or role session needs `sandboxes:read` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: processId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: reservationKey,
+            in: query,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: cursor,
+            in: query,
+            description: "Byte offset into the output, default 0",
+            schema: { type: integer, minimum: 0 },
+          }
+      responses:
+        "200":
+          description: State and output
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SandboxProcessRead" }
+        "404": { description: No such process on this instance }
+
+  /v1/sandboxes/{sandboxId}/processes/{processId}/attach:
+    get:
+      tags: [Sandboxes]
+      summary: Attach to a process's output
+      description: "Streams `output` events from `cursor` and ends with `exit`. Closing the stream detaches and leaves the process running. An attach takes over from the one before (that one ends with `detached`) unless `shared=true`. Each instance holds up to 32 attached sessions; detached processes and the other process calls do not count. A scoped key or role session needs `sandboxes:read` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: processId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: reservationKey,
+            in: query,
+            required: true,
+            schema: { type: string },
+          }
+        - { name: cursor, in: query, schema: { type: integer, minimum: 0 } }
+        - {
+            name: shared,
+            in: query,
+            description: "Watch beside the current attach instead of taking over",
+            schema: { type: boolean },
+          }
+      responses:
+        "200":
+          description: The event stream
+          content:
+            text/event-stream:
+              schema: { $ref: "#/components/schemas/SandboxProcessEvent" }
+        "404": { description: No such process on this instance }
+        "429": { description: The instance already holds 32 attached sessions }
+
+  /v1/sandboxes/{sandboxId}/processes/{processId}/stdin:
+    post:
+      tags: [Sandboxes]
+      summary: Write to a process's stdin
+      description: "Appends `data`; `close: true` sends end of file. A scoped key or role session needs `sandboxes:write` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: processId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/SandboxProcessStdin" }
+                - type: object
+                  required: [reservationKey]
+                  properties: { reservationKey: { type: string } }
+      responses:
+        "200":
+          description: Written
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SandboxProcessStdinResult" }
+        "404": { description: No such process on this instance }
+        "409": { description: The process has exited or its stdin is closed }
+        "413": { description: "`data` is past 64 KiB" }
+
+  /v1/sandboxes/{sandboxId}/processes/{processId}/kill:
+    post:
+      tags: [Sandboxes]
+      summary: Kill a process
+      description: "Stops the process and everything it started (TERM, then KILL a second later). A scoped key or role session needs `sandboxes:write` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: processId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey]
+              properties: { reservationKey: { type: string } }
+      responses:
+        "200":
+          description: Its final state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SandboxProcessStatus" }
+        "404": { description: No such process on this instance }
 
   /v1/sandboxes/{sandboxId}/terminal:
     post:
@@ -4428,12 +4638,25 @@ paths:
                 listChanges:
                   {
                     type: boolean,
-                    description: "Answer `changedPaths`: files the command created or changed, up to 200.",
+                    description: "Answer `changedPaths`: files the command created or changed, up to 200. Not with `stream`.",
+                  }
+                env:
+                  {
+                    type: object,
+                    additionalProperties: { type: string },
+                    description: "Variables for this command only, laid over the sandbox config's `envVars`.",
+                  }
+                stream:
+                  {
+                    type: boolean,
+                    description: "Answer once the command starts, as a `text/event-stream` of `SandboxProcessEvent`s: `started` (its `processId`), `output`, then `exit`. Stdin stays open: `POST /v1/exec/{processId}/stdin`. The sandbox lives as long as the command; closing the stream or `POST /v1/exec/{processId}/kill` stops both, saving the workspace writes first.",
                   }
       responses:
         "200":
-          description: The command ran; `ok` is false when it exited non-zero
+          description: The command ran; `ok` is false when it exited non-zero. With `stream`, the event stream instead.
           content:
+            text/event-stream:
+              schema: { $ref: "#/components/schemas/SandboxProcessEvent" }
             application/json:
               schema:
                 type: object
@@ -4472,6 +4695,61 @@ paths:
         "404":
           {
             description: "A workspace or the sandbox config does not exist; nothing was mounted",
+          }
+
+  /v1/exec/{processId}/stdin:
+    post:
+      tags: [Workspaces]
+      summary: Write to a streaming exec's stdin
+      description: "Only the credential that started the exec reaches it, while its stream is open."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: processId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SandboxProcessStdin" }
+      responses:
+        "200":
+          description: Written
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SandboxProcessStdinResult" }
+        "404":
+          {
+            description: No open streaming exec with that id for this credential,
+          }
+        "409": { description: The command has exited or its stdin is closed }
+        "413": { description: "`data` is past 64 KiB" }
+
+  /v1/exec/{processId}/kill:
+    post:
+      tags: [Workspaces]
+      summary: Stop a streaming exec
+      description: "Stops the command; its stream ends with `exit` once the workspace writes are saved and the sandbox is released."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: processId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+      responses:
+        "200":
+          description: Stopped
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SandboxProcessStatus" }
+        "404":
+          {
+            description: No open streaming exec with that id for this credential,
           }
 
   /v1/workspaces/{workspaceId}/immutable:
@@ -8279,6 +8557,61 @@ components:
           type: string
           nullable: true
           description: Managed service only. Set once the Admin Portal was first opened.
+    SandboxProcessStatus:
+      type: object
+      properties:
+        processId: { type: string }
+        state: { type: string, enum: [running, exited, unknown] }
+        exitCode:
+          { type: [integer, "null"], description: "143 or 137 after a kill" }
+    SandboxProcessRead:
+      allOf:
+        - { $ref: "#/components/schemas/SandboxProcessStatus" }
+        - type: object
+          properties:
+            output: { type: string, description: "stdout and stderr, merged" }
+            cursor:
+              {
+                type: integer,
+                description: "Byte offset after `output`; read on from here",
+              }
+    SandboxProcessEvent:
+      description: "One `data:` line of the stream, as JSON."
+      oneOf:
+        - type: object
+          properties:
+            type: { type: string, enum: [started] }
+            processId: { type: string }
+        - type: object
+          properties:
+            type: { type: string, enum: [output] }
+            data: { type: string }
+            cursor: { type: integer }
+        - type: object
+          properties:
+            type: { type: string, enum: [exit] }
+            exitCode: { type: [integer, "null"] }
+            cursor: { type: integer }
+        - type: object
+          description: Another client attached and took over
+          properties:
+            type: { type: string, enum: [detached] }
+            reason: { type: string }
+        - type: object
+          properties:
+            type: { type: string, enum: [error] }
+            message: { type: string }
+    SandboxProcessStdin:
+      type: object
+      properties:
+        data: { type: string, description: "Up to 64 KiB" }
+        close: { type: boolean, description: "Send end of file after `data`" }
+    SandboxProcessStdinResult:
+      type: object
+      properties:
+        processId: { type: string }
+        bytes: { type: integer }
+        closed: { type: boolean }
     SandboxInstance:
       type: object
       required:

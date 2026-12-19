@@ -182,6 +182,11 @@ describe("createRoute", () => {
 
           return new Response("sandbox files");
         },
+        handleSandboxProcessRequest: async (request) => {
+          calls.push(`sandbox process ${request.method}`);
+
+          return new Response("sandbox process");
+        },
         handleMountTokensRequest: async () => {
           calls.push("mount-tokens");
 
@@ -208,6 +213,7 @@ describe("createRoute", () => {
         routesToGit: () => false,
         routesToMedia: () => false,
         routesToSandboxFiles: () => false,
+        routesToSandboxProcesses: () => false,
         routesToMountTokens: () => false,
         routesToWorkspaceExec: () => false,
         routesToWorkspaceFiles: () => false,

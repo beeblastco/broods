@@ -7,6 +7,8 @@ const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
 export interface LaunchOptions {
   maxConcurrentJobs: number;
   callback?: SandboxJobCallback;
+  // Reads `<id>.stdin` as it grows; `<id>.eof` or a kill of `<id>.tail` closes it.
+  stdin?: boolean;
 }
 
 // The token rides the launching exec's env, never the script text.
@@ -63,9 +65,16 @@ export function launchScript(
   const wrapper = [
     `echo $$ > ${f("pid")}`,
     `cd ${q(workDir)}`,
-    `{\n${code}\n} > ${f("log")} 2>&1`,
+    ...(options.stdin
+      ? [
+          `( [ -f ${f("eof")} ] || exec tail -c +1 -f ${f("stdin")} ) > ${f("fifo")} &`,
+          `echo $! > ${f("tail")}`,
+        ]
+      : []),
+    `(\n${code}\n) ${options.stdin ? `< ${f("fifo")} ` : ""}> ${f("log")} 2>&1`,
     `__rc=$?`,
-    `echo $__rc > ${f("exit")}`,
+    ...(options.stdin ? [`kill "$(cat ${f("tail")})" 2>/dev/null`] : []),
+    `echo $__rc > ${f("exit.tmp")} && mv -f ${f("exit.tmp")} ${f("exit")}`,
     ...(options.callback
       ? [callbackSnippet(options.callback, `${jobsDir}/${jobId}.log`)]
       : []),
@@ -77,6 +86,9 @@ export function launchScript(
     `mkdir -p ${q(jobsDir)}`,
     `__running=$(ls ${q(jobsDir)}/*.running 2>/dev/null | wc -l)`,
     `if [ "$__running" -ge ${options.maxConcurrentJobs} ]; then echo "background job limit reached (${options.maxConcurrentJobs} concurrent)" >&2; exit 1; fi`,
+    ...(options.stdin
+      ? [`: > ${f("stdin")} && mkfifo ${f("fifo")} || exit 1`]
+      : []),
     `cat ${q(BOOT_ID_FILE)} > ${f("running")} 2>/dev/null || : > ${f("running")}`,
     `setsid bash -c "$(printf %s ${q(wrapperB64)} | base64 -d)" < /dev/null > /dev/null 2>&1 &`,
   ].join("\n");
@@ -152,7 +164,8 @@ export function statusScript(jobsDir: string, jobId: string): string {
   assertSafeJobId(jobId);
   const f = (ext: string): string => shellQuote(`${jobsDir}/${jobId}.${ext}`);
 
-  // A boot-id mismatch (sandbox recreated) or a dead pid with no exit means the job was killed.
+  // A boot-id mismatch (sandbox recreated) or a dead pid with no exit means the job was killed;
+  // the exit file is read again first, as the job may have finished since the first check.
   return [
     `if [ -f ${f("exit")} ]; then echo "done $(cat ${f("exit")})";`,
     `elif [ -f ${f("running")} ]; then`,
@@ -160,6 +173,7 @@ export function statusScript(jobsDir: string, jobId: string): string {
     `  current=$(cat ${shellQuote(BOOT_ID_FILE)} 2>/dev/null);`,
     `  if [ -n "$current" ] && [ -n "$stored" ] && [ "$stored" != "$current" ]; then echo "done 137";`,
     `  elif [ -f ${f("pid")} ] && kill -0 "$(cat ${f("pid")})" 2>/dev/null; then echo running;`,
+    `  elif [ -f ${f("exit")} ]; then echo "done $(cat ${f("exit")})";`,
     `  elif [ -f ${f("pid")} ]; then echo "done 137";`,
     `  else echo running; fi;`,
     `else echo unknown; fi`,
@@ -187,10 +201,11 @@ export function stopScript(jobsDir: string, jobId: string): string {
   assertSafeJobId(jobId);
   const f = (ext: string): string => shellQuote(`${jobsDir}/${jobId}.${ext}`);
 
+  // The exit code goes first, so a poll during the kill already reads 143, not a dead pid's 137.
   return [
-    `if [ -f ${f("pid")} ]; then kill -TERM -"$(cat ${f("pid")})" 2>/dev/null || true; sleep 1; kill -KILL -"$(cat ${f("pid")})" 2>/dev/null || true; fi`,
     `[ -f ${f("exit")} ] || echo 143 > ${f("exit")}`,
     `rm -f ${f("running")}`,
+    `if [ -f ${f("pid")} ]; then kill -TERM -"$(cat ${f("pid")})" 2>/dev/null || true; sleep 1; kill -KILL -"$(cat ${f("pid")})" 2>/dev/null || true; fi`,
   ].join("; ");
 }
 

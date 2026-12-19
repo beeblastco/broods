@@ -73,6 +73,7 @@ import { workspaceSharedLogs } from "./workspace-shared-logs.ts";
 import { agentSignup } from "./agent-signup.ts";
 import { eveProvider } from "./eve-provider.ts";
 import { workspaceExec } from "./workspace-exec.ts";
+import { workspaceExecStream } from "./workspace-exec-stream.ts";
 import { gitCommitApi } from "./git-commit-api.ts";
 import { gitFork } from "./git-fork.ts";
 import { gitHosting } from "./git-hosting.ts";
@@ -81,6 +82,7 @@ import { workspaceSqliteCase } from "./workspace-sqlite.ts";
 import { workspaceToolsCase } from "./workspace-tools.ts";
 import { sandboxEgress } from "./sandbox-egress.ts";
 import { sandboxInstances } from "./sandbox-instances.ts";
+import { sandboxProcess } from "./sandbox-process.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
 import { workspaceAccess } from "./workspace-access.ts";
@@ -163,6 +165,7 @@ export const verifyCases: readonly VerifyCase[] = [
   cliWorkspaceSandbox,
   accountKeys,
   sandboxInstances,
+  sandboxProcess,
   sandboxEgress,
   billing,
   ssoSignIn,
@@ -176,6 +179,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceToolsCase,
   workspaceSqliteCase,
   workspaceExec,
+  workspaceExecStream,
   eveProvider,
   workspaceMountToken,
   gitHosting,
