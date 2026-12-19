@@ -29,6 +29,7 @@ import {
   type CompactionResult,
 } from "../src/harness/compaction.ts";
 import * as harness from "../src/harness/harness.ts";
+import * as hookDispatcher from "../src/harness/hook-dispatcher.ts";
 import type { AgentReplyHooks } from "../src/harness/harness.ts";
 import * as ingress from "../src/harness/ingress.ts";
 import type {
@@ -1054,6 +1055,45 @@ describe("channel senders", (): void => {
     await drainInProcessWorkers();
 
     expect(senders).toEqual([{ userId: "U1", userRoles: ["admin"] }, bob]);
+  });
+
+  it("tells a queued message's hooks its own sender started it", async (): Promise<void> => {
+    const startedBy: unknown[] = [];
+    spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(
+      async (
+        _accountId,
+        _config,
+        chain,
+      ): Promise<hookDispatcher.HookDispatcher> => {
+        startedBy.push(chain);
+
+        return {
+          hasHooksFor: (): boolean => false,
+          runMutation: async (): Promise<undefined> => undefined,
+          setStartedBy: (next): void => {
+            startedBy.push(next);
+          },
+        };
+      },
+    );
+    let taken = false;
+    runtime.mutate = (async (name: string): Promise<unknown> => {
+      if (name === "acceptIngress") {
+        return { outcome: "owner", ownerGeneration: 1 };
+      }
+      if (name !== "takeNextIngress" || taken) return null;
+      taken = true;
+
+      return queued;
+    }) as never;
+
+    await handleChannelRequest(aliceMessage());
+    await drainInProcessWorkers();
+
+    expect(startedBy).toEqual([
+      [{ kind: "user", id: "U1", channel: "slack" }],
+      [{ kind: "user", id: "U2", channel: "slack" }],
+    ]);
   });
 
   it("waits for a worker slot like every other run", async (): Promise<void> => {

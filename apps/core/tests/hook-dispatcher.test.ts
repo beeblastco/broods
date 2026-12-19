@@ -22,6 +22,7 @@ function dispatcherReturning(
 ): HookDispatcher {
   return {
     hasHooksFor: (event) => events.includes(event),
+    setStartedBy: (): void => {},
     runMutation: async function (event, payload) {
       return responder(event, payload as Record<string, unknown>);
     },

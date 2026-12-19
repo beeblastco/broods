@@ -286,6 +286,7 @@ describe("the console injected into the isolate", () => {
     $6: null,
     $7: null,
     $8: null,
+    $9: null,
   };
   const source = readFileSync(RUNNER_PATH, "utf8");
   const start = source.indexOf("await context.evalClosure(");

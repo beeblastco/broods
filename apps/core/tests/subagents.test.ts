@@ -1127,6 +1127,7 @@ describe("SubagentCoordinator", () => {
       "createAgentHookDispatcher",
     ).mockResolvedValue({
       hasHooksFor: (): boolean => true,
+      setStartedBy: (): void => {},
       runMutation: async (): Promise<Record<string, unknown>> => {
         hookRuns += 1;
 
@@ -1222,6 +1223,7 @@ describe("SubagentCoordinator", () => {
       "createAgentHookDispatcher",
     ).mockResolvedValue({
       hasHooksFor: (): boolean => true,
+      setStartedBy: (): void => {},
       runMutation: async (): Promise<Record<string, unknown>> => {
         hookRuns += 1;
 
