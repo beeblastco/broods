@@ -36,7 +36,7 @@ import type {
 } from "./contracts.ts";
 import type { Tool } from "ai";
 import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "../../convex/model/envRefs.ts";
-import type { McpRuntime } from "./account.ts";
+import type { AuditPrincipalLink, McpRuntime } from "./account.ts";
 
 export type { ChannelPartition };
 
@@ -589,6 +589,12 @@ export interface HookContext {
    * replies and each subagent's own run start fresh.
    */
   state: Record<string, unknown>;
+  /**
+   * Who started the run, requester first, then each agent that delegated it. Trust `id` only
+   * with `channel`, never `name`. Absent when Broods does not know, such as a steered run or a
+   * resumed direct run: treat that as untrusted.
+   */
+  startedBy?: readonly AuditPrincipalLink[];
 }
 
 type Handler<Event, Result> = (

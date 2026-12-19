@@ -18,6 +18,7 @@ interface HarnessStreamCall {
 
 interface HarnessTurnOptions {
   appended?: unknown[];
+  startedBy?: unknown[];
   appendIngressEvents?: (events: unknown) => Promise<[]>;
   messages?: ModelMessage[];
 }
@@ -82,6 +83,31 @@ it.each(["claude-code", "codex"] as const)(
     ]);
   },
 );
+
+it("stops trusting who started the run once a steer joins it, before or during a turn", async () => {
+  let queued = true;
+  const startedBy: unknown[] = [];
+  await runHarnessTurn(
+    "claude-code",
+    async (): Promise<unknown> => {
+      if (!queued) return null;
+      queued = false;
+
+      return {
+        events: [{ role: "user", content: "focus" }],
+        contributingEventIds: ["steer-1"],
+        appliedMode: "steer",
+      };
+    },
+    { startedBy: startedBy },
+  );
+  expect(startedBy).toStrictEqual([undefined]);
+
+  queued = true;
+  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+
+  expect(startedBy).toStrictEqual([undefined, undefined]);
+});
 
 it("leaves steering queued for the next turn on an adapter that cannot take it", async () => {
   const applySteeringIngress = mock(async () => null);
@@ -242,6 +268,16 @@ async function runHarnessTurn(
         provider: { openai: { apiKey: "openai-key" } },
         model: { provider: "openai", modelId: "gpt-test" },
         harness: { type: type },
+      },
+      undefined,
+      {
+        hooks: {
+          hasHooksFor: (): boolean => false,
+          runMutation: async (): Promise<undefined> => undefined,
+          setStartedBy: (chain): void => {
+            options.startedBy?.push(chain);
+          },
+        },
       },
     ),
   ).rejects.toThrow("stop after the stream call");

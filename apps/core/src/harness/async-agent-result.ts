@@ -15,18 +15,20 @@ import { logError } from "../shared/log.ts";
 import type { AsyncToolDelivery } from "./async-tool-result.ts";
 import type { ToolApprovalSummary } from "./harness.ts";
 import type { PendingQuestionSummary } from "./questions.ts";
+import type { SensitiveContent } from "./trace-content.ts";
 export type AsyncAgentStatus =
   | "processing"
   | "awaiting_approval"
   | "awaiting_input"
   | "completed"
   | "failed";
-export type AsyncAgentOutcome =
+export type AsyncAgentOutcome = { sensitive?: SensitiveContent } & (
   | { status: "completed"; response: JSONValue }
   | { status: "failed"; error: string }
   | { status: "awaiting_approval"; approvals: ToolApprovalSummary[] }
   | { status: "awaiting_input"; questions: PendingQuestionSummary[] }
-  | { status: "awaiting_input"; question: string };
+  | { status: "awaiting_input"; question: string }
+);
 // Stored so a late result still reaches the parent after a restart.
 export interface SubagentTaskRecord {
   description?: string;
@@ -40,6 +42,7 @@ export interface AsyncAgentResultRecord {
   subagent?: SubagentTaskRecord;
   handback?: Handback;
   status: AsyncAgentStatus;
+  sensitive?: SensitiveContent;
   createdAt: string;
   updatedAt: string;
   response?: JSONValue;

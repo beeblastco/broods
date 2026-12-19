@@ -82,7 +82,7 @@ export async function resolveAuthKitAuth(
 
   return {
     kind: "signed-in",
-    auth: { kind: "account", account: login.account },
+    auth: { kind: "account", account: login.account, signedInUserId: subject },
   };
 }
 

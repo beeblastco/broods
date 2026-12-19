@@ -4,7 +4,7 @@
       "handleAsyncWorkerRequest": "7f8b20a02856005b"
     },
     "apps/core/src/harness/subagents.ts": {
-      "SubagentCoordinator.recordOutcome": "7c211928098b912c"
+      "SubagentCoordinator.recordOutcome": "cb55d5898e982f39"
     },
     "apps/core/src/harness/continuation.ts": {
       "runAgentLoopUntilSubagentsIdle": "3c3b220ade82471c"

@@ -225,6 +225,7 @@ async function runParentPasses(
     (await createAgentHookDispatcher(
       options.session.accountId,
       options.agentConfig,
+      options.session.principal?.chain,
     ));
   options.subagentCoordinator.attachHooks(hooks);
 

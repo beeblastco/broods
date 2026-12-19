@@ -1256,6 +1256,7 @@ export const runtimeAsyncAgentResultsFields = {
   eventId: v.string(),
   conversationKey: v.string(),
   subagent: v.optional(subagentTaskValidator),
+  sensitive: v.optional(v.union(v.literal(true), v.literal("hash-only"))),
   handback: v.optional(handbackValidator),
   status: v.union(
     v.literal("processing"),

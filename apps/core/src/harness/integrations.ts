@@ -65,7 +65,10 @@ import {
   type RunOverrides,
 } from "../shared/domain/agent-config.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
-import type { PrincipalLink } from "../shared/domain/principal.ts";
+import {
+  channelPrincipalChain,
+  type PrincipalLink,
+} from "../shared/domain/principal.ts";
 import {
   channelActorRoles,
   channelRecordMatchesWorkspace,
@@ -900,6 +903,15 @@ async function handleHttpRequest(
       principalChain: [
         ...(deployment?.user
           ? [{ kind: "user", id: deployment.user.userId } as const]
+          : []),
+        ...(auth.kind === "account" && auth.signedInUserId
+          ? [
+              {
+                kind: "user",
+                id: auth.signedInUserId,
+                channel: "mcp",
+              } as const,
+            ]
           : []),
         { kind: "api", keyKind: auth.kind } as const,
       ],
@@ -1871,6 +1883,7 @@ async function processChannelMessage(
       const hooks = await createAgentHookDispatcher(
         event.accountId,
         event.agentConfig,
+        channelPrincipalChain(event.identity, event.channelName),
       );
       const mutation = await hooks.runMutation("channel.message.received", {
         channel: event.channelName,
