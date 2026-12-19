@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import type {
   AccountWorkspace,
+  CreatedWorkspaceMountToken,
   WorkspaceExecResult,
   WorkspaceFilesPage,
+  WorkspaceGrepInput,
+  WorkspaceGrepResult,
 } from "broods";
 import {
   SandboxSessionGoneError,
@@ -24,6 +27,7 @@ class FakeAccount implements BroodsWorkspaceClient {
     Map<string, Map<string, Uint8Array>>
   >();
   readonly scripts: string[] = [];
+  readonly greps: WorkspaceGrepInput[] = [];
   forks = 0;
   #next = 0;
 
@@ -41,6 +45,22 @@ class FakeAccount implements BroodsWorkspaceClient {
 
     return { name: name ?? "auto", createdAt: "t" };
   };
+
+  createWorkspaceMountToken = async (
+    _workspaceId: string,
+    options: { once?: boolean } = {},
+  ): Promise<CreatedWorkspaceMountToken> => ({
+    tokenId: "t",
+    name: "n",
+    readOnly: false,
+    status: "active",
+    expiresAt: 0,
+    createdAt: 0,
+    token: "secret",
+    server: "byeol:7000",
+    tls: false,
+    ...options,
+  });
 
   deleteWorkspace = async (workspaceId: string): Promise<boolean> =>
     this.workspaces.delete(workspaceId);
@@ -98,6 +118,21 @@ class FakeAccount implements BroodsWorkspaceClient {
     workspaceId: string,
   ): Promise<AccountWorkspace | null> =>
     this.workspaces.get(workspaceId) ?? null;
+
+  grepWorkspace = async (
+    _workspaceId: string,
+    input: WorkspaceGrepInput,
+  ): Promise<WorkspaceGrepResult> => {
+    this.greps.push(input);
+
+    return {
+      matches: [{ path: "src/a.ts", line: 1, text: "answer" }],
+      stoppedReason: "completed",
+      filesScanned: 1,
+      filesSkipped: 0,
+      durationMs: 1,
+    };
+  };
 
   listWorkspaceCheckpoints = async (
     workspaceId: string,
@@ -240,6 +275,32 @@ test("a command runs at the stable root, and its output names that root, not the
   await expect(
     connection.removePath({ path: `${root}/missing.txt` }),
   ).rejects.toThrow("does not exist");
+});
+
+test("the session's grep runs on the file server with eve's absolute paths; mountToken passes its rules", async () => {
+  const account = new FakeAccount();
+  const lifecycle = broodsSandboxLifecycle({ client: account });
+  const artifact = await lifecycle.prepare(prepareContext(async () => {}));
+  const { connection } = await lifecycle.start(
+    session("g"),
+    undefined,
+    artifact,
+  );
+  const root = connection.workspaceRoot!;
+
+  const found = await connection.extensions!.grep({
+    pattern: "answer",
+    directory: `${root}/src`,
+  });
+  const token = await connection.extensions!.mountToken({ once: true });
+
+  expect(account.greps).toEqual([{ pattern: "answer", directory: "src" }]);
+  expect(found.matches[0]?.path).toBe(`${root}/src/a.ts`);
+  expect(token.once).toBe(true);
+  expect(account.scripts).toEqual([]);
+  await expect(
+    connection.extensions!.grep({ pattern: "x", directory: "/etc" }),
+  ).rejects.toThrow("outside the workspace");
 });
 
 function bytes(text: string): Uint8Array {

@@ -67,10 +67,14 @@ from broods.types import (
     RunResult,
     RunStatus,
     SandboxExecResult,
+    SandboxFileWritten,
+    SandboxForkResult,
     SandboxInstance,
     SandboxLifecycleResult,
+    SandboxNetworkResult,
     SandboxRefreshResult,
     SandboxSnapshotResult,
+    SandboxTimeoutResult,
     Skill,
     SkillUploadInput,
     SsoConnection,
@@ -98,6 +102,7 @@ from broods.types import (
     WorkspaceFileStat,
     WorkspaceFilesPage,
     WorkspaceFork,
+    WorkspaceGrepResult,
     WorkspaceLink,
     WorkspaceMountToken,
     WorkspaceRestore,
@@ -188,6 +193,48 @@ def search_workspace(
     path = _workspace(workspace_id=workspace_id, leaf="search") + _query(values=values)
 
     return Call(method="GET", path=path, decode=_expect)
+
+
+def grep_workspace(
+    *,
+    workspace_id: str,
+    pattern: str,
+    directory: str | None,
+    recursive: bool | None,
+    ignore_case: bool | None,
+    multiline: bool | None,
+    globs: Sequence[str] | None,
+    types: Sequence[str] | None,
+    types_not: Sequence[str] | None,
+    context_before: int | None,
+    context_after: int | None,
+    max_results: int | None,
+    max_duration_seconds: int | None,
+) -> Call[WorkspaceGrepResult]:
+    body = _compact(
+        values={
+            "pattern": pattern,
+            "directory": directory,
+            "recursive": recursive,
+            "ignoreCase": ignore_case,
+            "multiline": multiline,
+            "globs": None if globs is None else list(globs),
+            "types": None if types is None else list(types),
+            "typesNot": None if types_not is None else list(types_not),
+            "contextBefore": context_before,
+            "contextAfter": context_after,
+            "maxResults": max_results,
+            "maxDurationSeconds": max_duration_seconds,
+        }
+    )
+
+    return Call(method="POST", path=_workspace(workspace_id=workspace_id, leaf="grep"), json=body, decode=_expect)
+
+
+def set_workspace_immutable(*, workspace_id: str, immutable: bool) -> Call[bool]:
+    path = _workspace(workspace_id=workspace_id, leaf="immutable")
+
+    return Call(method="PUT", path=path, json={"immutable": immutable}, decode=lambda r: _expect(r)["immutable"])
 
 
 def update_workspace(*, workspace_id: str, patch: UpdateWorkspaceInput) -> Call[AccountWorkspace | None]:
@@ -527,6 +574,43 @@ def lifecycle_sandbox(*, sandbox_id: str, reservation_key: str, action: str) -> 
     return Call(method="POST", path=_sandbox(sandbox_id=sandbox_id, action=action), json=body, decode=_expect)
 
 
+def fork_sandbox(*, sandbox_id: str, reservation_key: str, fork_key: str | None) -> Call[SandboxForkResult]:
+    body = _compact(values={"reservationKey": reservation_key, "forkKey": fork_key})
+
+    return Call(method="POST", path=_sandbox(sandbox_id=sandbox_id, action="fork"), json=body, decode=_expect)
+
+
+def reset_sandbox_timeout(*, sandbox_id: str, reservation_key: str) -> Call[SandboxTimeoutResult]:
+    body = {"reservationKey": reservation_key}
+
+    return Call(method="POST", path=_sandbox(sandbox_id=sandbox_id, action="timeout"), json=body, decode=_expect)
+
+
+def apply_sandbox_network(*, sandbox_id: str, reservation_key: str) -> Call[SandboxNetworkResult]:
+    body = {"reservationKey": reservation_key}
+
+    return Call(method="POST", path=_sandbox(sandbox_id=sandbox_id, action="network"), json=body, decode=_expect)
+
+
+def upload_sandbox_file(
+    *, sandbox_id: str, reservation_key: str, path: str, content: bytes | str
+) -> Call[SandboxFileWritten]:
+    return Call(
+        method="PUT",
+        path=_sandbox_file(sandbox_id=sandbox_id, reservation_key=reservation_key, path=path),
+        content=_bytes(content=content),
+        decode=_expect,
+    )
+
+
+def download_sandbox_file(*, sandbox_id: str, reservation_key: str, path: str) -> Call[bytes | None]:
+    return Call(
+        method="GET",
+        path=_sandbox_file(sandbox_id=sandbox_id, reservation_key=reservation_key, path=path),
+        decode=lambda r: None if r.status_code == 404 else _ok(r).content,
+    )
+
+
 def snapshot_sandbox(*, sandbox_id: str, reservation_key: str, name: str) -> Call[SandboxSnapshotResult]:
     body = {"reservationKey": reservation_key, "name": name}
 
@@ -661,9 +745,23 @@ def exec_workspaces(
 
 
 def create_workspace_mount_token(
-    *, workspace_id: str, name: str | None, read_only: bool, ttl_seconds: int | None
+    *,
+    workspace_id: str,
+    name: str | None,
+    read_only: bool,
+    ttl_seconds: int | None,
+    once: bool,
+    allowed_ips: Sequence[str] | None,
 ) -> Call[CreatedWorkspaceMountToken]:
-    body = _compact(values={"name": name, "readOnly": read_only or None, "ttlSeconds": ttl_seconds})
+    body = _compact(
+        values={
+            "name": name,
+            "readOnly": read_only or None,
+            "ttlSeconds": ttl_seconds,
+            "once": once or None,
+            "allowedIps": None if allowed_ips is None else list(allowed_ips),
+        }
+    )
 
     return Call(method="POST", path=_workspace(workspace_id=workspace_id, leaf="mount-tokens"), json=body, decode=_expect)
 
@@ -1167,6 +1265,12 @@ def _retry_after(*, value: str | None) -> float | None:
 
 def _sandbox(*, sandbox_id: str, action: str) -> str:
     return f"/v1/sandboxes/{_id(sandbox_id)}/{action}"
+
+
+def _sandbox_file(*, sandbox_id: str, reservation_key: str, path: str) -> str:
+    return _sandbox(sandbox_id=sandbox_id, action="files") + _query(
+        values={"reservationKey": reservation_key, "path": path}
+    )
 
 
 def _status_url(*, base_url: str, run: str | RunAccepted) -> str:

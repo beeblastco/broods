@@ -75,7 +75,11 @@ from broods.types import (
     RunStatus,
     SandboxExecResult,
     SandboxInstance,
+    SandboxFileWritten,
+    SandboxForkResult,
     SandboxLifecycleResult,
+    SandboxNetworkResult,
+    SandboxTimeoutResult,
     SandboxRefreshResult,
     SandboxSnapshotResult,
     Skill,
@@ -107,6 +111,7 @@ from broods.types import (
     WorkspaceFileStat,
     WorkspaceFilesPage,
     WorkspaceFork,
+    WorkspaceGrepResult,
     WorkspaceLink,
     WorkspaceMountToken,
     WorkspaceRestore,
@@ -207,6 +212,46 @@ class Broods:
         return self._call(
             ops.search_workspace(workspace_id=workspace_id, query=query, mode=mode, folder=folder, limit=limit)
         )
+
+    def grep_workspace(
+        self,
+        workspace_id: str,
+        pattern: str,
+        *,
+        directory: str | None = None,
+        recursive: bool | None = None,
+        ignore_case: bool | None = None,
+        multiline: bool | None = None,
+        globs: Sequence[str] | None = None,
+        types: Sequence[str] | None = None,
+        types_not: Sequence[str] | None = None,
+        context_before: int | None = None,
+        context_after: int | None = None,
+        max_results: int | None = None,
+        max_duration_seconds: int | None = None,
+    ) -> WorkspaceGrepResult:
+        """Search files on the workspace's file server with a ripgrep regex; `globs` follow `rg -g`."""
+        return self._call(
+            ops.grep_workspace(
+                workspace_id=workspace_id,
+                pattern=pattern,
+                directory=directory,
+                recursive=recursive,
+                ignore_case=ignore_case,
+                multiline=multiline,
+                globs=globs,
+                types=types,
+                types_not=types_not,
+                context_before=context_before,
+                context_after=context_after,
+                max_results=max_results,
+                max_duration_seconds=max_duration_seconds,
+            )
+        )
+
+    def set_workspace_immutable(self, workspace_id: str, immutable: bool) -> bool:
+        """Make the workspace read-only for every writer (mounts, the file API, S3), or writable again."""
+        return self._call(ops.set_workspace_immutable(workspace_id=workspace_id, immutable=immutable))
 
     def update_workspace(self, workspace_id: str, patch: UpdateWorkspaceInput) -> AccountWorkspace | None:
         """Change a workspace's name, description or config."""
@@ -493,6 +538,38 @@ class Broods:
         """Snapshot a reservation's machine under `name`."""
         return self._call(ops.snapshot_sandbox(sandbox_id=sandbox_id, reservation_key=reservation_key, name=name))
 
+    def stop_sandbox(self, sandbox_id: str, reservation_key: str) -> SandboxLifecycleResult:
+        """Drop memory and processes, keep the disk. Providers `daytona` and `vercel`."""
+        return self._call(ops.lifecycle_sandbox(sandbox_id=sandbox_id, reservation_key=reservation_key, action="stop"))
+
+    def start_sandbox(self, sandbox_id: str, reservation_key: str) -> SandboxLifecycleResult:
+        """Boot a stopped reservation again from its kept disk."""
+        return self._call(ops.lifecycle_sandbox(sandbox_id=sandbox_id, reservation_key=reservation_key, action="start"))
+
+    def fork_sandbox(self, sandbox_id: str, reservation_key: str, *, fork_key: str | None = None) -> SandboxForkResult:
+        """Copy the reservation into a new one, under `fork_key` or a generated key. `sandbox`, `daytona`."""
+        return self._call(ops.fork_sandbox(sandbox_id=sandbox_id, reservation_key=reservation_key, fork_key=fork_key))
+
+    def reset_sandbox_timeout(self, sandbox_id: str, reservation_key: str) -> SandboxTimeoutResult:
+        """Restart the reservation's idle countdown from now."""
+        return self._call(ops.reset_sandbox_timeout(sandbox_id=sandbox_id, reservation_key=reservation_key))
+
+    def apply_sandbox_network(self, sandbox_id: str, reservation_key: str) -> SandboxNetworkResult:
+        """Put the config's current `network` on the running reservation (`daytona`, `vercel`)."""
+        return self._call(ops.apply_sandbox_network(sandbox_id=sandbox_id, reservation_key=reservation_key))
+
+    def upload_sandbox_file(
+        self, sandbox_id: str, reservation_key: str, path: str, content: bytes | str
+    ) -> SandboxFileWritten:
+        """Write a whole file at an absolute path, parent folders made, up to 32 MiB."""
+        return self._call(
+            ops.upload_sandbox_file(sandbox_id=sandbox_id, reservation_key=reservation_key, path=path, content=content)
+        )
+
+    def download_sandbox_file(self, sandbox_id: str, reservation_key: str, path: str) -> bytes | None:
+        """A file's bytes, or None when there is none at that path."""
+        return self._call(ops.download_sandbox_file(sandbox_id=sandbox_id, reservation_key=reservation_key, path=path))
+
     def list_deleted_workspaces(self) -> list[AccountWorkspace]:
         """Workspaces in the trash, which `undelete_workspace` brings back within 7 days."""
         return self._call(ops.list_deleted_workspaces())
@@ -553,12 +630,27 @@ class Broods:
         )
 
     def create_workspace_mount_token(
-        self, workspace_id: str, *, name: str | None = None, read_only: bool = False, ttl_seconds: int | None = None
+        self,
+        workspace_id: str,
+        *,
+        name: str | None = None,
+        read_only: bool = False,
+        ttl_seconds: int | None = None,
+        once: bool = False,
+        allowed_ips: Sequence[str] | None = None,
     ) -> CreatedWorkspaceMountToken:
-        """A token that mounts the workspace with `byeol mount`, for up to 24 hours. Shown once."""
+        """A token that mounts the workspace with `byeol mount`, for up to 24 hours. Shown once.
+
+        `once` lets only the first mount in. `allowed_ips` sets the workspace's outside-mount address list.
+        """
         return self._call(
             ops.create_workspace_mount_token(
-                workspace_id=workspace_id, name=name, read_only=read_only, ttl_seconds=ttl_seconds
+                workspace_id=workspace_id,
+                name=name,
+                read_only=read_only,
+                ttl_seconds=ttl_seconds,
+                once=once,
+                allowed_ips=allowed_ips,
             )
         )
 
@@ -1286,6 +1378,46 @@ class AsyncBroods:
             ops.search_workspace(workspace_id=workspace_id, query=query, mode=mode, folder=folder, limit=limit)
         )
 
+    async def grep_workspace(
+        self,
+        workspace_id: str,
+        pattern: str,
+        *,
+        directory: str | None = None,
+        recursive: bool | None = None,
+        ignore_case: bool | None = None,
+        multiline: bool | None = None,
+        globs: Sequence[str] | None = None,
+        types: Sequence[str] | None = None,
+        types_not: Sequence[str] | None = None,
+        context_before: int | None = None,
+        context_after: int | None = None,
+        max_results: int | None = None,
+        max_duration_seconds: int | None = None,
+    ) -> WorkspaceGrepResult:
+        """Search files on the workspace's file server with a ripgrep regex; `globs` follow `rg -g`."""
+        return await self._call(
+            ops.grep_workspace(
+                workspace_id=workspace_id,
+                pattern=pattern,
+                directory=directory,
+                recursive=recursive,
+                ignore_case=ignore_case,
+                multiline=multiline,
+                globs=globs,
+                types=types,
+                types_not=types_not,
+                context_before=context_before,
+                context_after=context_after,
+                max_results=max_results,
+                max_duration_seconds=max_duration_seconds,
+            )
+        )
+
+    async def set_workspace_immutable(self, workspace_id: str, immutable: bool) -> bool:
+        """Make the workspace read-only for every writer (mounts, the file API, S3), or writable again."""
+        return await self._call(ops.set_workspace_immutable(workspace_id=workspace_id, immutable=immutable))
+
     async def update_workspace(self, workspace_id: str, patch: UpdateWorkspaceInput) -> AccountWorkspace | None:
         """Change a workspace's name, description or config."""
         return await self._call(ops.update_workspace(workspace_id=workspace_id, patch=patch))
@@ -1579,6 +1711,38 @@ class AsyncBroods:
             ops.snapshot_sandbox(sandbox_id=sandbox_id, reservation_key=reservation_key, name=name)
         )
 
+    async def stop_sandbox(self, sandbox_id: str, reservation_key: str) -> SandboxLifecycleResult:
+        """Drop memory and processes, keep the disk. Providers `daytona` and `vercel`."""
+        return await self._call(ops.lifecycle_sandbox(sandbox_id=sandbox_id, reservation_key=reservation_key, action="stop"))
+
+    async def start_sandbox(self, sandbox_id: str, reservation_key: str) -> SandboxLifecycleResult:
+        """Boot a stopped reservation again from its kept disk."""
+        return await self._call(ops.lifecycle_sandbox(sandbox_id=sandbox_id, reservation_key=reservation_key, action="start"))
+
+    async def fork_sandbox(self, sandbox_id: str, reservation_key: str, *, fork_key: str | None = None) -> SandboxForkResult:
+        """Copy the reservation into a new one, under `fork_key` or a generated key. `sandbox`, `daytona`."""
+        return await self._call(ops.fork_sandbox(sandbox_id=sandbox_id, reservation_key=reservation_key, fork_key=fork_key))
+
+    async def reset_sandbox_timeout(self, sandbox_id: str, reservation_key: str) -> SandboxTimeoutResult:
+        """Restart the reservation's idle countdown from now."""
+        return await self._call(ops.reset_sandbox_timeout(sandbox_id=sandbox_id, reservation_key=reservation_key))
+
+    async def apply_sandbox_network(self, sandbox_id: str, reservation_key: str) -> SandboxNetworkResult:
+        """Put the config's current `network` on the running reservation (`daytona`, `vercel`)."""
+        return await self._call(ops.apply_sandbox_network(sandbox_id=sandbox_id, reservation_key=reservation_key))
+
+    async def upload_sandbox_file(
+        self, sandbox_id: str, reservation_key: str, path: str, content: bytes | str
+    ) -> SandboxFileWritten:
+        """Write a whole file at an absolute path, parent folders made, up to 32 MiB."""
+        return await self._call(
+            ops.upload_sandbox_file(sandbox_id=sandbox_id, reservation_key=reservation_key, path=path, content=content)
+        )
+
+    async def download_sandbox_file(self, sandbox_id: str, reservation_key: str, path: str) -> bytes | None:
+        """A file's bytes, or None when there is none at that path."""
+        return await self._call(ops.download_sandbox_file(sandbox_id=sandbox_id, reservation_key=reservation_key, path=path))
+
     async def list_deleted_workspaces(self) -> list[AccountWorkspace]:
         """Workspaces in the trash, which `undelete_workspace` brings back within 7 days."""
         return await self._call(ops.list_deleted_workspaces())
@@ -1639,12 +1803,27 @@ class AsyncBroods:
         )
 
     async def create_workspace_mount_token(
-        self, workspace_id: str, *, name: str | None = None, read_only: bool = False, ttl_seconds: int | None = None
+        self,
+        workspace_id: str,
+        *,
+        name: str | None = None,
+        read_only: bool = False,
+        ttl_seconds: int | None = None,
+        once: bool = False,
+        allowed_ips: Sequence[str] | None = None,
     ) -> CreatedWorkspaceMountToken:
-        """A token that mounts the workspace with `byeol mount`, for up to 24 hours. Shown once."""
+        """A token that mounts the workspace with `byeol mount`, for up to 24 hours. Shown once.
+
+        `once` lets only the first mount in. `allowed_ips` sets the workspace's outside-mount address list.
+        """
         return await self._call(
             ops.create_workspace_mount_token(
-                workspace_id=workspace_id, name=name, read_only=read_only, ttl_seconds=ttl_seconds
+                workspace_id=workspace_id,
+                name=name,
+                read_only=read_only,
+                ttl_seconds=ttl_seconds,
+                once=once,
+                allowed_ips=allowed_ips,
             )
         )
 

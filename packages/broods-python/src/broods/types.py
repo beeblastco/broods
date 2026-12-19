@@ -303,6 +303,33 @@ class SandboxLifecycleResult(TypedDict):
     status: str
 
 
+class SandboxForkResult(TypedDict):
+    """A new instance of the same sandbox config, under its own reservation key."""
+
+    status: Literal["running"]
+    reservationKey: str
+    externalId: str
+
+
+class SandboxTimeoutResult(TypedDict):
+    """The idle window that runs from now."""
+
+    idleTimeoutSeconds: int
+
+
+class SandboxNetworkResult(TypedDict):
+    """The network now on the reservation, None when the config has none."""
+
+    network: JsonObject | None
+
+
+class SandboxFileWritten(TypedDict):
+    """A file written into a sandbox."""
+
+    path: str
+    bytes: int
+
+
 class SandboxSnapshotResult(TypedDict):
     """A snapshot, `building` until its image lands on some providers."""
 
@@ -417,6 +444,8 @@ class CreatedWorkspaceMountToken(WorkspaceMountToken):
     token: str
     server: str
     tls: bool
+    once: NotRequired[bool]
+    allowedIps: NotRequired[list[str]]
 
 
 class Repo(TypedDict):
@@ -609,6 +638,41 @@ class WorkspaceSearchResult(TypedDict):
 
     results: list[WorkspaceSearchHit]
     index: WorkspaceSearchIndex
+
+
+class WorkspaceGrepMatch(TypedDict):
+    """One matching line, or lines with `endLine` on a multiline match."""
+
+    path: str
+    line: int
+    endLine: NotRequired[int]
+    text: str
+
+
+class WorkspaceGrepLine(TypedDict):
+    """A line of a context group; `match` is false on a context line."""
+
+    line: int
+    text: str
+    match: bool
+
+
+class WorkspaceGrepGroup(TypedDict):
+    """A file's matches with their context lines, when context was asked for."""
+
+    path: str
+    lines: list[WorkspaceGrepLine]
+
+
+class WorkspaceGrepResult(TypedDict):
+    """Grep matches; `stoppedReason` says why a search ended before the last file."""
+
+    matches: list[WorkspaceGrepMatch]
+    groups: NotRequired[list[WorkspaceGrepGroup]]
+    stoppedReason: Literal["completed", "max_results", "deadline", "incomplete"]
+    filesScanned: int
+    filesSkipped: int
+    durationMs: int
 
 
 class GitHubRunner(TypedDict):
