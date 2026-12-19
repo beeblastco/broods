@@ -32,7 +32,7 @@ await mock.module("../src/shared/auth.ts", () => ({
     headers.authorization === "Bearer key"
       ? { kind: "account", account: ACCOUNT }
       : headers.authorization?.startsWith("Bearer ticket")
-        ? stageTicket(headers.authorization === "Bearer ticket-read")
+        ? stageTicket(headers.authorization.slice("Bearer ticket".length))
         : null,
 }));
 await mock.module("../src/shared/http.ts", () => ({
@@ -235,14 +235,17 @@ describe("MCP connections", () => {
     expect(response.status).toBe(401);
   });
 
-  it("lets a stage ticket sign its stage's server in, but not a read-only one", async () => {
-    const start = (token: string): Promise<Response> =>
+  it("lets an admin stage ticket sign its stage's server in, and a member's only read it", async () => {
+    const send = (method: string, token: string): Promise<Response> =>
       handleMcpConnectionRequest(
-        request("POST", "/v1/mcp-connections/server_1", "", token),
+        request(method, "/v1/mcp-connections/server_1", "", token),
       );
 
-    expect((await start("ticket")).status).toBe(200);
-    expect((await start("ticket-read")).status).toBe(404);
+    expect((await send("POST", "ticket-admin")).status).toBe(200);
+    expect((await send("POST", "ticket")).status).toBe(403);
+    expect((await send("DELETE", "ticket")).status).toBe(403);
+    expect((await send("GET", "ticket")).status).toBe(200);
+    expect((await send("POST", "ticket-read")).status).toBe(404);
   });
 
   it("answers a malformed escape in the server id as not found", async () => {
@@ -347,7 +350,8 @@ async function startedState(): Promise<string | null> {
   return new URL(authorizeUrl).searchParams.get("state");
 }
 
-function stageTicket(readOnly: boolean): AuthContext {
+// The suffix after `ticket` names the holder: `-admin`, `-read`, or none for a member.
+function stageTicket(holder: string): AuthContext {
   return {
     kind: "deployment",
     account: ACCOUNT,
@@ -358,7 +362,8 @@ function stageTicket(readOnly: boolean): AuthContext {
       projectId: "project_1",
       stageId: "stage_1",
       sandboxWrite: false,
-      readOnly: readOnly,
+      readOnly: holder === "-read",
+      admin: holder === "-admin",
       expiresAt: 1_900_000_000_000,
     },
   };

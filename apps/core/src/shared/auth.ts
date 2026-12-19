@@ -70,6 +70,8 @@ export interface StageTicketScope {
   sandboxWrite: boolean;
   // Reads the stage's runs and traces, but starts, answers and stops none.
   readOnly: boolean;
+  // An owner or admin: may start and remove MCP server sign-ins.
+  admin: boolean;
   viewer?: TicketViewer;
   expiresAt: number;
 }
@@ -375,6 +377,7 @@ async function resolveStageSessionAuth(
       stageId: ticket.stageId,
       sandboxWrite: ticket.sandboxWrite === true,
       readOnly: ticket.readOnly === true,
+      admin: ticket.admin === true,
       ...(ticket.viewer ? { viewer: ticket.viewer } : {}),
       expiresAt: ticket.expiresAt,
     },

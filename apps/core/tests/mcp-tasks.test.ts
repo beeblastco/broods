@@ -71,6 +71,7 @@ const CREDENTIALS: Record<string, AuthContext> = {
       stageId: "stage_1",
       sandboxWrite: false,
       readOnly: true,
+      admin: false,
       expiresAt: 1_900_000_000_000,
     },
   },

@@ -24,6 +24,7 @@ const STAGE_TICKET: StageTicketScope = {
   stageId: "stage_1",
   sandboxWrite: false,
   readOnly: false,
+  admin: false,
   expiresAt: 1_900_000_000_000,
 };
 const CHILD_RUN_ID = `run_${"b".repeat(32)}`;

@@ -317,6 +317,7 @@ describe("a custom-role member's CLI login", () => {
     const owner = await ticket(await session(`bcli_${BODY}`));
     expect(owner?.sandboxWrite).toBe(true);
     expect(owner?.readOnly).toBeUndefined();
+    expect(owner?.admin).toBe(true);
 
     const policyId = await seedMember(t, ["traces:reveal"]);
     const refused = await session(MEMBER);
@@ -339,6 +340,7 @@ describe("a custom-role member's CLI login", () => {
     const writer = await ticket(await session(MEMBER));
     expect(writer?.readOnly).toBeUndefined();
     expect(writer?.sandboxWrite).toBe(true);
+    expect(writer?.admin).toBeUndefined();
 
     // A stage-wide grant ignores allows and denies naming one resource, so any deny refuses.
     await addPolicy(t, deny(["sandboxes:write"], ["sbx_secret"]), "org");

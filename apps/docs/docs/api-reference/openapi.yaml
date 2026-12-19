@@ -3550,7 +3550,7 @@ paths:
       tags: [MCP servers]
       security: [{ BearerAuth: [] }]
       summary: Start an OAuth sign-in
-      description: Broods does discovery, client registration and PKCE. Give `authorizeUrl` to a person to open.
+      description: Broods does discovery, client registration and PKCE. Give `authorizeUrl` to a person to open. A stage session ticket starts one only for an owner or admin.
       responses:
         "200":
           description: Sign-in started
@@ -3563,6 +3563,11 @@ paths:
                   status: { type: string, enum: [pending] }
                   authorizeUrl: { type: string, format: uri }
                   next: { type: string }
+        "403":
+          {
+            description: A stage session ticket held by a member,
+            not an owner or admin,
+          }
         "422":
           {
             description: The server offers no OAuth sign-in Broods can register with,
@@ -3585,6 +3590,7 @@ paths:
       tags: [MCP servers]
       security: [{ BearerAuth: [] }]
       summary: Disconnect and forget the tokens
+      description: A stage session ticket disconnects only for an owner or admin.
       responses:
         "200":
           description: Disconnected
@@ -3595,6 +3601,11 @@ paths:
                 required: [deleted]
                 properties:
                   deleted: { type: boolean }
+        "403":
+          {
+            description: A stage session ticket held by a member,
+            not an owner or admin,
+          }
 
   /v1/mcp/{serverId}:
     get:

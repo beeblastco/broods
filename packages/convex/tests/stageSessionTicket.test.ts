@@ -24,8 +24,12 @@ describe("stage session tickets", () => {
     expect(await openStageSessionTicket(token, SECRET)).toEqual(TICKET);
   });
 
-  test("round-trips sandboxWrite", async () => {
-    const writer = { ...TICKET, sandboxWrite: true as const };
+  test("round-trips sandboxWrite and admin", async () => {
+    const writer = {
+      ...TICKET,
+      sandboxWrite: true as const,
+      admin: true as const,
+    };
 
     expect(
       await openStageSessionTicket(

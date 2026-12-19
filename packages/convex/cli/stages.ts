@@ -286,6 +286,7 @@ export const mintSessionByAccount = internalMutation({
     return await mintStageSessionTicket(ctx, projectDoc._id, stage._id, {
       ...(sandboxWrite ? { sandboxWrite: true as const } : {}),
       ...(runsWrite ? {} : { readOnly: true as const }),
+      ...(admin ? { admin: true as const } : {}),
       viewer: { kind: "cli", authId: args.authId },
     });
   },

@@ -35,6 +35,7 @@ const TICKET: Context = {
     stageId: "stage_1",
     sandboxWrite: false,
     readOnly: false,
+    admin: false,
     viewer: { kind: "dashboardUser", authId: "user_1" },
     expiresAt: Date.now() + 60_000,
   },

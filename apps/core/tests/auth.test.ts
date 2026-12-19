@@ -388,15 +388,23 @@ describe("stage session tickets", () => {
     });
   });
 
-  it("carries sandboxWrite and readOnly only when the minter was given them", async () => {
+  it("carries sandboxWrite, readOnly and admin only when the minter was given them", async () => {
     const token = await sealStageSessionTicket(
-      { ...ticket, sandboxWrite: true, readOnly: true },
+      { ...ticket, sandboxWrite: true, readOnly: true, admin: true },
       "stage-secret",
     );
+    const plain = await sealStageSessionTicket(ticket, "stage-secret");
 
     expect(
       await resolveBearerAuth({ authorization: `Bearer ${token}` }),
-    ).toMatchObject({ stageTicket: { sandboxWrite: true, readOnly: true } });
+    ).toMatchObject({
+      stageTicket: { sandboxWrite: true, readOnly: true, admin: true },
+    });
+    expect(
+      await resolveBearerAuth({ authorization: `Bearer ${plain}` }),
+    ).toMatchObject({
+      stageTicket: { sandboxWrite: false, readOnly: false, admin: false },
+    });
   });
 
   it("rejects a ticket signed with another secret, expired, or for a disabled account", async () => {
