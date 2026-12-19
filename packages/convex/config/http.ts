@@ -4,9 +4,13 @@ import { httpAction, type ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import {
+  ADMIN_ONLY_REFUSAL,
+  memberDenial,
+  memberRolePrincipal,
+} from "../model/access";
+import {
   roleDenial,
   rolePrincipal,
-  type ApiPrincipal,
   type ApiResource,
   type RolePrincipal,
 } from "../model/apiAuthorization";
@@ -49,6 +53,7 @@ import {
   observedLoginRefusal,
   requireAccount,
   runTokenRefusal,
+  type ConfigAuth,
 } from "./routes/shared";
 import { handleSkillRoute } from "./routes/skills";
 import {
@@ -130,6 +135,14 @@ async function handleConfigRequest(
     const route = parseRoute(pathname);
     if (!route) return jsonError(404, "Not found");
 
+    // Roles and machines have no policy action, so a member's role cannot grant them.
+    if (
+      accountAuth.kind === "member" &&
+      (route.kind === "roles" || route.kind === "machines")
+    ) {
+      return jsonError(403, ADMIN_ONLY_REFUSAL);
+    }
+
     // A session that could edit roles could grant itself anything.
     if (route.kind === "roles") {
       if (accountAuth.kind !== "account") {
@@ -157,26 +170,15 @@ async function handleConfigRequest(
       );
     }
 
-    // Carried to the routes whose writes must not point at another stage.
-    let role: RolePrincipal | undefined;
-    if (accountAuth.kind === "role") {
-      role = accountAuth.role;
-      const principal = rolePrincipal(accountAuth.role);
-      readsPolicyReferences =
-        roleDenial(principal, "GET", { type: "agents" }) === null &&
-        roleDenial(principal, "GET", { type: "channels" }) === null;
-      const denial = roleDenial(
-        principal,
-        req.method,
-        await withStageScope(
-          ctx,
-          account._id,
-          principal,
-          apiResourceForRoute(route),
-        ),
-      );
-      if (denial) return jsonError(403, denial);
-    }
+    const access = await routeAccess(
+      ctx,
+      account._id,
+      accountAuth,
+      req.method,
+      route,
+    );
+    readsPolicyReferences = access.readsPolicyReferences;
+    if (access.denial) return jsonError(403, access.denial);
 
     return await dispatchResourceRoute(
       ctx,
@@ -184,7 +186,7 @@ async function handleConfigRequest(
       account._id,
       actor,
       route,
-      role,
+      access.role,
     );
   } catch (err) {
     const clientError = clientErrorData(err);
@@ -203,6 +205,60 @@ async function handleConfigRequest(
 
     return jsonError(500, "Internal server error");
   }
+}
+
+// A role or member is judged per route. `role` rides to the routes whose writes check what
+// they name: env vars it may read, refs inside its stage.
+async function routeAccess(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  auth: Extract<ConfigAuth, { kind: "account" | "member" | "role" }>,
+  method: string,
+  route: ResourceRoute,
+): Promise<{
+  denial: string | null;
+  role?: RolePrincipal;
+  readsPolicyReferences: boolean;
+}> {
+  if (auth.kind === "account") {
+    return { denial: null, readsPolicyReferences: true };
+  }
+  const resource = apiResourceForRoute(route);
+  if (auth.kind === "member") {
+    const { policies } = auth;
+    const scope = await resourceStageScope(ctx, accountId, resource);
+
+    return {
+      denial: memberDenial(policies, method, resource, scope),
+      role: memberRolePrincipal(
+        accountId,
+        auth.cliLogin.authId,
+        policies,
+        scope,
+      ),
+      readsPolicyReferences:
+        memberDenial(policies, "GET", { type: "agents" }) === null &&
+        memberDenial(policies, "GET", { type: "channels" }) === null,
+    };
+  }
+  const principal = rolePrincipal(auth.role);
+  const pinned =
+    principal.projectId !== undefined || principal.stageId !== undefined;
+  const scope = pinned
+    ? await resourceStageScope(ctx, accountId, resource)
+    : null;
+
+  return {
+    denial: roleDenial(
+      principal,
+      method,
+      scope ? { ...resource, ...scope } : resource,
+    ),
+    role: auth.role,
+    readsPolicyReferences:
+      roleDenial(principal, "GET", { type: "agents" }) === null &&
+      roleDenial(principal, "GET", { type: "channels" }) === null,
+  };
 }
 
 function apiResource(
@@ -248,25 +304,18 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
 }
 
 // Collections and account-scoped resources stay unscoped, which a stage-pinned role is refused.
-async function withStageScope(
+async function resourceStageScope(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
-  principal: ApiPrincipal,
   resource: ApiResource,
-): Promise<ApiResource> {
-  if (principal.projectId === undefined && principal.stageId === undefined) {
-    return resource;
-  }
-  if (resource.id === undefined || !isStageScoped(resource.type)) {
-    return resource;
-  }
-  const scope = await ctx.runQuery(internal.account.roles.resourceScope, {
+): Promise<{ projectId: Id<"projects">; stageId: Id<"stages"> } | null> {
+  if (resource.id === undefined || !isStageScoped(resource.type)) return null;
+
+  return await ctx.runQuery(internal.account.roles.resourceScope, {
     accountId: accountId,
     type: resource.type,
     id: resource.id,
   });
-
-  return scope ? { ...resource, ...scope } : resource;
 }
 
 function isStageScoped(

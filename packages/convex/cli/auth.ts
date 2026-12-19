@@ -26,6 +26,16 @@ import {
   type OrgRole,
 } from "../model/ownership/org";
 import { accountDoc } from "../model/accountDoc";
+import {
+  ADMIN_ONLY_REFUSAL,
+  memberAccess,
+  memberRolePrincipal,
+  type ScopedPolicy,
+} from "../model/access";
+import {
+  policyDocumentValidator,
+  rolePrincipalValidator,
+} from "../model/policyDocument";
 import { insertAccount } from "../account/accounts";
 import { insertOwnedOrg } from "../org/orgs";
 import { ClientError, clientErrorResponse } from "../model/clientError";
@@ -44,6 +54,16 @@ const accountLoginValidator = v.object({
   account: accountDoc,
   authId: v.string(),
   lentToAgent: v.boolean(),
+  /** Set below admin: the role's live policies judge each request. */
+  memberPolicies: v.optional(
+    v.array(
+      v.object({
+        document: policyDocumentValidator,
+        projectId: v.optional(v.id("projects")),
+        stageId: v.optional(v.id("stages")),
+      }),
+    ),
+  ),
   /** Its conversation has read logs: what it read may try to steer it, so it may only read. */
   observed: v.boolean(),
 });
@@ -140,6 +160,9 @@ export const createOnboardingOrg = internalMutation({
   ): Promise<Infer<typeof onboardingContextValidator> | null> => {
     const resolved = await resolveActiveCliToken(ctx, args.tokenHash, false);
     if (!resolved) return null;
+    if (resolved.memberPolicies) {
+      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
+    }
     const { token } = resolved;
     const user = await userByAuthId(ctx, token.authId);
     if (!user) throw new Error("CLI token user was not found");
@@ -281,6 +304,9 @@ export const getOnboardingContext = internalMutation({
   ): Promise<Infer<typeof onboardingContextValidator> | null> => {
     const resolved = await resolveActiveCliToken(ctx, args.tokenHash, false);
     if (!resolved) return null;
+    if (resolved.memberPolicies) {
+      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
+    }
 
     return await onboardingContext(
       ctx,
@@ -296,11 +322,12 @@ export async function cliLoginTokenHash(req: Request): Promise<string | null> {
   return token?.startsWith(CLI_TOKEN_PREFIX) ? await sha256Hex(token) : null;
 }
 
-// A `bcli_` login lands on the active org, a `/mcp` sign-in on the org it names: owner or admin.
+// A `bcli_` login lands on the active org, a `/mcp` sign-in on the org it names.
 export async function cliLoginTarget(
   ctx: QueryCtx | MutationCtx,
   authId: string,
   orgId?: Id<"orgs">,
+  required: OrgRole = "member",
 ): Promise<{ orgId: Id<"orgs">; accountId: Id<"accounts"> } | ClientError> {
   const user = await userByAuthId(ctx, authId);
   if (!user) return new ClientError("User not found", "not_found");
@@ -309,9 +336,9 @@ export async function cliLoginTarget(
     : await getActiveOrgForUser(ctx, user._id);
   if (!org) return new ClientError("No active organization", "not_found");
   const membership = await getOrgMembership(ctx, org._id, user._id);
-  if (!membership || !orgRoleMeets(membership.role, "admin")) {
+  if (!membership || !orgRoleMeets(membership.role, required)) {
     return new ClientError(
-      `Signing in to Broods needs the owner or admin role in ${org.name}. Switch organizations in the dashboard, then try again.`,
+      `Signing in to Broods needs ${required === "member" ? "membership" : "the owner or admin role"} in ${org.name}. Switch organizations in the dashboard, then try again.`,
       "unauthorized",
     );
   }
@@ -398,29 +425,41 @@ export const resolveAccountLogin = internalMutation({
       account: resolved.account,
       authId: resolved.token.authId,
       lentToAgent: resolved.token.lentToAgent === true,
+      ...(resolved.memberPolicies
+        ? { memberPolicies: resolved.memberPolicies }
+        : {}),
       observed: await conversationObserved(ctx, resolved.token),
     };
   },
 });
 
-// An AuthKit-signed-in user at core's `/mcp`: the account `broods login` would give them.
+// An AuthKit-signed-in user at core's `/mcp`: the account `broods login` would give them, and
+// below admin the role that narrows it. Unnamed, the org is the one they administer.
 export const resolveUserLogin = internalQuery({
   args: { authId: v.string(), org: v.optional(v.string()) },
   returns: v.union(
-    v.object({ account: accountDoc }),
+    v.object({
+      account: accountDoc,
+      role: v.optional(rolePrincipalValidator),
+    }),
     v.object({ refused: v.string() }),
   ),
   handler: async (
     ctx,
     { authId, org },
-  ): Promise<{ account: Doc<"accounts"> } | { refused: string }> => {
+  ): Promise<
+    | { account: Doc<"accounts">; role?: Infer<typeof rolePrincipalValidator> }
+    | { refused: string }
+  > => {
     // Never the dashboard's active org: switching it there must not repoint a connected client.
     const user = await userByAuthId(ctx, authId);
-    const orgs = user ? await administeredOrgs(ctx, user) : [];
-    const picked = org ? orgs.filter(({ slug }) => slug === org) : orgs;
+    const orgs = user ? await memberOrgs(ctx, user) : [];
+    const picked = org
+      ? orgs.filter(({ slug }) => slug === org)
+      : orgs.filter(({ role }) => orgRoleMeets(role, "admin"));
     if (org && picked.length === 0) {
       return {
-        refused: `You are not an owner or admin of an organization with the slug ${org}.`,
+        refused: `You are not a member of an organization with the slug ${org}.`,
       };
     }
     if (picked.length > 1) {
@@ -428,19 +467,28 @@ export const resolveUserLogin = internalQuery({
         refused: `You administer several organizations. Add ?org=<slug> to the MCP URL to pick one: ${picked.map(({ slug }) => slug).join(", ")}.`,
       };
     }
-    if (picked.length === 0) {
+    if (picked.length === 0 || !user) {
       return {
         refused:
-          "Signing in to Broods needs the owner or admin role in an organization.",
+          "You administer no organization. Sign in again and pick one, or add ?org=<slug> to the MCP URL.",
       };
     }
     const target = await cliLoginTarget(ctx, authId, picked[0]!._id);
     if (target instanceof ClientError) return { refused: target.message };
     const account = await ctx.db.get(target.accountId);
+    if (!account) return { refused: "The organization has no API account" };
+    if (orgRoleMeets(picked[0]!.role, "admin")) return { account: account };
+    const access = await memberAccess(ctx, target.orgId, user);
 
-    return account
-      ? { account: account }
-      : { refused: "The organization has no API account" };
+    return {
+      account: account,
+      role: memberRolePrincipal(
+        account._id,
+        authId,
+        access?.policies ?? [],
+        null,
+      ),
+    };
   },
 });
 
@@ -461,6 +509,9 @@ export const resolveCliToken = internalMutation({
   handler: async (ctx, args) => {
     const resolved = await resolveActiveCliToken(ctx, args.tokenHash, false);
     if (!resolved) return null;
+    if (resolved.memberPolicies) {
+      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
+    }
     const { token, account } = resolved;
 
     return {
@@ -517,6 +568,9 @@ export const selectOnboardingOrg = internalMutation({
   ): Promise<Infer<typeof onboardingContextValidator> | null> => {
     const resolved = await resolveActiveCliToken(ctx, args.tokenHash, false);
     if (!resolved) return null;
+    if (resolved.memberPolicies) {
+      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
+    }
     const { token } = resolved;
     const user = await userByAuthId(ctx, token.authId);
     if (!user) throw new Error("CLI token user was not found");
@@ -635,7 +689,7 @@ async function onboardingContext(
   };
 }
 
-async function administeredOrgs(
+async function memberOrgs(
   ctx: QueryCtx,
   user: Doc<"users">,
 ): Promise<(Doc<"orgs"> & { role: OrgRole })[]> {
@@ -644,13 +698,11 @@ async function administeredOrgs(
     .withIndex("by_userId", (q) => q.eq("userId", user._id))
     .collect();
   const orgs = await Promise.all(
-    memberships
-      .filter(({ role }) => orgRoleMeets(role, "admin"))
-      .map(async ({ orgId, role }) => {
-        const org = await ctx.db.get(orgId);
+    memberships.map(async ({ orgId, role }) => {
+      const org = await ctx.db.get(orgId);
 
-        return org ? { ...org, role: role } : null;
-      }),
+      return org ? { ...org, role: role } : null;
+    }),
   );
 
   return orgs.filter((org) => org !== null);
@@ -688,7 +740,7 @@ export const mcpSignInOrgs = query({
     const user = await userByAuthId(ctx, authUser.id);
     if (!user) return [];
     const selected = (await getActiveOrgForUser(ctx, user._id))?._id;
-    const orgs = await administeredOrgs(ctx, user);
+    const orgs = await memberOrgs(ctx, user);
 
     const listed = await Promise.all(
       orgs.map(async ({ _id, name, role, slug }) => ({
@@ -713,11 +765,16 @@ export const mcpSignInOrgs = query({
 });
 
 // A login lent to the agent is unknown to the CLI plane: it cannot mint keys or sessions there.
+// `memberPolicies` is set below admin, read live so a role change applies on the next request.
 export async function resolveActiveCliToken(
   ctx: MutationCtx,
   tokenHash: string,
   acceptsLent: boolean,
-): Promise<{ token: Doc<"cliTokens">; account: Doc<"accounts"> } | null> {
+): Promise<{
+  token: Doc<"cliTokens">;
+  account: Doc<"accounts">;
+  memberPolicies?: ScopedPolicy[];
+} | null> {
   const token = await ctx.db
     .query("cliTokens")
     .withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash))
@@ -735,12 +792,14 @@ export async function resolveActiveCliToken(
   const account = await ctx.db.get(token.accountId);
   if (!account || account.status !== "active") return null;
 
-  // Stops working the moment the owner/admin membership is removed or demoted.
+  // Stops working the moment the membership is removed, a lent one once it drops below admin.
   const user = await userByAuthId(ctx, token.authId);
   const membership = user
     ? await getOrgMembership(ctx, token.orgId, user._id)
     : null;
-  if (!membership || !orgRoleMeets(membership.role, "admin")) return null;
+  if (!user || !membership) return null;
+  const admin = orgRoleMeets(membership.role, "admin");
+  if (token.lentToAgent === true && !admin) return null;
 
   if (
     token.lastUsedAt === undefined ||
@@ -748,8 +807,14 @@ export async function resolveActiveCliToken(
   ) {
     await ctx.db.patch(token._id, { lastUsedAt: now });
   }
+  if (admin) return { token: token, account: account };
+  const access = await memberAccess(ctx, token.orgId, user);
 
-  return { token: token, account: account };
+  return {
+    token: token,
+    account: account,
+    memberPolicies: [...(access?.policies ?? [])],
+  };
 }
 
 // By conversation, not token: a login re-minted mid-conversation inherits what the last one read.

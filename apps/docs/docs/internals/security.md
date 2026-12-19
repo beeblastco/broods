@@ -111,19 +111,19 @@ Reads redact secret-like field names (`token`, `secret`, `privateKey`, `apiKey`,
 
 ## Credentials
 
-| Prefix   | Credential           | Scope                                                                                                           |
-| -------- | -------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `bask_`  | Account key          | Whole tenant                                                                                                    |
-| `bask_`  | Scoped account key   | Its own policy and optional stage pin, until `expiresAt`. Only the hash is stored                               |
-| `bcli_`  | CLI login token      | An org owner or admin, re-checked against membership on every request. Also the account API, never key rotation |
-| `bsk_`   | Runtime key          | One account, project, stage and endpoint. Encrypted, recoverable by its owner                                   |
-| `bpdk_`  | Project key          | One project and stage                                                                                           |
-| `brole_` | Role                 | Never used directly. Exchanged for a session                                                                    |
-| `bsts_`  | Role session         | The role's policy. Default 1 hour, max 12. Only the hash is stored                                              |
-| `bdts_`  | Stage session ticket | 15 minutes, signed by Convex with `STAGE_TICKET_SECRET`                                                         |
-| `bdob_`  | Logs ticket          | 5 minutes at most, never past its login. Reads one stage's logs and traces, nothing else                        |
-| `brt_`   | Run token            | Reads its own agent's runs. Signed by core, never stored                                                        |
-| `bmac_`  | Machine proof        | Opens `/v1/machines/ws` once for one account-level machine sandbox. Signed, not stored                          |
+| Prefix   | Credential           | Scope                                                                                                                                                                                                                                                                                        |
+| -------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bask_`  | Account key          | Whole tenant                                                                                                                                                                                                                                                                                 |
+| `bask_`  | Scoped account key   | Its own policy and optional stage pin, until `expiresAt`. Only the hash is stored                                                                                                                                                                                                            |
+| `bcli_`  | CLI login token      | An org member, re-checked against membership on every request. Owners and admins get the CLI and account API, never key rotation; other members get the account API routes their role's live policies allow, stage sessions where it allows `runs:read`, and nothing without a policy action |
+| `bsk_`   | Runtime key          | One account, project, stage and endpoint. Encrypted, recoverable by its owner                                                                                                                                                                                                                |
+| `bpdk_`  | Project key          | One project and stage                                                                                                                                                                                                                                                                        |
+| `brole_` | Role                 | Never used directly. Exchanged for a session                                                                                                                                                                                                                                                 |
+| `bsts_`  | Role session         | The role's policy. Default 1 hour, max 12. Only the hash is stored                                                                                                                                                                                                                           |
+| `bdts_`  | Stage session ticket | 15 minutes, signed by Convex with `STAGE_TICKET_SECRET`                                                                                                                                                                                                                                      |
+| `bdob_`  | Logs ticket          | 5 minutes at most, never past its login. Reads one stage's logs and traces, nothing else                                                                                                                                                                                                     |
+| `brt_`   | Run token            | Reads its own agent's runs. Signed by core, never stored                                                                                                                                                                                                                                     |
+| `bmac_`  | Machine proof        | Opens `/v1/machines/ws` once for one account-level machine sandbox. Signed, not stored                                                                                                                                                                                                       |
 
 Every credential starts with `b`, and the `broods-credential` rule in `.gitleaks.toml` matches each full shape (`brole_` ids are not secrets). Core resolves a bearer in `resolveBearerAuth()` (`apps/core/src/shared/auth.ts`):
 

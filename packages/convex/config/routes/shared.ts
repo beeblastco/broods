@@ -16,6 +16,7 @@ import {
   type RolePrincipal,
 } from "../../model/apiAuthorization";
 import { collectEnvPlaceholderNames } from "../../model/agentConfigCodec";
+import type { ScopedPolicy } from "../../model/access";
 import { stableJson } from "../../model/objects";
 import type { StageScopedRef } from "../../model/projectScope";
 import type { AuditActor, AuditResource } from "../../model/auditEvents";
@@ -49,6 +50,13 @@ export type ConfigAuth =
     }
   | { kind: "deployment" }
   | {
+      // A `bcli_` login below admin: only routes with a policy action, judged by its role.
+      kind: "member";
+      account: Doc<"accounts">;
+      cliLogin: { authId: string; lentToAgent: boolean };
+      policies: ScopedPolicy[];
+    }
+  | {
       kind: "role";
       account: Doc<"accounts">;
       role: RolePrincipal;
@@ -81,8 +89,9 @@ export function auditActorForAuth(auth: ConfigAuth): AuditActor {
       ? { kind: "accountApiKey", id: auth.keyId }
       : { kind: "role", id: auth.role.roleId };
   }
-  if (auth.viaServiceToken === true) return { kind: "service" };
   // The user, not the token: expired tokens are pruned, the ledger keeps who acted.
+  if (auth.kind === "member") return { kind: "cli", id: auth.cliLogin.authId };
+  if (auth.viaServiceToken === true) return { kind: "service" };
   if (auth.cliLogin) return { kind: "cli", id: auth.cliLogin.authId };
 
   return { kind: "apiAccountSecret", id: auth.account._id };
@@ -214,11 +223,13 @@ export async function parseJsonRequest(req: Request): Promise<unknown> {
 export async function requireAccount(
   ctx: ActionCtx,
   req: Request,
-): Promise<Extract<ConfigAuth, { kind: "account" | "role" }> | Response> {
+): Promise<
+  Extract<ConfigAuth, { kind: "account" | "member" | "role" }> | Response
+> {
   const auth = await resolveBearerAuth(ctx, req);
   if (!auth) return await unauthorizedResponse(ctx, req);
   if (auth.kind === "account" && auth.viaServiceToken !== true) return auth;
-  if (auth.kind === "role") return auth;
+  if (auth.kind === "role" || auth.kind === "member") return auth;
 
   return jsonError(401, "Unauthorized");
 }
@@ -237,13 +248,15 @@ export async function requireAdminAuth(
 export async function requireSelfAccount(
   ctx: ActionCtx,
   req: Request,
-): Promise<Extract<ConfigAuth, { kind: "account" | "role" }> | Response> {
+): Promise<
+  Extract<ConfigAuth, { kind: "account" | "member" | "role" }> | Response
+> {
   const auth = await resolveBearerAuth(ctx, req);
   if (!auth) return await unauthorizedResponse(ctx, req);
   if (auth.kind === "admin")
     return jsonError(400, "Admin must use account-specific endpoints");
   if (auth.kind === "deployment") return jsonError(401, "Unauthorized");
-  if (auth.kind === "role") return auth;
+  if (auth.kind === "role" || auth.kind === "member") return auth;
   if (auth.viaServiceToken === true) {
     return jsonError(
       400,
@@ -542,13 +555,17 @@ async function resolveCliLoginAuth(
     { tokenHash: tokenHash },
   );
 
-  return login
+  if (!login) return null;
+  const cliLogin = { authId: login.authId, lentToAgent: login.lentToAgent };
+
+  return login.memberPolicies
     ? {
-        kind: "account",
+        kind: "member",
         account: login.account,
-        cliLogin: { authId: login.authId, lentToAgent: login.lentToAgent },
+        cliLogin: cliLogin,
+        policies: login.memberPolicies,
       }
-    : null;
+    : { kind: "account", account: login.account, cliLogin: cliLogin };
 }
 
 async function resolveScopedKeyAuth(

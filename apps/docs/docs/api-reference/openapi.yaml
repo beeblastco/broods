@@ -503,8 +503,9 @@ paths:
         stage, the runtime key its stage's public agents. A run token lists no
         agents yet. With `WORKOS_AUTHKIT_DOMAIN` set, a 401 names
         `/.well-known/oauth-protected-resource/mcp`, and an AuthKit access
-        token for an org owner or admin acts as that org's account. 2025-era
-        (`initialize`) traffic is refused with `-32022`.
+        token for an org owner or admin acts as that org's account; another
+        member's acts as their role, judged on each request, and starts no
+        agent yet. 2025-era (`initialize`) traffic is refused with `-32022`.
       requestBody:
         required: true
         content:
@@ -1272,8 +1273,9 @@ paths:
         Creates a project in the login's org with its Development stage. A name
         already in use returns that project with `created: false`, the one
         `broods dev` with that name deploys to. Authenticate with a `broods
-        login` token (`bcli_...`) of an org owner or admin. The dashboard
-        agent's lent login may call it until its conversation reads logs.
+        login` token (`bcli_...`) of an org owner or admin; another member's
+        login is refused with 403. The dashboard agent's lent login may call
+        it until its conversation reads logs.
       security:
         - BearerAuth: []
       requestBody:
@@ -1306,7 +1308,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "401":
-          description: Not a `bcli_` login of an org owner or admin
+          description: Not a `bcli_` login
           content:
             application/json:
               schema:
@@ -1684,7 +1686,9 @@ paths:
         session ticket (`bdts_...`) on one deployed project stage. `broods
         logs`, `broods stream`, `broods dev` live logs and `broods machine` use
         it for the observability and machine WebSockets, which refuse the
-        runtime key. Mint a new ticket before `expiresAt` to reconnect.
+        runtime key. Mint a new ticket before `expiresAt` to reconnect. A
+        member below admin gets one only where their role allows `runs:read`,
+        and it claims machine sandboxes only where it allows `sandboxes:write`.
       security:
         - BearerAuth: []
       requestBody:
@@ -1734,6 +1738,8 @@ paths:
           description: Body is not JSON, or `project` or `stage` is missing
         "401":
           description: Missing token, or the token is not a `broods login` token
+        "403":
+          description: A member whose role does not allow `runs:read` on that stage
         "404":
           description: The project or stage does not exist, or has no deployment yet
 
@@ -4925,8 +4931,10 @@ components:
         rule, and it cannot assume roles, manage roles or rotate the account
         key.
         A CLI login token (`bcli_...`, from `broods login`) works on every
-        account route like the account key, for its owner or admin while they
-        keep that role, except rotating the account key (403). The login the
+        account route like the account key for an org owner or admin, except
+        rotating the account key (403). For another member it works only where
+        their role's live policies allow the route's action, refused wherever
+        a deny could apply; a route with no policy action answers 403. The
         dashboard lends its agent also gets 403 on role writes, assume-role
         and connection writes, and 401 on the CLI routes.
         A runtime key (`bsk_...`) works only on `/v1/runs`,

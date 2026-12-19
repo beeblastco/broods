@@ -7,6 +7,7 @@ import type { CoreRequest } from "../src/shared/http.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 import { handleProtectedResourceRequest } from "../src/harness/mcp/authkit.ts";
 import { handleMcpRequest } from "../src/harness/mcp-tasks.ts";
+import type { RolePrincipal } from "@broods/convex/model/apiAuthorization";
 import { MCP_ORG_CLAIM } from "@broods/convex/model/mcpSignIn";
 
 const DOMAIN = "https://auth.test";
@@ -27,6 +28,16 @@ const AGENT = {
   createdAt: "2026-11-01T00:00:00.000Z",
   updatedAt: "2026-11-01T00:00:00.000Z",
 } as AgentRecord;
+// A custom-role member's live role: org-wide, so unpinned, as `resolveUserLogin` builds it.
+const SUPPORT_ROLE: RolePrincipal = {
+  accountId: "acct_1",
+  roleId: "user_support_id",
+  policy: {
+    version: 1,
+    mode: "enforce",
+    rules: [{ id: "r", effect: "allow", actions: ["runs:write"] }],
+  },
+};
 type StorageStubs = { [Store in keyof Storage]?: Partial<Storage[Store]> };
 
 const askedOrgs: (string | undefined)[] = [];
@@ -51,9 +62,15 @@ beforeAll(async (): Promise<void> => {
       getForUser: async (authId: string, org?: string) => {
         askedOrgs.push(org);
 
-        return authId === "user_admin"
-          ? { account: ACCOUNT }
-          : { refused: "Signing in to Broods needs the owner or admin role" };
+        if (authId === "user_admin") return { account: ACCOUNT };
+        if (authId === "user_support") {
+          return { account: ACCOUNT, role: SUPPORT_ROLE };
+        }
+
+        return {
+          refused:
+            "You administer no organization. Sign in again and pick one, or add ?org=<slug> to the MCP URL.",
+        };
       },
     },
     agents: { listForAccount: async (): Promise<AgentRecord[]> => [AGENT] },
@@ -169,14 +186,32 @@ describe("AuthKit sign-in at /mcp", () => {
     );
   });
 
-  it("tells a member why they cannot sign in", async () => {
+  it("tells a member with no org named how to pick one", async () => {
     const response = await handleMcpRequest(
       request(await token({ subject: "user_member" })),
       noReplay,
     );
 
     expect(response.status).toBe(403);
-    expect(await response.text()).toContain("owner or admin role");
+    expect(await response.text()).toContain("add ?org=<slug>");
+  });
+
+  it("signs a custom-role member in as their role, never as the account", async () => {
+    const response = await handleMcpRequest(
+      request(
+        await token({ org: "acme", subject: "user_support" }),
+        "tools/call",
+        {
+          name: "ask_agent",
+          arguments: { agent: "helper", prompt: "hi" },
+        },
+      ),
+      noReplay,
+    );
+
+    // Judged as a role: core runs agents only for a stage-pinned one, so this grant runs none.
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("No agent named helper");
   });
 });
 

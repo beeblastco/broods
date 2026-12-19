@@ -107,7 +107,7 @@ broods login [--region <region>]
 
 It prints a link and a short code, then waits. Open the link on any device, check the page shows the same code as your terminal, and approve: the terminal logs in by itself. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
 
-The hand-off uses PKCE, so only the CLI that started the login can collect it. The token belongs to an org owner or admin and is re-checked on every request. Demote or remove the user and it stops working.
+The hand-off uses PKCE, so only the CLI that started the login can collect it. Any org member can log in; the token is re-checked against their membership and role on every request. Owners and admins get every command. Another member gets only what their role allows (see [Security](../guides/security.md)). Remove the user and it stops working.
 
 `login` does not choose a project. It writes `BROODS_PROJECT`, `BROODS_STAGE` and `BROODS_REGION` to `.env.local` only when passed `--project`, `--stage` or `--region`. It records `BROODS_BASE_URL` so SDK clients in the project reach the same deployment.
 
@@ -411,10 +411,10 @@ Prints one run's trace by id and exits: every model step and tool call with its 
 broods trace <trace-id> [--json] [--reveal]
 ```
 
-| Flag       | Description                                                                                                                                                                                                          |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--json`   | Print every span as a JSON array, with its full attributes: system prompt, model input, reasoning, response, tool input and output, and the error                                                                    |
-| `--reveal` | With `--json`, print a [sensitive run](../guides/observability.md#sensitive-tools)'s content in place of its hash. Needs "See sensitive trace content" (owners and admins have it) and writes one audit row per step |
+| Flag       | Description                                                                                                                                                                                                                                                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--json`   | Print every span as a JSON array, with its full attributes: system prompt, model input, reasoning, response, tool input and output, and the error                                                                                                                  |
+| `--reveal` | With `--json`, print a [sensitive run](../guides/observability.md#sensitive-tools)'s content in place of its hash. Needs "See sensitive trace content" (owners and admins have it) and, for other members, `runs:read` on the stage. Writes one audit row per step |
 
 The trace id is the 32-character id on the run in the dashboard Tracing tab. Its **Copy prompt for agent** button copies the ids plus this command, so a coding agent can read the run and fix or audit it. Traces are kept 90 days, so one older than the seven-day search window still opens by id until then.
 
