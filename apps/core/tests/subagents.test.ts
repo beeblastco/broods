@@ -1454,6 +1454,7 @@ describe("SubagentCoordinator", () => {
   it("the sweep resumes the parent with a lost child question", async (): Promise<void> => {
     const row: AsyncAgentResultRecord = {
       ...lostRow("event_question"),
+      sensitive: "hash-only",
       status: "awaiting_input",
       response: undefined,
       question: "Which region?",
@@ -1497,6 +1498,7 @@ describe("SubagentCoordinator", () => {
       );
 
       expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ sensitive: "hash-only" });
       expect(messageText(messages[0])).toContain("Which region?");
       expect(messageText(messages[0])).toContain("Subagent message");
     } finally {
@@ -2549,6 +2551,9 @@ describe("message-agents in the coordinator", () => {
     const failed = run("event_failed");
     await delivered(answered.session);
     await delivered(failed.session);
+    answered.session.markSensitive(true);
+    failed.session.markSensitive("hash-only");
+    failed.session.markSensitive(true);
 
     await coordinator["completeRun"](answered.session, answered.task, {
       status: "completed",
@@ -2562,12 +2567,56 @@ describe("message-agents in the coordinator", () => {
     expect(record.mock.calls).toEqual([
       [
         "event_answered",
-        { status: "completed", response: "answer" },
+        { status: "completed", response: "answer", sensitive: true },
         { toolResultIds: ["async_tool_1"] },
       ],
       // Its read is left to the recovery sweep: the failure holds nothing the model was told.
-      ["event_failed", { status: "failed", error: "provider down" }, {}],
+      [
+        "event_failed",
+        { status: "failed", error: "provider down", sensitive: "hash-only" },
+        {},
+      ],
     ]);
+  });
+
+  it("keeps the mark on a failure the coordinator writes and resumes a closed parent with", async (): Promise<void> => {
+    const resumeParent = mock(
+      async (
+        _parent: unknown,
+        _taskId: string,
+        _message: UserModelMessage,
+        _resultEventId: string | undefined,
+      ): Promise<SubagentResumeOutcome> => "owner",
+    );
+    const { coordinator, key } = await parentRun({
+      resumeParent: resumeParent,
+    });
+    const record = spyOn(
+      asyncAgentResults,
+      "recordAsyncAgentResult",
+    ).mockResolvedValue(undefined);
+    Object.assign(coordinator["parentSession"], {
+      holdsSensitiveContent: "hash-only",
+    });
+    const task = childTask(key);
+    coordinator["detached"].set(task.taskId, task);
+    coordinator["closed"] = true;
+
+    await coordinator["completeTask"]({
+      ...task,
+      status: "failed",
+      error: "provider down",
+    });
+
+    expect(record).toHaveBeenCalledWith(task.eventId, {
+      status: "failed",
+      error: "provider down",
+      sensitive: "hash-only",
+    });
+    expect(resumeParent).toHaveBeenCalledTimes(1);
+    expect(resumeParent.mock.calls[0]?.[2]).toMatchObject({
+      sensitive: "hash-only",
+    });
   });
 
   it("resumes an idle child on its own conversation with the parent's message", async (): Promise<void> => {
@@ -3764,6 +3813,7 @@ function parentSession(overrides: Record<string, unknown> = {}) {
     persistModelMessages: mock(async () => []),
     renewConversationLease: async (): Promise<string> => "renewed",
     claimMessageTurn: async (): Promise<boolean> => true,
+    markSensitive: mock((): void => {}),
     ...overrides,
   } as never;
 }

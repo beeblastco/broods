@@ -1413,10 +1413,12 @@ export class SubagentCoordinator {
   ): Promise<void> {
     if (this.recorded.has(task.eventId)) return;
     const { status, ...settlement } = outcomeSettlement(outcome);
+    const sensitive = childSession.holdsSensitiveContent;
+    const stored = sensitive ? { ...outcome, sensitive: sensitive } : outcome;
     const settled = await childSession
       .settleIngress(status, {
         ...settlement,
-        asyncResult: { eventIds: [task.eventId], outcome: outcome },
+        asyncResult: { eventIds: [task.eventId], outcome: stored },
       })
       .catch((error: unknown): boolean => {
         logError("Failed to settle subagent ingress", {
@@ -1434,7 +1436,7 @@ export class SubagentCoordinator {
     if (!settled) {
       await recordAsyncAgentResult(
         task.eventId,
-        outcome,
+        stored,
         toolResultIds.length > 0 ? { toolResultIds: toolResultIds } : {},
       );
     }
@@ -1559,6 +1561,15 @@ export class SubagentCoordinator {
       this.pending.has(completion.taskId) ||
       this.detached.has(completion.taskId);
 
+    // The parent took the child's mark before a failure reached here, so it covers the error.
+    const failedMark =
+      completion.status === "failed"
+        ? (completion.sensitive ?? this.parentSession.holdsSensitiveContent)
+        : false;
+    const finished = failedMark
+      ? { ...completion, sensitive: failedMark }
+      : completion;
+
     if (
       completion.status === "failed" &&
       !this.recorded.has(completion.eventId)
@@ -1566,6 +1577,7 @@ export class SubagentCoordinator {
       await recordAsyncAgentResult(completion.eventId, {
         status: "failed",
         error: completion.error ?? "Subagent task failed",
+        ...(failedMark ? { sensitive: failedMark } : {}),
       }).catch((error) => {
         logError("Failed to mark subagent task failed", {
           taskId: completion.taskId,
@@ -1579,7 +1591,7 @@ export class SubagentCoordinator {
     }
 
     const visible = await parentVisibleCompletion(
-      completion,
+      finished,
       this.parentAgentConfig,
       this.getHooks(),
     );
@@ -1966,7 +1978,7 @@ async function resumeLostSubagentResult(
         delivery: task.parentDelivery,
       },
       taskId,
-      message,
+      row.sensitive ? { ...message, sensitive: row.sensitive } : message,
       row.eventId,
       target,
     );

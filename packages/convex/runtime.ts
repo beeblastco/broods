@@ -73,6 +73,7 @@ export const asyncAgentOutcomeValidator = v.object({
   approvals: runtimeAsyncAgentResultsFields.approvals,
   questions: runtimeAsyncAgentResultsFields.questions,
   question: runtimeAsyncAgentResultsFields.question,
+  sensitive: runtimeAsyncAgentResultsFields.sensitive,
 });
 
 const asyncAgentDoc = v.object({
@@ -769,6 +770,10 @@ export async function writeAsyncAgentResult(
     approvals: outcome.approvals,
     questions: outcome.questions,
     question: outcome.question,
+    sensitive:
+      row.sensitive === "hash-only"
+        ? row.sensitive
+        : (outcome.sensitive ?? row.sensitive),
     ...(handback === "detached" && row.handback !== "stored"
       ? { handback: handback }
       : {}),
