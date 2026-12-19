@@ -5328,7 +5328,8 @@ components:
         | low | medium | high | xhigh`) over per-provider reasoning settings in
         `providerOptions`; when both are set the provider-specific setting wins.
         An agent with `config.harness` refuses `providerOptions` here (400).
-        Changing provider or modelId requires an enforcing agent.invoke allow rule.
+        When the agent has an enforcing policy, changing provider or modelId needs
+        a matching agent.invoke allow rule.
         output and apiKey remain reserved.
       example:
         temperature: 0.3

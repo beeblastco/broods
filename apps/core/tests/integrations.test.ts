@@ -718,6 +718,33 @@ describe("direct API ingress", () => {
     );
   });
 
+  it("refuses per-run requireHook or needsApproval for a harness agent", async (): Promise<void> => {
+    for (const tools of [
+      { requireHook: ["bash"] },
+      { needsApproval: ["bash"] },
+    ]) {
+      const response = await runtimeKeyRequest(
+        { ...USER_TURN, tools: tools },
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: {
+              ...TEST_AGENT.config,
+              allowRunOverrides: true,
+              harness: { type: "codex", permissionMode: "allow-all" },
+              sandboxes: ["sandbox_1"],
+            },
+          }),
+        },
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.stringify(responseJson(response))).toContain(
+        "not supported with config.harness",
+      );
+    }
+  });
+
   it("lets a runtime key continue an API conversation but not a channel session", async () => {
     const channel = await runtimeKeyRequest({
       eventId: "continue-1",

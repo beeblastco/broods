@@ -603,6 +603,15 @@ export function applyRunOverrides(
   config: AgentConfig,
   overrides?: RunOverrides,
 ): AgentConfig {
+  if (
+    config.harness &&
+    (overrides?.tools?.requireHook?.length ||
+      overrides?.tools?.needsApproval?.length)
+  ) {
+    throw new Error(
+      "tools.requireHook and tools.needsApproval are not supported with config.harness",
+    );
+  }
   if (overrides?.tools) config = { ...config, runTools: overrides.tools };
   if (
     !overrides ||
