@@ -89,11 +89,13 @@ export interface SandboxUsageEntry {
 interface AccountStore {
   getById(accountId: string): Promise<AccountRecord | null>;
   getBySecretHash(secretHash: string): Promise<AccountRecord | null>;
-  /** The account a WorkOS user's `broods login` lands on, or why they have none. */
+  /** The account a WorkOS user's `broods login` lands on, below admin their role, or why none. */
   getForUser(
     authId: string,
     org?: string,
-  ): Promise<{ account: AccountRecord } | { refused: string }>;
+  ): Promise<
+    { account: AccountRecord; role?: RolePrincipal } | { refused: string }
+  >;
   create(
     input: CreateAccountInput,
   ): Promise<{ account: AccountRecord; secret: string }>;

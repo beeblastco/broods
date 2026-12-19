@@ -130,7 +130,7 @@ function NotAdmin(): React.JSX.Element {
   return (
     <Failure
       title="Can't connect yet"
-      description="Connecting an MCP client needs the owner or admin role in an organization. Ask an owner to make you an admin, or create your own organization."
+      description="Connecting an MCP client needs membership in an organization. Ask an owner to invite you, or create your own organization."
     />
   );
 }

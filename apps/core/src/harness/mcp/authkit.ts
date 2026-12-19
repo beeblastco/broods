@@ -13,7 +13,10 @@ const JWT_SHAPE = /^[\w-]+\.[\w-]+\.[\w-]+$/;
 let keySet: { domain: string; keys: JWTVerifyGetKey } | null = null;
 
 export type AuthKitAuth =
-  | { kind: "signed-in"; auth: Extract<AuthContext, { kind: "account" }> }
+  | {
+      kind: "signed-in";
+      auth: Extract<AuthContext, { kind: "account" | "role" }>;
+    }
   | { kind: "refused"; message: string }
   | { kind: "invalid" };
 
@@ -80,9 +83,12 @@ export async function resolveAuthKitAuth(
     };
   }
 
+  // Below admin the member's live role narrows it, judged like a scoped key's.
   return {
     kind: "signed-in",
-    auth: { kind: "account", account: login.account },
+    auth: login.role
+      ? { kind: "role", account: login.account, role: login.role }
+      : { kind: "account", account: login.account },
   };
 }
 

@@ -3,15 +3,22 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { Infer } from "convex/values";
+import { apiActionForRequest, type ApiResourceType } from "./apiAuthorization";
 import { ClientError } from "./clientError";
 import { getOrgMembership, orgIdOf, type OrgRole } from "./ownership/org";
 import {
   DASHBOARD_POLICY_ACTIONS,
+  type rolePrincipalValidator,
   type DashboardPolicyAction,
   type PolicyDocument,
   type PolicyEffect,
   type PolicyRule,
 } from "./policyDocument";
+
+// What has no policy action (deploys, keys, roles, projects) stays with owners and admins.
+export const ADMIN_ONLY_REFUSAL =
+  "Only an org owner or admin can do this from the CLI or MCP. Ask one, or use the dashboard.";
 
 type Ctx = QueryCtx | MutationCtx;
 
@@ -33,12 +40,54 @@ export function tierPermissions(tier: OrgRole): DashboardPolicyAction[] {
   return tier === "member" ? [] : [...DASHBOARD_POLICY_ACTIONS];
 }
 
+// With `resource`, a rule naming `resourceIds` holds only for those ids, as for an API key.
 export function policiesAllow(
   policies: readonly ScopedPolicy[],
   action: string,
   scope: DashboardScope = {},
+  resource?: { id?: string },
 ): boolean {
-  return ruleVerdict(policies, action, scope) === "allow";
+  return ruleVerdict(policies, action, scope, resource) === "allow";
+}
+
+// A below-admin `bcli_` login's config-plane request, judged by its role's live policies.
+export function memberDenial(
+  policies: readonly ScopedPolicy[],
+  method: string,
+  resource: { type: ApiResourceType; id?: string },
+  scope: DashboardScope = {},
+): string | null {
+  const action = apiActionForRequest(method, resource.type);
+
+  return policiesAllow(policies, action, scope, resource)
+    ? null
+    : `Your role does not allow ${action}`;
+}
+
+// One document `authorize` can judge: a scoped allow drops out and a scoped deny holds
+// everywhere, so it never reaches past the role. Unpinned, so core runs no agent with it.
+export function memberRolePrincipal(
+  accountId: Id<"accounts">,
+  roleId: string,
+  policies: readonly ScopedPolicy[],
+): Infer<typeof rolePrincipalValidator> {
+  const rules = policies
+    .filter((policy) => policy.document.mode === "enforce")
+    .flatMap((policy) =>
+      policy.document.rules.filter(
+        (rule) =>
+          rule.effect === "deny" ||
+          (!policy.projectId &&
+            !policy.stageId &&
+            (rule.conditions ?? []).length === 0),
+      ),
+    );
+
+  return {
+    accountId: accountId,
+    roleId: roleId,
+    policy: { version: 1, mode: "enforce", rules: rules },
+  };
 }
 
 export function dashboardPermissions(
@@ -224,6 +273,7 @@ function ruleVerdict(
   policies: readonly ScopedPolicy[],
   action: string,
   scope: DashboardScope,
+  resource?: { id?: string },
 ): PolicyEffect | null {
   let verdict: PolicyEffect | null = null;
   for (const policy of policies) {
@@ -231,13 +281,28 @@ function ruleVerdict(
       continue;
     }
     for (const rule of policy.document.rules) {
-      if (!rule.actions.includes(action) || !ruleApplies(rule, scope)) continue;
+      if (
+        !rule.actions.includes(action) ||
+        !ruleApplies(rule, scope) ||
+        !resourceHolds(rule, resource)
+      )
+        continue;
       if (rule.effect === "deny") return "deny";
       verdict = "allow";
     }
   }
 
   return verdict;
+}
+
+function resourceHolds(
+  rule: PolicyRule,
+  resource: { id?: string } | undefined,
+): boolean {
+  const ids = rule.resources?.resourceIds;
+  if (!resource || ids === undefined || ids.includes("*")) return true;
+
+  return resource.id !== undefined && ids.includes(resource.id);
 }
 
 function scopeHolds(policy: DashboardScope, scope: DashboardScope): boolean {

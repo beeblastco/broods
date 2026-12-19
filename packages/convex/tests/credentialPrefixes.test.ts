@@ -4,6 +4,10 @@ import { convexTest, type TestConvex } from "convex-test";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
+import {
+  openStageSessionTicket,
+  type StageSessionTicket,
+} from "../model/stageSessionTicket";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
@@ -106,24 +110,6 @@ describe("a CLI login on the account API", () => {
       });
       expect(rotated.status, path).toBe(403);
     }
-  });
-
-  test("stops resolving once its user is only a member", async () => {
-    const t = prefixTest();
-    const cli = `bcli_${BODY}`;
-    await seed(t, {
-      accountKey: `bask_${BODY}`,
-      runtimeKey: `bsk_${BODY}`,
-      projectKey: `bpdk_${BODY}`,
-      cliToken: cli,
-    });
-    await t.run(async (ctx) => {
-      const membership = await ctx.db.query("orgMembers").first();
-      if (membership) await ctx.db.patch(membership._id, { role: "member" });
-    });
-
-    expect((await get(t, "/v1/agents", cli)).status).toBe(401);
-    expect((await assumeRole(t, cli)).status).toBe(401);
   });
 
   test("logout revokes it while its user is demoted or its account disabled", async () => {
@@ -245,6 +231,197 @@ describe("a CLI login on the account API", () => {
     });
     expect(removed.status).toBe(404);
   });
+});
+
+describe("a custom-role member's CLI login", () => {
+  const MEMBER = `bcli_member${BODY}`;
+
+  test("reaches what the role grants, read live, and nothing without a policy action", async () => {
+    const t = prefixTest();
+    await seed(t, {
+      accountKey: `bask_${BODY}`,
+      runtimeKey: `bsk_${BODY}`,
+      projectKey: `bpdk_${BODY}`,
+      cliToken: `bcli_${BODY}`,
+    });
+    const policyId = await seedMember(t, ["agents:read", "runs:read"]);
+
+    expect((await get(t, "/v1/agents", MEMBER)).status).toBe(200);
+    const write = await t.fetch("/v1/agents", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${MEMBER}` },
+      body: "{}",
+    });
+    expect(write.status).toBe(403);
+    expect(await write.text()).toContain("does not allow agents:write");
+    expect((await get(t, "/v1/env", MEMBER)).status).toBe(403);
+
+    for (const [method, path] of [
+      ["GET", "/v1/roles"],
+      ["PUT", "/v1/machines/sbx_missing"],
+      ["POST", "/v1/account/keys"],
+      ["POST", "/v1/account/assume-role"],
+      ["GET", "/v1/account/connections"],
+      ["GET", ENV_PATH],
+      ["GET", "/v1/account/projects"],
+      ["GET", "/v1/account/stages?project=demo-app"],
+      ["GET", "/v1/account/onboarding"],
+    ] as const) {
+      const response = await t.fetch(path, {
+        method: method,
+        headers: { Authorization: `Bearer ${MEMBER}` },
+        ...(method === "GET" ? {} : { body: "{}" }),
+      });
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect(await response.text(), `${method} ${path}`).toContain(
+        "Only an org owner or admin",
+      );
+    }
+    const rotated = await t.fetch("/v1/account/rotate-secret", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${MEMBER}` },
+    });
+    expect(rotated.status).toBe(403);
+
+    // The role is read on each request: dropping its grant closes the route at once.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(policyId, { status: "deleted" });
+    });
+    expect((await get(t, "/v1/agents", MEMBER)).status).toBe(403);
+  });
+
+  test("a stage session needs runs:read there, and claims machines only with sandboxes:write", async () => {
+    vi.stubEnv("STAGE_TICKET_SECRET", "test-ticket-secret");
+    const t = prefixTest();
+    await seed(t, {
+      accountKey: `bask_${BODY}`,
+      runtimeKey: `bsk_${BODY}`,
+      projectKey: `bpdk_${BODY}`,
+      cliToken: `bcli_${BODY}`,
+    });
+    const session = async (bearer: string): Promise<Response> =>
+      await t.fetch("/v1/account/stage-session", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: JSON.stringify({ project: "demo-app", stage: "development" }),
+      });
+    const ticket = async (
+      response: Response,
+    ): Promise<StageSessionTicket | null> =>
+      await openStageSessionTicket(
+        ((await response.json()) as { token: string }).token,
+        "test-ticket-secret",
+      );
+
+    const owner = await session(`bcli_${BODY}`);
+    expect((await ticket(owner))?.sandboxWrite).toBe(true);
+
+    const policyId = await seedMember(t, ["traces:reveal"]);
+    const refused = await session(MEMBER);
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain("does not allow runs:read");
+
+    await setActions(t, policyId, ["runs:read"]);
+    const reader = await ticket(await session(MEMBER));
+    expect(reader?.viewer).toEqual({ kind: "cli", authId: "auth_member" });
+    expect(reader?.sandboxWrite).toBeUndefined();
+
+    await setActions(t, policyId, ["runs:read", "sandboxes:write"]);
+    expect((await ticket(await session(MEMBER)))?.sandboxWrite).toBe(true);
+  });
+
+  test("stops resolving once the member is removed", async () => {
+    const t = prefixTest();
+    await seed(t, {
+      accountKey: `bask_${BODY}`,
+      runtimeKey: `bsk_${BODY}`,
+      projectKey: `bpdk_${BODY}`,
+      cliToken: `bcli_${BODY}`,
+    });
+    await seedMember(t, ["agents:read"]);
+    expect((await get(t, "/v1/agents", MEMBER)).status).toBe(200);
+
+    await t.run(async (ctx) => {
+      const user = await ctx.db
+        .query("users")
+        .withIndex("by_authId", (q) => q.eq("authId", "auth_member"))
+        .unique();
+      const membership = await ctx.db
+        .query("orgMembers")
+        .withIndex("by_userId", (q) => q.eq("userId", user!._id))
+        .unique();
+      await ctx.db.delete(membership!._id);
+    });
+    expect((await get(t, "/v1/agents", MEMBER)).status).toBe(401);
+  });
+
+  // A member with a custom role holding one org-wide policy, and their own login.
+  async function seedMember(
+    t: T,
+    actions: string[],
+  ): Promise<Id<"agentPolicies">> {
+    return await t.run(async (ctx) => {
+      const token = await ctx.db.query("cliTokens").first();
+      const userId = await ctx.db.insert("users", {
+        authId: "auth_member",
+        email: "member@example.com",
+        name: "Member",
+        plan: "free" as const,
+      });
+      const policyId = await ctx.db.insert("agentPolicies", {
+        accountId: token!.accountId,
+        name: "support",
+        document: {
+          version: 1,
+          mode: "enforce",
+          rules: [{ id: "r", effect: "allow", actions: actions }],
+        },
+        status: "active",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      const roleId = await ctx.db.insert("orgRoles", {
+        orgId: token!.orgId,
+        name: "Support",
+        policyIds: [policyId],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      await ctx.db.insert("orgMembers", {
+        orgId: token!.orgId,
+        userId: userId,
+        role: "member" as const,
+        roleId: roleId,
+        createdAt: Date.now(),
+      });
+      await ctx.db.insert("cliTokens", {
+        tokenHash: await sha256Hex(MEMBER),
+        authId: "auth_member",
+        orgId: token!.orgId,
+        accountId: token!.accountId,
+        status: "active" as const,
+        createdAt: Date.now(),
+      });
+
+      return policyId;
+    });
+  }
+
+  async function setActions(
+    t: T,
+    policyId: Id<"agentPolicies">,
+    actions: string[],
+  ): Promise<void> {
+    await t.run(async (ctx) => {
+      await ctx.db.patch(policyId, {
+        document: {
+          version: 1,
+          mode: "enforce",
+          rules: [{ id: "r", effect: "allow", actions: actions }],
+        },
+      });
+    });
+  }
 });
 
 describe("a lent login on the projects route", () => {

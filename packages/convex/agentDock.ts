@@ -123,7 +123,7 @@ export const session = mutation({
     const target =
       projectId && !project
         ? new ClientError("Project not found", "not_found")
-        : await cliLoginTarget(ctx, authUser.id, project?.orgId);
+        : await cliLoginTarget(ctx, authUser.id, project?.orgId, "admin");
     const credential =
       target instanceof ClientError
         ? undefined

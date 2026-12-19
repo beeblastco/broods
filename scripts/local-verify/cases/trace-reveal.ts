@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,7 +99,7 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
       payload.viewer?.kind === "cli",
       JSON.stringify(payload.viewer),
     );
-    const memberAuthId = seedMember(context, dir, orgId);
+    const memberAuthId = seedMember(context, dir, orgId, "member");
     const { viewer: _cliViewer, ...unnamed } = payload;
     const ticket = (viewer?: StageSessionTicket["viewer"]): Promise<string> =>
       sealStageSessionTicket(
@@ -186,18 +187,38 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
       anonymous,
     );
 
+    const { support, reader } = await revealAsMembers(
+      context,
+      dir,
+      orgId,
+      payload.accountId,
+      project,
+      reveal,
+    );
+
     const { events } = await account.audit.list({ limit: 500 });
     const rows = events.filter((event) => event.traceId === traceId);
+    const asked = rows.map(
+      ({ action, actor }) => `${action} ${actor.kind}:${actor.id ?? ""}`,
+    );
     assertStep(
-      "the reveal and the member's refusal each wrote one audit row, the reveal naming what opened",
-      JSON.stringify(rows.map((row) => row.action)) ===
-        JSON.stringify(["trace.revealed", "trace.reveal_refused"]) &&
-        rows[0]?.actor.kind === "cli" &&
-        rows[1]?.actor.id === memberAuthId &&
+      "every reveal and refusal wrote one audit row naming who asked, the reveals what opened",
+      JSON.stringify(asked.slice(1)) ===
+        JSON.stringify([
+          `trace.reveal_refused dashboardUser:${memberAuthId}`,
+          `trace.revealed cli:${support}`,
+          `trace.reveal_refused cli:${reader}`,
+        ]) &&
+        asked[0]?.startsWith("trace.revealed cli:") === true &&
         rows.every((row) => row.detailsJson?.includes(spanId)) &&
-        JSON.parse(rows[0]?.detailsJson ?? "{}").opened?.join() ===
-          "tool.output",
-      JSON.stringify(rows.map((row) => [row.action, row.actor])),
+        rows
+          .filter(({ action }) => action === "trace.revealed")
+          .every(
+            (row) =>
+              JSON.parse(row.detailsJson ?? "{}").opened?.join() ===
+              "tool.output",
+          ),
+      JSON.stringify(asked),
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -206,52 +227,165 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
   }
 }
 
-// A plain member of the org, as an accepted invitation leaves one.
+// `broods trace --json --reveal` as custom-role members: the same stage-session mint and reveal
+// the command makes, minus the Tempo read this stack lacks. Returns who asked, for the audit check.
+async function revealAsMembers(
+  context: VerifyContext,
+  dir: string,
+  orgId: string,
+  accountId: string,
+  project: string,
+  reveal: (token: string) => Promise<string>,
+): Promise<{ support: string; reader: string }> {
+  const support = memberLogin(context, dir, orgId, accountId, [
+    "runs:read",
+    "traces:reveal",
+  ]);
+  const reader = memberLogin(context, dir, orgId, accountId, ["runs:read"]);
+  const asMember = (token: string): BroodsSyncClient =>
+    new BroodsSyncClient({ baseUrl: context.edgeUrl, token: token });
+  const deploy = await asMember(support.token)
+    .putManifest(
+      { version: 1, project: project, stage: "development", resources: [] },
+      true,
+    )
+    .then(
+      (): string => "deployed",
+      (error: unknown): string => String(error),
+    );
+  assertStep(
+    "a custom-role member's login is refused what has no policy action, a deploy",
+    deploy.includes("Only an org owner or admin"),
+    deploy,
+  );
+  const supportReveal = await context.measure(
+    "reveal a step as a member whose role grants it",
+    async () =>
+      reveal(
+        (await asMember(support.token).mintStageSession(project, "development"))
+          .token,
+      ),
+  );
+  assertStep(
+    "a member whose role grants traces:reveal opens the step from the CLI",
+    (
+      JSON.parse(
+        supportReveal.startsWith("{") ? supportReveal : "{}",
+      ) as Record<string, unknown>
+    )["tool.output"] === SECRET_TEXT,
+    supportReveal,
+  );
+  const readerReveal = await reveal(
+    (await asMember(reader.token).mintStageSession(project, "development"))
+      .token,
+  );
+  assertStep(
+    "a member whose role lacks traces:reveal is refused from the CLI",
+    readerReveal.startsWith("refused: ") && readerReveal.endsWith(REFUSAL),
+    readerReveal,
+  );
+
+  return { support: support.authId, reader: reader.authId };
+}
+
+// A member of the org, as an accepted invitation leaves one, with a custom role when given.
 function seedMember(
   context: VerifyContext,
   dir: string,
   orgId: string,
+  name: string,
+  roleId?: string,
 ): string {
-  const authId = `member-${context.runId}`;
-  const usersFile = join(dir, "users.jsonl");
-  writeFileSync(
-    usersFile,
-    `${JSON.stringify({
-      authId: authId,
-      email: `${authId}@example.com`,
-      name: "Member",
-      plan: "free",
-      activeOrgId: orgId,
-    })}\n`,
-  );
-  context.convex(["import", "--append", "--table", "users", usersFile]);
-  const users = convexOutputJson(
-    context.convex(["data", "users", "--format", "json", "--limit", "1000"])
-      .output,
-  ) as { _id: string; authId: string }[];
-  const userId = users.find((user) => user.authId === authId)?._id ?? "";
-  const membersFile = join(dir, "members.jsonl");
-  writeFileSync(
-    membersFile,
-    `${JSON.stringify({
-      orgId: orgId,
-      userId: userId,
-      role: "member",
-      createdAt: Date.now(),
-    })}\n`,
-  );
+  const authId = `${name}-${context.runId}`;
+  const userId = importRow(context, dir, "users", "authId", {
+    authId: authId,
+    email: `${authId}@example.com`,
+    name: name,
+    plan: "free",
+    activeOrgId: orgId,
+  });
+  const memberId = importRow(context, dir, "orgMembers", "userId", {
+    orgId: orgId,
+    userId: userId,
+    role: "member",
+    ...(roleId ? { roleId: roleId } : {}),
+    createdAt: Date.now(),
+  });
+  assertStep(`${name} joins the org`, memberId !== "", authId);
+
+  return authId;
+}
+
+// A member whose custom role holds one org-wide policy, and the `bcli_` login they would hold.
+// The self-hosted stack signs in only its admin, so the login is stored as approval leaves it.
+function memberLogin(
+  context: VerifyContext,
+  dir: string,
+  orgId: string,
+  accountId: string,
+  actions: string[],
+): { authId: string; token: string } {
+  const name = `role-${actions.join("-").replaceAll(":", "_")}`;
+  const policyId = importRow(context, dir, "agentPolicies", "name", {
+    accountId: accountId,
+    name: `${name}-${context.runId}`,
+    document: {
+      version: 1,
+      mode: "enforce",
+      rules: [{ id: "r", effect: "allow", actions: actions }],
+    },
+    status: "active",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  const roleId = importRow(context, dir, "orgRoles", "name", {
+    orgId: orgId,
+    name: `${name}-${context.runId}`,
+    policyIds: [policyId],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  const authId = seedMember(context, dir, orgId, name, roleId);
+  const token = `bcli_${randomBytes(32).toString("base64url")}`;
+  importRow(context, dir, "cliTokens", "tokenHash", {
+    tokenHash: createHash("sha256").update(token).digest("hex"),
+    authId: authId,
+    orgId: orgId,
+    accountId: accountId,
+    status: "active",
+    expiresAt: Date.now() + 60 * 60_000,
+    createdAt: Date.now(),
+  });
+
+  return { authId: authId, token: token };
+}
+
+// Appends one row and returns its id, found again by a field unique to this run.
+function importRow(
+  context: VerifyContext,
+  dir: string,
+  table: string,
+  key: string,
+  row: Record<string, unknown>,
+): string {
+  const file = join(dir, `${table}.jsonl`);
+  writeFileSync(file, `${JSON.stringify(row)}\n`);
   const imported = context.convex([
     "import",
     "--append",
     "--table",
-    "orgMembers",
-    membersFile,
+    table,
+    file,
   ]);
   assertStep(
-    "a plain member joins the org",
-    userId !== "" && imported.ok,
+    `a ${table} row is imported`,
+    imported.ok,
     imported.output.slice(-300),
   );
+  const rows = convexOutputJson(
+    context.convex(["data", table, "--format", "json", "--limit", "1000"])
+      .output,
+  ) as (Record<string, unknown> & { _id: string })[];
 
-  return authId;
+  return rows.find((entry) => entry[key] === row[key])?._id ?? "";
 }
