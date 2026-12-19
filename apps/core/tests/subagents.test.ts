@@ -2577,6 +2577,29 @@ describe("message-agents in the coordinator", () => {
     ]);
   });
 
+  it("keeps the mark on a failure the coordinator writes after the child's own write failed", async (): Promise<void> => {
+    const { coordinator, key } = await parentRun({});
+    const record = spyOn(
+      asyncAgentResults,
+      "recordAsyncAgentResult",
+    ).mockResolvedValue(undefined);
+    Object.assign(coordinator["parentSession"], {
+      holdsSensitiveContent: "hash-only",
+    });
+
+    await coordinator["completeTask"]({
+      ...childTask(key),
+      status: "failed",
+      error: "provider down",
+    });
+
+    expect(record).toHaveBeenCalledWith(childTask(key).eventId, {
+      status: "failed",
+      error: "provider down",
+      sensitive: "hash-only",
+    });
+  });
+
   it("resumes an idle child on its own conversation with the parent's message", async (): Promise<void> => {
     const { coordinator, key, address, resume } = await parentRun({});
 

@@ -1565,9 +1565,12 @@ export class SubagentCoordinator {
       completion.status === "failed" &&
       !this.recorded.has(completion.eventId)
     ) {
+      // The parent took the child's mark before the failure reached here, so it covers the error.
+      const sensitive = this.parentSession.holdsSensitiveContent;
       await recordAsyncAgentResult(completion.eventId, {
         status: "failed",
         error: completion.error ?? "Subagent task failed",
+        ...(sensitive ? { sensitive: sensitive } : {}),
       }).catch((error) => {
         logError("Failed to mark subagent task failed", {
           taskId: completion.taskId,

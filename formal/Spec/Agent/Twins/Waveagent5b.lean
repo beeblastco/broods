@@ -41,10 +41,10 @@ private def truthy (value : Json) : Bool :=
   | .num number => number != 0
   | other => !isUndef other
 
-/-- An object literal: a key whose value is `undefined` is not recorded. -/
 private def setKey (value : Json) (key : String) (next : Json) : Json :=
   value.setObjVal! key next
 
+/-- An object literal: a key whose value is `undefined` is not recorded. -/
 private def obj (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
 
@@ -330,10 +330,12 @@ def completeTask (call : Json) : Prog Json := do
   let recorded := thisField call "recorded"
   if isStr status "failed" && !isBig recorded && !setCapped recorded && !setHas recorded eventId then
     let error := field completion "error"
+    let mark := member (parentSession call) "holdsSensitiveContent"
     let _ ← Prog.attempt "recordAsyncAgentResult"
       [eventId,
-       Json.mkObj [("status", toJson "failed"),
-                   ("error", if isUndef error then toJson "Subagent task failed" else error)]]
+       obj [("status", toJson "failed"),
+            ("error", if isUndef error then toJson "Subagent task failed" else error),
+            ("sensitive", if truthy mark then mark else undef)]]
   if !shouldInject then return undef
   let results ← allOk
     [("this.getHooks", []),
