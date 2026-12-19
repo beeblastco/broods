@@ -118,14 +118,15 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
     pause.target = self
     menu.addItem(pause)
 
+    let config = readConfig()
     screen.target = self
     screen.image = symbol("display")
-    screen.state = readConfig()?["computer"] as? Bool == true ? .on : .off
+    screen.state = config?["computer"] as? Bool == true ? .on : .off
     menu.addItem(screen)
 
     noSleep.target = self
     noSleep.image = symbol("cup.and.saucer")
-    noSleep.state = readConfig()?["noSleep"] as? Bool == true ? .on : .off
+    noSleep.state = config?["noSleep"] as? Bool == true ? .on : .off
     menu.addItem(noSleep)
 
     privacy.target = self

@@ -52,6 +52,7 @@ import {
 } from "./utils.ts";
 
 const AUDIT_DETAIL_MAX = 4_000;
+const AGENT_WORK = new Set(["computer", "exec", "exit", "mcp"]);
 const AUDIT_MAX_BYTES = 10 * 1024 ** 2;
 const CAFFEINATE = "/usr/bin/caffeinate";
 const CONNECT_WAIT_MS = 20_000;
@@ -186,9 +187,8 @@ export async function machineServe(): Promise<void> {
   const log = (line: string): void =>
     console.log(`${new Date().toISOString()} ${line}`);
   const profile = LINUX ? "" : shellSandboxProfile(homedir());
-  let awake: ChildProcess | undefined;
   const power = config.lidClosed ? watchPower(log) : undefined;
-  const work = LINUX ? undefined : watchWork(Boolean(config.noSleep), log);
+  const sleep = LINUX ? undefined : watchSleep(Boolean(config.noSleep), log);
   // The helper that started this died without stopping it; its successor starts a new one.
   const parent = process.ppid;
   const orphaned = setInterval((): void => {
@@ -199,21 +199,13 @@ export async function machineServe(): Promise<void> {
     while (!stop.signal.aborted) {
       if (existsSync(PAUSED_FILE)) {
         status("paused");
-        awake?.kill();
-        awake = undefined;
         power?.pause(true);
-        work?.pause(true);
+        sleep?.pause(true);
         await pausedChange(stop.signal);
         continue;
       }
-      // Stops sleep on power while connected. It does not hold a closed lid.
-      if (!LINUX) {
-        awake ??= spawn(CAFFEINATE, ["-s", "-w", String(process.pid)], {
-          stdio: "ignore",
-        });
-      }
       power?.pause(false);
-      work?.pause(false);
+      sleep?.pause(false);
       const checked = config.computer
         ? await screenGrants(log, !existsSync(SCREEN_ASKED_FILE))
         : undefined;
@@ -250,7 +242,7 @@ export async function machineServe(): Promise<void> {
         await runMachineDaemon({
           audit: (entry): void => {
             appendAudit(entry);
-            work?.record(entry);
+            sleep?.record(entry);
             if (entry.kind === "connected") status("connected");
             if (entry.kind === "disconnected")
               status("connecting", entry.detail);
@@ -295,9 +287,8 @@ export async function machineServe(): Promise<void> {
     log(`stopped: ${fatal}`);
   } finally {
     clearInterval(orphaned);
-    awake?.kill();
     power?.stop();
-    work?.stop();
+    sleep?.stop();
     status("stopped", fatal);
     process.off("SIGINT", onStop);
     process.off("SIGTERM", onStop);
@@ -685,18 +676,13 @@ export function stableBinary(binary: string, searchPath: string): string {
   return stable ?? binary;
 }
 
-/** True while the Mac must not idle-sleep: --no-sleep, a running command, or recent work. */
+/** True while agents keep the Mac awake: a command runs, or work ended under 15 minutes ago. */
 export function staysAwake(input: {
   lastWork: number;
-  noSleep: boolean;
   now: number;
   running: number;
 }): boolean {
-  return (
-    input.noSleep ||
-    input.running > 0 ||
-    input.now - input.lastWork < IDLE_GRACE_MS
-  );
+  return input.running > 0 || input.now - input.lastWork < IDLE_GRACE_MS;
 }
 
 function appendAudit(entry: MachineAuditEntry): void {
@@ -1231,8 +1217,8 @@ function watchPower(log: (line: string) => void): {
   };
 }
 
-// Holds idle sleep off while it serves agents and 15 minutes after, or always with --no-sleep.
-function watchWork(
+// One caffeinate while connected: -s holds sleep off on power, -is also on battery during work.
+function watchSleep(
   noSleep: boolean,
   log: (line: string) => void,
 ): {
@@ -1240,31 +1226,34 @@ function watchWork(
   record: (entry: MachineAuditEntry) => void;
   stop: () => void;
 } {
+  let flags = "";
+  let grace: ReturnType<typeof setTimeout> | undefined;
   let hold: ChildProcess | undefined;
   let lastWork = 0;
-  let paused = false;
+  let paused = true;
   let running = 0;
   const apply = (): void => {
-    const wanted =
-      !paused &&
-      staysAwake({
-        lastWork: lastWork,
-        noSleep: noSleep,
-        now: Date.now(),
-        running: running,
-      });
-    if (wanted && !hold) {
-      hold = spawn(CAFFEINATE, ["-i", "-w", String(process.pid)], {
-        stdio: "ignore",
-      });
-      log("idle sleep is off, on any power");
-    } else if (!wanted && hold) {
-      hold.kill();
-      hold = undefined;
-      log("idle sleep is back on, on battery");
+    const busy =
+      noSleep ||
+      staysAwake({ lastWork: lastWork, now: Date.now(), running: running });
+    const wanted = paused ? "" : busy ? "-is" : "-s";
+    if (wanted === flags) return;
+    hold?.kill();
+    hold = wanted
+      ? spawn(CAFFEINATE, [wanted, "-w", String(process.pid)], {
+          stdio: "ignore",
+        })
+      : undefined;
+    // Pause and resume are logged by the service already.
+    if (flags && wanted) {
+      log(
+        busy
+          ? "staying awake on battery too"
+          : "no agent work for 15 minutes: idle sleep is back on, on battery",
+      );
     }
+    flags = wanted;
   };
-  const timer = setInterval(apply, POWER_CHECK_MS);
 
   return {
     pause: (value: boolean): void => {
@@ -1272,17 +1261,18 @@ function watchWork(
       apply();
     },
     record: (entry: MachineAuditEntry): void => {
+      if (!AGENT_WORK.has(entry.kind)) return;
       if (entry.kind === "exec" && entry.exitCode === undefined) running += 1;
       if (entry.kind === "exit") running = Math.max(0, running - 1);
-      if (["computer", "exec", "exit", "mcp"].includes(entry.kind)) {
-        lastWork = Date.now();
-      }
+      lastWork = Date.now();
+      clearTimeout(grace);
+      grace = setTimeout(apply, IDLE_GRACE_MS);
       apply();
     },
     stop: (): void => {
-      clearInterval(timer);
-      hold?.kill();
-      hold = undefined;
+      clearTimeout(grace);
+      paused = true;
+      apply();
     },
   };
 }

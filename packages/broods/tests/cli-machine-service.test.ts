@@ -155,19 +155,13 @@ test("lid-close sleep follows the charger", (): void => {
   ).toBe(false);
 });
 
-test("the Mac may idle-sleep only after 15 quiet minutes, unless --no-sleep", (): void => {
+test("agents hold the Mac awake while a command runs and 15 minutes after", (): void => {
   const minute = 60_000;
-  const at = (quiet: number, running = 0, noSleep = false): boolean =>
-    staysAwake({
-      lastWork: 0,
-      noSleep: noSleep,
-      now: quiet * minute,
-      running: running,
-    });
+  const at = (quiet: number, running = 0): boolean =>
+    staysAwake({ lastWork: 0, now: quiet * minute, running: running });
   expect(at(14)).toBe(true);
   expect(at(15)).toBe(false);
   expect(at(60, 1)).toBe(true);
-  expect(at(60, 0, true)).toBe(true);
 });
 
 test("the sleep rule refuses a user name that could add to it", (): void => {
