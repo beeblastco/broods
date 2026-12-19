@@ -21,6 +21,8 @@ export interface HookDispatcher {
     event: AgentHookEventName,
     payload: AgentLifecycleEventPayload,
   ): Promise<Record<string, unknown> | undefined>;
+  /** Who later hooks see started the run; undefined once input of unknown origin joins it. */
+  setStartedBy(startedBy: PrincipalLink[] | undefined): void;
 }
 
 const NO_HOOKS: HookDispatcher = {
@@ -28,6 +30,7 @@ const NO_HOOKS: HookDispatcher = {
   runMutation: async function (): Promise<Record<string, unknown> | undefined> {
     return undefined;
   },
+  setStartedBy: (): void => {},
 };
 
 export async function applyMessageSendingHook(
@@ -113,6 +116,9 @@ export function createHookDispatcher(
       queue = run.catch(() => undefined);
 
       return run;
+    },
+    setStartedBy: (next): void => {
+      startedBy = next;
     },
   };
 }

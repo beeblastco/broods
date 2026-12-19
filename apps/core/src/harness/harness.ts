@@ -1052,6 +1052,8 @@ export async function runAgentLoop(
       persistedResponseCount = responseMessages.length;
       let stepMessages = messages;
       if (steering) {
+        // Steers do not say who sent them, so the run no longer knows who drives it.
+        hooks.setStartedBy(undefined);
         const steeringEvents = steering.events as ConversationIngressEvent[];
         const steeringSystem =
           await session.appendIngressEvents(steeringEvents);

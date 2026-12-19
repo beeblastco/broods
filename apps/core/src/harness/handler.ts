@@ -2117,6 +2117,7 @@ async function runChannelTurns(
           channelPrincipalChain(identity, event.channelName),
         ),
       });
+      hooks.setStartedBy(session.principal?.chain);
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
     }

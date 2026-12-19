@@ -669,6 +669,7 @@ describe("runAgentLoop", () => {
         ownerGeneration: 3,
       },
     }));
+    const startedBy: unknown[] = [];
     const stream = await runAgentLoop(
       {
         conversationKey: "acct:test:agent:test:api:conversation",
@@ -694,6 +695,16 @@ describe("runAgentLoop", () => {
       {
         provider: { google: { apiKey: "google-key" } },
         model: { provider: "google", modelId: "gemini-test" },
+      },
+      undefined,
+      {
+        hooks: {
+          hasHooksFor: (): boolean => false,
+          runMutation: async (): Promise<undefined> => undefined,
+          setStartedBy: (chain): void => {
+            startedBy.push(chain);
+          },
+        },
       },
     );
 
@@ -734,6 +745,8 @@ describe("runAgentLoop", () => {
     expect(appendIngressEvents).toHaveBeenCalledWith([
       { role: "user", content: "new direction" },
     ]);
+    // A steer does not say who sent it, so hooks stop trusting who started the run.
+    expect(startedBy).toStrictEqual([undefined]);
     await stream.consumeStream();
   });
 
@@ -1432,6 +1445,7 @@ describe("runAgentLoop", () => {
       {
         hooks: {
           hasHooksFor: (event) => event === "agent.failed",
+          setStartedBy: (): void => {},
           runMutation: async (event, payload) => {
             fired.push({ event: event, error: payload.error });
 

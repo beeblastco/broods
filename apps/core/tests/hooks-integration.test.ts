@@ -268,7 +268,7 @@ describe("hook ctx.config", () => {
 
 describe("hook ctx.startedBy", () => {
   realRunnerIt(
-    "hands a hook who started the run, read-only, and nothing when unknown",
+    "hands a hook who started the run, read-only, and nothing once that is unknown",
     async () => {
       process.env.TOOL_BUNDLES_BUCKET_NAME = "test-bundles";
       const { createHookDispatcher } =
@@ -278,18 +278,22 @@ describe("hook ctx.startedBy", () => {
         { kind: "api", keyKind: "account" },
         { kind: "agent", agentId: "agent_parent" },
       ];
-      const fire = async (startedBy?: PrincipalLink[]): Promise<unknown> => {
-        const mutation = await createHookDispatcher(
-          "acct_test",
-          indexFor(["tool.result"]),
-          HOOK_CONFIG,
-          startedBy,
-        ).runMutation("tool.result", { toolName: "bash", output: "ok" });
+      const dispatcher = createHookDispatcher(
+        "acct_test",
+        indexFor(["tool.result"]),
+        HOOK_CONFIG,
+        chain,
+      );
+      const fire = async (): Promise<unknown> =>
+        (
+          await dispatcher.runMutation("tool.result", {
+            toolName: "bash",
+            output: "ok",
+          })
+        )?.output;
 
-        return mutation?.output;
-      };
-
-      expect(await fire(chain)).toEqual({ startedBy: chain, frozen: true });
+      expect(await fire()).toEqual({ startedBy: chain, frozen: true });
+      dispatcher.setStartedBy(undefined);
       expect(await fire()).toEqual({ startedBy: null, frozen: false });
     },
   );

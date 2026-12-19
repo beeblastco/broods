@@ -50,14 +50,20 @@ Each hook gets `(ctx, event)` and returns only the fields it may change. A wrong
 
 ## Who started the run
 
-`ctx.startedBy` lists who started the run, requester first, then each agent that delegated it. Each entry is a person `{ kind: "user", id, name?, channel? }`, a key `{ kind: "api", keyKind }`, or an agent `{ kind: "agent", agentId }`. A person who signed in to the MCP server with OAuth has `channel: "mcp"` and their WorkOS user id. Trust `id`, never `name`, which the sender picks.
+`ctx.startedBy` lists who started the run, requester first, then each agent that delegated it. Each entry is a person `{ kind: "user", id, name?, channel? }`, a key `{ kind: "api", keyKind }`, or an agent `{ kind: "agent", agentId }`.
 
-It is absent when Broods does not know, such as a resumed run, so a guard should refuse then:
+A person's `id` means something only with its `channel`: a Slack user id with `channel: "slack"`, or a WorkOS user id with `channel: "mcp"` for someone who signed in to the MCP server with OAuth. A person with no `channel` comes from a user token your stage signed. Never trust `name`, which the sender picks.
+
+It is absent when Broods does not know, such as a resumed run, or once a message steers a run that is already going. A guard should refuse then, and refuse runs another agent delegated:
 
 ```ts
 onToolCall: (ctx, event) => {
-  const owner = ctx.startedBy?.[0];
-  const trusted = owner?.kind === "user" && owner.channel === "mcp" && owner.id === "user_01ABC";
+  const [owner, ...rest] = ctx.startedBy ?? [];
+  const trusted =
+    owner?.kind === "user" &&
+    owner.channel === "mcp" &&
+    owner.id === "user_01ABC" &&
+    !rest.some((link) => link.kind === "agent");
   return event.toolName === "bash" && !trusted
     ? { decision: "deny", denyReason: "Only the owner may run commands here." }
     : { decision: "allow" };
