@@ -7,7 +7,7 @@ import { accountDoc } from "./model/accountDoc";
 import { agentDoc } from "./model/agentDoc";
 import { rolePrincipalValidator } from "./model/policyDocument";
 import { sandboxConfigDoc } from "./model/sandboxConfigDoc";
-import { agentPoliciesFields } from "./schema";
+import { agentPoliciesFields, sandboxInstancesFields } from "./schema";
 
 export const agentDeploymentScopeValidator = v.object({
   accountId: v.id("accounts"),
@@ -170,6 +170,61 @@ export const sandboxConfigById = internalQuery({
     if (!doc || doc.accountId !== args.accountId) return null;
 
     return doc;
+  },
+});
+
+const sandboxPortRouteView = v.object({
+  accountId: v.id("accounts"),
+  sandboxConfigId: v.id("sandboxConfigs"),
+  reservationKey: v.string(),
+  status: sandboxInstancesFields.status,
+  allowed: v.boolean(),
+});
+
+export type SandboxPortRoute = Infer<typeof sandboxPortRouteView>;
+
+// Every request to a sandbox port reads this: the instance behind the route and whether the
+// caller may pass. Private ports need a live token session for this very port.
+export const sandboxPortRoute = internalQuery({
+  args: {
+    routeId: v.string(),
+    port: v.number(),
+    sub: v.optional(v.string()),
+    now: v.number(),
+  },
+  returns: v.union(v.null(), sandboxPortRouteView),
+  handler: async (ctx, args): Promise<SandboxPortRoute | null> => {
+    const instanceId = ctx.db.normalizeId("sandboxInstances", args.routeId);
+    const instance = instanceId ? await ctx.db.get(instanceId) : null;
+    if (!instance?.sandboxConfigId) return null;
+    const exposed = await ctx.db
+      .query("sandboxPorts")
+      .withIndex("by_instanceId_and_port", (q) =>
+        q.eq("instanceId", instance._id).eq("port", args.port),
+      )
+      .unique();
+    if (!exposed) return null;
+    const sub = args.sub;
+    const session =
+      !exposed.public && sub
+        ? await ctx.db
+            .query("sandboxPortTokens")
+            .withIndex("by_sub", (q) => q.eq("sub", sub))
+            .unique()
+        : null;
+
+    return {
+      accountId: instance.accountId,
+      sandboxConfigId: instance.sandboxConfigId,
+      reservationKey: instance.reservationKey,
+      status: instance.status,
+      allowed:
+        exposed.public ||
+        (session !== null &&
+          session.instanceId === instance._id &&
+          session.port === args.port &&
+          session.expiresAt > args.now),
+    };
   },
 });
 

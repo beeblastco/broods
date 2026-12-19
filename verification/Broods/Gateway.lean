@@ -60,7 +60,7 @@ def rootOrItem (root : String) (p : Path) : Bool :=
 
 /-- `resolveRouter` on an already stripped path: the first router in `ROUTERS`
 with a matching rule wins: health, the sockets, downloads (core), the config
-rules (the config plane), then webhooks, media and core (all core). -/
+rules (the config plane), then webhooks, media, ports and core (all core). -/
 def dispatch (m : Method) (p : Path) : Dest :=
   if (p == [""] || p == ["healthz"] || p == ["readyz"]) && m == .get then .health
   else match socket p with
@@ -107,7 +107,7 @@ where
     shape base p || shape (base ++ [.any]) p ||
     shape (base ++ [.any, .lit "changes"]) p || shape (base ++ [.any, .lit "fork"]) p ||
     shape (base ++ [.any, .lit "restore"]) p
-  /-- The `webhooks`, `media` and `core` routers: `/v1` or anything under `/v1/`,
+  /-- The `webhooks`, `media`, `ports` and `core` routers: `/v1` or anything under `/v1/`,
   core's MCP Tasks server at `/mcp`, and its OAuth protected-resource metadata. -/
   isCore : Path → Bool
     | "v1" :: _ => true

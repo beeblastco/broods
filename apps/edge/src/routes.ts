@@ -136,6 +136,13 @@ export const ROUTERS: readonly EdgeRouter[] = [
       { path: "/v1/mcp-connections/callback", methods: ["GET"] },
     ],
   },
+  // A sandbox's exposed ports: an app's own traffic gets its own bucket, not the API's.
+  {
+    name: "ports",
+    upstream: "core",
+    limit: "http",
+    rules: [{ path: `/v1/ports/${SEGMENT}/${SEGMENT}(?:/.*)?` }],
+  },
   // `/mcp` sits off `/v1` because `/v1/mcp` is the config plane's server CRUD. MCP clients read
   // its OAuth metadata at the RFC 9728 well-known path.
   {

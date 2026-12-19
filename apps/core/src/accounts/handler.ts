@@ -25,6 +25,14 @@ import {
   writeProcessStdin,
   type ProcessTarget,
 } from "../harness/sandbox/processes.ts";
+import {
+  MAX_RELAY_BODY_BYTES,
+  openPortToken,
+  PORT_TOKEN_HEADER,
+  relayPortRequest,
+  sealPortToken,
+  wakeInstance,
+} from "../harness/sandbox/port-relay.ts";
 import type { SandboxExecutor } from "../harness/sandbox/types.ts";
 import {
   downloadSandboxFile,
@@ -95,6 +103,11 @@ import {
 } from "../shared/sandbox.ts";
 import { getStorage } from "../shared/storage.ts";
 import {
+  adminMutation,
+  adminQuery,
+  internal,
+} from "../shared/convex/client.ts";
+import {
   runsOnOwnCredentials,
   sandboxControlPlane,
 } from "../shared/workspaces.ts";
@@ -127,6 +140,12 @@ const SANDBOX_LIFECYCLE_ROUTE =
 const SANDBOX_FILES_ROUTE = /^\/v1\/sandboxes\/([^/]+)\/files$/;
 const SANDBOX_PROCESS_ROUTE =
   /^\/v1\/sandboxes\/([^/]+)\/processes(?:\/([^/]+)(?:\/(attach|stdin|kill))?)?$/;
+const SANDBOX_PORT_ROUTE =
+  /^\/v1\/sandboxes\/([^/]+)\/ports(?:\/([^/]+)(?:\/tokens(?:\/([^/]+))?)?)?$/;
+const PORT_INGRESS_ROUTE = /^\/v1\/ports\/([^/]+)\/([^/]+)(\/.*)?$/;
+const PORT_TOKEN_DEFAULT_TTL_SECONDS = 24 * 60 * 60;
+const PORT_TOKEN_MAX_TTL_SECONDS = 365 * 24 * 60 * 60;
+const PORT_RELAY_TIMEOUT_SECONDS = 60;
 const MAX_COMMAND_LENGTH = 20_000;
 const ENV_INPUT = stringRecord("must be an object with string values");
 const COMPUTE_ACTIONS: ReadonlySet<SandboxAuditAction> = new Set([
@@ -378,15 +397,8 @@ export async function handleSandboxFilesRequest(
   try {
     const url = new URL(request.url);
     const [, rawSandboxId = ""] = SANDBOX_FILES_ROUTE.exec(url.pathname) ?? [];
-    const headers: Record<string, string> = {};
-    request.headers.forEach((value, key) => {
-      headers[key.toLowerCase()] = value;
-    });
-    const auth =
-      (await resolveBearerAuth(headers)) ??
-      (await resolveCliLoginAuth(headers.authorization, request.method));
+    const auth = await sandboxRouteAuth(request);
     if (auth instanceof Response) return auth;
-    if (!auth) return errorResponse(401, "Unauthorized");
     if (request.method !== "GET" && request.method !== "PUT")
       return methodNotAllowed(["GET", "PUT"]);
     const upload = request.method === "PUT";
@@ -457,15 +469,8 @@ export async function handleSandboxProcessRequest(
     const url = new URL(request.url);
     const [, rawSandboxId = "", processId, verb] =
       SANDBOX_PROCESS_ROUTE.exec(url.pathname) ?? [];
-    const headers: Record<string, string> = {};
-    request.headers.forEach((value, key) => {
-      headers[key.toLowerCase()] = value;
-    });
-    const auth =
-      (await resolveBearerAuth(headers)) ??
-      (await resolveCliLoginAuth(headers.authorization, request.method));
+    const auth = await sandboxRouteAuth(request);
     if (auth instanceof Response) return auth;
-    if (!auth) return errorResponse(401, "Unauthorized");
     const reads = processId !== undefined && (verb ?? "attach") === "attach";
     const method = reads ? "GET" : "POST";
     if (request.method !== method) return methodNotAllowed([method]);
@@ -499,6 +504,49 @@ export async function handleSandboxProcessRequest(
 
     return errorResponseForError(err);
   }
+}
+
+export function routesToSandboxPorts(pathname: string): boolean {
+  return SANDBOX_PORT_ROUTE.test(pathname) || PORT_INGRESS_ROUTE.test(pathname);
+}
+
+// Exposes ports and mints their tokens under /v1/sandboxes/{id}/ports, and serves /v1/ports.
+export async function handleSandboxPortRequest(
+  request: Request,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const ingress = PORT_INGRESS_ROUTE.exec(url.pathname);
+  try {
+    if (ingress)
+      return await servePort(
+        request,
+        ingress[1] ?? "",
+        ingress[2] ?? "",
+        `${ingress[3] ?? "/"}${url.search}`,
+      );
+
+    return await managePorts(request, url);
+  } catch (err) {
+    if (!clientErrorData(err))
+      logError("Sandbox port call failed", { error: errorText(err) });
+
+    return errorResponseForError(err);
+  }
+}
+
+// An account key, role session or CLI login on a route that reads its own body.
+async function sandboxRouteAuth(
+  request: Request,
+): Promise<AuthContext | Response> {
+  const headers: Record<string, string> = {};
+  request.headers.forEach((value, key) => {
+    headers[key.toLowerCase()] = value;
+  });
+  const auth =
+    (await resolveBearerAuth(headers)) ??
+    (await resolveCliLoginAuth(headers.authorization, request.method));
+
+  return auth ?? errorResponse(401, "Unauthorized");
 }
 
 // The role is judged before any 404, so the status never reveals ids it may not act on.
@@ -785,6 +833,226 @@ async function writeSandboxProcessStdin(
     bytes: Buffer.byteLength(data, "utf8"),
     closed: close,
   });
+}
+
+async function managePorts(request: Request, url: URL): Promise<Response> {
+  const [, rawSandboxId = "", rawPort, rawTokenId] =
+    SANDBOX_PORT_ROUTE.exec(url.pathname) ?? [];
+  const tokens = url.pathname.includes("/tokens");
+  const methods = portMethods(rawPort, rawTokenId, tokens);
+  if (!methods.includes(request.method)) return methodNotAllowed(methods);
+  const auth = await sandboxRouteAuth(request);
+  if (auth instanceof Response) return auth;
+  const body =
+    request.method === "GET" || request.method === "DELETE"
+      ? { reservationKey: url.searchParams.get("reservationKey") }
+      : parseOr(configObject, await request.json().catch((): null => null), {});
+  const context = await sandboxLifecycleContext(
+    auth,
+    request.method === "GET" ? "GET" : "POST",
+    rawSandboxId,
+    "network",
+    body,
+  );
+  if (context instanceof Response) return context;
+  const keys = {
+    accountId: context.accountId,
+    sandboxConfigId: decodeURIComponent(rawSandboxId),
+    reservationKey: context.reservationKey,
+  };
+  const actor =
+    auth.kind === "role"
+      ? { kind: "role" as const, id: auth.role.roleId }
+      : { kind: "apiAccountSecret" as const };
+  if (rawPort === undefined)
+    return jsonResponse(200, {
+      ports: (await adminQuery(internal.sandbox.ports.list, keys)).map(
+        portAnswer,
+      ),
+    });
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535)
+    return errorResponse(400, "port must be a whole number from 1 to 65535");
+  if (tokens)
+    return await managePortTokens(request.method, context, {
+      ...keys,
+      port: port,
+      actor: actor,
+      ...(rawTokenId ? { tokenId: decodeURIComponent(rawTokenId) } : {}),
+    });
+  if (request.method === "DELETE")
+    return (await adminMutation(internal.sandbox.ports.unexpose, {
+      ...keys,
+      port: port,
+      actor: actor,
+    }))
+      ? jsonResponse(200, { port: port, exposed: false })
+      : errorResponse(404, `Port ${port} is not exposed`);
+  const exposed = await adminMutation(internal.sandbox.ports.expose, {
+    ...keys,
+    port: port,
+    public: context.body.public === true,
+    now: Date.now(),
+    actor: actor,
+  });
+
+  return jsonResponse(exposed.created ? 201 : 200, portAnswer(exposed.port));
+}
+
+function portMethods(
+  rawPort: string | undefined,
+  rawTokenId: string | undefined,
+  tokens: boolean,
+): string[] {
+  if (rawPort === undefined) return ["GET"];
+  if (rawTokenId !== undefined) return ["DELETE"];
+
+  return tokens ? ["GET", "POST"] : ["PUT", "DELETE"];
+}
+
+async function managePortTokens(
+  method: string,
+  context: SandboxLifecycleContext,
+  keys: {
+    accountId: string;
+    sandboxConfigId: string;
+    reservationKey: string;
+    port: number;
+    actor: { kind: "role" | "apiAccountSecret"; id?: string };
+    tokenId?: string;
+  },
+): Promise<Response> {
+  const { actor, tokenId, ...scope } = keys;
+  if (method === "GET")
+    return jsonResponse(200, {
+      tokens: await adminQuery(internal.sandbox.ports.listTokens, {
+        ...scope,
+        now: Date.now(),
+      }),
+    });
+  if (tokenId !== undefined) {
+    const revoked = await adminMutation(internal.sandbox.ports.revokeToken, {
+      ...scope,
+      tokenId: tokenId,
+      actor: actor,
+    });
+
+    return revoked
+      ? jsonResponse(200, revoked)
+      : errorResponse(404, "Port token not found");
+  }
+  const ttlSeconds = boundedInteger(
+    context.body.ttlSeconds,
+    PORT_TOKEN_DEFAULT_TTL_SECONDS,
+    PORT_TOKEN_MAX_TTL_SECONDS,
+  );
+  const now = Date.now();
+  const sub = `pt-${crypto.randomUUID()}`;
+  const expiresAt = now + ttlSeconds * 1000;
+  const created = await adminMutation(internal.sandbox.ports.createToken, {
+    ...scope,
+    name:
+      typeof context.body.name === "string" && context.body.name.trim()
+        ? context.body.name.trim().slice(0, 200)
+        : sub,
+    sub: sub,
+    expiresAt: expiresAt,
+    now: now,
+    actor: actor,
+  });
+
+  return jsonResponse(201, {
+    ...created.token,
+    token: sealPortToken(sub, expiresAt),
+    header: PORT_TOKEN_HEADER,
+    path: portPath(created.routeId, keys.port),
+  });
+}
+
+// A private port answers 401 to a missing, forged, expired or revoked token, and so does a
+// route that does not exist, so the status never tells which routes are live.
+async function servePort(
+  request: Request,
+  routeId: string,
+  rawPort: string,
+  target: string,
+): Promise<Response> {
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535)
+    return errorResponse(404, "Not found");
+  const token = request.headers.get(PORT_TOKEN_HEADER);
+  const sub = token ? openPortToken(token) : null;
+  const route = await adminQuery(internal.runtimeLookups.sandboxPortRoute, {
+    routeId: routeId,
+    port: port,
+    ...(sub ? { sub: sub } : {}),
+    now: Date.now(),
+  });
+  if (!route?.allowed)
+    return errorResponse(
+      401,
+      `This port is private: send a port token in ${PORT_TOKEN_HEADER}`,
+    );
+  const record = await getStorage().sandboxConfigs.getById(
+    route.accountId,
+    route.sandboxConfigId,
+  );
+  if (!record) return errorResponse(404, "Sandbox not found");
+  const body =
+    request.method === "GET" || request.method === "HEAD"
+      ? null
+      : new Uint8Array(await request.arrayBuffer());
+  if (body && body.byteLength > MAX_RELAY_BODY_BYTES)
+    return errorResponse(
+      413,
+      `A port request body takes up to ${MAX_RELAY_BODY_BYTES / 1024} KiB`,
+    );
+  const executor = createSandboxExecutor({
+    ...record.config,
+    controlPlane: sandboxControlPlane(route.accountId, record),
+  });
+  const ref = { reservationKey: route.reservationKey };
+  if (route.status === "suspended" || route.status === "suspending")
+    await wakeInstance(executor, ref, () =>
+      setSandboxInstanceStatus(route.accountId, ref.reservationKey, "running"),
+    );
+  const limits = workspaceSandboxLimits(record.config.provider);
+
+  return await relayPortRequest(executor, ref, {
+    port: port,
+    target: target,
+    method: request.method,
+    headers: request.headers,
+    body: body,
+    timeoutSeconds: Math.min(
+      PORT_RELAY_TIMEOUT_SECONDS,
+      limits.maxTimeoutSeconds,
+    ),
+    outputLimitBytes: limits.maxOutputLimitBytes,
+  });
+}
+
+function portAnswer(port: {
+  port: number;
+  public: boolean;
+  routeId: string;
+  createdAt: number;
+}): {
+  port: number;
+  public: boolean;
+  path: string;
+  createdAt: number;
+} {
+  return {
+    port: port.port,
+    public: port.public,
+    path: portPath(port.routeId, port.port),
+    createdAt: port.createdAt,
+  };
+}
+
+function portPath(routeId: string, port: number): string {
+  return `/v1/ports/${routeId}/${port}/`;
 }
 
 async function applySandboxNetwork(

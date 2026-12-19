@@ -63,6 +63,7 @@ export interface CoreRouteHandlers {
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleSandboxFilesRequest: (request: Request) => Promise<Response>;
   handleSandboxProcessRequest: (request: Request) => Promise<Response>;
+  handleSandboxPortRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
   handleMountTokensRequest: (request: Request) => Promise<Response>;
   harnessHandler: (
@@ -76,6 +77,7 @@ export interface CoreRouteHandlers {
   routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToSandboxFiles: (pathname: string) => boolean;
   routesToSandboxProcesses: (pathname: string) => boolean;
+  routesToSandboxPorts: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
   routesToMountTokens: (pathname: string) => boolean;
 }
@@ -127,6 +129,13 @@ export function createRoute(
     if (handlers.routesToSandboxProcesses(url.pathname)) {
       return withRequestId(
         await handlers.handleSandboxProcessRequest(request),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    // Before the body is read as text: a port request carries the app's own bytes.
+    if (handlers.routesToSandboxPorts(url.pathname)) {
+      return withRequestId(
+        await handlers.handleSandboxPortRequest(request),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
@@ -310,8 +319,10 @@ if (import.meta.main) {
   const {
     handler: accountHandler,
     handleSandboxFilesRequest,
+    handleSandboxPortRequest,
     handleSandboxProcessRequest,
     routesToSandboxFiles,
+    routesToSandboxPorts,
     routesToSandboxProcesses,
   } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
@@ -364,6 +375,7 @@ if (import.meta.main) {
       handleMediaRequest: handleMediaRequest,
       handleMountTokensRequest: handleMountTokensRequest,
       handleSandboxFilesRequest: handleSandboxFilesRequest,
+      handleSandboxPortRequest: handleSandboxPortRequest,
       handleSandboxProcessRequest: handleSandboxProcessRequest,
       handleWorkspaceExecRequest: handleWorkspaceExecRequest,
       handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
@@ -374,6 +386,7 @@ if (import.meta.main) {
       routesToMedia: routesToMedia,
       routesToMountTokens: routesToMountTokens,
       routesToSandboxFiles: routesToSandboxFiles,
+      routesToSandboxPorts: routesToSandboxPorts,
       routesToSandboxProcesses: routesToSandboxProcesses,
       routesToWorkspaceExec: routesToWorkspaceExec,
       routesToWorkspaceFiles: routesToWorkspaceFiles,

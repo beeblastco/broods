@@ -21,6 +21,10 @@ const CASES: [string, string, Upstream | null][] = [
   ["POST", "/v1/webhooks/acct_1/agent_1/slack", "core"],
   ["POST", "/v1/cron-runs", "core"],
   ["POST", "/v1/mcp-service/rpc", "core"],
+  ["PUT", "/v1/sandboxes/sbx_1/ports/8000", "core"],
+  ["POST", "/v1/sandboxes/sbx_1/ports/8000/tokens", "core"],
+  ["GET", "/v1/ports/route_1/8000/", "core"],
+  ["DELETE", "/v1/ports/route_1/8000/a/b?c=1", "core"],
   // Core's MCP Tasks server sits off /v1; /v1/mcp is the config plane's CRUD.
   ["POST", "/mcp", "core"],
   ["GET", "/mcp/", "core"],

@@ -1037,6 +1037,26 @@ export const workspaceMountTokensFields = {
   revokedAt: v.optional(v.number()),
 };
 
+// A port of one live instance that its route reaches: with a port token, or by anyone when public.
+export const sandboxPortsFields = {
+  accountId: v.id("accounts"),
+  instanceId: v.id("sandboxInstances"),
+  port: v.number(),
+  public: v.boolean(),
+  createdAt: v.number(),
+};
+
+// Only a port token's session (`sub`) is kept, never the token; deleting the row revokes it.
+export const sandboxPortTokensFields = {
+  accountId: v.id("accounts"),
+  instanceId: v.id("sandboxInstances"),
+  port: v.number(),
+  name: v.string(),
+  sub: v.string(),
+  expiresAt: v.number(),
+  createdAt: v.number(),
+};
+
 export const githubRunnersFields = {
   orgId: v.id("orgs"),
   // The account whose sandbox config runs the jobs and pays for them.
@@ -1923,6 +1943,13 @@ export default defineSchema({
     "by_accountId_and_workspaceId",
     ["accountId", "workspaceId"],
   ),
+  sandboxPorts: defineTable(sandboxPortsFields)
+    .index("by_instanceId_and_port", ["instanceId", "port"])
+    .index("by_accountId", ["accountId"]),
+  sandboxPortTokens: defineTable(sandboxPortTokensFields)
+    .index("by_sub", ["sub"])
+    .index("by_instanceId_and_port", ["instanceId", "port"])
+    .index("by_accountId", ["accountId"]),
   githubRunners: defineTable(githubRunnersFields).index("by_orgId_and_label", [
     "orgId",
     "label",

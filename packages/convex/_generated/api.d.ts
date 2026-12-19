@@ -9589,6 +9589,19 @@ export declare const internal: {
         updatedAt: number;
       } | null
     >;
+    sandboxPortRoute: FunctionReference<
+      "query",
+      "internal",
+      { now: number; port: number; routeId: string; sub?: string },
+      null | {
+        accountId: Id<"accounts">;
+        allowed: boolean;
+        reservationKey: string;
+        sandboxConfigId: Id<"sandboxConfigs">;
+        status:
+          "running" | "suspending" | "suspended" | "terminating" | "error";
+      }
+    >;
   };
   sandbox: {
     auditEvents: {
@@ -9997,6 +10010,119 @@ export declare const internal: {
           sandboxConfigId: Id<"sandboxConfigs">;
         },
         null
+      >;
+    };
+    ports: {
+      createToken: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          expiresAt: number;
+          name: string;
+          now: number;
+          port: number;
+          reservationKey: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+          sub: string;
+        },
+        {
+          routeId: Id<"sandboxInstances">;
+          token: {
+            createdAt: number;
+            expiresAt: number;
+            name: string;
+            port: number;
+            tokenId: Id<"sandboxPortTokens">;
+          };
+        }
+      >;
+      expose: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          now: number;
+          port: number;
+          public: boolean;
+          reservationKey: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        {
+          created: boolean;
+          port: {
+            createdAt: number;
+            port: number;
+            public: boolean;
+            routeId: Id<"sandboxInstances">;
+          };
+        }
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          reservationKey: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        Array<{
+          createdAt: number;
+          port: number;
+          public: boolean;
+          routeId: Id<"sandboxInstances">;
+        }>
+      >;
+      listTokens: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          now: number;
+          port: number;
+          reservationKey: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        Array<{
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          port: number;
+          tokenId: Id<"sandboxPortTokens">;
+        }>
+      >;
+      revokeToken: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          port: number;
+          reservationKey: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+          tokenId: string;
+        },
+        null | {
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          port: number;
+          tokenId: Id<"sandboxPortTokens">;
+        }
+      >;
+      unexpose: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          port: number;
+          reservationKey: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        boolean
       >;
     };
     snapshots: {

@@ -74,13 +74,13 @@ test("every router marks the request as public first", (): void => {
   }
 });
 
-test("the cluster limits HTTP in three routers and upgrades in one", (): void => {
+test("the cluster limits HTTP in four routers and upgrades in one", (): void => {
   const limited = (name: string): string[] =>
     clusterRoutes()
       .filter((route) => JSON.stringify(route.middlewares).includes(name))
       .map((route) => route.match);
 
-  expect(limited("limit-http")).toHaveLength(3);
+  expect(limited("limit-http")).toHaveLength(4);
   expect(limited("limit-upgrade")).toHaveLength(1);
   expect(limited("limit-http").join()).not.toMatch(/webhooks|media/);
 });

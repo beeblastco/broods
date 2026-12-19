@@ -25,6 +25,7 @@ import {
 } from "../runtime";
 import { sandboxInstancesFields } from "../schema";
 import { recordRuntimeAction } from "./auditEvents";
+import { deleteInstancePorts } from "./ports";
 
 // Every unreleased sandbox (suspended ones still store a snapshot) plus two missed hourly runs.
 const ACCRUE_LOOKBACK_MS =
@@ -226,6 +227,7 @@ export const remove = internalMutation({
       if (!instance || instance.accountId !== accountId) continue;
       await accrue(ctx, instance, Date.now());
       await ctx.db.delete(instance._id);
+      await deleteInstancePorts(ctx, instance._id);
       if (instance.sandboxConfigId) {
         await pruneReleasedDashboardSandbox(ctx, instance.sandboxConfigId);
       }

@@ -50,6 +50,7 @@ export { BroodsApiError };
 export { BroodsTimeoutError } from "./transport.ts";
 export type { TransportOptions } from "./transport.ts";
 export type { ApiPolicyAction };
+export { forwardSandboxPort, type SandboxPortForward } from "./port-forward.ts";
 
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
@@ -58,6 +59,8 @@ const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 const EXEC_DEFAULT_SECONDS = 300;
 
 type FileBody = NonNullable<RequestInit["body"]>;
+
+type PortAnswer = Omit<SandboxPort, "url"> & { path: string };
 
 /** Objects merge key by key, `null` deletes a key, arrays and scalars replace. */
 export type ConfigPatch<T> = T extends readonly unknown[]
@@ -883,6 +886,30 @@ export interface WorkspaceExecStream {
   sendInput(data: string): Promise<void>;
   closeStdin(): Promise<void>;
   kill(): Promise<void>;
+}
+
+/** An exposed port: private ones need a port token, public ones answer anyone. */
+export interface SandboxPort {
+  port: number;
+  public: boolean;
+  /** Where the port answers; private ports want the token in `X-Broods-Port-Token`. */
+  url: string;
+  createdAt: number;
+}
+
+export interface SandboxPortToken {
+  tokenId: string;
+  name: string;
+  port: number;
+  expiresAt: number;
+  createdAt: number;
+}
+
+/** A new port token: `token` is shown only here, send it in the `header` header to `url`. */
+export interface SandboxPortTokenGrant extends SandboxPortToken {
+  token: string;
+  header: string;
+  url: string;
 }
 
 export interface SandboxRefreshResult {
@@ -2760,6 +2787,104 @@ export class BroodsAccountClient {
     );
   }
 
+  /**
+   * Makes a port of the reservation reachable at its `url`. Private by default: each request
+   * then needs a port token. `public: true` opens it to anyone with the URL.
+   */
+  async exposeSandboxPort(
+    sandboxId: string,
+    reservationKey: string,
+    port: number,
+    options: { public?: boolean } = {},
+  ): Promise<SandboxPort> {
+    const path = portsPath(sandboxId, `/${port}`);
+    const exposed = await this.request<PortAnswer>("PUT", path, {
+      reservationKey: reservationKey,
+      public: options.public === true,
+    });
+    if (!exposed)
+      throw new BroodsAccountApiError("PUT", path, 404, "Sandbox not found");
+
+    return this.portWithUrl(exposed);
+  }
+
+  async listSandboxPorts(
+    sandboxId: string,
+    reservationKey: string,
+  ): Promise<SandboxPort[]> {
+    const listed = await this.request<{ ports: PortAnswer[] }>(
+      "GET",
+      portsPath(sandboxId, "", reservationKey),
+    );
+
+    return (listed?.ports ?? []).map((port): SandboxPort =>
+      this.portWithUrl(port),
+    );
+  }
+
+  /** Closes the port and revokes every token for it. */
+  async unexposeSandboxPort(
+    sandboxId: string,
+    reservationKey: string,
+    port: number,
+  ): Promise<void> {
+    await this.request(
+      "DELETE",
+      portsPath(sandboxId, `/${port}`, reservationKey),
+    );
+  }
+
+  /** Mints a token for one exposed port, 24 hours unless `ttlSeconds` (up to a year). */
+  async createSandboxPortToken(
+    sandboxId: string,
+    reservationKey: string,
+    port: number,
+    options: { ttlSeconds?: number; name?: string } = {},
+  ): Promise<SandboxPortTokenGrant> {
+    const path = portsPath(sandboxId, `/${port}/tokens`);
+    const grant = await this.request<
+      Omit<SandboxPortTokenGrant, "url"> & { path: string }
+    >("POST", path, { reservationKey: reservationKey, ...options });
+    if (!grant)
+      throw new BroodsAccountApiError("POST", path, 404, "Port is not exposed");
+    const { path: portPath, ...rest } = grant;
+
+    return { ...rest, url: `${this.baseUrl}${portPath}` };
+  }
+
+  /** The port's live tokens; the token values themselves are never stored. */
+  async listSandboxPortTokens(
+    sandboxId: string,
+    reservationKey: string,
+    port: number,
+  ): Promise<SandboxPortToken[]> {
+    const listed = await this.request<{ tokens: SandboxPortToken[] }>(
+      "GET",
+      portsPath(sandboxId, `/${port}/tokens`, reservationKey),
+    );
+
+    return listed?.tokens ?? [];
+  }
+
+  /** New requests with the token are refused from now on; false when it was not found. */
+  async revokeSandboxPortToken(
+    sandboxId: string,
+    reservationKey: string,
+    port: number,
+    tokenId: string,
+  ): Promise<boolean> {
+    const revoked = await this.request(
+      "DELETE",
+      portsPath(
+        sandboxId,
+        `/${port}/tokens/${encodeURIComponent(tokenId)}`,
+        reservationKey,
+      ),
+    );
+
+    return revoked !== null;
+  }
+
   /** Asks the provider for the reservation's state and records it. */
   async refreshSandbox(
     sandboxId: string,
@@ -3298,6 +3423,15 @@ export class BroodsAccountClient {
     return result?.deleted ?? false;
   }
 
+  private portWithUrl(port: PortAnswer): SandboxPort {
+    return {
+      port: port.port,
+      public: port.public,
+      url: `${this.baseUrl}${port.path}`,
+      createdAt: port.createdAt,
+    };
+  }
+
   private async sandboxAction<T>(
     sandboxId: string,
     action: string,
@@ -3588,6 +3722,19 @@ function workspaceFilePath(
   query.set("path", path);
 
   return `/v1/workspaces/${encodeURIComponent(workspaceId)}/file?${query.toString()}`;
+}
+
+function portsPath(
+  sandboxId: string,
+  suffix: string,
+  reservationKey?: string,
+): string {
+  const query =
+    reservationKey === undefined
+      ? ""
+      : `?${new URLSearchParams({ reservationKey: reservationKey }).toString()}`;
+
+  return `/v1/sandboxes/${encodeURIComponent(sandboxId)}/ports${suffix}${query}`;
 }
 
 function processPath(

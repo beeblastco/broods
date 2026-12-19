@@ -187,6 +187,7 @@ describe("createRoute", () => {
 
           return new Response("sandbox process");
         },
+        handleSandboxPortRequest: async () => new Response("sandbox port"),
         handleMountTokensRequest: async () => {
           calls.push("mount-tokens");
 
@@ -214,6 +215,7 @@ describe("createRoute", () => {
         routesToMedia: () => false,
         routesToSandboxFiles: () => false,
         routesToSandboxProcesses: () => false,
+        routesToSandboxPorts: () => false,
         routesToMountTokens: () => false,
         routesToWorkspaceExec: () => false,
         routesToWorkspaceFiles: () => false,

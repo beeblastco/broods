@@ -3848,6 +3848,302 @@ paths:
               schema: { $ref: "#/components/schemas/SandboxProcessStatus" }
         "404": { description: No such process on this instance }
 
+  /v1/sandboxes/{sandboxId}/ports:
+    get:
+      tags: [Sandboxes]
+      summary: List a sandbox instance's exposed ports
+      description: "A scoped key or role session needs `sandboxes:read` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: reservationKey,
+            in: query,
+            required: true,
+            schema: { type: string },
+          }
+      responses:
+        "200":
+          description: Exposed ports
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ports:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        port: { type: integer }
+                        public: { type: boolean }
+                        path: { type: string }
+                        createdAt: { type: integer }
+        "404": { description: No live instance for this reservation }
+
+  /v1/sandboxes/{sandboxId}/ports/{port}:
+    put:
+      tags: [Sandboxes]
+      summary: Expose a port of a sandbox instance
+      description: "Makes `port` reachable at `/v1/ports/{routeId}/{port}/`. Private by default: each request needs a port token in `X-Broods-Port-Token`, and gets 401 without a valid one. `public: true` opens it to anyone with the URL. A request to a suspended instance resumes it first. Answers 201 when newly exposed, 200 when it already was. Up to 20 ports per instance. A scoped key or role session needs `sandboxes:write` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: port,
+            in: path,
+            required: true,
+            schema: { type: integer, minimum: 1, maximum: 65535 },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey]
+              properties:
+                reservationKey: { type: string }
+                public: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Already exposed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  port: { type: integer }
+                  public: { type: boolean }
+                  path:
+                    {
+                      type: string,
+                      description: "Where the port answers, e.g. `/v1/ports/{routeId}/8000/`",
+                    }
+                  createdAt: { type: integer }
+        "201":
+          description: Exposed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  port: { type: integer }
+                  public: { type: boolean }
+                  path:
+                    {
+                      type: string,
+                      description: "Where the port answers, e.g. `/v1/ports/{routeId}/8000/`",
+                    }
+                  createdAt: { type: integer }
+        "404": { description: No live instance for this reservation }
+        "409": { description: The instance already exposes 20 ports }
+    delete:
+      tags: [Sandboxes]
+      summary: Unexpose a port
+      description: "Closes the port and deletes every token for it. A scoped key or role session needs `sandboxes:write` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: port,
+            in: path,
+            required: true,
+            schema: { type: integer, minimum: 1, maximum: 65535 },
+          }
+        - {
+            name: reservationKey,
+            in: query,
+            required: true,
+            schema: { type: string },
+          }
+      responses:
+        "200": { description: Closed }
+        "404": { description: The port is not exposed }
+
+  /v1/sandboxes/{sandboxId}/ports/{port}/tokens:
+    post:
+      tags: [Sandboxes]
+      summary: Mint a port token
+      description: "A token that opens one exposed port, sent in the `X-Broods-Port-Token` header. The token is answered once and never stored: only its session is, so revoking or expiring it refuses every later request. Lasts `ttlSeconds`, a day by default and a year at most. Up to 100 live tokens per port. A scoped key or role session needs `sandboxes:write` on the sandbox."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: port,
+            in: path,
+            required: true,
+            schema: { type: integer, minimum: 1, maximum: 65535 },
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationKey]
+              properties:
+                reservationKey: { type: string }
+                ttlSeconds:
+                  {
+                    type: integer,
+                    minimum: 1,
+                    maximum: 31536000,
+                    default: 86400,
+                  }
+                name: { type: string }
+      responses:
+        "201":
+          description: Minted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokenId: { type: string }
+                  name: { type: string }
+                  port: { type: integer }
+                  expiresAt: { type: integer }
+                  createdAt: { type: integer }
+                  token: { type: string, description: "Shown only here" }
+                  header: { type: string, enum: [x-broods-port-token] }
+                  path: { type: string }
+        "404": { description: The port is not exposed }
+        "409": { description: The port already has 100 live tokens }
+    get:
+      tags: [Sandboxes]
+      summary: List a port's live tokens
+      description: "Expired tokens are not listed; no token value is ever answered again."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: port,
+            in: path,
+            required: true,
+            schema: { type: integer, minimum: 1, maximum: 65535 },
+          }
+        - {
+            name: reservationKey,
+            in: query,
+            required: true,
+            schema: { type: string },
+          }
+      responses:
+        "200":
+          description: Live tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tokenId: { type: string }
+                        name: { type: string }
+                        port: { type: integer }
+                        expiresAt: { type: integer }
+                        createdAt: { type: integer }
+
+  /v1/sandboxes/{sandboxId}/ports/{port}/tokens/{tokenId}:
+    delete:
+      tags: [Sandboxes]
+      summary: Revoke a port token
+      description: "Every later request with the token answers 401."
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - {
+            name: sandboxId,
+            in: path,
+            required: true,
+            schema: { type: string },
+          }
+        - {
+            name: port,
+            in: path,
+            required: true,
+            schema: { type: integer, minimum: 1, maximum: 65535 },
+          }
+        - { name: tokenId, in: path, required: true, schema: { type: string } }
+        - {
+            name: reservationKey,
+            in: query,
+            required: true,
+            schema: { type: string },
+          }
+      responses:
+        "200": { description: Revoked }
+        "404": { description: No such token on this port }
+
+  /v1/ports/{routeId}/{port}/{path}:
+    parameters:
+      - { name: routeId, in: path, required: true, schema: { type: string } }
+      - { name: port, in: path, required: true, schema: { type: integer } }
+      - {
+          name: path,
+          in: path,
+          required: true,
+          schema: { type: string },
+          description: "The rest of the path, with the query, as the server in the sandbox sees it",
+        }
+      - {
+          name: X-Broods-Port-Token,
+          in: header,
+          required: false,
+          schema: { type: string },
+          description: "Required unless the port is public",
+        }
+    get:
+      tags: [Sandboxes]
+      summary: Reach an exposed port
+      description: "Any method goes to the server listening on `port` inside the instance, as plain HTTP. A private port answers 401 without a valid port token; a public one ignores it. A suspended instance is resumed first. The request body takes up to 96 KiB and the answer is buffered, up to the provider's output limit. No WebSocket. No account credential: the port token, or a public port, is the access."
+      security: []
+      responses:
+        "200":
+          {
+            description: "Whatever the server in the sandbox answers, with its status and headers",
+          }
+        "401":
+          {
+            description: The port is private and the token is missing,
+            forged,
+            expired or revoked,
+          }
+        "413": { description: The request body is over 96 KiB }
+        "502":
+          {
+            description: Nothing answers on the port,
+            or the sandbox has no curl,
+          }
+
   /v1/sandboxes/{sandboxId}/terminal:
     post:
       tags: [Sandboxes]

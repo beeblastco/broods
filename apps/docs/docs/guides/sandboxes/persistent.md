@@ -202,6 +202,39 @@ await account.killSandboxProcess(sandboxId, key, processId);
 - There is no time limit. A kill stops the process and everything it started; its exit code is then 143. Up to 64 run at once per instance.
 - Processes and their output live in `/tmp/broods-processes` on the instance. It needs a provider whose instance keeps processes between commands, so not `worker`.
 
+## Ports
+
+A server on a persistent instance is reachable through Broods once you expose its port. Ports are private: every request needs a port token, and a public port is opt-in.
+
+```ts
+await account.startSandboxProcess(
+  sandboxId,
+  key,
+  "python3 -m http.server 8000",
+);
+const { url } = await account.exposeSandboxPort(sandboxId, key, 8000);
+const { token } = await account.createSandboxPortToken(sandboxId, key, 8000, {
+  ttlSeconds: 3600,
+});
+await fetch(`${url}index.html`, { headers: { "X-Broods-Port-Token": token } });
+
+// Node only: the private port on http://127.0.0.1:<port>/, token renewed for you.
+const forward = await forwardSandboxPort(account, sandboxId, key, 8000);
+await forward.close();
+```
+
+| Interface | Ports                                                                                                                                                             |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API       | `PUT` and `DELETE /v1/sandboxes/{sandboxId}/ports/{port}`, `GET …/ports`, `POST` and `GET …/ports/{port}/tokens`, `DELETE …/tokens/{tokenId}`                     |
+| SDK       | `exposeSandboxPort`, `listSandboxPorts`, `unexposeSandboxPort`, `createSandboxPortToken`, `listSandboxPortTokens`, `revokeSandboxPortToken`, `forwardSandboxPort` |
+| MCP       | the `sandbox-action` tool's `port-expose`, `port-list`, `port-unexpose`, `port-token-create`, `port-token-list` and `port-token-revoke` actions                   |
+
+- The port answers at `/v1/ports/{routeId}/{port}/` on your Broods URL. Without a valid token in `X-Broods-Port-Token` a private port answers 401. `exposeSandboxPort(..., { public: true })` opens it to anyone with the URL.
+- A token opens one port of one instance. It lasts a day unless `ttlSeconds` says otherwise, a year at most. Broods keeps only its session, never the token, so it is shown once. Revoking it, or unexposing the port, refuses every later request at once.
+- A request to a suspended instance resumes it before it is answered, so an idle preview costs nothing until someone opens it.
+- Requests are plain HTTP and run through the instance's shell with `curl`, so the image needs `curl`. A request body takes up to 96 KiB and the answer is held whole, up to the provider's output limit; no WebSocket and no streaming yet.
+- The route ends when the instance does: a new reservation gets a new route and needs its ports exposed again.
+
 ## Terminals
 
 `bash` with `pty: true` gives the agent a real terminal for programs that need one. It works on every provider. See [What the model sees](index.md#what-the-model-sees).

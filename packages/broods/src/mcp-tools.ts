@@ -609,7 +609,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "sandbox-action",
     {
       description:
-        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. stop drops memory and processes but keeps the disk, start boots it again (daytona, vercel). fork copies it into a new reservation, forkKey optional (sandbox, daytona). reset-timeout restarts its idle countdown. apply-network puts the config's current network on it (daytona, vercel). upload writes content (text, or base64 with encoding base64) to an absolute path, up to 32 MiB; download answers that file as text, or base64 when it is not UTF-8. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes). process-start runs `code` detached with stdin open and no time limit (env, cwd optional) and answers processId. process-read answers state, exitCode and output from a byte cursor (default 0) with the cursor to read on from. process-stdin appends content to its stdin, close: true ends it. process-kill stops it and everything it started.",
+        "Act on one persistent sandbox reservation. exec runs bash `code` on it (non-zero exit is ok:false). refresh asks the provider for its state. suspend and resume keep its state. stop drops memory and processes but keeps the disk, start boots it again (daytona, vercel). fork copies it into a new reservation, forkKey optional (sandbox, daytona). reset-timeout restarts its idle countdown. apply-network puts the config's current network on it (daytona, vercel). upload writes content (text, or base64 with encoding base64) to an absolute path, up to 32 MiB; download answers that file as text, or base64 when it is not UTF-8. terminate drops it: only for a sandbox you created. open-terminal mints a short-lived PTY ticket. snapshot needs name and makes an image its provider's sandboxes can pin (lambda builds for a few minutes). process-start runs `code` detached with stdin open and no time limit (env, cwd optional) and answers processId. process-read answers state, exitCode and output from a byte cursor (default 0) with the cursor to read on from. process-stdin appends content to its stdin, close: true ends it. process-kill stops it and everything it started. port-expose makes `port` reachable at the answered url, private unless public: true; port-list lists them; port-unexpose closes one and revokes its tokens. port-token-create mints a token for an exposed port (ttlSeconds, default a day), sent as the X-Broods-Port-Token header; port-token-list lists live ones; port-token-revoke with tokenId refuses new requests with it.",
       inputSchema: {
         action: z.enum([
           "exec",
@@ -630,11 +630,21 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
           "process-read",
           "process-stdin",
           "process-kill",
+          "port-expose",
+          "port-list",
+          "port-unexpose",
+          "port-token-create",
+          "port-token-list",
+          "port-token-revoke",
         ]),
         ...LIFECYCLE_FIELDS,
         name: z.string().min(1).optional(),
         code: z.string().min(1).max(20_000).optional(),
         processId: z.string().min(1).optional(),
+        port: z.number().int().min(1).max(65_535).optional(),
+        public: z.boolean().optional(),
+        ttlSeconds: z.number().int().min(1).optional(),
+        tokenId: z.string().min(1).optional(),
         cursor: z.number().int().min(0).optional(),
         close: z.boolean().optional(),
         env: z.record(z.string(), z.string()).optional(),
@@ -658,6 +668,12 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
       ...process
     }): Promise<CallToolResult> =>
       await attempt(async (): Promise<unknown> => {
+        if (action.startsWith("port-"))
+          return await sandboxPortAction(client, action, {
+            ...process,
+            sandboxId: sandboxId,
+            reservationKey: reservationKey,
+          });
         if (action.startsWith("process-"))
           return await sandboxProcessAction(client, action, {
             ...process,
@@ -1790,6 +1806,52 @@ async function repoAction(
           : {}),
       });
   }
+}
+
+async function sandboxPortAction(
+  client: BroodsAccountClient,
+  action: string,
+  input: {
+    sandboxId: string;
+    reservationKey: string;
+    port?: number;
+    public?: boolean;
+    ttlSeconds?: number;
+    tokenId?: string;
+  },
+): Promise<unknown> {
+  const { sandboxId, reservationKey, port } = input;
+  if (action === "port-list")
+    return await client.listSandboxPorts(sandboxId, reservationKey);
+  if (port === undefined) throw new Error(`${action} needs port`);
+  if (action === "port-expose")
+    return await client.exposeSandboxPort(sandboxId, reservationKey, port, {
+      public: input.public === true,
+    });
+  if (action === "port-unexpose") {
+    await client.unexposeSandboxPort(sandboxId, reservationKey, port);
+
+    return { port: port, exposed: false };
+  }
+  if (action === "port-token-create")
+    return await client.createSandboxPortToken(
+      sandboxId,
+      reservationKey,
+      port,
+      input.ttlSeconds ? { ttlSeconds: input.ttlSeconds } : {},
+    );
+  if (action === "port-token-list")
+    return await client.listSandboxPortTokens(sandboxId, reservationKey, port);
+  if (!input.tokenId) throw new Error("port-token-revoke needs tokenId");
+
+  return {
+    revoked: await client.revokeSandboxPortToken(
+      sandboxId,
+      reservationKey,
+      port,
+      input.tokenId,
+    ),
+  };
 }
 
 async function sandboxProcessAction(
