@@ -235,7 +235,7 @@ describe("MCP connections", () => {
     expect(response.status).toBe(401);
   });
 
-  it("lets an admin stage ticket sign its stage's server in, and a member's only read it", async () => {
+  it("lets an admin stage ticket sign its stage's server in, and any member's only read it", async () => {
     const send = (method: string, token: string): Promise<Response> =>
       handleMcpConnectionRequest(
         request(method, "/v1/mcp-connections/server_1", "", token),
@@ -245,7 +245,8 @@ describe("MCP connections", () => {
     expect((await send("POST", "ticket")).status).toBe(403);
     expect((await send("DELETE", "ticket")).status).toBe(403);
     expect((await send("GET", "ticket")).status).toBe(200);
-    expect((await send("POST", "ticket-read")).status).toBe(404);
+    expect((await send("POST", "ticket-read")).status).toBe(403);
+    expect((await send("GET", "ticket-read")).status).toBe(200);
   });
 
   it("answers a malformed escape in the server id as not found", async () => {
