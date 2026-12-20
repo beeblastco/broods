@@ -696,10 +696,12 @@ private def prepareWorkspaceMount (cfg request : Json) (acquired : Acquired) (wo
   if !acquired.first || !truthy (field request "namespace") then
     refreshMountToken cfg request acquired.id acquired.endpoint
     return
-  let key ← effect "sandboxReservationKey" [request]
-  if truthy key then
-    let _ ← effect "markMountTokenFresh" [key]
-  match ← attemptM (assertWorkspaceMounted cfg acquired.id acquired.endpoint workDir) with
+  let mounted : M Unit := do
+    assertWorkspaceMounted cfg acquired.id acquired.endpoint workDir
+    if truthy acquired.creationSub then
+      if !(← pushMountToken cfg request acquired.id acquired.endpoint) then
+        fail "MicroVM workspace mount did not take its own token"
+  match ← attemptM mounted with
   | .ok _ => pure ()
   | .error error =>
     if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
@@ -707,9 +709,11 @@ private def prepareWorkspaceMount (cfg request : Json) (acquired : Acquired) (wo
     if truthy acquired.creationSub then
       let _ ← effect "revokeSandboxTokens" [field request "namespace", acquired.creationSub]
     raise error
+  let key ← effect "sandboxReservationKey" [request]
+  if truthy key then
+    let _ ← effect "markMountTokenFresh" [key]
   if truthy acquired.creationSub then
-    if ← pushMountToken cfg request acquired.id acquired.endpoint then
-      let _ ← effect "revokeSandboxTokens" [field request "namespace", acquired.creationSub]
+    let _ ← effect "revokeSandboxTokens" [field request "namespace", acquired.creationSub]
 
 /-! ## Creating VMs -/
 

@@ -2773,6 +2773,41 @@ describe("createSandboxExecutor", () => {
     expect(revokeSpy.mock.calls).toEqual([[ns, boot!]]);
   });
 
+  it("releases a new reserved MicroVM whose mount refuses its own token, revoking the boot one", async () => {
+    const ns = microvmNamespace();
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const answer = microvmFetchMock.getMockImplementation()!;
+    microvmFetchMock.mockImplementation(
+      async (url: string, init?: RequestInit & { body?: string }) =>
+        url.endsWith("/workspace/token")
+          ? new Response("no", { status: 500 })
+          : await answer(url, init),
+    );
+
+    try {
+      await expect(
+        createSandboxExecutor({ provider: "lambda", persistent: true }).run({
+          code: "echo ok",
+          namespace: ns,
+          workspaceRoot: "/mnt/workspaces",
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        }),
+      ).rejects.toThrow("did not take its own token");
+    } finally {
+      microvmFetchMock.mockImplementation(answer);
+    }
+
+    const boot = mountTargetSpy.mock.calls[0]?.[3];
+    expect(storedSandboxExternalId).toBeNull();
+    expect(revokeSpy.mock.calls.map((call) => call[1])).toEqual([
+      "microvm-1",
+      boot!,
+    ]);
+  });
+
   it("launches a detached background job in the persistent MicroVM and returns a jobId", async () => {
     const ns = microvmNamespace();
     storedSandboxExternalId = "microvm-1";

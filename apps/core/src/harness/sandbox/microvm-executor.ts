@@ -1527,13 +1527,22 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
 
       return;
     }
-    this.#markMountTokenFresh(request);
     try {
       await this.#assertWorkspaceMounted(
         acquired.microvmId,
         acquired.endpoint,
         workDir,
       );
+      // Later tokens name the VM, which release revokes; the boot token is swapped for one now.
+      if (
+        acquired.creationSub &&
+        !(await this.#pushMountToken(
+          request,
+          acquired.microvmId,
+          acquired.endpoint,
+        ))
+      )
+        throw new Error("MicroVM workspace mount did not take its own token");
     } catch (error) {
       // Release it, or every later call reuses a VM writing to local disk.
       await this.release(request).catch(() => {});
@@ -1541,15 +1550,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         await revokeSandboxTokens(request.namespace, acquired.creationSub);
       throw error;
     }
-    // Later tokens name the VM, which release revokes; the boot token is swapped for one now.
-    if (
-      acquired.creationSub &&
-      (await this.#pushMountToken(
-        request,
-        acquired.microvmId,
-        acquired.endpoint,
-      ))
-    )
+    this.#markMountTokenFresh(request);
+    if (acquired.creationSub)
       await revokeSandboxTokens(request.namespace, acquired.creationSub);
   }
 
