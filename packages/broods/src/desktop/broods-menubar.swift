@@ -89,6 +89,7 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let headerView = HeaderView()
   let pause = NSMenuItem(title: "", action: #selector(togglePause), keyEquivalent: "")
   let screen = NSMenuItem(title: "Screen control", action: #selector(toggleScreen), keyEquivalent: "")
+  let noSleep = NSMenuItem(title: "No sleep", action: #selector(toggleNoSleep), keyEquivalent: "")
   let privacy = NSMenuItem(title: "Open Privacy Settings…", action: #selector(openPrivacy), keyEquivalent: "")
   var privacyURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
   var service: Process?
@@ -117,10 +118,16 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
     pause.target = self
     menu.addItem(pause)
 
+    let config = readConfig()
     screen.target = self
     screen.image = symbol("display")
-    screen.state = readConfig()?["computer"] as? Bool == true ? .on : .off
+    screen.state = config?["computer"] as? Bool == true ? .on : .off
     menu.addItem(screen)
+
+    noSleep.target = self
+    noSleep.image = symbol("cup.and.saucer")
+    noSleep.state = config?["noSleep"] as? Bool == true ? .on : .off
+    menu.addItem(noSleep)
 
     privacy.target = self
     privacy.image = symbol("lock.shield")
@@ -266,19 +273,36 @@ final class Broods: NSObject, NSApplicationDelegate, NSMenuDelegate {
     refresh()
   }
 
+  @objc func toggleNoSleep() {
+    guard let on = flipConfig("noSleep") else { return }
+    noSleep.state = on ? .on : .off
+    restartService()
+  }
+
   @objc func toggleScreen() {
-    guard var config = readConfig() else { return }
-    let on = config["computer"] as? Bool != true
-    config["computer"] = on
-    guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys]),
-          (try? data.write(to: configURL, options: .atomic)) != nil
-    else { return }
-    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+    guard let on = flipConfig("computer") else { return }
     screen.state = on ? .on : .off
     if on {
       let asked = configURL.deletingLastPathComponent().appendingPathComponent("screen-asked")
       try? FileManager.default.removeItem(at: asked)
     }
+    restartService()
+  }
+
+  // Flips a true/false setting in service.json. Nil when the write failed.
+  func flipConfig(_ key: String) -> Bool? {
+    guard var config = readConfig() else { return nil }
+    let on = config[key] as? Bool != true
+    config[key] = on
+    guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys]),
+          (try? data.write(to: configURL, options: .atomic)) != nil
+    else { return nil }
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+    return on
+  }
+
+  // The service reads service.json only at start.
+  func restartService() {
     if service?.isRunning == true {
       restarting = true
       service?.terminate()

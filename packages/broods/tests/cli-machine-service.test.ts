@@ -25,6 +25,7 @@ import {
   shellSandboxProfile,
   sleepSudoersRule,
   stableBinary,
+  staysAwake,
   watchScreenGrants,
 } from "../src/cli/machine-service.ts";
 import {
@@ -154,6 +155,15 @@ test("lid-close sleep follows the charger", (): void => {
   ).toBe(false);
 });
 
+test("agents hold the Mac awake while a command runs and 15 minutes after", (): void => {
+  const minute = 60_000;
+  const at = (quiet: number, running = 0): boolean =>
+    staysAwake({ lastWork: 0, now: quiet * minute, running: running });
+  expect(at(14)).toBe(true);
+  expect(at(15)).toBe(false);
+  expect(at(60, 1)).toBe(true);
+});
+
 test("the sleep rule refuses a user name that could add to it", (): void => {
   expect(sleepSudoersRule("ada")).toContain("ada ALL=(root) NOPASSWD: ");
   expect((): string => sleepSudoersRule("ada ALL=(ALL) ALL\nx")).toThrow();
@@ -247,6 +257,41 @@ test("a service daemon keeps its instance, audits each command and can refuse ba
     "disconnected",
   ]);
   expect(audit[1]).toMatchObject({ detail: "echo never-runs", exitCode: null });
+});
+
+test("a command that cannot start still answers the agent and ends in the audit", async (): Promise<void> => {
+  const core = startFakeCore((frame): MachineCoreFrame | null =>
+    frame.type === "hello"
+      ? {
+          type: "exec",
+          id: "exec_1",
+          code: "true",
+          env: { BAD: "a\u0000b" },
+          timeoutSeconds: 5,
+          outputLimitBytes: 1024,
+        }
+      : null,
+  );
+  servers.push(core.server);
+  const audit: MachineAuditEntry[] = [];
+
+  await expect(
+    runMachineDaemon({
+      audit: (entry): void => {
+        audit.push(entry);
+      },
+      credential: async (): Promise<string> => "key",
+      baseUrl: core.url,
+      cwd: process.cwd(),
+      instance: "kept-instance",
+      log: (): void => {},
+      sandbox: "my-mac",
+      signal: new AbortController().signal,
+    }),
+  ).rejects.toThrow("Replaced by a newer connection");
+
+  expect(core.received[1]).toMatchObject({ type: "result", exitCode: null });
+  expect(audit.map((entry): string => entry.kind)).toContain("exit");
 });
 
 test("a daemon reports why computer use is unavailable in its hello frame", async (): Promise<void> => {
