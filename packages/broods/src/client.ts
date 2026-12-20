@@ -636,6 +636,7 @@ function directRunBody(
   idempotencyKey?: string;
   system?: AgentRunOverrides["system"];
   model?: AgentRunOverrides["model"];
+  tools?: AgentRunOverrides["tools"];
 } {
   const eventId = input.eventId ?? `${prefix}-${crypto.randomUUID()}`;
 
@@ -650,6 +651,7 @@ function directRunBody(
       : {}),
     ...(input.system !== undefined ? { system: input.system } : {}),
     ...(input.model !== undefined ? { model: input.model } : {}),
+    ...(input.tools !== undefined ? { tools: input.tools } : {}),
   };
 }
 

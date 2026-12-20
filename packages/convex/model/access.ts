@@ -3,15 +3,24 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { Infer } from "convex/values";
+import { apiActionForRequest, type ApiResourceType } from "./apiAuthorization";
 import { ClientError } from "./clientError";
 import { getOrgMembership, orgIdOf, type OrgRole } from "./ownership/org";
 import {
+  API_POLICY_ACTIONS,
   DASHBOARD_POLICY_ACTIONS,
+  type rolePrincipalValidator,
   type DashboardPolicyAction,
+  type PolicyCondition,
   type PolicyDocument,
   type PolicyEffect,
   type PolicyRule,
 } from "./policyDocument";
+
+// What has no policy action (deploys, keys, roles, projects) stays with owners and admins.
+export const ADMIN_ONLY_REFUSAL =
+  "Only an org owner or admin can do this from the CLI or MCP. Ask one, or use the dashboard.";
 
 type Ctx = QueryCtx | MutationCtx;
 
@@ -39,6 +48,76 @@ export function policiesAllow(
   scope: DashboardScope = {},
 ): boolean {
   return ruleVerdict(policies, action, scope) === "allow";
+}
+
+// A member passes only where the role allows all it can reach. Without a resolved `scope`,
+// only org-wide, unconditional allows count; a deny that may touch the request refuses.
+export function memberGrants(
+  policies: readonly ScopedPolicy[],
+  action: string,
+  scope: DashboardScope | null,
+  resource: { id?: string },
+): boolean {
+  let allowed = false;
+  for (const policy of policies) {
+    if (policy.document.mode !== "enforce") continue;
+    for (const rule of policy.document.rules) {
+      if (!rule.actions.includes(action)) continue;
+      if (rule.effect === "deny") {
+        if (denyReaches(policy, rule, scope, resource)) return false;
+      } else if (allowCovers(policy, rule, scope, resource)) {
+        allowed = true;
+      }
+    }
+  }
+
+  return allowed;
+}
+
+// A below-admin `bcli_` login's config-plane request, judged by its role's live policies.
+export function memberDenial(
+  policies: readonly ScopedPolicy[],
+  method: string,
+  resource: { type: ApiResourceType; id?: string },
+  scope: DashboardScope | null = null,
+): string | null {
+  const action = apiActionForRequest(method, resource.type);
+
+  return memberGrants(policies, action, scope, resource)
+    ? null
+    : `Your role does not allow ${action}`;
+}
+
+// One document `authorize` can judge, pinned to `scope`: every deny holds everywhere, and an
+// allow counts when org-wide and unconditional, or when it holds in `scope`.
+export function memberRolePrincipal(
+  accountId: Id<"accounts">,
+  roleId: string,
+  policies: readonly ScopedPolicy[],
+  scope: DashboardScope | null,
+): Infer<typeof rolePrincipalValidator> {
+  const rules = policies
+    .filter((policy) => policy.document.mode === "enforce")
+    .flatMap((policy) =>
+      policy.document.rules.filter(
+        (rule) =>
+          rule.effect === "deny" ||
+          (!policy.projectId &&
+            !policy.stageId &&
+            (rule.conditions ?? []).length === 0) ||
+          (scope !== null &&
+            scopeHolds(policy, scope) &&
+            ruleApplies(rule, scope)),
+      ),
+    );
+
+  return {
+    accountId: accountId,
+    roleId: roleId,
+    policy: { version: 1, mode: "enforce", rules: rules },
+    ...(scope?.projectId ? { projectId: scope.projectId } : {}),
+    ...(scope?.stageId ? { stageId: scope.stageId } : {}),
+  };
 }
 
 export function dashboardPermissions(
@@ -110,10 +189,10 @@ export async function assertGrantsWithinReach(
     ...access.policies,
   ])) {
     const held = new Set([
-      ...dashboardPermissions(access, scope),
-      ...dashboardPermissions({ tier: "member", policies: before }, scope),
+      ...grantableHeld(access, scope),
+      ...grantableHeld({ tier: "member", policies: before }, scope),
     ]);
-    const beyond = dashboardPermissions(
+    const beyond = grantableHeld(
       { tier: "member", policies: policies },
       scope,
     ).filter((permission) => !held.has(permission));
@@ -238,6 +317,71 @@ function ruleVerdict(
   }
 
   return verdict;
+}
+
+function allowCovers(
+  policy: ScopedPolicy,
+  rule: PolicyRule,
+  scope: DashboardScope | null,
+  resource: { id?: string },
+): boolean {
+  const ids = rule.resources?.resourceIds;
+  const coversResource =
+    ids === undefined ||
+    ids.includes("*") ||
+    (resource.id !== undefined && ids.includes(resource.id));
+  if (!coversResource) return false;
+  if (scope === null) {
+    return (
+      !policy.projectId &&
+      !policy.stageId &&
+      (rule.conditions ?? []).length === 0
+    );
+  }
+
+  return scopeHolds(policy, scope) && ruleApplies(rule, scope);
+}
+
+function denyReaches(
+  policy: ScopedPolicy,
+  rule: PolicyRule,
+  scope: DashboardScope | null,
+  resource: { id?: string },
+): boolean {
+  if (scope === null) return true;
+  if (!scopeHolds(policy, scope)) return false;
+  // A condition on anything but the project or stage has no value here, so it reaches.
+  const conditions = rule.conditions ?? [];
+  if (conditions.length > 0) {
+    return !conditions.every(isScopeCondition) || ruleApplies(rule, scope);
+  }
+  const ids = rule.resources?.resourceIds;
+
+  return (
+    ids === undefined ||
+    ids.includes("*") ||
+    resource.id === undefined ||
+    ids.includes(resource.id)
+  );
+}
+
+// The CLI and /mcp honor a member's API actions: granting one needs it held, as a dashboard one.
+function grantableHeld(access: MemberAccess, scope: DashboardScope): string[] {
+  return [
+    ...dashboardPermissions(access, scope),
+    ...API_POLICY_ACTIONS.filter(
+      (action) =>
+        access.tier !== "member" ||
+        policiesAllow(access.policies, action, scope),
+    ),
+  ];
+}
+
+function isScopeCondition(condition: PolicyCondition): boolean {
+  return (
+    condition.operator === "equals" &&
+    (condition.attribute === "project.id" || condition.attribute === "stage.id")
+  );
 }
 
 function scopeHolds(policy: DashboardScope, scope: DashboardScope): boolean {

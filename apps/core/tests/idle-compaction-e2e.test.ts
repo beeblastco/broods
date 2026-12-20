@@ -288,6 +288,7 @@ describe("idle compaction end-to-end", () => {
     await turn("turn-override", "Remember me", agentConfig, {
       hooks: {
         hasHooksFor: (event): boolean => event === "agent.started",
+        setStartedBy: (): void => {},
         runMutation: async () => ({
           messages: [{ role: "user", content: "replacement" }],
         }),

@@ -49,7 +49,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/app/components/ui/select";
-import { Tabs, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/app/components/ui/tabs";
 import { useHydrated } from "@/app/hooks/useHydrated";
 import {
   applyCanvasDrop,
@@ -689,6 +694,28 @@ export function UiGallery(): React.JSX.Element {
           <span data-press-tab>{pressTab}</span>, level{" "}
           <span data-press-level>{pressLevel}</span>
         </p>
+      </section>
+
+      <section data-fixture="tab-panels" className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Tab panels that scroll</h2>
+        <Tabs defaultValue={PRESS_TABS[0]} className="h-24">
+          <TabsList variant="line">
+            {PRESS_TABS.map((tab) => (
+              <TabsTrigger key={tab} value={tab}>
+                {tab}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {PRESS_TABS.map((tab) => (
+            <TabsContent
+              key={tab}
+              value={tab}
+              className="fade-block overflow-y-auto text-sm"
+            >
+              {tab} panel
+            </TabsContent>
+          ))}
+        </Tabs>
       </section>
 
       <section data-fixture="detail-split" className="flex flex-col gap-2">

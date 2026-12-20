@@ -478,6 +478,27 @@ test("access:write may not reach past its ceiling by switching a policy to enfor
     "access:write",
   ]);
 
+  // The CLI and /mcp honor API actions, so the member may not hand themselves one either.
+  await expect(
+    t.mutation(api.access.addRule, {
+      policyId: accessPolicy,
+      permission: "runs:write",
+      scope: {},
+    }),
+  ).rejects.toThrow(/runs:write, which you do not hold/);
+  currentAuthId = "auth_owner";
+  await t.mutation(api.access.addRule, {
+    policyId: masked,
+    permission: "runs:write",
+    scope: {},
+  });
+  currentAuthId = "auth_member";
+  await t.mutation(api.access.addRule, {
+    policyId: accessPolicy,
+    permission: "runs:write",
+    scope: {},
+  });
+
   // Narrowing stays open: a rename, dropping an allow, back to audit.
   await t.mutation(api.access.updatePolicy, {
     policyId: audit,

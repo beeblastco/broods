@@ -4,7 +4,7 @@
       "handleAsyncWorkerRequest": "7f8b20a02856005b"
     },
     "apps/core/src/harness/subagents.ts": {
-      "SubagentCoordinator.recordOutcome": "7c211928098b912c"
+      "SubagentCoordinator.recordOutcome": "cb55d5898e982f39"
     },
     "apps/core/src/harness/continuation.ts": {
       "runAgentLoopUntilSubagentsIdle": "3c3b220ade82471c"
@@ -60,8 +60,8 @@
     "packages/convex/runtimeIngress.ts": {
       "TERMINAL_STATUSES": "38500a684bf76c53",
       "applySteering": "b0549cb62b9991b8",
-      "claimSteering": "7117241d181d0045",
-      "promoteQueuedGroup": "a4e9fe7786577337",
+      "claimSteering": "9ebb4187705c8490",
+      "promoteQueuedGroup": "976077cf485d7f8a",
       "settleAppliedEnvelopes": "499a3b42677771bf",
       "expireQueuedEnvelopes": "9fcfa7acaa0bf0b5",
       "expireStaleOwner": "7fbf1f799a9db5f2",
@@ -89,7 +89,7 @@
       "run": "a9d84124cd5b5072"
     },
     "packages/convex/agent/deployments.ts": {
-      "mintStageSessionTicket": "6f852c84e177a2ff"
+      "mintStageSessionTicket": "5f99c099aedf26dd"
     },
     "packages/convex/model/stageSessionTicket.ts": {
       "openStageSessionTicket": "22654b2ef8962c9e"
@@ -110,7 +110,7 @@
       "snapshotResource": "b0dd40b1a87b6ddd"
     },
     "packages/convex/model/cliSyncManifest.ts": {
-      "resourcesForStage": "af0734711e05bf83"
+      "resourcesForStage": "55199bfddc424b2d"
     },
     "packages/convex/aws/skills.ts": {
       "unheld": "859948a54c97799a"
@@ -127,8 +127,8 @@
   },
   "SyncCron": {
     "packages/convex/cli/httpRoutes.ts": {
-      "desiredCrons": "5b59145810b21d5d",
-      "syncCrons": "83d83c13459fa0af"
+      "desiredCrons": "10a5428bb78ae063",
+      "syncCrons": "c2ac630b387db303"
     },
     "packages/convex/model/agentSync.ts": {
       "deleteAgentRow": "6067f5e49d72d132"
@@ -150,18 +150,18 @@
   },
   "LentObservability": {
     "packages/convex/cli/projects.ts": {
-      "listOrCreate": "64d5b4ccff01c66b"
+      "listOrCreate": "0567bd0fb7cce260"
     },
     "packages/convex/cli/stages.ts": {
-      "mintObservabilityByLogin": "5540f23ba1c62d0f"
+      "mintObservabilityByLogin": "3aef87fd2b7ee316"
     },
     "packages/convex/config/routes/shared.ts": {
       "observedLoginRefusal": "6f42af687cf5a249"
     },
     "packages/convex/cli/auth.ts": {
       "conversationObserved": "df40dbc1c695f914",
-      "resolveAccountLogin": "81ae8bcc17500297",
-      "resolveActiveCliToken": "bd3acc88c1e71b3d",
+      "resolveAccountLogin": "081f5aa761132daa",
+      "resolveActiveCliToken": "f84286ded4050168",
       "pruneExpiredTokens": "dea9f8aff4830f05"
     },
     "packages/convex/model/observabilityTicket.ts": {
@@ -171,13 +171,13 @@
       "observabilityTicketScope": "3eac80fc162f9f97"
     },
     "packages/convex/config/http.ts": {
-      "handleConfigRequest": "cf45c3df572dae75"
+      "handleConfigRequest": "eb6051543b50405b"
     },
     "apps/core/src/shared/auth.ts": {
       "resolveBearerAuth": "511e000d58faf2cc"
     },
     "packages/convex/agentDock.ts": {
-      "session": "b9d6dcbabf0cb7a8"
+      "session": "d602a4fd1e98b392"
     }
   }
 }

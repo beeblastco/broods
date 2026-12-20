@@ -18,6 +18,8 @@ interface HarnessStreamCall {
 
 interface HarnessTurnOptions {
   appended?: unknown[];
+  startedBy?: unknown[];
+  steeredBy?: unknown[];
   appendIngressEvents?: (events: unknown) => Promise<[]>;
   messages?: ModelMessage[];
 }
@@ -82,6 +84,36 @@ it.each(["claude-code", "codex"] as const)(
     ]);
   },
 );
+
+it("asks the run who drives it after a steer, before or during a turn", async () => {
+  const sender = [{ kind: "user", id: "U2", channel: "slack" }];
+  let queued = true;
+  const startedBy: unknown[] = [];
+  const steeredBy: unknown[] = [];
+  await runHarnessTurn(
+    "claude-code",
+    async (): Promise<unknown> => {
+      if (!queued) return null;
+      queued = false;
+
+      return {
+        events: [{ role: "user", content: "focus" }],
+        contributingEventIds: ["steer-1"],
+        appliedMode: "steer",
+        principalChain: sender,
+      };
+    },
+    { startedBy: startedBy, steeredBy: steeredBy },
+  );
+  expect(steeredBy).toStrictEqual([sender]);
+  expect(startedBy).toStrictEqual([sender]);
+
+  queued = true;
+  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+
+  expect(steeredBy).toStrictEqual([sender, sender]);
+  expect(startedBy).toStrictEqual([sender, sender]);
+});
 
 it("leaves steering queued for the next turn on an adapter that cannot take it", async () => {
   const applySteeringIngress = mock(async () => null);
@@ -216,12 +248,19 @@ async function runHarnessTurn(
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [{ sandbox: { provider: "lambda" } }],
         environmentText: () => "<environment>",
         persistModelMessages: async () => {},
         flushPendingStoredEvents: async () => {},
         applySteeringIngress: applySteeringIngress,
+        // Echoes the sender back, so a test sees hooks get what the session decided.
+        steeredBy: (steer: { principalChain?: unknown }): unknown => {
+          options.steeredBy?.push(steer.principalChain);
+
+          return steer.principalChain;
+        },
         appendIngressEvents: appendIngressEvents,
         loadHarnessSession: async () => null,
         loadHarnessSkills: async () => [],
@@ -241,6 +280,16 @@ async function runHarnessTurn(
         provider: { openai: { apiKey: "openai-key" } },
         model: { provider: "openai", modelId: "gpt-test" },
         harness: { type: type },
+      },
+      undefined,
+      {
+        hooks: {
+          hasHooksFor: (): boolean => false,
+          runMutation: async (): Promise<undefined> => undefined,
+          setStartedBy: (chain): void => {
+            options.startedBy?.push(chain);
+          },
+        },
       },
     ),
   ).rejects.toThrow("stop after the stream call");

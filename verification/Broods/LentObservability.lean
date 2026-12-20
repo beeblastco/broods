@@ -45,7 +45,8 @@ structure Ticket where
 
 structure State where
   now : Nat
-  /-- The signed-in user is still an owner or admin (`resolveActiveCliToken`). -/
+  /-- The signed-in user is still an owner or admin (`resolveActiveCliToken`). A lent login needs
+  it; a member's own login is never lent, so it is outside this model. -/
   member : Bool
   logins : List Login
   /-- `conversationObserved`: any login of this conversation has opened logs. -/

@@ -33,7 +33,13 @@ const keyLastUsedWrites = new Map<string, number>();
 
 export type AuthContext =
   | { kind: "admin" }
-  | { kind: "account"; account: AccountRecord; viaServiceToken?: boolean }
+  | {
+      kind: "account";
+      account: AccountRecord;
+      viaServiceToken?: boolean;
+      // The WorkOS user an MCP OAuth sign-in proved; absent for an account key.
+      signedInUserId?: string;
+    }
   | {
       kind: "deployment";
       account: AccountRecord;
@@ -62,6 +68,10 @@ export interface StageTicketScope {
   projectId: string;
   stageId: string;
   sandboxWrite: boolean;
+  // Reads the stage's runs and traces, but starts, answers and stops none.
+  readOnly: boolean;
+  // An owner or admin: may start and remove MCP server sign-ins.
+  admin: boolean;
   viewer?: TicketViewer;
   expiresAt: number;
 }
@@ -366,6 +376,8 @@ async function resolveStageSessionAuth(
       projectId: ticket.projectId,
       stageId: ticket.stageId,
       sandboxWrite: ticket.sandboxWrite === true,
+      readOnly: ticket.readOnly === true,
+      admin: ticket.admin === true,
       ...(ticket.viewer ? { viewer: ticket.viewer } : {}),
       expiresAt: ticket.expiresAt,
     },

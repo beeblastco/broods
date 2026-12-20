@@ -1,3 +1,4 @@
+import type { PrincipalLink } from "../../shared/domain/principal.ts";
 import type { ToolSet } from "ai";
 import {
   harnessToolNameProblem,
@@ -175,6 +176,8 @@ export async function createTools(
           ...(context.session.delivery
             ? { delivery: context.session.delivery }
             : {}),
+          startedBy: (): PrincipalLink[] | undefined =>
+            context.session?.startedBy,
           ...(context.onDetachedResult
             ? { onDetachedResult: context.onDetachedResult }
             : {}),
@@ -404,7 +407,31 @@ export async function createTools(
   }
 
   // Withhold last, so a channel's deny list also covers sandbox and MCP tools.
-  withholdTools(tools, agentConfig.denyTools, standIns, sandboxTools);
+  const limits = agentConfig.runTools;
+  withholdTools(
+    tools,
+    [...(agentConfig.denyTools ?? []), ...(limits?.denyTools ?? [])],
+    standIns,
+    sandboxTools,
+  );
+  if (limits?.activeTools) {
+    for (const name of Object.keys(tools))
+      if (!limits.activeTools.includes(name)) delete tools[name];
+  }
+  // A stand-in counts as each Broods tool it runs as; a provider-run tool cannot be gated at all.
+  const gated = (listed: readonly string[] = []): string[] =>
+    Object.keys(tools).filter((name): boolean =>
+      [name, ...(standIns.get(name)?.runsAs ?? [])].some((gate): boolean =>
+        listed.includes(gate),
+      ),
+    );
+  const approved = gated(limits?.needsApproval);
+  for (const name of [...approved, ...gated(limits?.requireHook)])
+    if (typeof tools[name]?.execute !== "function")
+      throw new Error(
+        `runTools: ${name} runs on the provider, no approval or hook can gate it`,
+      );
+  for (const name of approved) context.approvalRequirements?.set(name, true);
 
   return tools;
 }
@@ -624,9 +651,13 @@ async function registerMcpTools(
             !authorizationHeaderName(record.headers) &&
             MCP_AUTH_FAILURE_PATTERN.test(message)
           ) {
-            // Owner only: an account key started the run and its reply stays off channels.
+            // Owner only: an account key started the run (behind its MCP sign-in, if any)
+            // and its reply stays off channels.
             const session = context.session;
-            const requester = session?.principal?.chain?.[0];
+            const chain = session?.principal?.chain;
+            const signedIn =
+              chain?.[0]?.kind === "user" && chain[0].channel === "mcp";
+            const requester = chain?.[signedIn ? 1 : 0];
             tools[mcpToolName(record.name, "sign_in")] = mcpSignInTool(
               record,
               requester?.kind === "api" &&

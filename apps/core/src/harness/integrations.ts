@@ -65,7 +65,10 @@ import {
   type RunOverrides,
 } from "../shared/domain/agent-config.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
-import type { PrincipalLink } from "../shared/domain/principal.ts";
+import {
+  channelPrincipalChain,
+  type PrincipalLink,
+} from "../shared/domain/principal.ts";
 import {
   channelActorRoles,
   channelRecordMatchesWorkspace,
@@ -163,7 +166,13 @@ import {
   resolveS3ReadTarget,
   workspaceReadContext,
 } from "./sandbox/s3-mount.ts";
-import { channelPolicyIdentity, evaluateChannelInvoke } from "./policy.ts";
+import { RUN_TOOLS } from "@broods/convex/model/cronRules";
+import {
+  channelPolicyIdentity,
+  evaluateChannelInvoke,
+  isPolicyEnabled,
+  refusesInvocation,
+} from "./policy.ts";
 import type { ConversationIngressEvent, RunSchedule } from "./session.ts";
 import { WORKER_QUEUE_FULL } from "./worker-queue.ts";
 import {
@@ -185,6 +194,8 @@ const CHANNEL_CREDENTIAL_CANDIDATE_LIMIT = 25;
 const CHANNEL_AGENT_LIST_TTL_MS = 10_000;
 const CHANNEL_AGENT_LIST_RELOAD_AFTER_MS = 1_000;
 const CHANNEL_AGENT_LIST_CACHE_LIMIT = 256;
+export const READ_ONLY_SESSION_MESSAGE =
+  "This stage session can only read: your role does not allow runs:write";
 const RUN_PATH = "/v1/runs";
 const RUN_PATH_PREFIX = `${RUN_PATH}/`;
 const FILES_SUFFIX = "/files";
@@ -266,8 +277,10 @@ export interface DirectInboundEvent {
   };
   cronRun?: { cronId: string; runId: string };
   schedule?: RunSchedule;
-  // Absent on a rebuilt envelope: nothing is guessed.
+  // Stored on its envelope, so a queued or resumed run keeps it; nothing is guessed.
   principalChain?: PrincipalLink[];
+  // Hooks must not trust the chain, as when someone else steered the run that sent it.
+  startedByUnknown?: boolean;
   // The user token's credential: in memory only, never on an envelope, ledger row or log.
   userCredential?: string;
   // Settles open ask_questions prompts and resumes; it runs no turn of its own.
@@ -895,6 +908,15 @@ async function handleHttpRequest(
         ...(deployment?.user
           ? [{ kind: "user", id: deployment.user.userId } as const]
           : []),
+        ...(auth.kind === "account" && auth.signedInUserId
+          ? [
+              {
+                kind: "user",
+                id: auth.signedInUserId,
+                channel: "mcp",
+              } as const,
+            ]
+          : []),
         { kind: "api", keyKind: auth.kind } as const,
       ],
       ...(deployment?.user?.credential !== undefined
@@ -1251,6 +1273,7 @@ async function refuseChannelInvoke(
   identity: ChannelIdentity | undefined,
 ): Promise<string | null> {
   const decision = await evaluateChannelInvoke(agentConfig, {
+    trigger: "channel",
     accountId: account.accountId,
     agentId: agentId,
     channel: channelName,
@@ -1864,6 +1887,7 @@ async function processChannelMessage(
       const hooks = await createAgentHookDispatcher(
         event.accountId,
         event.agentConfig,
+        channelPrincipalChain(event.identity, event.channelName),
       );
       const mutation = await hooks.runMutation("channel.message.received", {
         channel: event.channelName,
@@ -2096,6 +2120,7 @@ export async function sendChannelReply(options: {
   channelName: string;
   source: Record<string, unknown>;
   text: string;
+  startedBy?: PrincipalLink[] | undefined;
 }): Promise<void> {
   const registry = createChannelRegistry(options.config);
   const adapter = registry.webhookChannels.find(
@@ -2110,6 +2135,7 @@ export async function sendChannelReply(options: {
   const hooks = await createAgentHookDispatcher(
     options.accountId,
     options.config,
+    options.startedBy,
   );
   const text = await applyMessageSendingHook(
     hooks,
@@ -2359,6 +2385,46 @@ async function parseDirectPayload(
     overrides,
     events,
   );
+  const runtimeConfig = toRuntimeAgentConfig(agent.config);
+  const scope =
+    deployment ??
+    (isPolicyEnabled(runtimeConfig)
+      ? await context.deploymentLoader(account.accountId, agent.agentId)
+      : null);
+  const decision = await evaluateChannelInvoke(runtimeConfig, {
+    accountId: account.accountId,
+    agentId: agent.agentId,
+    project: scope?.projectSlug,
+    stage: scope?.stageSlug,
+    endpointId: scope?.endpointId,
+    trigger: "direct",
+    delivery: "direct",
+    conversationKey: conversation.conversationKey,
+    override: {
+      model: overrides?.model,
+      tools: overrides?.tools,
+      hasModel: !!overrides?.model,
+      hasTools: !!overrides?.tools,
+      hasSystem:
+        !!overrides?.system ||
+        events.some((event): boolean => event.role === "system"),
+    },
+  });
+  if (
+    refusesInvocation(
+      decision,
+      !!(
+        overrides?.model?.provider ||
+        overrides?.model?.modelId ||
+        overrides?.tools
+      ),
+    )
+  ) {
+    throw new DirectForbiddenError(
+      "Invocation was refused by an agent policy",
+      { code: "invocation_denied" },
+    );
+  }
   assertOneDirectPayloadShape(continuation, {
     eventCount: events.length,
     answerCount: answers.length,
@@ -2385,11 +2451,8 @@ async function parseDirectPayload(
   return {
     accountId: account.accountId,
     agentId: agent.agentId,
-    agentConfig: applyRunOverrides(
-      toRuntimeAgentConfig(agent.config),
-      overrides,
-    ),
-    configRef: { model: overrides?.model },
+    agentConfig: applyRunOverrides(runtimeConfig, overrides),
+    configRef: { model: overrides?.model, tools: overrides?.tools },
     eventId: scopedDirectEventId(account.accountId, agent.agentId, rawEventId),
     publicEventId: rawEventId,
     runId: createRunId(),
@@ -2499,9 +2562,9 @@ function assertOneDirectPayloadShape(
       "Request body cannot combine continue with events or answers",
     );
   }
-  if (continuation && hasOverrides) {
+  if ((continuation || answerCount > 0) && hasOverrides) {
     throw new Error(
-      "Request body cannot combine continue with system or model overrides",
+      "Request body cannot combine continue or answers with system, model or tool overrides",
     );
   }
   if (!continuation && eventCount === 0 && answerCount === 0) {
@@ -2545,7 +2608,7 @@ export async function listRunnableAgents(
         }).allow,
     );
   }
-  if (auth.kind !== "deployment") return [];
+  if (auth.kind !== "deployment" || auth.stageTicket?.readOnly) return [];
   if (!auth.stageTicket && auth.user?.conversations !== undefined) return [];
   const stage = await agents.listForEndpoint(
     auth.account.accountId,
@@ -2603,6 +2666,11 @@ function admitStageCredential(
   if (!deploymentScopeMatches(auth, deployment)) {
     throw new DirectNotFoundError("Agent not found");
   }
+  if (auth.stageTicket?.readOnly) {
+    throw new DirectForbiddenError(READ_ONLY_SESSION_MESSAGE, {
+      code: "read_only_session",
+    });
+  }
   // A member's ticket already reads every trace in the stage, so it runs private agents too.
   if (auth.stageTicket) return false;
   if (agent.config.publicAccess !== true) {
@@ -2627,7 +2695,7 @@ function assertRunOverridesAllowed(
     (overrides !== undefined || events.some((event) => event.role === "system"))
   ) {
     throw new DirectForbiddenError(
-      `Agent ${agent.agentId} does not accept system messages or model overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.`,
+      `Agent ${agent.agentId} does not accept system messages, model or tool overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.`,
       { code: "run_overrides_disabled", param: "allowRunOverrides" },
     );
   }
@@ -2686,6 +2754,8 @@ export function parseRunOverrides(
   }
   const overrides: RunOverrides = {};
 
+  if (record.tools !== undefined)
+    overrides.tools = RUN_TOOLS.parse(record.tools);
   if (record.system !== undefined) {
     overrides.system = parseSystemOverride(record.system);
   }

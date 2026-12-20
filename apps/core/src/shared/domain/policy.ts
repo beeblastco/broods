@@ -4,6 +4,7 @@ import type {
   PolicyAction,
   PolicyDocument,
 } from "@broods/convex/model/policyRules";
+import type { RunOverrides } from "./agent-config.ts";
 import type { Principal } from "./principal.ts";
 
 export type {
@@ -34,6 +35,16 @@ export interface PolicyDecisionInput {
   principal?: Principal;
   conversationKey?: string;
   delivery?: string;
+  trigger?: "channel" | "direct" | "cron";
+  cronName?: string;
+  cronManagedBy?: "cli";
+  override?: {
+    model?: RunOverrides["model"];
+    tools?: RunOverrides["tools"];
+    hasModel: boolean;
+    hasTools: boolean;
+    hasSystem: boolean;
+  };
   /** Adapter name, e.g. "slack". The place is `channelId`, not this. */
   channel?: string;
   channelId?: string;

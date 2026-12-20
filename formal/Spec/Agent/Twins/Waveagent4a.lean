@@ -419,7 +419,10 @@ def wrapToolsWithOwnerFence (call : Json) : Prog Json := do
 def wrapToolsWithHooks (call : Json) : Prog Json := do
   let wantsStart ← Prog.effect "hooks.hasHooksFor" [str "tool.call.started"]
   let wantsResult ← Prog.effect "hooks.hasHooksFor" [str "tool.result"]
-  if !truthy wantsStart && !truthy wantsResult then
+  let requireHook := match Twin.param call 3 with
+    | .arr gates => gates.toList
+    | _ => []
+  if !truthy wantsStart && !truthy wantsResult && requireHook.isEmpty then
     return Twin.callArg call 0
   ignoreCallbacks
   let wrapped ← Prog.effect "wrapToolExecute" [Twin.callArg call 0, fnRef ""]

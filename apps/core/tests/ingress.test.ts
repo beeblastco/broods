@@ -29,6 +29,7 @@ import {
   type CompactionResult,
 } from "../src/harness/compaction.ts";
 import * as harness from "../src/harness/harness.ts";
+import * as hookDispatcher from "../src/harness/hook-dispatcher.ts";
 import type { AgentReplyHooks } from "../src/harness/harness.ts";
 import * as ingress from "../src/harness/ingress.ts";
 import type {
@@ -186,6 +187,30 @@ describe("ingress admission payloads", () => {
     expect(first!.sizeBytes as number).toBeGreaterThan(
       third!.sizeBytes as number,
     );
+  });
+
+  it("stores who sent it and covers that in the digest", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    runtime.mutate = (async (_name: string, args: Record<string, unknown>) => {
+      calls.push(args);
+
+      return { outcome: "queued" };
+    }) as never;
+    const ann = [{ kind: "user" as const, id: "U1", channel: "mcp" }];
+
+    await acceptIngress({ ...candidate(), principalChain: ann });
+    await acceptIngress({
+      ...candidate(),
+      principalChain: ann,
+      startedByUnknown: true,
+    });
+    await acceptIngress(candidate());
+
+    const [sent, untrusted, unnamed] = calls;
+    expect(sent!.principalChain).toEqual(ann);
+    expect(untrusted!.startedByUnknown).toBe(true);
+    expect(sent!.payloadDigest).not.toBe(untrusted!.payloadDigest);
+    expect(sent!.payloadDigest).not.toBe(unnamed!.payloadDigest);
   });
 
   it("keeps the digest stable when no overrides are supplied", async () => {
@@ -1056,6 +1081,66 @@ describe("channel senders", (): void => {
     expect(senders).toEqual([{ userId: "U1", userRoles: ["admin"] }, bob]);
   });
 
+  it("tells a queued turn's hooks the sender its envelope stored, never its reply target's", async (): Promise<void> => {
+    const startedBy: unknown[] = [];
+    spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(
+      async (
+        _accountId,
+        _config,
+        chain,
+      ): Promise<hookDispatcher.HookDispatcher> => {
+        startedBy.push(chain);
+
+        return {
+          hasHooksFor: (): boolean => false,
+          runMutation: async (): Promise<undefined> => undefined,
+          setStartedBy: (next): void => {
+            startedBy.push(next);
+          },
+        };
+      },
+    );
+    const carol = [{ kind: "user" as const, id: "U3", channel: "slack" }];
+    // Bob's delivery, but Carol answered: the resume is hers. Then one naming nobody.
+    for (const stored of [{ principalChain: carol }, {}]) {
+      let taken = false;
+      runtime.mutate = (async (name: string): Promise<unknown> => {
+        if (name === "acceptIngress") {
+          return { outcome: "owner", ownerGeneration: 1 };
+        }
+        if (name !== "takeNextIngress" || taken) return null;
+        taken = true;
+
+        return { ...queued, ...stored };
+      }) as never;
+
+      await handleChannelRequest(aliceMessage());
+      await drainInProcessWorkers();
+    }
+
+    const alice = [{ kind: "user", id: "U1", channel: "slack" }];
+    expect(startedBy).toEqual([alice, carol, alice, undefined]);
+  });
+
+  it("stores a channel message's sender on its envelope", async (): Promise<void> => {
+    const admitted: Array<Record<string, unknown>> = [];
+    runtime.mutate = (async (
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<unknown> => {
+      if (name !== "acceptIngress") return null;
+      admitted.push(args);
+
+      return { outcome: "queued" };
+    }) as never;
+
+    await handleChannelRequest(aliceMessage());
+
+    expect(admitted[0]?.principalChain).toEqual([
+      { kind: "user", id: "U1", channel: "slack" },
+    ]);
+  });
+
   it("waits for a worker slot like every other run", async (): Promise<void> => {
     runtime.mutate = (async (name: string): Promise<unknown> =>
       name === "acceptIngress"
@@ -1678,7 +1763,10 @@ describe("applied ingress config", (): void => {
     const config = await loadAppliedIngressConfig({
       accountId: "acct_test",
       agentId: "agent_test",
-      configRef: { model: { temperature: 0.7 } },
+      configRef: {
+        model: { temperature: 0.7 },
+        tools: { activeTools: ["read"] },
+      },
     });
 
     expect(config.model).toEqual({
@@ -1686,6 +1774,7 @@ describe("applied ingress config", (): void => {
       modelId: "gpt-5",
       temperature: 0.7,
     });
+    expect(config.runTools).toEqual({ activeTools: ["read"] });
     expect(config.provider).toEqual({ openai: { apiKey: "sk-live" } });
     expect(reads).toEqual(["agent_test"]);
   });

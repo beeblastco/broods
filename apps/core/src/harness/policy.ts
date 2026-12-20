@@ -13,6 +13,7 @@ import type {
 } from "ai";
 import type { ChannelIdentity } from "../shared/channels.ts";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
+import type { PrincipalLink } from "../shared/domain/principal.ts";
 import type {
   PolicyDecision,
   PolicyDecisionInput,
@@ -48,6 +49,7 @@ import type { SandboxStandIn } from "./tools/sandbox-stand-in.ts";
 const OPA_EVALUATE_TIMEOUT_MS = 3000;
 
 const POLICY_DECISION_PATH = "broods/authz/decision";
+const POLICY_EVALUATION_FAILED = "Policy evaluation failed";
 
 const POLICY_INPUT_MAX_DEPTH = 4;
 const POLICY_INPUT_MAX_ARRAY = 20;
@@ -89,6 +91,20 @@ export function channelPolicyIdentity(
   };
 }
 
+/**
+ * The person a direct run's trusted `startedBy` names, for `userId` and `channel` rules. Only a
+ * signed-in link has a channel; a deployment key's user link is the caller's claim, so it is
+ * left out.
+ */
+export function directPolicyIdentity(
+  startedBy: readonly PrincipalLink[] | undefined,
+): Pick<PolicyDecisionInput, "channel" | "userId"> {
+  const first = startedBy?.[0];
+  if (first?.kind !== "user" || !first.channel) return {};
+
+  return { channel: first.channel, userId: first.id };
+}
+
 export function compatibilityApprovalStatus(
   toolName: string,
   input: unknown,
@@ -98,6 +114,7 @@ export function compatibilityApprovalStatus(
     sandboxes?: ResolvedAgentSandbox[];
   },
 ): ToolApprovalStatus {
+  if (options.configuredApprovals.has(toolName)) return "user-approval";
   const record =
     input && typeof input === "object"
       ? (input as Record<string, unknown>)
@@ -155,14 +172,13 @@ export function compatibilityApprovalStatus(
       : undefined;
   }
 
-  return options.configuredApprovals.has(toolName)
-    ? "user-approval"
-    : undefined;
+  return undefined;
 }
 
+/** Builds the tool approval; `readInput` runs per call, so a steer mid-run is seen. */
 export async function createPolicyToolApproval(
   agentConfig: AgentConfig,
-  baseInput: Omit<PolicyDecisionInput, "action">,
+  readInput: () => Omit<PolicyDecisionInput, "action">,
   workspaces: ResolvedWorkspace[],
   options: {
     mcpIdsByName?: ReadonlyMap<string, string>;
@@ -171,6 +187,7 @@ export async function createPolicyToolApproval(
     hidesInput?: (toolName: string) => boolean;
   } = {},
 ): Promise<RuntimeToolApproval | undefined> {
+  const baseInput = readInput();
   if (!isPolicyEnabled(agentConfig) || !baseInput.accountId) return undefined;
   const accountId = baseInput.accountId;
   const documents = await loadPolicyDocuments(
@@ -185,7 +202,7 @@ export async function createPolicyToolApproval(
       client: client,
       path: POLICY_DECISION_PATH,
       toInput: ({ toolCall }) => ({
-        ...baseInput,
+        ...readInput(),
         ...policyInputForTool(
           toolCall.toolName,
           toolCall.input,
@@ -201,6 +218,7 @@ export async function createPolicyToolApproval(
       onDecision: (event) => {
         const reason =
           "reason" in event.decision ? event.decision.reason : undefined;
+        const { userId } = readInput();
         const policyInput = policyInputForTool(
           event.toolCall.toolName,
           event.toolCall.input,
@@ -238,7 +256,7 @@ export async function createPolicyToolApproval(
           skillPath: policyInput.skillPath,
           subagentId: policyInput.subagentId,
           channelId: baseInput.channelId,
-          userId: baseInput.userId,
+          userId: userId,
           userRoles: baseInput.userRoles,
         };
         if (event.decision.type === "approved") {
@@ -267,7 +285,7 @@ export async function createPolicyToolApproval(
                 skillPath: policyInput.skillPath,
                 subagentId: policyInput.subagentId,
                 channelId: baseInput.channelId,
-                userId: baseInput.userId,
+                userId: userId,
               },
             }),
           );
@@ -338,17 +356,82 @@ export function createRuntimeToolApproval(options: {
   };
 }
 
+// The memory index enters the prompt before the first tool call.
+export async function allowedWorkspaces(
+  agentConfig: AgentConfig,
+  input: Omit<PolicyDecisionInput, "action">,
+  workspaces: ResolvedWorkspace[],
+): Promise<ResolvedWorkspace[]> {
+  if (!isPolicyEnabled(agentConfig) || !workspaces.length) return workspaces;
+  if (!input.accountId) return [];
+  const policies = await loadPolicyDocuments(
+    input.accountId,
+    agentConfig.policies ?? [],
+  );
+  if (policies.includes(UNRESOLVED_POLICY)) return [];
+  if (
+    !policies.some((policy) =>
+      policy.rules.some((rule) =>
+        rule.resources?.toolNames?.includes("workspace_attach"),
+      ),
+    )
+  )
+    return workspaces;
+  const decisions = await Promise.all(
+    workspaces.map((workspace) =>
+      evaluateAction(
+        agentConfig,
+        {
+          ...input,
+          action: "workspace.read",
+          toolName: "workspace_attach",
+          workspaceId: workspace.workspaceId,
+          workspaceName: workspace.name,
+        },
+        policies,
+      ),
+    ),
+  );
+
+  return workspaces.filter(
+    (_, index) =>
+      decisions[index]?.allowed || decisions[index]?.mode === "audit",
+  );
+}
+
+// Direct and cron runs predate agent.invoke rules: a plain run is refused only by an explicit
+// deny or a failed evaluation, an override by any enforced refusal. No policies: nothing refuses.
+export function refusesInvocation(
+  decision: PolicyDecision | undefined,
+  overridesModelOrTools: boolean,
+): boolean {
+  if (decision?.mode !== "enforce" || decision.allowed) return false;
+
+  return (
+    overridesModelOrTools ||
+    decision.matchedRuleIds.length > 0 ||
+    decision.reason === POLICY_EVALUATION_FAILED
+  );
+}
+
 export async function evaluateChannelInvoke(
   agentConfig: AgentConfig,
   input: Omit<PolicyDecisionInput, "action">,
 ): Promise<PolicyDecision | undefined> {
+  return evaluateAction(agentConfig, { ...input, action: "agent.invoke" });
+}
+
+async function evaluateAction(
+  agentConfig: AgentConfig,
+  input: PolicyDecisionInput,
+  loaded?: PolicyDocument[],
+): Promise<PolicyDecision | undefined> {
   if (!isPolicyEnabled(agentConfig) || !input.accountId) return undefined;
   let mode: PolicyMode | undefined;
   try {
-    const policies = await loadPolicyDocuments(
-      input.accountId,
-      agentConfig.policies ?? [],
-    );
+    const policies =
+      loaded ??
+      (await loadPolicyDocuments(input.accountId, agentConfig.policies ?? []));
     mode = enforcingMode(policies);
     const decision = await policyClient().evaluate<
       PolicyDecisionInput & { policies: PolicyDocument[] },
@@ -360,7 +443,6 @@ export async function evaluateChannelInvoke(
       }
     >(POLICY_DECISION_PATH, {
       ...input,
-      action: "agent.invoke",
       policies: policies,
     });
 
@@ -368,12 +450,14 @@ export async function evaluateChannelInvoke(
       // No decision means OPA does not carry the package.
       allowed: decision ? decision.allowed === true : mode === "audit",
       mode: mode,
-      reason: decision?.reason ?? "No allow policy rule matched",
+      reason: decision
+        ? (decision.reason ?? "No allow policy rule matched")
+        : POLICY_EVALUATION_FAILED,
       matchedRuleIds: decision?.matchedRuleIds ?? [],
       auditedRuleIds: decision?.auditedRuleIds ?? [],
     };
   } catch (error) {
-    logWarn("Channel invoke policy evaluation failed", {
+    logWarn("Agent policy evaluation failed", {
       accountId: input.accountId,
       agentId: input.agentId,
       channelId: input.channelId,
@@ -384,14 +468,14 @@ export async function evaluateChannelInvoke(
     return {
       allowed: mode === "audit",
       mode: mode ?? "enforce",
-      reason: "Policy evaluation failed",
+      reason: POLICY_EVALUATION_FAILED,
       matchedRuleIds: [],
       auditedRuleIds: [],
     };
   }
 }
 
-function isPolicyEnabled(agentConfig: AgentConfig): boolean {
+export function isPolicyEnabled(agentConfig: AgentConfig): boolean {
   return (agentConfig.policies?.length ?? 0) > 0;
 }
 

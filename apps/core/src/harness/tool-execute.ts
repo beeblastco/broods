@@ -9,7 +9,7 @@ export type ToolExecute = NonNullable<ToolSet[string]["execute"]>;
 
 export interface ToolExecuteHooks {
   before?: (input: unknown) => Promise<unknown>;
-  after?: (output: unknown) => Promise<unknown>;
+  after?: (output: unknown, input: unknown) => Promise<unknown>;
 }
 
 function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
@@ -121,7 +121,8 @@ export function wrapToolExecute(
       ...tool,
       execute: isStreamingExecute(originalExecute)
         ? async function* (input: unknown, options: unknown) {
-            const result = call(await runBefore(before, input), options);
+            const args = await runBefore(before, input);
+            const result = call(args, options);
             let last: unknown;
             if (isAsyncIterable(result)) {
               for await (const output of result) {
@@ -131,14 +132,14 @@ export function wrapToolExecute(
             } else {
               last = await result;
             }
-            const settled = await runAfter(after, last);
+            const settled = await runAfter(after, last, args);
             if (settled !== last || !isAsyncIterable(result)) yield settled;
           }
-        : async (input: unknown, options: unknown) =>
-            await runAfter(
-              after,
-              await call(await runBefore(before, input), options),
-            ),
+        : async (input: unknown, options: unknown) => {
+            const args = await runBefore(before, input);
+
+            return runAfter(after, await call(args, options), args);
+          },
     } as ToolSet[string];
   }
 
@@ -161,8 +162,9 @@ export function wrapToolsWithOwnerFence(
 async function runAfter(
   after: ToolExecuteHooks["after"],
   output: unknown,
+  input: unknown,
 ): Promise<unknown> {
-  return after ? await after(output) : output;
+  return after ? await after(output, input) : output;
 }
 
 async function runBefore(

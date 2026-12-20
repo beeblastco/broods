@@ -5,12 +5,84 @@ import {
   directPrincipalChain,
   principalChainLabel,
   runPrincipal,
+  type PrincipalLink,
 } from "../src/shared/domain/principal.ts";
+import type { PolicyDecisionInput } from "../src/shared/domain/policy.ts";
+import { Session } from "../src/harness/session.ts";
 import { openRunToken, sealRunToken } from "../src/shared/run-token.ts";
 
 const RUN = { accountId: "acct_1", agentId: "agent_1" };
 
 describe("principal chain", () => {
+  it("keeps trusting the requester through their own steers, and stops for good at anyone else's", () => {
+    const ann = [
+      { kind: "user" as const, id: "U1", name: "Ann", channel: "slack" },
+    ];
+    const session = new Session({
+      eventId: "event-1",
+      conversationKey: "acct:acct_1:agent:agent_1:slack:c1",
+      principal: runPrincipal(RUN, ann),
+    });
+
+    // A new display name is still the same person.
+    expect(
+      session.steeredBy({
+        principalChain: [
+          { kind: "user", id: "U1", name: "Annie", channel: "slack" },
+        ],
+      }),
+    ).toEqual(ann);
+    expect(
+      session.steeredBy({
+        principalChain: [{ kind: "user", id: "U1", channel: "telegram" }],
+      }),
+    ).toBeUndefined();
+    expect(session.steeredBy({ principalChain: ann })).toBeUndefined();
+    expect(session.startedBy).toBeUndefined();
+    expect(session.principal?.chain).toEqual(ann);
+
+    // A steer naming nobody, or marked unknown even with the same person, ends trust too.
+    for (const steer of [{}, { principalChain: ann, startedByUnknown: true }]) {
+      const fresh = new Session({
+        eventId: "event-2",
+        conversationKey: "acct:acct_1:agent:agent_1:slack:c1",
+        principal: runPrincipal(RUN, ann),
+      });
+      expect(fresh.steeredBy(steer)).toBeUndefined();
+    }
+  });
+
+  it("names a direct run's signed-in starter to policies, and nobody once someone else steers", () => {
+    const api = { kind: "api", keyKind: "account" } as const;
+    const sessionFor = (chain: PrincipalLink[]): Session =>
+      new Session({
+        eventId: "event-3",
+        conversationKey: "acct:acct_1:agent:agent_1:direct:d1",
+        principal: runPrincipal(RUN, chain),
+      });
+    const policyUser = (
+      chain: PrincipalLink[],
+    ): PolicyDecisionInput["userId"] =>
+      sessionFor(chain).policyContext().userId;
+    const mcp = [{ kind: "user", id: "user_01", channel: "mcp" } as const, api];
+    const session = sessionFor(mcp);
+    expect(session.policyContext()).toMatchObject({
+      trigger: "direct",
+      channel: "mcp",
+      userId: "user_01",
+    });
+    // A deployment key's user link is the caller's claim, and an agent first is nobody's login.
+    expect(policyUser([{ kind: "user", id: "user_01" }, api])).toBeUndefined();
+    expect(
+      policyUser([{ kind: "agent", agentId: "agent_0" }, ...mcp]),
+    ).toBeUndefined();
+    session.steeredBy({
+      principalChain: [{ kind: "user", id: "user_02", channel: "mcp" }, api],
+    });
+    expect(session.policyContext()).not.toHaveProperty("userId");
+    expect(session.policyContext().channel).toBeUndefined();
+  });
+
   it("names the channel sender on a channel turn, and no chain when the adapter gave none", () => {
     expect(
       channelPrincipalChain(

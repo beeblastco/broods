@@ -1,9 +1,11 @@
 import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import {
+  allowedWorkspaces,
   channelPolicyIdentity,
   createPolicyToolApproval,
   evaluateChannelInvoke,
   policyDecisionLogMessage,
+  refusesInvocation,
 } from "../src/harness/policy.ts";
 import {
   getStorage,
@@ -175,7 +177,7 @@ describe("agent policy enforce mode", () => {
     };
     const approval = await createPolicyToolApproval(
       agentConfig(),
-      { accountId: "acct_1", agentId: "agent_1", principal: principal },
+      () => ({ accountId: "acct_1", agentId: "agent_1", principal: principal }),
       [],
     );
     expect(approval).toBeDefined();
@@ -211,7 +213,7 @@ describe("agent policy enforce mode", () => {
     try {
       const approval = await createPolicyToolApproval(
         agentConfig(),
-        { accountId: "acct_1", agentId: "agent_1" },
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
         [],
       );
       expect(decisionType(await approval!(toolCallEvent))).toBe("denied");
@@ -244,7 +246,7 @@ describe("agent policy enforce mode", () => {
     try {
       const approval = await createPolicyToolApproval(
         agentConfig(),
-        { accountId: "acct_1", agentId: "agent_1" },
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
         [],
       );
       expect(approval).toBeDefined();
@@ -261,7 +263,7 @@ describe("agent policy enforce mode", () => {
     await withUnreachableOpa(async () => {
       const approval = await createPolicyToolApproval(
         agentConfig(),
-        { accountId: "acct_1", agentId: "agent_1" },
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
         [],
       );
       expect(approval).toBeDefined();
@@ -276,7 +278,7 @@ describe("agent policy enforce mode", () => {
       await withUnreachableOpa(async () => {
         const approval = await createPolicyToolApproval(
           agentConfig(),
-          { accountId: "acct_1", agentId: "agent_1" },
+          () => ({ accountId: "acct_1", agentId: "agent_1" }),
           [],
         );
         expect(approval).toBeDefined();
@@ -290,7 +292,7 @@ describe("agent policy enforce mode", () => {
   it("keeps a hidden tool's input out of the decision log", async () => {
     const approval = await createPolicyToolApproval(
       agentConfig(),
-      { accountId: "acct_1", agentId: "agent_1" },
+      () => ({ accountId: "acct_1", agentId: "agent_1" }),
       [],
       { hidesInput: (toolName): boolean => toolName === "bash" },
     );
@@ -333,7 +335,7 @@ describe("agent policy enforce mode", () => {
   it("carries the channel place and person onto the policy input", async () => {
     const approval = await createPolicyToolApproval(
       agentConfig(),
-      {
+      () => ({
         accountId: "acct_1",
         agentId: "agent_1",
         channel: "slack",
@@ -344,7 +346,7 @@ describe("agent policy enforce mode", () => {
           userId: "U777",
           userName: "Ana",
         }),
-      },
+      }),
       [],
     );
     await approval!(toolCallEvent);
@@ -358,6 +360,25 @@ describe("agent policy enforce mode", () => {
         userName: "Ana",
       }),
     );
+  });
+
+  it("reads who asked on every call, so a steer mid-run takes effect", async () => {
+    let userId: string | undefined = "user_01";
+    const approval = await createPolicyToolApproval(
+      agentConfig(),
+      () => ({
+        accountId: "acct_1",
+        agentId: "agent_1",
+        ...(userId ? { channel: "mcp", userId: userId } : {}),
+      }),
+      [],
+    );
+    await approval!(toolCallEvent);
+    expect(seenPolicyInputs.at(-1)).toMatchObject({ userId: "user_01" });
+    userId = undefined;
+    await approval!(toolCallEvent);
+
+    expect(seenPolicyInputs.at(-1)).not.toHaveProperty("userId");
   });
 
   it("omits channel identity fields that the provider did not supply", () => {
@@ -375,6 +396,67 @@ describe("agent policy enforce mode", () => {
       userId: "U1",
       userRoles: [],
     });
+  });
+});
+
+describe("workspace visibility", () => {
+  it("filters before memory loads and leaves older policies unchanged", async (): Promise<void> => {
+    const workspaces = [
+      {
+        name: "notes",
+        workspaceId: "w1",
+        namespace: "one",
+        config: { storage: { provider: "s3" as const } },
+      },
+    ];
+    const input = {
+      accountId: "acct_1",
+      trigger: "cron" as const,
+      cronName: "review",
+      cronManagedBy: "cli" as const,
+    };
+    const previous = getStorage();
+    try {
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        workspaces,
+      );
+      const record = policyRecord();
+      setStorageForTests({
+        agentPolicies: {
+          getById: async () => ({
+            ...record,
+            document: {
+              ...record.document,
+              rules: [
+                {
+                  id: "attach",
+                  effect: "allow",
+                  actions: ["workspace.read"],
+                  resources: { toolNames: ["workspace_attach"] },
+                },
+              ],
+            },
+          }),
+        },
+      } as unknown as Storage);
+      opaResult = ENFORCED_DENIAL;
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        [],
+      );
+      expect(seenPolicyInputs.at(-1)).toMatchObject({
+        ...input,
+        action: "workspace.read",
+        workspaceName: "notes",
+        toolName: "workspace_attach",
+      });
+      opaResult = { allowed: true };
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        workspaces,
+      );
+    } finally {
+      opaResult = ENFORCED_DENIAL;
+      setStorageForTests(previous);
+    }
   });
 });
 
@@ -537,6 +619,7 @@ describe("agent.invoke gate", () => {
 
       expect(enforced?.allowed).toBe(false);
       expect(enforced?.mode).toBe("enforce");
+      expect(refusesInvocation(enforced, false)).toBe(true);
       expect(audited?.allowed).toBe(true);
       expect(audited?.mode).toBe("audit");
     } finally {

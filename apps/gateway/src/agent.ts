@@ -213,6 +213,7 @@ export function buildCoreRunBody(
       : {}),
     ...(message.system !== undefined ? { system: message.system } : {}),
     ...(message.model !== undefined ? { model: message.model } : {}),
+    ...(message.tools !== undefined ? { tools: message.tools } : {}),
   };
 }
 

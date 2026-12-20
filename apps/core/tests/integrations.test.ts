@@ -3,6 +3,7 @@ import type { RolePrincipal } from "@broods/convex/model/apiAuthorization";
 import type { UserToken } from "@broods/convex/model/userToken";
 import {
   createIncomingEventRouter,
+  listRunnableAgents,
   type AsyncDirectInboundEvent,
   type ChannelInboundEvent,
   type DirectInboundEvent,
@@ -22,6 +23,8 @@ const STAGE_TICKET: StageTicketScope = {
   projectId: "proj_1",
   stageId: "stage_1",
   sandboxWrite: false,
+  readOnly: false,
+  admin: false,
   expiresAt: 1_900_000_000_000,
 };
 const CHILD_RUN_ID = `run_${"b".repeat(32)}`;
@@ -676,6 +679,23 @@ describe("direct API ingress", () => {
     }
   });
 
+  it("accepts tool limits and model selection under allowRunOverrides when no policy is set", async (): Promise<void> => {
+    for (const change of [
+      { model: { provider: "anthropic", modelId: "small" } },
+      { tools: { activeTools: ["read"] } },
+    ]) {
+      const response = await runtimeKeyRequest(
+        { ...USER_TURN, ...change },
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: { ...TEST_AGENT.config, allowRunOverrides: true },
+          }),
+        },
+      );
+      expect(response.statusCode).toBe(200);
+    }
+  });
   it("refuses per-run providerOptions for a harness agent", async () => {
     const response = await runtimeKeyRequest(
       {
@@ -699,6 +719,33 @@ describe("direct API ingress", () => {
     expect(JSON.stringify(responseJson(response))).toContain(
       "model.providerOptions is not supported with config.harness",
     );
+  });
+
+  it("refuses per-run requireHook or needsApproval for a harness agent", async (): Promise<void> => {
+    for (const tools of [
+      { requireHook: ["bash"] },
+      { needsApproval: ["bash"] },
+    ]) {
+      const response = await runtimeKeyRequest(
+        { ...USER_TURN, tools: tools },
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: {
+              ...TEST_AGENT.config,
+              allowRunOverrides: true,
+              harness: { type: "codex", permissionMode: "allow-all" },
+              sandboxes: ["sandbox_1"],
+            },
+          }),
+        },
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.stringify(responseJson(response))).toContain(
+        "not supported with config.harness",
+      );
+    }
   });
 
   it("lets a runtime key continue an API conversation but not a channel session", async () => {
@@ -1112,6 +1159,31 @@ describe("direct API ingress", () => {
       error: {
         message:
           "Request body must include a non-empty events or answers array",
+      },
+    });
+  });
+
+  it("returns 400 when answers carry run overrides the resumed run would drop", async (): Promise<void> => {
+    const response = await routeIncomingEvent(
+      createEvent(
+        {
+          eventId: "one",
+          conversationKey: "alpha",
+          answers: [{ statusId: "status_1", answers: { q1: ["yes"] } }],
+          system: { role: "system", content: "Be brief." },
+        },
+        {
+          authorization: "Bearer secret",
+        },
+      ),
+      createHandlers(),
+    );
+
+    expect(response.statusCode).toBe(400);
+    expect(responseJson(response)).toMatchObject({
+      error: {
+        message:
+          "Request body cannot combine continue or answers with system, model or tool overrides",
       },
     });
   });
@@ -1994,6 +2066,85 @@ describe("direct API ingress", () => {
     expect(handledEvents).toEqual([]);
   });
 
+  it("lets a read-only stage ticket read a run but start none and list no agent", async () => {
+    const handledEvents: DirectInboundEvent[] = [];
+    const readOnly: AuthContext = {
+      kind: "deployment",
+      account: TEST_ACCOUNT,
+      endpointId: "env-endpoint",
+      projectSlug: "demo",
+      stageSlug: "development",
+      stageTicket: { ...STAGE_TICKET, readOnly: true },
+    };
+    const handlers = createHandlers({
+      handleDirectRequest: async (event) => {
+        handledEvents.push(event);
+
+        return { statusCode: 202, body: "{}" };
+      },
+      handleStatusRequest: async () => ({ statusCode: 200, body: "{}" }),
+    });
+    const options: IntegrationRoutingOptions = {
+      authResolver: async (): Promise<AuthContext> => readOnly,
+      ingressStatusLoader: async () =>
+        ingressStatus(
+          scopedDirectEventId(
+            TEST_ACCOUNT.accountId,
+            TEST_AGENT_PRIVATE.agentId,
+            "one",
+          ),
+          "alpha",
+          TEST_AGENT_PRIVATE.agentId,
+        ),
+    };
+
+    const run = await routeIncomingEvent(
+      createEvent(
+        {
+          agentId: "agent_private",
+          eventId: "continue-1",
+          conversationKey: "acct:acct_test:agent:agent_private:tg:42",
+          continue: true,
+        },
+        { authorization: "Bearer bdts_test" },
+        {
+          rawPath: "/v1/projects/demo/stages/development/agents/env-endpoint",
+          addDefaultAgentId: false,
+        },
+      ),
+      handlers,
+      options,
+    );
+    expect(run.statusCode).toBe(403);
+    expect(responseJson(run)).toMatchObject({
+      error: { code: "read_only_session" },
+    });
+    expect(handledEvents).toEqual([]);
+
+    const status = await routeIncomingEvent(
+      createEvent(
+        undefined,
+        { authorization: "Bearer bdts_test" },
+        { method: "GET", rawPath: `/v1/runs/${TEST_RUN_ID}` },
+      ),
+      handlers,
+      options,
+    );
+    expect(status.statusCode).toBe(200);
+
+    setStorageForTests({
+      agents: { listForEndpoint: async () => [TEST_AGENT_PRIVATE] },
+    } as unknown as Storage);
+    try {
+      expect(await listRunnableAgents(readOnly)).toEqual([]);
+      expect(
+        await listRunnableAgents({ ...readOnly, stageTicket: STAGE_TICKET }),
+      ).toEqual([TEST_AGENT_PRIVATE]);
+    } finally {
+      setStorageForTests(null);
+    }
+  });
+
   it("lets a stage ticket read back a run on a private agent of its stage", async () => {
     const response = await routeIncomingEvent(
       createEvent(
@@ -2833,6 +2984,33 @@ describe("run token (auth kind agent)", () => {
       ],
     ]);
     expect(handled.map((event) => event.userCredential)).toEqual(["bcli_user"]);
+  });
+
+  it("puts the user an MCP sign-in proved ahead of the account key", async () => {
+    const handled: DirectInboundEvent[] = [];
+    await routeIncomingEvent(
+      createEvent(USER_TURN, { authorization: "Bearer token" }),
+      createHandlers({
+        handleDirectRequest: async (event) => {
+          handled.push(event);
+
+          return { statusCode: 200, body: "ok" };
+        },
+      }),
+      {
+        authResolver: async (): Promise<AuthContext> => ({
+          kind: "account",
+          account: TEST_ACCOUNT,
+          signedInUserId: "user_01",
+        }),
+      },
+    );
+    expect(handled.map((event) => event.principalChain)).toEqual([
+      [
+        { kind: "user", id: "user_01", channel: "mcp" },
+        { kind: "api", keyKind: "account" },
+      ],
+    ]);
   });
 
   it("reads its own agent's runs and nothing else", async () => {

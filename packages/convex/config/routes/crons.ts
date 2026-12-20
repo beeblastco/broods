@@ -1,8 +1,10 @@
+import { serviceEnv, serviceHeaders } from "../../model/serviceBridge";
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import type { RolePrincipal } from "../../model/apiAuthorization";
+import { isOneTimeSchedule } from "../../model/cronRules";
 import { toCronResponse, toCronRunResponse } from "../../model/responses";
 import {
   json,
@@ -21,6 +23,42 @@ export async function handleCronRoute(
   runs: boolean,
   role: RolePrincipal | undefined,
 ): Promise<Response> {
+  if (runs && cronId && req.method === "POST") {
+    const job = await ctx.runQuery(internal.agent.crons.getById, {
+      accountId: accountId,
+      cronId: cronId,
+    });
+    if (!job) return jsonError(404, "Cron job not found");
+    if (isOneTimeSchedule(job.scheduleExpression))
+      return jsonError(400, "Only recurring jobs can run on demand");
+    const service = serviceEnv();
+    const response = await fetch(service.url + "/v1/cron-runs", {
+      method: "POST",
+      headers: serviceHeaders(accountId, service.secret),
+      body: JSON.stringify({
+        kind: "cron",
+        accountId: accountId,
+        cronId: job._id,
+        manual: true,
+      }),
+    });
+    // Core's body already carries the API error shape, e.g. 403 invocation_denied.
+    if (!response.ok)
+      return new Response(await response.text(), {
+        status: response.status,
+        headers: refusalHeaders(response.headers),
+      });
+    await writeAudit(ctx, {
+      accountId: accountId,
+      actor: actor,
+      action: "run",
+      resource: { kind: "cron", id: job._id, name: job.name },
+      summary: "Cron job run on demand",
+      detailsJson: auditDetailsJson({ cronId: job._id }),
+    });
+
+    return json({ accepted: true });
+  }
   if (runs && cronId)
     return await handleCronRunsRoute(ctx, req, accountId, cronId);
   if (!cronId)
@@ -168,4 +206,14 @@ async function patchCronRoute(
   }
 
   return cron ? json(cron) : jsonError(404, "Cron job not found");
+}
+
+// A plan refusal's wait headers tell the client when to retry.
+function refusalHeaders(source: Headers): Headers {
+  const headers = new Headers({ "content-type": "application/json" });
+  for (const [name, value] of source)
+    if (name === "retry-after" || name.startsWith("ratelimit"))
+      headers.set(name, value);
+
+  return headers;
 }

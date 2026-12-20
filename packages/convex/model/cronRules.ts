@@ -1,6 +1,7 @@
 import type { CronInfo } from "@convex-dev/crons";
 import { z } from "zod/mini";
 
+import { normalizeModelConfig } from "./agentRules";
 import { ClientError } from "./clientError";
 import { parseInput } from "./inputSchema";
 
@@ -43,7 +44,20 @@ const TIMEZONE = cronText(64, true).check(
 const CRON_STATUS = z.enum(["active", "paused"], {
   error: "must be active or paused",
 });
+export const RUN_TOOLS = z.strictObject({
+  activeTools: z.optional(z.array(NAME)),
+  denyTools: z.optional(z.array(NAME)),
+  needsApproval: z.optional(z.array(NAME)),
+  requireHook: z.optional(z.array(NAME)),
+});
+export type RunTools = z.infer<typeof RUN_TOOLS>;
+export interface CronOverrides {
+  model?: Record<string, unknown>;
+  tools?: RunTools;
+}
 const CRON_RUN = {
+  model: z.optional(z.nullable(z.record(z.string(), z.unknown()))),
+  tools: z.optional(z.nullable(RUN_TOOLS)),
   input: z.optional(z.unknown()),
   events: z.optional(
     z
@@ -92,7 +106,7 @@ export type TranslatedCronSchedule =
   | ComponentCronSchedule
   | { kind: "at"; timestamp: number };
 
-export interface NormalizedCronCreate {
+export interface NormalizedCronCreate extends CronOverrides {
   name: string;
   description?: string;
   agentId: string;
@@ -104,6 +118,8 @@ export interface NormalizedCronCreate {
 }
 
 export interface NormalizedCronUpdate {
+  model?: CronOverrides["model"] | null;
+  tools?: RunTools | null;
   name?: string;
   description?: string | null;
   agentId?: string;
@@ -118,6 +134,8 @@ export function normalizeCreateCronInput(input: unknown): NormalizedCronCreate {
   const cron = parseInput(CREATE_CRON_INPUT, input, "");
 
   return {
+    ...(cron.model ? { model: checkedModel(cron.model) } : {}),
+    ...(cron.tools ? { tools: cron.tools } : {}),
     name: cron.name.trim(),
     agentId: cron.agentId.trim(),
     events: runPayloadToEvents(cron),
@@ -140,6 +158,10 @@ export function normalizeUpdateCronInput(input: unknown): NormalizedCronUpdate {
       ? undefined
       : runPayloadToEvents(cron);
   const normalized: NormalizedCronUpdate = {
+    ...(cron.model !== undefined
+      ? { model: cron.model && checkedModel(cron.model) }
+      : {}),
+    ...(cron.tools !== undefined ? { tools: cron.tools } : {}),
     ...(cron.name !== undefined ? { name: cron.name.trim() } : {}),
     ...(cron.description !== undefined
       ? {
@@ -174,6 +196,14 @@ export function normalizeUpdateCronInput(input: unknown): NormalizedCronUpdate {
   }
 
   return normalized;
+}
+
+function checkedModel(model: Record<string, unknown>): Record<string, unknown> {
+  if ("output" in model || "apiKey" in model)
+    throw new ClientError("Cannot override model output or credentials");
+  normalizeModelConfig(model, "model");
+
+  return model;
 }
 
 export function translateScheduleExpression(

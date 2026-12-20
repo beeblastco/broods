@@ -329,7 +329,7 @@ describe("queued ingress recovery", () => {
     }
   });
 
-  it("resumes the parent with late subagent results a restart lost", async (): Promise<void> => {
+  it("resumes the parent, as whoever started it, with late subagent results a restart lost", async (): Promise<void> => {
     const parentEventId = scopedDirectEventId(
       "account_1",
       "agent_parent",
@@ -363,6 +363,9 @@ describe("queued ingress recovery", () => {
         subagent: {
           parentConversationKey: parentKey,
           parentDelivery: { kind: "async" },
+          parentPrincipalChain: [
+            { kind: "user", id: "user_01", channel: "mcp" },
+          ],
         },
         handback: "detached",
         status: name === "finished" ? "completed" : "processing",
@@ -435,6 +438,7 @@ describe("queued ingress recovery", () => {
           conversationKey: parentKey,
           requestedMode: "followup",
           resultEventId: rows[0]!.eventId,
+          principalChain: [{ kind: "user", id: "user_01", channel: "mcp" }],
         }),
       ]);
       expect(JSON.stringify(admitted[0]?.events)).toContain("the late answer");

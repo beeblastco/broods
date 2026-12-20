@@ -243,6 +243,7 @@ async function dispatchBackground(
       command: command,
     },
     delivery: context.background.delivery ?? { kind: "async" },
+    principalChain: context.background.startedBy(),
     completionToken: completionToken,
   });
   context.background.onDetachedResult?.(resultId);

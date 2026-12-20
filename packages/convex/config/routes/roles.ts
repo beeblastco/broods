@@ -8,6 +8,8 @@ import {
   RUNTIME_KEY_PREFIX,
   sha256Hex,
 } from "../../model/accountSecrets";
+import { ADMIN_ONLY_REFUSAL } from "../../model/access";
+import { ClientError } from "../../model/clientError";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import { toPublicRoleResponse } from "../../model/responses";
 import {
@@ -211,6 +213,10 @@ export async function resolveAccountCaller(
       { tokenHash: tokenHash },
     );
     if (!login) return null;
+    // Connections and assume-role have no policy action: owners and admins only.
+    if (login.memberPolicies) {
+      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
+    }
 
     return {
       accountId: login.account._id,

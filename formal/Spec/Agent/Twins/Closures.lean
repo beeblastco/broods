@@ -664,7 +664,8 @@ private def harnessStepStart (call : Json) : Prog Json := do
   let _ ← Prog.effect "streamOptions.onStepStart" [event]
   match ← Prog.attempt "steerHarnessTurn"
       [Twin.moduleValue call "session", Twin.moduleValue call "activeHarnessSession",
-       field (field (Twin.moduleValue call "agentConfig") "harness") "type"] with
+       field (field (Twin.moduleValue call "agentConfig") "harness") "type",
+       Twin.moduleValue call "hooks"] with
   | .threw error _ =>
     let _ ← Prog.effect "runAbort.abort" [error]
   | _ => pure ()
@@ -699,7 +700,10 @@ private def prepareStep (call : Json) : Prog Json := do
   let mut ephemeral := array (field turnContext "ephemeralSystem")
   let mut stepMessages := messages
   let mut changed := false
+  let mut startedBy := Twin.sessionStartedBy session
   if !nullish steering then
+    startedBy ← Prog.effect "session.steeredBy" [steering]
+    let _ ← Prog.effect "hooks.setStartedBy" [startedBy]
     let events := field steering "events"
     let steeringSystem ← Prog.effect "session.appendIngressEvents" [events]
     ephemeral := ephemeral ++ array steeringSystem
@@ -715,6 +719,10 @@ private def prepareStep (call : Json) : Prog Json := do
       let taken ← Prog.effect "options.subagentWatch?.takeParentMessages"
       pure (if nullish taken then [] else array taken)
   if parentMessages.length > 0 then
+    -- Taking them can run `steeredBy` inside the watch, which only ever ends trust.
+    if startedBy != Twin.undefinedJson then
+      return ← Prog.unsupported "a parent message may end trust inside the watch, unrecorded"
+    let _ ← Prog.effect "hooks.setStartedBy" [startedBy]
     let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [Json.arr parentMessages.toArray]
     stepMessages := stepMessages ++ array stripped
     changed := true

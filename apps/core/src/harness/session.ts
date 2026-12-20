@@ -1,3 +1,9 @@
+import type { PolicyDecisionInput } from "../shared/domain/policy.ts";
+import {
+  allowedWorkspaces,
+  channelPolicyIdentity,
+  directPolicyIdentity,
+} from "./policy.ts";
 import type { HarnessAgentSkill } from "@ai-sdk/harness/agent";
 import {
   systemModelMessageSchema,
@@ -27,7 +33,11 @@ import {
   type AgentConfig,
   type ChannelPartition,
 } from "../shared/domain/agent-config.ts";
-import type { Principal } from "../shared/domain/principal.ts";
+import {
+  sameChain,
+  type Principal,
+  type PrincipalLink,
+} from "../shared/domain/principal.ts";
 import { getHarnessPublicUrl } from "../shared/env.ts";
 import { S3ObjectTooLargeError } from "../shared/errors.ts";
 import {
@@ -135,6 +145,7 @@ const TOOL_RESULT_DEPTH = 7;
 export type RunTrigger = "cron";
 
 export interface RunSchedule {
+  managedBy?: "cli";
   name: string;
   expression: string;
   timezone?: string;
@@ -303,6 +314,8 @@ export interface SessionOptions {
   schedule?: RunSchedule;
   persist?: boolean;
   principal?: Principal;
+  /** Hooks must not trust `principal.chain`: it is unknown, or someone else steered its sender. */
+  startedByUnknown?: boolean;
   /** A subagent mounts the folder of the user conversation that started it. */
   userConversationKey?: string | undefined;
   /** From the live request's user token only; never stored, so a rebuilt run has none. */
@@ -336,6 +349,8 @@ export class Session {
   holdsSensitiveContent: SensitiveContent | false;
   // A # field, so no JSON.stringify or log of the session carries it.
   readonly #userCredential: string | undefined;
+  // Set for good once a steer from anyone but the run's requester joins it.
+  #startedByUnknown: boolean;
   private readonly agentConfig: AgentConfig;
   private readonly persist: boolean;
   private messageSequence = 0;
@@ -382,6 +397,7 @@ export class Session {
     this.schedule = options.schedule;
     this.principal = options.principal;
     this.#userCredential = options.userCredential;
+    this.#startedByUnknown = options.startedByUnknown ?? false;
     this.persist = options.persist ?? true;
     this.holdsSensitiveContent = options.holdsSensitiveContent ?? false;
     this.userConversationKey =
@@ -391,8 +407,28 @@ export class Session {
         : undefined);
   }
 
+  /** Who hooks may trust started the run: absent when unknown or once someone else steered it. */
+  get startedBy(): PrincipalLink[] | undefined {
+    return this.#startedByUnknown ? undefined : this.principal?.chain;
+  }
+
   get userCredential(): string | undefined {
     return this.#userCredential;
+  }
+
+  /** Called per claimed steer or parent message; returns who later hooks may trust. */
+  steeredBy(steer: {
+    principalChain?: PrincipalLink[] | undefined;
+    startedByUnknown?: boolean | undefined;
+  }): PrincipalLink[] | undefined {
+    if (
+      steer.startedByUnknown ||
+      !sameChain(steer.principalChain, this.principal?.chain)
+    ) {
+      this.#startedByUnknown = true;
+    }
+
+    return this.startedBy;
   }
 
   persistsHistory(): boolean {
@@ -1038,6 +1074,31 @@ export class Session {
     return this.resolvedWorkspaces()[0]?.namespace ?? "";
   }
 
+  policyContext(): Omit<PolicyDecisionInput, "action"> {
+    return {
+      accountId: this.accountId,
+      project: this.projectSlug,
+      stage: this.stageSlug,
+      endpointId: this.endpointId,
+      agentId: this.agentId,
+      principal: this.principal,
+      conversationKey: this.conversationKey,
+      trigger:
+        this.trigger ??
+        (this.policyDelivery?.kind === "channel" ? "channel" : "direct"),
+      cronName: this.schedule?.name,
+      cronManagedBy: this.schedule?.managedBy,
+      delivery: this.policyDelivery?.kind ?? "direct",
+      channel:
+        this.policyDelivery?.kind === "channel"
+          ? this.policyDelivery.channelName
+          : undefined,
+      ...(this.policyDelivery?.kind === "channel"
+        ? channelPolicyIdentity(this.policyDelivery.identity)
+        : directPolicyIdentity(this.startedBy)),
+    };
+  }
+
   resolvedWorkspaces(): ResolvedWorkspace[] {
     return this.resolvedRuntime?.workspaces ?? [];
   }
@@ -1289,7 +1350,12 @@ export class Session {
           ? { userConversationKey: this.userConversationKey }
           : {}),
       },
-    ).then((resolved) => {
+    ).then(async (resolved) => {
+      resolved.workspaces = await allowedWorkspaces(
+        this.agentConfig,
+        this.policyContext(),
+        resolved.workspaces,
+      );
       this.resolvedRuntime = resolved;
 
       return resolved;

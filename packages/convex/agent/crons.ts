@@ -116,6 +116,8 @@ export const create = internalMutation({
       agentId: agent._id,
       events: normalized.events,
       conversationKey: normalized.conversationKey,
+      model: normalized.model,
+      tools: normalized.tools,
       scheduleExpression: normalized.scheduleExpression,
       timezone: normalized.timezone,
       status: normalized.status ?? "active",
@@ -579,6 +581,13 @@ export const update = internalMutation({
   handler: async (ctx, args): Promise<CronResponse | null> => {
     const existing = await getOwnedByString(ctx, args.accountId, args.cronId);
     if (!existing) return null;
+    if (
+      args.managedBy !== "cli" &&
+      changesProjectOverride(existing, args.patch)
+    )
+      throw new ClientError(
+        "Update this scheduled override in the project definition",
+      );
     const patch = normalizeUpdateCronInput(args.patch);
     if (patch.agentId !== undefined) {
       await getOwnedAgent(ctx, args.accountId, patch.agentId);
@@ -817,4 +826,16 @@ async function settleRun(
   }
 
   return null;
+}
+
+// Pausing stays open to everyone: it is how a misbehaving restricted schedule gets stopped.
+function changesProjectOverride(
+  existing: Doc<"crons">,
+  patch: Record<string, unknown>,
+): boolean {
+  return (
+    existing.managedBy === "cli" &&
+    !!(existing.tools || existing.model || patch.tools || patch.model) &&
+    Object.keys(patch).some((key): boolean => key !== "status")
+  );
 }

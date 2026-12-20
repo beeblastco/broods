@@ -379,9 +379,33 @@ def childCandidate (call : Json) : Prog Json := do
         ("publicConversationKey", field task "publicConversationKey"),
         ("statusUrl", statusUrl)])]
 
+/-- `SubagentCoordinator.parentFor`: the parent fields a resume needs, run as `startedBy`. -/
+def parentFor (call : Json) : Prog Json := do
+  let session := parentSession call
+  return Json.mkObj ((["accountId", "agentId", "eventId", "conversationKey", "delivery"].map
+    fun key => (key, member session key)) ++ [("startedBy", Twin.callArg call 0)]
+    |>.filter fun pair => !isUndef pair.2)
+
+/-- `SubagentCoordinator.turnStartedBy`: its payer's requester, or none after a foreign message. -/
+def turnStartedBy (call : Json) : Prog Json := do
+  let task := Twin.callArg call 0
+  if truthy (field task "startedByUnknown") then return undef
+  let payer := field task "payer"
+  let coordinator := if truthy payer then payer else Twin.self call
+  return Twin.sessionStartedBy (Twin.field coordinator "parentSession")
+
+/-- `SubagentCoordinator.messageSender`: unknown once someone else steered this run. -/
+def messageSender (call : Json) : Prog Json := do
+  let session := parentSession call
+  let principal := member session "principal"
+  if truthy (Twin.sessionStartedBy session) && truthy principal then
+    return ← Prog.effect "delegatedChain" [principal]
+  return undef
+
 /-- `SubagentCoordinator.createChildResultRow` -/
 def createChildResultRow (call : Json) : Prog Json := do
   let task := Twin.callArg call 0
+  let chain ← Prog.effect "this.turnStartedBy" [task]
   let session := parentSession call
   let delivery := member session "delivery"
   Prog.effect "createPendingAsyncAgentResult"
@@ -391,7 +415,8 @@ def createChildResultRow (call : Json) : Prog Json := do
        ("subagent", Json.mkObj
          (optKey (truthy (field task "description")) "description" (field task "description") ++
           [("parentConversationKey", member session "conversationKey")] ++
-          optKey (truthy delivery) "parentDelivery" delivery))]]
+          optKey (truthy delivery) "parentDelivery" delivery ++
+          optKey (truthy chain) "parentPrincipalChain" chain))]]
 
 /-- `SubagentCoordinator.createPublisher` -/
 def createPublisher (call : Json) : Prog Json := do
@@ -461,9 +486,13 @@ def takeInbox (call : Json) : Prog Json := do
   if field live "taskId" != field task "taskId" || inbox.isEmpty then return arr []
   let messages := arr (inbox.map userText)
   let _ ← Prog.effect "childSession .persistModelMessages" [messages]
+  for chain in items (field live "senders") do
+    let _ ← Prog.effect "childSession.steeredBy"
+      [Json.mkObj (if isUndef chain then [] else [("principalChain", chain)])]
   let cleared := Json.mkObj ((live.getObj?.toOption.map (·.toList) |>.getD [])
     |>.filter (fun pair => pair.1 != "sender")
-    |>.map (fun pair => if pair.1 == "inbox" then ("inbox", arr []) else pair))
+    |>.map (fun pair =>
+      if pair.1 == "inbox" || pair.1 == "senders" then (pair.1, arr []) else pair))
   let children := (mapPairs (Twin.moduleValue call "liveChildren")).map fun pair =>
     arr [pair.1, if pair.1 == field task "conversationKey" then cleared else pair.2]
   Prog.setState "module.liveChildren" (Json.mkObj [("$map", arr children)])
@@ -942,7 +971,9 @@ def recordOutcome (call : Json) : Prog Json := do
   let eventId := field task "eventId"
   if (setItems (thisField call "recorded")).contains eventId then return undef
   let settlement ← Prog.effect "outcomeSettlement" [outcome]
-  let asyncResult := Json.mkObj [("eventIds", arr [eventId]), ("outcome", outcome)]
+  let sensitive := Twin.field childSession "holdsSensitiveContent"
+  let stored := if truthy sensitive then setKey outcome "sensitive" sensitive else outcome
+  let asyncResult := Json.mkObj [("eventIds", arr [eventId]), ("outcome", stored)]
   let settled ← Prog.attempt "childSession .settleIngress"
     [field settlement "status",
      setKey (withoutKeys settlement ["status"]) "asyncResult" asyncResult]
@@ -955,7 +986,7 @@ def recordOutcome (call : Json) : Prog Json := do
     else []
   if !wasSettled then
     let _ ← Prog.effect "recordAsyncAgentResult"
-      [eventId, outcome,
+      [eventId, stored,
        if ids.isEmpty then Json.mkObj [] else Json.mkObj [("toolResultIds", arr ids)]]
   let _ ← Prog.effect "this.notifyCompletion"
   return undef
@@ -972,7 +1003,8 @@ def detachTask (call : Json) : Prog Json := do
   | some metadata =>
     if isTrue (← Prog.effect "this.answered" [metadata]) then return undef
     if notify then
-      let _ ← Prog.effect "this.enqueue" [runningNotice metadata]
+      let _ ← Prog.effect "this.enqueue"
+        [runningNotice metadata, Twin.sessionStartedBy (parentSession call)]
     if !(setItems (thisField call "handled")).contains (field metadata "eventId") then
       let _ ← Prog.effect "markAsyncAgentHandback"
         [field metadata "eventId", toJson "detached"]
@@ -1026,6 +1058,9 @@ def completeRun (call : Json) : Prog Json := do
   let finish := Twin.callArg call 2
   let completed := isStr (field finish "status") "completed"
   let message := field finish "message"
+  let sensitive := Twin.field childSession "holdsSensitiveContent"
+  if truthy sensitive then
+    let _ ← Prog.effect "this.parentSession.markSensitive" [sensitive]
   if !completed then
     let line := s!"I messaged my parent and am waiting for the reply (exchange {text (field message "exchangeId")}): {text (field message "text")}"
     let saved ← Prog.attempt "childSession .persistModelMessages"
@@ -1041,7 +1076,8 @@ def completeRun (call : Json) : Prog Json := do
   let _ ← Prog.effect "this.recordOutcome" [childSession, task, if completed then finish else waiting]
   let _ ← Prog.attempt "childSession.releaseConversationLease"
   let metadata ← Prog.effect "taskMetadata" [task]
-  let extra : List (String × Json) :=
+  let mark : List (String × Json) := if truthy sensitive then [("sensitive", sensitive)] else []
+  let extra : List (String × Json) := mark ++
     if completed then [("status", field finish "status"), ("response", field finish "response")]
     else
       [("status", toJson "awaiting_input"),
@@ -1063,7 +1099,8 @@ def drainCompletionsAndDetachToParent (call : Json) : Prog Json := do
   if (outbox call).isEmpty && (mapPairs (thisField call "pending")).isEmpty then
     return toJson (0 : Nat)
   for metadata in items (← Prog.effect "this.detachPending") do
-    let _ ← Prog.effect "this.enqueue" [runningNotice metadata]
+    let _ ← Prog.effect "this.enqueue"
+      [runningNotice metadata, Twin.sessionStartedBy (parentSession call)]
   Prog.effect "this.drainCompletionsToParent"
 
 /-- `SubagentCoordinator.closePasses` -/
@@ -1145,7 +1182,7 @@ def handOverToParent (call : Json) : Prog Json := do
     if isStr (field completion "status") "running" then continue
     let _ ← Prog.effect "markAsyncAgentHandback" [field completion "eventId", toJson "detached"]
     let message ← queuedMessage entry
-    let _ ← Prog.effect "this.resumeParentWith" [message, completion]
+    let _ ← Prog.effect "this.resumeParentWith" [message, completion, field entry "startedBy"]
   return undef
 
 private def savedCount : Nat → Nat → Prog Nat
@@ -1233,8 +1270,10 @@ def resumeParentWith (call : Json) : Prog Json := do
     let _ ← Prog.attempt "this.parentSession .claimMessageTurn" [toJson (40 : Nat)]
   let rowId ← Prog.effect "rowTaskId" [field completion "eventId"]
   let taskId := if truthy rowId then rowId else field completion "taskId"
-  let _ ← Prog.attempt "this.resumeParent"
-    [parentSession call, taskId, message, field completion "eventId"]
+  let mark := field completion "sensitive"
+  let sent := if truthy mark then setKey message "sensitive" mark else message
+  let parent ← Prog.effect "this.parentFor" [Twin.callArg call 2]
+  let _ ← Prog.attempt "this.resumeParent" [parent, taskId, sent, field completion "eventId"]
   if question then
     let _ ← Prog.effect "this.wakeChild" [completion]
   return undef
@@ -1297,6 +1336,9 @@ def twins : List Spec.Twin :=
   , plain (coord "childTask") childTask
   , plain (coord "childCandidate") childCandidate
   , plain (coord "createChildResultRow") createChildResultRow
+  , plain (coord "parentFor") parentFor
+  , plain (coord "turnStartedBy") turnStartedBy
+  , plain (coord "messageSender") messageSender
   , plain (coord "createPublisher") createPublisher
   , plain (coord "resolveChild") resolveChild
   , plain (coord "takeInbox") takeInbox

@@ -1,6 +1,7 @@
 import type { JSONValue } from "ai";
 import { createHash } from "node:crypto";
 import type { AccountHookRecord } from "../shared/domain/account-hooks.ts";
+import type { PrincipalLink } from "../shared/domain/principal.ts";
 import type {
   AgentHookEventName,
   HookAgentConfig,
@@ -54,6 +55,7 @@ export interface RunCodeHookParams {
   payload: Record<string, JSONValue | undefined>;
   config: HookAgentConfig;
   state: Record<string, unknown>;
+  startedBy?: PrincipalLink[];
 }
 
 export interface CodeHookOutcome {
@@ -173,6 +175,7 @@ async function createHookRunnerPayload(
     input: payload,
     config: config,
     state: params.state,
+    startedBy: params.startedBy ?? null,
   };
 }
 

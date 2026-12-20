@@ -399,7 +399,7 @@ private def connectionCacheTtl : Nat := 300000
 
 /-- The call-site text of the digest step in `acceptIngress`, whitespace collapsed. -/
 private def digestLabel : String :=
-  "createHash(\"sha256\") .update( JSON.stringify({ events: candidate.events, requestedMode: candidate.requestedMode, deliveryKind: candidate.delivery.kind, activeOwnerOnly: candidate.activeOwnerOnly, expectedOwnerTaskId: candidate.expectedOwnerTaskId, ownerTaskId: candidate.ownerTaskId, configRef: candidate.configRef, ephemeralSystem: candidate.ephemeralSystem, }), ) .digest"
+  "createHash(\"sha256\") .update( JSON.stringify({ events: candidate.events, requestedMode: candidate.requestedMode, deliveryKind: candidate.delivery.kind, activeOwnerOnly: candidate.activeOwnerOnly, expectedOwnerTaskId: candidate.expectedOwnerTaskId, ownerTaskId: candidate.ownerTaskId, configRef: candidate.configRef, ephemeralSystem: candidate.ephemeralSystem, principalChain: candidate.principalChain, startedByUnknown: candidate.startedByUnknown, }), ) .digest"
 
 /-- `loadFresh`: the stored tokens, refreshed if near expiry or already refused. -/
 def loadFresh (call : Json) : Prog Json := do
@@ -456,8 +456,13 @@ def acceptIngress (call : Json) : Prog Json := do
   let input := Twin.callArg call 0
   let delivery := field input "delivery"
   let channelKind := field delivery "kind" == "channel"
-  let queued ← Prog.effect "queuedCommand"
-    [field input "events", if channelKind then field delivery "channel" else Twin.undefinedJson]
+  let ref := field input "configRef"
+  let mode := field input "requestedMode"
+  let ownTurn := (truthy (field ref "tools") || truthy (field ref "model")) &&
+    (mode == "steer" || mode == "collect")
+  let queued ← if ownTurn then pure (toJson true) else
+    Prog.effect "queuedCommand"
+      [field input "events", if channelKind then field delivery "channel" else Twin.undefinedJson]
   let candidate : List (String × Json) :=
     if truthy queued then
       (ordered input).map fun entry =>
@@ -472,7 +477,8 @@ def acceptIngress (call : Json) : Prog Json := do
     [("events", look "events"), ("requestedMode", look "requestedMode"),
      ("deliveryKind", field delivery "kind"), ("activeOwnerOnly", look "activeOwnerOnly"),
      ("expectedOwnerTaskId", look "expectedOwnerTaskId"), ("ownerTaskId", look "ownerTaskId"),
-     ("configRef", look "configRef"), ("ephemeralSystem", look "ephemeralSystem")])
+     ("configRef", look "configRef"), ("ephemeralSystem", look "ephemeralSystem"),
+     ("principalChain", look "principalChain"), ("startedByUnknown", look "startedByUnknown")])
   let _ ← Prog.effect "createHash" [toJson "sha256"]
   let _ ← Prog.effect "createHash(\"sha256\") .update" [toJson digestSource]
   let digest ← Prog.effect digestLabel [toJson "hex"]

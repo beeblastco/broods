@@ -200,7 +200,9 @@ export const mintStageSession = mutation({
 
     const stage = await getStageForWrite(ctx, authUser.id, stageId);
     if (!stage || stage.projectId !== projectId) return null;
+    const admin = await getStageForWrite(ctx, authUser.id, stageId, "admin");
     const session = await mintStageSessionTicket(ctx, projectId, stageId, {
+      ...(admin ? { admin: true as const } : {}),
       viewer: { kind: "dashboardUser", authId: authUser.id },
     });
 
@@ -210,12 +212,18 @@ export const mintStageSession = mutation({
   },
 });
 
-// Callers check read access, and pass `sandboxWrite` only once the member may write sandboxes.
+// Callers check read access, pass `sandboxWrite` only once the member may write sandboxes,
+// `readOnly` when they may not write runs, and `admin` only for an owner or admin.
 export async function mintStageSessionTicket(
   ctx: QueryCtx,
   projectId: Id<"projects">,
   stageId: Id<"stages">,
-  grants: { sandboxWrite?: true; viewer?: TicketViewer } = {},
+  grants: {
+    sandboxWrite?: true;
+    readOnly?: true;
+    admin?: true;
+    viewer?: TicketViewer;
+  } = {},
 ): Promise<StageSession | null> {
   const deployment = await activeDeployment(ctx, projectId, stageId);
   if (!deployment) return null;

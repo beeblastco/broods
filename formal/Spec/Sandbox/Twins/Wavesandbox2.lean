@@ -157,6 +157,7 @@ private def subagentConfig (call : Json) : Json := Id.run do
     let combined := (items (field parent key) ++ items (field config key)).foldl
       (fun acc v => if acc.contains v then acc else acc ++ [v]) ([] : List Json)
     if !combined.isEmpty then kv := kv ++ [(key, toJson combined)]
+  if truthy (field parent "runTools") then kv := kv ++ [("runTools", field parent "runTools")]
   return merge config kv
 
 private def vercelSpecs (call : Json) : Json :=
@@ -1179,6 +1180,8 @@ private def writeInputSchema (call : Json) : Prog Json := do
   let workspace ← Prog.effect "workspaceParamSchema" [field (Twin.callArg call 0) "workspaces"]
   return obj [("type", toJson "object"), ("properties", obj
     ([("file_path", stringProp "Path to write, relative to the workspace root."),
+      ("createOnly", obj [("type", toJson "boolean"),
+        ("description", toJson "On managed S3, create atomically and fail if the file exists.")]),
       ("content", stringProp "Full file contents to write.")] ++ optionalKey "workspace" workspace)),
     ("required", toJson ["file_path", "content"]), ("additionalProperties", toJson false)]
 

@@ -36,7 +36,7 @@ import type {
 } from "./contracts.ts";
 import type { Tool } from "ai";
 import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "../../convex/model/envRefs.ts";
-import type { McpRuntime } from "./account.ts";
+import type { AuditPrincipalLink, McpRuntime } from "./account.ts";
 
 export type { ChannelPartition };
 
@@ -589,6 +589,12 @@ export interface HookContext {
    * replies and each subagent's own run start fresh.
    */
   state: Record<string, unknown>;
+  /**
+   * Who started the run, requester first, then each agent that delegated it. Trust `id` only
+   * with `channel`, never `name`. Kept through the queue, the requester's own steers and resumes.
+   * Absent when Broods does not know or once anyone else steers the run: treat that as untrusted.
+   */
+  startedBy?: readonly AuditPrincipalLink[];
 }
 
 type Handler<Event, Result> = (
@@ -632,7 +638,12 @@ export type ChannelMessageReceived =
  */
 export interface AgentHooks {
   onStart?: Handler<
-    { system: string; messages: unknown[] },
+    {
+      system: string;
+      messages: unknown[];
+      cronName?: string;
+      cronManagedBy?: "cli";
+    },
     { system?: string; messages?: unknown[] }
   >;
   onStepFinish?: Handler<
@@ -653,7 +664,7 @@ export interface AgentHooks {
     }
   >;
   onToolResult?: Handler<
-    { toolName: string; output: unknown },
+    { toolName: string; output: unknown; filePath?: string },
     { output?: unknown }
   >;
   onFinish?: Handler<
@@ -729,7 +740,7 @@ export type AgentDefinitionConfig = EnvRefString<
   policies?: readonly (PolicyResource | string)[];
   /** Serve this agent on the public runtime endpoint. Off by default. */
   publicAccess?: boolean;
-  /** Accept `system` and `model` run overrides; off answers `403 run_overrides_disabled`. */
+  /** Accept `system`, `model` and `tools` overrides from runtime and scoped keys. */
   allowRunOverrides?: boolean;
 };
 

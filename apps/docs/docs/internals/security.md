@@ -111,19 +111,19 @@ Reads redact secret-like field names (`token`, `secret`, `privateKey`, `apiKey`,
 
 ## Credentials
 
-| Prefix   | Credential           | Scope                                                                                                           |
-| -------- | -------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `bask_`  | Account key          | Whole tenant                                                                                                    |
-| `bask_`  | Scoped account key   | Its own policy and optional stage pin, until `expiresAt`. Only the hash is stored                               |
-| `bcli_`  | CLI login token      | An org owner or admin, re-checked against membership on every request. Also the account API, never key rotation |
-| `bsk_`   | Runtime key          | One account, project, stage and endpoint. Encrypted, recoverable by its owner                                   |
-| `bpdk_`  | Project key          | One project and stage                                                                                           |
-| `brole_` | Role                 | Never used directly. Exchanged for a session                                                                    |
-| `bsts_`  | Role session         | The role's policy. Default 1 hour, max 12. Only the hash is stored                                              |
-| `bdts_`  | Stage session ticket | 15 minutes, signed by Convex with `STAGE_TICKET_SECRET`                                                         |
-| `bdob_`  | Logs ticket          | 5 minutes at most, never past its login. Reads one stage's logs and traces, nothing else                        |
-| `brt_`   | Run token            | Reads its own agent's runs. Signed by core, never stored                                                        |
-| `bmac_`  | Machine proof        | Opens `/v1/machines/ws` once for one account-level machine sandbox. Signed, not stored                          |
+| Prefix   | Credential           | Scope                                                                                                                                                                                                                                                                                                                         |
+| -------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bask_`  | Account key          | Whole tenant                                                                                                                                                                                                                                                                                                                  |
+| `bask_`  | Scoped account key   | Its own policy and optional stage pin, until `expiresAt`. Only the hash is stored                                                                                                                                                                                                                                             |
+| `bcli_`  | CLI login token      | An org member, re-checked against membership on every request. Owners and admins get the CLI and account API, never key rotation; other members get the account API routes their role's live policies allow, stage sessions where it allows `runs:read` (read-only without `runs:write`), and nothing without a policy action |
+| `bsk_`   | Runtime key          | One account, project, stage and endpoint. Encrypted, recoverable by its owner                                                                                                                                                                                                                                                 |
+| `bpdk_`  | Project key          | One project and stage                                                                                                                                                                                                                                                                                                         |
+| `brole_` | Role                 | Never used directly. Exchanged for a session                                                                                                                                                                                                                                                                                  |
+| `bsts_`  | Role session         | The role's policy. Default 1 hour, max 12. Only the hash is stored                                                                                                                                                                                                                                                            |
+| `bdts_`  | Stage session ticket | 15 minutes, signed by Convex with `STAGE_TICKET_SECRET`                                                                                                                                                                                                                                                                       |
+| `bdob_`  | Logs ticket          | 5 minutes at most, never past its login. Reads one stage's logs and traces, nothing else                                                                                                                                                                                                                                      |
+| `brt_`   | Run token            | Reads its own agent's runs. Signed by core, never stored                                                                                                                                                                                                                                                                      |
+| `bmac_`  | Machine proof        | Opens `/v1/machines/ws` once for one account-level machine sandbox. Signed, not stored                                                                                                                                                                                                                                        |
 
 Every credential starts with `b`, and the `broods-credential` rule in `.gitleaks.toml` matches each full shape (`brole_` ids are not secrets). Core resolves a bearer in `resolveBearerAuth()` (`apps/core/src/shared/auth.ts`):
 
@@ -270,16 +270,19 @@ flowchart LR
 
 Every run acts as one agent of one account. Core builds a `Principal` (`apps/core/src/shared/domain/principal.ts`), `{ kind: "agent", accountId, agentId, chain }`, where the chain records who asked, oldest first:
 
-| Run                                  | Chain                                                                    |
-| ------------------------------------ | ------------------------------------------------------------------------ |
-| Channel turn                         | `[{ kind: "user", id, name?, channel }]`                                 |
-| Direct API                           | `[{ kind: "api", keyKind: "account" \| "deployment" }]`                  |
-| Direct API with a user token         | `[{ kind: "user", id: userId }, { kind: "api", keyKind: "deployment" }]` |
-| Cron firing                          | `[{ kind: "api", keyKind: "cron" }]`                                     |
-| Subagent, or a session-messaging run | the parent's chain, then `{ kind: "agent", agentId: parent }`            |
-| Requester not known                  | no chain                                                                 |
+| Run                                  | Chain                                                                                       |
+| ------------------------------------ | ------------------------------------------------------------------------------------------- |
+| Channel turn                         | `[{ kind: "user", id, name?, channel }]`                                                    |
+| Direct API                           | `[{ kind: "api", keyKind: "account" \| "deployment" }]`                                     |
+| Direct API with a user token         | `[{ kind: "user", id: userId }, { kind: "api", keyKind: "deployment" }]`                    |
+| MCP server, signed in with OAuth     | `[{ kind: "user", id: workosUserId, channel: "mcp" }, { kind: "api", keyKind: "account" }]` |
+| Cron firing                          | `[{ kind: "api", keyKind: "cron" }]`                                                        |
+| Subagent, or a session-messaging run | the parent's chain, then `{ kind: "agent", agentId: parent }`                               |
+| Requester not known                  | no chain                                                                                    |
 
-Core never guesses a link: a rebuilt queued envelope, an async-tool continuation or a channel re-entry without a stored sender runs with no chain, since the hash-chained ledger could never correct a guess. The link shape is `principalLinkValidator` in `packages/convex/model/principal.ts`. The principal reaches:
+Core never guesses a link, since the hash-chained ledger could never correct a guess. Each ingress envelope stores its sender's chain until it settles, so a queued or steered turn keeps it. A background job's row and a subagent's result row store the launching run's chain, and a result resumes as that requester even if someone else steered the run after the launch. A question's row stores none: an answered question resumes as whoever answered, and a question with no answer request behind it (a sweep) with none. A row with no stored chain resumes with none. A subagent turn that lost trust through a foreign message steers or resumes its parent as unknown, whether by a note, a result or a question; a running parent pass that reads its result directly keeps its own trust. A reply target's sender never fills in for a missing chain on the hooks' side: `senderFields` stores only a chain the request named, and a queued or resumed run with none gives hooks nothing, while the ledger still names the delivery's user.
+
+Hooks see the chain as `ctx.startedBy` only while the run trusts it. Trust ends for the rest of the run at a steer from another sender or one marked `startedByUnknown` (`sameChain` compares ids and channels, never names). A parent's message into a live subagent counts as a steer. After that, the subagents and session messages the run starts carry `startedByUnknown`, and its async rows store no chain. The ledger, OPA and MCP headers keep the full chain either way. The link shape is `principalLinkValidator` in `packages/convex/model/principal.ts`. The principal reaches:
 
 ```mermaid
 flowchart LR
