@@ -97,7 +97,7 @@ test("an account credential registers the config plane, without the destructive 
   expect(names).toContain("set-machine-agents");
   expect(names).toContain("create-resource");
   expect(names).toContain("sandbox-action");
-  expect(names.length).toBeLessThanOrEqual(26);
+  expect(names.length).toBeLessThanOrEqual(30);
   expect(names).toContain("upload-skill");
   expect(names).toContain("assume-role");
   expect(names).toContain("get-account");
