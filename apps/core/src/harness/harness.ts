@@ -122,7 +122,6 @@ import {
 } from "./lifecycle.ts";
 import type { PinnedFetchTransport } from "../shared/http.ts";
 import {
-  channelPolicyIdentity,
   createPolicyToolApproval,
   createRuntimeToolApproval,
 } from "./policy.ts";
@@ -762,30 +761,19 @@ export async function runAgentLoop(
   }
   const { tools, reserve: reserveComputerTurn } = serializeToolCalls(
     wrapToolsWithOwnerFence(
-      wrapToolsWithHooks(builtTools, hooks, sandboxStandIns),
+      wrapToolsWithHooks(
+        builtTools,
+        hooks,
+        sandboxStandIns,
+        agentConfig.runTools?.requireHook,
+      ),
       session,
     ),
     computerToolNames,
   );
   const policyToolApproval = await createPolicyToolApproval(
     agentConfig,
-    {
-      accountId: session.accountId,
-      project: session.projectSlug,
-      stage: session.stageSlug,
-      endpointId: session.endpointId,
-      agentId: session.agentId,
-      principal: session.principal,
-      conversationKey: session.conversationKey,
-      delivery: session.policyDelivery?.kind ?? "direct",
-      channel:
-        session.policyDelivery?.kind === "channel"
-          ? session.policyDelivery.channelName
-          : undefined,
-      ...(session.policyDelivery?.kind === "channel"
-        ? channelPolicyIdentity(session.policyDelivery.identity)
-        : {}),
-    },
+    session.policyContext(),
     resolvedWorkspaces,
     {
       mcpIdsByName: policyMcpIdsByName,
@@ -932,6 +920,8 @@ export async function runAgentLoop(
   });
   if (hooks.hasHooksFor("agent.started")) {
     const mutation = await hooks.runMutation("agent.started", {
+      cronName: session.schedule?.name,
+      cronManagedBy: session.schedule?.managedBy,
       system: turnContext.system.map((message) => message.content).join("\n\n"),
       messages: toLifecycleValue(turnContext.messages),
     });

@@ -367,6 +367,7 @@ async function runTurn(
     stageSlug: "dev",
     conversationKey: "direct:conversation",
     eventId: "event",
+    policyContext: () => ({ accountId: "acct" }),
     resolvedWorkspaces: () => [],
     sandboxes: () => [],
     environmentText: () => "<environment>",

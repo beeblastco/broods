@@ -18,6 +18,15 @@ describe("subagentConfig", (): void => {
     });
   });
 
+  it("keeps a run's tool limits on a predefined child", (): void => {
+    const runTools = { denyTools: ["bash"], requireHook: ["write"] };
+
+    expect(
+      subagentConfig({ subagent: { enabled: true } }, { runTools: runTools })
+        .runTools,
+    ).toEqual(runTools);
+  });
+
   it("leaves a virtual child with exactly the parent's config", (): void => {
     const parent = { policies: ["policy_room"], denyTools: ["bash"] };
 

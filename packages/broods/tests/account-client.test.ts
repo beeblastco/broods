@@ -464,3 +464,15 @@ test("baseUrl defaults to the managed gateway when option and env var are absent
     if (savedBaseUrl !== undefined) process.env.BROODS_BASE_URL = savedBaseUrl;
   }
 });
+
+test("requests one saved run without sending new inputs", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    { status: 200, body: { accepted: true } },
+  ]);
+  await client.runCron("job_1");
+  expect(calls[0]).toMatchObject({
+    method: "POST",
+    url: "https://gateway.example.com/v1/crons/job_1/runs",
+    body: "{}",
+  });
+});

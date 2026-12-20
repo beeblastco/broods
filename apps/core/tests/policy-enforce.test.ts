@@ -1,9 +1,11 @@
 import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import {
+  allowedWorkspaces,
   channelPolicyIdentity,
   createPolicyToolApproval,
   evaluateChannelInvoke,
   policyDecisionLogMessage,
+  refusesInvocation,
 } from "../src/harness/policy.ts";
 import {
   getStorage,
@@ -378,6 +380,67 @@ describe("agent policy enforce mode", () => {
   });
 });
 
+describe("workspace visibility", () => {
+  it("filters before memory loads and leaves older policies unchanged", async (): Promise<void> => {
+    const workspaces = [
+      {
+        name: "notes",
+        workspaceId: "w1",
+        namespace: "one",
+        config: { storage: { provider: "s3" as const } },
+      },
+    ];
+    const input = {
+      accountId: "acct_1",
+      trigger: "cron" as const,
+      cronName: "review",
+      cronManagedBy: "cli" as const,
+    };
+    const previous = getStorage();
+    try {
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        workspaces,
+      );
+      const record = policyRecord();
+      setStorageForTests({
+        agentPolicies: {
+          getById: async () => ({
+            ...record,
+            document: {
+              ...record.document,
+              rules: [
+                {
+                  id: "attach",
+                  effect: "allow",
+                  actions: ["workspace.read"],
+                  resources: { toolNames: ["workspace_attach"] },
+                },
+              ],
+            },
+          }),
+        },
+      } as unknown as Storage);
+      opaResult = ENFORCED_DENIAL;
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        [],
+      );
+      expect(seenPolicyInputs.at(-1)).toMatchObject({
+        ...input,
+        action: "workspace.read",
+        workspaceName: "notes",
+        toolName: "workspace_attach",
+      });
+      opaResult = { allowed: true };
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        workspaces,
+      );
+    } finally {
+      opaResult = ENFORCED_DENIAL;
+      setStorageForTests(previous);
+    }
+  });
+});
+
 describe("agent.invoke gate", () => {
   it("refuses the tag in enforce mode and reports the rule that denied it", async () => {
     const decision = await evaluateChannelInvoke(agentConfig(), {
@@ -537,6 +600,7 @@ describe("agent.invoke gate", () => {
 
       expect(enforced?.allowed).toBe(false);
       expect(enforced?.mode).toBe("enforce");
+      expect(refusesInvocation(enforced, false)).toBe(true);
       expect(audited?.allowed).toBe(true);
       expect(audited?.mode).toBe("audit");
     } finally {

@@ -843,11 +843,18 @@ export declare const api: {
           lastInvokedAt?: number;
           lastStatus?: "started" | "completed" | "failed";
           managedBy?: "cli";
+          model?: Record<string, any>;
           name: string;
           scheduleExpression: string;
           scheduledRunId?: Id<"_scheduled_functions">;
           status: "active" | "paused";
           timezone?: string;
+          tools?: {
+            activeTools?: Array<string>;
+            denyTools?: Array<string>;
+            needsApproval?: Array<string>;
+            requireHook?: Array<string>;
+          };
           updatedAt: number;
         }>
       >;
@@ -4760,10 +4767,17 @@ export declare const internal: {
           lastError?: string;
           lastInvokedAt?: string;
           lastStatus?: "started" | "completed" | "failed";
+          model?: Record<string, any>;
           name: string;
           scheduleExpression: string;
           status: "active" | "paused";
           timezone?: string;
+          tools?: {
+            activeTools?: Array<string>;
+            denyTools?: Array<string>;
+            needsApproval?: Array<string>;
+            requireHook?: Array<string>;
+          };
           updatedAt: string;
         }
       >;
@@ -4817,11 +4831,18 @@ export declare const internal: {
           lastRunId?: Id<"cronRuns">;
           lastStatus?: "started" | "completed" | "failed";
           managedBy?: "cli";
+          model?: Record<string, any>;
           name: string;
           scheduleExpression: string;
           scheduledRunId?: Id<"_scheduled_functions">;
           status: "active" | "paused";
           timezone?: string;
+          tools?: {
+            activeTools?: Array<string>;
+            denyTools?: Array<string>;
+            needsApproval?: Array<string>;
+            requireHook?: Array<string>;
+          };
           updatedAt: number;
         } | null
       >;
@@ -4850,11 +4871,18 @@ export declare const internal: {
           lastRunId?: Id<"cronRuns">;
           lastStatus?: "started" | "completed" | "failed";
           managedBy?: "cli";
+          model?: Record<string, any>;
           name: string;
           scheduleExpression: string;
           scheduledRunId?: Id<"_scheduled_functions">;
           status: "active" | "paused";
           timezone?: string;
+          tools?: {
+            activeTools?: Array<string>;
+            denyTools?: Array<string>;
+            needsApproval?: Array<string>;
+            requireHook?: Array<string>;
+          };
           updatedAt: number;
         }>
       >;
@@ -4890,11 +4918,18 @@ export declare const internal: {
             lastRunId?: Id<"cronRuns">;
             lastStatus?: "started" | "completed" | "failed";
             managedBy?: "cli";
+            model?: Record<string, any>;
             name: string;
             scheduleExpression: string;
             scheduledRunId?: Id<"_scheduled_functions">;
             status: "active" | "paused";
             timezone?: string;
+            tools?: {
+              activeTools?: Array<string>;
+              denyTools?: Array<string>;
+              needsApproval?: Array<string>;
+              requireHook?: Array<string>;
+            };
             updatedAt: number;
           }>;
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
@@ -5027,10 +5062,17 @@ export declare const internal: {
           lastError?: string;
           lastInvokedAt?: string;
           lastStatus?: "started" | "completed" | "failed";
+          model?: Record<string, any>;
           name: string;
           scheduleExpression: string;
           status: "active" | "paused";
           timezone?: string;
+          tools?: {
+            activeTools?: Array<string>;
+            denyTools?: Array<string>;
+            needsApproval?: Array<string>;
+            requireHook?: Array<string>;
+          };
           updatedAt: string;
         } | null
       >;
@@ -8196,6 +8238,12 @@ export declare const internal: {
             credentialAgentId?: string;
           };
           model?: Record<string, any>;
+          tools?: {
+            activeTools?: Array<string>;
+            denyTools?: Array<string>;
+            needsApproval?: Array<string>;
+            requireHook?: Array<string>;
+          };
         };
         conversationKey: string;
         delivery:
@@ -8299,6 +8347,12 @@ export declare const internal: {
               credentialAgentId?: string;
             };
             model?: Record<string, any>;
+            tools?: {
+              activeTools?: Array<string>;
+              denyTools?: Array<string>;
+              needsApproval?: Array<string>;
+              requireHook?: Array<string>;
+            };
           };
           contributingEventIds: Array<string>;
           delivery:
@@ -8466,6 +8520,12 @@ export declare const internal: {
             credentialAgentId?: string;
           };
           model?: Record<string, any>;
+          tools?: {
+            activeTools?: Array<string>;
+            denyTools?: Array<string>;
+            needsApproval?: Array<string>;
+            requireHook?: Array<string>;
+          };
         };
         contributingEventIds: Array<string>;
         delivery:
@@ -8712,6 +8772,12 @@ export declare const internal: {
                 credentialAgentId?: string;
               };
               model?: Record<string, any>;
+              tools?: {
+                activeTools?: Array<string>;
+                denyTools?: Array<string>;
+                needsApproval?: Array<string>;
+                requireHook?: Array<string>;
+              };
             };
             contributingEventIds: Array<string>;
             delivery:
@@ -8910,6 +8976,12 @@ export declare const internal: {
               credentialAgentId?: string;
             };
             model?: Record<string, any>;
+            tools?: {
+              activeTools?: Array<string>;
+              denyTools?: Array<string>;
+              needsApproval?: Array<string>;
+              requireHook?: Array<string>;
+            };
           };
           contributingEventIds: Array<string>;
           delivery:
@@ -9026,6 +9098,12 @@ export declare const internal: {
             credentialAgentId?: string;
           };
           model?: Record<string, any>;
+          tools?: {
+            activeTools?: Array<string>;
+            denyTools?: Array<string>;
+            needsApproval?: Array<string>;
+            requireHook?: Array<string>;
+          };
         };
         contributingEventIds: Array<string>;
         delivery:

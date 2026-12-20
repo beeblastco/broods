@@ -133,22 +133,34 @@ export function wrapToolsWithHooks(
   tools: ToolSet,
   hooks: HookDispatcher,
   standIns?: ReadonlyMap<string, SandboxStandIn>,
+  requireHook: readonly string[] = [],
 ): ToolSet {
   const wantsStart = hooks.hasHooksFor("tool.call.started");
   const wantsResult = hooks.hasHooksFor("tool.result");
-  if (!wantsStart && !wantsResult) {
+  if (!wantsStart && !wantsResult && !requireHook.length) {
     return tools;
   }
 
   return wrapToolExecute(tools, (name) => ({
     before: async (input: unknown) => {
-      if (!wantsStart) return input;
+      const required = [name, ...(standIns?.get(name)?.runsAs ?? [])].some(
+        (gate): boolean => requireHook.includes(gate),
+      );
+      if (!wantsStart && !required) return input;
       const runsAs = standIns?.get(name)?.toSandboxCall(input);
       const mutation = await hooks.runMutation("tool.call.started", {
         toolName: name,
         input: toLifecycleValue(input),
         ...(runsAs ? { runsAs: toLifecycleValue(runsAs) } : {}),
       });
+      if (
+        required &&
+        mutation?.decision !== "allow" &&
+        mutation?.decision !== "deny"
+      )
+        throw new Error(
+          `Tool "${name}" requires an explicit allow from onToolCall`,
+        );
       if (!mutation) return input;
       if (mutation.decision === "deny") {
         const reason =
@@ -162,9 +174,12 @@ export function wrapToolsWithHooks(
 
       return args ? hookArgs(tools[name]!, name, args) : input;
     },
-    after: async (output: unknown) => {
+    after: async (output: unknown, input: unknown) => {
       if (!wantsResult) return output;
+      const filePath =
+        name === "read" ? parseOr(configObject, input)?.file_path : undefined;
       const mutation = await hooks.runMutation("tool.result", {
+        ...(typeof filePath === "string" ? { filePath: filePath } : {}),
         toolName: name,
         output: toLifecycleValue(output as JSONValue),
       });

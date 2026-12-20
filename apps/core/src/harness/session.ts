@@ -1,3 +1,5 @@
+import type { PolicyDecisionInput } from "../shared/domain/policy.ts";
+import { channelPolicyIdentity, allowedWorkspaces } from "./policy.ts";
 import type { HarnessAgentSkill } from "@ai-sdk/harness/agent";
 import {
   systemModelMessageSchema,
@@ -139,6 +141,7 @@ const TOOL_RESULT_DEPTH = 7;
 export type RunTrigger = "cron";
 
 export interface RunSchedule {
+  managedBy?: "cli";
   name: string;
   expression: string;
   timezone?: string;
@@ -1067,6 +1070,31 @@ export class Session {
     return this.resolvedWorkspaces()[0]?.namespace ?? "";
   }
 
+  policyContext(): Omit<PolicyDecisionInput, "action"> {
+    return {
+      accountId: this.accountId,
+      project: this.projectSlug,
+      stage: this.stageSlug,
+      endpointId: this.endpointId,
+      agentId: this.agentId,
+      principal: this.principal,
+      conversationKey: this.conversationKey,
+      trigger:
+        this.trigger ??
+        (this.policyDelivery?.kind === "channel" ? "channel" : "direct"),
+      cronName: this.schedule?.name,
+      cronManagedBy: this.schedule?.managedBy,
+      delivery: this.policyDelivery?.kind ?? "direct",
+      channel:
+        this.policyDelivery?.kind === "channel"
+          ? this.policyDelivery.channelName
+          : undefined,
+      ...(this.policyDelivery?.kind === "channel"
+        ? channelPolicyIdentity(this.policyDelivery.identity)
+        : {}),
+    };
+  }
+
   resolvedWorkspaces(): ResolvedWorkspace[] {
     return this.resolvedRuntime?.workspaces ?? [];
   }
@@ -1318,7 +1346,12 @@ export class Session {
           ? { userConversationKey: this.userConversationKey }
           : {}),
       },
-    ).then((resolved) => {
+    ).then(async (resolved) => {
+      resolved.workspaces = await allowedWorkspaces(
+        this.agentConfig,
+        this.policyContext(),
+        resolved.workspaces,
+      );
       this.resolvedRuntime = resolved;
 
       return resolved;

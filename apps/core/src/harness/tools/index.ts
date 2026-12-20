@@ -407,7 +407,31 @@ export async function createTools(
   }
 
   // Withhold last, so a channel's deny list also covers sandbox and MCP tools.
-  withholdTools(tools, agentConfig.denyTools, standIns, sandboxTools);
+  const limits = agentConfig.runTools;
+  withholdTools(
+    tools,
+    [...(agentConfig.denyTools ?? []), ...(limits?.denyTools ?? [])],
+    standIns,
+    sandboxTools,
+  );
+  if (limits?.activeTools) {
+    for (const name of Object.keys(tools))
+      if (!limits.activeTools.includes(name)) delete tools[name];
+  }
+  // A stand-in counts as each Broods tool it runs as; a provider-run tool cannot be gated at all.
+  const gated = (listed: readonly string[] = []): string[] =>
+    Object.keys(tools).filter((name): boolean =>
+      [name, ...(standIns.get(name)?.runsAs ?? [])].some((gate): boolean =>
+        listed.includes(gate),
+      ),
+    );
+  const approved = gated(limits?.needsApproval);
+  for (const name of [...approved, ...gated(limits?.requireHook)])
+    if (typeof tools[name]?.execute !== "function")
+      throw new Error(
+        `runTools: ${name} runs on the provider, no approval or hook can gate it`,
+      );
+  for (const name of approved) context.approvalRequirements?.set(name, true);
 
   return tools;
 }

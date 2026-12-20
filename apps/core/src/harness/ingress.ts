@@ -108,6 +108,7 @@ export interface IngressChannelRef extends ChannelTargetRefs {
 // Stored instead of the resolved config, which holds decrypted secrets. `{}`: the agent's own.
 export interface IngressConfigRef {
   model?: RunOverrides["model"];
+  tools?: RunOverrides["tools"];
   channel?: IngressChannelRef;
 }
 
@@ -270,12 +271,17 @@ export async function acceptIngress(
   input: IngressCandidate,
 ): Promise<IngressAdmission> {
   // A command waits its own turn: steered, the model would read it as text; collected, batched.
-  const candidate: IngressCandidate = queuedCommand(
-    input.events,
-    input.delivery.kind === "channel" ? input.delivery.channel : undefined,
-  )
-    ? { ...input, requestedMode: "followup" }
-    : input;
+  const ownTurn =
+    (input.configRef?.tools || input.configRef?.model) &&
+    (input.requestedMode === "steer" || input.requestedMode === "collect");
+  const candidate: IngressCandidate =
+    ownTurn ||
+    queuedCommand(
+      input.events,
+      input.delivery.kind === "channel" ? input.delivery.channel : undefined,
+    )
+      ? { ...input, requestedMode: "followup" }
+      : input;
   const serializedPayload = JSON.stringify({
     events: candidate.events,
     ...(candidate.configRef !== undefined
@@ -485,17 +491,14 @@ export async function loadAppliedIngressConfig(options: {
       target: configRef.channel,
     });
 
-    return loaded.agentConfig;
+    return applyRunOverrides(loaded.agentConfig, configRef);
   }
   const agent = await getStorage().agents.getById(accountId, agentId);
   if (!agent) {
     throw new Error(`Agent not found: ${agentId}`);
   }
 
-  return applyRunOverrides(
-    toRuntimeAgentConfig(agent.config),
-    configRef.model ? { model: configRef.model } : undefined,
-  );
+  return applyRunOverrides(toRuntimeAgentConfig(agent.config), configRef);
 }
 
 export async function prepareSessionMessage(options: {

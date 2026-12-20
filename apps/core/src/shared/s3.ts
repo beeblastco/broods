@@ -416,6 +416,7 @@ export async function writeS3Object(
   options: {
     contentType?: string;
     executable?: boolean;
+    createOnly?: boolean;
     access?: S3Access;
   } = {},
 ): Promise<number> {
@@ -428,6 +429,7 @@ export async function writeS3Object(
   });
   try {
     await putS3Object(bucket, key, body, {
+      createOnly: options.createOnly,
       contentType: options.contentType,
       metadata: posixMetadata(
         key.endsWith("/") ? "directory" : "file",
@@ -531,6 +533,7 @@ async function putS3Object(
   options: {
     contentType?: string;
     metadata?: Record<string, string>;
+    createOnly?: boolean;
     access?: S3Access;
   } = {},
 ): Promise<void> {
@@ -539,6 +542,7 @@ async function putS3Object(
       Bucket: bucket,
       Key: key,
       Body: body,
+      ...(options.createOnly ? { IfNoneMatch: "*" } : {}),
       ...(options.contentType ? { ContentType: options.contentType } : {}),
       ...(options.metadata ? { Metadata: options.metadata } : {}),
     }),

@@ -25,14 +25,10 @@ export async function cronRun(context: VerifyContext): Promise<void> {
     agentId: agentId,
     events: [{ role: "user", content: "Say OK." }],
     scheduleExpression: "rate(1 day)",
+    status: "paused",
   });
   await context.measure("fire cron run", async (): Promise<void> => {
-    convexResult(
-      context,
-      "agent/crons:dispatch",
-      { accountId: accountId, cronId: cron.cronId },
-      "the cron dispatch reaches core",
-    );
+    await context.account.runCron(cron.cronId);
   });
 
   const deadline = Date.now() + SETTLE_TIMEOUT_MS;

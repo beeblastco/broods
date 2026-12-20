@@ -1,3 +1,8 @@
+import { writeS3Object } from "../../shared/s3.ts";
+import {
+  resolveS3ReadTarget,
+  workspaceReadContext,
+} from "../sandbox/s3-mount.ts";
 import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
@@ -16,6 +21,7 @@ interface WriteInput {
   file_path: string;
   content: string;
   workspace?: string;
+  createOnly?: boolean;
 }
 
 export default function writeTool(context: SandboxToolContext): ToolSet {
@@ -29,7 +35,8 @@ Usage notes:
 - Always prefer this over \`bash\` redirection for creating files.`,
       inputSchema: jsonSchema(inputSchema(context)),
       execute: async function (input) {
-        const { file_path, content, workspace } = input as WriteInput;
+        const { file_path, content, workspace, createOnly } =
+          input as WriteInput;
         try {
           const ws = resolveWorkspace(context.workspaces, workspace);
           if (!ws?.sandbox) {
@@ -38,6 +45,18 @@ Usage notes:
           const rel = toWorkspaceRelative(file_path);
           if (rel === ".") {
             return toolError("Error: file_path must reference a file");
+          }
+          if (createOnly) {
+            if (ws.config.storage.bucket || ws.config.storage.provider !== "s3")
+              return toolError("Create-only writes require managed S3 storage");
+            const target = await resolveS3ReadTarget(
+              workspaceReadContext(ws.config.storage, ws.namespace),
+            );
+            await writeS3Object(target.bucket, target.prefix + rel, content, {
+              createOnly: true,
+            });
+
+            return "Created " + rel;
           }
           const q = shellQuote(rel);
           const b64 = toBase64(content ?? "");
@@ -78,6 +97,11 @@ function inputSchema(context: SandboxToolContext): JSONSchema7 {
       file_path: {
         type: "string",
         description: "Path to write, relative to the workspace root.",
+      },
+      createOnly: {
+        type: "boolean",
+        description:
+          "On managed S3, create atomically and fail if the file exists.",
       },
       content: { type: "string", description: "Full file contents to write." },
       ...(workspaceProp ? { workspace: workspaceProp as JSONSchema7 } : {}),

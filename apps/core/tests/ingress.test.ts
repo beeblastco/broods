@@ -1763,7 +1763,10 @@ describe("applied ingress config", (): void => {
     const config = await loadAppliedIngressConfig({
       accountId: "acct_test",
       agentId: "agent_test",
-      configRef: { model: { temperature: 0.7 } },
+      configRef: {
+        model: { temperature: 0.7 },
+        tools: { activeTools: ["read"] },
+      },
     });
 
     expect(config.model).toEqual({
@@ -1771,6 +1774,7 @@ describe("applied ingress config", (): void => {
       modelId: "gpt-5",
       temperature: 0.7,
     });
+    expect(config.runTools).toEqual({ activeTools: ["read"] });
     expect(config.provider).toEqual({ openai: { apiKey: "sk-live" } });
     expect(reads).toEqual(["agent_test"]);
   });
