@@ -403,17 +403,19 @@ flowchart LR
   B --> S[("object storage")]
 ```
 
-Run one `byeol serve` with two secrets of 16 bytes or more, `BYEOL_TOKEN_SECRET` and `BYEOL_ADMIN_SECRET`:
+Run one `byeol serve` with two secrets of 32 bytes or more (`openssl rand -hex 32`), `BYEOL_TOKEN_SECRET` and `BYEOL_ADMIN_SECRET`; Byeol refuses to start with a shorter one. Both ports carry tokens, the admin secret and file data, so a port other hosts reach needs TLS, and Byeol refuses to start without it:
 
 ```bash
-byeol serve --listen 0.0.0.0:7001 --admin 0.0.0.0:7002 --data-dir /var/lib/byeol --store <object store URL>
+byeol serve --listen 0.0.0.0:7001 --admin 0.0.0.0:7002 --tls-cert /etc/byeol/tls.crt --tls-key /etc/byeol/tls.key --data-dir /var/lib/byeol --store <object store URL>
 ```
+
+Only inside a private cluster network that nothing outside it reaches may `--insecure` replace the two TLS flags, and the admin port then never leaves that network.
 
 Then set four variables on core and two on Convex:
 
 | Variable                     | On           | Notes                                                                                                                                                                                                                              |
 | ---------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BYEOL_URL`                  | core, Convex | The admin API's base URL, such as `http://byeol.<ns>.svc.cluster.local:7002`. Keep it internal                                                                                                                                     |
+| `BYEOL_URL`                  | core, Convex | The admin API's base URL, such as `https://byeol.<ns>.svc.cluster.local:7002` (`http://` only with `--insecure`). Keep it internal                                                                                                 |
 | `BYEOL_ADMIN_SECRET`         | core, Convex | The server's `BYEOL_ADMIN_SECRET`                                                                                                                                                                                                  |
 | `BYEOL_TOKEN_SECRET`         | core         | The server's `BYEOL_TOKEN_SECRET`. Core signs mount tokens with it                                                                                                                                                                 |
 | `BYEOL_MOUNT_ADDRESS`        | core         | The `host:port` of `--listen` as a sandbox reaches it. `tls://host:port` when the server runs TLS                                                                                                                                  |
