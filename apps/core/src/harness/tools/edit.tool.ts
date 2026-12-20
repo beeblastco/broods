@@ -1,6 +1,7 @@
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import { ByeolChangedError } from "@broods/convex/model/byeol";
 import {
+  fileLockScript,
   filesInCore,
   resolveWorkspace,
   runSandbox,
@@ -13,6 +14,7 @@ import {
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/media-types.ts";
 import { workspaceDisk } from "../sandbox/byeol-mount.ts";
+import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
 interface EditInput {
@@ -60,9 +62,9 @@ Usage notes:
             metadata: sandboxRunMetadata(context, ws),
           };
           const code = editScript(
-            toBase64(rel),
-            toBase64(old_string ?? ""),
-            toBase64(new_string ?? ""),
+            rel,
+            old_string ?? "",
+            new_string ?? "",
             replace_all === true,
           );
           const result = await runSandbox(
@@ -123,17 +125,22 @@ async function editOnDisk(
   return `Edited ${rel} (${replacements} replacement${replacements === 1 ? "" : "s"})`;
 }
 
-// A symlink is edited where it points, and the file is checked unchanged right before the rename;
-// a write landing between that check and the rename can still be lost.
-function editScript(
-  pathB64: string,
-  oldB64: string,
-  newB64: string,
+// Run in the sandbox. A symlink is edited where it points. The file's lock keeps other edit and
+// write tools out from read to rename; a writer that takes none, like a shell redirect, is caught
+// by the check right before the rename, but can still land between that check and the rename.
+export function editScript(
+  path: string,
+  oldString: string,
+  newString: string,
   replaceAll: boolean,
 ): string {
   const tempName = crypto.randomUUID();
+  const pathB64 = toBase64(path);
+  const oldB64 = toBase64(oldString);
+  const newB64 = toBase64(newString);
 
   return [
+    fileLockScript(shellQuote(path)),
     "node <<'NODEEOF'",
     "const fs = require('node:fs');",
     "const { createHash } = require('node:crypto');",

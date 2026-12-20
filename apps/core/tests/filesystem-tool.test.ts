@@ -1180,6 +1180,41 @@ fs.openSync = (path, ...rest) => {
     }
   });
 
+  // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
+  it.skipIf(!Bun.which("flock"))(
+    "edit waits for another tool's lock on the file, and reads what that tool renamed in",
+    async () => {
+      const workspace = mkdtempSync(join(tmpdir(), "edit-lock-"));
+      const file = join(workspace, "notes.txt");
+      writeFileSync(file, "one\ntwo\n");
+      // Another tool holds the lock and renames a new file over the one it locked.
+      const holder = Bun.spawn([
+        "flock",
+        file,
+        "-c",
+        `sleep 0.5; printf 'one\\nTWO\\n' > ${workspace}/new; mv ${workspace}/new ${file}`,
+      ]);
+      await Bun.sleep(100);
+      runToolsIn(workspace);
+      const edit = await tool("edit", workspaceCtx());
+
+      try {
+        expect(
+          await edit.execute({
+            file_path: "notes.txt",
+            old_string: "TWO",
+            new_string: "2",
+          }),
+        ).toBe("Edited notes.txt (1 replacement)");
+        expect(await holder.exited).toBe(0);
+        expect(readFileSync(file, "utf8")).toBe("one\n2\n");
+      } finally {
+        microvmFetchMock.mockImplementation(microvmFetchResponse);
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("edit changes the file a symlink points to and leaves the link a link", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "edit-link-"));
     writeFileSync(join(workspace, "real.txt"), "old\n", { mode: 0o640 });

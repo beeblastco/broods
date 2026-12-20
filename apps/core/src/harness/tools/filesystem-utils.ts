@@ -42,6 +42,8 @@ import type {
 import { isFatalSandboxSetupError, toolError } from "./utils.ts";
 
 const DEFAULT_WORKSPACE_ROOT = "/mnt/workspaces";
+// Each try waits for the lock, so only a lock that keeps failing outright uses them up.
+const FILE_LOCK_TRIES = 100;
 
 const EPHEMERAL_WRITE_ROOTS = ["/tmp/", "/var/tmp/", "/dev/"];
 
@@ -473,6 +475,24 @@ export async function diskReadNumbered(
     .join("\n");
 
   return numbered.length > 0 ? `${numbered}\n` : "";
+}
+
+/**
+ * Shell that holds an flock on the file at `path` (a shell word) until the script ends, so edit
+ * and write tools on every mount of a Byeol disk take turns. Byeol shares the lock across mounts,
+ * and refuses one on a file renamed away meanwhile: that is taken again on the file there now.
+ * A missing file takes none.
+ */
+export function fileLockScript(path: string): string {
+  return [
+    `n=0`,
+    `while [ -f ${path} ] && [ -r ${path} ] && command -v flock >/dev/null 2>&1; do`,
+    `exec 8<${path} || exit 1`,
+    `flock 8 2>/dev/null && [ "$(stat -L -c %d:%i -- ${path} 2>/dev/null)" = "$(stat -L -c %d:%i /dev/fd/8 2>/dev/null)" ] && break`,
+    `exec 8<&-`,
+    `n=$((n + 1)); [ $n -lt ${FILE_LOCK_TRIES} ] || { printf 'Error: could not lock %s\\n' ${path} >&2; exit 1; }`,
+    `done`,
+  ].join("\n");
 }
 
 /** Whether core reads and writes this workspace on Byeol itself instead of in its sandbox. */

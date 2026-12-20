@@ -1,6 +1,7 @@
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
   diskWrite,
+  fileLockScript,
   filesInCore,
   resolveWorkspace,
   runSandbox,
@@ -75,7 +76,8 @@ Usage notes:
 
 // A reader never sees half a file: the bytes land beside it, are checked whole and synced, then
 // renamed over it, or linked when createOnly, which Byeol fails across mounts if the file exists.
-function writeScript(
+// The file's lock keeps an edit tool's read and rename from straddling the write.
+export function writeScript(
   rel: string,
   content: string,
   createOnly: boolean,
@@ -89,6 +91,7 @@ function writeScript(
     `trap 'rm -f "$t"' EXIT`,
     `printf '%s' ${shellQuote(toBase64(content))} | base64 -d > "$t" || exit 1`,
     `[ "$(wc -c < "$t")" -eq ${Buffer.byteLength(content)} ] || { printf 'Error: short write to %s\\n' ${q} >&2; exit 1; }`,
+    fileLockScript(q),
     `if [ -e ${q} ]; then chmod "$(stat -c %a ${q} 2>/dev/null || stat -f %Lp ${q})" "$t" || exit 1; fi`,
     createOnly
       ? `sync "$t" && ln "$t" ${q} && sync "$d" || exit 1`

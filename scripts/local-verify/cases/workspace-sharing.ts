@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +8,7 @@ import {
   byeolMountScript,
   mintByeolToken,
 } from "../../../apps/core/src/harness/sandbox/byeol-mount.ts";
+import { editScript } from "../../../apps/core/src/harness/tools/edit.tool.ts";
 import { shellQuote } from "../../../apps/core/src/harness/sandbox/utils.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
@@ -32,6 +33,7 @@ const LIVE = "uploaded while mounted\n";
 const FROM_MOUNT = "written through the mount\n";
 const MACHINE_MOUNTS = join(homedir(), ".broods", "workspaces");
 const SEEN_WITHIN_MS = 5_000;
+const RACING_EDITS = 6;
 
 type Byeol = VerifyContext["byeol"];
 
@@ -248,6 +250,8 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
       }),
     );
 
+    await concurrentEditsKeepEveryWrite(machineMount, second);
+
     const drained = join(scratch, "drained");
     mounts.push(drained);
     const drainMount = mountDisk(byeol, userDisk, drained);
@@ -322,6 +326,69 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     "no workspace mount is left behind",
     left.length === 0,
     left.join("\n"),
+  );
+}
+
+// The edit tool's own script, racing itself from two mounts of one disk: each edit that says it
+// applied is in the file, and the two edits of one line give one success and one refusal.
+async function concurrentEditsKeepEveryWrite(
+  first: string,
+  second: string,
+): Promise<void> {
+  const lines = Array.from({ length: RACING_EDITS }, (_, i) => `line-${i}`);
+  writeFileSync(
+    join(first, "race.txt"),
+    `${[...lines, "contested"].join("\n")}\n`,
+  );
+  await seenIn(
+    async () =>
+      readText(join(second, "race.txt"))?.includes("contested") === true,
+  );
+  const edit = (
+    mount: string,
+    oldString: string,
+    newString: string,
+  ): Promise<{ newString: string; ok: boolean; stderr: string }> =>
+    new Promise((resolve): void => {
+      const child = spawn(
+        "bash",
+        ["-c", editScript("race.txt", oldString, newString, false)],
+        { cwd: mount },
+      );
+      let stderr = "";
+      child.stderr.on("data", (chunk: Buffer): void => {
+        stderr += chunk.toString();
+      });
+      child.on("close", (code: number | null): void =>
+        resolve({ newString: newString, ok: code === 0, stderr: stderr }),
+      );
+    });
+  const results = await Promise.all([
+    ...lines.map((line, i) =>
+      edit(i % 2 === 0 ? first : second, line, `done-${i}`),
+    ),
+    edit(first, "contested", "won-by-first"),
+    edit(second, "contested", "won-by-second"),
+  ]);
+  const applied = results.filter((result) => result.ok);
+  const content = async (): Promise<string> =>
+    readText(join(first, "race.txt")) ?? "";
+  const allThere = await seenIn(async (): Promise<boolean> => {
+    const text = await content();
+
+    return applied.every((result) => text.includes(result.newString));
+  });
+  const contested = results.slice(RACING_EDITS);
+  assertStep(
+    `${RACING_EDITS + 2} edits racing on two mounts lose no write: ${applied.length} applied, every refusal says why`,
+    allThere >= 0 &&
+      contested.filter((result) => result.ok).length === 1 &&
+      results.every(
+        (result) =>
+          result.ok ||
+          /changed since it was read|old_string not found/.test(result.stderr),
+      ),
+    JSON.stringify({ results: results, file: await content() }),
   );
 }
 
