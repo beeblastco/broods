@@ -257,8 +257,11 @@ export function parseGroupRule(value: string): SsoGroupRule {
   return { group: group, orgId: orgId, role: role };
 }
 
+// `broods signup`; here `--agent` is a bare flag, though other commands give it a value.
 export async function signupCommand(args: string[]): Promise<void> {
-  const [verb, code] = positionalArgs(args);
+  const [verb, code] = positionalArgs(
+    args.filter((arg): boolean => arg !== "--agent"),
+  );
   if (verb === "claim") {
     if (!code) throw new Error(`Missing claim code.\n\n${SIGNUP_HELP}`);
     const claimed = await (await accountClient(args)).claimAgentSignup(code);
