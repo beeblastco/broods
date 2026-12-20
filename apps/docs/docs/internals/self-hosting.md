@@ -411,13 +411,14 @@ byeol serve --listen 0.0.0.0:7001 --admin 0.0.0.0:7002 --data-dir /var/lib/byeol
 
 Then set four variables on core and two on Convex:
 
-| Variable                     | On           | Notes                                                                                                                                                                                        |
-| ---------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BYEOL_URL`                  | core, Convex | The admin API's base URL, such as `http://byeol.<ns>.svc.cluster.local:7002`. Keep it internal                                                                                               |
-| `BYEOL_ADMIN_SECRET`         | core, Convex | The server's `BYEOL_ADMIN_SECRET`                                                                                                                                                            |
-| `BYEOL_TOKEN_SECRET`         | core         | The server's `BYEOL_TOKEN_SECRET`. Core signs mount tokens with it                                                                                                                           |
-| `BYEOL_MOUNT_ADDRESS`        | core         | The `host:port` of `--listen` as a sandbox reaches it. `tls://host:port` when the server runs TLS                                                                                            |
-| `BYEOL_PUBLIC_MOUNT_ADDRESS` | core         | Optional, unset by default. The mount port's address as a machine outside the cluster reaches it, `tls://host:port`. Setting it turns on workspace mount tokens and `broods workspace mount` |
+| Variable                     | On           | Notes                                                                                                                                                                                                                              |
+| ---------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BYEOL_URL`                  | core, Convex | The admin API's base URL, such as `http://byeol.<ns>.svc.cluster.local:7002`. Keep it internal                                                                                                                                     |
+| `BYEOL_ADMIN_SECRET`         | core, Convex | The server's `BYEOL_ADMIN_SECRET`                                                                                                                                                                                                  |
+| `BYEOL_TOKEN_SECRET`         | core         | The server's `BYEOL_TOKEN_SECRET`. Core signs mount tokens with it                                                                                                                                                                 |
+| `BYEOL_MOUNT_ADDRESS`        | core         | The `host:port` of `--listen` as a sandbox reaches it. `tls://host:port` when the server runs TLS                                                                                                                                  |
+| `BYEOL_PUBLIC_MOUNT_ADDRESS` | core         | Optional, unset by default. The mount port's address as a machine outside the cluster reaches it, `tls://host:port`. Setting it turns on workspace mount tokens and `broods workspace mount`                                       |
+| `BYEOL_SWEEP_ORPHAN_DISKS`   | Convex       | Optional, off by default. `true` turns on the daily sweep that moves to the trash every workspace disk on the server whose workspace this deployment no longer has. Set it only when the Byeol server serves this deployment alone |
 
 Optional, off by default: `WORKSPACE_MAX_BYTES` and `WORKSPACE_MAX_INODES` on core cap what each workspace disk holds (an own-bucket disk has no cap). Core sends them with every token it mints, so a change reaches a disk at its next command. A write past either fails with "The workspace is full" in the file tools, the API and a worker sandbox, and with `Disk quota exceeded` in a mounted shell, which `bash` follows with the same words.
 
@@ -427,7 +428,8 @@ Mounting a workspace from outside the cluster (`broods workspace mount`, `POST /
 
 In production:
 
-- Run exactly one `byeol serve` per store prefix, and one Byeol server per Broods deployment. Two servers on one prefix fence each other off, and Convex's daily sweep deletes every workspace disk on its server that no workspace of its own deployment owns.
+- Run exactly one `byeol serve` per store prefix. Two servers on one prefix fence each other off.
+- A disk does not record which deployment made it, so the orphan sweep (`BYEOL_SWEEP_ORPHAN_DISKS`) cannot tell another deployment's disks from its own. Leave it off on a Byeol server two deployments share: each would trash the other's workspaces.
 - Put `--data-dir` on a persistent volume. It holds writes the store does not have yet.
 - Update by stopping the old server before the new one starts (`strategy: Recreate` on Kubernetes), never side by side.
 - Expose the mount port publicly only over TLS: start the server with `--tls-cert` and `--tls-key` and set `BYEOL_MOUNT_ADDRESS=tls://host:port`. Keep the admin port internal.

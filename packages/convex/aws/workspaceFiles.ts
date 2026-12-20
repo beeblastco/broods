@@ -212,10 +212,12 @@ export const purgeDeleted = internalAction({
 // Disks are listed before workspaces: a disk is made only for a workspace that exists, so one
 // made during the sweep has its record in the second list. A disk is deleted, to Byeol's trash,
 // only when the sweep `confirm` names it, scheduled a day after the sweep that first saw it.
+// A disk names no deployment, so only an operator who knows the server is this one's turns it on.
 export const sweepOrphanDisks = internalAction({
   args: { confirm: v.optional(v.array(v.string())) },
   returns: v.number(),
   handler: async (ctx, { confirm }): Promise<number> => {
+    if (process.env.BYEOL_SWEEP_ORPHAN_DISKS !== "true") return 0;
     const server = byeolServer();
     const { disks: diskIds } = await listByeolDisks(server);
     const live = new Set<string>();

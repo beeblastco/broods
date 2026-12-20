@@ -16,6 +16,7 @@ afterEach(() => {
 test("the sweep deletes a deleted workspace's disks only when it sees them orphaned again a day later", async () => {
   vi.stubEnv("BYEOL_URL", "http://byeol.test");
   vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  vi.stubEnv("BYEOL_SWEEP_ORPHAN_DISKS", "true");
   const t = convexTest(schema, modules);
   const { live, deleted } = await t.run(async (ctx) => {
     const now = Date.now();
@@ -106,6 +107,7 @@ test("the first sighting schedules the confirming sweep a day out", async () => 
   vi.useFakeTimers();
   vi.stubEnv("BYEOL_URL", "http://byeol.test");
   vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  vi.stubEnv("BYEOL_SWEEP_ORPHAN_DISKS", "true");
   const orphan = `fs-${"a".repeat(40)}`;
   const deletes: string[] = [];
   vi.stubGlobal(
@@ -127,4 +129,23 @@ test("the first sighting schedules the confirming sweep a day out", async () => 
   await t.finishAllScheduledFunctions(vi.runAllTimers);
   expect(deletes).toEqual([orphan]);
   vi.useRealTimers();
+});
+
+test("the sweep touches no disk unless the operator says the Byeol server is this deployment's alone", async () => {
+  vi.stubEnv("BYEOL_URL", "http://byeol.test");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", async (url: string): Promise<Response> => {
+    calls.push(url);
+
+    return Response.json({ disks: [`fs-${"a".repeat(40)}`] });
+  });
+  const t = convexTest(schema, modules);
+
+  expect(
+    await t.action(internal.aws.workspaceFiles.sweepOrphanDisks, {
+      confirm: [`fs-${"a".repeat(40)}`],
+    }),
+  ).toBe(0);
+  expect(calls).toEqual([]);
 });
