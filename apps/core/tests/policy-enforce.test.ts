@@ -373,6 +373,8 @@ describe("agent policy enforce mode", () => {
       }),
       [],
     );
+    await approval!(toolCallEvent);
+    expect(seenPolicyInputs.at(-1)).toMatchObject({ userId: "user_01" });
     userId = undefined;
     await approval!(toolCallEvent);
 
