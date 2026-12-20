@@ -182,6 +182,16 @@ private def auditEvent (fixed : List (String × Json)) (args : Json) : Json :=
     .obj (details.foldl (fun merged key value => merged.insert key value) entries)
   | _, _ => base
 
+private def lifecycleAction (action context : Json) : String × List Json :=
+  match action with
+  | .str "exec" => ("execSandbox", [context])
+  | .str "refresh" => ("refreshSandboxStatus", [context])
+  | .str "resume" => ("suspendOrResumeSandbox", [context, str "resume"])
+  | .str "snapshot" => ("snapshotSandbox", [context])
+  | .str "suspend" => ("suspendOrResumeSandbox", [context, str "suspend"])
+  | .str "terminal" => ("openSandboxTerminal", [context])
+  | _ => ("terminateSandbox", [context])
+
 private def isComputeAction (call action : Json) : Bool :=
   match (Twin.moduleValue call "COMPUTE_ACTIONS").getObjVal? "$set" with
   | .ok (.arr names) => names.contains action
@@ -200,30 +210,19 @@ private def budgetRefusal (config accountId : Json) : Prog (Option Json) := do
     return some refusal
   | .pending => Prog.unsupported "budget check never settled"
 
-/-- `sandboxLifecycleContext`: the account, the sandbox config and the reservation a sandbox verb
-acts on, or the response that refuses it. The role is judged before any 404. -/
-private def sandboxLifecycleContext (call : Json) : Prog Json := do
+private def handleSandboxLifecycle (call : Json) : Prog Json := do
   let auth := Twin.callArg call 0
-  let method := Twin.callArg call 1
+  let accountId := Twin.callArg call 1
+  let record := Twin.callArg call 2
   let action := Twin.callArg call 3
-  let body := Twin.callArg call 4
-  let accountId ← Prog.effect "requireRouteAccount" [auth]
-  let sandboxId ← match decodeURIComponent (match Twin.callArg call 2 with | .str s => s | _ => "") with
-    | some value => pure (str value)
-    | none => Prog.unsupported "URIError text is engine-specific"
-  let _ ← Prog.effect "getStorage"
-  let record ← Prog.effect "getStorage().sandboxConfigs.getById" [accountId, sandboxId]
-  let denial ← if field auth "kind" != str "role" then pure Json.null else do
-    let principal ← Prog.effect "rolePrincipal" [field auth "role"]
-    Prog.effect "roleDenial" [principal, method, defined
-      [("type", str "sandboxes"), ("id", sandboxId), ("projectId", field record "projectId"),
-       ("stageId", field record "stageId")]]
-  if truth denial then return ← Prog.effect "errorResponse" [toJson (403 : Nat), denial]
-  if !truth record then return ← Prog.effect "errorResponse" [toJson (404 : Nat), str "Sandbox not found"]
   let config := field record "config"
+  let sandboxId := field record "sandboxId"
   if action != str "terminate" then
     let refusal ← Prog.effect "retiredOptionsRefusal" [accountId, sandboxId, config]
     if truth refusal then return refusal
+  let parsed ← Prog.effect "parseJsonBody" [Twin.callArg call 4]
+  let body ← Prog.effect "parseOr"
+    [Json.mkObj [("$opaque", str "ZodMiniRecord")], parsed, Json.mkObj []]
   let reservationKey := match field body "reservationKey" with
     | .str value => Js.trim value
     | _ => ""
@@ -236,29 +235,30 @@ private def sandboxLifecycleContext (call : Json) : Prog Json := do
       [toJson (403 : Nat), str "reservationKey does not belong to this account or sandbox config"]
   if isComputeAction call action then
     if let some refusal ← budgetRefusal config accountId then return refusal
-  let _ ← Prog.effect "sandboxAuditActor" [auth, field body "actor"]
+  let actor ← Prog.effect "sandboxAuditActor" [auth, field body "actor"]
   let plane ← Prog.effect "sandboxControlPlane" [accountId, record]
   let executor ← Prog.effect "createSandboxExecutor" [withControlPlane config plane]
   let scope ← Prog.effect "sandboxScope" [record]
-  return defined
+  let provider := field config "provider"
+  let context := defined
     [("accountId", accountId), ("audit", fnRef "audit"), ("body", body), ("config", config),
-     ("controlPlane", plane), ("name", field record "name"), ("executor", executor),
-     ("provider", field config "provider"),
+     ("name", field record "name"), ("executor", executor), ("provider", provider),
      ("ref", Json.mkObj [("reservationKey", str reservationKey)]),
      ("reservationKey", str reservationKey), ("scope", scope)]
-
-/-- `sandboxLifecycleContext/audit`: records the verb's audit event, its details last. -/
-private def sandboxLifecycleAudit (call : Json) : Prog Json := do
-  let value := Twin.moduleValue call
-  let details := Twin.callArg call 1
-  let _ ← Prog.effect "recordSandboxAuditEvent"
-    [auditEvent
-      [("accountId", value "accountId"), ("sandboxConfigId", value "sandboxId"),
-       ("reservationKey", value "reservationKey"),
-       ("provider", field (field (value "record") "config") "provider"), ("action", value "action"),
-       ("actor", value "actor")]
-      (.arr #[Twin.callArg call 0, if isUndef details then Json.mkObj [] else details])]
-  return undef
+  let (label, args) := lifecycleAction action context
+  let fixed :=
+    [("accountId", accountId), ("sandboxConfigId", sandboxId),
+     ("reservationKey", str reservationKey), ("provider", provider), ("action", action),
+     ("actor", actor)]
+  Prog.drain (fun entered args =>
+    if entered == "audit" then do
+      let _ ← Prog.attempt "recordSandboxAuditEvent" [auditEvent fixed args]
+    else pure ()) 64
+  let outcome ← Prog.attempt label args
+  match outcome with
+  | .ok response => return response
+  | .threw error _ => throw error
+  | .pending => Prog.unsupported "the action never settled"
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
@@ -267,7 +267,6 @@ def twins : List Spec.Twin :=
    Twin.traced (observability ++ "startSandboxLogPoll") startSandboxLogPoll,
    Twin.traced (terminal ++ "relayTerminalInput") relayTerminalInput,
    Twin.traced (terminal ++ "openTerminalUpstream") openTerminalUpstream,
-   Twin.traced "apps/core/src/accounts/handler.ts#sandboxLifecycleContext" sandboxLifecycleContext,
-   Twin.traced "apps/core/src/accounts/handler.ts#sandboxLifecycleContext/audit" sandboxLifecycleAudit]
+   Twin.traced "apps/core/src/accounts/handler.ts#handleSandboxLifecycle" handleSandboxLifecycle]
 
 end Spec.Access.Waveaccess6a

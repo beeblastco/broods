@@ -42,9 +42,8 @@ private def headerValue (request : Json) (name : String) : Json :=
     | none => Json.null
   | _ => Json.null
 
-/-- `createRoute`'s returned handler: health, readiness, Byeol files, git, sandbox files,
-sandbox processes, sandbox ports, mount tokens, workspace exec, workspace files, the body read,
-then media, account and harness routes. -/
+/-- `createRoute`'s returned handler: health, readiness, Byeol files, mount tokens, workspace files,
+the body read, then media, account and harness routes. -/
 def createRouteReturn (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let method := field (field request "$request") "method"
@@ -71,28 +70,8 @@ def createRouteReturn (call : Json) : Prog Json := do
       | .pending => Prog.unsupported "a Byeol file call that never settled"
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [response, id]
-  if (← Prog.effect "handlers.routesToGit" [toJson path]) == toJson true then
-    let response ← Prog.effect "handlers.handleGitRequest" [request]
-    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-    return ← Prog.effect "withRequestId" [response, id]
-  if (← Prog.effect "handlers.routesToSandboxFiles" [toJson path]) == toJson true then
-    let response ← Prog.effect "handlers.handleSandboxFilesRequest" [request]
-    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-    return ← Prog.effect "withRequestId" [response, id]
-  if (← Prog.effect "handlers.routesToSandboxProcesses" [toJson path]) == toJson true then
-    let response ← Prog.effect "handlers.handleSandboxProcessRequest" [request]
-    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-    return ← Prog.effect "withRequestId" [response, id]
-  if (← Prog.effect "handlers.routesToSandboxPorts" [toJson path]) == toJson true then
-    let response ← Prog.effect "handlers.handleSandboxPortRequest" [request]
-    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-    return ← Prog.effect "withRequestId" [response, id]
   if (← Prog.effect "handlers.routesToMountTokens" [toJson path]) == toJson true then
     let response ← Prog.effect "handlers.handleMountTokensRequest" [request]
-    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-    return ← Prog.effect "withRequestId" [response, id]
-  if (← Prog.effect "handlers.routesToWorkspaceExec" [toJson path]) == toJson true then
-    let response ← Prog.effect "handlers.handleWorkspaceExecRequest" [request]
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [response, id]
   if (← Prog.effect "handlers.routesToWorkspaceFiles" [toJson path]) == toJson true then

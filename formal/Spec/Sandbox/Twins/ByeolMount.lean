@@ -177,25 +177,23 @@ def byeolMountScript (call : Json) : Prog Json := do
   return .str (mountScript (str (Twin.callArg call 0)) (str server) tls (Twin.callArg call 2).compress
     (str owner))
 
-/-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, root?, once?, anywhere?, account? })` of a
-token's claims, Byeol's own order, when the twin can spell it: each optional claim only when set. -/
+/-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, account? })` of a token's claims, Byeol's
+own order, when the twin can spell it: each optional claim only when set. -/
 private def claimsJson (claims : Json) : Option String :=
   let optional (key : String) : Option String :=
     match field claims key with
     | .str "" => some ""
     | .str _ => some s!",\"{key}\":{(field claims key).compress}"
     | value => if isUndef value then some "" else none
-  let flag (key : String) : String := if truthy (field claims key) then s!",\"{key}\":true" else ""
   let whole (value : Json) : Option Int :=
     match value with
     | .num n => if n.exponent == 0 then some n.mantissa else none
     | _ => none
   match field claims "aud", field claims "disk", whole (field claims "exp"),
-      whole (field claims "iat"), field claims "write", optional "sub", optional "root",
-      optional "account" with
-  | .str _, .str _, some exp, some iat, .bool write, some sub, some root, some account =>
-    some s!"\{\"aud\":{(field claims "aud").compress},\"disk\":{(field claims "disk").compress},\"exp\":{exp},\"iat\":{iat},\"write\":{write}{sub}{root}{flag "once"}{flag "anywhere"}{account}}"
-  | _, _, _, _, _, _, _, _ => none
+      whole (field claims "iat"), field claims "write", optional "sub", optional "account" with
+  | .str _, .str _, some exp, some iat, .bool write, some sub, some account =>
+    some s!"\{\"aud\":{(field claims "aud").compress},\"disk\":{(field claims "disk").compress},\"exp\":{exp},\"iat\":{iat},\"write\":{write}{sub}{account}}"
+  | _, _, _, _, _, _, _ => none
 
 private def hmacDigest (secret body : String) (encoding : List Json) : Prog Json := do
   let _ ← Prog.effect "createHmac" [.str "sha256", .str secret]
@@ -269,8 +267,8 @@ def parseClaims (call : Json) : Prog Json := do
       | _ => .null
     | _ => .null
 
-/-- `byeolDiskToken`: readies the disk (a managed one is made, idempotently, every time) and signs a token
-for it alone, writable unless `write` is false. -/
+/-- `byeolDiskToken`: readies the disk (a managed one is made, idempotently, every time) and signs a
+writable token for it alone. -/
 def byeolDiskToken (call : Json) : Prog Json := do
   let storage := Twin.callArg call 0
   let ns := Twin.callArg call 1
@@ -291,11 +289,10 @@ def byeolDiskToken (call : Json) : Prog Json := do
     | _ => []
   let token ← Prog.effect "mintByeolToken"
     [secret, Json.mkObj ([("disk", id), ("iat", toJson (ms / 1000)), ("exp", toJson (ms / 1000 + ttl)),
-      ("write", Twin.param call 5)] ++ grant)]
+      ("write", .bool true)] ++ grant)]
   return Json.mkObj [("disk", id), ("token", token)]
 
-/-- `byeolMount`: a token from any address for the namespace's disk, and the script that mounts it at
-`mountPath`. -/
+/-- `byeolMount`: a token for the namespace's disk, and the script that mounts it at `mountPath`. -/
 def byeolMount (call : Json) : Prog Json := do
   let address ← Prog.effect "optionalEnv" [.str "BYEOL_MOUNT_ADDRESS"]
   let secret ← Prog.effect "optionalEnv" [.str "BYEOL_TOKEN_SECRET"]
@@ -307,10 +304,8 @@ def byeolMount (call : Json) : Prog Json := do
   let minted ← Prog.effect "byeolDiskToken"
     [Twin.callArg call 0, Twin.callArg call 1, toJson tokenTtlSeconds,
      Json.mkObj ([("aud", .str "mount")] ++
-       (if truthy (Twin.callArg call 4) then [("sub", Twin.callArg call 4)] else []) ++
-       (if truthy (Twin.callArg call 5) then [("root", Twin.callArg call 5)] else []) ++
-       [("anywhere", .bool true)]),
-     Twin.callArg call 3, Twin.param call 6]
+       (if truthy (Twin.callArg call 4) then [("sub", Twin.callArg call 4)] else [])),
+     Twin.callArg call 3]
   let path ← Prog.effect "mountPath" [field minted "disk"]
   let script ← Prog.effect "byeolMountScript" [path, address, toJson (ms / 1000), Twin.callArg call 4]
   let drain ← Prog.effect "byeolDrainScript" [path]

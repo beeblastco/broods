@@ -753,15 +753,10 @@ def normalizeWorkspaceConfig (call : Json) : Prog Json := do
   if !checkpointKeys.isEmpty && truthy (field storage "bucket") then
     return (← clientError "config.checkpoints is not available on a workspace in your own bucket: its files are plain objects, with no checkpoints")
   let isolation := field config "isolation"
-  let sources ← Prog.effect "sourcesSetting" [field config "sources"]
-  let search ← Prog.effect "searchSetting" [field config "search"]
-  let spreadOf (value : Json) : List (String × Json) :=
-    match value with | .obj kvs => kvs.toList | _ => []
   return Json.mkObj ([("storage", storage)] ++
     (if truthy isolation then [("isolation", isolation)] else []) ++
     (if harnessKeys.isEmpty then [] else [("harness", Json.mkObj harnessKeys)]) ++
-    (if checkpointKeys.isEmpty then [] else [("checkpoints", Json.mkObj checkpointKeys)]) ++
-    spreadOf sources ++ spreadOf search)
+    (if checkpointKeys.isEmpty then [] else [("checkpoints", Json.mkObj checkpointKeys)]))
 
 private def throwIfAborted (options : Json) : Prog Unit := do
   if truthy (field options "abortSignal") then

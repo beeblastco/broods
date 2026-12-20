@@ -339,9 +339,8 @@ private def printed (response : Json) (fallback : String) : String :=
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg sandbox : Json) (dir : String) : Prog Unit := do
-  let services ← Prog.effect "declaredServices" [cfg]
   let script ← Prog.effect "lifecycleScript"
-    [jsStr dir, field cfg "onCreate", field cfg "onResume", services]
+    [jsStr dir, field cfg "onCreate", field cfg "onResume"]
   if !truthy script then return
   let response ← Prog.effect "sandbox.process.run" [script]
   if !truthy (← Prog.effect "exitedCleanly" [response]) then

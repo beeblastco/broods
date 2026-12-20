@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 24278,
+    "statements": 22118,
     "excluded": 747,
-    "verifiable": 23531,
-    "verified": 10460,
-    "byTwin": 9689,
-    "byReplay": 771,
-    "arms": 17799,
-    "armsVerified": 7451
+    "verifiable": 21371,
+    "verified": 10685,
+    "byTwin": 9867,
+    "byReplay": 818,
+    "arms": 16248,
+    "armsVerified": 7646
   },
-  "twins": 1938,
+  "twins": 1950,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -40,10 +40,8 @@
     "apps/core/src/accounts/handler.ts#errorText",
     "apps/core/src/accounts/handler.ts#lambdaBaseImage",
     "apps/core/src/accounts/handler.ts#requireAccountAuth",
-    "apps/core/src/accounts/handler.ts#requireRouteAccount",
     "apps/core/src/accounts/handler.ts#retiredOptionsRefusal",
     "apps/core/src/accounts/handler.ts#sandboxAuditActor",
-    "apps/core/src/accounts/handler.ts#sandboxLifecycleContext/audit",
     "apps/core/src/accounts/handler.ts#snapshotSandbox",
     "apps/core/src/accounts/handler.ts#toCreateAccountResponse",
     "apps/core/src/accounts/handler.ts#unsupportedSandboxAction",
@@ -210,6 +208,7 @@
     "apps/core/src/harness/handler.ts#removeOneShotCron",
     "apps/core/src/harness/handler.ts#resolveReentryTarget",
     "apps/core/src/harness/handler.ts#scheduledFireTime",
+    "apps/core/src/harness/handler.ts#senderFields",
     "apps/core/src/harness/handler.ts#settleCronRun",
     "apps/core/src/harness/harness.ts#errorMessage",
     "apps/core/src/harness/harness.ts#extractApprovalRequests",
@@ -238,6 +237,7 @@
     "apps/core/src/harness/harness.ts#withEnvironment",
     "apps/core/src/harness/hook-dispatcher.ts#applyMessageSendingHook",
     "apps/core/src/harness/hook-dispatcher.ts#buildEventIndex",
+    "apps/core/src/harness/hook-dispatcher.ts#createAgentHookDispatcher",
     "apps/core/src/harness/hook-dispatcher.ts#hookArgs",
     "apps/core/src/harness/hook-dispatcher.ts#hookVisibleConfig",
     "apps/core/src/harness/hook-dispatcher.ts#loadAgentHooks",
@@ -254,6 +254,7 @@
     "apps/core/src/harness/ingress.ts#getIngressStatus",
     "apps/core/src/harness/ingress.ts#getIngressStatusByEventId",
     "apps/core/src/harness/ingress.ts#interruptLiveOwners",
+    "apps/core/src/harness/ingress.ts#loadAppliedIngressConfig",
     "apps/core/src/harness/ingress.ts#loadChannelSessionConfig",
     "apps/core/src/harness/ingress.ts#outcomeSettlement",
     "apps/core/src/harness/ingress.ts#prepareSessionMessage",
@@ -267,6 +268,8 @@
     "apps/core/src/harness/integrations.ts#acceptChannelTurn",
     "apps/core/src/harness/integrations.ts#ackInbound",
     "apps/core/src/harness/integrations.ts#admitStageCredential",
+    "apps/core/src/harness/integrations.ts#assertOneDirectPayloadShape",
+    "apps/core/src/harness/integrations.ts#assertRunOverridesAllowed",
     "apps/core/src/harness/integrations.ts#attachMetadataToLatestUserIngress",
     "apps/core/src/harness/integrations.ts#badRequestResponse",
     "apps/core/src/harness/integrations.ts#buildStatusUrl",
@@ -312,7 +315,9 @@
     "apps/core/src/harness/integrations.ts#parseSandboxJobCompletionPayload",
     "apps/core/src/harness/integrations.ts#parseStatusPath",
     "apps/core/src/harness/integrations.ts#parseSystemOverride",
+    "apps/core/src/harness/integrations.ts#processChannelMessage",
     "apps/core/src/harness/integrations.ts#publicDeploymentIngress",
+    "apps/core/src/harness/integrations.ts#refuseChannelInvoke",
     "apps/core/src/harness/integrations.ts#resetChannelAgentListsForTests",
     "apps/core/src/harness/integrations.ts#resolveChannelTarget",
     "apps/core/src/harness/integrations.ts#resolveCommandToken",
@@ -430,6 +435,8 @@
     "apps/core/src/harness/policy.ts#createPolicyToolApproval/onDecision",
     "apps/core/src/harness/policy.ts#createRuntimeToolApproval",
     "apps/core/src/harness/policy.ts#enforcingMode",
+    "apps/core/src/harness/policy.ts#evaluateAction",
+    "apps/core/src/harness/policy.ts#evaluateChannelInvoke",
     "apps/core/src/harness/policy.ts#formatPolicyInputPreview",
     "apps/core/src/harness/policy.ts#formatPolicyPreviewValue",
     "apps/core/src/harness/policy.ts#isPolicyEnabled",
@@ -531,6 +538,7 @@
     "apps/core/src/harness/sandbox/byeol-mount.ts#tokenPrefix",
     "apps/core/src/harness/sandbox/byeol-mount.ts#verifyByeolToken",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.getInstanceInfo",
+    "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.run",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#cloudflareConnection",
     "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.jobFinished",
     "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.jobLogs",
@@ -546,19 +554,18 @@
     "apps/core/src/harness/sandbox/daytona-executor.ts#idleExpirySeconds",
     "apps/core/src/harness/sandbox/daytona-executor.ts#isV0Gone",
     "apps/core/src/harness/sandbox/daytona-executor.ts#pulledImageName",
+    "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.release",
+    "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.run",
     "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.runBackground",
     "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.snapshot",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bApiOptions",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bBackgroundCommand",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bCreateOptions",
-    "apps/core/src/harness/sandbox/e2b-executor.ts#e2bExec",
-    "apps/core/src/harness/sandbox/e2b-executor.ts#e2bOutput",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bSpecs",
     "apps/core/src/harness/sandbox/harness-shell-process.ts#delay",
     "apps/core/src/harness/sandbox/harness-shell-process.ts#readFileChunk",
     "apps/core/src/harness/sandbox/harness-shell-process.ts#shellProcessError",
     "apps/core/src/harness/sandbox/index.ts#budgeted",
-    "apps/core/src/harness/sandbox/index.ts#capped",
     "apps/core/src/harness/sandbox/index.ts#providerExecutor",
     "apps/core/src/harness/sandbox/instance-store.ts#claimSandboxInstance",
     "apps/core/src/harness/sandbox/instance-store.ts#deleteSandboxInstance",
@@ -597,6 +604,7 @@
     "apps/core/src/harness/sandbox/machine-executor.ts#registryKey",
     "apps/core/src/harness/sandbox/machine-executor.ts#rejectPending",
     "apps/core/src/harness/sandbox/machine-executor.ts#resolveMachineKey",
+    "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats/arg0",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendReady",
     "apps/core/src/harness/sandbox/machine-executor.ts#signedBy",
     "apps/core/src/harness/sandbox/machine-executor.ts#upgradeMachineSocket",
@@ -651,20 +659,10 @@
     "apps/core/src/harness/sandbox/s3-mount.ts#resolveS3MountIdentity",
     "apps/core/src/harness/sandbox/s3-mount.ts#sessionIdentity",
     "apps/core/src/harness/sandbox/s3-mount.ts#workspaceReadContext",
-    "apps/core/src/harness/sandbox/services.ts#declaredServices",
-    "apps/core/src/harness/sandbox/services.ts#ensureServicesScript",
-    "apps/core/src/harness/sandbox/services.ts#parseServiceStatus",
-    "apps/core/src/harness/sandbox/services.ts#readServices",
-    "apps/core/src/harness/sandbox/services.ts#serviceDir",
-    "apps/core/src/harness/sandbox/services.ts#serviceHash",
-    "apps/core/src/harness/sandbox/services.ts#serviceStatusScript",
-    "apps/core/src/harness/sandbox/services.ts#supervisorScript",
     "apps/core/src/harness/sandbox/utils.ts#assertSnapshotBootable",
-    "apps/core/src/harness/sandbox/utils.ts#cidrsWithout",
     "apps/core/src/harness/sandbox/utils.ts#configString",
     "apps/core/src/harness/sandbox/utils.ts#configuredSandboxSpecs",
     "apps/core/src/harness/sandbox/utils.ts#execRunResult",
-    "apps/core/src/harness/sandbox/utils.ts#ipv4Number",
     "apps/core/src/harness/sandbox/utils.ts#isExecResponse",
     "apps/core/src/harness/sandbox/utils.ts#isSandboxGoneError",
     "apps/core/src/harness/sandbox/utils.ts#mergeSandboxEnv",
@@ -672,14 +670,12 @@
     "apps/core/src/harness/sandbox/utils.ts#meterEphemeralSandbox/return~2",
     "apps/core/src/harness/sandbox/utils.ts#parseExecResponse",
     "apps/core/src/harness/sandbox/utils.ts#principalEnv",
-    "apps/core/src/harness/sandbox/utils.ts#reachesByeol",
     "apps/core/src/harness/sandbox/utils.ts#requiredWorkspacePath",
     "apps/core/src/harness/sandbox/utils.ts#sandboxNamePrefix",
     "apps/core/src/harness/sandbox/utils.ts#sandboxReservationKey",
     "apps/core/src/harness/sandbox/utils.ts#shellQuote",
     "apps/core/src/harness/sandbox/utils.ts#shortHash",
     "apps/core/src/harness/sandbox/utils.ts#slugFor",
-    "apps/core/src/harness/sandbox/utils.ts#splitAround",
     "apps/core/src/harness/sandbox/utils.ts#stringRecord",
     "apps/core/src/harness/sandbox/utils.ts#truncateText",
     "apps/core/src/harness/sandbox/utils.ts#workspacePath",
@@ -689,12 +685,12 @@
     "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.stopJob",
     "apps/core/src/harness/sandbox/vercel-executor.ts#classifyVercelError",
     "apps/core/src/harness/sandbox/vercel-executor.ts#commandError",
+    "apps/core/src/harness/sandbox/vercel-executor.ts#mountsWorkspace",
     "apps/core/src/harness/sandbox/vercel-executor.ts#vercelAuthOptions",
     "apps/core/src/harness/sandbox/vercel-executor.ts#vercelCreateOptions",
     "apps/core/src/harness/sandbox/vercel-executor.ts#vercelNetworkPolicy",
     "apps/core/src/harness/sandbox/vercel-executor.ts#vercelSandboxName",
     "apps/core/src/harness/sandbox/vercel-executor.ts#vercelSpecs",
-    "apps/core/src/harness/sandbox/vercel-executor.ts#vercelSubnets",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.getInstanceInfo",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.jobLogs",
     "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.jobStatus",
@@ -785,12 +781,18 @@
     "apps/core/src/harness/subagents.ts#SubagentCoordinator.childCandidate",
     "apps/core/src/harness/subagents.ts#SubagentCoordinator.childTask",
     "apps/core/src/harness/subagents.ts#SubagentCoordinator.createPublisher",
+    "apps/core/src/harness/subagents.ts#SubagentCoordinator.detachOverdueWaits",
     "apps/core/src/harness/subagents.ts#SubagentCoordinator.hasChildMessage",
+    "apps/core/src/harness/subagents.ts#SubagentCoordinator.messageSender",
     "apps/core/src/harness/subagents.ts#SubagentCoordinator.mintChildKey",
     "apps/core/src/harness/subagents.ts#SubagentCoordinator.mintedChildKey",
+    "apps/core/src/harness/subagents.ts#SubagentCoordinator.parentFor",
+    "apps/core/src/harness/subagents.ts#SubagentCoordinator.resolveAddress",
     "apps/core/src/harness/subagents.ts#SubagentCoordinator.resolveAllowedAgent",
+    "apps/core/src/harness/subagents.ts#SubagentCoordinator.resolveChild",
+    "apps/core/src/harness/subagents.ts#SubagentCoordinator.resolveTask",
     "apps/core/src/harness/subagents.ts#SubagentCoordinator.runningTaskFor",
-    "apps/core/src/harness/subagents.ts#SubagentCoordinator.takeInbox",
+    "apps/core/src/harness/subagents.ts#SubagentCoordinator.turnStartedBy",
     "apps/core/src/harness/subagents.ts#bestEffortSubagentPublisher",
     "apps/core/src/harness/subagents.ts#childAddress",
     "apps/core/src/harness/subagents.ts#completionToParentMessage",
@@ -813,6 +815,7 @@
     "apps/core/src/harness/subagents.ts#taskMetadata",
     "apps/core/src/harness/subagents.ts#toDispatch",
     "apps/core/src/harness/subagents.ts#userText",
+    "apps/core/src/harness/tool-execute.ts#runAfter",
     "apps/core/src/harness/tool-execute.ts#runBefore",
     "apps/core/src/harness/tool-execute.ts#serializeToolCalls",
     "apps/core/src/harness/tool-execute.ts#wrapToolExecute",
@@ -872,6 +875,7 @@
     "apps/core/src/harness/tools/filesystem-utils.ts#computerSandboxTarget",
     "apps/core/src/harness/tools/filesystem-utils.ts#disallowedRuntimeCommand",
     "apps/core/src/harness/tools/filesystem-utils.ts#editNeedsApproval",
+    "apps/core/src/harness/tools/filesystem-utils.ts#fileLockScript",
     "apps/core/src/harness/tools/filesystem-utils.ts#filesInCore",
     "apps/core/src/harness/tools/filesystem-utils.ts#formatRunText",
     "apps/core/src/harness/tools/filesystem-utils.ts#hasStandaloneSandbox",
@@ -984,17 +988,16 @@
     "apps/core/src/harness/tools/utils.ts#prependTextToUserParts",
     "apps/core/src/harness/tools/utils.ts#startedInConversation",
     "apps/core/src/harness/tools/utils.ts#storableUserParts",
+    "apps/core/src/harness/tools/utils.ts#subagentConfig",
     "apps/core/src/harness/tools/utils.ts#subagentNotFound",
     "apps/core/src/harness/tools/utils.ts#textPart",
     "apps/core/src/harness/tools/utils.ts#toolContentItems",
     "apps/core/src/harness/tools/utils.ts#toolContentPartToUserPart",
     "apps/core/src/harness/tools/utils.ts#toolError",
     "apps/core/src/harness/tools/utils.ts#urlToolContentPartToUserPart",
+    "apps/core/src/harness/tools/utils.ts#virtualSubagentConfig",
     "apps/core/src/harness/tools/utils.ts#webpSize",
     "apps/core/src/harness/tools/utils.ts#withImageLimits",
-    "apps/core/src/harness/tools/workspace-search.tool.ts#inputSchema",
-    "apps/core/src/harness/tools/workspace-search.tool.ts#searchableWorkspaces",
-    "apps/core/src/harness/tools/workspace-search.tool.ts#workspaceSearchToolSet",
     "apps/core/src/harness/tools/write.tool.ts#inputSchema",
     "apps/core/src/harness/tools/write.tool.ts#writeScript",
     "apps/core/src/harness/tools/write.tool.ts#writeTool",
@@ -1137,6 +1140,7 @@
     "apps/core/src/shared/domain/accounts.ts#normalizeCreateAccountInput",
     "apps/core/src/shared/domain/accounts.ts#optionalString",
     "apps/core/src/shared/domain/accounts.ts#requireString",
+    "apps/core/src/shared/domain/agent-config.ts#applyRunOverrides",
     "apps/core/src/shared/domain/agent-config.ts#channelPartitionOf",
     "apps/core/src/shared/domain/agent-config.ts#configuredMaxTurn",
     "apps/core/src/shared/domain/agent-config.ts#isChannelTraceEnabled",
@@ -1161,7 +1165,6 @@
     "apps/core/src/shared/domain/principal.ts#runPrincipal",
     "apps/core/src/shared/domain/workspace-config.ts#workspaceGuidanceEnabled",
     "apps/core/src/shared/domain/workspace-config.ts#workspaceMemoryHarnessEnabled",
-    "apps/core/src/shared/domain/workspace-config.ts#workspaceSearchTool",
     "apps/core/src/shared/env.ts#booleanEnv",
     "apps/core/src/shared/env.ts#getHarnessPublicUrl",
     "apps/core/src/shared/env.ts#optionalEnv",
@@ -1501,7 +1504,6 @@
     "apps/core/src/shared/workspaces.ts#agentSandboxReservationKey",
     "apps/core/src/shared/workspaces.ts#assertDistinctSandboxNames",
     "apps/core/src/shared/workspaces.ts#assertSandboxReachesWorkspace",
-    "apps/core/src/shared/workspaces.ts#attachMount",
     "apps/core/src/shared/workspaces.ts#isolatedWorkspaceNamespace",
     "apps/core/src/shared/workspaces.ts#pinnedSandboxReservationKey",
     "apps/core/src/shared/workspaces.ts#reservedAgentSandbox",
@@ -1740,7 +1742,6 @@
     "packages/convex/model/agentRules.ts#isProviderToolName",
     "packages/convex/model/agentRules.ts#mergeAgentConfig",
     "packages/convex/model/agentRules.ts#mergeCanvasSandboxes",
-    "packages/convex/model/agentRules.ts#mountPathProblem",
     "packages/convex/model/agentRules.ts#normalizeAgentConfig",
     "packages/convex/model/agentRules.ts#normalizeAgentConfigPatch",
     "packages/convex/model/agentRules.ts#normalizeCreateAgentInput",
@@ -1751,7 +1752,6 @@
     "packages/convex/model/agentRules.ts#publicHttpsUrlProblem",
     "packages/convex/model/agentRules.ts#removeNullConfigValues",
     "packages/convex/model/agentRules.ts#runtimeConfigBranches",
-    "packages/convex/model/agentRules.ts#subdirectoryParts",
     "packages/convex/model/apiAuthorization.ts#apiActionForRequest",
     "packages/convex/model/apiAuthorization.ts#authorize",
     "packages/convex/model/apiAuthorization.ts#roleDenial",
@@ -1776,6 +1776,7 @@
     "packages/convex/model/clientError.ts#clientErrorResponse",
     "packages/convex/model/clientError.ts#isClientErrorCode",
     "packages/convex/model/configValues.ts#mergeConfigObjects",
+    "packages/convex/model/configValues.ts#mergeConfigValue",
     "packages/convex/model/configValues.ts#redactConfigSecrets",
     "packages/convex/model/configValues.ts#redactSecrets",
     "packages/convex/model/connections.ts#isConnectionType",
@@ -1881,8 +1882,13 @@
     "packages/convex/model/sandboxMounts.ts#findLaterSandboxMount",
     "packages/convex/model/sandboxMounts.ts#workspaceOnLaterSandbox",
     "packages/convex/model/sandboxProviders.ts#sandboxHoldsWorkspace",
+    "packages/convex/model/sandboxRules.ts#assertCustomOptions",
     "packages/convex/model/sandboxRules.ts#assertEnvVarsAndOptions",
+    "packages/convex/model/sandboxRules.ts#assertImage",
+    "packages/convex/model/sandboxRules.ts#assertNetworkEnforceable",
     "packages/convex/model/sandboxRules.ts#assertNoRetiredOptions",
+    "packages/convex/model/sandboxRules.ts#assertResourceLimits",
+    "packages/convex/model/sandboxRules.ts#assertStatelessProviderFields",
     "packages/convex/model/sandboxRules.ts#assertWorkerLifecycle",
     "packages/convex/model/sandboxRules.ts#browserSandboxRefusal",
     "packages/convex/model/sandboxRules.ts#buildNormalizedConfig",
@@ -1890,7 +1896,10 @@
     "packages/convex/model/sandboxRules.ts#normalizeNetwork",
     "packages/convex/model/sandboxRules.ts#normalizePersistentFields",
     "packages/convex/model/sandboxRules.ts#normalizeSandboxConfig",
+    "packages/convex/model/sandboxRules.ts#normalizeUpdateSandboxConfigInput",
+    "packages/convex/model/sandboxRules.ts#optionalString",
     "packages/convex/model/sandboxRules.ts#positiveIntegerEnv",
+    "packages/convex/model/sandboxRules.ts#requireString",
     "packages/convex/model/sandboxRules.ts#sandboxScope",
     "packages/convex/model/sandboxRules.ts#snapshotBootRefusal",
     "packages/convex/model/sandboxRules.ts#validateProviderOptions",
@@ -1937,7 +1946,10 @@
     "packages/convex/model/workspaceRules.ts#disabledFeature",
     "packages/convex/model/workspaceRules.ts#envReference",
     "packages/convex/model/workspaceRules.ts#isClusterEndpoint",
+    "packages/convex/model/workspaceRules.ts#normalizeCreateWorkspaceConfigInput",
     "packages/convex/model/workspaceRules.ts#normalizeFilePath",
+    "packages/convex/model/workspaceRules.ts#normalizeUpdateWorkspaceConfigInput",
+    "packages/convex/model/workspaceRules.ts#normalizeWorkspaceConfig",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspacePrefix",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspaceStorage",
     "packages/convex/model/workspaceRules.ts#normalizeWorkspaceStorageAuth",
@@ -1969,40 +1981,40 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "3856", "145", "3711", "33.9%", "1237", "20", "928/2659"],
-    ["agent", "4761", "272", "4489", "41.7%", "1738", "133", "1334/3348"],
-    ["channels", "3842", "2", "3840", "66.1%", "2362", "176", "1882/3222"],
-    ["config", "660", "0", "660", "84.7%", "484", "75", "378/546"],
-    ["hosted", "2357", "320", "2037", "44.3%", "756", "147", "587/1373"],
-    ["runs", "1949", "8", "1941", "32.0%", "595", "26", "413/1376"],
-    ["sandbox", "6761", "0", "6761", "38.9%", "2462", "168", "1911/5243"],
+    ["access", "2544", "145", "2399", "52.2%", "1233", "20", "924/1802"],
+    ["agent", "4718", "272", "4446", "43.5%", "1787", "149", "1388/3318"],
+    ["channels", "3825", "2", "3823", "67.8%", "2418", "175", "1935/3211"],
+    ["config", "631", "0", "631", "85.6%", "484", "56", "374/523"],
+    ["hosted", "2357", "320", "2037", "44.4%", "758", "147", "591/1373"],
+    ["runs", "1924", "8", "1916", "34.9%", "607", "61", "427/1384"],
+    ["sandbox", "6027", "0", "6027", "44.9%", "2525", "184", "1989/4605"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "24278", "747", "23531", "44.5%", "9689", "771", "7451/17799"]
+    ["all", "22118", "747", "21371", "50.0%", "9867", "818", "7646/16248"]
   ],
   "largestUnverified": [
     {
       "source": "apps/core/src/harness/harness.ts#runAgentLoop",
-      "count": 472
-    },
-    {
-      "source": "apps/core/src/shared/convex/storage.ts#<unlisted>",
-      "count": 154
+      "count": 473
     },
     {
       "source": "packages/convex/agent/crons.ts#<unlisted>",
       "count": 148
     },
     {
+      "source": "apps/core/src/shared/convex/storage.ts#<unlisted>",
+      "count": 121
+    },
+    {
       "source": "apps/core/src/shared/slack-channel.ts#toSlackStream",
       "count": 118
     },
     {
-      "source": "apps/core/src/harness/tools/index.ts#createTools",
-      "count": 94
-    },
-    {
       "source": "apps/core/src/harness/handler.ts#runChannelTurns",
       "count": 93
+    },
+    {
+      "source": "apps/core/src/harness/tools/index.ts#createTools",
+      "count": 90
     },
     {
       "source": "apps/lambda/handler.mjs#runRequest",
@@ -2021,20 +2033,12 @@
       "count": 62
     },
     {
-      "source": "packages/convex/model/agentRules.ts#<unlisted>",
-      "count": 61
-    },
-    {
       "source": "apps/core/src/harness/handler.ts#admitChannelMessage",
       "count": 60
     },
     {
       "source": "apps/core/src/harness/handler.ts#handleNatsWorkerRequest",
       "count": 59
-    },
-    {
-      "source": "apps/core/src/git/api.ts#handleRepoApi",
-      "count": 56
     },
     {
       "source": "apps/core/src/harness/harness.ts#createStreamWatchdog",
@@ -2045,8 +2049,8 @@
       "count": 54
     },
     {
-      "source": "apps/core/src/harness/sandbox/processes.ts#attachProcess",
-      "count": 48
+      "source": "packages/convex/model/agentRules.ts#<unlisted>",
+      "count": 52
     },
     {
       "source": "apps/gateway/src/agent.ts#attachCoreStream",
@@ -2065,20 +2069,12 @@
       "count": 47
     },
     {
-      "source": "apps/core/src/git/protocol.ts#handleGitProtocol",
-      "count": 46
-    },
-    {
       "source": "apps/core/src/harness/handler.ts#directTurnResponse",
       "count": 46
     },
     {
       "source": "apps/core/src/harness/sandbox/machine-executor.ts#claimSandbox",
       "count": 46
-    },
-    {
-      "source": "apps/core/src/accounts/handler.ts#handleAccountRequest",
-      "count": 45
     },
     {
       "source": "apps/core/src/harness/integrations.ts#parseDirectPayload",
@@ -2093,6 +2089,10 @@
       "count": 43
     },
     {
+      "source": "apps/core/src/accounts/handler.ts#handleAccountRequest",
+      "count": 42
+    },
+    {
       "source": "apps/core/src/accounts/handler.ts#openSandboxTerminal",
       "count": 41
     },
@@ -2105,20 +2105,12 @@
       "count": 40
     },
     {
-      "source": "apps/core/src/server.ts#createRoute",
-      "count": 39
-    },
-    {
       "source": "apps/core/src/harness/run-spans.ts#createRunSpanTracker",
       "count": 39
     },
     {
-      "source": "apps/core/src/git/api.ts#commit",
-      "count": 38
-    },
-    {
       "source": "apps/core/src/server.ts#<unlisted>",
-      "count": 37
+      "count": 36
     },
     {
       "source": "apps/core/src/shared/auth.ts#resolveDirectAuthAndAgent",
@@ -2129,15 +2121,7 @@
       "count": 35
     },
     {
-      "source": "apps/core/src/harness/sandbox/index.ts#createSandboxExecutor",
-      "count": 35
-    },
-    {
       "source": "apps/core/src/harness/provider.ts#<unlisted>",
-      "count": 34
-    },
-    {
-      "source": "apps/core/src/harness/integrations.ts#processChannelMessage",
       "count": 34
     },
     {
@@ -2153,11 +2137,11 @@
       "count": 34
     },
     {
-      "source": "apps/gateway/src/observability.ts#handleObservabilityMessage",
+      "source": "apps/core/src/accounts/handler.ts#handleSandboxLifecycle",
       "count": 33
     },
     {
-      "source": "apps/core/src/git/protocol.ts#lfsUpload",
+      "source": "apps/gateway/src/observability.ts#handleObservabilityMessage",
       "count": 33
     },
     {
@@ -2169,8 +2153,8 @@
       "count": 33
     },
     {
-      "source": "apps/core/src/accounts/handler.ts#handleSandboxFilesRequest",
-      "count": 32
+      "source": "apps/core/src/harness/handler.ts#handleDirectAnswers",
+      "count": 33
     },
     {
       "source": "apps/core/src/harness/integrations.ts#receiveChannelWebhook",
@@ -2178,10 +2162,6 @@
     },
     {
       "source": "apps/core/src/harness/integrations.ts#handleConversationFilesRequest",
-      "count": 32
-    },
-    {
-      "source": "apps/core/src/harness/handler.ts#handleDirectAnswers",
       "count": 32
     },
     {
@@ -2221,10 +2201,6 @@
       "count": 30
     },
     {
-      "source": "apps/core/src/workspace-exec.ts#handleWorkspaceExecRequest",
-      "count": 30
-    },
-    {
       "source": "apps/core/src/harness/session.ts#Session.createTurnContext",
       "count": 30
     },
@@ -2245,7 +2221,7 @@
       "count": 30
     },
     {
-      "source": "apps/core/src/accounts/handler.ts#handleSandboxLifecycleRoute",
+      "source": "apps/core/src/server.ts#createRoute",
       "count": 29
     },
     {
@@ -2269,10 +2245,6 @@
       "count": 28
     },
     {
-      "source": "apps/core/src/git/store.ts#syncDown",
-      "count": 28
-    },
-    {
       "source": "apps/core/src/harness/channel-media.ts#ingestInboundAttachments",
       "count": 28
     },
@@ -2285,15 +2257,7 @@
       "count": 28
     },
     {
-      "source": "apps/core/src/harness/tools/memory.tool.ts#memoryTool",
-      "count": 28
-    },
-    {
       "source": "apps/core/src/workspace-files.ts#fileRequest",
-      "count": 27
-    },
-    {
-      "source": "apps/core/src/workspace-exec.ts#resolveMounts",
       "count": 27
     },
     {
@@ -2302,10 +2266,6 @@
     },
     {
       "source": "apps/core/src/harness/skills.ts#loadConfiguredHarnessSkills",
-      "count": 27
-    },
-    {
-      "source": "packages/convex/model/planLimits.ts#runningSandboxCapRefusal",
       "count": 27
     },
     {
@@ -2325,27 +2285,7 @@
       "count": 27
     },
     {
-      "source": "apps/core/src/accounts/handler.ts#handleSandboxProcessRequest",
-      "count": 26
-    },
-    {
-      "source": "apps/core/src/accounts/handler.ts#sandboxLifecycleContext",
-      "count": 26
-    },
-    {
-      "source": "apps/core/src/accounts/handler.ts#managePorts",
-      "count": 26
-    },
-    {
       "source": "apps/gateway/src/terminal.ts#openTerminalUpstream",
-      "count": 26
-    },
-    {
-      "source": "apps/core/src/git/api.ts#checkPaths",
-      "count": 26
-    },
-    {
-      "source": "apps/core/src/git/api.ts#webhooks",
       "count": 26
     },
     {
@@ -2358,10 +2298,6 @@
     },
     {
       "source": "apps/core/src/harness/channel-media.ts#readSealedMedia",
-      "count": 26
-    },
-    {
-      "source": "apps/core/src/harness/handler.ts#handleRequest",
       "count": 26
     },
     {
@@ -2385,7 +2321,15 @@
       "count": 26
     },
     {
+      "source": "apps/core/src/harness/tools/memory.tool.ts#memoryTool",
+      "count": 26
+    },
+    {
       "source": "apps/core/src/harness/harness.ts#watchModelStream",
+      "count": 25
+    },
+    {
+      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.completeTask",
       "count": 25
     },
     {
@@ -2421,23 +2365,15 @@
       "count": 24
     },
     {
-      "source": "apps/core/src/git/store.ts#syncUp",
-      "count": 24
-    },
-    {
-      "source": "apps/core/src/harness/plan-limits.ts#recordUsage",
-      "count": 24
-    },
-    {
       "source": "apps/core/src/harness/session.ts#Session.compactIdleConversation",
       "count": 24
     },
     {
-      "source": "apps/core/src/harness/handler.ts#settleChannelQuestion",
+      "source": "apps/core/src/harness/handler.ts#handleRequest",
       "count": 24
     },
     {
-      "source": "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.run",
+      "source": "apps/core/src/harness/handler.ts#settleChannelQuestion",
       "count": 24
     },
     {
@@ -2457,10 +2393,6 @@
       "count": 24
     },
     {
-      "source": "packages/convex/model/sandboxRules.ts#normalizeServices",
-      "count": 24
-    },
-    {
       "source": "apps/gateway/src/observability.ts#handleObservabilitySubscribe",
       "count": 23
     },
@@ -2469,23 +2401,7 @@
       "count": 23
     },
     {
-      "source": "apps/core/src/workspace-exec.ts#streamExec",
-      "count": 23
-    },
-    {
-      "source": "apps/core/src/git/api.ts#blob",
-      "count": 23
-    },
-    {
-      "source": "apps/core/src/git/protocol.ts#lfsBatch",
-      "count": 23
-    },
-    {
       "source": "apps/core/src/harness/hook-runner.ts#createHookRunnerPayload",
-      "count": 23
-    },
-    {
-      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.completeTask",
       "count": 23
     },
     {
@@ -2505,32 +2421,12 @@
       "count": 23
     },
     {
-      "source": "apps/core/src/harness/runner-jobs.ts#handleRunnerJobRequest",
-      "count": 23
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/e2b-executor.ts#E2BSandboxExecutor.run",
-      "count": 23
-    },
-    {
       "source": "apps/core/src/harness/tools/browse.tool.ts#browseTool",
-      "count": 23
-    },
-    {
-      "source": "apps/core/src/harness/tools/edit.tool.ts#editOnDisk",
       "count": 23
     },
     {
       "source": "apps/core/src/shared/sandbox-cleanup.ts#releaseExpiredSandboxes",
       "count": 23
-    },
-    {
-      "source": "packages/convex/model/workspaceRules.ts#workspaceSources",
-      "count": 23
-    },
-    {
-      "source": "apps/core/src/git/api.ts#commitFiles",
-      "count": 22
     },
     {
       "source": "apps/core/src/harness/mcp-tasks.ts#continueRun",
@@ -2549,23 +2445,11 @@
       "count": 22
     },
     {
-      "source": "apps/core/src/harness/sandbox/port-relay.ts#parseCurlResponse",
+      "source": "apps/core/src/harness/tools/edit.tool.ts#editOnDisk",
       "count": 22
     },
     {
-      "source": "apps/core/src/accounts/handler.ts#servePort",
-      "count": 21
-    },
-    {
-      "source": "apps/core/src/workspace-files.ts#immutableRequest",
-      "count": 21
-    },
-    {
-      "source": "apps/core/src/workspace-exec.ts#shellMounts",
-      "count": 21
-    },
-    {
-      "source": "apps/core/src/git/api.ts#fastImport",
+      "source": "apps/core/src/harness/session.ts#Session.constructor",
       "count": 21
     },
     {
@@ -2609,10 +2493,6 @@
       "count": 20
     },
     {
-      "source": "apps/core/src/harness/session.ts#Session.constructor",
-      "count": 20
-    },
-    {
       "source": "apps/core/src/media.ts#locateMediaObject",
       "count": 20
     },
@@ -2649,19 +2529,7 @@
       "count": 20
     },
     {
-      "source": "apps/core/src/harness/sandbox/file-transfer.ts#downloadSandboxFile",
-      "count": 20
-    },
-    {
       "source": "apps/gateway/src/terminal.ts#natsSpentTickets",
-      "count": 19
-    },
-    {
-      "source": "apps/core/src/git/store.ts#localFiles",
-      "count": 19
-    },
-    {
-      "source": "apps/core/src/git/tokens.ts#openGitToken",
       "count": 19
     },
     {
@@ -2701,11 +2569,11 @@
       "count": 19
     },
     {
-      "source": "apps/core/src/harness/tools/memory-delete.tool.ts#memoryDeleteTool",
+      "source": "apps/core/src/harness/tools/write.tool.ts#writeTool",
       "count": 19
     },
     {
-      "source": "apps/core/src/harness/tools/write.tool.ts#writeTool",
+      "source": "packages/convex/model/byeol.ts#ByeolDisk.attachPlain",
       "count": 19
     },
     {
@@ -2714,14 +2582,6 @@
     },
     {
       "source": "apps/core/src/workspace-files.ts#byeolFile",
-      "count": 18
-    },
-    {
-      "source": "apps/core/src/git/api.ts#compare",
-      "count": 18
-    },
-    {
-      "source": "apps/core/src/git/api.ts#tokens",
       "count": 18
     },
     {
@@ -2779,6 +2639,158 @@
     {
       "source": "apps/core/src/workspace-mount-tokens.ts#mint",
       "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/harness.ts#applyHarnessSteeringBeforeTurn",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/policy.ts#sanitizePolicyValue",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.takeParentMessages",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.takeFollowUp",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/integrations.ts#acceptChannelTurn",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/mcp/hosted.ts#sendBatch",
+      "count": 17
+    },
+    {
+      "source": "apps/cloudflare-sandbox/src/index.ts#Sandbox.exec",
+      "count": 17
+    },
+    {
+      "source": "apps/cloudflare-worker/src/runtime.ts#Runtime.exec",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.release",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.#reconnect",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.release",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/tools/edit.tool.ts#editTool",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/tools/filesystem-utils.ts#diskReadNumbered",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/tools/glob.tool.ts#globTool",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/tools/index.ts#nativeComputerSpec",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/tools/memory-delete.tool.ts#memoryDeleteTool",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/tools/sandbox-stand-in.ts#standInFor",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/harness.ts#recordCompactionTask",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/session.ts#Session.saveHarnessSession",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.noteFromChild",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.takeInbox",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/usage-metering.ts#createStepTimingTracker",
+      "count": 16
+    },
+    {
+      "source": "packages/convex/agent/crons.ts#settleRun",
+      "count": 16
+    },
+    {
+      "source": "apps/cloudflare-mcp/src/index.ts#streamFrames",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/accounts/mcp-service.ts#callerServerCall",
+      "count": 16
+    },
+    {
+      "source": "apps/lambda/handler.mjs#reapStrays",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/mcp/authkit.ts#resolveAuthKitAuth",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/handler.ts#resumeConversation",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/handler.ts#createCronDirectEvent",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#HarnessShellProcess.#probeStatus",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/http-executor.ts#HttpSandboxExecutor.run",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/tools/computer.tool.ts#computerTool",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/shared/sandbox-cleanup.ts#releaseOnProvider",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/accounts/handler.ts#execSandbox",
+      "count": 15
+    },
+    {
+      "source": "apps/core/src/accounts/handler.ts#refreshSandboxStatus",
+      "count": 15
+    },
+    {
+      "source": "apps/core/src/harness/harness.ts#readAgentFullStream",
+      "count": 15
+    },
+    {
+      "source": "apps/core/src/harness/idle-compaction.ts#armTimer",
+      "count": 15
+    },
+    {
+      "source": "apps/core/src/harness/policy.ts#allowedWorkspaces",
+      "count": 15
     }
   ]
 }

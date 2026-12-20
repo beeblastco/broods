@@ -272,7 +272,7 @@ describe("writeTool execute", (): void => {
     expect(
       await write([workspace()], { file_path: "a.txt", content: "hi" }),
     ).toBe("Wrote a.txt (2 bytes)");
-    expect(scripts[0]).toContain("sync 'a.txt'");
+    expect(scripts[0]).toContain(`mv -f "$t" 'a.txt' && sync "$d"`);
   });
 
   test("a shell-only sandbox writes in core", async (): Promise<void> => {

@@ -13,7 +13,6 @@ namespace Spec.Config
 
 /-- This subsystem's twins. -/
 def twins : List Spec.Twin :=
-  (agentRuleTwins ++ restTwins ++ Wave10.twins ++ Wave11.twins ++ Closures.twins).map Spec.Js.guardNull ++
-    nullableAgentRuleTwins
+  (agentRuleTwins ++ restTwins ++ Wave10.twins ++ Wave11.twins ++ Closures.twins).map Spec.Js.guardNull
 
 end Spec.Config

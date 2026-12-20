@@ -20,7 +20,7 @@ def providerName : Provider → String
 `/run` hook), or Byeol's file API for worker. In `WORKSPACE_MOUNT_SANDBOX_PROVIDERS` order, which
 the hint prints. -/
 def mountProviders : List Provider :=
-  [.machine, .sandbox, .daytona, .vercel, .worker, .lambda, .e2b, .cloudflare]
+  [.machine, .sandbox, .daytona, .vercel, .worker, .lambda]
 
 def mountsWorkspace (p : Provider) : Bool := mountProviders.contains p
 

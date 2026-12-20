@@ -428,17 +428,17 @@ private def stopScript (call : Json) : Prog Json := do
   let _ ← Prog.effect "assertSafeJobId" [jobId]
   let f (ext : String) : Prog String := do
     return str (← Prog.effect "shellQuote" [toJson s!"{dir}/{str jobId}.{ext}"])
-  let exit1 ← f "exit"
-  let exit2 ← f "exit"
-  let running ← f "running"
   let pid1 ← f "pid"
   let pid2 ← f "pid"
   let pid3 ← f "pid"
+  let exit1 ← f "exit"
+  let exit2 ← f "exit"
+  let running ← f "running"
   pure (toJson ("; ".intercalate [
-    s!"[ -f {exit1} ] || echo 143 > {exit2}",
-    s!"rm -f {running}",
     s!"if [ -f {pid1} ]; then kill -TERM -\"$(cat {pid2})\" 2>/dev/null || true; sleep 1; " ++
-      s!"kill -KILL -\"$(cat {pid3})\" 2>/dev/null || true; fi"]))
+      s!"kill -KILL -\"$(cat {pid3})\" 2>/dev/null || true; fi",
+    s!"[ -f {exit1} ] || echo 143 > {exit2}",
+    s!"rm -f {running}"]))
 
 /-- `webpSize`, on the three chunk layouts it reads. -/
 private def webpSize (call : Json) : Prog Json :=

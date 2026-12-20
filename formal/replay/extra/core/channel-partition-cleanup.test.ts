@@ -213,6 +213,8 @@ describe("channel partition cleanup", (): void => {
       expect(disk.startsWith(`${base}-`)).toBe(true);
       expect(byeol.requests).toEqual([
         `GET /v1/disks/${disk}/files`,
+        `POST /v1/disks/${disk}/revoke`,
+        `GET /v1/disks/${disk}`,
         `DELETE /v1/disks/${disk}`,
       ]);
       expect(sent).toEqual([]);

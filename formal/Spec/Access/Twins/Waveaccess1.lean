@@ -29,9 +29,7 @@ private def routeManage (args : Json) : Json :=
     else match p.splitOn "/" with
       | ["", "v1", "accounts", id] => id != "" && m == "DELETE"
       | ["", "v1", "sandboxes", id, a] => id != "" && m == "POST" &&
-        ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal", "stop",
-        "start", "fork", "timeout", "network"].contains a ||
-        id != "" && a == "services" && m == "GET"
+        ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal"].contains a
       | ["", "v1", "sandboxes", id, "machine", "recheck"] => id != "" && m == "POST"
       | ["", "v1", "mcp-service", "rpc"] => m == "POST"
       | _ => false

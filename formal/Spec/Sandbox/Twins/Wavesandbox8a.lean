@@ -91,7 +91,7 @@ private def workDir (call : Json) (key : Json) : Prog String := do
 private def createOptions (call request : Json) (isPersistent : Bool) : Prog Json := do
   let opts := options call
   let network ← Prog.effect "workdirNetwork"
-    [field (config call) "network", ← Prog.effect "reachesByeol" [request]]
+    [field (config call) "network", toJson (truthy (field request "namespace"))]
   let image ← Prog.effect "configString" [field (config call) "snapshot"]
   let firstResources ← Prog.effect "workdirResources" [config call]
   let resources ← if truthy firstResources then Prog.effect "workdirResources" [config call]
@@ -272,9 +272,8 @@ def acquireWithState (call request : Json) : Prog (Json × Bool) := do
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (call : Json) (dir : String) : Prog Unit := do
-  let services ← Prog.effect "declaredServices" [config call]
   let script ← Prog.effect "lifecycleScript"
-    [toJson dir, field (config call) "onCreate", field (config call) "onResume", services]
+    [toJson dir, field (config call) "onCreate", field (config call) "onResume"]
   if !truthy script then return ()
   let result ← Prog.effect "sandbox.exec" [script]
   if !same (field result "exit_code") (toJson (0 : Nat)) then
@@ -295,8 +294,7 @@ private def ensureMount (call sandbox request : Json) : Prog (Option Json) := do
   if !truthy (field request "namespace") then return none
   let attribution ← Prog.effect "mountAttribution" [config call, request]
   -- The recording shows only the callback's `shellQuote`, so the path is read off the config here.
-  let mountPath := field (field request "mount") "path"
-  let path ← if truthy mountPath then pure (str mountPath) else
+  let path ←
     match field request "workspaceRoot", field (options call) "workspaceRoot" with
     | .str given, _ => pure s!"{dropTrailingSlashes given}/{str (field request "namespace")}"
     | given, configured =>
@@ -307,8 +305,7 @@ private def ensureMount (call sandbox request : Json) : Prog (Option Json) := do
     let _ ← Prog.effect "shellQuote" [toJson path]
   Prog.drain mountPathWord 1
   let mount ← Prog.effect "byeolMount"
-    [field (config call) "storage", field request "namespace", fnRef, attribution, sandboxId sandbox,
-     field (field request "mount") "root"]
+    [field (config call) "storage", field request "namespace", fnRef, attribution, sandboxId sandbox]
   let result ← Prog.effect "sandbox.exec"
     [field mount "script", Json.mkObj [("env", field mount "env")]]
   if !same (field result "exit_code") (toJson (0 : Nat)) then

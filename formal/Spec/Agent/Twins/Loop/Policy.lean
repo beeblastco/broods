@@ -242,7 +242,7 @@ def policyInputForTool (toolName : String) (input : Json) (workspaces sandboxes 
   if toolName == "memory_save" || toolName == "memory_delete" then
     let slug ← memorySlug ((str? (get input "title")).getD "")
     return shaped "workspace.write" [("filePath", toJson ("memory/" ++ slug ++ ".md"))]
-  if toolName == "bash" || toolName == "git_remote" then return shaped "workspace.exec" []
+  if toolName == "bash" then return shaped "workspace.exec" []
   if toolName == "load_skill" then
     let skillPath := get input "path"
     return shaped "skill.load"

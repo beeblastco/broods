@@ -292,16 +292,69 @@ def meterEphemeralSandbox (call : Json) : Prog Json := do
       ("options", Json.mkObj options)].filter fun entry => !isUndef entry.2)]
   return fnRef
 
-/-- `CloudflareSandboxExecutor.run` up to its command, which runs inside `withDrain`. -/
+/-- `MAX_TIMEOUT_MS` in `apps/cloudflare-sandbox/src/limits.ts`. -/
+private def maxTimeoutMs : Int := 15 * 60 * 1000
+
+/-- `MAX_OUTPUT_BYTES` in `apps/cloudflare-sandbox/src/limits.ts`. -/
+private def maxOutputBytes : Int := 1024 * 1024
+
+/-- `CLOUDFLARE_INSTANCE_TYPES[size].name`. -/
+private def cloudflareInstance : String → Option String
+  | "tiny" | "xsmall" => some "standard-1"
+  | "small" => some "standard-2"
+  | "medium" => some "standard-3"
+  | "large" => some "standard-4"
+  | _ => none
+
+private def cloudflareLabel : String := "cloudflare sandbox bridge"
+
+private def runInCwd : String :=
+  "mkdir -p -- \"$1\" && cd -- \"$1\" && exec bash -lc \"$2\" bash \"${@:3}\""
+
+private def bridgeExec (config request id : Json) (workspace : Json) (reserved : Bool) :
+    Prog Json := do
+  let timeoutMs : Int := match asInt (field request "timeoutSeconds") with
+    | some seconds => min (seconds * 1000) maxTimeoutMs
+    | none => 0
+  if timeoutMs == 0 then Prog.unsupported "a fractional or missing timeout"
+  let connection ← Prog.effect "cloudflareConnection"
+  let env ← Prog.effect "mergeSandboxEnv"
+    [field config "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
+  let idle ←
+    if reserved then do
+      let lifecycle ← Prog.effect "resolveSandboxLifecycle" [field config "lifecycle"]
+      pure (field lifecycle "idleTimeoutSeconds")
+    else pure (toJson (timeoutMs / 1000 + (if timeoutMs % 1000 == 0 then 0 else 1) + 60))
+  let argv := Json.arr
+    #[toJson "bash", toJson "-c", toJson runInCwd, toJson "bash", workspace, field request "code"]
+  let outputLimit : Int := match asInt (field request "outputLimitBytes") with
+    | some limit => min limit maxOutputBytes
+    | none => 0
+  let size := match field config "size" with
+    | .str name => name
+    | _ => "xsmall"
+  let instanceName ← match cloudflareInstance size with
+    | some name => pure name
+    | none => Prog.unsupported "an unknown size"
+  let response ← Prog.effect "callPlatformWorker"
+    [connection, toJson cloudflareLabel,
+     toJson s!"/v1/sandboxes/{id.getStr?.toOption.getD ""}/exec", toJson "POST",
+     Json.mkObj
+       [("argv", argv), ("env", env), ("timeoutMs", toJson timeoutMs),
+        ("outputLimitBytes", toJson outputLimit), ("idleTimeoutSeconds", idle),
+        ("enableInternet", toJson (same (field (field config "network") "mode") (toJson "allow-all"))),
+        ("instance", toJson instanceName)],
+     toJson (timeoutMs + 60000)]
+  let _ := response
+  let text ← Prog.effect "response.text"
+  Prog.effect "parseExecResponse" [text, toJson cloudflareLabel]
+
+/-- `CloudflareSandboxExecutor.run`. -/
 def cloudflareRun (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
   let plane := field config "controlPlane"
   let startedAt ← Prog.effect "Date.now"
-  if truthy (← Prog.effect "reachesByeol" [request]) &&
-      !same (field (field config "network") "mode") (toJson "allow-all") then
-    Prog.throwError "Error"
-      "a workspace mounts on a cloudflare sandbox only with network allow-all: a Container has no allow-list, and the mount dials the deployment's file server"
   let key ← Prog.effect "sandboxReservationKey" [request]
   let reserved ←
     if isTrue (field config "persistent") && !isUndef key then
@@ -319,10 +372,31 @@ def cloudflareRun (call : Json) : Prog Json := do
       else Prog.unsupported s!"callback {label}") 4
     let _ ← Prog.effect "meterEphemeralSandbox"
       [plane, toJson "cloudflare", id, field request "metadata", fnRef]
-  -- The rest runs as a `withDrain` callback, whose private `#mountWorkspace`, `#exec` and `#mirror`
-  -- calls the recording does not show, so the command's response is out of reach.
-  let _ := startedAt
-  Prog.unsupported "the command runs inside withDrain"
+  let destroy : Prog Unit :=
+    if isReserved then pure () else do
+      let connection ← Prog.effect "cloudflareConnection"
+      Prog.spawn "callPlatformWorker"
+        [connection, toJson cloudflareLabel,
+         toJson s!"/v1/sandboxes/{id.getStr?.toOption.getD ""}", toJson "DELETE"]
+      let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", toJson "Promise")]]
+  let outcome : Except Json Json ← Prog.catchFail
+    (do
+      let workspace ← Prog.effect "requiredWorkspacePath" [request, toJson "/workspace"]
+      let response ← bridgeExec config request id workspace isReserved
+      if isReserved && truthy key then
+        let specs ← Prog.effect "configuredSandboxSpecs" [config]
+        Prog.spawn "queueMirrorUpsert"
+          [Tools.mirrorUpsert plane (toJson "cloudflare") key id (field request "metadata")
+            (some [("specs", specs)])]
+      let result ← Prog.effect "execRunResult"
+        [request, response, toJson "cloudflare", startedAt]
+      Prog.drain (fun label _ => Prog.unsupported s!"callback {label}") 4
+      pure (Except.ok result))
+    (fun error => pure (Except.error error))
+  destroy
+  match outcome with
+  | .ok result => return result
+  | .error error => Prog.fail error
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=

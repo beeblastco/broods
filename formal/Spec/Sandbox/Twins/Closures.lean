@@ -528,8 +528,7 @@ private def dropZeroCounts (output : String) : String :=
   "\n".intercalate
     ((output.splitOn "\n").filter fun line => !(line == "0" || line.endsWith ":0"))
 
-/-- `grepTool/execute`: Byeol's grep for a workspace core reads, else `searchCommand` in the
-workspace sandbox, with the output tidied. -/
+/-- `grepTool/execute`: runs `searchCommand` in the workspace sandbox and tidies the output. -/
 private def grepExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -538,10 +537,8 @@ private def grepExecute (call : Json) : Prog Json := do
     | .str text => if text == "" then return ← toolError "Error: pattern is required"
     | _ => return ← toolError "Error: pattern is required"
     let ws ← Prog.effect "resolveWorkspace" [get context "workspaces", get input "workspace"]
-    if !truthy ws then
-      return ← toolError "Error: no workspace to search"
-    if truthy (← Prog.effect "filesInCore" [ws]) || !truthy (get ws "sandbox") then
-      return ← Prog.effect "serverGrep" [ws, input]
+    if !truthy (get ws "sandbox") then
+      return ← toolError "Error: workspace is read-only"
     let code ← Prog.effect "searchCommand" [input]
     let metadata ← Prog.effect "sandboxRunMetadata" [context, ws]
     let result ← Prog.effect "runSandbox"
@@ -555,57 +552,6 @@ private def grepExecute (call : Json) : Prog Json := do
     let output := if get input "output_mode" == toJson "count" then dropZeroCounts stdout else stdout
     let trimmed := trimText output
     pure (toJson (if trimmed == "" then "No matches found" else trimmed)))
-
-/-- `serverGrep`'s `ClientError` with code `not_found`, the miss a file `path` retries on. -/
-private def isNotFound (error : Json) : Bool :=
-  let inner := get error "$error"
-  get inner "$class" == toJson "ClientError" &&
-    get (get (get inner "fields") "data") "code" == toJson "not_found"
-
-/-- The `[...counts]` of `serverGrep`: each path once, first-seen order, with its count. -/
-private def countByPath (paths : List String) : List (String × Nat) :=
-  paths.foldl (fun acc path =>
-    if acc.any (·.1 == path) then acc.map fun (p, n) => if p == path then (p, n + 1) else (p, n)
-    else acc ++ [(path, 1)]) []
-
-/-- `serverGrep`: Byeol's grep, shaped like rg's output; on a missing directory, a file `path`
-searches its folder for that one name. -/
-private def serverGrep (call : Json) : Prog Json := do
-  let ws := Twin.callArg call 0
-  let input := Twin.callArg call 1
-  let mode := if isUndef (get input "output_mode") || get input "output_mode" == .null then
-    "files_with_matches" else render (get input "output_mode")
-  let path ← if truthy (get input "path") then
-      render <$> Prog.effect "toWorkspaceRelative" [get input "path"]
-    else pure ""
-  let inside := path.splitOn "/"
-  let search (directory : String) (globs : List Json) : Prog Json :=
-    Prog.effect "workspaceGrep" [get (get ws "config") "storage", get ws "namespace",
-      Json.mkObj ([("pattern", get input "pattern"),
-        ("directory", toJson (if directory == "." then "" else directory))] ++
-        (if truthy (get input "case_insensitive") then [("ignoreCase", toJson true)] else []) ++
-        [("globs", toJson ((([".git", "node_modules"].filter (!inside.contains ·)).map
-          fun dir => toJson s!"!{dir}/**") ++ globs))])]
-  let found ← Prog.catchFail
-    (search path (if truthy (get input "glob") then [get input "glob"] else []))
-    fun error => do
-      if !isNotFound error || path == "" then Prog.fail error
-      let chars := path.toList
-      let slash := (List.range chars.length).reverse.find? fun i => chars[i]! == '/'
-      match slash with
-      | none => search "" [toJson path]
-      | some at_ => search (String.ofList (chars.take at_)) [toJson (String.ofList (chars.drop (at_ + 1)))]
-  let found_ := match get found "matches" with
-    | .arr items => items.toList
-    | _ => []
-  let counts := countByPath (found_.map fun m => render (get m "path"))
-  let lines := if mode == "files_with_matches" then counts.map (·.1)
-    else if mode == "count" then counts.map fun (file, n) => s!"{file}:{n}"
-    else found_.map fun m =>
-      s!"{render (get m "path")}:{if truthy (get input "line_numbers") then s!"{render (get m "line")}:" else ""}{render (get m "text")}"
-  let reason := get found "stoppedReason"
-  let stopped := if reason == toJson "completed" then "" else s!"\n(search stopped early: {render reason})"
-  return toJson (if lines.isEmpty then s!"No matches found{stopped}" else "\n".intercalate lines ++ stopped)
 
 /-- `writeTool/execute`: writes on Byeol from core, or base64 content through the sandbox. -/
 private def writeExecute (call : Json) : Prog Json := do
@@ -635,8 +581,8 @@ private def writeExecute (call : Json) : Prog Json := do
     pure (toJson (trimText (textOr (get result "stdout")))))
 
 /-- `writeScript`: the content lands in a temp file beside the target, is checked whole and synced,
-keeps an existing file's mode, and is renamed over the target, or linked to it when `createOnly`,
-before the folder is synced. -/
+takes the target's file lock, keeps an existing file's mode, and is renamed over the target, or
+linked to it when `createOnly`, before the folder is synced. -/
 private def writeScript (call : Json) : Prog Json := do
   let content := textOr (Twin.callArg call 1)
   let createOnly := isTrue (Twin.callArg call 2)
@@ -645,12 +591,14 @@ private def writeScript (call : Json) : Prog Json := do
   let temp := render (← Prog.effect "shellQuote" [toJson s!".{uuid}.broods-write"])
   let data := render (← Prog.effect "shellQuote" [← Prog.effect "toBase64" [toJson content]])
   let bytes := content.utf8ByteSize
+  let lock := render (← Prog.effect "fileLockScript" [toJson q])
   return toJson ("\n".intercalate
     [s!"[ ! -d {q} ] || \{ printf 'Error: %s is a directory\\n' {q} >&2; exit 1; }",
      s!"d=$(dirname -- {q}) && mkdir -p \"$d\" && t=\"$d/\"{temp} || exit 1",
      "trap 'rm -f \"$t\"' EXIT",
      s!"printf '%s' {data} | base64 -d > \"$t\" || exit 1",
      s!"[ \"$(wc -c < \"$t\")\" -eq {bytes} ] || \{ printf 'Error: short write to %s\\n' {q} >&2; exit 1; }",
+     lock,
      s!"if [ -e {q} ]; then chmod \"$(stat -c %a {q} 2>/dev/null || stat -f %Lp {q})\" \"$t\" || exit 1; fi",
      if createOnly then s!"sync \"$t\" && ln \"$t\" {q} && sync \"$d\" || exit 1"
      else s!"sync \"$t\" && mv -f \"$t\" {q} && sync \"$d\" || exit 1",
@@ -675,10 +623,7 @@ private def editExecute (call : Json) : Prog Json := do
     if truthy (← Prog.effect "filesInCore" [ws]) then
       return ← Prog.effect "editOnDisk" [ws, rel, oldText, newText, replaceAll]
     let metadata ← Prog.effect "sandboxRunMetadata" [context, ws]
-    let pathB64 ← Prog.effect "toBase64" [rel]
-    let oldB64 ← Prog.effect "toBase64" [oldText]
-    let newB64 ← Prog.effect "toBase64" [newText]
-    let code ← Prog.effect "editScript" [pathB64, oldB64, newB64, replaceAll]
+    let code ← Prog.effect "editScript" [rel, oldText, newText, replaceAll]
     let result ← Prog.effect "runSandbox"
       [sandbox, get ws "namespace", code, runOptions context metadata]
     if !truthy (get result "ok") then
@@ -1068,7 +1013,6 @@ def twins : List Spec.Twin :=
    Twin.traced (tools ++ "message-agents.tool.ts#messageAgentsTool/execute") messageAgentsExecute,
    Twin.traced (tools ++ "read.tool.ts#readTool/execute") readExecute,
    Twin.traced (tools ++ "grep.tool.ts#grepTool/execute") grepExecute,
-   Twin.traced (tools ++ "grep.tool.ts#serverGrep") serverGrep,
    Twin.traced (tools ++ "write.tool.ts#writeTool/execute") writeExecute,
    Twin.traced (tools ++ "write.tool.ts#writeScript") writeScript,
    Twin.traced (tools ++ "edit.tool.ts#editTool/execute") editExecute,

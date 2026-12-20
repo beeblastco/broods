@@ -37,7 +37,7 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   if configured.any (fun p => Twin.arg p 0 == toJson name) then return approval
   let workspace := match field input "workspace" with | .str s => toJson s | _ => Twin.undefinedJson
   let target ← Prog.effect "bashSandboxTarget" [field input "sandbox"]
-  if name == "bash" || name == "git_remote" then
+  if name == "bash" then
     if !undef (field input "sandbox") && undef target then return approval
     let needed ← Prog.effect "bashNeedsApproval"
       [obj [("workspaces", field opts "workspaces"), ("sandboxes", field opts "sandboxes")],
@@ -579,8 +579,6 @@ private def extraTwins : List Twin :=
      if value == toJson (0 : Nat) then toJson (9007199254740991 : Nat) else if undef value then Json.null else value),
    plain "apps/core/src/shared/domain/workspace-config.ts#workspaceGuidanceEnabled" (fun args =>
      toJson (field (field (field (Twin.arg args 0) "harness") "workspace") "enabled" != toJson false)),
-   plain "apps/core/src/shared/domain/workspace-config.ts#workspaceSearchTool" (fun args =>
-     toJson (!undef (field (Twin.arg args 0) "search"))),
    plain "apps/core/src/shared/domain/workspace-config.ts#workspaceMemoryHarnessEnabled" (fun args =>
      toJson (field (field (Twin.arg args 0) "storage") "provider" != toJson "disk" &&
        field (field (field (Twin.arg args 0) "harness") "memory") "enabled" != toJson false)),

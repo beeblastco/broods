@@ -154,8 +154,7 @@ private def vercelKeepAlive (self sandbox : Json) (seconds : Int) : Prog Unit :=
 private def vercelLifecycle (config sandbox : Json) (key : String) : Prog Unit := do
   let onCreate := (field config "onCreate").getArr?.toOption.getD #[]
   let onResume := (field config "onResume").getArr?.toOption.getD #[]
-  let services ← Prog.effect "declaredServices" [config]
-  if onCreate.isEmpty && onResume.isEmpty && !truthy services then return
+  if onCreate.isEmpty && onResume.isEmpty then return
   let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ key
   let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ key
   let marker := jobsDir ++ "/.fp-lifecycle-created"
@@ -167,17 +166,13 @@ private def vercelLifecycle (config sandbox : Json) (key : String) : Prog Unit :
   let quotedCd ← quote workDir
   let quotedMarker ← quote marker
   let quotedTouch ← quote marker
-  let supervise ← if truthy services then do
-      let text ← Prog.effect "ensureServicesScript" [field services "dir", field services "list"]
-      pure ["(\nset +e\n" ++ string text ++ "\n)"]
-    else pure []
   let script := "\n".intercalate
     (["set -e", s!"mkdir -p {quotedWork} {quotedJobs}", s!"exec 9>{quotedLock}", "flock 9",
       s!"cd {quotedCd}", "{", s!"if [ ! -f {quotedMarker} ]; then"] ++
       (onCreate.toList.map fun command => "  " ++ string command) ++
       [s!"  touch {quotedTouch}", "else"] ++
       (onResume.toList.map fun command => "  " ++ string command) ++
-      ["fi"] ++ supervise ++ ["} 9>&-"])
+      ["fi", "} 9>&-"])
   let _ ← vercelShell config sandbox script (some "/") []
 
 /-- `#ensureMount`: a resumed session loses its FUSE mount; the token rides only this setup's env.
@@ -185,8 +180,10 @@ Answers the mount's drain script. -/
 private def vercelEnsureMount (self config sandbox request : Json) : Prog (Option Json) := do
   let ns := field request "namespace"
   if !truthy ns then return none
-  let root ← vercelWorkspaceRoot config
-  let path ← Prog.effect "requiredWorkspacePath" [request, toJson root]
+  let root ← match field request "workspaceRoot" with
+    | .str given => pure (stripTrailingSlashes given)
+    | _ => vercelWorkspaceRoot config
+  let path := toJson s!"{root}/{string ns}"
   let mountPath ← Prog.effect "shellQuote" [path]
   let dir ← Prog.effect "posix.dirname" [path]
   let parent ← Prog.effect "shellQuote" [dir]
@@ -194,8 +191,7 @@ private def vercelEnsureMount (self config sandbox request : Json) : Prog (Optio
   Prog.drain (fun label _ =>
     if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
   let mount ← Prog.effect "byeolMount"
-    [field config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, field sandbox "name",
-     field (field request "mount") "root"]
+    [field config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, field sandbox "name"]
   if ← vercelPersistent config request then
     vercelKeepAlive self sandbox (intOf (field request "timeoutSeconds"))
   let quoted := string mountPath

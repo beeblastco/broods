@@ -237,9 +237,6 @@ private def workdirSizeResources (call : Json) : Json :=
     | "xsmall" => (toJson (0.5 : Float), 1024, 8)
     | "small" => (toJson (1 : Nat), 2048, 8)
     | "medium" => (toJson (2 : Nat), 4096, 16)
-    | "xlarge" => (toJson (8 : Nat), 16384, 64)
-    | "2xlarge" => (toJson (16 : Nat), 32768, 64)
-    | "4xlarge" => (toJson (32 : Nat), 65536, 64)
     | _ => (toJson (4 : Nat), 8192, 32)
   obj [("cpu", cpu), ("memoryMb", toJson memory), ("diskGb", toJson disk)]
 
@@ -502,9 +499,7 @@ private def lifecycleScript (call : Json) : Prog Json := do
   let workDir := str (Twin.callArg call 0)
   let onCreate := (items (Twin.callArg call 1)).map str
   let onResume := (items (Twin.callArg call 2)).map str
-  let services := Twin.callArg call 3
-  let list := field services "list"
-  if onCreate.isEmpty && onResume.isEmpty && (items list).isEmpty then return Twin.undefinedJson
+  if onCreate.isEmpty && onResume.isEmpty then return Twin.undefinedJson
   let marker ← Prog.effect "shellQuote" [toJson (workDir ++ "/.fp-setup-done")]
   let lock ← Prog.effect "shellQuote" [toJson (workDir ++ "/.fp-setup-lock")]
   let mkdir ← Prog.effect "shellQuote" [toJson workDir]
@@ -517,10 +512,7 @@ private def lifecycleScript (call : Json) : Prog Json := do
         "    if [ \"$__waited\" -ge 600 ]; then break; fi", "    sleep 1", "    __waited=$((__waited + 1))",
         "  done", s!"  trap 'rmdir {lock} 2>/dev/null' EXIT", s!"  if [ ! -f {marker} ]; then"] ++
       onCreate ++ [s!"    touch {marker}", "  fi", s!"  rmdir {lock} 2>/dev/null || true", "  trap - EXIT", "fi"]) ++ onResume
-  let supervise ← if (items list).isEmpty then pure [] else do
-      let script ← Prog.effect "ensureServicesScript" [field services "dir", list]
-      pure ["(\nset +e\n" ++ str script ++ "\n)"]
-  return toJson (String.intercalate "\n" (commands ++ supervise))
+  return toJson (String.intercalate "\n" commands)
 
 private def e2bBackgroundCommand (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
@@ -639,14 +631,20 @@ private def standInShape (names : List String) : Json :=
   obj [("replaces", toJson names), ("runsAs", toJson names),
     ("toSandboxCall", fn "toSandboxCall"), ("execute", fn "execute")]
 
-/-- `editScript`: the node rewrite, which resolves a symlink, writes a temp file beside the file it
-points to, checks its length, checks the file did not change since it was read, renames the temp
-over it and syncs the folder. -/
+/-- `editScript`: the file lock, then the node rewrite, which resolves a symlink, writes a temp file
+beside the file it points to, checks its length, checks the file did not change since it was read,
+renames the temp over it and syncs the folder. -/
 private def editScript (call : Json) : Prog Json := do
-  let b64 := fun i => str (Twin.callArg call i)
   let tempName := str (← Prog.effect "crypto.randomUUID")
+  let pathB64 := str (← Prog.effect "toBase64" [Twin.callArg call 0])
+  let oldB64 := str (← Prog.effect "toBase64" [Twin.callArg call 1])
+  let newB64 := str (← Prog.effect "toBase64" [Twin.callArg call 2])
+  let b64 := fun (i : Nat) => match i with | 0 => pathB64 | 1 => oldB64 | _ => newB64
+  let quoted ← Prog.effect "shellQuote" [Twin.callArg call 0]
+  let lock := str (← Prog.effect "fileLockScript" [quoted])
   let changed := str (← Prog.effect "changedMessage" [toJson "${path}"])
   return toJson (String.intercalate "\n" [
+    lock,
     "node <<'NODEEOF'",
     "const fs = require('node:fs');",
     "const { createHash } = require('node:crypto');",
@@ -692,6 +690,23 @@ private def editScript (call : Json) : Prog Json := do
     "process.stdout.write(`Edited ${path} (${replacements} replacement${replacements === 1 ? '' : 's'})\\n`);",
     "NODEEOF"])
 
+/-- `FILE_LOCK_TRIES` in `filesystem-utils.ts`. -/
+private def fileLockTries : Nat := 100
+
+/-- `fileLockScript`: holds an flock on the file at `path`, a shell word, until the script ends; a
+missing file takes none, a sandbox without flock is refused. -/
+private def fileLockScript (call : Json) : Prog Json := do
+  let path := str (Twin.callArg call 0)
+  return toJson (String.intercalate "\n" [
+    s!"command -v flock >/dev/null 2>&1 || \{ printf 'Error: this sandbox has no flock command, so %s cannot be locked against other writers: install util-linux in its image\\n' {path} >&2; exit 1; }",
+    "n=0",
+    s!"while [ -f {path} ] && [ -r {path} ]; do",
+    s!"exec 8<{path} || exit 1",
+    s!"flock 8 2>/dev/null && held=$(stat -L -c %d:%i /dev/fd/8 2>/dev/null) && [ -n \"$held\" ] && [ \"$(stat -L -c %d:%i -- {path} 2>/dev/null)\" = \"$held\" ] && break",
+    "exec 8<&-",
+    s!"n=$((n + 1)); [ $n -lt {fileLockTries} ] || \{ printf 'Error: could not lock %s\\n' {path} >&2; exit 1; }",
+    "done"])
+
 /-- `changedMessage`: what an edit says when the file changed after it read it. -/
 private def changedMessage (call : Json) : Prog Json :=
   return toJson s!"Error: {str (Twin.callArg call 0)} changed since it was read; read it again and retry"
@@ -713,8 +728,6 @@ private def statusScript (call : Json) : Prog Json := do
   let boot ← quoteVia "shellQuote" bootIdFile
   let pid1 ← f "pid"
   let pid2 ← f "pid"
-  let exit3 ← f "exit"
-  let exit4 ← f "exit"
   let pid3 ← f "pid"
   return toJson (String.intercalate "\n" [
     "if [ -f " ++ exit1 ++ " ]; then echo \"done $(cat " ++ exit2 ++ ")\";",
@@ -723,7 +736,6 @@ private def statusScript (call : Json) : Prog Json := do
     "  current=$(cat " ++ boot ++ " 2>/dev/null);",
     "  if [ -n \"$current\" ] && [ -n \"$stored\" ] && [ \"$stored\" != \"$current\" ]; then echo \"done 137\";",
     "  elif [ -f " ++ pid1 ++ " ] && kill -0 \"$(cat " ++ pid2 ++ ")\" 2>/dev/null; then echo running;",
-    "  elif [ -f " ++ exit3 ++ " ]; then echo \"done $(cat " ++ exit4 ++ ")\";",
     "  elif [ -f " ++ pid3 ++ " ]; then echo \"done 137\";",
     "  else echo running; fi;",
     "else echo unknown; fi"])
@@ -753,56 +765,30 @@ private def launchScript (call : Json) : Prog Json := do
   let options := Twin.callArg call 4
   let _ ← Prog.effect "assertSafeJobId" [Twin.callArg call 1]
   let f := fun ext => quoteVia "q" (dir ++ "/" ++ id ++ "." ++ ext)
-  let stdin := truthy (field options "stdin")
   let pid ← f "pid"
   let work ← quoteVia "q" (str (Twin.callArg call 2))
-  let feeder ← if stdin then do
-      let eof ← f "eof"
-      let size ← f "stdin"
-      let tail ← f "stdin"
-      let fifo ← f "fifo"
-      let tailPid ← f "tail"
-      pure [s!"( o=0; while :; do e=; [ -f {eof} ] && e=1; s=$(($(wc -c < {size}))); if [ \"$s\" -gt \"$o\" ]; then tail -c +$((o + 1)) {tail} | head -c $((s - o)) || exit; o=$s; elif [ -n \"$e\" ]; then exit 0; else sleep 0.1; fi; done ) > {fifo} &",
-        s!"echo $! > {tailPid}"]
-    else pure []
-  let input ← if stdin then do
-      let fifo ← f "fifo"
-      pure ("< " ++ fifo ++ " ")
-    else pure ""
   let log ← f "log"
-  let kill ← if stdin then do
-      let tailPid ← f "tail"
-      pure [s!"kill \"$(cat {tailPid})\" 2>/dev/null"]
-    else pure []
-  let exitTmp1 ← f "exit.tmp"
-  let exitTmp2 ← f "exit.tmp"
   let exit ← f "exit"
   let callback ← if truthy (field options "callback") then do
       let snippet ← Prog.effect "callbackSnippet" [field options "callback", toJson (dir ++ "/" ++ id ++ ".log")]
       pure [str snippet]
     else pure []
   let running ← f "running"
-  let wrapper := String.intercalate "\n" (["echo $$ > " ++ pid, "cd " ++ work] ++ feeder ++
-    ["(\n" ++ str (Twin.callArg call 3) ++ "\n) " ++ input ++ "> " ++ log ++ " 2>&1", "__rc=$?"] ++ kill ++
-    [s!"echo $__rc > {exitTmp1} && mv -f {exitTmp2} {exit}"] ++ callback ++ ["rm -f " ++ running])
+  let wrapper := String.intercalate "\n" (["echo $$ > " ++ pid, "cd " ++ work,
+    "{\n" ++ str (Twin.callArg call 3) ++ "\n} > " ++ log ++ " 2>&1", "__rc=$?",
+    "echo $__rc > " ++ exit] ++ callback ++ ["rm -f " ++ running])
   let max := (field options "maxConcurrentJobs").compress
   let mkdir ← quoteVia "q" dir
   let ls ← quoteVia "q" dir
-  let fifoSetup ← if stdin then do
-      let stdinFile ← f "stdin"
-      let fifo ← f "fifo"
-      pure [s!": > {stdinFile} && mkfifo {fifo} || exit 1"]
-    else pure []
   let boot ← quoteVia "q" bootIdFile
   let running1 ← f "running"
   let running2 ← f "running"
   let encoded ← quoteVia "q" (Tools.toBase64 wrapper)
-  return toJson (String.intercalate "\n" (["mkdir -p " ++ mkdir,
+  return toJson (String.intercalate "\n" ["mkdir -p " ++ mkdir,
     "__running=$(ls " ++ ls ++ "/*.running 2>/dev/null | wc -l)",
-    "if [ \"$__running\" -ge " ++ max ++ " ]; then echo \"background job limit reached (" ++ max ++ " concurrent)\" >&2; exit 1; fi"] ++
-    fifoSetup ++ [
+    "if [ \"$__running\" -ge " ++ max ++ " ]; then echo \"background job limit reached (" ++ max ++ " concurrent)\" >&2; exit 1; fi",
     "cat " ++ boot ++ " > " ++ running1 ++ " 2>/dev/null || : > " ++ running2,
-    "setsid bash -c \"$(printf %s " ++ encoded ++ " | base64 -d)\" < /dev/null > /dev/null 2>&1 &"]))
+    "setsid bash -c \"$(printf %s " ++ encoded ++ " | base64 -d)\" < /dev/null > /dev/null 2>&1 &"])
 
 private def readS3Body (call : Json) : Prog Json := do
   let key := Twin.callArg call 1
@@ -1122,34 +1108,22 @@ private def e2bCreateOptions (call : Json) : Prog Json := do
     else pure []
   return obj (optionalKey "apiKey" key ++ optionalKey "template" (field config "snapshot") ++ persistent)
 
-/-- `vercelNetworkPolicy`: a workspace sandbox also reaches the Byeol host it mounts from, and
-`denyCidrs` become denied subnets. -/
+/-- `vercelNetworkPolicy`: a sandbox that mounts a workspace also reaches the Byeol host it mounts
+from. -/
 private def vercelNetworkPolicy (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let network := nullish (field config "network") (obj [("mode", toJson "deny-all")])
-  let deny := if (items (field network "denyCidrs")).isEmpty then Twin.undefinedJson
-    else field network "denyCidrs"
   let mode := field network "mode"
-  if mode == toJson "allow-all" then
-    return if undef deny then toJson "allow-all"
-      else obj [("allow", toJson ["*"]), ("subnets", obj [("deny", deny)])]
-  let byeol ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "byeolMountHost" []
-    else pure none
+  if mode == toJson "allow-all" then return toJson "allow-all"
+  let mounts ← Prog.effect "mountsWorkspace" [Twin.callArg call 1]
+  let byeol ← if truthy mounts then some <$> Prog.effect "byeolMountHost" [] else pure none
   if mode == toJson "deny-all" && byeol.isNone then return toJson "deny-all"
   let listed := if mode == toJson "deny-all" then obj [] else network
   let (names, cidrs) := Tools.byeolAllow byeol
   let allow := items (field listed "allowDomains") ++ names
-  let subnets ← Prog.effect "vercelSubnets" [toJson (items (field listed "allowCidrs") ++ cidrs), deny]
+  let subnets := items (field listed "allowCidrs") ++ cidrs
   return obj ((if allow.isEmpty then [] else [("allow", toJson allow)]) ++
-    if undef subnets then [] else [("subnets", subnets)])
-
-/-- `vercelSubnets`: the allowed and denied CIDRs, or nothing when both are empty. -/
-private def vercelSubnets (call : Json) : Prog Json := do
-  let allow := items (Twin.callArg call 0)
-  let deny := Twin.callArg call 1
-  if allow.isEmpty && undef deny then return Twin.undefinedJson
-  return obj ((if allow.isEmpty then [] else [("allow", toJson allow)]) ++
-    if undef deny then [] else [("deny", deny)])
+    if subnets.isEmpty then [] else [("subnets", obj [("allow", toJson subnets)])])
 
 private def typedProp (kind description : String) : Json :=
   obj [("type", toJson kind), ("description", toJson description)]
@@ -1372,7 +1346,7 @@ private def vercelCreateOptions (call : Json) : Prog Json := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
   let seconds := if persistent then (field lifecycle "idleTimeoutSeconds").getInt?.toOption.getD 0
     else (field request "timeoutSeconds").getInt?.toOption.getD 0 + 300
-  let policy ← Prog.effect "vercelNetworkPolicy" [config, ← Prog.effect "reachesByeol" [request]]
+  let policy ← Prog.effect "vercelNetworkPolicy" [config, request]
   let env ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
   return merge auth (source ++ optionalKey "networkId" networkId ++
     [("persistent", toJson persistent), ("timeout", toJson (seconds * 1000)), ("networkPolicy", policy),
@@ -1520,6 +1494,7 @@ def twins : List Twin :=
    Twin.traced "apps/core/src/harness/tools/channel.tool.ts#sendMessageTool" sendMessageTool,
    Twin.traced "apps/core/src/harness/tools/edit.tool.ts#editScript" editScript,
    Twin.traced "apps/core/src/harness/tools/edit.tool.ts#changedMessage" changedMessage,
+   Twin.traced "apps/core/src/harness/tools/filesystem-utils.ts#fileLockScript" fileLockScript,
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#statusScript" statusScript,
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#callbackSnippet" callbackSnippet,
    Twin.traced "apps/core/src/harness/sandbox/jobs.ts#launchScript" launchScript,
@@ -1552,7 +1527,7 @@ def twins : List Twin :=
    Twin.traced "apps/core/src/harness/sandbox/e2b-executor.ts#e2bApiOptions" e2bApiOptions,
    Twin.traced "apps/core/src/harness/sandbox/e2b-executor.ts#e2bCreateOptions" e2bCreateOptions,
    Twin.traced "apps/core/src/harness/sandbox/vercel-executor.ts#vercelNetworkPolicy" vercelNetworkPolicy,
-   Twin.traced "apps/core/src/harness/sandbox/vercel-executor.ts#vercelSubnets" vercelSubnets,
+   pureTwin "apps/core/src/harness/sandbox/vercel-executor.ts#mountsWorkspace" (fun c => toJson (truthy (field (Twin.callArg c 0) "namespace"))),
    Twin.traced "apps/core/src/harness/tools/edit.tool.ts#inputSchema" editInputSchema,
    Twin.traced "apps/core/src/harness/tools/sandbox-stand-in.ts#standInFor" standInFor,
    Twin.traced "apps/core/src/harness/tools/read.tool.ts#inputSchema" readInputSchema,
