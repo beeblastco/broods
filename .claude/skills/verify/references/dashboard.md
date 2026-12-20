@@ -13,7 +13,7 @@ bun run local:up -- --dashboard            # from the repo root; prints the dash
 E2E_ADMIN_KEY=$(bun ../../scripts/local-stack.ts status --key) E2E_BASE_URL=<printed url> bun run test:app
 ```
 
-The admin key wins over the WorkOS login. `E2E_PROJECT_ID` pins a project; home opens the most recently updated one.
+The admin key wins over the WorkOS login. `E2E_PROJECT_ID` pins a project; home opens the most recently updated one. CI pins its project with `DASHBOARD_E2E_PROJECT_ID`, a Convex document id, not a name; a spec must not assume home opens it.
 
 ## Against WorkOS
 
@@ -26,7 +26,7 @@ Rotate the staging password with `bun run probe:rotate`, then rerun `scripts/clo
 - Committed and reviewed; CI never writes it.
 - Deterministic numbers (requests, bytes, subscriptions, commits) block. Timing only warns and is graded only on the self-hosted stack it was recorded on. A `ceiling` is a product budget that fails on any machine.
 - Re-baseline timing from a green CI run's uploaded `perf-baseline.json`, not a laptop. `E2E_RECORD_PERF=1` against a stack build writes it locally for a new number or a fixture change.
-- A re-record merges and never drops another number. `improved` asks for a re-record. A regression is fixed or explained; an allowance changes in the spec with a commit that says why, never widened to pass.
+- A re-record merges and never drops another number. `improved` asks for a re-record. A regression is fixed or explained; an allowance changes in the spec with a commit that says why, never widened to pass. Remove a number only together with the spec that measured it.
 
 ## Where CI runs them
 

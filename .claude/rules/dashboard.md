@@ -16,11 +16,14 @@ People keep this open all day and feel every dropped frame and every wait. If a 
 - Colors come from tokens in `app/globals.css`, never the Tailwind palette. A new color is a new `--color-*` token. No arbitrary values: add a theme token.
 - `style` carries only CSS custom properties a class reads (`style={{ "--bar-width": ... }}` with `w-(--bar-width)`), typed in `global.d.ts`.
 - Components own color, spacing and shape; use their props (Button `tone` and `variant="nav"`, `isActive` on sidebar buttons, `variant="muted"` on labels, Textarea `variant="code"`). Extend a `ui` component with a variant, size or slot instead of copying its classes.
+- A look only one feature uses stays in that feature's component, not in `ui`.
 - `app/components/ui/**` styles its own internals; `nodrag` and `nopan` are allowed because React Flow reads them.
 
 ## Type scale
 
 Every text picks a role. `ui` primitives already carry theirs; set no size on them. No `uppercase`, no `tracking-*`. Body is 14px and nothing is below 12px, except canvas cards, whose saved layout fixes `text-2xs` and `text-3xs`.
+
+Exceptions: Input and Textarea are `text-base` below `md` so mobile browsers do not zoom, and the CLI device code uses `tracking-widest`.
 
 | Role           | Classes                               | Where                                             |
 | -------------- | ------------------------------------- | ------------------------------------------------- |
@@ -38,6 +41,8 @@ Every text picks a role. `ui` primitives already carry theirs; set no size on th
 - Use the tokens in `globals.css` (`duration-fast`, `duration-base`, `duration-slow`, `ease-snappy`, `motion-*`); a timer that waits one out reads `MOTION_MS`.
 - Widths snap, content moves. Nothing waits for motion: content renders in the same commit and an exiting element is `inert`.
 - No continuously repainting animation (spinners on live streams, pulses, shimmer) and no blur over moving content.
+- JS-driven motion checks `prefersReducedMotion()`; the reduced-motion guard in `globals.css` zeroes CSS motion except the trace flash and the scroll-driven `fade-block`.
+- A scroller fades its edge with `fade-block`; a sticky header inside it takes `ref={fadeBelow}`.
 
 ## Interaction and performance
 

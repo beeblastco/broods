@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  // `sst deploy` names it per stage in a copy of this file (see AGENTS.md).
+  // `sst deploy` names it per stage in a copy of this file (.claude/rules/cloudflare.md).
   "name": "broods-sandbox",
   "main": "src/index.ts",
   "compatibility_date": "2026-09-30",

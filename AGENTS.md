@@ -11,7 +11,7 @@ These make Broods different from other agent clouds and decide how each feature 
 1. Deploy fast and iterate: Broods bridges prototype and production.
 2. Agents first. The agent interfaces (MCP, CLI, SDK, dev environment) always have every feature the dashboard has, or more.
 3. Source available with a self-host option ([LICENSE.md](LICENSE.md), [self-hosting.md](apps/docs/docs/internals/self-hosting.md)). Every decision keeps self-hosting safe, secure and small. Our managed service adds scale and security changes; the core stays the same.
-4. Cloud native. A Helm chart in a separate repo deploys a self-hosted Broods. Users choose their sandbox provider, data lake, harness and so on, so we always support more than one of each.
+4. Cloud native. A Helm chart in a separate repo and step-by-step guides deploy Broods to any cloud and connect it to the user's own data infrastructure. Users choose their sandbox provider, data lake, harness and so on, so we always support more than one of each.
 5. Performance stays competitive with other agent clouds: agents spawn fast and integrations stay smooth and safe.
 6. Built for scalable, parallel, long-horizon agent work, autonomous or with a human: 24/7 support agents, research agents running simulations, business operations, software factories.
 7. Open to contributions and developers ([CONTRIBUTING.md](CONTRIBUTING.md)).
@@ -37,11 +37,11 @@ They are one product. Traefik is the door, the gateway owns sockets, core owns r
 - Merging past the gates. Never merge with `gh pr merge --admin` (denied): it skips the review and checks `dev` requires. A PR blocked on unresolved comments or the `owner-review` label waits for the owner.
 - Making credentials people must handle. The infra repo generates and stores shared keys. Read a credential from there or from the secret store, never mint a password or key a person must remember, and never paste one into a thread, commit or PR.
 - Leaving residue. Never commit plans, research notes, scratch files or backups (`check:changed` fails on `plans/`, `scratch/`, `*.bak`, `*.orig`, `*.rej`). Keep temporary material outside the worktree and delete what you created before you finish.
-- A new deploy stage without drift cover. `drift-cleanup.yaml` refreshes each stage nightly; a stage missing from its matrix drifts unnoticed on dev and fails the job on prod.
+- A new deploy stage without drift cover. `drift-cleanup.yaml` refreshes each listed stage nightly, reconciling drift on dev and failing the job on prod; a stage missing from its matrix is never checked.
 
 ## Change rules
 
-- A public contract change moves every face in the same PR: `apps/docs/docs/api-reference/openapi.yaml`, the docs, `packages/demos`, the SDK types and client in `packages/broods`, and the focused tests.
+- Keep a change inside the workspace it is for. A public contract change moves every face in the same PR: `apps/docs/docs/api-reference/openapi.yaml`, the docs, `packages/demos`, the SDK types and client in `packages/broods`, and the focused tests.
 - A Convex schema, function or validator change: run `bun run --filter @broods/convex codegen` and commit the `_generated` diff. The API is static, so callers typecheck against stale args until you do, and CI fails on any diff there.
 - Types are strict, and `any` is a bug. Find the real type or the one the library ships, or write an interface. No `isPlainObject` or `isRecord` on new code. If a runtime guard looks necessary because the typing is too long, say so and let the user decide. `parseInlinePrices` in `packages/convex/model/modelsDev.ts` is the one approved guard, not a precedent.
 - Text core puts in front of the model (system prompt, tool names, descriptions and schemas, compaction prompt) is pinned in `apps/core/tests/agent-context-budget.json`. Every byte rides every turn, so cut before you add; growth needs the `agent-context-increase` label.
@@ -54,8 +54,9 @@ They are one product. Traefik is the door, the gateway owns sockets, core owns r
 ## Code style
 
 - Write no new function unless its behavior really differs from code that exists. Less code that stays maintainable wins.
-- Comments default to none: only a constraint, an external quirk or an invariant the code cannot show. A needed long comment means the code is wrong, so rename, split, or put the invariant in a type. `broods/no-low-value-comments` and `bun run comments:check` enforce the limits.
-- Lint is oxlint and format is oxfmt, each with one root config. No eslint or prettier. Never run raw `tsc` or `bunx tsc --noEmit`: it picks the wrong config. `import/no-cycle` is on.
+- Comments default to none: only a constraint, an external quirk or an invariant the code cannot show, one line where you can, four at most, 100 columns. Never record history or explain the fix (git and the PR carry that), and never move an explanation into a string, a doc or a long line to dodge the cap. A needed long comment means the code is wrong, so rename, split, or put the invariant in a type. `broods/no-low-value-comments` and `bun run comments:check` enforce the limits; a comment-only cleanup runs `bun run comments:verify` (`--base <ref>`; `--allow <file>` for an intended code change), which fails on any other code change.
+- A file header only when the path and exports do not show the file's role: three lines at most, never a function list.
+- Lint is oxlint and format is oxfmt, each with one root config. No eslint or prettier. Never run raw `tsc` or `bunx tsc --noEmit`: it picks the wrong config. `oxlint` and `oxlint-tsgolint` are pinned exact; bump both together. `import/no-cycle` is on.
 - Docs: no em dashes, sentence case headings, plain words.
 
 ## Done means proven
@@ -77,9 +78,10 @@ They are one product. Traefik is the door, the gateway owns sockets, core owns r
 
 - A session acts as the probe user, never a person, and has no prod access: no prod token, no prod CLI. It never pushes `dev` or `main`, deploys, or adds the `real-model` label. On dev it uses only its own `$BROODS_CLOUD_PROJECT` and deletes it when done.
 - `scripts/cloud-session-start.sh` (SessionStart hook, cloud only) starts dockerd, installs when `bun.lock` moved, fetches `origin/dev`, sets `BROODS_CLOUD_PROJECT` and the `broods-dev` CLI, and reports installs the setup script could not do.
+- No network secret for a Broods host: the proxy overwrites `Authorization`, so runtime-key calls get 401. The probe's tokens and spend-limited model keys sit in `env.txt`.
 - `ANTHROPIC_API_KEY` is dropped from a session's env. Pass `CLOUD_ANTHROPIC_API_KEY` to a command only when it touches the model path.
 - GitHub goes through a proxy where `gh pr` and `gh issue` get GraphQL 403. Use the built-in GitHub tools or `gh api repos/beeblastco/broods/...`.
-- Refresh the environment with `bash scripts/cloud-setup.sh --login` after a version bump (`.bun-version`, Playwright, `verification/lean-toolchain`, `local-stack.ts` images), when the probe's 90-day login runs out, or after a probe password reset.
+- Refresh the environment with `bash scripts/cloud-setup.sh --login`: upload `~/.broods-cloud/setup.sh` as the Setup script, paste `env.txt` as Environment variables, network access Full. Rerun it after a version bump (`.bun-version`, Playwright, `verification/lean-toolchain`, `local-stack.ts` images), when the probe's 90-day login runs out, or after a probe password reset.
 - A person starts an unattended cloud request with `/broods-cloud-run`: branch, verify against an `origin/dev` baseline, PR to `dev`, report with numbers.
 
 ## Area rules

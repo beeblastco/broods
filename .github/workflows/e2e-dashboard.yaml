@@ -87,7 +87,7 @@ jobs:
           done
           if (( ${#missing[@]} )); then
             echo "Missing from this environment: ${missing[*]} (DASHBOARD_E2E_EMAIL / DASHBOARD_E2E_PASSWORD)." >&2
-            echo "scripts/setup-dashboard-e2e.sh creates them; .claude/skills/verify/references/dashboard.md explains each." >&2
+            echo "scripts/setup-dashboard-e2e.sh creates them and says what each one is for." >&2
             exit 1
           fi
 
