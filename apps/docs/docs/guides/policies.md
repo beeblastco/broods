@@ -86,9 +86,12 @@ export const agent = defineAgent({
 | `tool.inputKeys`                   | Sorted list of input field names                                    |
 | `filePath`                         | The resolved workspace path                                         |
 | `project`, `stage`, `agentId`      | Where the run is                                                    |
-| `channel`, `channelId`, `threadId` | Which chat it came from                                             |
+| `channel`, `channelId`, `threadId` | Which chat it came from. A direct run over MCP has `channel` `mcp`. |
 | `userId`, `userName`, `userRoles`  | Who sent it. `userRoles` comes from `tagRoles` on a channel record. |
-| `sandboxPermissionMode`            | The sandbox's `permissionMode`                                      |
+| `trigger`                          | `channel`, `direct` or `cron`                                       |
+
+On a direct run, `userId` and `channel` name the signed-in user who started it, such as a WorkOS login over MCP. They are absent for a deployment key's user, which the caller only claims, and once anyone else steers the run.
+| `sandboxPermissionMode` | The sandbox's `permissionMode` |
 
 The full schema, including every operator, is `PolicyDocument` in the [API reference](/api-reference).
 

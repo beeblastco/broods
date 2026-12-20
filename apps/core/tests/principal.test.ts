@@ -5,7 +5,9 @@ import {
   directPrincipalChain,
   principalChainLabel,
   runPrincipal,
+  type PrincipalLink,
 } from "../src/shared/domain/principal.ts";
+import type { PolicyDecisionInput } from "../src/shared/domain/policy.ts";
 import { Session } from "../src/harness/session.ts";
 import { openRunToken, sealRunToken } from "../src/shared/run-token.ts";
 
@@ -48,6 +50,42 @@ describe("principal chain", () => {
       });
       expect(fresh.steeredBy(steer)).toBeUndefined();
     }
+  });
+
+  it("names a direct run's signed-in starter to policies, and nobody once someone else steers", () => {
+    const api = { kind: "api", keyKind: "account" } as const;
+    const policyUser = (
+      chain: PrincipalLink[],
+    ): PolicyDecisionInput["userId"] => {
+      const session = new Session({
+        eventId: "event-3",
+        conversationKey: "acct:acct_1:agent:agent_1:direct:d1",
+        principal: runPrincipal(RUN, chain),
+      });
+
+      return session.policyContext().userId;
+    };
+    const mcp = [{ kind: "user", id: "user_01", channel: "mcp" } as const, api];
+    const session = new Session({
+      eventId: "event-3",
+      conversationKey: "acct:acct_1:agent:agent_1:direct:d1",
+      principal: runPrincipal(RUN, mcp),
+    });
+    expect(session.policyContext()).toMatchObject({
+      trigger: "direct",
+      channel: "mcp",
+      userId: "user_01",
+    });
+    // A deployment key's user link is the caller's claim, and an agent first is nobody's login.
+    expect(policyUser([{ kind: "user", id: "user_01" }, api])).toBeUndefined();
+    expect(
+      policyUser([{ kind: "agent", agentId: "agent_0" }, ...mcp]),
+    ).toBeUndefined();
+    session.steeredBy({
+      principalChain: [{ kind: "user", id: "user_02", channel: "mcp" }, api],
+    });
+    expect(session.policyContext()).not.toHaveProperty("userId");
+    expect(session.policyContext().channel).toBeUndefined();
   });
 
   it("names the channel sender on a channel turn, and no chain when the adapter gave none", () => {

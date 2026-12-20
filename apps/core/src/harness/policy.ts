@@ -13,6 +13,7 @@ import type {
 } from "ai";
 import type { ChannelIdentity } from "../shared/channels.ts";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
+import type { PrincipalLink } from "../shared/domain/principal.ts";
 import type {
   PolicyDecision,
   PolicyDecisionInput,
@@ -88,6 +89,20 @@ export function channelPolicyIdentity(
     // and `[]` there would let a negated operator on an allow rule authorize it.
     ...(identity ? { userRoles: identity.userRoles ?? [] } : {}),
   };
+}
+
+/**
+ * The person a direct run's trusted `startedBy` names, for `userId` and `channel` rules. Only a
+ * signed-in link has a channel; a deployment key's user link is the caller's claim, so it is
+ * left out.
+ */
+export function directPolicyIdentity(
+  startedBy: readonly PrincipalLink[] | undefined,
+): Pick<PolicyDecisionInput, "channel" | "userId"> {
+  const first = startedBy?.[0];
+  if (first?.kind !== "user" || !first.channel) return {};
+
+  return { channel: first.channel, userId: first.id };
 }
 
 export function compatibilityApprovalStatus(
