@@ -438,6 +438,7 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
     const run = (
       now: number,
       token: string,
+      sub = "sandbox-a",
     ): Bun.SyncSubprocess<"pipe", "pipe"> =>
       Bun.spawnSync(
         [
@@ -445,7 +446,7 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
           "5",
           "sh",
           "-c",
-          `${byeolMountScript(shellQuote(mountPath), "127.0.0.1:7001", now)}\npwd; echo "[$BYEOL_TOKEN]"`,
+          `${byeolMountScript(shellQuote(mountPath), "127.0.0.1:7001", now, sub)}\npwd; echo "[$BYEOL_TOKEN]"`,
         ],
         {
           env: { PATH: `${root}:${process.env.PATH}`, BYEOL_TOKEN: token },
@@ -473,6 +474,20 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
       expect(readFileSync(tokenFile, "utf8")).toBe("token-3\n");
       expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
       expect(pid()).toBe(daemon);
+
+      // A fork carries its parent's token: another sandbox's sub gets its own at once.
+      expect(run(1_797_000_000 + 43_201, "token-4", "sandbox-b").exitCode).toBe(
+        0,
+      );
+      expect(readFileSync(tokenFile, "utf8")).toBe("token-4\n");
+      expect(pid()).toBe(daemon);
+      // A mount that died starts again on a new token, however young the old one.
+      Bun.spawnSync(["kill", daemon.trim()]);
+      rmSync(mark);
+      expect(run(1_797_000_000 + 43_202, "token-5", "sandbox-b").exitCode).toBe(
+        0,
+      );
+      expect(readFileSync(tokenFile, "utf8")).toBe("token-5\n");
     } finally {
       Bun.spawnSync([
         "sh",

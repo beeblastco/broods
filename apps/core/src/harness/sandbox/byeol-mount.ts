@@ -230,7 +230,7 @@ export async function byeolMount(
 
   return {
     env: { BYEOL_TOKEN: token },
-    script: byeolMountScript(path, address, now),
+    script: byeolMountScript(path, address, now, sub),
     path: path,
     drain: byeolDrainScript(path),
   };
@@ -264,27 +264,32 @@ export function byeolMountHost(): ByeolMountHost {
 // `mountPath` is a shell word. The lock keeps parallel calls from mounting twice; the mount runs
 // in its own session so a sandbox's kill of a finished command's group spares it. The token file
 // sits beside the mount, never in it, and is replaced whole so the mount never reads half of one.
+// A mount that is not up, or a token minted for another `sub` (a fork's copy), gets a new token.
 export function byeolMountScript(
   mountPath: string,
   address: string,
   now: number,
+  sub = "",
 ): string {
   const tls = address.startsWith(TLS_SCHEME);
   const server = shellQuote(tls ? address.slice(TLS_SCHEME.length) : address);
+  const owner = shellQuote(sub);
 
   return [
     `m=${mountPath}`,
     `mkdir -p "$(dirname "$m")" || exit 1`,
     `(`,
     `exec 9>"$m.lock" && flock 9`,
+    `up=0`,
+    `mountpoint -q "$m" && kill -0 "$(cat "$m.pid" 2>/dev/null)" 2>/dev/null && up=1`,
     // Agent-writable, so anything but a plain epoch is 0 (dash reads a leading 0 as octal).
     `stamp=$(cat "$m.token-at" 2>/dev/null || echo 0)`,
     `case "$stamp" in '' | *[!0-9]* | 0?* | ???????????*) stamp=0 ;; esac`,
     `age=$((${now} - stamp))`,
-    `if ! { [ -s "$m.token" ] && [ "$age" -ge 0 ] && [ "$age" -lt ${MOUNT_TOKEN_REWRITE_SECONDS} ]; }; then`,
-    `rm -f "$m.token.new" && (umask 077 && printf '%s\\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && echo ${now} >"$m.token-at" || exit 1`,
+    `if [ $up = 0 ] || [ "$(cat "$m.token-sub" 2>/dev/null)" != ${owner} ] || ! { [ -s "$m.token" ] && [ "$age" -ge 0 ] && [ "$age" -lt ${MOUNT_TOKEN_REWRITE_SECONDS} ]; }; then`,
+    `rm -f "$m.token.new" && (umask 077 && printf '%s\\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && echo ${now} >"$m.token-at" && printf '%s\\n' ${owner} >"$m.token-sub" || exit 1`,
     `fi`,
-    `if ! { mountpoint -q "$m" && kill -0 "$(cat "$m.pid" 2>/dev/null)" 2>/dev/null; }; then`,
+    `if [ $up = 0 ]; then`,
     `command -v byeol >/dev/null 2>&1 || { echo "this sandbox has no byeol binary on its PATH, so it cannot mount the workspace: install byeol and fusermount3" >&2; exit 127; }`,
     `fusermount3 -uz "$m" 2>/dev/null`,
     `mkdir -p "$m" && rm -f "$m.pid"`,

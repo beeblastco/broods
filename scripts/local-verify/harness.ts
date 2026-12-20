@@ -516,6 +516,7 @@ export function unmountWorkspace(mountPath: string): void {
     ".cache",
     ".token",
     ".token-at",
+    ".token-sub",
   ])
     rmSync(`${mountPath}${suffix}`, { recursive: true, force: true });
 }
