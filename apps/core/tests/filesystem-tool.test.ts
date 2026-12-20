@@ -1215,6 +1215,36 @@ fs.openSync = (path, ...rest) => {
     },
   );
 
+  it("edit and write refuse a sandbox with no flock instead of writing unlocked", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "edit-no-flock-"));
+    const bin = mkdtempSync(join(tmpdir(), "edit-no-flock-bin-"));
+    writeFileSync(join(workspace, "notes.txt"), "one\n");
+    // What the write runs before it locks, and no flock.
+    for (const name of ["base64", "dirname", "mkdir", "rm", "wc"])
+      symlinkSync(Bun.which(name)!, join(bin, name));
+    runToolsIn(workspace, { PATH: bin });
+    const edit = await tool("edit", workspaceCtx());
+    const write = await tool("write", workspaceCtx());
+
+    try {
+      await expect(
+        edit.execute({
+          file_path: "notes.txt",
+          old_string: "one",
+          new_string: "1",
+        }),
+      ).rejects.toThrow("no flock command");
+      await expect(
+        write.execute({ file_path: "notes.txt", content: "two\n" }),
+      ).rejects.toThrow("install util-linux");
+      expect(readFileSync(join(workspace, "notes.txt"), "utf8")).toBe("one\n");
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
   it("edit changes the file a symlink points to and leaves the link a link", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "edit-link-"));
     writeFileSync(join(workspace, "real.txt"), "old\n", { mode: 0o640 });

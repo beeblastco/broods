@@ -481,14 +481,15 @@ export async function diskReadNumbered(
  * Shell that holds an flock on the file at `path` (a shell word) until the script ends, so edit
  * and write tools on every mount of a Byeol disk take turns. Byeol shares the lock across mounts,
  * and refuses one on a file renamed away meanwhile: that is taken again on the file there now.
- * A missing file takes none.
+ * A missing file takes none; a sandbox without flock is refused, never written unlocked.
  */
 export function fileLockScript(path: string): string {
   return [
+    `command -v flock >/dev/null 2>&1 || { printf 'Error: this sandbox has no flock command, so %s cannot be locked against other writers: install util-linux in its image\\n' ${path} >&2; exit 1; }`,
     `n=0`,
-    `while [ -f ${path} ] && [ -r ${path} ] && command -v flock >/dev/null 2>&1; do`,
+    `while [ -f ${path} ] && [ -r ${path} ]; do`,
     `exec 8<${path} || exit 1`,
-    `flock 8 2>/dev/null && [ "$(stat -L -c %d:%i -- ${path} 2>/dev/null)" = "$(stat -L -c %d:%i /dev/fd/8 2>/dev/null)" ] && break`,
+    `flock 8 2>/dev/null && held=$(stat -L -c %d:%i /dev/fd/8 2>/dev/null) && [ -n "$held" ] && [ "$(stat -L -c %d:%i -- ${path} 2>/dev/null)" = "$held" ] && break`,
     `exec 8<&-`,
     `n=$((n + 1)); [ $n -lt ${FILE_LOCK_TRIES} ] || { printf 'Error: could not lock %s\\n' ${path} >&2; exit 1; }`,
     `done`,
