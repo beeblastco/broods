@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ModelMessage, SystemModelMessage, UserModelMessage } from "ai";
 import type { ChannelIdentity } from "../shared/channels.ts";
 import { queuedCommand } from "../shared/commands.ts";
+import type { PrincipalLink } from "../shared/domain/principal.ts";
 import {
   applyRunOverrides,
   toRuntimeAgentConfig,
@@ -107,6 +108,7 @@ export interface IngressChannelRef extends ChannelTargetRefs {
 // Stored instead of the resolved config, which holds decrypted secrets. `{}`: the agent's own.
 export interface IngressConfigRef {
   model?: RunOverrides["model"];
+  tools?: RunOverrides["tools"];
   channel?: IngressChannelRef;
 }
 
@@ -187,6 +189,10 @@ export interface IngressCandidate {
   // So a queued request runs on its own config; absent only on a subagent's envelopes.
   configRef?: IngressConfigRef;
   ephemeralSystem?: SystemModelMessage[];
+  // Who sent it, so a queued or steered turn's hooks still know who drives the run.
+  principalChain?: PrincipalLink[];
+  // Hooks must not trust the chain, as when someone else steered the run that sent it.
+  startedByUnknown?: boolean;
   channelTarget?: ChannelTargetRefs;
   // Late subagent and async tool results: admitted only while the parent has not stored them.
   resultEventId?: string;
@@ -204,6 +210,9 @@ export interface AppliedIngress {
   ownerGeneration: number;
   configRef?: IngressConfigRef;
   ephemeralSystem?: SystemModelMessage[];
+  // Set only when every message in the batch names the same sender.
+  principalChain?: PrincipalLink[];
+  startedByUnknown?: boolean;
 }
 
 export type IngressAdmission = {
@@ -262,12 +271,17 @@ export async function acceptIngress(
   input: IngressCandidate,
 ): Promise<IngressAdmission> {
   // A command waits its own turn: steered, the model would read it as text; collected, batched.
-  const candidate: IngressCandidate = queuedCommand(
-    input.events,
-    input.delivery.kind === "channel" ? input.delivery.channel : undefined,
-  )
-    ? { ...input, requestedMode: "followup" }
-    : input;
+  const ownTurn =
+    (input.configRef?.tools || input.configRef?.model) &&
+    (input.requestedMode === "steer" || input.requestedMode === "collect");
+  const candidate: IngressCandidate =
+    ownTurn ||
+    queuedCommand(
+      input.events,
+      input.delivery.kind === "channel" ? input.delivery.channel : undefined,
+    )
+      ? { ...input, requestedMode: "followup" }
+      : input;
   const serializedPayload = JSON.stringify({
     events: candidate.events,
     ...(candidate.configRef !== undefined
@@ -289,6 +303,8 @@ export async function acceptIngress(
         ownerTaskId: candidate.ownerTaskId,
         configRef: candidate.configRef,
         ephemeralSystem: candidate.ephemeralSystem,
+        principalChain: candidate.principalChain,
+        startedByUnknown: candidate.startedByUnknown,
       }),
     )
     .digest("hex");
@@ -475,17 +491,14 @@ export async function loadAppliedIngressConfig(options: {
       target: configRef.channel,
     });
 
-    return loaded.agentConfig;
+    return applyRunOverrides(loaded.agentConfig, configRef);
   }
   const agent = await getStorage().agents.getById(accountId, agentId);
   if (!agent) {
     throw new Error(`Agent not found: ${agentId}`);
   }
 
-  return applyRunOverrides(
-    toRuntimeAgentConfig(agent.config),
-    configRef.model ? { model: configRef.model } : undefined,
-  );
+  return applyRunOverrides(toRuntimeAgentConfig(agent.config), configRef);
 }
 
 export async function prepareSessionMessage(options: {

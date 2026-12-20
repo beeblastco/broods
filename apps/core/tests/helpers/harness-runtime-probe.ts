@@ -60,6 +60,9 @@ export type OutcomeName =
   | "openCodeInactive"
   | "codexDefault"
   | "openCodeExplicit"
+  | "openCodeRunLimited"
+  | "openCodeRunInactive"
+  | "openCodeRunHooked"
   | "ephemeral";
 
 // `settings` and `builtinToolFiltering` are private to HarnessAgent: read by name, untyped.
@@ -161,6 +164,18 @@ const outcomes: Partial<Record<OutcomeName, Outcome>> = {
   openCodeExplicit: configured(
     { type: "opencode", activeTools: ["bash", "askUserQuestions"] },
     OPENAI,
+  ),
+  openCodeRunLimited: configured(
+    { type: "opencode", activeTools: ["bash", "read"] },
+    { ...OPENAI, runTools: { activeTools: ["read"] } },
+  ),
+  openCodeRunInactive: configured(
+    { type: "opencode", inactiveTools: ["bash"] },
+    { ...OPENAI, runTools: { activeTools: ["bash", "read"] } },
+  ),
+  openCodeRunHooked: configured(
+    { type: "opencode" },
+    { ...OPENAI, runTools: { requireHook: ["bash"] } },
   ),
   "custom:opencode": configured({ type: "opencode" }, CUSTOM),
   "custom:deepagents": configured({ type: "deepagents" }, CUSTOM),

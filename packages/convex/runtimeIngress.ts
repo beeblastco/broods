@@ -41,6 +41,7 @@ import {
   harnessEntryBytes,
   MAX_HARNESS_SESSION_ENTRY_BYTES,
 } from "./model/harnessSessionEntries";
+import { principalLinkValidator, type PrincipalLink } from "./model/principal";
 import {
   asyncToolResultDedupeKey,
   subagentResultDedupeKey,
@@ -67,6 +68,7 @@ const RELEASED_PAYLOAD = {
   events: [],
   configRef: undefined,
   ephemeralSystem: undefined,
+  principalChain: undefined,
 };
 
 const appliedEnvelopeValidator = v.object({
@@ -80,6 +82,8 @@ const appliedEnvelopeValidator = v.object({
   ownerGeneration: v.number(),
   configRef: v.optional(ingressConfigRefValidator),
   ephemeralSystem: v.optional(v.array(systemModelMessageValidator)),
+  principalChain: v.optional(v.array(principalLinkValidator)),
+  startedByUnknown: v.optional(v.boolean()),
 });
 
 const admissionResultValidator = v.object({
@@ -175,6 +179,8 @@ export const accept = internalMutation({
     configRef: v.optional(ingressConfigRefValidator),
     channelTarget: v.optional(channelTargetValidator),
     ephemeralSystem: v.optional(v.array(systemModelMessageValidator)),
+    principalChain: v.optional(v.array(principalLinkValidator)),
+    startedByUnknown: v.optional(v.boolean()),
     sizeBytes: v.number(),
     leaseTtlMs: v.number(),
     envelopeTtlMs: v.number(),
@@ -1423,6 +1429,8 @@ function buildAdmissionEnvelope(
     ownerTaskId?: string;
     configRef?: Infer<typeof ingressConfigRefValidator>;
     ephemeralSystem?: Infer<typeof systemModelMessageValidator>[];
+    principalChain?: PrincipalLink[];
+    startedByUnknown?: boolean;
     resultEventId?: string;
     toolResultId?: string;
     sizeBytes: number;
@@ -1453,6 +1461,10 @@ function buildAdmissionEnvelope(
     ...(args.ephemeralSystem !== undefined
       ? { ephemeralSystem: args.ephemeralSystem }
       : {}),
+    ...(args.principalChain !== undefined
+      ? { principalChain: args.principalChain }
+      : {}),
+    ...(args.startedByUnknown ? { startedByUnknown: true } : {}),
     ...(args.resultEventId !== undefined
       ? { resultEventId: args.resultEventId }
       : {}),
@@ -1736,6 +1748,7 @@ async function claimSteering(
     appliedToEventId: args.ownerEventId,
     contributingEventIds: eventIds,
     ownerGeneration: args.ownerGeneration,
+    ...sharedSender(selected),
   };
 }
 
@@ -1844,6 +1857,28 @@ function contiguousModePrefix(
   );
 
   return end === -1 ? rows : rows.slice(0, end);
+}
+
+// The sender of a batch only when every message in it names the same one. Stricter than core's
+// sameChain (a renamed user counts as another), which only ever leaves a batch untrusted.
+function sharedSender(rows: Doc<"runtimeIngressEnvelopes">[]): {
+  principalChain?: PrincipalLink[];
+  startedByUnknown?: boolean;
+} {
+  const first = rows[0];
+  if (!first?.principalChain) return {};
+  const chain = JSON.stringify(first.principalChain);
+  const same = rows.every(
+    (row): boolean =>
+      JSON.stringify(row.principalChain) === chain &&
+      row.startedByUnknown === first.startedByUnknown,
+  );
+  if (!same) return {};
+
+  return {
+    principalChain: first.principalChain,
+    ...(first.startedByUnknown ? { startedByUnknown: true } : {}),
+  };
 }
 
 function deliverySenderUserId(
@@ -2123,6 +2158,7 @@ async function promoteQueuedGroup(
     ...(first.ephemeralSystem !== undefined
       ? { ephemeralSystem: first.ephemeralSystem }
       : {}),
+    ...sharedSender(selected),
   };
 }
 

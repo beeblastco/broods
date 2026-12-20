@@ -55,6 +55,19 @@ export function directPrincipalChain(event: {
   );
 }
 
+// Field by field, since a chain read back from storage need not keep its key order.
+export function sameChain(
+  a: PrincipalLink[] | undefined,
+  b: PrincipalLink[] | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+
+  return (
+    a.length === b.length &&
+    a.every((link, index): boolean => sameLink(link, b[index]!))
+  );
+}
+
 export function principalChainLabel(principal: Principal): string | undefined {
   return delegatedChain(principal)?.map(principalLinkLabel).join(">");
 }
@@ -81,5 +94,17 @@ function principalLinkLabel(link: PrincipalLink): string {
       return `api:${link.keyKind}`;
     case "agent":
       return `agent:${link.agentId}`;
+  }
+}
+
+function sameLink(a: PrincipalLink, b: PrincipalLink): boolean {
+  switch (a.kind) {
+    case "user":
+      // A display name can change between messages and is never trusted.
+      return b.kind === "user" && a.id === b.id && a.channel === b.channel;
+    case "api":
+      return b.kind === "api" && a.keyKind === b.keyKind;
+    case "agent":
+      return b.kind === "agent" && a.agentId === b.agentId;
   }
 }

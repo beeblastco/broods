@@ -316,6 +316,7 @@ function session(): Session {
     conversationKey: CONVERSATION_KEY,
     eventId: `evt_${Date.now()}`,
     filesystemNamespace: (): string => "fs-bench",
+    policyContext: (): Record<string, never> => ({}),
     resolvedWorkspaces: (): never[] => [],
     sandboxes: (): never[] => [],
     environmentText: (): string => "<environment>",

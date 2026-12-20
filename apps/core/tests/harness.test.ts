@@ -665,6 +665,9 @@ describe("runAgentLoop", () => {
     installHarnessEnv();
     const { runAgentLoop } = await import("../src/harness/harness.ts");
     const appendIngressEvents = mock(async () => []);
+    const sender: PrincipalLink[] = [
+      { kind: "user", id: "U1", channel: "slack" },
+    ];
     const stepBoundary = mock(async () => ({
       renewal: "renewed",
       steering: {
@@ -676,20 +679,28 @@ describe("runAgentLoop", () => {
         appliedToEventId: "owner",
         contributingEventIds: ["steer-1"],
         ownerGeneration: 3,
+        principalChain: sender,
       },
     }));
     const startedBy: unknown[] = [];
+    const steeredBy: unknown[] = [];
     const stream = await runAgentLoop(
       {
         conversationKey: "acct:test:agent:test:api:conversation",
         eventId: "owner",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
         persistModelMessages: async () => [],
         stepBoundary: stepBoundary,
         appendIngressEvents: appendIngressEvents,
+        steeredBy: (steer: { principalChain?: unknown }): PrincipalLink[] => {
+          steeredBy.push(steer.principalChain);
+
+          return sender;
+        },
         loadRefreshedSystemPromptParts: async () => ({
           systemContextSnapshot: { cursor: null, messages: [] },
           system: [],
@@ -754,8 +765,9 @@ describe("runAgentLoop", () => {
     expect(appendIngressEvents).toHaveBeenCalledWith([
       { role: "user", content: "new direction" },
     ]);
-    // A steer does not say who sent it, so hooks stop trusting who started the run.
-    expect(startedBy).toStrictEqual([undefined]);
+    // The run decides from the steer's sender whom later hooks may trust.
+    expect(steeredBy).toStrictEqual([sender]);
+    expect(startedBy).toStrictEqual([sender]);
     await stream.consumeStream();
   });
 
@@ -780,6 +792,8 @@ describe("runAgentLoop", () => {
             agentId: "agent_test",
             chain: chain,
           },
+          startedBy: chain,
+          policyContext: () => ({}),
           filesystemNamespace: () => "fs-test",
           resolvedWorkspaces: () => [],
           sandboxes: () => [],
@@ -822,6 +836,7 @@ describe("runAgentLoop", () => {
         conversationKey: "acct:test:agent:test:api:conversation",
         eventId: "owner",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -875,6 +890,7 @@ describe("runAgentLoop", () => {
         eventId: "owner",
         appendIngressEvents: appendIngressEvents,
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -924,6 +940,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -1307,6 +1324,7 @@ describe("runAgentLoop", () => {
         conversationKey: "tg:7495331456",
         eventId: "tg:900151472",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -1375,6 +1393,7 @@ describe("runAgentLoop", () => {
         conversationKey: "tg:7495331456",
         eventId: "tg:900151472",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -1428,6 +1447,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({ accountId: "acct_test" }),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -1544,6 +1564,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -1597,6 +1618,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -1641,6 +1663,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -1704,6 +1727,7 @@ describe("runAgentLoop", () => {
           conversationKey: "direct:conversation",
           eventId: "direct-event",
           filesystemNamespace: () => "fs-test",
+          policyContext: () => ({ accountId: "account_1" }),
           resolvedWorkspaces: () => [],
           sandboxes: () => [],
           environmentText: () => "<environment>",
@@ -1739,6 +1763,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: (): ResolvedAgentSandbox[] => [
           {
@@ -1848,6 +1873,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: (): string => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: (): ResolvedWorkspace[] => [],
         sandboxes: (): ResolvedAgentSandbox[] => [
           {
@@ -1923,6 +1949,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2010,6 +2037,7 @@ describe("runAgentLoop", () => {
       conversationKey: "direct:conversation",
       eventId: "direct-event",
       filesystemNamespace: () => "fs-test",
+      policyContext: () => ({}),
       resolvedWorkspaces: () => [],
       sandboxes: () => [],
       environmentText: () => "<environment>",
@@ -2320,6 +2348,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2385,6 +2414,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2448,6 +2478,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({ accountId: "acct_test" }),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2570,6 +2601,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({ accountId: "acct_test" }),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2640,6 +2672,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2685,6 +2718,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2737,6 +2771,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({ accountId: "acct_test" }),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2805,6 +2840,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2866,6 +2902,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -2952,6 +2989,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -3019,6 +3057,7 @@ describe("runAgentLoop", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [],
         environmentText: () => "<environment>",
@@ -3106,6 +3145,7 @@ describe("runAgentLoop", () => {
       conversationKey: "direct:conversation",
       eventId: "direct-event",
       filesystemNamespace: () => "fs-test",
+      policyContext: () => ({}),
       resolvedWorkspaces: () => [],
       sandboxes: () => [],
       environmentText: () => "<environment>",
@@ -3154,6 +3194,7 @@ describe("runAgentLoop", () => {
       conversationKey: "direct:conversation",
       eventId: "direct-event",
       filesystemNamespace: () => "fs-test",
+      policyContext: () => ({}),
       resolvedWorkspaces: () => [],
       sandboxes: () => [],
       environmentText: () => "<environment>",
@@ -3259,6 +3300,7 @@ describe("auto-compaction after a turn", () => {
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: (): ResolvedAgentSandbox[] =>
           options.scenario === "approval-request"
@@ -3607,6 +3649,7 @@ async function startTwoStepTurn(
       conversationKey: "direct:conversation",
       eventId: "direct-event",
       filesystemNamespace: () => "fs-test",
+      policyContext: () => ({}),
       resolvedWorkspaces: () => [],
       sandboxes: () => [],
       environmentText: () => "<environment>",
@@ -3931,6 +3974,7 @@ async function firstStepCall(
       conversationKey: "direct:conversation",
       eventId: "direct-event",
       filesystemNamespace: () => "fs-test",
+      policyContext: () => ({}),
       resolvedWorkspaces: () => [],
       sandboxes: () => [],
       environmentText: () => "<environment>",
