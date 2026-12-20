@@ -1090,7 +1090,8 @@ describe("channel senders", (): void => {
         _config,
         chain,
       ): Promise<hookDispatcher.HookDispatcher> => {
-        startedBy.push(chain);
+        // A queued turn's dispatcher is built before its session and told the sender after.
+        if (chain) startedBy.push(chain);
 
         return {
           hasHooksFor: (): boolean => false,

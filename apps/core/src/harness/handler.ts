@@ -2110,14 +2110,22 @@ async function runChannelTurns(
             agentId: scope.agentId,
             configRef: next.configRef,
           });
+          // Each queued turn is its own run: its hooks start with an empty ctx.state.
+          hooks = await createAgentHookDispatcher(
+            event.accountId,
+            activeConfig,
+          );
           break;
         } catch (err) {
           const error = toErrorMessage(err);
-          logWarn("Queued channel turn failed: its config did not load", {
-            eventId: next.eventId,
-            conversationKey: event.conversationKey,
-            error: error,
-          });
+          logWarn(
+            "Queued channel turn failed: its config or hooks did not load",
+            {
+              eventId: next.eventId,
+              conversationKey: event.conversationKey,
+              error: error,
+            },
+          );
           next = await takeNextIngress(
             {
               conversationKey: event.conversationKey,
@@ -2168,12 +2176,7 @@ async function runChannelTurns(
           ? { startedByUnknown: true }
           : {}),
       });
-      // Each queued turn is its own run: its hooks start with an empty ctx.state.
-      hooks = await createAgentHookDispatcher(
-        event.accountId,
-        activeConfig,
-        session.startedBy,
-      );
+      hooks.setStartedBy(session.startedBy);
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
     }
