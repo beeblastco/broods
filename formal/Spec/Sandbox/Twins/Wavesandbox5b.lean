@@ -352,7 +352,10 @@ private def registerSignIn (tools record context : Json) : Prog Unit := do
   let session := field context "session"
   let requester :=
     match field (field session "principal") "chain" with
-    | .arr items => items[0]?.getD undef
+    | .arr items =>
+      let first := items[0]?.getD undef
+      let signedIn := field first "kind" == toJson "user" && field first "channel" == toJson "mcp"
+      items[if signedIn then 1 else 0]?.getD undef
     | _ => undef
   let owner :=
     field requester "kind" == toJson "api" && field requester "keyKind" == toJson "account" &&

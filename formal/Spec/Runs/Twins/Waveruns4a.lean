@@ -695,7 +695,7 @@ private def queuedSession (event next config : Json) : Prog Json := do
     Prog.unsupported "no recording has a channel factory"
   let chain ← Prog.effect "channelPrincipalChain" [identity, field event "channelName"]
   let principal ← Prog.effect "runPrincipal" [event, chain]
-  Prog.effect "new Session"
+  let session ← Prog.effect "new Session"
     [obj [("eventId", field next "eventId"),
           ("conversationKey", field event "conversationKey"),
           ("accountId", field event "accountId"),
@@ -709,6 +709,8 @@ private def queuedSession (event next config : Json) : Prog Json := do
           ("ownerGeneration", field next "ownerGeneration"),
           ("channelActions", field event "channel"),
           ("principal", principal)]]
+  let _ ← Prog.effect "hooks.setStartedBy" [field principal "chain"]
+  return session
 
 /-- One `for (;;)` pass. `finally` releases the lease of whichever session the pass ran on. -/
 private def channelTurns (event scope hooks context dependencies : Json) :
@@ -747,10 +749,14 @@ def runChannelTurns (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let supplied := field event "agentConfig"
   let config := if nullish supplied then Json.mkObj [] else supplied
-  let hooks ← Prog.effect "createAgentHookDispatcher" [field event "accountId", config]
+  let owned := Twin.callArg call 2
+  let ownedPrincipal := field owned "principal"
+  let hooks ← Prog.effect "createAgentHookDispatcher"
+    [field event "accountId", config,
+     field (if undef ownedPrincipal then Twin.field owned "principal" else ownedPrincipal) "chain"]
   channelTurns event (Twin.callArg call 1) hooks (Twin.callArg call 4)
     (Twin.moduleValue call "CONTINUATION_DEPENDENCIES") 16
-    { session := Twin.callArg call 2
+    { session := owned
       incoming := Twin.callArg call 3
       ephemeral := .arr #[]
       config := config }

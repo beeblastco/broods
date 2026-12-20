@@ -193,7 +193,8 @@ def runParentPasses (call : Json) : Prog Json := do
   let hooks ←
     if isUndefined suppliedHooks then
       Prog.effect "createAgentHookDispatcher"
-        [Twin.field (field opts "session") "accountId", field opts "agentConfig"]
+        [Twin.field (field opts "session") "accountId", field opts "agentConfig",
+         field (Twin.field (field opts "session") "principal") "chain"]
     else
       pure suppliedHooks
   let _ ← Prog.effect "options.subagentCoordinator.attachHooks" [hooks]

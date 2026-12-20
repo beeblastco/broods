@@ -105,6 +105,7 @@ structure Ctx where
   options : Json
   secrets : Json
   parentContext : Json
+  hooks : Json
   /-- `session.holdsSensitiveContent` at entry. -/
   holds : Bool
   /-- The held mark is `true`: content is hashed and its text kept until a span seals it. -/
@@ -114,7 +115,8 @@ private def handleCallback (c : Ctx) (occupied : Bool) (label : String) (args : 
     Prog Bool := do
   match label with
   | "applySteering" =>
-    let _ ← Prog.effect "applyHarnessSteeringBeforeTurn" [c.session, c.turnContext, c.agentConfig]
+    let _ ← Prog.effect "applyHarnessSteeringBeforeTurn"
+      [c.session, c.turnContext, c.agentConfig, c.hooks]
     pure occupied
   | "onOccupied" => pure true
   | "release" =>
@@ -587,7 +589,8 @@ def runAgentLoop (call : Json) : Prog Json := do
   let suppliedHooks := get options "hooks"
   let hooks ←
     if nullish suppliedHooks then
-      Prog.effect "createAgentHookDispatcher" [accountId, agentConfig]
+      Prog.effect "createAgentHookDispatcher"
+        [accountId, agentConfig, get (sessionField session "principal") "chain"]
     else pure suppliedHooks
   let taskTotals ← Prog.effect "createTaskTotals"
   let sandboxCpu ← Prog.effect "createSandboxCpuLedger"
@@ -618,6 +621,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let c : Ctx :=
     { session := session, turnContext := turnContext, agentConfig := agentConfig, reply := reply,
       options := options, secrets := secrets, parentContext := Twin.observabilityContext call,
+      hooks := hooks,
       holds := truthy (sessionField session "holdsSensitiveContent"),
       revealable := sessionField session "holdsSensitiveContent" == toJson true }
   let usesHarness := !isUndefined (get agentConfig "harness")
@@ -819,7 +823,6 @@ def runAgentLoop (call : Json) : Prog Json := do
     if truthy policyApproval then
       return ← failStart run false (Prog.errorJson "Error"
         "config.policy is not supported with config.harness because the upstream harness accepts only static host-tool approvals") false
-    let harnessType := get (get agentConfig "harness") "type"
     let occupied ← drainCallbacks c 2 false
     let outcome ← Prog.attempt "prepareHarnessTurn"
       [obj
@@ -835,25 +838,8 @@ def runAgentLoop (call : Json) : Prog Json := do
     match outcome with
     | .threw error _ => return ← failStart run occupied error false
     | .pending => return ← Prog.unsupported "prepareHarnessTurn never finished"
-    | .ok turn =>
-      let tracedHarness ← trace c (get turn "environment")
-      let _ ← Prog.effect "otelRootSpan.setAttributes"
-        [Json.mkObj (entries runningWithTools ++ [("agent.environment", tracedHarness)])]
-      let harnessStripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [messages]
-      let textFirst ← Prog.effect "harnessTextBeforeImages" [harnessType]
-      let prompt ← Prog.effect "harnessPromptMessages"
-        [harnessStripped, get turn "environment", textFirst]
-      let steers ← Prog.effect "harnessSteersMidTurn" [harnessType]
-      let streamed ← Prog.attempt "harnessTurn.runtime.agent.stream"
-        [obj
-          [("messages", prompt), ("session", get turn "nativeSession"),
-           ("abortSignal", runSignal),
-           ("onStepStart", if truthy steers then fn "" else fn "onStepStart"),
-           ("onStepEnd", fn "onStepEnd"), ("onToolExecutionStart", fn "onToolExecutionStart"),
-           ("onToolExecutionEnd", fn "onToolExecutionEnd")]]
-      match streamed with
-      | .threw error _ => return ← failStart run occupied error true
-      | _ => return ← Prog.unsupported "a harness stream that starts"
+    -- Every prepared turn ran `applySteering`, which may push a steer onto `turnContext.messages`.
+    | .ok _ => return ← Prog.unsupported "a steer before the harness turn adds messages no recording shows"
   let deployment := Twin.env call "DEPLOYMENT_ENVIRONMENT"
   let streamArgs := obj
     ([("maxOutputTokens", toJson (16000 : Nat))] ++ entries modelSettings ++

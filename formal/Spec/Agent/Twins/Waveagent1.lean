@@ -775,6 +775,7 @@ private def toRuntimeAgentConfig (call : Json) : Prog Json := do
 private def steerHarnessTurn (call : Json) : Prog Json := do
   let steering ← Prog.effect "session.applySteeringIngress" [obj [("textOnly", toJson true)]]
   if !truth steering then return Twin.undefinedJson
+  let _ ← Prog.effect "hooks.setStartedBy" [Twin.undefinedJson]
   let events := field steering "events"
   let mut texts : List String := []
   for event in arr events do

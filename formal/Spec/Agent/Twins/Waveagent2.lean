@@ -340,6 +340,7 @@ private def applySteering : Nat → Json → Json → Json → Nat → Prog Json
         ("systemContextSnapshot", field context "systemContextSnapshot"),
         ("ephemeralSystem", field context "ephemeralSystem")]]
       return Twin.undefinedJson
+    let _ ← Prog.effect "hooks.setStartedBy" [Twin.undefinedJson]
     let events := field steering "events"
     let ephemeral ← Prog.effect "session.appendIngressEvents" [events]
     let _ ← Prog.effect "steeringModelMessages" [events, config, member session "accountId"]
@@ -350,7 +351,8 @@ private def applySteering : Nat → Json → Json → Json → Nat → Prog Json
 private def createAgentHookDispatcher (call : Json) : Prog Json := do
   let refs := (items (field (field (Twin.callArg call 1) "hooks") "code")).filter fun ref => field ref "enabled" != toJson false
   if !truthy (Twin.callArg call 0) || refs.isEmpty then
-    return obj [("hasHooksFor", Json.mkObj [("$fn", toJson "hasHooksFor")]), ("runMutation", Json.mkObj [("$fn", toJson "runMutation")])]
+    return obj [("hasHooksFor", Json.mkObj [("$fn", toJson "hasHooksFor")]), ("runMutation", Json.mkObj [("$fn", toJson "runMutation")]),
+      ("setStartedBy", Json.mkObj [("$fn", toJson "setStartedBy")])]
   Prog.unsupported "configured hooks need the event index model"
 
 private def traced (path name : String) (run : Json → Prog Json) : Twin :=

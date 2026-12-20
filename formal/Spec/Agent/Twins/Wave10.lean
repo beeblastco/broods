@@ -119,6 +119,11 @@ private def accountOf (session : Json) : Json :=
   let plain := field session "accountId"
   if isUndef plain then Twin.field session "accountId" else plain
 
+/-- `session.principal?.chain`, read like `accountOf`. -/
+private def principalChain (session : Json) : Json :=
+  let plain := field session "principal"
+  field (if isUndef plain then Twin.field session "principal" else plain) "chain"
+
 /-- `SubagentCoordinator.getHooks`: builds the dispatcher once, then every call reads that promise. -/
 private def getHooks (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -128,8 +133,9 @@ private def getHooks (call : Json) : Prog Json := do
     if isUndef settled then
       return ← Prog.unsupported "the cached promise had not settled when recorded"
     return settled
+  let session := Twin.field self "parentSession"
   let hooks ← Prog.effect "createAgentHookDispatcher"
-    [accountOf (Twin.field self "parentSession"), Twin.field self "parentAgentConfig"]
+    [accountOf session, Twin.field self "parentAgentConfig", principalChain session]
   Prog.setState "self.hooksPromise"
     (Json.mkObj [("$opaque", toJson "Promise"), ("$fields", Json.mkObj [("$resolved", hooks)])])
   return hooks
