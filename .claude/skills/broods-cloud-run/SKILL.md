@@ -1,26 +1,25 @@
 ---
 name: broods-cloud-run
-description: End-to-end procedure for a broods request, made for Claude Code cloud sessions - branch, build, verify on the local stack, compare baseline (origin/dev) vs candidate with numbers, try the new CLI and dashboard, open a PR to dev, publish a report. Use for any implement, test, compare or research request on this repo when working unattended.
+description: End-to-end procedure for a broods request, made for Claude Code cloud sessions - branch, build, verify on the local stack, compare baseline (origin/dev) vs candidate with numbers, try the new CLI and dashboard, open a PR to dev, publish a report. A person starts it with /broods-cloud-run for an unattended request.
+disable-model-invocation: true
 ---
 
 # Broods cloud run
 
 Request in, PR and report out. Every number in the report comes from a command
-you ran in this session. Root and workspace `AGENTS.md` still apply.
+you ran in this session. The root `AGENTS.md` and the `.claude/rules/` file for each area you
+touch still apply.
 
 ## 1. Branch
 
 `git switch -c claude/<slug> origin/dev && bun install --frozen-lockfile` (the session hook
-installed deps for the branch the session started on). Read the `AGENTS.md` of each
-workspace you touch.
+installed deps for the branch the session started on).
 
 ## 2. Build and static checks
 
-- each touched workspace: `bun run --filter <pkg> check`; root `bun run lint:types` (what CI
-  `validate` runs) and `bun run format`.
-- focused tests: `bun test <paths>` or `bun run --filter <pkg> test`.
+- `bun run check:changed` and `bun run format`; the Stop hook reruns the check before you finish.
+- focused tests and anything else the `verify` skill lists for what changed.
 - Convex change: `bun run --filter @broods/convex codegen`, commit `_generated`.
-- `verification/` mirrored code touched: `cd verification && lake build`.
 
 Log each command and its result.
 
@@ -55,22 +54,24 @@ Run perf and bench at least 3 times per side; report median and spread.
 
 Every session acts as the shared probe account and works in its own project,
 `$BROODS_CLOUD_PROJECT` (`cloud-<session id>`), on its default `development` stage. Never touch another `cloud-*` project: a
-parallel session owns it. The session-start hook installs `broods-dev` on PATH: this checkout's CLI from source,
-pointed at dev. Sessions have no prod access. It runs from
-source, so every edit is live with no build, and read the token only when they run.
+parallel session owns it. The session-start hook installs `broods-dev` on PATH: this checkout's CLI run from
+source against dev, so every edit is live with no build. It reads `$BROODS_DEV_TOKEN` only when a command
+runs. Sessions have no prod access.
 
 ```bash
 bun run --filter broods build                     # the project imports the SDK from dist/
 mkdir -p /tmp/$BROODS_CLOUD_PROJECT/node_modules && cd /tmp/$BROODS_CLOUD_PROJECT   # folder name = project name
 ln -sfn "$CLAUDE_PROJECT_DIR/packages/broods" node_modules/broods   # this checkout's SDK, not npm's
 broods-dev init
-echo "OPENAI_API_KEY=$OPENAI_API_KEY" >> .env.local   # dev pushes env() values from .env.local only
 broods-dev dev --once                             # first sync creates the project
 broods-dev whoami
 cd "$CLAUDE_PROJECT_DIR"                          # back: later steps run in the checkout
 ```
 
-`broods-dev run my-agent "..." < /dev/null` answers in plain text, with the probe's stage ticket.
+A run calls a real model and costs money, so stop at `whoami` unless the request touches the
+model path. Then, in that folder, `echo "OPENAI_API_KEY=$OPENAI_API_KEY" >> .env.local` (dev pushes
+`env()` values from `.env.local` only), `broods-dev dev --once` again, and
+`broods-dev run my-agent "..." < /dev/null`, which answers in plain text with the probe's stage ticket.
 Capture exact commands and output.
 
 ## 6. Dashboard

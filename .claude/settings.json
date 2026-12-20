@@ -1,4 +1,60 @@
 {
+  "permissions": {
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Bash(wrangler deploy *)",
+      "Bash(bunx wrangler deploy *)",
+      "Bash(npx wrangler deploy *)",
+      "Bash(bun run --filter @broods/cloudflare-* deploy*)",
+      "Bash(wrangler delete*)",
+      "Bash(bunx wrangler delete*)",
+      "Bash(npx wrangler delete*)",
+      "Bash(sst remove*)",
+      "Bash(bunx sst remove*)",
+      "Bash(npx sst remove*)",
+      "Bash(npm publish*)",
+      "Bash(bun publish*)",
+      "Bash(gh repo delete*)",
+      "Bash(gh release delete*)",
+      "Bash(gh workflow run promote*)",
+      "Bash(gh workflow run \"Promote*)",
+      "Bash(gh pr merge * --admin*)",
+      "Bash(gh pr merge --admin*)",
+      "Bash(git stash)",
+      "Bash(git stash pop*)",
+      "Bash(git stash drop*)",
+      "Bash(git stash clear*)",
+      "Bash(git * --hard*)",
+      "Bash(git checkout -- *)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git push *--force*)",
+      "Bash(git push * -f*)",
+      "Bash(git push -f*)",
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/settings*.json)",
+      "Edit(/scripts/check-changed.ts)"
+    ],
+    "ask": [
+      "Bash(sst deploy*)",
+      "Bash(bunx sst deploy*)",
+      "Bash(npx sst deploy*)",
+      "Bash(bun run deploy*)",
+      "Bash(bunx convex deploy*)",
+      "Bash(npx convex deploy*)",
+      "Bash(git push origin dev*)",
+      "Bash(git push origin main*)",
+      "Bash(gh secret set*)",
+      "Bash(gh secret delete*)",
+      "Bash(bun run probe:rotate*)",
+      "Bash(bun run --filter @broods/dashboard probe:rotate*)"
+    ]
+  },
+  "enabledPlugins": {
+    "posthog@posthog": false
+  },
   "hooks": {
     "SessionStart": [
       {
@@ -22,6 +78,19 @@
             "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in *.ts|*.tsx|*.mts|*.mjs|*.jsx|*.js|*.json|*.jsonc|*.md|*.yml|*.yaml) bunx oxfmt \"$f\" >/dev/null 2>&1;; esac; case \"$f\" in *.ts|*.tsx|*.mts|*.mjs|*.jsx|*.js) out=$(bunx oxlint --format=unix \"$f\" 2>/dev/null); if [ -n \"$out\" ]; then echo \"$out\" >&2; exit 2; fi;; esac",
             "timeout": 30,
             "statusMessage": "oxfmt + oxlint on edited file"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-check.sh"],
+            "timeout": 300,
+            "statusMessage": "check:changed before stopping"
           }
         ]
       }

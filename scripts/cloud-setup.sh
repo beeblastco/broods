@@ -77,7 +77,7 @@ from_login() {
 }
 pick() { local v="${!1:-}"; [ -n "$v" ] && printf %s "$v" || printf %s "$2"; }
 
-# The one probe user (apps/dashboard/AGENTS.md); nothing else may ship.
+# The one probe user (.claude/skills/verify/references/dashboard.md); nothing else may ship.
 probe_email=cloud-agent@beeblast.co
 e2e_email=$(pick E2E_EMAIL "$(from_dotenv E2E_EMAIL)")
 if [ "$e2e_email" != "$probe_email" ]; then

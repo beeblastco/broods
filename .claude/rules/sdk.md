@@ -1,0 +1,14 @@
+---
+paths:
+  - "packages/broods/**"
+  - "packages/demos/**"
+---
+
+# packages/broods (CLI and SDK)
+
+- Never hand-edit `version` for a normal release, and never commit a bump. `publish-npm.yaml` derives it on `main` from conventional commit subjects since the newest `broods-v*` tag (`scripts/next-version.ts`), so the subject line is the release note and the version. `1.0.0` is cut by committing a version above the newest tag in both `package.json` and `bun.lock`.
+- Nothing publishes from `dev`; the promote to `main` does, possibly before core finishes deploying.
+- `dist/` is gitignored and a stale build silently runs an old CLI: `bun run build` before trusting a local demo run. Demos link `broods` as `file:../../broods`, so no demo proves a feature is published.
+- The CLI must run on plain `node`. Keep `manifest.ts` and its imports free of non-erasable syntax (`enum`, decorators, parameter properties); `tests/node-runtime.test.ts` spawns a real node child because `bun test` never touches that path.
+- `scripts/` has its own `tsconfig.scripts.json`; `check` runs both. Types are not behaviour: run the scripts to prove them.
+- SDK exports in `src` may carry up to six lines of TSDoc, because users read it in their editor.

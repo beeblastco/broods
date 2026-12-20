@@ -174,7 +174,7 @@ Nobody hand-edits or commits the SDK `version`. `publish-npm.yaml` runs `package
 | `feat:`                  | minor         | minor           |
 | anything else            | patch         | patch           |
 
-The subject line is the release note. A `package.json` version above the last tag is released as is, which is how a major like 1.0.0 ships. The publish is skipped when no commit touched those paths or the version is already on npm. Trusted Publishing is configured for organization `beeblastco`, repository `broods`, workflow `publish-npm.yaml`; never commit `.npmrc` files or npm tokens. See `packages/broods/AGENTS.md`.
+The subject line is the release note. A `package.json` version above the last tag is released as is, which is how a major like 1.0.0 ships. The publish is skipped when no commit touched those paths or the version is already on npm. Trusted Publishing is configured for organization `beeblastco`, repository `broods`, workflow `publish-npm.yaml`; never commit `.npmrc` files or npm tokens. See `.claude/rules/sdk.md`.
 
 ## Drift cleanup
 
