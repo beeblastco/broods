@@ -5,8 +5,10 @@ Model of how a manifest sync treats crons. `desiredCrons`
 (`packages/convex/cli/httpRoutes.ts`) keys each cron by its resource name, whatever
 `config.name` says. The main sync prunes undeclared agents and deletes their crons with
 them (`deleteAgentRow` in `packages/convex/model/agentSync.ts`). `syncCrons` then lets
-each job claim the stage cron under its own name, patches it as `managedBy: "cli"`
-(adopting one an agent made under that name), creates the rest, and with prune drops
+each job claim the stage cron under its own name, a declared agent's first and else one
+an agent the stage still records holds (a job moved off a dropped agent is retargeted, not
+copied), patches it as `managedBy: "cli"` (adopting one an agent made under that name),
+creates the rest, and with prune drops
 the stage agents' unclaimed CLI-managed crons by id, an undeclared agent a prune list
 kept included. A cron an agent scheduled at runtime or the dashboard made survives the prune.
 -/
@@ -56,11 +58,12 @@ def pruneAgents (stageAgents declared : List Nat) (s : Server) : Server :=
 def byName (stageAgents : List Nat) (cs : List Cron) (n : Nat) : Option Cron :=
   cs.find? fun c => stageAgents.contains c.agent && c.name == n
 
-/-- The `syncCrons` loop's claims, in job order: the stage cron each job holds by its
-own name. -/
-def claims (stageAgents : List Nat) (existing : List Cron) (ds : List DesiredCron) :
+/-- The `syncCrons` loop's claims, in job order: the cron each job holds by its own name,
+a declared agent's before one any recorded stage agent holds. -/
+def claims (declared stageAgents : List Nat) (existing : List Cron) (ds : List DesiredCron) :
     List (DesiredCron × Option Nat) :=
-  ds.map fun d => (d, (byName stageAgents existing d.name).map (·.id))
+  ds.map fun d =>
+    (d, ((byName declared existing d.name).or (byName stageAgents existing d.name)).map (·.id))
 
 /-- A cron after the loop: patched and marked CLI-managed by the job that claimed
 it, or else untouched. -/
@@ -72,9 +75,9 @@ def patch (cl : List (DesiredCron × Option Nat)) (c : Cron) : Cron :=
 /-- `syncCrons`: patch every claimed cron, create the jobs that claimed nothing (ids from
 `fresh` up, CLI-managed), and with prune drop the stage agents' CLI-managed crons no
 job claimed. -/
-def syncCrons (stageAgents : List Nat) (desired : List DesiredCron) (prune : Bool)
+def syncCrons (declared stageAgents : List Nat) (desired : List DesiredCron) (prune : Bool)
     (fresh : Nat) (s : Server) : Server :=
-  let cl := claims stageAgents s.crons desired
+  let cl := claims declared stageAgents s.crons desired
   let rows := if prune then
     s.crons.filter (fun c =>
       !c.cli || !stageAgents.contains c.agent || cl.any (·.2 == some c.id))
@@ -92,8 +95,8 @@ theorem pruneAgents_noOrphans {stageAgents declared : List Nat} {s : Server}
   exact ⟨h c hc.1, hc.2⟩
 
 /-- Every claim is one of the jobs. -/
-theorem claims_mem {stageAgents : List Nat} {existing : List Cron} {ds : List DesiredCron}
-    {p : DesiredCron × Option Nat} (h : p ∈ claims stageAgents existing ds) : p.1 ∈ ds := by
+theorem claims_mem {declared stageAgents : List Nat} {existing : List Cron} {ds : List DesiredCron}
+    {p : DesiredCron × Option Nat} (h : p ∈ claims declared stageAgents existing ds) : p.1 ∈ ds := by
   obtain ⟨d, hd, rfl⟩ := List.mem_map.mp h
   exact hd
 
@@ -107,10 +110,10 @@ theorem created_job {cl : List (DesiredCron × Option Nat)} {fresh : Nat} {c : C
 
 /-- `desiredCrons` refuses a cron whose agent is not deployed, so a sync that runs
 keeps every cron pointing at a live agent. -/
-theorem syncCrons_noOrphans {stageAgents : List Nat} {desired : List DesiredCron}
+theorem syncCrons_noOrphans {declared stageAgents : List Nat} {desired : List DesiredCron}
     {prune : Bool} {fresh : Nat} {s : Server} (h : s.noOrphans)
     (hd : ∀ d ∈ desired, d.agent ∈ s.agents) :
-    (syncCrons stageAgents desired prune fresh s).noOrphans := by
+    (syncCrons declared stageAgents desired prune fresh s).noOrphans := by
   intro c hc
   simp only [syncCrons, List.mem_append, List.mem_map] at hc
   rcases hc with ⟨c0, hc0, rfl⟩ | hc
@@ -130,15 +133,15 @@ theorem syncCrons_noOrphans {stageAgents : List Nat} {desired : List DesiredCron
 theorem sync_noOrphans {stageAgents declared : List Nat} {desired : List DesiredCron}
     {fresh : Nat} {s : Server} (h : s.noOrphans)
     (hd : ∀ d ∈ desired, d.agent ∈ (pruneAgents stageAgents declared s).agents) :
-    (syncCrons stageAgents desired true fresh (pruneAgents stageAgents declared s)).noOrphans :=
+    (syncCrons declared stageAgents desired true fresh (pruneAgents stageAgents declared s)).noOrphans :=
   syncCrons_noOrphans (pruneAgents_noOrphans h) hd
 
 /-- After a pruning sync the stage agents' CLI-managed crons are exactly the declared
 names: an unclaimed one is pruned by id, whatever its name. -/
-theorem syncCrons_converges {stageAgents : List Nat} {desired : List DesiredCron}
+theorem syncCrons_converges {declared stageAgents : List Nat} {desired : List DesiredCron}
     {fresh : Nat} {s : Server} {c : Cron} (hc : stageAgents.contains c.agent = true)
     (hcli : c.cli = true) :
-    c ∈ (syncCrons stageAgents desired true fresh s).crons →
+    c ∈ (syncCrons declared stageAgents desired true fresh s).crons →
       desired.any (·.name == c.name) = true := by
   intro h
   simp only [syncCrons, ite_true, List.mem_append, List.mem_map] at h
@@ -159,10 +162,10 @@ theorem syncCrons_converges {stageAgents : List Nat} {desired : List DesiredCron
 
 /-- After a pruning sync every CLI-managed stage cron carries the name of a declared
 cron resource, the key the diff and the generated ids use. -/
-theorem sync_resource_names {stageAgents : List Nat} {rs : List CronResource}
+theorem sync_resource_names {declared stageAgents : List Nat} {rs : List CronResource}
     {fresh : Nat} {s : Server} {c : Cron} (hc : stageAgents.contains c.agent = true)
     (hcli : c.cli = true)
-    (h : c ∈ (syncCrons stageAgents (desiredCrons rs) true fresh s).crons) :
+    (h : c ∈ (syncCrons declared stageAgents (desiredCrons rs) true fresh s).crons) :
     ∃ r ∈ rs, r.resourceName = c.name := by
   have hany := syncCrons_converges hc hcli h
   simp only [List.any_eq_true, beq_iff_eq, desiredCrons, List.mem_map] at hany
@@ -171,18 +174,18 @@ theorem sync_resource_names {stageAgents : List Nat} {rs : List CronResource}
 
 /-- A pruning sync keeps every cron an agent scheduled or the dashboard made, by id:
 patched in place when a job claims its name, untouched otherwise. -/
-theorem syncCrons_keeps_unmanaged {stageAgents : List Nat} {desired : List DesiredCron}
+theorem syncCrons_keeps_unmanaged {declared stageAgents : List Nat} {desired : List DesiredCron}
     {prune : Bool} {fresh : Nat} {s : Server} {c : Cron} (hc : c ∈ s.crons)
     (hcli : c.cli = false) :
-    ∃ c' ∈ (syncCrons stageAgents desired prune fresh s).crons, c'.id = c.id := by
+    ∃ c' ∈ (syncCrons declared stageAgents desired prune fresh s).crons, c'.id = c.id := by
   have hrow : c ∈ (if prune then
       s.crons.filter (fun c => !c.cli || !stageAgents.contains c.agent ||
-        (claims stageAgents s.crons desired).any (·.2 == some c.id))
+        (claims declared stageAgents s.crons desired).any (·.2 == some c.id))
       else s.crons) := by
     cases prune
     · exact hc
     · exact List.mem_filter.mpr ⟨hc, by simp [hcli]⟩
-  refine ⟨patch (claims stageAgents s.crons desired) c,
+  refine ⟨patch (claims declared stageAgents s.crons desired) c,
     List.mem_append_left _ (List.mem_map.mpr ⟨c, hrow, rfl⟩), ?_⟩
   unfold patch
   split <;> rfl
@@ -194,16 +197,21 @@ example : desiredCrons [⟨1, some 9, 2⟩] = [⟨1, 2⟩] := by decide
 
 /-- A cron stored under another name is not found by `config.name`: a pruning sync
 replaces it, so the job still fires once. -/
-example : syncCrons [2] (desiredCrons [⟨1, some 9, 2⟩]) true 0 ⟨[2], [⟨9, 2, 5, true⟩]⟩ =
+example : syncCrons [2] [2] (desiredCrons [⟨1, some 9, 2⟩]) true 0 ⟨[2], [⟨9, 2, 5, true⟩]⟩ =
     ⟨[2], [⟨1, 2, 0, true⟩]⟩ := by decide
 
 /-- A cron under the job's name is patched in place and a stray one beside it pruned. -/
-example : syncCrons [2] [⟨1, 2⟩] true 0 ⟨[2], [⟨1, 2, 5, true⟩, ⟨9, 2, 6, true⟩]⟩ =
+example : syncCrons [2] [2] [⟨1, 2⟩] true 0 ⟨[2], [⟨1, 2, 5, true⟩, ⟨9, 2, 6, true⟩]⟩ =
     ⟨[2], [⟨1, 2, 5, true⟩]⟩ := by decide
 
 /-- An agent's own cron survives the prune; one under a declared name is adopted. -/
-example : syncCrons [2] [⟨1, 2⟩] true 0 ⟨[2], [⟨1, 2, 5, false⟩, ⟨9, 2, 6, false⟩]⟩ =
+example : syncCrons [2] [2] [⟨1, 2⟩] true 0 ⟨[2], [⟨1, 2, 5, false⟩, ⟨9, 2, 6, false⟩]⟩ =
     ⟨[2], [⟨1, 2, 5, true⟩, ⟨9, 2, 6, false⟩]⟩ := by decide
+
+/-- A job moved from recorded agent 1 to declared agent 2 retargets agent 1's cron in place:
+one cron, never a second copy beside it. -/
+example : syncCrons [2] [1, 2] [⟨1, 2⟩] false 0 ⟨[1, 2], [⟨1, 1, 5, false⟩]⟩ =
+    ⟨[1, 2], [⟨1, 2, 5, true⟩]⟩ := by decide
 
 /-- Pruning agent 2 takes its cron along, an agent's own included, instead of leaving
 it to fire at nothing. -/

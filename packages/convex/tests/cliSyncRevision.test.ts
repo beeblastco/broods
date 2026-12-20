@@ -308,6 +308,29 @@ describe("manifest revision", () => {
     await expectRevision(await put(tt, ["support"], 1), 2);
   });
 
+  test("a cron moved to another agent is retargeted, not duplicated, when its old agent is dropped", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const cronRows = async (): Promise<
+      Array<{ id: string; agent: string | undefined }>
+    > =>
+      await tt.run(async (ctx) => {
+        const agents = await ctx.db.query("agents").collect();
+
+        return (await ctx.db.query("crons").collect()).map((row) => ({
+          id: row._id,
+          agent: agents.find((agent) => agent._id === row.agentId)?.name,
+        }));
+      });
+
+    expect((await putCron(tt, ["intake", "tracy"], "intake")).status).toBe(200);
+    const [before] = await cronRows();
+    expect(before?.agent).toBe("intake");
+
+    expect((await putCron(tt, ["tracy"], "tracy")).status).toBe(200);
+    expect(await cronRows()).toEqual([{ id: before!.id, agent: "tracy" }]);
+  });
+
   test("a sync without a revision applies after the previous sync finishes", async (): Promise<void> => {
     const tt = t();
     await seedAccount(tt);
@@ -387,6 +410,53 @@ async function put(
         },
         prune: false,
         ...(revision !== undefined ? { revision: revision } : {}),
+      }),
+    },
+  );
+}
+
+async function putCron(
+  tt: T,
+  agents: string[],
+  owner: string,
+): Promise<Response> {
+  return await tt.fetch(
+    `/v1/account/projects/${PROJECT}/stages/${STAGE}/manifest`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${SECRET}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        manifest: {
+          version: 1,
+          project: PROJECT,
+          stage: STAGE,
+          resources: [
+            ...agents.map((name) => ({
+              kind: "agent",
+              name: name,
+              config: {
+                model: { provider: "custom", modelId: "Qwen3.6-27B" },
+                agent: { system: `You are ${name}.` },
+              },
+            })),
+            {
+              kind: "cron",
+              name: "mail",
+              config: {
+                name: "mail",
+                agentId: owner,
+                events: [
+                  { role: "user", content: [{ type: "text", text: "Mail." }] },
+                ],
+                scheduleExpression: "rate(1 hour)",
+              },
+            },
+          ],
+        },
+        prune: false,
       }),
     },
   );
