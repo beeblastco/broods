@@ -39,7 +39,11 @@ import type {
 } from "../src/harness/integrations.ts";
 import type { PendingQuestionSummary } from "../src/harness/questions.ts";
 import { Session } from "../src/harness/session.ts";
-import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
+import type {
+  AgentConfig,
+  HookAgentConfig,
+} from "../src/shared/domain/agent-config.ts";
+import type { AccountHookRecord } from "../src/shared/domain/account-hooks.ts";
 import type { AgentRecord } from "../src/shared/domain/agents.ts";
 import type { ChannelRecord } from "../src/shared/domain/channel-record.ts";
 import {
@@ -1000,6 +1004,27 @@ describe("async turn that throws after it settles", (): void => {
   }
 });
 
+const HOOK_CONFIG: HookAgentConfig = {
+  model: {},
+  tools: [],
+  mcp: [],
+  channels: [],
+  skills: [],
+  subagents: [],
+  denyTools: [],
+};
+const STARTED_HOOK: AccountHookRecord = {
+  accountId: "acct_1",
+  hookId: "hook_1",
+  name: "counter",
+  events: ["agent.started"],
+  bundleStorageKey: "account-hooks/acct_1/bundles/counter.mjs",
+  sha256: "0",
+  status: "active",
+  createdAt: "2026-12-20T00:00:00.000Z",
+  updatedAt: "2026-12-20T00:00:00.000Z",
+};
+
 describe("channel senders", (): void => {
   const bob = { userId: "U2", userRoles: ["dev"] };
   const queued: AppliedIngress = {
@@ -1140,11 +1165,11 @@ describe("channel senders", (): void => {
         _config,
         chain,
       ): Promise<hookDispatcher.HookDispatcher> => {
-        const index = new Map([["agent.started" as const, [{} as never]]]);
+        const index = new Map([["agent.started" as const, [STARTED_HOOK]]]);
         const hooks = hookDispatcher.createHookDispatcher(
           accountId!,
           index,
-          {} as never,
+          HOOK_CONFIG,
           chain,
         );
         turns.push(hooks);
@@ -1170,7 +1195,44 @@ describe("channel senders", (): void => {
     await turns.at(-1)!.runMutation("agent.started", started);
 
     // Bob's turn must not see what Alice's turn left in ctx.state.
+    expect(turns).toHaveLength(2);
     expect(seen).toEqual([{}, {}]);
+  });
+
+  it("settles a queued turn as failed when its hooks do not load, and runs nothing", async (): Promise<void> => {
+    let built = 0;
+    spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(
+      async (): Promise<hookDispatcher.HookDispatcher> => {
+        built += 1;
+        if (built > 1) throw new Error("hook store down");
+
+        return {
+          hasHooksFor: (): boolean => false,
+          runMutation: async (): Promise<undefined> => undefined,
+          setStartedBy: (): void => {},
+        };
+      },
+    );
+    const settled: unknown[] = [];
+    runtime.mutate = (async (
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<unknown> => {
+      if (name === "acceptIngress") {
+        return { outcome: "owner", ownerGeneration: 1 };
+      }
+      if (name !== "takeNextIngress") return null;
+      settled.push(args.settle);
+
+      return settled.length === 1 ? queued : null;
+    }) as never;
+
+    await handleChannelRequest(aliceMessage());
+    await drainInProcessWorkers();
+
+    expect(senders).toEqual([{ userId: "U1", userRoles: ["admin"] }]);
+    expect(settled[1]).toMatchObject({ status: "failed" });
+    expect(built).toBe(2);
   });
 
   it("stores a channel message's sender on its envelope", async (): Promise<void> => {
