@@ -337,7 +337,7 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Env        | `listEnvVars`, `setEnvVar`, `deleteEnvVar`                                                                                                                                        |
 | Crons      | `listCrons`, `createCron`, `getCron`, `updateCron`, `deleteCron`, `listCronRuns`                                                                                                  |
 | Workspaces | `listWorkspaces`, `createWorkspace`, `getWorkspace`, `updateWorkspace`, `deleteWorkspace`                                                                                         |
-| Files      | `listWorkspaceFiles`, `getWorkspaceFileUrl`, `uploadWorkspaceFile`, `renameWorkspaceFile`, `deleteWorkspaceFile`                                                                  |
+| Files      | `listWorkspaceFiles`, `getWorkspaceFileUrl`, `createWorkspaceDownloadLink`, `uploadWorkspaceFile`, `renameWorkspaceFile`, `deleteWorkspaceFile`                                   |
 | Sandboxes  | `listSandboxes`, `createSandbox`, `getSandbox`, `updateSandbox`, `deleteSandbox`, `suspendSandbox`, `resumeSandbox`, `terminateSandbox`, `snapshotSandbox`, `openSandboxTerminal` |
 | MCP        | `listMcp(scope)`, `createMcp`, `uploadMcpBundle`, `getMcp`, `updateMcp`, `deleteMcp`                                                                                              |
 | Policies   | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                       |
