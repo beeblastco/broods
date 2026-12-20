@@ -410,6 +410,7 @@ function ticket(
       stageId: "stage_dev",
       stageSlug: "development",
       sandboxWrite: true,
+      admin: true,
       expiresAt: expiresAt,
       ...overrides,
     },
