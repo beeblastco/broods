@@ -695,7 +695,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             </TabsList>
           </div>
 
-          {/* Scroller inside: a panel with fade-block's endless animation never leaves. */}
           <TabsContent
             value="details"
             className="flex flex-col overflow-hidden"
