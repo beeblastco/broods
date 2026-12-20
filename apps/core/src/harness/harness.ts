@@ -44,6 +44,7 @@ import {
   AGENT_MAX_TURN_UNLIMITED,
   type AgentConfig,
 } from "../shared/domain/agent-config.ts";
+import type { PolicyDecisionInput } from "../shared/domain/policy.ts";
 import { principalChainLabel } from "../shared/domain/principal.ts";
 import { positiveIntegerEnv } from "../shared/env.ts";
 import { isContextLengthError, toErrorMessage } from "../shared/errors.ts";
@@ -773,7 +774,7 @@ export async function runAgentLoop(
   );
   const policyToolApproval = await createPolicyToolApproval(
     agentConfig,
-    session.policyContext(),
+    (): Omit<PolicyDecisionInput, "action"> => session.policyContext(),
     resolvedWorkspaces,
     {
       mcpIdsByName: policyMcpIdsByName,

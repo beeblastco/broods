@@ -1,5 +1,9 @@
 import type { PolicyDecisionInput } from "../shared/domain/policy.ts";
-import { channelPolicyIdentity, allowedWorkspaces } from "./policy.ts";
+import {
+  allowedWorkspaces,
+  channelPolicyIdentity,
+  directPolicyIdentity,
+} from "./policy.ts";
 import type { HarnessAgentSkill } from "@ai-sdk/harness/agent";
 import {
   systemModelMessageSchema,
@@ -1091,7 +1095,7 @@ export class Session {
           : undefined,
       ...(this.policyDelivery?.kind === "channel"
         ? channelPolicyIdentity(this.policyDelivery.identity)
-        : {}),
+        : directPolicyIdentity(this.startedBy)),
     };
   }
 
