@@ -1,15 +1,16 @@
 # Review rules
 
-Read by Code Review and `/code-review` from the base branch, so a pull request cannot change its own rules.
+Read by Code Review and `/code-review` from `dev`, so a pull request cannot change its own rules. The line below pulls in AGENTS.md, so the key features, change rules, code style and test rules you review against are always the current ones.
+
+@AGENTS.md
 
 Failure in this repo means lost or leaked account data, one tenant reaching another, a run that never settles, or a merge to `dev` that breaks the deploy. That is always Important.
 
 - Every finding names a file and line and says how it fails. No evidence, no finding.
-- Flag a public contract change that did not move all its faces: `apps/docs/docs/api-reference/openapi.yaml`, the docs, `packages/demos`, the SDK in `packages/broods`, and the focused tests.
-- Flag a Convex validator or function change without the regenerated `packages/convex/_generated` diff.
-- Flag a per-turn path that adds Convex calls, imports, or bytes the model sees (`apps/core/tests/agent-context-budget.json`).
-- Flag mirrored code changed without its Lean model (`verification/mirrors.json`).
-- Flag a change to a file with a row in `formal/manifest/*.tsv` that does not touch `formal/`: PR CI skips formal-spec, so it breaks `dev` that night.
+- Flag a change that works against a key feature in AGENTS.md, such as a dashboard feature the CLI, SDK or MCP lacks, or a managed-only dependency in the self-hosted core. Name the feature. That is Important.
+- Flag a break of an AGENTS.md change rule or code style rule, and quote the rule.
+- Flag a behavior change with no focused test, or an end-to-end change with no case in `scripts/local-verify/cases/`.
+- Flag a test, baseline or budget that was loosened, skipped or deleted so the change passes, unless the PR says why.
 - Flag a sensitive mark, redaction or token check that the success path applies but a failure, retry, recovery, error log or linked-agent path skips.
 - Flag a failed lookup, policy evaluation or read that the code treats as an answer (allow, deny or a cached value) instead of an error.
 - Flag an error path where one failed write skips the cleanup, usage record or shutdown drain that the success path runs.

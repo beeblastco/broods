@@ -24,6 +24,7 @@ Bun workspaces; each `package.json` has the scripts, and `check` is types only e
 - `apps/edge` generates the Traefik config; nothing there runs as a service. `apps/discord-forwarder` exists because Discord delivers regular messages only over a Gateway socket.
 - `formal/` is a second Lean spec of the runtime, written from code only and tied to it by replay and recorded calls.
 - Beside this checkout, outside the repo: `../infra` (k8s and VMs; keep `apps/core/sst.config.ts` names and tags aligned with it) and `../lambda-sanbdox` (the Rust server behind the `"lambda"` sandbox provider).
+- Product analytics and errors live in PostHog. Its Claude Code plugin is off in `.claude/settings.json` to save context; when a task needs that data, ask the user to turn it on in `.claude/settings.local.json`.
 
 They are one product. Traefik is the door, the gateway owns sockets, core owns runtime truth, Convex owns config and persistence, and the dashboard and CLI are two faces of the same config plane. When you change a public contract in one, walk the others.
 
@@ -61,7 +62,7 @@ They are one product. Traefik is the door, the gateway owns sockets, core owns r
 
 ## Done means proven
 
-- `bun run check:changed` passes: lint, format, comment density and types for every workspace your branch touched. The Stop hook runs it before Claude finishes. CI still runs the full `bun run check`.
+- `bun run check:changed` passes: lint, format, comment density and types for every workspace your branch touched. In cloud sessions the Stop hook runs it before Claude finishes; elsewhere run it yourself. CI still runs the full `bun run check`.
 - Focused tests for what you changed: `bun run --filter <pkg> test`. Run core tests from `apps/core`, never the repo root, or the no-network guard is off.
 - A change to what core, gateway, Convex, the SDK or the CLI do end to end adds or updates a case in `scripts/local-verify/cases/`, and `bun run local:verify` passes.
 - The `verify` skill has the commands: local stack, perf, real model, jittest, dashboard suites, Lean.
