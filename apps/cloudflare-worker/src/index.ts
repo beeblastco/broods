@@ -87,6 +87,13 @@ class DiskFiles extends RpcTarget implements WorkspaceFiles {
     return this.#disk.read(path, maxBytes);
   }
 
+  readVersioned(
+    path: string,
+    maxBytes?: number,
+  ): ReturnType<ByeolDisk["readVersioned"]> {
+    return this.#disk.readVersioned(path, maxBytes);
+  }
+
   remove(path: string): ReturnType<ByeolDisk["remove"]> {
     return this.#disk.remove(path);
   }

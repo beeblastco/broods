@@ -35,13 +35,16 @@ type WriteOptions = Parameters<IFileSystem["writeFile"]>[2];
 /**
  * A workspace disk as just-bash sees it, mounted at the workspace path for one command. Reads
  * and listings are cached for that command; every write goes to Byeol before it returns, and
- * none sends bytes it did not get from the shell: append and chmod are Byeol's own.
+ * none sends bytes it did not get from the shell: append and chmod are Byeol's own. A write of a
+ * file this command read names the version read, so it fails instead of overwriting a change.
  */
 export class ByeolFs implements IFileSystem {
   readonly #files: WorkspaceFiles;
   // Paths here are the mount's own ("/a/b"); it holds the bytes of files read or written.
   readonly #cache = new InMemoryFs();
   readonly #listings = new Map<string, Promise<Map<string, ByeolFile>>>();
+  // The version of each file in `#cache` as Byeol served it, by key.
+  readonly #versions = new Map<string, string>();
 
   constructor(files: WorkspaceFiles) {
     this.#files = files;
@@ -81,7 +84,8 @@ export class ByeolFs implements IFileSystem {
       "chmod",
       this.#files.chmod(keyOf(path), executable),
     );
-    this.#listings.clear();
+    // A mode change is a new version: the next write reads the file again first.
+    await this.#forget(path);
   }
 
   async cp(src: string, dest: string, options?: CpOptions): Promise<void> {
@@ -273,14 +277,15 @@ export class ByeolFs implements IFileSystem {
   async #cached(path: string, entry: ByeolFile): Promise<void> {
     if (entry.isFolder) throw fsError("EISDIR", "read", path);
     if (await this.#cache.exists(path)) return;
-    const bytes = await this.#allowed(
+    const read = await this.#allowed(
       path,
       "open",
-      this.#files.read(keyOf(path), MAX_FS_BYTES),
+      this.#files.readVersioned(keyOf(path), MAX_FS_BYTES),
     );
-    if (bytes === null) throw fsError("ENOENT", "open", path);
+    if (read === null) throw fsError("ENOENT", "open", path);
     await this.#cache.mkdir(parentOf(path), { recursive: true });
-    await this.#cache.writeFile(path, bytes);
+    await this.#cache.writeFile(path, read.bytes);
+    if (read.version) this.#versions.set(keyOf(path), read.version);
   }
 
   async #entry(path: string): Promise<ByeolFile | undefined> {
@@ -300,8 +305,13 @@ export class ByeolFs implements IFileSystem {
   }
 
   async #forget(...paths: string[]): Promise<void> {
-    for (const path of paths)
+    for (const path of paths) {
       await this.#cache.rm(path, { recursive: true, force: true });
+      const key = keyOf(path);
+      for (const known of this.#versions.keys())
+        if (!key || known === key || known.startsWith(`${key}/`))
+          this.#versions.delete(known);
+    }
     this.#listings.clear();
   }
 
@@ -341,15 +351,23 @@ export class ByeolFs implements IFileSystem {
     }
   }
 
-  // An existing file keeps its mode, whatever this command last listed for it.
+  // An existing file keeps its mode, whatever this command last listed for it. Its new version is
+  // unknown, so a later read in this command reads it from Byeol again.
   async #upload(path: string, exists: boolean): Promise<void> {
     const bytes = await this.#cache.readFileBuffer(path);
-    await this.#allowed(
-      path,
-      "open",
-      this.#files.write(keyOf(path), bytes, { mode: exists ? "keep" : "file" }),
-    );
-    this.#listings.clear();
+    const ifVersion = this.#versions.get(keyOf(path));
+    try {
+      await this.#allowed(
+        path,
+        "open",
+        this.#files.write(keyOf(path), bytes, {
+          mode: exists ? "keep" : "file",
+          ...(ifVersion ? { ifVersion: ifVersion } : {}),
+        }),
+      );
+    } finally {
+      await this.#forget(path);
+    }
   }
 }
 

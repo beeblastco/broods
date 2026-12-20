@@ -92,6 +92,23 @@ it("an append keeps what another writer appended after this command read the fil
   expect(await a.readFile("/log.txt")).toBe("base\nB\nA\n");
 });
 
+it("a write of a file this command read fails, and keeps the other writer's change, when it changed since", async (): Promise<void> => {
+  byeol.write("notes.txt", "base\n");
+  const a = await ByeolFs.open(disk());
+  const b = await ByeolFs.open(disk());
+
+  expect(await a.readFile("/notes.txt")).toBe("base\n");
+  await b.writeFile("/notes.txt", "from b\n");
+  await expect(a.writeFile("/notes.txt", "from a\n")).rejects.toThrow(
+    "changed since it was read",
+  );
+  expect(byeol.read("notes.txt")).toBe("from b\n");
+  // Read again, the write goes through.
+  expect(await a.readFile("/notes.txt")).toBe("from b\n");
+  await a.writeFile("/notes.txt", "from a\n");
+  expect(byeol.read("notes.txt")).toBe("from a\n");
+});
+
 it("chmod sends only the mode, so a write by another sandbox meanwhile stays", async (): Promise<void> => {
   byeol.write("run.sh", "old\n");
   const a = await ByeolFs.open(disk());

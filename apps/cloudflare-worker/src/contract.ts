@@ -30,6 +30,7 @@ export type WorkspaceFiles = Pick<
   | "chmod"
   | "entries"
   | "read"
+  | "readVersioned"
   | "remove"
   | "rename"
   | "unlink"
