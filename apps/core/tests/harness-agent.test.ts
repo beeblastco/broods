@@ -19,6 +19,7 @@ interface HarnessStreamCall {
 interface HarnessTurnOptions {
   appended?: unknown[];
   startedBy?: unknown[];
+  steeredBy?: unknown[];
   appendIngressEvents?: (events: unknown) => Promise<[]>;
   messages?: ModelMessage[];
 }
@@ -84,9 +85,11 @@ it.each(["claude-code", "codex"] as const)(
   },
 );
 
-it("stops trusting who started the run once a steer joins it, before or during a turn", async () => {
+it("asks the run who drives it after a steer, before or during a turn", async () => {
+  const sender = [{ kind: "user", id: "U2", channel: "slack" }];
   let queued = true;
   const startedBy: unknown[] = [];
+  const steeredBy: unknown[] = [];
   await runHarnessTurn(
     "claude-code",
     async (): Promise<unknown> => {
@@ -97,16 +100,19 @@ it("stops trusting who started the run once a steer joins it, before or during a
         events: [{ role: "user", content: "focus" }],
         contributingEventIds: ["steer-1"],
         appliedMode: "steer",
+        principalChain: sender,
       };
     },
-    { startedBy: startedBy },
+    { startedBy: startedBy, steeredBy: steeredBy },
   );
-  expect(startedBy).toStrictEqual([undefined]);
+  expect(steeredBy).toStrictEqual([sender]);
+  expect(startedBy).toStrictEqual([sender]);
 
   queued = true;
   await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
 
-  expect(startedBy).toStrictEqual([undefined, undefined]);
+  expect(steeredBy).toStrictEqual([sender, sender]);
+  expect(startedBy).toStrictEqual([sender, sender]);
 });
 
 it("leaves steering queued for the next turn on an adapter that cannot take it", async () => {
@@ -249,6 +255,12 @@ async function runHarnessTurn(
         persistModelMessages: async () => {},
         flushPendingStoredEvents: async () => {},
         applySteeringIngress: applySteeringIngress,
+        // Echoes the sender back, so a test sees hooks get what the session decided.
+        steeredBy: (steer: { principalChain?: unknown }): unknown => {
+          options.steeredBy?.push(steer.principalChain);
+
+          return steer.principalChain;
+        },
         appendIngressEvents: appendIngressEvents,
         loadHarnessSession: async () => null,
         loadHarnessSkills: async () => [],

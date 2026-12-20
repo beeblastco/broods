@@ -10,6 +10,7 @@ import {
   storableValue,
 } from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
+import type { PrincipalLink } from "../shared/domain/principal.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logError } from "../shared/log.ts";
 import type { AsyncToolDelivery } from "./async-tool-result.ts";
@@ -34,6 +35,8 @@ export interface SubagentTaskRecord {
   description?: string;
   parentConversationKey: string;
   parentDelivery?: AsyncToolDelivery;
+  // Who started the parent run: a late result resumes it as that requester.
+  parentPrincipalChain?: PrincipalLink[];
 }
 export interface AsyncAgentResultRecord {
   accountId: string;

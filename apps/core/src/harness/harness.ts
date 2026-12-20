@@ -355,7 +355,7 @@ export async function runAgentLoop(
     (await createAgentHookDispatcher(
       session.accountId,
       agentConfig,
-      session.principal?.chain,
+      session.startedBy,
     ));
   const taskTotals = createTaskTotals();
   const sandboxCpu = createSandboxCpuLedger();
@@ -1042,8 +1042,8 @@ export async function runAgentLoop(
       persistedResponseCount = responseMessages.length;
       let stepMessages = messages;
       if (steering) {
-        // Steers do not say who sent them, so the run no longer knows who drives it.
-        hooks.setStartedBy(undefined);
+        // Anyone but the run's requester steering it ends hooks' trust in who drives it.
+        hooks.setStartedBy(session.steeredBy(steering));
         const steeringEvents = steering.events as ConversationIngressEvent[];
         const steeringSystem =
           await session.appendIngressEvents(steeringEvents);
@@ -1066,6 +1066,8 @@ export async function runAgentLoop(
       const parentMessages =
         (await options.subagentWatch?.takeParentMessages()) ?? [];
       if (parentMessages.length > 0) {
+        // Read like steers: a parent its launcher would not trust ends the child's trust.
+        hooks.setStartedBy(session.startedBy);
         stepMessages = [
           ...stepMessages,
           ...stripEnvelopeFieldsFromMessages(parentMessages),
@@ -2109,8 +2111,8 @@ async function applyHarnessSteeringBeforeTurn(
     if (!steering) {
       break;
     }
-    // As at a step boundary: a steer does not say who sent it.
-    hooks.setStartedBy(undefined);
+    // Anyone but the run's requester steering it ends hooks' trust in who drives it.
+    hooks.setStartedBy(session.steeredBy(steering));
     const events = steering.events as ConversationIngressEvent[];
     const ephemeralSystem = await session.appendIngressEvents(events);
     turnContext.ephemeralSystem.push(...ephemeralSystem);
