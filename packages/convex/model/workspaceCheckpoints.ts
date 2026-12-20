@@ -188,6 +188,8 @@ export async function restoreCheckpoint(
       "service_unavailable",
     );
   }
+  // The restore happened: an older automatic checkpoint left behind is not worth failing it.
+  await disk.pruneAutomaticCheckpoints().catch((): number => 0);
 
   return { restored: restored, savedAs: savedAs };
 }

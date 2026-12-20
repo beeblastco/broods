@@ -3,6 +3,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { sha256Hex } from "../model/accountSecrets";
+import { AUTOMATIC_CHECKPOINTS_KEPT } from "../model/byeol";
 import {
   CHECKPOINTS_UNAVAILABLE,
   checkpointChanges,
@@ -211,14 +212,17 @@ test("a restore saves live in the same call, and a refused one leaves no checkpo
   });
   // Two restores in one second keep two checkpoints instead of colliding.
   expect(second.savedAs).not.toBe(first.savedAs);
-  // One call each: no write can land between saving live and restoring.
+  // One call each: no write can land between saving live and restoring. A list for the prune
+  // follows each.
   expect(requests).toEqual([
     expect.stringMatching(
       new RegExp(
         `^POST /v1/disks/.+/snapshots/v1/restore\\?save_as=${first.savedAs}$`,
       ),
     ),
+    expect.stringMatching(/^GET \/v1\/disks\/.+\/snapshots$/),
     expect.stringMatching(/\/snapshots\/v1\/restore\?save_as=before-restore-/),
+    expect.stringMatching(/^GET \/v1\/disks\/.+\/snapshots$/),
   ]);
 
   stuck = true;
@@ -230,6 +234,32 @@ test("a restore saves live in the same call, and a refused one leaves no checkpo
   ).not.toContainEqual(
     expect.stringMatching(/^before-restore-20261212-143006/),
   );
+});
+
+test("a restore keeps the newest automatic checkpoints only, and never one somebody named", async () => {
+  await createCheckpoint(REF, "v1");
+  const disk = [...disks.values()][0]!;
+  for (let minute = 10; minute < 10 + AUTOMATIC_CHECKPOINTS_KEPT + 5; minute++)
+    disk.set(
+      `turn-20261211-09${minute}00-abc123`,
+      `2026-12-11T09:${minute}:00Z`,
+    );
+  disk.set("turn-by-hand", "2026-12-01T00:00:00Z");
+
+  await restoreCheckpoint(REF, "v1", Date.UTC(2026, 11, 12, 14, 30, 5));
+
+  const names = [...disk.keys()];
+  const automatic = names.filter((name) =>
+    /^(turn|before-restore)-\d{8}-\d{6}-/.test(name),
+  );
+  expect(automatic).toHaveLength(AUTOMATIC_CHECKPOINTS_KEPT);
+  // The oldest go: the newest turn and the restore's own checkpoint stay.
+  expect(names).not.toContain("turn-20261211-091000-abc123");
+  expect(names).toContain(
+    `turn-20261211-09${10 + AUTOMATIC_CHECKPOINTS_KEPT + 4}00-abc123`,
+  );
+  expect(names).toContainEqual(expect.stringMatching(/^before-restore-/));
+  expect(names).toEqual(expect.arrayContaining(["v1", "turn-by-hand"]));
 });
 
 test("a restore whose answer is lost keeps its safety checkpoint and says it may have happened", async () => {

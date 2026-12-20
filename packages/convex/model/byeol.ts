@@ -18,11 +18,16 @@ const VERSION_HEADER = "x-byeol-version";
 const WORKSPACE_DISK_ID = /^(fs-[0-9a-f]{40})(?:-[0-9a-f]{20})?$/;
 // An isolated namespace's suffix is pairs of `<folder>/fs-<hash>`: `agent/…`, `users/…`, an alias.
 const NAMESPACE_SEGMENT = /^fs-[0-9a-f]{40}$/;
+// The names Broods gives the checkpoints it takes on its own: before each turn and each restore.
+const AUTOMATIC_CHECKPOINT =
+  /^(?:turn|before-restore)-\d{8}-\d{6}-[0-9a-f]{6}$/;
 
 // Disks this process found need no import: made without one, or done copying.
 const settledImports = new Set<string>();
 let legacyKeys: LegacyKeys | undefined;
 
+/** Automatic checkpoints kept per disk; one a person or an agent named is never pruned. */
+export const AUTOMATIC_CHECKPOINTS_KEPT = 20;
 /** Byeol's refusal to delete a folder with entries, as `ByeolDisk.unlink` throws it. */
 export const DIRECTORY_NOT_EMPTY = "directory not empty";
 /** How every refused file call starts, so a shell can answer EACCES. */
@@ -737,6 +742,20 @@ export class ByeolDisk {
       throw new ClientError(`Checkpoint ${name} not found`, "not_found");
     }
     await settled(response, "fork checkpoint");
+  }
+
+  /** Deletes all but the newest `AUTOMATIC_CHECKPOINTS_KEPT` automatic checkpoints. */
+  async pruneAutomaticCheckpoints(): Promise<number> {
+    const stale = (await this.checkpoints())
+      .filter((checkpoint): boolean =>
+        AUTOMATIC_CHECKPOINT.test(checkpoint.name),
+      )
+      .sort((a, b): number => Date.parse(b.created) - Date.parse(a.created))
+      .slice(AUTOMATIC_CHECKPOINTS_KEPT);
+    for (const checkpoint of stale)
+      await this.deleteCheckpoint(checkpoint.name);
+
+    return stale.length;
   }
 
   async deleteCheckpoint(name: string): Promise<boolean> {

@@ -3,6 +3,7 @@
 import { workspaceCheckpointsEachTurn } from "../shared/domain/workspace-config.ts";
 import { logWarn } from "../shared/log.ts";
 import type { ResolvedWorkspace } from "../shared/workspaces.ts";
+import type { ByeolDisk } from "@broods/convex/model/byeol";
 import { workspaceDisk } from "./sandbox/byeol-mount.ts";
 
 // Byeol's snapshot names; the API refuses any other.
@@ -37,14 +38,13 @@ export async function checkpointWorkspace(
     throw new Error(
       "checkpoint names are 1 to 64 of A-Z, a-z, 0-9, ., _ and -, do not start with a dot, and are not head",
     );
-  const shared = workspace.namespace.split("/")[0] ?? workspace.namespace;
-  await (await workspaceDisk(undefined, shared)).createCheckpoint(name);
+  await (await sharedDisk(workspace)).createCheckpoint(name);
 
   return { workspace: workspace.name, name: name };
 }
 
-// Before a turn's first pass, for each workspace that opts in. A failed one is logged and the
-// turn goes on: the checkpoint is a safety net, not a gate.
+// Before a turn's first pass, for each workspace that opts in, keeping the newest turn ones only.
+// A failed one is logged and the turn goes on: the checkpoint is a safety net, not a gate.
 export async function takeTurnCheckpoints(
   workspaces: readonly ResolvedWorkspace[],
   now: number,
@@ -56,6 +56,7 @@ export async function takeTurnCheckpoints(
       taken.push(
         await checkpointWorkspace(workspace, checkpointNameAt("turn", now)),
       );
+      await (await sharedDisk(workspace)).pruneAutomaticCheckpoints();
     } catch (error) {
       logWarn("Turn checkpoint failed", {
         workspace: workspace.workspaceId,
@@ -65,4 +66,11 @@ export async function takeTurnCheckpoints(
   }
 
   return taken;
+}
+
+function sharedDisk(workspace: ResolvedWorkspace): Promise<ByeolDisk> {
+  return workspaceDisk(
+    undefined,
+    workspace.namespace.split("/")[0] ?? workspace.namespace,
+  );
 }

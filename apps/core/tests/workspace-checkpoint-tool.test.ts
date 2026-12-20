@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
 import workspaceCheckpointToolSet from "../src/harness/tools/workspace-checkpoint.tool.ts";
+import { AUTOMATIC_CHECKPOINTS_KEPT } from "@broods/convex/model/byeol";
 import { takeTurnCheckpoints } from "../src/harness/workspace-checkpoints.ts";
 
 const seen: string[] = [];
+// The disk's checkpoints as Byeol lists them, and the ones deleted.
+let listed: { name: string; created: string }[] = [];
+const deleted: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
 const saved = {
   url: process.env.BYEOL_URL,
@@ -14,8 +18,15 @@ beforeAll((): void => {
   server = Bun.serve({
     port: 0,
     fetch: async (request): Promise<Response> => {
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET") return Response.json({ snapshots: listed });
+      if (request.method === "DELETE") {
+        deleted.push(path);
+
+        return new Response(null, { status: 204 });
+      }
       const body = (await request.json()) as { name: string };
-      seen.push(`${new URL(request.url).pathname} ${body.name}`);
+      seen.push(`${path} ${body.name}`);
 
       return new Response(null, { status: 201 });
     },
@@ -86,4 +97,28 @@ it("a turn checkpoints only the workspaces with eachTurn, and an own bucket is s
   expect(seen[0]).toMatch(
     /^\/v1\/disks\/fs-a\/snapshots turn-20261213-081530-[0-9a-f]{6}$/,
   );
+});
+
+it("a turn keeps the newest automatic checkpoints only, and never one somebody named", async () => {
+  seen.length = 0;
+  deleted.length = 0;
+  listed = [
+    ...Array.from({ length: AUTOMATIC_CHECKPOINTS_KEPT + 2 }, (_, i) => ({
+      name: `turn-20261213-08${String(i).padStart(2, "0")}00-abc123`,
+      created: `2026-12-13T08:${String(i).padStart(2, "0")}:00Z`,
+    })),
+    { name: "before-merge", created: "2026-12-01T00:00:00Z" },
+  ];
+
+  await takeTurnCheckpoints(
+    [workspace("notes", "fs-a", { eachTurn: true })],
+    Date.UTC(2026, 11, 13, 9, 0, 0),
+  );
+
+  expect(seen).toHaveLength(1);
+  expect(deleted).toEqual([
+    "/v1/disks/fs-a/snapshots/turn-20261213-080100-abc123",
+    "/v1/disks/fs-a/snapshots/turn-20261213-080000-abc123",
+  ]);
+  listed = [];
 });

@@ -423,7 +423,7 @@ export const docs = defineWorkspace({
 ```
 
 - `tool` gives the agent a `workspace_checkpoint` tool that checkpoints the workspace now, under a name it picks or `agent-<UTC time>-<random>`. Restoring stays outside the run.
-- `eachTurn` checkpoints the workspace before each turn, as `turn-<UTC time>-<random>`, so every turn can be undone with a restore. A checkpoint that fails is logged and the turn goes on. Turn checkpoints are kept until you delete them.
+- `eachTurn` checkpoints the workspace before each turn, as `turn-<UTC time>-<random>`, so every turn can be undone with a restore. A checkpoint that fails is logged and the turn goes on. Each workspace keeps its newest 20 automatic checkpoints (`turn-` and `before-restore-`), and older ones are deleted. A checkpoint you or an agent named is kept until you delete it.
 
 A workspace in your own bucket refuses both (400).
 
