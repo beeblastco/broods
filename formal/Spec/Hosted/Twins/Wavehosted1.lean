@@ -1325,6 +1325,10 @@ private def cancelTask (call : Json) : Prog Json := do
     let error ← Prog.effect "unknownTask" [taskId]
     return ← .fail error
   let runs ← Prog.effect "resolveTask" [caller, taskId]
+  if kind == toJson "deployment" && field (field auth "stageTicket") "readOnly" == toJson true then
+    let error ← Prog.effect "new ProtocolError" [toJson (-32602 : Int),
+      toJson "This stage session can only read: your role does not allow runs:write"]
+    return ← .fail error
   if kind == toJson "role" then
     let may ← Prog.effect "roleMayRun"
       [field auth "role", field (field runs "root") "agentId", Json.arr #[toJson "runs:write"]]

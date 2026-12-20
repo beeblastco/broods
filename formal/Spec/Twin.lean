@@ -175,6 +175,14 @@ def Twin.param (call : Json) (index : Nat) : Json :=
   | .ok (.arr items) => items.getD index Twin.undefinedJson
   | _ => Twin.undefinedJson
 
+/-- `session.startedBy` of a recorded `Session`: its chain unless `#startedByUnknown` is set.
+A plain test double carries the value itself. -/
+def Twin.sessionStartedBy (session : Json) : Json :=
+  if (session.getObjVal? "$fields").toOption.isNone then
+    (session.getObjVal? "startedBy").toOption.getD Twin.undefinedJson
+  else if Twin.field session "#startedByUnknown" == Json.bool true then Twin.undefinedJson
+  else ((Twin.field session "principal").getObjVal? "chain").toOption.getD Twin.undefinedJson
+
 /-- What `process.env.NAME` held when the function read it. -/
 def Twin.env (call : Json) (name : String) : Json :=
   (((call.getObjVal? "env").toOption.bind fun env => (env.getObjVal? name).toOption)).getD

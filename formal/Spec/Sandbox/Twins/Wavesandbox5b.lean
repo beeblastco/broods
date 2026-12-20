@@ -184,7 +184,8 @@ private def upgradeMachineSocket (call : Json) : Prog Json := do
       [("accountId", accountId), ("authorization", authorization),
        ("expiresAt", field ticket "expiresAt"),
        ("stage", Json.mkObj
-         [("projectId", field ticket "projectId"), ("stageId", field ticket "stageId")])]
+         [("projectId", field ticket "projectId"), ("stageId", field ticket "stageId")])] ++
+      (if jsTrue (field ticket "admin") then [] else [("stageOnly", toJson true)])
     else []
   let upgraded ← Prog.effect "server.upgrade"
     [request, Json.mkObj [("data", Json.mkObj data)]]
@@ -352,7 +353,10 @@ private def registerSignIn (tools record context : Json) : Prog Unit := do
   let session := field context "session"
   let requester :=
     match field (field session "principal") "chain" with
-    | .arr items => items[0]?.getD undef
+    | .arr items =>
+      let first := items[0]?.getD undef
+      let signedIn := field first "kind" == toJson "user" && field first "channel" == toJson "mcp"
+      items[if signedIn then 1 else 0]?.getD undef
     | _ => undef
   let owner :=
     field requester "kind" == toJson "api" && field requester "keyKind" == toJson "account" &&

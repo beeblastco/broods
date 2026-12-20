@@ -10,6 +10,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { ActionCtx, MutationCtx, QueryCtx } from "../_generated/server";
 import { cliLoginTokenHash, type AccountLogin } from "./auth";
+import { ADMIN_ONLY_REFUSAL } from "../model/access";
 import { readOnlyAfterLogs } from "../config/routes/shared";
 import { purgeProject } from "../model/cascade";
 import { ensureProject } from "../model/cliSync";
@@ -261,6 +262,7 @@ async function listOrCreate(
   if (!login) {
     return jsonError(401, "Project commands require a `broods login` token");
   }
+  if (login.memberPolicies) return jsonError(403, ADMIN_ONLY_REFUSAL);
   if (req.method === "GET") {
     const projects = await ctx.runQuery(internal.cli.projects.listByAccount, {
       accountId: login.account._id,

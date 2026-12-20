@@ -41,6 +41,8 @@ const KEY_BYTES = 32;
 const NO_AAD = new Uint8Array();
 const OAUTH_ERROR = /^[a-z_]{1,64}$/;
 const PATH_PREFIX = "/v1/mcp-connections/";
+const ADMIN_ONLY_CONNECTIONS =
+  "Only an owner or admin can start or remove an MCP server sign-in.";
 const SERVER_CHANGED = "This server changed during sign-in. Start again.";
 const STATE_TTL_MS = 10 * 60_000;
 
@@ -80,6 +82,9 @@ export async function handleMcpConnectionRequest(
   const record = auth ? await authorizedRecord(auth, segment) : null;
   if (!auth) return errorResponse(401, "Send Authorization: Bearer <key>.");
   if (!record) return errorResponse(404, "MCP server not found");
+  if (event.method !== "GET" && !managesConnections(auth)) {
+    return errorResponse(403, ADMIN_ONLY_CONNECTIONS);
+  }
   if (event.method === "POST") return await startSignIn(record);
   if (event.method === "GET") {
     return jsonResponse(200, { connected: record.connected === true });
@@ -121,6 +126,10 @@ async function authorizedRecord(
   }
 
   return record;
+}
+
+function managesConnections(auth: AuthContext): boolean {
+  return auth.kind !== "deployment" || auth.stageTicket?.admin === true;
 }
 
 function connectionSource(record: McpRecord): TokenSource<StoredMcpConnection> {

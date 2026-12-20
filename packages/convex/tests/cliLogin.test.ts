@@ -286,6 +286,71 @@ describe("CLI login approval", () => {
   });
 });
 
+describe("a member's CLI login", () => {
+  test("a member of the org approves and collects a login, a stranger is refused", async () => {
+    const t = loginTest();
+    const orgId = await t.run(async (ctx) => {
+      const orgId = await ctx.db.insert("orgs", {
+        name: "acme",
+        slug: "acme",
+        ownerAuthId: "auth_owner",
+        plan: "free",
+        createdAt: 1,
+      });
+      await ctx.db.insert("accounts", {
+        orgId: orgId,
+        username: "acme",
+        secretHash: "hash-acme",
+        status: "active",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      await ctx.db.insert("users", {
+        authId: AUTH_ID,
+        email: "member@example.com",
+        name: "member",
+        plan: "free",
+        activeOrgId: orgId,
+      });
+
+      return orgId;
+    });
+    const challenge = await pkceChallenge(VERIFIER);
+    const approve = (): Promise<null> =>
+      t.mutation(api.cli.auth.approveLogin, {
+        codeChallenge: challenge,
+        orgId: orgId,
+      });
+
+    await expect(approve()).rejects.toThrow(
+      "Signing in to Broods needs membership in acme.",
+    );
+    await t.run(async (ctx) => {
+      const user = await ctx.db
+        .query("users")
+        .withIndex("by_authId", (q) => q.eq("authId", AUTH_ID))
+        .unique();
+      await ctx.db.insert("orgMembers", {
+        orgId: orgId,
+        userId: user!._id,
+        role: "member",
+        createdAt: 1,
+      });
+    });
+    await approve();
+    const exchanged = await t.mutation(internal.cli.auth.exchangeLoginCode, {
+      codeVerifier: VERIFIER,
+    });
+
+    expect(exchanged?.org.slug).toBe("acme");
+    expect(
+      await t.mutation(internal.cli.auth.resolveAccountLogin, {
+        tokenHash: await sha256Hex(exchanged?.token ?? ""),
+      }),
+    ).toMatchObject({ authId: AUTH_ID, memberPolicies: [] });
+  });
+});
+
 describe("an AuthKit user at /mcp", () => {
   const signIn = (t: T, authId: string, org?: string) =>
     t.query(internal.cli.auth.resolveUserLogin, {
@@ -339,18 +404,89 @@ describe("an AuthKit user at /mcp", () => {
     });
   }
 
-  test("an owner gets the org's account, a member a reason", async () => {
+  test("an owner gets the org's account, a member who names it only what the role allows", async () => {
     const t = loginTest();
     const accountId = await seedOrg(t, "beeblast", {
       [AUTH_ID]: "owner",
       auth_member: "member",
     });
+    await t.run(async (ctx) => {
+      const user = await ctx.db
+        .query("users")
+        .withIndex("by_authId", (q) => q.eq("authId", "auth_member"))
+        .unique();
+      const membership = await ctx.db
+        .query("orgMembers")
+        .withIndex("by_userId", (q) => q.eq("userId", user!._id))
+        .unique();
+      const projectId = await ctx.db.insert("projects", {
+        authId: AUTH_ID,
+        orgId: membership!.orgId,
+        name: "demo",
+        slug: "demo",
+        updatedAt: 1,
+      });
+      const policy = (
+        rules: { id: string; effect: "allow" | "deny"; actions: string[] }[],
+        projectScope?: Id<"projects">,
+        mode: "enforce" | "audit" = "enforce",
+      ): Promise<Id<"agentPolicies">> =>
+        ctx.db.insert("agentPolicies", {
+          accountId: accountId,
+          ...(projectScope ? { projectId: projectScope } : {}),
+          name: "p",
+          document: { version: 1, mode: mode, rules: rules },
+          status: "active",
+          createdAt: 1,
+          updatedAt: 1,
+        });
+      const roleId = await ctx.db.insert("orgRoles", {
+        orgId: membership!.orgId,
+        name: "Support",
+        policyIds: [
+          await policy([
+            { id: "org", effect: "allow", actions: ["runs:read"] },
+          ]),
+          await policy(
+            [
+              { id: "scoped-allow", effect: "allow", actions: ["runs:write"] },
+              { id: "scoped-deny", effect: "deny", actions: ["agents:read"] },
+            ],
+            projectId,
+          ),
+          await policy(
+            [{ id: "audit", effect: "allow", actions: ["env:read"] }],
+            undefined,
+            "audit",
+          ),
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      await ctx.db.patch(membership!._id, { roleId: roleId });
+    });
 
     const owner = await signIn(t, AUTH_ID);
+    expect(owner).toEqual({ account: expect.anything() });
     expect("account" in owner && owner.account._id).toBe(accountId);
     expect(await signIn(t, "auth_member")).toEqual({
       refused:
-        "Signing in to Broods needs the owner or admin role in an organization.",
+        "You administer no organization. Sign in again and pick one, or add ?org=<slug> to the MCP URL.",
+    });
+    // A scoped allow drops out and a scoped deny holds everywhere: never wider than the role.
+    const member = await signIn(t, "auth_member", "beeblast");
+    expect("account" in member && member.account._id).toBe(accountId);
+    expect("account" in member && member.role).toEqual({
+      accountId: accountId,
+      roleId: "auth_member",
+      policy: {
+        version: 1,
+        mode: "enforce",
+        rules: [
+          { id: "org", effect: "allow", actions: ["runs:read"] },
+          { id: "scoped-deny", effect: "deny", actions: ["agents:read"] },
+        ],
+      },
     });
   });
 
@@ -366,12 +502,11 @@ describe("an AuthKit user at /mcp", () => {
     const picked = await signIn(t, AUTH_ID, "acme");
     expect("account" in picked && picked.account._id).toBe(acme);
     expect(await signIn(t, AUTH_ID, "initech")).toEqual({
-      refused:
-        "You are not an owner or admin of an organization with the slug initech.",
+      refused: "You are not a member of an organization with the slug initech.",
     });
   });
 
-  test("the sign-in page offers the orgs they administer, the dashboard's one first", async () => {
+  test("the sign-in page offers every org they belong to, the dashboard's one first", async () => {
     const t = loginTest();
     await seedOrg(t, "acme", { [AUTH_ID]: "owner" });
     await seedOrg(t, "globex", { [AUTH_ID]: "admin" });
@@ -429,6 +564,13 @@ describe("an AuthKit user at /mcp", () => {
         role: "owner",
         selected: false,
         provisioned: false,
+      },
+      {
+        slug: "initech",
+        name: "initech",
+        role: "member",
+        selected: false,
+        provisioned: true,
       },
     ]);
   });

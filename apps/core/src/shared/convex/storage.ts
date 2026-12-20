@@ -172,10 +172,13 @@ const accounts: Storage["accounts"] = {
     });
     if ("refused" in login) return login;
     const account = accountFromConvex(login.account);
+    if (!account) {
+      return { refused: "The organization has no active API account" };
+    }
 
-    return account
-      ? { account: account }
-      : { refused: "The organization has no active API account" };
+    return login.role
+      ? { account: account, role: login.role }
+      : { account: account };
   },
   create: async function (input) {
     const normalized = normalizeCreateAccountInput(input);

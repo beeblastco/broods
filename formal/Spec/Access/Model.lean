@@ -107,6 +107,10 @@ structure Credential where
   stage : Nat := 0
   userConversations : Bool := false
   runStage : Option Nat := none
+  /-- An AuthKit subject below admin in the org: `getForUser` returns its role with the row. -/
+  member : Bool := false
+  /-- A stage ticket minted for a member whose role lacks `runs:write`: it starts no run. -/
+  readOnly : Bool := false
   deriving Repr
 
 structure Request where
@@ -138,12 +142,16 @@ def resolve (c : Credential) (r : Request) : Option Auth :=
 
 /-- `mcpAuth` in harness/mcp-tasks.ts: core's own credentials except admin, else an AuthKit token.
 For `.authkit`, `valid` is a verified WorkOS subject, `active` that `accounts.getForUser(subject, org)`
-did not refuse, and `account` the row it chose from the subject's memberships (A3). -/
+did not refuse, and `account` the row it chose from the subject's memberships (A3). Below admin
+`getForUser` also returns the member's live role, so the sign-in is a role on that row. -/
 def mcpResolve (c : Credential) (r : Request) : Option Auth :=
   match resolve c { r with allowDisabled := false } with
   | some .admin => none
   | some a => some a
-  | none => if c.kind == .authkit && c.valid && c.active then some (.account c.account false) else none
+  | none =>
+    if c.kind == .authkit && c.valid && c.active then
+      some (if c.member then .role c.account else .account c.account false)
+    else none
 
 inductive Purpose where
   | run | stage | terminal | media | user | observability

@@ -19,7 +19,7 @@ export async function approveCliLogin(form: FormData): Promise<void> {
     const org = (await client.query(api.cli.auth.mcpSignInOrgs, {})).find(
       (candidate) => candidate.slug === slug,
     );
-    if (!org) throw new Error(`no admin role in ${slug}`);
+    if (!org) throw new Error(`not a member of ${slug}`);
     await client.mutation(api.cli.auth.approveLogin, {
       codeChallenge: codeChallenge,
       orgId: org.orgId,

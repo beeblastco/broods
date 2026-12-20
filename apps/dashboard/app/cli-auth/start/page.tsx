@@ -75,7 +75,7 @@ export default async function CliAuthStartPage({
   );
   if (!org) {
     return (
-      <Failure description="Signing in the CLI needs the owner or admin role in your current organization. Press Ctrl-C in the terminal, switch organizations in the dashboard, then run broods login again." />
+      <Failure description="Signing in the CLI needs membership in your current organization. Press Ctrl-C in the terminal, switch organizations in the dashboard, then run broods login again." />
     );
   }
   if (!org.provisioned) {

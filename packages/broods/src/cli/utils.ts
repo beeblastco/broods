@@ -478,7 +478,7 @@ async function pollLogin(
   }
   throw new Error(
     "Timed out waiting for the login to be approved in the browser.\n" +
-      "Run `broods login` again, open the link, and approve it while signed in as an\n" +
-      "owner or admin of an organization with an active API account.",
+      "Run `broods login` again, open the link, and approve it while signed in as a\n" +
+      "member of an organization with an active API account.",
   );
 }
