@@ -184,6 +184,8 @@ type SubagentTaskMetadata = Omit<
 interface QueuedParentMessage {
   message: IngressUserMessage;
   completion: SubagentCompletion;
+  // Who the child turn ran for: a handover resumes the parent as them.
+  startedBy: PrincipalLink[] | undefined;
 }
 
 /** Who runs a child, on which config, and where its conversation lives. */
@@ -618,6 +620,7 @@ export class SubagentCoordinator {
     taskId: string,
     message: AgentMessage,
     metadata = this.pendingMetadata.get(taskId) ?? this.detached.get(taskId),
+    asked?: { startedBy: PrincipalLink[] | undefined },
   ): Promise<AgentMessageResult> {
     const refused = (note: string): AgentMessageResult => ({
       status: "not_delivered",
@@ -637,7 +640,7 @@ export class SubagentCoordinator {
     const nonce = noteNonce(taskId, message.text);
     const send = (): Promise<SubagentResumeOutcome> =>
       this.resumeParent(
-        this.parentSession,
+        this.parentFor(asked ? asked.startedBy : this.parentSession.startedBy),
         createSubagentTaskId(this.parentSession.eventId, nonce),
         noteToParentMessage(metadata, message, nonce),
         undefined,
@@ -694,7 +697,10 @@ export class SubagentCoordinator {
 
     for (const metadata of await this.detachPending()) {
       // Queued like a result, so it rides the same write.
-      this.enqueue({ ...metadata, status: "running" });
+      this.enqueue(
+        { ...metadata, status: "running" },
+        this.parentSession.startedBy,
+      );
     }
 
     return this.drainCompletionsToParent();
@@ -731,7 +737,12 @@ export class SubagentCoordinator {
     this.pending.delete(taskId);
     this.pendingMetadata.delete(taskId);
     this.detached.set(taskId, metadata);
-    if (notify) this.enqueue({ ...metadata, status: "running" });
+    if (notify) {
+      this.enqueue(
+        { ...metadata, status: "running" },
+        this.parentSession.startedBy,
+      );
+    }
     if (!this.handled.has(metadata.eventId)) {
       await markAsyncAgentHandback(metadata.eventId, "detached");
     }
@@ -746,24 +757,24 @@ export class SubagentCoordinator {
   }
 
   // Queues one result, question or running notice for the parent's next write.
-  private enqueue(completion: SubagentCompletion): void {
+  private enqueue(
+    completion: SubagentCompletion,
+    startedBy: PrincipalLink[] | undefined,
+  ): void {
     this.outbox.push({
       message: completionToParentMessage(completion),
       completion: completion,
+      startedBy: startedBy,
     });
   }
 
   // What no pass will write resumes the parent; rows go detached first so the sweep retries.
   private async handOverToParent(): Promise<void> {
     await this.detachPending();
-    for (const { message, completion } of this.outbox.splice(0)) {
+    for (const { message, completion, startedBy } of this.outbox.splice(0)) {
       if (completion.status === "running") continue;
       await markAsyncAgentHandback(completion.eventId, "detached");
-      await this.resumeParentWith(
-        message,
-        completion,
-        this.parentSession.startedBy,
-      );
+      await this.resumeParentWith(message, completion, startedBy);
     }
   }
 
@@ -1324,6 +1335,7 @@ export class SubagentCoordinator {
                       message,
                       this.pendingMetadata.get(task.taskId) ??
                         this.detached.get(task.taskId),
+                      { startedBy: this.turnStartedBy(task) },
                     ),
                 },
               }
@@ -1645,7 +1657,7 @@ export class SubagentCoordinator {
         : undefined;
     if (visible) {
       if (live) {
-        live.enqueue(visible);
+        live.enqueue(visible, startedBy);
         live.notifyCompletion();
       } else {
         await payer.resumeParentWith(
@@ -1713,6 +1725,20 @@ export class SubagentCoordinator {
     return this.hooksPromise;
   }
 
+  // The parent's fields a resume needs, run as `startedBy` rather than the parent's live trust.
+  private parentFor(startedBy: PrincipalLink[] | undefined): SubagentParent {
+    const parent = this.parentSession;
+
+    return {
+      accountId: parent.accountId,
+      agentId: parent.agentId,
+      eventId: parent.eventId,
+      conversationKey: parent.conversationKey,
+      delivery: parent.delivery,
+      startedBy: startedBy,
+    };
+  }
+
   // Who a child turn runs for: its payer's requester, or none after a foreign message.
   private turnStartedBy(
     task: ResolvedSubagentTask,
@@ -1746,16 +1772,8 @@ export class SubagentCoordinator {
     }
     // Keyed by the turn's own row, as the sweep keys it: a later turn shares its first's taskId.
     const taskId = rowTaskId(completion.eventId) || completion.taskId;
-    const parent = this.parentSession;
     await this.resumeParent(
-      {
-        accountId: parent.accountId,
-        agentId: parent.agentId,
-        eventId: parent.eventId,
-        conversationKey: parent.conversationKey,
-        delivery: parent.delivery,
-        startedBy: startedBy,
-      },
+      this.parentFor(startedBy),
       taskId,
       completion.sensitive
         ? { ...message, sensitive: completion.sensitive }

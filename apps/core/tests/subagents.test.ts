@@ -807,21 +807,30 @@ describe("SubagentCoordinator", () => {
       agentId: "agent_research",
       conversationKey: `subagent-${taskId}`,
     });
-    coordinator["enqueue"]({
-      ...task("subagent_1"),
-      status: "completed",
-      response: "saved",
-    });
-    coordinator["enqueue"]({
-      ...task("subagent_2"),
-      status: "completed",
-      response: "unsaved",
-    });
-    coordinator["enqueue"]({
-      ...task("subagent_3"),
-      status: "failed",
-      error: "unsaved failure",
-    });
+    coordinator["enqueue"](
+      {
+        ...task("subagent_1"),
+        status: "completed",
+        response: "saved",
+      },
+      undefined,
+    );
+    coordinator["enqueue"](
+      {
+        ...task("subagent_2"),
+        status: "completed",
+        response: "unsaved",
+      },
+      undefined,
+    );
+    coordinator["enqueue"](
+      {
+        ...task("subagent_3"),
+        status: "failed",
+        error: "unsaved failure",
+      },
+      undefined,
+    );
     const running = task("subagent_4");
     coordinator["pending"].set(running.taskId, new Promise((): void => {}));
     coordinator["pendingMetadata"].set(running.taskId, running);
@@ -893,14 +902,17 @@ describe("SubagentCoordinator", () => {
       Date.now() + 60_000,
       { resumeParent: resumeParent },
     );
-    coordinator["enqueue"]({
-      taskId: "subagent_1",
-      eventId: "event_subagent_1",
-      agentId: "agent_research",
-      conversationKey: "subagent-subagent_1",
-      status: "completed",
-      response: "idle report",
-    });
+    coordinator["enqueue"](
+      {
+        taskId: "subagent_1",
+        eventId: "event_subagent_1",
+        agentId: "agent_research",
+        conversationKey: "subagent-subagent_1",
+        status: "completed",
+        response: "idle report",
+      },
+      undefined,
+    );
     const asking = {
       taskId: "subagent_2",
       eventId: "event_subagent_2",
@@ -955,11 +967,14 @@ describe("SubagentCoordinator", () => {
       Date.now() + 60_000,
       { resumeParent: resumeParent },
     );
-    coordinator["enqueue"]({
-      ...lateChild(),
-      status: "completed",
-      response: "dropped",
-    });
+    coordinator["enqueue"](
+      {
+        ...lateChild(),
+        status: "completed",
+        response: "dropped",
+      },
+      undefined,
+    );
     const unhandled: unknown[] = [];
     const onUnhandled = (error: unknown): void => {
       unhandled.push(error);
@@ -1697,7 +1712,7 @@ describe("SubagentCoordinator", () => {
     );
     // Finished, but still settling its lease, so it is still pending.
     const finished = lateChild();
-    coordinator["enqueue"]({ ...finished, status: "completed" });
+    coordinator["enqueue"]({ ...finished, status: "completed" }, undefined);
     coordinator["pending"].set(finished.taskId, new Promise((): void => {}));
     coordinator["pendingMetadata"].set(finished.taskId, finished);
 
@@ -3141,6 +3156,52 @@ describe("message-agents in the coordinator", () => {
       [undefined, owner],
     );
     expect(set).not.toHaveBeenCalled();
+  });
+
+  it("hands over a queued question and sends a note as the child turn's requester, not the parent's", async (): Promise<void> => {
+    const owner: PrincipalLink[] = [
+      { kind: "user", id: "owner", channel: "mcp" },
+    ];
+    const resumeParent = mock(
+      async (_parent: SubagentParent): Promise<SubagentResumeOutcome> =>
+        "owner",
+    );
+    const { coordinator, key } = await parentRun({
+      resumeParent: resumeParent,
+      session: { eventId: PARENT_EVENT, startedBy: owner },
+    });
+    const child = waitingChild(key);
+    coordinator["detached"].set(child.taskId, child);
+
+    // A turn someone else's message started asks; the pass ends before reading it.
+    await coordinator["completeTask"](
+      { ...child, status: "awaiting_input", question: "Which region?" },
+      {
+        ...resolvedTask(),
+        runId: "run_foreign",
+        isolatedSandbox: false,
+        lastTurn: true,
+        startedByUnknown: true,
+      },
+    );
+    await coordinator.closePasses();
+    const handedOver = resumeParent.mock.calls.length;
+    expect(handedOver).toBeGreaterThan(0);
+    expect(resumeParent.mock.calls[0]?.[0].startedBy).toBeUndefined();
+
+    const other = await parentRun({
+      resumeParent: resumeParent,
+      session: { eventId: PARENT_EVENT, startedBy: owner },
+    });
+    other.coordinator["detached"].set(child.taskId, child);
+    await other.coordinator.noteFromChild(
+      child.taskId,
+      message({ text: "a note" }),
+      undefined,
+      { startedBy: undefined },
+    );
+    expect(resumeParent).toHaveBeenCalledTimes(handedOver + 1);
+    expect(resumeParent.mock.calls[handedOver]?.[0].startedBy).toBeUndefined();
   });
 
   it("resumes the parent with a later turn's result under that turn's own row", async (): Promise<void> => {
