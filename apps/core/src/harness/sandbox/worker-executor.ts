@@ -189,6 +189,9 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
         ...(plane.projectId !== undefined
           ? { projectId: plane.projectId }
           : {}),
+        ...(plane.sandboxConfigId !== undefined
+          ? { sandboxConfigId: plane.sandboxConfigId }
+          : {}),
         ...(metadata?.agentId !== undefined
           ? { agentId: metadata.agentId }
           : {}),

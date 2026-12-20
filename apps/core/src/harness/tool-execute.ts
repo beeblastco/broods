@@ -9,7 +9,7 @@ export type ToolExecute = NonNullable<ToolSet[string]["execute"]>;
 
 export interface ToolExecuteHooks {
   before?: (input: unknown) => Promise<unknown>;
-  after?: (output: unknown) => Promise<unknown>;
+  after?: (output: unknown, input: unknown) => Promise<unknown>;
 }
 
 function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
@@ -27,48 +27,63 @@ function isStreamingExecute(execute: ToolExecute): boolean {
 // Only awaited onToolExecutionStart callbacks can reorder calls, so `reserve` before those.
 export function serializeToolCalls(
   tools: ToolSet,
-  name: string,
+  target: string | ReadonlySet<string>,
 ): {
   tools: ToolSet;
   reserve: (toolCall: { toolName: string; toolCallId: string }) => void;
 } {
-  const tool = tools[name];
-  if (typeof tool?.execute !== "function" || isStreamingExecute(tool.execute)) {
-    return { tools: tools, reserve: (): void => {} };
-  }
-  const call = tool.execute;
+  const names =
+    typeof target === "string"
+      ? new Set<string>([target])
+      : new Set<string>(target);
   const turns = new Map<string, ReturnType<typeof takeTurn>>();
   let last: Promise<void> = Promise.resolve();
+  let wrappedAny = false;
+  const wrapped: ToolSet = { ...tools };
+
+  for (const name of names) {
+    const tool = tools[name];
+    if (
+      typeof tool?.execute !== "function" ||
+      isStreamingExecute(tool.execute)
+    ) {
+      continue;
+    }
+    wrappedAny = true;
+    const call = tool.execute;
+    wrapped[name] = {
+      ...tool,
+      execute: async (...args: Parameters<ToolExecute>): Promise<unknown> => {
+        const [, { toolCallId, abortSignal }] = args;
+        const turn = turns.get(toolCallId) ?? takeTurn(toolCallId);
+        turns.delete(toolCallId);
+        const stopped = Promise.withResolvers<void>();
+        const stop = (): void => stopped.resolve();
+        abortSignal?.addEventListener("abort", stop, { once: true });
+        try {
+          if (!abortSignal?.aborted) {
+            await Promise.race([turn.after, stopped.promise]);
+          }
+          abortSignal?.throwIfAborted();
+
+          return await call(...args);
+        } finally {
+          abortSignal?.removeEventListener("abort", stop);
+          // A dropped call still frees the next only after the one before it.
+          void turn.after.then(turn.done);
+        }
+      },
+    } as ToolSet[string];
+  }
+
+  if (!wrappedAny) {
+    return { tools: tools, reserve: (): void => {} };
+  }
 
   return {
-    tools: {
-      ...tools,
-      [name]: {
-        ...tool,
-        execute: async (...args: Parameters<ToolExecute>): Promise<unknown> => {
-          const [, { toolCallId, abortSignal }] = args;
-          const turn = turns.get(toolCallId) ?? takeTurn(toolCallId);
-          turns.delete(toolCallId);
-          const stopped = Promise.withResolvers<void>();
-          const stop = (): void => stopped.resolve();
-          abortSignal?.addEventListener("abort", stop, { once: true });
-          try {
-            if (!abortSignal?.aborted) {
-              await Promise.race([turn.after, stopped.promise]);
-            }
-            abortSignal?.throwIfAborted();
-
-            return await call(...args);
-          } finally {
-            abortSignal?.removeEventListener("abort", stop);
-            // A dropped call still frees the next only after the one before it.
-            void turn.after.then(turn.done);
-          }
-        },
-      } as ToolSet[string],
-    },
+    tools: wrapped,
     reserve: (toolCall: { toolName: string; toolCallId: string }): void => {
-      if (toolCall.toolName === name) takeTurn(toolCall.toolCallId);
+      if (names.has(toolCall.toolName)) takeTurn(toolCall.toolCallId);
     },
   };
 
@@ -106,7 +121,8 @@ export function wrapToolExecute(
       ...tool,
       execute: isStreamingExecute(originalExecute)
         ? async function* (input: unknown, options: unknown) {
-            const result = call(await runBefore(before, input), options);
+            const args = await runBefore(before, input);
+            const result = call(args, options);
             let last: unknown;
             if (isAsyncIterable(result)) {
               for await (const output of result) {
@@ -116,14 +132,14 @@ export function wrapToolExecute(
             } else {
               last = await result;
             }
-            const settled = await runAfter(after, last);
+            const settled = await runAfter(after, last, args);
             if (settled !== last || !isAsyncIterable(result)) yield settled;
           }
-        : async (input: unknown, options: unknown) =>
-            await runAfter(
-              after,
-              await call(await runBefore(before, input), options),
-            ),
+        : async (input: unknown, options: unknown) => {
+            const args = await runBefore(before, input);
+
+            return runAfter(after, await call(args, options), args);
+          },
     } as ToolSet[string];
   }
 
@@ -146,8 +162,9 @@ export function wrapToolsWithOwnerFence(
 async function runAfter(
   after: ToolExecuteHooks["after"],
   output: unknown,
+  input: unknown,
 ): Promise<unknown> {
-  return after ? await after(output) : output;
+  return after ? await after(output, input) : output;
 }
 
 async function runBefore(

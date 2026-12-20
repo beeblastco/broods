@@ -52,7 +52,7 @@ export function Who({
           href={`${navHref(projectId, "", stage)}${stage ? "&" : "?"}node=${actor.agentId}`}
           prefetch={false}
           onClick={(event) => event.stopPropagation()}
-          className="cursor-pointer text-foreground underline-offset-3 hover:underline"
+          className="cursor-pointer text-foreground underline-offset-2 hover:underline"
         >
           {actor.name}
         </Link>
@@ -107,7 +107,7 @@ function ActorAvatar({ actor }: { actor: Actor }): React.JSX.Element {
   return (
     <Avatar size="xs" data-private="">
       {actor.avatarUrl && <AvatarImage src={actor.avatarUrl} alt="" />}
-      <AvatarFallback className="text-3xs font-medium">
+      <AvatarFallback className="text-xs font-medium">
         {initials(actor.name)}
       </AvatarFallback>
     </Avatar>

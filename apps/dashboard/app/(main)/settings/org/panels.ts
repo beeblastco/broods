@@ -1,6 +1,7 @@
 // Org tab chunks, loaded lazily by the page and preloaded by the sidebar on hover.
 import { chunk } from "@/app/lib/chunk";
 import type { AllowanceUsage } from "@/app/(main)/[projectId]/dashboard/components/AllowanceUsage";
+import type { BillingPanel } from "@/app/(main)/[projectId]/dashboard/components/BillingPanel";
 import type { ORG_TABS } from "@/app/lib/navigation";
 import type { ApiAccessPanel } from "./components/ApiAccessPanel";
 import type { MembersPanel } from "./components/MembersPanel";
@@ -13,6 +14,12 @@ import type { SsoPanel } from "./components/SsoPanel";
 export const loadAllowanceUsage = chunk((): Promise<typeof AllowanceUsage> =>
   import("@/app/(main)/[projectId]/dashboard/components/AllowanceUsage").then(
     (mod) => mod.AllowanceUsage,
+  ),
+);
+
+export const loadBillingPanel = chunk((): Promise<typeof BillingPanel> =>
+  import("@/app/(main)/[projectId]/dashboard/components/BillingPanel").then(
+    (mod) => mod.BillingPanel,
   ),
 );
 
@@ -50,6 +57,7 @@ export const ORG_PANELS: Partial<
   Record<(typeof ORG_TABS)[number]["id"], () => Promise<unknown>>
 > = {
   usage: loadAllowanceUsage,
+  billing: loadBillingPanel,
   members: loadMembersPanel,
   roles: loadRolesPanel,
   policies: loadOrgPoliciesPanel,

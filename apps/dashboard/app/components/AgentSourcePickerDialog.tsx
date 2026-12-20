@@ -23,7 +23,7 @@ export function AgentSourcePickerDialog({
       <DialogContent className="sm:max-w-xs p-1 gap-0">
         <DialogHeader className="px-3 pt-3 pb-1">
           <DialogTitle>Add agent</DialogTitle>
-          <DialogDescription className="text-xs">
+          <DialogDescription className="text-sm">
             Select where the config should come from
           </DialogDescription>
         </DialogHeader>

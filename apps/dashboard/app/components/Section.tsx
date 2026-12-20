@@ -23,7 +23,7 @@ export function Section({
           {title && (
             <h2
               className={cn(
-                "text-sm font-semibold",
+                "text-base font-semibold",
                 danger ? "text-destructive" : "text-foreground",
               )}
             >
@@ -32,7 +32,7 @@ export function Section({
           )}
           {description && (
             <p
-              className={cn("text-xs text-muted-foreground", title && "mt-0.5")}
+              className={cn("text-sm text-muted-foreground", title && "mt-0.5")}
             >
               {description}
             </p>

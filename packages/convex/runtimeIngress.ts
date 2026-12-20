@@ -29,7 +29,11 @@ import {
   systemModelMessageValidator,
 } from "./schema";
 import { sha256Hex } from "./model/accountSecrets";
-import { accountIdFromKey, requireActiveAccount } from "./model/activeAccount";
+import {
+  accountIdFromKey,
+  requireActiveAccount,
+  requireActiveKeyAccount,
+} from "./model/activeAccount";
 import {
   findHarnessEntry,
   HARNESS_ENTRY_BATCH_BYTES,
@@ -94,6 +98,8 @@ const admissionResultValidator = v.object({
   status: v.optional(ingressStatusValidator),
   ownerGeneration: v.optional(v.number()),
   sequence: v.optional(v.number()),
+  // False on a brand-new conversation with no stored history, so core skips listConversationEvents.
+  hasHistory: v.optional(v.boolean()),
   // Queued work promoted off an expired owner; the caller must schedule it.
   recovered: v.optional(appliedEnvelopeValidator),
 });
@@ -190,11 +196,74 @@ export const accept = internalMutation({
       throw new Error("Ingress size must not be negative");
     const now = Date.now();
     const identity = await canonicalIdentity(args);
-    const priorAdmission = await checkDuplicateAdmission(ctx, args, identity);
+    const [priorAdmission, existingCoordinator] = await Promise.all([
+      checkDuplicateAdmission(ctx, args, identity),
+      getCoordinator(ctx, args.conversationKey),
+    ]);
     if (priorAdmission) {
       return priorAdmission;
     }
-    const prepared = await prepareAdmissionCoordinator(ctx, args, now);
+    // Fast path for a brand-new conversation: insert coordinator once with owner fields set.
+    if (!existingCoordinator && !args.activeOwnerOnly) {
+      const sequence = 1;
+      const ownerGeneration = 1;
+      const appliedMode =
+        args.requestedMode === "steer" ? "followup" : args.requestedMode;
+      const baseEnvelope = buildAdmissionEnvelope(
+        args,
+        identity,
+        sequence,
+        now,
+      );
+      const [firstHistory] = await Promise.all([
+        ctx.db
+          .query("runtimeConversationEvents")
+          .withIndex("by_conversationKey_and_cursor", (q) =>
+            q.eq("conversationKey", args.conversationKey),
+          )
+          .first(),
+        ctx.db.insert("runtimeIngressEnvelopes", {
+          ...baseEnvelope,
+          appliedMode: appliedMode,
+          appliedToEventId: args.eventId,
+          ownerGeneration: ownerGeneration,
+          status: "processing",
+        }),
+        ctx.db.insert("runtimeConversationCoordinators", {
+          accountId: args.accountId,
+          agentId: args.agentId,
+          conversationKey: args.conversationKey,
+          ...(args.channelTarget !== undefined
+            ? { channelTarget: args.channelTarget }
+            : {}),
+          nextSequence: sequence + 1,
+          ownerGeneration: ownerGeneration,
+          ownerEventId: args.eventId,
+          ownerTaskId: args.ownerTaskId,
+          leaseExpiresAt: now + args.leaseTtlMs,
+          queuedCount: 0,
+          queuedBytes: 0,
+          updatedAt: now,
+        }),
+      ]);
+
+      return {
+        outcome: "owner" as const,
+        eventId: args.eventId,
+        runId: args.runId,
+        status: "processing" as const,
+        ownerGeneration: ownerGeneration,
+        sequence: sequence,
+        hasHistory: firstHistory !== null,
+      };
+    }
+
+    const prepared = await prepareAdmissionCoordinator(
+      ctx,
+      args,
+      now,
+      existingCoordinator,
+    );
     let coordinator = prepared.coordinator;
     const queue = prepared.queue;
     // Before recovery: a late control must not take the owner slot recovery hands to queued work.
@@ -268,22 +337,32 @@ export const accept = internalMutation({
     const ownerGeneration = coordinator.ownerGeneration + 1;
     const appliedMode =
       args.requestedMode === "steer" ? "followup" : args.requestedMode;
-    await ctx.db.insert("runtimeIngressEnvelopes", {
-      ...baseEnvelope,
-      appliedMode: appliedMode,
-      appliedToEventId: args.eventId,
-      ownerGeneration: ownerGeneration,
-      status: "processing",
-    });
-    await ctx.db.patch(coordinator._id, {
-      nextSequence: sequence + 1,
-      ownerGeneration: ownerGeneration,
-      ownerEventId: args.eventId,
-      ownerTaskId: args.ownerTaskId,
-      stopRequestedGeneration: undefined,
-      leaseExpiresAt: now + args.leaseTtlMs,
-      updatedAt: now,
-    });
+    const [firstHistory] = await Promise.all([
+      sequence === 1
+        ? ctx.db
+            .query("runtimeConversationEvents")
+            .withIndex("by_conversationKey_and_cursor", (q) =>
+              q.eq("conversationKey", args.conversationKey),
+            )
+            .first()
+        : Promise.resolve(true),
+      ctx.db.insert("runtimeIngressEnvelopes", {
+        ...baseEnvelope,
+        appliedMode: appliedMode,
+        appliedToEventId: args.eventId,
+        ownerGeneration: ownerGeneration,
+        status: "processing",
+      }),
+      ctx.db.patch(coordinator._id, {
+        nextSequence: sequence + 1,
+        ownerGeneration: ownerGeneration,
+        ownerEventId: args.eventId,
+        ownerTaskId: args.ownerTaskId,
+        stopRequestedGeneration: undefined,
+        leaseExpiresAt: now + args.leaseTtlMs,
+        updatedAt: now,
+      }),
+    ]);
 
     return {
       outcome: "owner" as const,
@@ -292,6 +371,7 @@ export const accept = internalMutation({
       status: "processing" as const,
       ownerGeneration: ownerGeneration,
       sequence: sequence,
+      hasHistory: firstHistory !== null,
     };
   },
 });
@@ -351,6 +431,46 @@ export const appendConversationEvent = internalMutation({
     await insertOwnedEvents(ctx, coordinator, args.events);
 
     return null;
+  },
+});
+
+export const appendIdleCompactionEvent = internalMutation({
+  args: {
+    conversationKey: v.string(),
+    expectedOwnerGeneration: v.optional(v.number()),
+    expectedLastCursor: v.string(),
+    events: conversationEventsValidator,
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args): Promise<boolean> => {
+    const coordinator = await getCoordinator(ctx, args.conversationKey);
+    if (
+      coordinator?.ownerEventId !== undefined ||
+      (coordinator?.queuedCount ?? 0) > 0 ||
+      (args.expectedOwnerGeneration !== undefined &&
+        coordinator?.ownerGeneration !== args.expectedOwnerGeneration)
+    ) {
+      return false;
+    }
+    const latest = await ctx.db
+      .query("runtimeConversationEvents")
+      .withIndex("by_conversationKey_and_cursor", (q) =>
+        q.eq("conversationKey", args.conversationKey),
+      )
+      .order("desc")
+      .first();
+    if (!latest || latest.cursor !== args.expectedLastCursor) {
+      return false;
+    }
+    const [summary] = args.events;
+    if (!summary || args.events.length !== 1) return false;
+    const accountId = await requireActiveKeyAccount(ctx, args.conversationKey);
+    // Keep later context visible even if its append reaches storage after the summary.
+    await insertConversationEvents(ctx, accountId, args.conversationKey, [
+      { ...summary, cursor: `${latest.cursor}#idle` },
+    ]);
+
+    return true;
   },
 });
 
@@ -555,6 +675,72 @@ export const getStatus = internalQuery({
     if (!row) return null;
 
     return ingressStatusResult(row);
+  },
+});
+
+export const getStatusWithResult = internalQuery({
+  args: {
+    accountId: v.id("accounts"),
+    runId: v.string(),
+  },
+  returns: v.union(
+    v.object({
+      ingress: ingressStatusResultValidator,
+      asyncResult: v.union(
+        v.object({
+          eventId: v.string(),
+          conversationKey: v.string(),
+          status: v.union(
+            v.literal("processing"),
+            v.literal("awaiting_approval"),
+            v.literal("awaiting_input"),
+            v.literal("completed"),
+            v.literal("failed"),
+          ),
+          response: v.optional(v.any()),
+          approvals: v.optional(v.array(v.any())),
+          questions: v.optional(v.array(v.any())),
+          error: v.optional(v.string()),
+          createdAt: v.string(),
+          updatedAt: v.string(),
+        }),
+        v.null(),
+      ),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query("runtimeIngressEnvelopes")
+      .withIndex("by_accountId_and_runId", (q) =>
+        q.eq("accountId", args.accountId).eq("runId", args.runId),
+      )
+      .unique();
+    if (!row) return null;
+    const asyncRow = await asyncAgentResultRow(ctx, row.eventId);
+
+    return {
+      ingress: ingressStatusResult(row),
+      asyncResult: asyncRow
+        ? {
+            eventId: asyncRow.eventId,
+            conversationKey: asyncRow.conversationKey,
+            status: asyncRow.status,
+            ...(asyncRow.response !== undefined
+              ? { response: asyncRow.response }
+              : {}),
+            ...(asyncRow.approvals !== undefined
+              ? { approvals: asyncRow.approvals }
+              : {}),
+            ...(asyncRow.questions !== undefined
+              ? { questions: asyncRow.questions }
+              : {}),
+            ...(asyncRow.error !== undefined ? { error: asyncRow.error } : {}),
+            createdAt: asyncRow.createdAt,
+            updatedAt: asyncRow.updatedAt,
+          }
+        : null,
+    };
   },
 });
 
@@ -1822,13 +2008,16 @@ async function prepareAdmissionCoordinator(
     channelTarget?: Infer<typeof channelTargetValidator>;
   },
   now: number,
+  existingCoordinator?: Doc<"runtimeConversationCoordinators"> | null,
 ): Promise<{
   coordinator: Doc<"runtimeConversationCoordinators">;
   queue: { queuedCount: number; queuedBytes: number };
   rows: Doc<"runtimeIngressEnvelopes">[];
 }> {
   let coordinator =
-    (await getCoordinator(ctx, args.conversationKey)) ??
+    (existingCoordinator !== undefined
+      ? existingCoordinator
+      : await getCoordinator(ctx, args.conversationKey)) ??
     (await createCoordinator(ctx, {
       accountId: args.accountId,
       agentId: args.agentId,

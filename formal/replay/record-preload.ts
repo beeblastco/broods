@@ -122,7 +122,7 @@ type CallSite = Nested | "awaited" | "awaited-late";
 type Outcome =
   | { returned: string }
   | { threw: string; sync: boolean }
-  | { pending: true };
+  | { pending: true; awaited: boolean };
 
 interface LateCall {
   of: Frame;
@@ -791,7 +791,7 @@ function record(
     fn: label,
     to: to,
     args: encodeText(args),
-    outcome: { pending: true },
+    outcome: { pending: true, awaited: awaited },
     start: frame.clock,
     settle: undefined,
     nested: site === "awaited" || site === "awaited-late" ? false : site,
@@ -1232,7 +1232,7 @@ function outcomeText(outcome: Outcome): string {
   if ("threw" in outcome)
     return `{"threw":${outcome.threw},"sync":${String(outcome.sync)}}`;
 
-  return '{"pending":true}';
+  return JSON.stringify(outcome);
 }
 
 function windowsField(effect: Effect): string {

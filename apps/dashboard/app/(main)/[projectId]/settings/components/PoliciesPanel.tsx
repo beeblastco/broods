@@ -4,7 +4,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -14,6 +13,7 @@ import { EmptyState } from "@/app/components/EmptyState";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -34,7 +34,7 @@ import type { SortKey } from "@/app/lib/tableState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
 type Policy = Doc<"agentPolicies">;
@@ -118,19 +118,17 @@ export function PoliciesPanel({
   }
 
   if (policies === undefined && stageId) {
-    return <p className="text-xs text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   const total = policies?.length ?? 0;
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-sm font-semibold">Policies</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Reusable runtime authorization policies for agents.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Policies"
+        description="Reusable runtime authorization policies for agents."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -165,12 +163,15 @@ export function PoliciesPanel({
           </DataTableHeader>
           <DataTableBody>
             {list.shown.map((policy) => (
-              <DataTableRow key={policy._id}>
+              <DataTableRow
+                key={policy._id}
+                onClick={canWrite ? () => setEditing(policy) : undefined}
+              >
                 <DataTableCell className="font-medium">
                   <span className="inline-flex items-center gap-1.5">
                     {policy.name}
                     {policy.managedBy === "cli" && (
-                      <span className="rounded border border-border px-1 text-3xs text-muted-foreground">
+                      <span className="rounded border border-border px-1 text-xs text-muted-foreground">
                         CLI
                       </span>
                     )}
@@ -188,30 +189,20 @@ export function PoliciesPanel({
                 </DataTableCell>
                 <DataTableCell align="right">
                   {canWrite && (
-                    <>
-                      <IconTooltip label={`Edit ${policy.name}`}>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          tone="muted"
-                          className="cursor-pointer"
-                          onClick={() => setEditing(policy)}
-                        >
-                          <Pencil className="size-3.5" />
-                        </Button>
-                      </IconTooltip>
-                      <IconTooltip label={`Delete ${policy.name}`}>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          tone="muted-destructive"
-                          className="cursor-pointer"
-                          onClick={() => setDeletingPolicy(policy)}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      </IconTooltip>
-                    </>
+                    <IconTooltip label={`Delete ${policy.name}`}>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        tone="muted-destructive"
+                        className="cursor-pointer"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setDeletingPolicy(policy);
+                        }}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </IconTooltip>
                   )}
                 </DataTableCell>
               </DataTableRow>
@@ -228,14 +219,13 @@ export function PoliciesPanel({
                   ? "No policies yet."
                   : "No policies match the search."
               }
+              detail={
+                total === 0 &&
+                "A policy names what an agent may do. Attach it in the agent's Policies tab."
+              }
             />
           )
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={total}
-          noun={["policy", "policies"]}
-        />
       </div>
 
       {editing && stageId && (
@@ -331,66 +321,75 @@ function PolicyDialog({
             Rules this stage&apos;s agents run under, as a JSON document.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="policy-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="policy-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Policy name"
-            />
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void savePolicy();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="policy-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="policy-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Policy name"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="policy-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="policy-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Description"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="policy-document" variant="muted">
+                Document
+              </Label>
+              <Textarea
+                id="policy-document"
+                variant="code"
+                value={documentText}
+                onChange={(event) => setDocumentText(event.target.value)}
+                className="max-h-96 min-h-64"
+              />
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
           </div>
-          <div className="grid gap-1">
-            <Label htmlFor="policy-description" variant="muted">
-              Description
-            </Label>
-            <Input
-              id="policy-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Description"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="policy-document" variant="muted">
-              Document
-            </Label>
-            <Textarea
-              id="policy-document"
-              variant="code"
-              value={documentText}
-              onChange={(event) => setDocumentText(event.target.value)}
-              className="max-h-96 min-h-64"
-            />
-          </div>
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={busy}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            disabled={busy || !name.trim()}
-            onClick={savePolicy}
-          >
-            {busy ? "Saving…" : policy ? "Save" : "Create"}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={busy}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              disabled={busy || !name.trim()}
+              type="submit"
+            >
+              {busy ? "Saving…" : policy ? "Save" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

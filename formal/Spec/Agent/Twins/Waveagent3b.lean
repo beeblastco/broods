@@ -942,7 +942,9 @@ def recordOutcome (call : Json) : Prog Json := do
   let eventId := field task "eventId"
   if (setItems (thisField call "recorded")).contains eventId then return undef
   let settlement ← Prog.effect "outcomeSettlement" [outcome]
-  let asyncResult := Json.mkObj [("eventIds", arr [eventId]), ("outcome", outcome)]
+  let sensitive := Twin.field childSession "holdsSensitiveContent"
+  let stored := if truthy sensitive then setKey outcome "sensitive" sensitive else outcome
+  let asyncResult := Json.mkObj [("eventIds", arr [eventId]), ("outcome", stored)]
   let settled ← Prog.attempt "childSession .settleIngress"
     [field settlement "status",
      setKey (withoutKeys settlement ["status"]) "asyncResult" asyncResult]
@@ -955,7 +957,7 @@ def recordOutcome (call : Json) : Prog Json := do
     else []
   if !wasSettled then
     let _ ← Prog.effect "recordAsyncAgentResult"
-      [eventId, outcome,
+      [eventId, stored,
        if ids.isEmpty then Json.mkObj [] else Json.mkObj [("toolResultIds", arr ids)]]
   let _ ← Prog.effect "this.notifyCompletion"
   return undef
@@ -1026,6 +1028,9 @@ def completeRun (call : Json) : Prog Json := do
   let finish := Twin.callArg call 2
   let completed := isStr (field finish "status") "completed"
   let message := field finish "message"
+  let sensitive := Twin.field childSession "holdsSensitiveContent"
+  if truthy sensitive then
+    let _ ← Prog.effect "this.parentSession.markSensitive" [sensitive]
   if !completed then
     let line := s!"I messaged my parent and am waiting for the reply (exchange {text (field message "exchangeId")}): {text (field message "text")}"
     let saved ← Prog.attempt "childSession .persistModelMessages"
@@ -1041,7 +1046,8 @@ def completeRun (call : Json) : Prog Json := do
   let _ ← Prog.effect "this.recordOutcome" [childSession, task, if completed then finish else waiting]
   let _ ← Prog.attempt "childSession.releaseConversationLease"
   let metadata ← Prog.effect "taskMetadata" [task]
-  let extra : List (String × Json) :=
+  let mark : List (String × Json) := if truthy sensitive then [("sensitive", sensitive)] else []
+  let extra : List (String × Json) := mark ++
     if completed then [("status", field finish "status"), ("response", field finish "response")]
     else
       [("status", toJson "awaiting_input"),
@@ -1233,8 +1239,10 @@ def resumeParentWith (call : Json) : Prog Json := do
     let _ ← Prog.attempt "this.parentSession .claimMessageTurn" [toJson (40 : Nat)]
   let rowId ← Prog.effect "rowTaskId" [field completion "eventId"]
   let taskId := if truthy rowId then rowId else field completion "taskId"
+  let mark := field completion "sensitive"
+  let sent := if truthy mark then setKey message "sensitive" mark else message
   let _ ← Prog.attempt "this.resumeParent"
-    [parentSession call, taskId, message, field completion "eventId"]
+    [parentSession call, taskId, sent, field completion "eventId"]
   if question then
     let _ ← Prog.effect "this.wakeChild" [completion]
   return undef

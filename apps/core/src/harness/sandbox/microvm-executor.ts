@@ -204,14 +204,26 @@ class MicrovmGoneError extends SandboxGoneError {}
 // The proxy never took the request, so it never ran: the one failure safe to retry elsewhere.
 class MicrovmNotReadyError extends Error {}
 
+const defaultMicrovmClients = new Map<string, LambdaMicrovms>();
+
+function defaultMicrovmClient(): LambdaMicrovms {
+  const region = process.env.AWS_REGION ?? "";
+  let client = defaultMicrovmClients.get(region);
+  if (!client) {
+    client = new LambdaMicrovms({
+      region: region.length > 0 ? region : undefined,
+    });
+    defaultMicrovmClients.set(region, client);
+  }
+
+  return client;
+}
+
 export class MicrovmSandboxExecutor implements SandboxExecutor {
   readonly #config: SandboxExecutorConfig;
   readonly #client: LambdaMicrovms;
 
-  constructor(
-    config: SandboxExecutorConfig,
-    client = new LambdaMicrovms({ region: process.env.AWS_REGION }),
-  ) {
+  constructor(config: SandboxExecutorConfig, client = defaultMicrovmClient()) {
     this.#config = config;
     this.#client = client;
   }
@@ -1696,18 +1708,18 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
 
 export async function microvmShellConnection(
   microvmId: string,
-  client = new LambdaMicrovms({ region: process.env.AWS_REGION }),
+  client = defaultMicrovmClient(),
 ): Promise<{ url: string; authorization: string }> {
-  const info = await client.send(
-    new GetMicrovmCommand({ microvmIdentifier: microvmId }),
-  );
+  const [info, result] = await Promise.all([
+    client.send(new GetMicrovmCommand({ microvmIdentifier: microvmId })),
+    client.send(
+      new CreateMicrovmShellAuthTokenCommand({
+        microvmIdentifier: microvmId,
+        expirationInMinutes: SHELL_TOKEN_TTL_MINUTES,
+      }),
+    ),
+  ]);
   if (!info.endpoint) throw new Error(`MicroVM ${microvmId} has no endpoint`);
-  const result = await client.send(
-    new CreateMicrovmShellAuthTokenCommand({
-      microvmIdentifier: microvmId,
-      expirationInMinutes: SHELL_TOKEN_TTL_MINUTES,
-    }),
-  );
   const token = result.authToken?.[MICROVM_SHELL_AUTH_HEADER];
   if (!token)
     throw new Error(

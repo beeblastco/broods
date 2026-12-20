@@ -11,7 +11,6 @@ import type { McpRecord } from "../../shared/domain/mcp.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logInfo, logWarn } from "../../shared/log.ts";
 import {
-  COMPUTER_ACTIONS,
   MACHINE_CLOSE,
   MACHINE_MAX_FRAME_BYTES,
   MACHINE_WEBSOCKET_PATH,
@@ -51,6 +50,25 @@ import {
 
 const COMPUTER_REPLY_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
+const LEGACY_COMPUTER_ACTIONS: readonly string[] = [
+  "cursor_position",
+  "double_click",
+  "hold_key",
+  "key",
+  "left_click",
+  "left_click_drag",
+  "left_mouse_down",
+  "left_mouse_up",
+  "middle_click",
+  "mouse_move",
+  "right_click",
+  "screenshot",
+  "scroll",
+  "triple_click",
+  "type",
+  "wait",
+  "zoom",
+];
 const MACHINE_PROOF_WINDOW_MS = 60_000;
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
@@ -79,6 +97,8 @@ type MachineRequest =
 interface MachineConnection {
   computer: boolean;
   computerActions: ReadonlySet<string>;
+  computerUnavailable?: string;
+  display?: { width: number; height: number };
   hostname?: string;
   instance?: string;
   mcp: ReadonlySet<string>;
@@ -329,14 +349,14 @@ export async function runMachineComputerAction(
 ): Promise<MachineComputerResultFrame> {
   const connection = connectedMachine(config);
   if (!connection.computer) {
-    throw new ClientError(
-      `computer use is off on machine sandbox "${connection.name}". On that computer, turn on "Let agents control the screen" in the Broods menu, or restart a terminal session with \`broods machine ${connection.name} --computer\`.`,
-      "conflict",
-    );
+    throw new ClientError(computerOffMessage(connection), "conflict");
   }
-  if (!connection.computerActions.has(input.action)) {
+  const missing = requiredComputerActions(input).find(
+    (action): boolean => !connection.computerActions.has(action),
+  );
+  if (missing) {
     throw new ClientError(
-      `the broods CLI on machine sandbox "${connection.name}" is too old for ${input.action}. On that computer, update it with \`npm install -g broods\`, then restart it: \`broods machine start\`, or stop it in its terminal and rerun \`broods machine ${connection.name} --computer\`.`,
+      `the broods CLI on machine sandbox "${connection.name}" is too old for ${missing}. On that computer, update it with \`npm install -g broods\`, then restart it: \`broods machine start\`, or stop it in its terminal and rerun \`broods machine ${connection.name} --computer\`.`,
       "conflict",
     );
   }
@@ -345,10 +365,14 @@ export async function runMachineComputerAction(
     type: "computer",
     id: crypto.randomUUID(),
   };
+  const stepDuration = (input.actions ?? []).reduce(
+    (total, step): number => total + (step.duration ?? 0),
+    0,
+  );
   const reply = await sendFrame(
     connection,
     frame,
-    COMPUTER_REPLY_MS + (input.duration ?? 0) * 1000,
+    COMPUTER_REPLY_MS + ((input.duration ?? 0) + stepDuration) * 1000,
   );
   if (reply.type !== "computer-result") {
     throw new Error(
@@ -585,11 +609,14 @@ async function claimSandbox(
   };
   connections.set(key, {
     computer: hello.computer === true,
-    // A CLI that lists no actions predates open_application and drops it unanswered.
+    // A CLI that lists no actions predates open_application and newer actions.
     computerActions: new Set<string>(
-      hello.computerActions ??
-        COMPUTER_ACTIONS.filter((action) => action !== "open_application"),
+      hello.computerActions ?? LEGACY_COMPUTER_ACTIONS,
     ),
+    ...(hello.computerUnavailable
+      ? { computerUnavailable: hello.computerUnavailable }
+      : {}),
+    ...(hello.display ? { display: hello.display } : {}),
     ...(hello.hostname ? { hostname: hello.hostname } : {}),
     ...(hello.instance ? { instance: hello.instance } : {}),
     mcp: new Set(hello.mcp),
@@ -659,6 +686,49 @@ export function isMachineConnected(config: SandboxExecutorConfig): boolean {
     plane?.sandboxConfigId &&
     connections.has(registryKey(plane.accountId, plane.sandboxConfigId)),
   );
+}
+
+export function machineDisplay(
+  config: SandboxExecutorConfig,
+): { width: number; height: number } | undefined {
+  const plane = config.controlPlane;
+
+  return plane?.sandboxConfigId
+    ? connections.get(registryKey(plane.accountId, plane.sandboxConfigId))
+        ?.display
+    : undefined;
+}
+
+export function machineSupportsAction(
+  config: SandboxExecutorConfig,
+  action: string,
+): boolean {
+  const plane = config.controlPlane;
+
+  return Boolean(
+    plane?.sandboxConfigId &&
+    connections
+      .get(registryKey(plane.accountId, plane.sandboxConfigId))
+      ?.computerActions.has(action),
+  );
+}
+
+function computerOffMessage(connection: MachineConnection): string {
+  if (connection.computerUnavailable) {
+    return `computer use is unavailable on machine sandbox "${connection.name}": ${connection.computerUnavailable}`;
+  }
+  if (connection.socket.data.machine) {
+    return `computer use is off on machine sandbox "${connection.name}". On that computer, turn on "Screen control" in the Broods menu.`;
+  }
+
+  return `computer use is off on machine sandbox "${connection.name}". On that computer, stop it and rerun \`broods machine ${connection.name} --computer\`.`;
+}
+
+function requiredComputerActions(input: ComputerInput): string[] {
+  return [
+    input.action,
+    ...(input.actions?.map((step): string => step.action) ?? []),
+  ];
 }
 
 function connectedMachine(config: SandboxExecutorConfig): MachineConnection {

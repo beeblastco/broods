@@ -22,7 +22,7 @@ import {
 import { api } from "@broods/convex/_generated/api";
 import { useAction } from "convex/react";
 import { FolderOpen, GitBranch, RotateCcw, Sparkles } from "lucide-react";
-import type { SkillSource } from "@/app/components/SourcePickerDialog";
+import type { SkillSource } from "@/app/lib/serviceCode";
 import { useId, useMemo, useState } from "react";
 import { toErrorMessage } from "@/app/lib/errors";
 import { isValidSkillName } from "@broods/convex/model/skillRules";
@@ -113,7 +113,7 @@ export function SkillDetailsTab({
       <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
         <div className="flex flex-col gap-1">
           <SectionHeader>How do you want to add this skill?</SectionHeader>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Choose a source for this skill node.
           </p>
         </div>
@@ -149,7 +149,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>File upload</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -158,10 +158,10 @@ export function SkillDetailsTab({
             </button>
           </div>
           <div className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-4 text-center">
-            <p className="text-xs font-medium text-foreground/80">
+            <p className="text-sm font-medium text-foreground/80">
               Upload skill files in the Files tab
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground">
               Switch to the{" "}
               <span className="font-medium text-foreground/60">Files</span> tab
               to upload your skill bundle. Add a{" "}
@@ -172,7 +172,7 @@ export function SkillDetailsTab({
           {path && (
             <>
               <SectionHeader>Skill path</SectionHeader>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 Set after publishing. Format:{" "}
                 <code className="rounded bg-muted px-1">
                   accountId/skill-name
@@ -200,7 +200,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>Import from GitHub</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -211,7 +211,7 @@ export function SkillDetailsTab({
 
           {path && (
             <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
-              <code className="flex-1 text-xs text-foreground">{path}</code>
+              <code className="flex-1 text-sm text-foreground">{path}</code>
             </div>
           )}
 
@@ -224,7 +224,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>Quick create</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -235,7 +235,7 @@ export function SkillDetailsTab({
 
           {path && (
             <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
-              <code className="flex-1 text-xs text-foreground">{path}</code>
+              <code className="flex-1 text-sm text-foreground">{path}</code>
             </div>
           )}
 
@@ -249,7 +249,7 @@ export function SkillDetailsTab({
       <Separator />
 
       {disabled && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Wire this skill to an agent to configure it.
         </p>
       )}
@@ -264,7 +264,7 @@ export function SkillDetailsTab({
           onCheckedChange={setActive}
         />
         {!disabled && !path && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Set the skill path above before enabling.
           </p>
         )}
@@ -315,7 +315,7 @@ function GithubForm({
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <SectionHeader>GitHub URL</SectionHeader>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Format:{" "}
           <code className="rounded bg-muted px-1">
             https://github.com/&#123;owner&#125;/&#123;repo&#125;/tree/&#123;ref&#125;/&#123;path&#125;
@@ -331,7 +331,7 @@ function GithubForm({
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Account key</SectionHeader>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Your account key (starts with{" "}
           <code className="rounded bg-muted px-1">bask_</code>). Saved in
           session only.
@@ -349,7 +349,7 @@ function GithubForm({
       {status.type === "error" && (
         <p
           role="alert"
-          className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
+          className="rounded-md bg-destructive/10 px-2 py-1.5 text-sm text-destructive"
         >
           {status.message}
         </p>
@@ -427,7 +427,7 @@ function JsonForm({
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Skill name</SectionHeader>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Lowercase letters, numbers, and hyphens. Max 64 characters.
         </p>
         <Input
@@ -443,12 +443,12 @@ function JsonForm({
           aria-describedby={nameInvalid ? nameErrorId : undefined}
         />
         {nameInvalid && (
-          <p id={nameErrorId} className="text-xs text-destructive">
+          <p id={nameErrorId} className="text-sm text-destructive">
             Max 64 characters, without the words claude or anthropic.
           </p>
         )}
         {isUpdate && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Name cannot be changed after creation. Use &ldquo;Change&rdquo; to
             start over.
           </p>
@@ -467,20 +467,20 @@ function JsonForm({
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Instructions (SKILL.md)</SectionHeader>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Markdown content that tells the agent how to apply this skill.
         </p>
         <Textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
-          placeholder="# My Skill&#10;&#10;When the user asks about X, you should..."
+          placeholder="# My Skill&#10;&#10;When the user asks about X, you should…"
           className="min-h-25 resize-y font-mono"
         />
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Account key</SectionHeader>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Your account key. Saved in session only.
         </p>
         <SecretInput
@@ -496,14 +496,14 @@ function JsonForm({
       {status.type === "error" && (
         <p
           role="alert"
-          className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
+          className="rounded-md bg-destructive/10 px-2 py-1.5 text-sm text-destructive"
         >
           {status.message}
         </p>
       )}
 
       {status.type === "success" && status.message && (
-        <p className="rounded-md bg-success/10 px-2 py-1.5 text-xs text-success">
+        <p className="rounded-md bg-success/10 px-2 py-1.5 text-sm text-success">
           {status.message}
         </p>
       )}
@@ -544,9 +544,9 @@ function SourceCard({
     >
       <div className="flex items-center gap-2">
         <span className="text-muted-foreground">{icon}</span>
-        <span className="text-xs font-medium text-foreground">{title}</span>
+        <span className="text-sm font-medium text-foreground">{title}</span>
       </div>
-      <p className="text-xs text-muted-foreground">{description}</p>
+      <p className="text-sm text-muted-foreground">{description}</p>
     </button>
   );
 }

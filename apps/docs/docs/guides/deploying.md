@@ -67,7 +67,9 @@ broods env sync                               # push every referenced env("NAME"
 
 ## The runtime key
 
-Each stage has one runtime key, `bsk_...`, that your app uses to run agents. `broods dev` and `broods deploy` write it to `.env.local` as `BROODS_API_KEY`. `broods deploy --rotate-key` mints a new one and invalidates the old one.
+Each stage has a default runtime key, `bsk_...`, that your app uses to run agents. `broods dev` and `broods deploy` write it to `.env.local` as `BROODS_API_KEY`. `broods deploy --rotate-key` replaces only the default key.
+
+For separate clients, open **Runtime key** in the dashboard and choose **New key**. Give each client a name and copy the key when it appears. You can revoke a named key without interrupting other clients. If you lose a named key, create a replacement and revoke the old one.
 
 The key only reaches agents in its own stage that set `publicAccess: true`. It cannot read logs or change config. See [Security](security.md).
 

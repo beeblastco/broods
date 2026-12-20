@@ -13,7 +13,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 `bun run check` runs types, then `bun run lint`: oxlint with the root `.oxlintrc.json`, which loads [`@shadcn/lint`](https://github.com/shadcn-ui/lint) for this app. CI runs it in `ci.yaml` (app-surfaces) and `build-dashboard.yaml`. Every `shadcn/*` rule is an error, and each finding names the variant, size, or token to use instead.
 
 - Colors come from tokens in `app/globals.css`, never the Tailwind palette. `success`, `warning`, `info`, `destructive`, `folder`, `run-*` and `canvas-edge`, `canvas-grid`, `canvas-bg` switch between light and dark; `stage-*`, the other `canvas-*`, `usage-*`, `code-*`, `terminal-*` and `brand-*` read the same in both. A new color is a new `--color-*` token.
-- Text below `text-xs` is `text-2xs` (11px) or `text-3xs` (10px). No arbitrary values: add a theme token instead.
+- `text-xs` (12px) is the smallest text. Canvas cards (`components/node`, drop preview, mount labels) keep the old scale, `text-xs` titles over `text-2xs` (11px) and `text-3xs` (10px): their box sizes are fixed by the saved layout. No arbitrary values: add a theme token instead.
 - `style` carries only CSS custom properties that a class reads: `style={{ "--bar-width": `${pct}%` }}` with `w-(--bar-width)`. `global.d.ts` types them.
 - Components own color, spacing and shape; use their props. Button `tone` (`muted`, `muted-destructive`, `destructive`); Button `variant="nav"` with `data-active` for header switchers; SidebarMenuButton and SidebarMenuSubButton `isActive` (sub button `variant="destructive"` for a Danger zone tab) for sidebar sections and tabs; `variant="muted"` on Label, DropdownMenuLabel and ContextMenuLabel; Textarea `variant="code"`; DropdownMenuItem `data-active` for the current item.
 - What a page may still set on a component (the `no-restyle` contracts): layout everywhere; typography on text components (Button, Input, Label, Badge, dialog and menu labels, select parts); `gap` on dialog and sheet titles; `pl` on Input for a leading icon; spacing on DialogContent, DialogHeader and TabsList; color and shape on Skeleton; anything on unstyled primitives (Collapsible parts, triggers, close buttons, ResizablePanel, TabsContent).
@@ -25,17 +25,15 @@ Every text picks a role. The `ui` primitives already carry theirs (Input, Textar
 
 | Role           | Classes                               | Where                                                                                            |
 | -------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Heading        | `text-sm font-semibold`               | page, panel, dialog and auth titles                                                              |
-| Nav            | `text-sm`                             | sidebar, header switchers (Button `variant="nav"`), menus                                        |
-| Content        | `text-xs`                             | body, inputs, table cells, key hints                                                             |
-| Content strong | `text-xs font-medium`                 | labels, buttons, segmented tabs, row titles; table headers and group labels muted, sentence case |
-| Helper         | `text-xs text-muted-foreground`       | descriptions, field errors, success notes                                                        |
-| Meta           | `text-2xs`                            | canvas node status, timestamps, counts, sizes, file paths                                        |
-| Micro          | `text-3xs`                            | badges                                                                                           |
+| Heading        | `text-base font-semibold`             | page, panel, dialog and auth titles                                                              |
+| Content        | `text-sm`                             | body, inputs, table cells, key hints, sidebar, header switchers, menus                           |
+| Content strong | `text-sm font-medium`                 | labels, buttons, segmented tabs, row titles; table headers and group labels muted, sentence case |
+| Helper         | `text-sm text-muted-foreground`       | descriptions, field errors, success notes                                                        |
+| Meta           | `text-xs`                             | canvas node status, timestamps, counts, sizes, file paths, badges                                |
 | Display        | `text-2xl font-semibold tabular-nums` | stat numbers                                                                                     |
-| Code           | `font-mono text-xs`                   | ids, commands, schemas                                                                           |
+| Code           | `font-mono` (`text-mono`, 13px)       | ids, commands, schemas, terminals; `font-mono` alone already sets the size                       |
 
-Exceptions: Reading `text-sm` for the Test tab and Copilot dock chat and the file preview's rendered Markdown; inputs are `text-base` below `md` so mobile browsers do not zoom (never force `text-xs` on an Input or Textarea); the CLI device code (`text-2xl tracking-widest`).
+Body is 14px and nothing is below 12px: people read this all day on laptop screens. Exceptions: inputs are `text-base` below `md` so mobile browsers do not zoom (never force a size on an Input or Textarea); the CLI device code (`text-2xl tracking-widest`).
 
 # Taste
 

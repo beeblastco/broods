@@ -130,7 +130,7 @@ test("an owner on Hobby sees their plan next to what Pro raises, and no develope
     "2 included",
   ]);
   await expect(
-    page.getByText(/^Resets .+\. Just you in this org\.$/),
+    page.getByText(/^Resets .+\. Just you in this organization\.$/),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Upgrade to Pro", exact: true }),
@@ -167,7 +167,7 @@ test("creating an org needs Pro, and Upgrade opens the Hobby org's Billing", asy
 }) => {
   await openBilling(page, readProjectId());
   await page.getByRole("button", { name: adminOrg.name }).click();
-  await page.getByRole("menuitem", { name: "Create organization" }).click();
+  await page.getByRole("menuitem", { name: "New organization" }).click();
   const dialog = page.getByRole("dialog", { name: "New organization" });
   await dialog.getByLabel("Name").fill("Side Project");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
@@ -179,13 +179,15 @@ test("creating an org needs Pro, and Upgrade opens the Hobby org's Billing", asy
     ),
   ).toBeVisible();
   await expect(
-    dialog.getByText("You can still join an org when its owner invites you."),
+    dialog.getByText(
+      "You can still join an organization when its owner invites you.",
+    ),
   ).toBeVisible();
   await expect(
     dialog.getByRole("button", { name: "Create", exact: true }),
   ).toBeDisabled();
   await dialog.getByRole("button", { name: "Upgrade to Pro" }).click();
-  await page.waitForURL(/\/dashboard\?tab=billing/);
+  await page.waitForURL(/\/settings\/org\?tab=billing$/);
   await expect(page.getByRole("heading", { name: "Your plan" })).toBeVisible();
   run(STACK_ADMIN, "org/orgs:setActive", { orgId: adminOrg._id });
 });
@@ -226,7 +228,7 @@ test("a Pro owner shares 2 developer seats across their orgs, and adds one once 
   ).toBeVisible();
 
   await expect(
-    page.getByText("2 of 2 developer seats used across your orgs"),
+    page.getByText("2 of 2 developer seats used across your organizations"),
   ).toBeVisible();
   await expect(page.getByText(/2 included with Pro\.$/)).toBeVisible();
   const seats = sectionNamed(page, "Developer seats");
@@ -247,7 +249,7 @@ test("a Pro owner shares 2 developer seats across their orgs, and adds one once 
   const confirm = page.getByRole("dialog", { name: "Add a developer seat" });
   await expect(
     confirm.getByText(
-      "Add 1 seat for €20/month, to use in any of your orgs. You are charged now for the rest of this period.",
+      "Add 1 seat for €20/month, to use in any of your organizations. You are charged now for the rest of this period.",
     ),
   ).toBeVisible();
   await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -274,7 +276,7 @@ test("an extra seat shows on the seat count and the monthly bill", async ({
   try {
     await openBilling(page, readProjectId());
     await expect(
-      page.getByText("2 of 3 developer seats used across your orgs"),
+      page.getByText("2 of 3 developer seats used across your organizations"),
     ).toBeVisible();
     await expect(
       page.getByText(/2 included with Pro and 1 extra\.$/),
@@ -350,6 +352,22 @@ test("Account settings lists every org you own on your plan", async ({
     ).toBeVisible();
   }
   await expect(billing.getByText(OWNER.org, { exact: true })).toHaveCount(0);
+
+  // The lab has no project, so its billing must not need one.
+  try {
+    await billing
+      .getByText(LAB, { exact: true })
+      .locator("..")
+      .getByRole("button", { name: "Billing", exact: true })
+      .click();
+    await page.waitForURL(/\/settings\/org\?tab=billing$/);
+    await expect(page.getByRole("button", { name: LAB })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Your plan" }),
+    ).toBeVisible();
+  } finally {
+    run(STACK_ADMIN, "org/orgs:setActive", { orgId: adminOrg._id });
+  }
 });
 
 test("an admin of someone else's org sees its plan and their own seat, never a pay button", async ({
@@ -363,7 +381,7 @@ test("an admin of someone else's org sees its plan and their own seat, never a p
     ).toBeVisible();
     await expect(
       page.getByText(
-        `This org runs on ${OWNER.name}'s Hobby plan. You are not charged.`,
+        `This organization runs on ${OWNER.name}'s Hobby plan. You are not charged.`,
       ),
     ).toBeVisible();
     await expect(page.getByText("Hobby plan", { exact: true })).toBeVisible();
@@ -392,7 +410,7 @@ test("an admin of someone else's org sees its plan and their own seat, never a p
     await openBilling(page, acmeProjectId);
     await expect(
       page.getByText(
-        `This org runs on ${OWNER.name}'s Pro plan. You are not charged.`,
+        `This organization runs on ${OWNER.name}'s Pro plan. You are not charged.`,
       ),
     ).toBeVisible();
     await expect(page.getByText("Active", { exact: true })).toHaveCount(0);

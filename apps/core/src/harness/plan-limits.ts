@@ -13,18 +13,21 @@ import { positiveIntegerEnv } from "../shared/env.ts";
 import { errorResponse } from "../shared/http.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import { waitUntil } from "../shared/in-flight.ts";
+import { getObservabilityContext } from "../shared/otel.ts";
 import { logWarn } from "../shared/log.ts";
 import {
   getStorage,
-  type Storage,
+  type MeterUsage,
+  type SourcedUsage,
   type UsageSource,
+  type UsageTrace,
 } from "../shared/storage.ts";
 
 const WINDOW_MS = 60_000;
 // Usage landing inside this TTL can take an account a little past its budget, never far.
 const BUDGET_TTL_MS = 30_000;
-// One write per account and source every few seconds: a Convex write costs the same CPU
-// whatever it adds, and parallel writes on one account collide on its usage rows.
+// One write per account every few seconds: a Convex write costs the same CPU whatever it
+// adds, and parallel writes on one account collide on its usage rows.
 const USAGE_FLUSH_MS = 5_000;
 const RUNNING_CAP_TTL_MS = 60_000;
 
@@ -53,13 +56,6 @@ interface CachedBudget {
   expiresAt: number;
 }
 
-type MeterUsage = Parameters<Storage["budgets"]["record"]>[1];
-
-interface PendingUsage {
-  usage: MeterUsage;
-  source: UsageSource | undefined;
-}
-
 interface ScheduledFlush {
   timer: ReturnType<typeof setTimeout>;
   settle: (flush: Promise<void>) => void;
@@ -69,7 +65,8 @@ interface ScheduledFlush {
 const windows = new Map<string, AccountWindow>();
 const budgets = new Map<string, CachedBudget>();
 // Per account, then per source.
-const pendingUsage = new Map<string, Map<string, PendingUsage>>();
+const pendingTraceCounts = new Map<string, number>();
+const pendingUsage = new Map<string, Map<string, SourcedUsage>>();
 let scheduledFlush: ScheduledFlush | null = null;
 let runningCap: { cap: number | null; expiresAt: number } | undefined;
 // Each account's last queued write: its next one waits for it, other accounts do not.
@@ -204,32 +201,71 @@ export async function flushUsage(): Promise<void> {
   scheduledFlush = null;
   if (due) clearTimeout(due.timer);
   const written = Promise.all(
-    [...pendingUsage.keys()].map(queueAccountWrite),
+    [...pendingUsage.keys()].map((id) => queueAccountWrite(id)),
   ).then((): void => {});
   due?.settle(written);
   await written;
+}
+
+export function usageTrace(accountId: string): UsageTrace | undefined {
+  const context = getObservabilityContext();
+  if (
+    context?.accountId !== accountId ||
+    !context.endpointId ||
+    !context.traceId
+  )
+    return undefined;
+
+  return { traceId: context.traceId, endpointId: context.endpointId };
 }
 
 export function recordUsage(
   accountId: string,
   usage: MeterUsage,
   source?: UsageSource,
+  contributors?: UsageTrace[],
 ): void {
+  const current =
+    contributors === undefined ? usageTrace(accountId) : undefined;
+  const traces = contributors ?? (current ? [current] : []);
+  const contribution =
+    source && traces.length ? { traces: traces, usage: usage } : undefined;
   const sources =
-    pendingUsage.get(accountId) ?? new Map<string, PendingUsage>();
+    pendingUsage.get(accountId) ?? new Map<string, SourcedUsage>();
   pendingUsage.set(accountId, sources);
   const key = JSON.stringify([
     source?.projectId,
     source?.agentId,
     source?.workspaceId,
+    source?.mcpServerId,
+    source?.sandboxConfigId,
   ]);
   const pending = sources.get(key);
   if (pending) {
+    if (pending.source && contribution)
+      (pending.source.contributions ??= []).push(contribution);
     for (const field of Object.keys(usage) as (keyof MeterUsage)[]) {
       pending.usage[field] = (pending.usage[field] ?? 0) + (usage[field] ?? 0);
     }
   } else {
-    sources.set(key, { usage: { ...usage }, source: source });
+    sources.set(key, {
+      usage: { ...usage },
+      ...(source
+        ? {
+            source: contribution
+              ? { ...source, contributions: [contribution] }
+              : source,
+          }
+        : {}),
+    });
+  }
+  if (contribution) {
+    const count = (pendingTraceCounts.get(accountId) ?? 0) + traces.length;
+    pendingTraceCounts.set(accountId, count);
+    if (count >= 200) {
+      waitUntil(queueAccountWrite(accountId, true));
+      pendingUsage.set(accountId, new Map());
+    }
   }
   if (scheduledFlush) return;
   const flushed = Promise.withResolvers<void>();
@@ -244,6 +280,7 @@ export function resetPlanLimitsForTests(): void {
   windows.clear();
   budgets.clear();
   pendingUsage.clear();
+  pendingTraceCounts.clear();
   if (scheduledFlush) {
     clearTimeout(scheduledFlush.timer);
     scheduledFlush.settle(Promise.resolve());
@@ -333,20 +370,29 @@ function currentWindow(
   return fresh;
 }
 
-// One account's sources share its usage rows in Convex, so its writes go one after another. A
-// write takes what is waiting when its turn comes, so a slow Convex gets bigger writes, not more.
-function queueAccountWrite(accountId: string): Promise<void> {
+// One account's sources share its usage rows in Convex, so they go in one write and its writes
+// go one after another. A write takes what is waiting when its turn comes, so a slow Convex
+// gets bigger writes, not more.
+function takeUsage(accountId: string): SourcedUsage[] {
+  const entries = Array.from(pendingUsage.get(accountId)?.values() ?? []);
+  pendingUsage.delete(accountId);
+  pendingTraceCounts.delete(accountId);
+
+  return entries;
+}
+
+function queueAccountWrite(accountId: string, snapshot = false): Promise<void> {
+  const batch = snapshot ? takeUsage(accountId) : undefined;
   const written = (accountWrites.get(accountId) ?? Promise.resolve())
     .then(async (): Promise<void> => {
-      const sources = pendingUsage.get(accountId);
-      pendingUsage.delete(accountId);
-      for (const pending of sources?.values() ?? []) {
-        await getStorage().budgets.record(
-          accountId,
-          pending.usage,
-          pending.source,
-        );
-      }
+      const [first, ...others] = batch ?? takeUsage(accountId);
+      if (!first) return;
+      await getStorage().budgets.record(
+        accountId,
+        first.usage,
+        first.source,
+        others,
+      );
     })
     .catch((err: unknown): void => {
       logWarn("Usage flush failed", {

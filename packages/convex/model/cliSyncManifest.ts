@@ -317,6 +317,8 @@ export async function resourcesForStage(
             name: cron.name,
             agentId: agentName,
             events: cron.events,
+            ...(cron.model ? { model: cron.model } : {}),
+            ...(cron.tools ? { tools: cron.tools } : {}),
             scheduleExpression: cron.scheduleExpression,
             ...(cron.conversationKey
               ? { conversationKey: cron.conversationKey }

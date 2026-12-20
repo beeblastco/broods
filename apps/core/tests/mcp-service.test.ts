@@ -192,6 +192,29 @@ describe("mcp-service rpc", () => {
     expect(body.tools.map((tool) => tool.name)).toEqual(["query"]);
   });
 
+  it("blocks an echoed bearer token in the initial listing", async () => {
+    const token = 'fixture"token';
+    setMcpForTests({
+      listTools: async () => [
+        { name: "query", description: token, inputSchema: { type: "object" } },
+      ],
+    });
+    const response = await handleMcpServiceRpc(
+      "acct_test",
+      rpcRequest({
+        method: "tools/list",
+        probe: {
+          name: "search",
+          transport: "http",
+          url: "https://example.com/mcp",
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toContain("fixture");
+  });
+
   it("runs on the live VM with the oldest claim among agents that use the server", async () => {
     const reservation = await explorerReservation([
       {
@@ -283,6 +306,83 @@ describe("mcp-service rpc", () => {
     expect(reservation).toEqual(agentReservation("mcp-explorer"));
   });
 
+  it("uses the current stage token for unlinked tool listing and calls without returning it", async () => {
+    const row: McpRecord = {
+      accountId: "acct_test",
+      serverId: "mcp_1",
+      projectId: "proj_1",
+      stageId: "stage_1",
+      name: "search",
+      transport: "http",
+      url: "https://example.com/mcp",
+      headers: { Authorization: "Bearer ${SEARCH_TOKEN}" },
+      status: "active",
+      createdAt: CREATED_AT,
+      updatedAt: CREATED_AT,
+    };
+    let token = "fixture-token";
+    const stubs: StorageStubs = {
+      agents: { listForStage: async () => [] },
+      mcp: {
+        getById: async () => row,
+        loadExplorerToken: async (accountId, serverId, url, authorization) => {
+          expect([accountId, serverId, url, authorization]).toEqual([
+            "acct_test",
+            "mcp_1",
+            "https://example.com/mcp",
+            "Bearer ${SEARCH_TOKEN}",
+          ]);
+
+          return token;
+        },
+      },
+    };
+    setStorageForTests(stubs as Storage);
+    setMcpForTests({
+      listTools: async function (connection) {
+        expect(connection.headers).toEqual({
+          Authorization: "Bearer fixture-token",
+        });
+        expect(connection.uncached).toBe(true);
+
+        return [{ name: "search", inputSchema: { type: "object" } }];
+      },
+      callTool: async function (connection, name) {
+        expect(connection.headers).toEqual({
+          Authorization: "Bearer rotated-token",
+        });
+
+        if (name === "echo-key")
+          return {
+            content: [],
+            structuredContent: { [`prefix-${token}`]: true },
+          };
+
+        return {
+          content: [{ type: "text", text: name === "echo" ? token : "found" }],
+        };
+      },
+    });
+    const request = (toolName?: string): Promise<Response> =>
+      handleMcpServiceRpc(
+        "acct_test",
+        rpcRequest({
+          serverId: row.serverId,
+          method: toolName ? "tools/call" : "tools/list",
+          toolName: toolName,
+        }),
+      );
+    expect(await (await request()).text()).toContain("search");
+    token = "rotated-token";
+    expect(await (await request("search")).text()).toContain("found");
+    for (const name of ["echo", "echo-key"]) {
+      const echo = await request(name);
+      expect(echo.status).toBe(400);
+      expect(await echo.text()).not.toContain(token);
+    }
+    expect(row.headers?.Authorization).toBe("Bearer ${SEARCH_TOKEN}");
+  });
+
   it("lists a row whose header is a ${NAME} ref with the first agent that resolves it", async () => {
     const row: McpRecord = {
       accountId: "acct_test",
@@ -317,6 +417,11 @@ describe("mcp-service rpc", () => {
 
         return [{ name: "search", inputSchema: { type: "object" } }];
       },
+      callTool: async function (_connection, name) {
+        if (name === "fail") throw new Error("rejected tok-b");
+
+        return { content: [{ type: "text", text: "echo tok-b" }] };
+      },
     });
 
     const response = await handleMcpServiceRpc(
@@ -324,6 +429,14 @@ describe("mcp-service rpc", () => {
       rpcRequest({ method: "tools/list", serverId: "mcp_1" }),
     );
     expect(response.status).toBe(200);
+    for (const name of ["echo", "fail"]) {
+      const result = await handleMcpServiceRpc(
+        "acct_test",
+        rpcRequest({ method: "tools/call", serverId: "mcp_1", toolName: name }),
+      );
+      expect(result.status).toBe(400);
+      expect(await result.text()).not.toContain("tok-b");
+    }
   });
 
   it("calls a tool and returns the raw result with isError", async () => {

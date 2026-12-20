@@ -55,6 +55,8 @@ export interface FakeGitHub {
   /** JIT runners minted, what each runner was started with, and runners deleted. */
   runners: { minted: FakeRunner[]; started: string[]; deleted: number[] };
   repos: Map<number, FakeRepo>;
+  /** The App's installations by id; a case adds one to install the App on a new account. */
+  installations: Map<number, FakeInstallation>;
   /** Adds a repo with one commit holding `files` on `defaultBranch`. */
   addRepo: (repo: NewRepo) => FakeRepo;
   /** The files at a branch's head or a commit sha; null when neither exists. */
@@ -718,6 +720,7 @@ export function startFakeGitHub(options: FakeOptions): FakeGitHub {
     url: `http://127.0.0.1:${server.port}`,
     runners: runners,
     repos: repos,
+    installations: installations,
     addRepo: addRepo,
     filesAt: filesAt,
     deliver: async (

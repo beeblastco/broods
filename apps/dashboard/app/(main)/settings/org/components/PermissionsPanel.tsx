@@ -14,6 +14,7 @@ import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -93,11 +94,15 @@ export function PermissionsPanel(): React.JSX.Element {
   useShortcut("table.create", () => canChange && setCreating(true));
 
   if (permissions === undefined) {
-    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="Permissions"
+        description="Actions a policy rule can allow or deny."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}
@@ -223,7 +228,7 @@ function PermissionPanel({
     <DetailPanel title={permission.name} onClose={onClose}>
       <DetailRows rows={facts} />
       {custom === null && (
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-2 text-sm text-muted-foreground">
           A built-in permission is part of the action vocabulary and cannot
           change.
         </p>
@@ -273,83 +278,95 @@ function NewPermissionDialog({
             A permission names one thing an agent or member may do.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="perm-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="perm-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="tool.stripe.refund"
-              className="font-mono"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="perm-resource" variant="muted">
-              Resource
-            </Label>
-            <Select
-              items={RESOURCES.map((value) => ({ value: value, label: value }))}
-              value={resource}
-              onValueChange={(value) => value !== null && setResource(value)}
-            >
-              <SelectTrigger
-                id="perm-resource"
-                className="w-full cursor-pointer"
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="perm-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="perm-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="tool.stripe.refund"
+                className="font-mono"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="perm-resource" variant="muted">
+                Resource
+              </Label>
+              <Select
+                items={RESOURCES.map((value) => ({
+                  value: value,
+                  label: value,
+                }))}
+                value={resource}
+                onValueChange={(value) => value !== null && setResource(value)}
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {RESOURCES.map((value) => (
-                  <SelectItem
-                    key={value}
-                    value={value}
-                    className="cursor-pointer"
-                  >
-                    {value}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+                <SelectTrigger
+                  id="perm-resource"
+                  className="w-full cursor-pointer"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {RESOURCES.map((value) => (
+                    <SelectItem
+                      key={value}
+                      value={value}
+                      className="cursor-pointer"
+                    >
+                      {value}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="perm-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="perm-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Let an agent call the refund tool"
+              />
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
           </div>
-          <div className="grid gap-1">
-            <Label htmlFor="perm-description" variant="muted">
-              Description
-            </Label>
-            <Input
-              id="perm-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Let an agent call the refund tool"
-            />
-          </div>
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            onClick={submit}
-            disabled={pending || !name.trim()}
-          >
-            {pending ? "Creating…" : "Create"}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              type="submit"
+              disabled={pending || !name.trim()}
+            >
+              {pending ? "Creating…" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

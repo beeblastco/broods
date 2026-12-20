@@ -20,6 +20,7 @@ describe("stage source rows whose file is gone", () => {
     const revision = await t.mutation(internal.stageSources.recordSync, {
       stageId: stageId,
       manifestHash: "m",
+      uploaded: true,
       source: {
         hash: "new",
         storageId: storageId,

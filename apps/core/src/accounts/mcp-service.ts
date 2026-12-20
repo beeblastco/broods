@@ -15,7 +15,11 @@ import { sandboxReservationKey } from "../harness/sandbox/utils.ts";
 import { agentOwnWorkspace } from "../harness/tools/filesystem-utils.ts";
 import { isToolEnabled } from "../harness/tools/index.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
-import type { McpRecord } from "../shared/domain/mcp.ts";
+import { extractBearerToken } from "../shared/auth.ts";
+import {
+  authorizationHeaderName,
+  type McpRecord,
+} from "../shared/domain/mcp.ts";
 import type { SandboxConfigRecord } from "../shared/domain/sandbox-config.ts";
 import {
   errorResponse,
@@ -70,10 +74,31 @@ export async function handleMcpServiceRpc(
       return errorResponse(404, "MCP server not found");
     }
     const agents = await connectedAgents(accountId, record);
-    connection = {
-      ...agentConnection(record, agents),
-      sandbox: await explorerSandboxTarget(accountId, record, agents),
-    };
+    const authorization = record.headers?.Authorization;
+    if (
+      agents.length === 0 &&
+      record.transport === "http" &&
+      record.url &&
+      authorization?.startsWith("Bearer ${")
+    ) {
+      const explorerToken = await getStorage().mcp.loadExplorerToken(
+        accountId,
+        record.serverId,
+        record.url,
+        authorization,
+      );
+      if (!explorerToken)
+        return errorResponse(400, "Check the server URL and stage token.");
+      connection = {
+        ...mcpConnection(record, { Authorization: `Bearer ${explorerToken}` }),
+        uncached: true,
+      };
+    } else {
+      connection = {
+        ...agentConnection(record, agents),
+        sandbox: await explorerSandboxTarget(accountId, record, agents),
+      };
+    }
   } else {
     const probe = parseProbe(body.probe);
     if (typeof probe === "string") return errorResponse(400, probe);
@@ -176,6 +201,10 @@ async function callerServerCall<T>(
   call: () => Promise<T>,
   respond: (value: T) => Response,
 ): Promise<Response> {
+  const header = authorizationHeaderName(connection.headers);
+  const explorerToken = header
+    ? extractBearerToken(connection.headers[header])
+    : null;
   let value: T;
   try {
     value = await call();
@@ -184,13 +213,31 @@ async function callerServerCall<T>(
     if (isTimeout(err)) {
       return errorResponse(504, `MCP server ${record.name} timed out`);
     }
+    if (explorerToken)
+      return errorResponse(400, "MCP request failed. Check the URL and token.");
     if (record.transport !== "http" || record.connected === true) throw err;
     throw new ClientError(
       `MCP server ${record.name} failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
+  if (explorerToken && echoesToken(value, explorerToken)) {
+    return errorResponse(400, "The server returned its token in the response.");
+  }
+
   return respond(value);
+}
+
+function echoesToken(value: unknown, token: string): boolean {
+  if (typeof value === "string") return value.includes(token);
+  if (!value || typeof value !== "object") return false;
+
+  if (Array.isArray(value))
+    return value.some((item) => echoesToken(item, token));
+
+  return Object.entries(value).some(
+    ([key, item]) => key.includes(token) || echoesToken(item, token),
+  );
 }
 
 async function connectedAgents(

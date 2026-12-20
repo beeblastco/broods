@@ -1,4 +1,4 @@
-import type { DiffEntry } from "../sync.ts";
+import type { CliHandChanges, CliStageDeploy, DiffEntry } from "../sync.ts";
 
 const RESET = "\x1b[0m";
 const DIM = "\x1b[2m";
@@ -124,6 +124,96 @@ export function formatError(
   options: FormatOptions = {},
 ): string {
   return `${paint("✖", RED, shouldUseColor(options))} ${message}`;
+}
+
+const DEPLOY_FROM: Record<CliStageDeploy["origin"], string> = {
+  apply: "Apply",
+  cli: "laptop",
+  github: "CI",
+};
+
+/** What `broods deploys` prints: one line per deploy, then what it changed or why it failed. */
+export function formatDeploys(
+  deploys: readonly CliStageDeploy[],
+  now: number,
+): string {
+  const rows = deploys.map((deploy): string[] => [
+    `#${deploy.number}`,
+    deploy.status,
+    formatAgo(now - deploy.createdAt),
+    deploy.by,
+    DEPLOY_FROM[deploy.origin],
+    deploy.commitSha
+      ? `${deploy.commitSha.slice(0, 7)}${deploy.dirty ? "+" : ""}`
+      : "-",
+    deploy.title ?? "",
+  ]);
+  const widths = [0, 1, 2, 3, 4, 5].map((column): number =>
+    Math.max(...rows.map((row): number => row[column]!.length)),
+  );
+
+  return deploys
+    .flatMap((deploy, index): string[] => [
+      rows[index]!.map((cell, column): string =>
+        cell.padEnd(widths[column] ?? 0),
+      )
+        .join("  ")
+        .trimEnd(),
+      ...(deploy.error ? [`    ${deploy.error.split("\n")[0]}`] : []),
+      ...deploy.changes.map(
+        (entry): string =>
+          `    ${entry.change} ${entry.kind} ${entry.name}${entry.fields?.length ? ` (${entry.fields.join(", ")})` : ""}`,
+      ),
+    ])
+    .join("\n");
+}
+
+/** The refusal `deploy` prints; `declared` holds the `kind:name` of everything the code defines. */
+export function formatHandChanges(
+  target: string,
+  hand: CliHandChanges,
+  declared: ReadonlySet<string>,
+  now: number,
+): string {
+  const rows = hand.changes.map((entry): string[] => [
+    entry.change,
+    entry.kind,
+    entry.name,
+    `${entry.by}, ${formatAgo(now - entry.at)}`,
+    !declared.has(`${entry.kind}:${entry.name}`)
+      ? ""
+      : entry.change === "removed"
+        ? "code owns this: deploy creates it again"
+        : "code owns this: deploy puts the code's version back",
+  ]);
+  const widths = [0, 1, 2, 3].map((column): number =>
+    Math.max(...rows.map((row): number => row[column]!.length)),
+  );
+  const since =
+    hand.syncedAt === null ? "" : ` (${formatAgo(now - hand.syncedAt)})`;
+
+  const unchecked =
+    hand.unchecked === "old"
+      ? "The last deploy is older than the account keeps its audit records, so older changes are not listed."
+      : hand.unchecked === "busy"
+        ? "The account changed too much since the last deploy to read every change."
+        : null;
+
+  return [
+    rows.length > 0
+      ? `Deploy stopped: ${target} was changed by hand since the last deploy${since}.`
+      : `Deploy stopped: ${target} could not be checked for changes made by hand since the last deploy${since}.`,
+    "",
+    ...rows.map((row): string =>
+      `  ${row.map((cell, column): string => cell.padEnd(widths[column] ?? 0)).join("   ")}`.trimEnd(),
+    ),
+    ...(rows.length > 0 && unchecked ? [""] : []),
+    ...(unchecked ? [`  ${unchecked}`] : []),
+    "",
+    "Nothing was deployed.",
+    "  To keep a change to something code owns, copy it into broods/ first.",
+    "  To go ahead, run the same command again with --overwrite.",
+  ].join("\n");
 }
 
 export function formatNext(
@@ -257,6 +347,17 @@ function formatDiffMarker(
   if (operation === "update") return `[${paint("*", CYAN, color)}]`;
 
   return `[${paint("-", RED, color)}]`;
+}
+
+function formatAgo(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+
+  return days === 1 ? "yesterday" : `${days} days ago`;
 }
 
 export function formatDuration(ms: number): string {

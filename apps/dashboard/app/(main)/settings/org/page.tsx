@@ -11,6 +11,7 @@ import { OrgGeneralPanel } from "./components/OrgGeneralPanel";
 import {
   loadAllowanceUsage,
   loadApiAccessPanel,
+  loadBillingPanel,
   loadMembersPanel,
   loadOrgDangerPanel,
   loadOrgPoliciesPanel,
@@ -21,14 +22,15 @@ import {
 } from "./panels";
 
 function ColumnLoading(): React.JSX.Element {
-  return <p className="text-xs text-muted-foreground">Loading…</p>;
+  return <p className="text-sm text-muted-foreground">Loading…</p>;
 }
 
 function FlushLoading(): React.JSX.Element {
-  return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+  return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
 }
 
 const AllowanceUsage = lazyComponent(loadAllowanceUsage, ColumnLoading);
+const BillingPanel = lazyComponent(loadBillingPanel, ColumnLoading);
 const MembersPanel = lazyComponent(loadMembersPanel, FlushLoading);
 const RolesPanel = lazyComponent(loadRolesPanel, FlushLoading);
 const OrgPoliciesPanel = lazyComponent(loadOrgPoliciesPanel, FlushLoading);
@@ -55,10 +57,12 @@ export default function OrgSettingsPage(): React.JSX.Element {
     if (!org) return null;
     switch (tab.id) {
       case "general":
-        return <OrgGeneralPanel org={org} />;
+        return <OrgGeneralPanel key={org._id} org={org} />;
       case "usage":
         // Keyed so an org switch resets the held month.
         return <AllowanceUsage key={org._id} view={{ scope: "all" }} />;
+      case "billing":
+        return <BillingPanel key={org._id} basePath="/settings/org" />;
       case "api-access":
         return <ApiAccessPanel org={org} />;
       case "members":
@@ -74,7 +78,7 @@ export default function OrgSettingsPage(): React.JSX.Element {
       case "danger":
         return <OrgDangerPanel org={org} />;
       default:
-        return <OrgGeneralPanel org={org} />;
+        return <OrgGeneralPanel key={org._id} org={org} />;
     }
   };
 
@@ -83,8 +87,8 @@ export default function OrgSettingsPage(): React.JSX.Element {
   const body = (): React.JSX.Element | null => {
     if (org === undefined) {
       return (
-        <p className="mx-auto w-full max-w-2xl px-6 pt-6 text-xs text-muted-foreground">
-          Loading...
+        <p className="mx-auto w-full max-w-2xl px-6 pt-6 text-sm text-muted-foreground">
+          Loading…
         </p>
       );
     }
@@ -92,7 +96,7 @@ export default function OrgSettingsPage(): React.JSX.Element {
       return (
         <div className="mx-auto w-full max-w-2xl px-6 pt-6">
           <div className="rounded-lg border border-border bg-card px-4 py-8 text-center">
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               You do not have an organization yet.
             </p>
           </div>

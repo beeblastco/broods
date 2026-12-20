@@ -246,6 +246,7 @@ async function deleteWorkspace(
       : "Workspace moved to the trash",
     detailsJson: auditDetailsJson({
       workspaceId: existing._id,
+      managedBy: existing.managedBy,
       ...(purge ? { purged: true } : {}),
     }),
   });

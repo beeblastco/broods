@@ -13,6 +13,13 @@ import type { SandboxRunRequest } from "./types.ts";
 const MOUNT_SESSION_NAME = "fp-sandbox-mount";
 // STS caps RoleSessionName and SourceIdentity at 64 characters.
 const SESSION_IDENTITY_MAX_LENGTH = 64 - MOUNT_SESSION_NAME.length - 1;
+let cachedStsClient: STSClient | null = null;
+
+function getStsClient(): STSClient {
+  cachedStsClient ??= new STSClient({});
+
+  return cachedStsClient;
+}
 
 export interface ResolvedS3Mount extends S3MountIdentity {
   credentials?: S3MountCredentials;
@@ -83,7 +90,7 @@ export async function assumeScopedMountCredentials(params: {
   const identity = attribution && sessionIdentity(attribution);
   // Only the platform role's trust policy grants sts:SetSourceIdentity and sts:TagSession.
   const platformRole = params.roleArn === optionalEnv("SANDBOX_MOUNT_ROLE_ARN");
-  const result = await new STSClient({}).send(
+  const result = await getStsClient().send(
     new AssumeRoleCommand({
       RoleArn: params.roleArn,
       RoleSessionName: identity

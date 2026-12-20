@@ -247,6 +247,91 @@ describe("a CLI login on the account API", () => {
   });
 });
 
+describe("a lent login on the projects route", () => {
+  test("lists and creates projects, never deletes, and stops creating once it read logs", async () => {
+    const t = prefixTest();
+    await seed(t, {
+      accountKey: `bask_${BODY}`,
+      runtimeKey: `bsk_${BODY}`,
+      projectKey: `bpdk_${BODY}`,
+      cliToken: `bcli_${BODY}`,
+    });
+    const lent = `bcli_lent${BODY}`;
+    await t.run(async (ctx) => {
+      const token = await ctx.db.query("cliTokens").first();
+      if (!token) return;
+      await ctx.db.insert("cliTokens", {
+        tokenHash: await sha256Hex(lent),
+        authId: token.authId,
+        orgId: token.orgId,
+        accountId: token.accountId,
+        status: "active",
+        createdAt: Date.now(),
+        lentToAgent: true,
+        lentConversation: "dock-1",
+      });
+    });
+
+    expect((await get(t, "/v1/account/projects", lent)).status).toBe(200);
+    const nullBody = await t.fetch("/v1/account/projects", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${lent}` },
+      body: "null",
+    });
+    expect(nullBody.status).toBe(400);
+    const created = await createProject(t, lent, "sandbox-test");
+    expect(created.status).toBe(201);
+    const body = (await created.json()) as {
+      created: boolean;
+      project: { id: string; name: string; stageCount: number };
+      stageId: string;
+    };
+    expect(body.created).toBe(true);
+    expect(body.project.name).toBe("sandbox-test");
+    expect(body.project.stageCount).toBe(1);
+    const again = await createProject(t, lent, "sandbox-test");
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as typeof body).project.id).toBe(
+      body.project.id,
+    );
+
+    const deleted = await t.fetch(
+      `/v1/account/projects?projectId=${body.project.id}`,
+      { method: "DELETE", headers: { Authorization: `Bearer ${lent}` } },
+    );
+    expect(deleted.status).toBe(401);
+
+    await t.run(async (ctx) => {
+      const token = await ctx.db.query("cliTokens").first();
+      if (!token) return;
+      await ctx.db.insert("observedConversations", {
+        authId: token.authId,
+        conversationKey: "dock-1",
+        stageId: body.stageId as Id<"stages">,
+        observedAt: Date.now(),
+      });
+    });
+    const observed = await createProject(t, lent, "after-logs");
+    expect(observed.status).toBe(403);
+    expect(await observed.text()).toContain("read_only_after_logs");
+  });
+});
+
+async function createProject(
+  t: T,
+  bearer: string,
+  name: string,
+): Promise<Response> {
+  return await t.fetch("/v1/account/projects", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${bearer}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ name: name }),
+  });
+}
+
 async function assumeRole(t: T, bearer: string): Promise<Response> {
   return await t.fetch("/v1/account/assume-role", {
     method: "POST",

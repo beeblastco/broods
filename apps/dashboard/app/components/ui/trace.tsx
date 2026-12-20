@@ -26,11 +26,9 @@ function Trace({ className, ...props }: React.ComponentProps<"div">) {
 
 function TraceLine({
   className,
-  size = "sm",
   status,
   ...props
 }: React.ComponentProps<"span"> & {
-  size?: "sm" | "xs";
   status?: "running" | "error" | "pending";
 }) {
   return (
@@ -39,7 +37,7 @@ function TraceLine({
       data-status={status}
       className={cn(
         "flex w-fit max-w-full min-w-0 items-center gap-2 text-muted-foreground transition-colors in-[a,button]:cursor-pointer in-[a:hover,button:hover]:text-foreground data-[status=error]:text-destructive data-[status=error]:in-[a:hover,button:hover]:text-destructive data-[status=pending]:opacity-60",
-        size === "xs" ? "text-xs" : "text-sm",
+        "text-sm",
         className,
       )}
       {...props}
@@ -140,11 +138,8 @@ function TraceCollapsibleTrigger({
 function TraceCollapsibleContent({
   className,
   children,
-  size = "sm",
   ...props
-}: React.ComponentProps<typeof CollapsibleContent> & {
-  size?: "sm" | "xs";
-}) {
+}: React.ComponentProps<typeof CollapsibleContent>) {
   return (
     <CollapsibleContent
       data-slot="trace-collapsible-content"
@@ -154,8 +149,7 @@ function TraceCollapsibleContent({
       <div
         data-slot="trace-collapsible-content-inner"
         className={cn(
-          "mt-2 mb-1 ml-[calc(--spacing(2)-1px)] min-w-0 border-l pr-1 pl-4 leading-relaxed wrap-break-word text-muted-foreground",
-          size === "xs" && "text-xs",
+          "mt-2 mb-1 ml-[calc(--spacing(2)-1px)] min-w-0 border-l pr-1 pl-4 leading-relaxed wrap-break-word text-sm text-muted-foreground",
           className,
         )}
       >

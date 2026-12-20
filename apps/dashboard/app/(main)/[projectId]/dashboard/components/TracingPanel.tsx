@@ -42,10 +42,13 @@ import {
   formatTime,
 } from "@/app/lib/formatTime";
 import {
+  type AgentName,
+  agentIdsFor,
   effectiveWindow,
+  namedAgent,
   parseQuery,
   rangeMs,
-  splitTokens,
+  withField,
   type Query,
   type RangePreset,
   type TimeWindow,
@@ -103,6 +106,7 @@ import {
   ObservabilityToolbar,
   type VolumePoint,
 } from "./ObservabilityToolbar";
+import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
@@ -111,11 +115,31 @@ import { toErrorMessage } from "@/app/lib/errors";
 import { observeResize } from "@/app/lib/observeResize";
 import { fadeBelow } from "@/app/lib/fadeBelow";
 import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
+import { RevealValue } from "@/app/components/RevealValue";
+import {
+  SEALED_ERROR,
+  SEALED_SUFFIX,
+  type TraceRevealResponse,
+} from "../../../../../../../packages/broods/src/observability-contracts";
 
 interface Props {
   projectSlug: string | undefined;
   stageSlug: string | undefined;
   apiKey: string | undefined;
+  // The viewer's own stage ticket: core refuses a reveal on any key that names no viewer.
+  revealKey?: string;
+  // The viewer holds "See sensitive trace content" in this stage.
+  canReveal?: boolean;
+  /** Agent names by the id a run carries; a run of an unknown agent shows no name. */
+  agentNames?: ReadonlyMap<string, string>;
+  agents?: readonly AgentName[];
+  onAgentsWanted?: () => void;
+}
+
+// What a sensitive section needs to ask core for its text.
+interface RevealAccess {
+  apiKey: string | undefined;
+  canReveal: boolean;
 }
 
 const PAGE_SIZE = 50;
@@ -137,6 +161,8 @@ interface ContinueAttempt {
 interface PayloadSection extends DetailRow {
   open?: boolean;
   summary: string;
+  sensitive?: boolean;
+  sealed?: string;
 }
 
 const TASK_STATUS_WORD: Record<SpanStatus, string> = {
@@ -182,6 +208,7 @@ const PAYLOAD_SECTIONS: ReadonlyArray<{
   { key: "model.reasoning", label: "Reasoning" },
   { key: "model.response", label: "Response", open: true },
   { key: "model.tool_calls", label: "Tool calls" },
+  { key: "model.attempt_errors", label: "Retry errors" },
   { key: "tool.input", label: "Tool input", open: true },
   { key: "tool.output", label: "Tool output", open: true },
   { key: "task.questions", label: "Questions" },
@@ -258,7 +285,7 @@ const DETAIL_FIELDS: ReadonlyArray<DetailField> = [
   { key: "model.finish_reason", label: "Finish reason", words: true },
   { key: "tool.success", label: "Succeeded", words: true },
   { key: "task.waiting_on", label: "Waiting on", words: true },
-  { key: "task.id", label: "Task id" },
+  { key: "task.id", label: "Task ID" },
   { key: "task.root_id", label: "Resumes task" },
 ];
 
@@ -395,6 +422,8 @@ const AXIS_STEPS_MS = [
   300_000, 600_000, 900_000, 1_800_000, 3_600_000, 7_200_000,
 ];
 const AXIS_MAX_STEPS = 3;
+
+const NO_AGENTS: readonly AgentName[] = [];
 
 const AXIS_LAST_TICK_PCT = 94;
 
@@ -536,6 +565,7 @@ interface ListRow {
 interface TaskListPaneProps {
   rail: boolean;
   rows: ListRow[];
+  agentNames: ReadonlyMap<string, string> | undefined;
   now: number;
   selectedGroup: SpanGroup | null;
   stackChoices: ReadonlyMap<string, boolean>;
@@ -564,6 +594,7 @@ interface TaskListRowProps {
   tone: StatusTone;
   taskDurationMs: number;
   cause: string | null;
+  agent: string | null;
   age: string;
   isSubagent: boolean;
   subagentNames: string;
@@ -578,6 +609,11 @@ export function TracingPanel({
   projectSlug,
   stageSlug,
   apiKey,
+  revealKey,
+  canReveal = false,
+  agentNames,
+  agents: stageAgents,
+  onAgentsWanted,
 }: Props): React.JSX.Element {
   const [focusTraceId, setFocusTraceId] = useQueryState(
     "trace",
@@ -632,6 +668,12 @@ export function TracingPanel({
     ReadonlyMap<string, ContinueAttempt>
   >(new Map());
 
+  const agents = stageAgents ?? NO_AGENTS;
+  // A link with an `agent:` token waits for the stage's agents, so history is asked for once.
+  const awaitingAgents =
+    stageAgents === undefined &&
+    parseQuery(filter, ["agent"]).fields.length > 0;
+
   const {
     entries,
     status,
@@ -648,10 +690,11 @@ export function TracingPanel({
     stream: "traces",
     projectSlug: projectSlug,
     stageSlug: stageSlug,
-    apiKey: apiKey,
+    apiKey: awaitingAgents ? undefined : apiKey,
     backfill: 50,
     rangeMs: rangeMs(range),
     window: timeWindow,
+    agentId: namedAgent(filter, agents)?.id,
   });
 
   const bounds = useMemo(
@@ -661,8 +704,8 @@ export function TracingPanel({
 
   const deferredFilter = useDeferredValue(filter);
   const query = useMemo(
-    () => parseQuery(deferredFilter, TASK_QUERY_FIELDS),
-    [deferredFilter],
+    () => agentIdsFor(parseQuery(deferredFilter, TASK_QUERY_FIELDS), agents),
+    [deferredFilter, agents],
   );
   // A task: link names one run, often one that ended after the list loaded.
   const taskSearch = query.fields.some(({ field }) => field === "task");
@@ -827,6 +870,8 @@ export function TracingPanel({
     if (index === -1) {
       const hidden = allGroups.find((group) => hasTrace(group, focusTraceId));
       if (hidden) {
+        // Dropping a picked agent reloads the list without the trace just fetched by id.
+        fetchedRef.current = null;
         setFilter("");
         setRange("30d");
         // A trace fetched by id can predate the widest preset: open a window from its start.
@@ -1042,6 +1087,8 @@ export function TracingPanel({
         onSearchChange={narrowSearch}
         searchPlaceholder="Search tasks · status: channel: agent: tool: error: trace: conv: task:"
         searchFields={TASK_QUERY_FIELDS}
+        agents={agents}
+        onAgentsWanted={onAgentsWanted}
         range={range}
         onRangeChange={narrowRange}
         window={timeWindow}
@@ -1065,14 +1112,14 @@ export function TracingPanel({
         </Button>
       )}
       {error && history === "failed" && entries.length > 0 && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
 
       <div aria-live="polite" className="shrink-0">
         {missingTrace && (
-          <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-xs text-destructive">
+          <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-destructive">
             <span className="min-w-0 flex-1 font-mono wrap-anywhere">
               Trace {missingTrace} is not available
               {error ? `: ${error}` : " in this stage's history."}
@@ -1093,6 +1140,7 @@ export function TracingPanel({
           // Never narrow while empty: the empty message needs the width.
           rail={rail && listRows.length > 0}
           rows={listRows}
+          agentNames={agentNames}
           now={now}
           selectedGroup={selectedGroup}
           stackChoices={stackChoices}
@@ -1105,7 +1153,7 @@ export function TracingPanel({
           }}
           onStatus={(token) => {
             setSelectedTaskKey(null);
-            narrowSearch(withStatusFilter(filter, token));
+            narrowSearch(withField(filter, "status", token));
           }}
           onSelect={pickTask}
           onToggleStack={toggleStack}
@@ -1113,12 +1161,7 @@ export function TracingPanel({
             taskWaiting
               ? "Looking for this run…"
               : entries.length === 0 || end.shownHistory === "loading"
-                ? emptyStreamMessage(
-                    end.shownHistory,
-                    error,
-                    "traces",
-                    "selected range",
-                  )
+                ? emptyStreamMessage(end.shownHistory, error, "traces")
                 : "No loaded tasks match the current filters."
           }
           end={end}
@@ -1138,7 +1181,10 @@ export function TracingPanel({
                     key={selectedKey}
                     className="fade-block min-h-0 flex-1 overflow-auto p-3 motion-panel"
                   >
-                    <SpanDetails span={selectedSpan} />
+                    <SpanDetails
+                      span={selectedSpan}
+                      access={{ apiKey: revealKey, canReveal: canReveal }}
+                    />
                   </div>
                 )
               }
@@ -1161,6 +1207,18 @@ export function TracingPanel({
               }}
             />
           )}
+          {!selectedGroup &&
+            entries.length === 0 &&
+            end.shownHistory === "loaded" &&
+            (timeWindow && timeWindow.to < now ? (
+              <EmptyState title="No traces in this time range." />
+            ) : (
+              <EmptyState
+                title="Run an agent to see its trace here."
+                detail="Replace AGENT with your agent's name."
+                command={`broods run AGENT "hello"${stageSlug ? ` --stage ${stageSlug}` : ""}`}
+              />
+            ))}
         </div>
       </div>
     </div>
@@ -1322,24 +1380,6 @@ export function matchesTaskQuery(
 }
 
 /** The search with its `status:` token swapped for `token`; null clears it. */
-export function withStatusFilter(filter: string, token: string | null): string {
-  const tokens = splitTokens(filter);
-  const kept = tokens.filter(
-    (word) => !word.toLowerCase().startsWith("status:"),
-  );
-  // First, since the search box stops making chips at the first free word.
-  const text = (token === null ? kept : [`status:${token}`, ...kept]).join(" ");
-  // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
-  // ending, which an unfinished quote already carries inside its last token; a status token
-  // taken from the end leaves the one before it finished.
-  const finished =
-    kept.length === 0
-      ? token !== null
-      : /\s$/.test(filter) || tokens.at(-1) !== kept.at(-1);
-
-  return finished && !/\s$/.test(text) ? `${text} ` : text;
-}
-
 export function taskChannel(root: ObservabilitySpanRow): string {
   if (root.kind === "cron") return "Cron";
   const key = unscopedConversationKey(root.conversationKey ?? "");
@@ -1554,7 +1594,9 @@ function detailRows(span: ObservabilitySpanRow): DetailRow[] {
     ([key, value]): DetailRow[] => {
       const text = attributeText(value);
 
-      return SHOWN_KEYS.has(key) || text === undefined
+      return SHOWN_KEYS.has(key) ||
+        key.endsWith(SEALED_SUFFIX) ||
+        text === undefined
         ? []
         : [{ key: key, label: key, value: text }];
     },
@@ -1687,7 +1729,7 @@ function parentTraceOf(span: ObservabilitySpanRow): string | undefined {
     : undefined;
 }
 
-// A sensitive MCP tool's run keeps only a keyed hash of each input and output.
+// A sensitive MCP tool's run keeps a keyed hash of each input and output, and maybe a sealed copy.
 function isContentHash(value: string): boolean {
   return value.startsWith("hmac-sha256:");
 }
@@ -1702,8 +1744,16 @@ function payloadSections(span: ObservabilitySpanRow): PayloadSection[] {
       const value = displayAttribute(span.attributes?.[section.key]);
       if (!value) return [];
       if (isContentHash(value)) {
+        const sealed = span.attributes?.[`${section.key}${SEALED_SUFFIX}`];
+
         return [
-          { ...section, summary: "sensitive, content hidden", value: value },
+          {
+            ...section,
+            summary: "",
+            value: value,
+            sensitive: true,
+            ...(typeof sealed === "string" ? { sealed: sealed } : {}),
+          },
         ];
       }
       const count = countKey ? numericAttribute(span, countKey) : undefined;
@@ -1797,9 +1847,12 @@ function spanSearchText(span: ObservabilitySpanRow): string {
     span.agentId ?? "",
     span.conversationKey ?? "",
     span.error ?? "",
-    ...Object.entries(span.attributes ?? {}).map(
-      ([key, value]) =>
-        `${key} ${typeof value === "string" ? value : JSON.stringify(value)}`,
+    ...Object.entries(span.attributes ?? {}).flatMap(([key, value]) =>
+      key.endsWith(SEALED_SUFFIX)
+        ? []
+        : [
+            `${key} ${typeof value === "string" ? value : JSON.stringify(value)}`,
+          ],
     ),
   ]
     .join("\n")
@@ -2146,7 +2199,7 @@ function NoteRow({
       onClick={onClick}
     >
       <FoldTrigger isOpen={isOpen} onToggle={onToggle}>
-        <TraceLine size="xs">
+        <TraceLine>
           <TraceIcon>
             <Icon />
           </TraceIcon>
@@ -2240,7 +2293,7 @@ function PayloadRow({
 }: Omit<React.ComponentProps<typeof WideRow>, "onClick">): React.JSX.Element {
   return (
     <WideRow {...row}>
-      <div className="ml-2 grid min-w-0 gap-2 border-l pr-1 pl-4 text-xs leading-relaxed text-muted-foreground">
+      <div className="ml-2 grid min-w-0 gap-2 border-l pr-1 pl-4 text-sm leading-relaxed text-muted-foreground">
         {children}
       </div>
     </WideRow>
@@ -2256,7 +2309,7 @@ function PayloadText({
 }): React.JSX.Element {
   return (
     <div className="grid min-w-0 gap-1">
-      <span className="flex items-center gap-2 text-2xs text-muted-foreground">
+      <span className="flex items-center gap-2 text-xs text-muted-foreground">
         {label}
         <span className="font-mono tabular-nums">
           {formatNumber(value.length)} chars
@@ -2315,8 +2368,10 @@ function RowStatus({
 }
 
 function SpanDetails({
+  access,
   span,
 }: {
+  access: RevealAccess;
   span: ObservabilitySpanRow;
 }): React.JSX.Element {
   // Pretty-printing is costly, and the parent re-renders on every message of a live run.
@@ -2325,27 +2380,52 @@ function SpanDetails({
     [span],
   );
   const modelId = span.attributes?.["model.id"];
+  const sealedError = span.attributes?.[`${SEALED_ERROR}${SEALED_SUFFIX}`];
 
   // minmax(0,1fr): a long unbroken payload would otherwise widen the track past the panel.
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <SpanTimings span={span} />
       {span.error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {span.error}
+        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {typeof sealedError === "string" ? (
+            <TraceValue
+              key={sealedError}
+              access={access}
+              span={span}
+              field={SEALED_ERROR}
+              label="error"
+              sealed={sealedError}
+            />
+          ) : (
+            span.error
+          )}
         </div>
       )}
       {(sections.length > 0 || rows.length > 0) && (
         <div className="min-w-0 divide-y divide-border/40 rounded-md bg-card/30">
-          {sections.map(({ key, label, open, summary, value }) => (
-            <DetailPayload
-              key={key}
-              label={label}
-              open={open}
-              summary={summary}
-              value={value}
-            />
-          ))}
+          {sections.map(
+            ({ key, label, open, summary, value, sensitive, sealed }) => (
+              <DetailPayload
+                key={key}
+                label={label}
+                open={open}
+                summary={summary}
+                value={value}
+              >
+                {sensitive ? (
+                  <TraceValue
+                    key={sealed}
+                    access={access}
+                    span={span}
+                    field={key}
+                    label={label}
+                    sealed={sealed}
+                  />
+                ) : undefined}
+              </DetailPayload>
+            ),
+          )}
           {rows.length > 0 && (
             <DetailFields
               label="Details"
@@ -2358,6 +2438,58 @@ function SpanDetails({
         </div>
       )}
     </div>
+  );
+}
+
+function TraceValue({
+  access,
+  span,
+  field,
+  label,
+  sealed,
+}: {
+  access: RevealAccess;
+  span: ObservabilitySpanRow;
+  field: string;
+  label: string;
+  sealed?: string;
+}): React.JSX.Element {
+  if (!sealed || !access.canReveal) {
+    return (
+      <span className="text-sm text-muted-foreground">
+        {sealed ? "Permission required" : "Only a hash is available"}
+      </span>
+    );
+  }
+
+  return (
+    <RevealValue
+      label={label}
+      audited
+      multiline
+      load={async (): Promise<string | null> => {
+        const endpoint = resolveCoreEndpoint();
+        if (!endpoint.ok || !access.apiKey) return null;
+        const response = await fetch(
+          `${endpoint.httpBaseUrl}/v1/traces/${span.traceId}/reveal`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${access.apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              spanId: span.spanId,
+              sealed: { [field]: sealed },
+            }),
+          },
+        );
+        if (!response.ok) return null;
+        const body: TraceRevealResponse = await response.json();
+
+        return body.revealed[field] ?? null;
+      }}
+    />
   );
 }
 
@@ -2379,7 +2511,7 @@ function PhaseLine({
     numericAttribute(span, "compaction.message_count");
   const tokens = spanTokens(span);
   const line = (
-    <TraceLine size="xs">
+    <TraceLine>
       <TraceIcon>
         <Icon />
       </TraceIcon>
@@ -2472,7 +2604,7 @@ function StepLine({
   const tokens = spanTokens(span);
 
   return (
-    <TraceLine size="xs">
+    <TraceLine>
       <TraceTitle strong>{name}</TraceTitle>
       {cost !== undefined && tokens !== undefined && (
         <TraceDescription>{cost}</TraceDescription>
@@ -2520,7 +2652,7 @@ function SubagentLine({
       title="Open the subagent's run"
       className="max-w-full cursor-pointer"
     >
-      <TraceLine size="xs">
+      <TraceLine>
         <TraceIcon>
           <DitherAvatarSVG seed={name} size={16} />
         </TraceIcon>
@@ -2549,10 +2681,7 @@ function ToolLine({
 
   return (
     <FoldTrigger isOpen={isOpen} onToggle={onToggle}>
-      <TraceLine
-        size="xs"
-        status={span.status === "error" ? "error" : undefined}
-      >
+      <TraceLine status={span.status === "error" ? "error" : undefined}>
         <TraceIcon>
           <Icon />
         </TraceIcon>
@@ -2729,7 +2858,7 @@ function SpanTimings({
   const historyRows = numericAttribute(span, "prepare.history_rows");
   if (historyRows !== undefined) {
     return (
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
         {PREPARE_TIMINGS.map(({ key, label }) => (
           <TimingChip
             key={key}
@@ -2755,7 +2884,7 @@ function SpanTimings({
   const toolInputMs = numericAttribute(span, "model.tool_input_stream_ms") ?? 0;
 
   return (
-    <div className="grid gap-1.5 text-xs text-muted-foreground">
+    <div className="grid gap-1.5 text-sm text-muted-foreground">
       {/* "streaming" is token generation only; tool execution is "tool wait". */}
       <div className="flex flex-wrap gap-x-4 gap-y-1">
         <TimingChip label="first token" ms={ttftMs} />
@@ -2813,6 +2942,7 @@ function TaskListFold({
 function TaskListPane({
   rail,
   rows,
+  agentNames,
   now,
   selectedGroup,
   stackChoices,
@@ -2832,7 +2962,7 @@ function TaskListPane({
       data-scroll-pane
       className={cn(
         "fade-block max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
-        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-80",
+        rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-96",
       )}
     >
       <div
@@ -2855,7 +2985,7 @@ function TaskListPane({
             return rail ? (
               <span
                 key={tab.label}
-                className="flex gap-1 px-2 text-xs font-medium"
+                className="flex gap-1 px-2 text-sm font-medium"
               >
                 {tab.label} {count}
               </span>
@@ -2876,7 +3006,7 @@ function TaskListPane({
             );
           })}
           {rail && !STATUS_TABS.some((tab) => tab.status === statusFilter) && (
-            <span className="px-2 text-xs font-medium">Filtered</span>
+            <span className="px-2 text-sm font-medium">Filtered</span>
           )}
         </div>
         {rows.length > 0 && <TaskListFold rail={rail} onToggle={onFold} />}
@@ -2889,6 +3019,11 @@ function TaskListPane({
           tone={groupTone(group, now)}
           taskDurationMs={group.taskDurationMs}
           cause={failureCause(group)}
+          agent={
+            parent === null
+              ? (agentNames?.get(group.root.agentId ?? "") ?? null)
+              : null
+          }
           age={rail ? "" : formatAge(group.root.startTimeMs, now)}
           isSubagent={parent !== null}
           subagentNames={group.subagents
@@ -2902,7 +3037,7 @@ function TaskListPane({
         />
       ))}
       {rows.length === 0 && (
-        <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+        <p className="px-3 py-8 text-center text-sm text-muted-foreground">
           {emptyMessage}
         </p>
       )}
@@ -2924,6 +3059,7 @@ const TaskListRow = memo(function TaskListRow({
   tone,
   taskDurationMs,
   cause,
+  agent,
   age,
   isSubagent,
   subagentNames,
@@ -2943,7 +3079,7 @@ const TaskListRow = memo(function TaskListRow({
   return (
     <div
       className={cn(
-        "flex h-7.5 items-center border-b border-border/40 text-xs transition-colors",
+        "flex h-7.5 items-center border-b border-border/40 text-sm transition-colors",
         isSelected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
@@ -2979,19 +3115,25 @@ const TaskListRow = memo(function TaskListRow({
         <span className="min-w-0 flex-1 truncate">{request}</span>
         {!rail && (
           <>
-            <span
-              className={cn(
-                "truncate",
-                cause && !waiting
-                  ? "max-w-1/3 min-w-0 text-destructive"
-                  : "shrink-0",
-                waiting
-                  ? "text-needs-input"
-                  : !cause &&
-                      "min-w-10 text-right text-muted-foreground tabular-nums",
-              )}
-            >
-              {waiting ?? cause ?? age}
+            {agent && (
+              <span className="max-w-24 shrink-0 truncate text-muted-foreground">
+                {agent}
+              </span>
+            )}
+            {(waiting ?? cause) && (
+              <span
+                className={cn(
+                  "truncate",
+                  waiting
+                    ? "shrink-0 text-needs-input"
+                    : "max-w-1/4 min-w-0 text-destructive",
+                )}
+              >
+                {waiting ?? cause}
+              </span>
+            )}
+            <span className="w-8 shrink-0 text-right text-muted-foreground tabular-nums">
+              {age}
             </span>
             <span className="w-13 shrink-0 text-right text-muted-foreground tabular-nums">
               {formatDuration(taskDurationMs)}
@@ -3007,7 +3149,7 @@ const TaskListRow = memo(function TaskListRow({
           aria-label={`${stackOpen ? "Hide" : "Show"} subagents (${subagents.length})`}
           title={subagents.join(", ")}
           className={cn(
-            "h-full w-6 shrink-0 cursor-pointer text-3xs tabular-nums transition-colors hover:text-foreground",
+            "h-full w-6 shrink-0 cursor-pointer text-xs tabular-nums transition-colors hover:text-foreground",
             stackOpen ? "text-foreground" : "text-muted-foreground",
           )}
         >
@@ -3086,7 +3228,7 @@ function TaskWaterfall({
 
   return (
     <>
-      <div className="flex min-h-9.5 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1 text-xs">
+      <div className="flex min-h-9.5 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1 text-sm">
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           {ancestors.map((ancestor) => (
             <span
@@ -3202,7 +3344,7 @@ function TaskWaterfall({
             className="@container relative min-w-xl"
             style={{ "--timeline-width": TIMELINE_WIDTH }}
           >
-            <table className="w-full table-fixed text-xs">
+            <table className="w-full table-fixed text-sm">
               <colgroup>
                 <col className="w-22" />
                 <col />
@@ -3470,11 +3612,14 @@ function renderSpanRows(
   enclosingRootLive: boolean,
   view: WaterfallView,
   askingStepId: string | undefined,
+  parentStepSelected = false,
 ): ReactNode[] {
   const key = spanKey(span);
   const isTaskRow = depth === 0;
   const isOpen = isTaskRow || isRowOpen(span, view.toggled);
-  const isSelected = key === view.selectedKey;
+  const isSelected =
+    key === view.selectedKey ||
+    (parentStepSelected && span.kind === "tool.call");
   const select = (): void => view.onSelect(key);
   const children = rowChildren(span, isTaskRow, view.group);
   const { reasoning, response } = stepNotes(span);
@@ -3535,7 +3680,16 @@ function renderSpanRows(
     );
   }
   for (const child of children) {
-    rows.push(...renderSpanRows(child, depth + 1, rootLive, view, asking));
+    rows.push(
+      ...renderSpanRows(
+        child,
+        depth + 1,
+        rootLive,
+        view,
+        asking,
+        span.kind === "model.step" && isSelected,
+      ),
+    );
   }
   if (response !== undefined) {
     rows.push(

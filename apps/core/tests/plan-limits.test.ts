@@ -36,6 +36,7 @@ interface MeterWrite {
   accountId: string;
   usage: MeterUsage;
   source?: UsageSource;
+  others?: { usage: MeterUsage; source?: UsageSource }[];
 }
 
 const ACCOUNT_ID = "acct_1";
@@ -77,6 +78,7 @@ beforeEach(() => {
         accountId: string,
         usage: MeterUsage,
         source?: UsageSource,
+        others: { usage: MeterUsage; source?: UsageSource }[] = [],
       ): Promise<void> {
         started.push(`${accountId}:${source?.agentId}`);
         if (holdWrites) {
@@ -88,6 +90,7 @@ beforeEach(() => {
           accountId: accountId,
           usage: usage,
           ...(source ? { source: source } : {}),
+          ...(others.length > 0 ? { others: others } : {}),
         });
       },
       claimWarning: async function (): Promise<boolean> {
@@ -276,6 +279,28 @@ describe("admitRun", () => {
 });
 
 describe("recordUsage", () => {
+  it("bounds trace batches without dropping usage or counting a shared call twice", async (): Promise<void> => {
+    const traces = [
+      { traceId: "a".repeat(32), endpointId: "stage-a" },
+      { traceId: "b".repeat(32), endpointId: "stage-a" },
+    ];
+    for (let i = 0; i < 101; i++)
+      recordUsage(
+        ACCOUNT_ID,
+        { hostedMcpRequests: 1 },
+        { mcpServerId: "mcp" },
+        traces,
+      );
+    await flushUsage();
+    expect(recorded.map((write) => write.usage.hostedMcpRequests)).toEqual([
+      100, 1,
+    ]);
+    expect(
+      recorded.map((write) => write.source?.contributions?.length),
+    ).toEqual([100, 1]);
+    expect(recorded[0]?.source?.contributions?.[0]?.traces).toEqual(traces);
+  });
+
   it("sends one write per account and source with the amounts summed", async () => {
     for (let call = 0; call < 3; call += 1) {
       recordUsage(
@@ -296,7 +321,7 @@ describe("recordUsage", () => {
     ]);
   });
 
-  it("writes one account's sources in turn and different accounts in parallel", async () => {
+  it("sends one account's sources in one write and different accounts in parallel", async () => {
     holdWrites = true;
     recordUsage(ACCOUNT_ID, { workerRequests: 1 }, { agentId: "a" });
     recordUsage(ACCOUNT_ID, { workerRequests: 2 }, { agentId: "b" });
@@ -306,12 +331,21 @@ describe("recordUsage", () => {
     expect(started).toEqual([`${ACCOUNT_ID}:a`, "acct_2:a"]);
 
     releaseHeld();
-    await Bun.sleep(0);
-    expect(started).toEqual([`${ACCOUNT_ID}:a`, "acct_2:a", `${ACCOUNT_ID}:b`]);
-    releaseHeld();
     await flushed;
 
-    expect(recorded).toHaveLength(3);
+    expect(recorded).toEqual([
+      {
+        accountId: ACCOUNT_ID,
+        usage: { workerRequests: 1 },
+        source: { agentId: "a" },
+        others: [{ usage: { workerRequests: 2 }, source: { agentId: "b" } }],
+      },
+      {
+        accountId: "acct_2",
+        usage: { workerRequests: 3 },
+        source: { agentId: "a" },
+      },
+    ]);
   });
 
   it("does not hold one account's usage behind another account's slow write", async () => {

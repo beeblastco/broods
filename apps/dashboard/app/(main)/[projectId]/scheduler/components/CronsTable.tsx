@@ -403,27 +403,33 @@ function CronPanel({
     >
       <DetailRows rows={facts} />
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
 
-      <h4 className="mt-5 mb-1.5 text-xs font-medium text-muted-foreground">
+      <h4 className="mt-5 mb-1.5 text-sm font-medium text-muted-foreground">
         Prompt
       </h4>
       <CopyTextarea value={eventsToText(cron.events)} label="prompt" />
 
-      <h4 className="mt-5 mb-1.5 text-xs font-medium text-muted-foreground">
+      <h4 className="mt-5 mb-1.5 text-sm font-medium text-muted-foreground">
         Runs
       </h4>
       {runs === undefined ? (
-        <p className="text-xs text-muted-foreground">Loading…</p>
+        <p className="text-sm text-muted-foreground">Loading…</p>
       ) : runs.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No runs yet.</p>
+        <p className="text-sm text-muted-foreground">No runs yet.</p>
       ) : (
         <>
           <RunHistogram runs={runs} now={now} />
-          <RunsTable projectId={projectId} runs={runs} />
+          <section
+            aria-label="Runs"
+            tabIndex={0}
+            className="max-h-64 overflow-auto"
+          >
+            <RunsTable projectId={projectId} runs={runs} />
+          </section>
         </>
       )}
 
@@ -494,7 +500,7 @@ function RunsTable({
 
   return (
     <DataTable>
-      <DataTableHeader className="static bg-transparent">
+      <DataTableHeader>
         <tr>
           <DataTableHead>Started</DataTableHead>
           <DataTableHead>Status</DataTableHead>

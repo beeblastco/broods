@@ -163,3 +163,24 @@ test("a 401 tells the user to log in again", async (): Promise<void> => {
     "List stages failed: 401 Unauthorized\nRun `broods login` to sign in again.",
   );
 });
+
+test("addSandbox posts the name and agent to the stage", async (): Promise<void> => {
+  const { client, calls } = clientWith(
+    (): Response =>
+      new Response(JSON.stringify({ sandboxId: "sb_1", name: "builder" }), {
+        status: 201,
+      }),
+  );
+
+  const added = await client.addSandbox("demo-app", "development", {
+    name: "builder",
+    agent: "support",
+  });
+
+  expect(added).toEqual({ sandboxId: "sb_1", name: "builder" });
+  expect(calls[0]).toEqual({
+    url: "https://convex.example.com/v1/account/projects/demo-app/stages/development/sandboxes",
+    method: "POST",
+    body: JSON.stringify({ name: "builder", agent: "support" }),
+  });
+});

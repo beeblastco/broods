@@ -14,7 +14,8 @@ private def fnRef (name : String) : Json :=
 /-- `processFileStream`: the stream's `start` begins polling at offset 0 and is never awaited. -/
 private def processFileStream (call : Json) : Prog Json := do
   Prog.drain (fun label _ =>
-    if label == "start" then
+    if label == "start" then do
+      let _ ← Prog.effect "isAlreadyFinished"
       Prog.spawn "readFileChunk" [Twin.callArg call 0, Twin.callArg call 1, toJson (0 : Nat)]
     else Prog.unsupported "unexpected stream callback") 1
   let stream ← Prog.effect "new ReadableStream"

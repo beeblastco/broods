@@ -58,7 +58,7 @@ export function PoliciesTab({
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
       <div className="flex items-center justify-between">
-        <h3 className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+        <h3 className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
           Policies
           {locked && <CodeSetLock />}
         </h3>
@@ -90,15 +90,15 @@ export function PoliciesTab({
         )}
       </div>
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
       <CodeSetRow locked={locked}>
         {policies === undefined ? (
-          <p className="text-xs text-muted-foreground">Loading…</p>
+          <p className="text-sm text-muted-foreground">Loading…</p>
         ) : attached.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Without a policy the agent can only answer.
           </p>
         ) : (

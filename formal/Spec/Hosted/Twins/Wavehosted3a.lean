@@ -810,7 +810,8 @@ private def agentCanvasBadge (call : Json) : Prog Json := do
   let voice ← Prog.effect "agentVoice"
     [field config "provider", if Js.isStr chosen then chosen else Twin.undefinedJson]
   pure (Json.mkObj
-    [("publicAccess", toJson (field extra "publicAccess" == toJson true)),
+    [("modelId", if undef (field config "modelId") then .null else field config "modelId"),
+     ("publicAccess", toJson (field extra "publicAccess" == toJson true)),
      ("skills", .arr names.toArray),
      ("structuredOutput", toJson structured),
      ("voice", voice)])

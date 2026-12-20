@@ -7,7 +7,7 @@ globalThis.fetch = ((): never => {
 
 const { createRuntimeToolApproval } =
   await import("../../apps/core/src/harness/policy.ts");
-const { shouldAutoCompact } =
+const { shouldAutoCompact, shouldIdleCompact } =
   await import("../../apps/core/src/harness/compaction.ts");
 const { createDeadlinePolicy } =
   await import("../../apps/core/src/harness/deadline-policy.ts");
@@ -191,6 +191,24 @@ describe("agent decisions match Lean", (): void => {
         actual = [code, c >= 4 || (computer && code === 1) ? 1 : 0];
         break;
       }
+      case "idle-compact":
+        actual = [
+          Number(
+            shouldIdleCompact(
+              {
+                model: { provider: "anthropic", modelId: "claude-sonnet-5-5" },
+                session: {
+                  autoCompaction: {
+                    enabled: a === 1,
+                    ...(b === 1 ? { idle: {} } : {}),
+                  },
+                },
+              },
+              c,
+            ),
+          ),
+        ];
+        break;
       case "compact":
         actual = [
           Number(

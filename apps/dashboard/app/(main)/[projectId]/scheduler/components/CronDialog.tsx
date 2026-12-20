@@ -222,10 +222,7 @@ export function CronDialog({
           <div className="grid gap-3 py-2">
             <div className="grid gap-1">
               <Label htmlFor="cj-name" variant="muted">
-                Name{" "}
-                <span aria-hidden="true" className="text-destructive">
-                  *
-                </span>
+                Name *
               </Label>
               <Input
                 id="cj-name"
@@ -251,10 +248,10 @@ export function CronDialog({
 
             <div className="grid gap-1">
               <Label htmlFor="cj-agent" variant="muted">
-                Agent
+                Agent *
               </Label>
               {agents.length === 0 ? (
-                <p className="text-xs text-destructive">
+                <p className="text-sm text-destructive">
                   No agents available. Create one before scheduling jobs.
                 </p>
               ) : (
@@ -293,10 +290,7 @@ export function CronDialog({
 
             <div className="grid gap-1">
               <Label htmlFor="cj-prompt" variant="muted">
-                Prompt{" "}
-                <span aria-hidden="true" className="text-destructive">
-                  *
-                </span>
+                Prompt {(!cron || storedPrompt.trim() !== "") && "*"}
               </Label>
               <Textarea
                 id="cj-prompt"
@@ -327,10 +321,7 @@ export function CronDialog({
 
             <div className="grid gap-1">
               <Label htmlFor="cj-schedule" variant="muted">
-                Schedule expression{" "}
-                <span aria-hidden="true" className="text-destructive">
-                  *
-                </span>
+                Schedule expression *
               </Label>
               <Input
                 id="cj-schedule"
@@ -369,7 +360,7 @@ export function CronDialog({
               {showScheduleError && (
                 <p
                   id={`${fieldId}-schedule-error`}
-                  className="text-xs text-destructive"
+                  className="text-sm text-destructive"
                 >
                   Must match cron(...), rate(...), or at(...).
                 </p>
@@ -379,10 +370,7 @@ export function CronDialog({
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1">
                 <Label htmlFor="cj-tz" variant="muted">
-                  Timezone{" "}
-                  <span aria-hidden="true" className="text-destructive">
-                    *
-                  </span>
+                  Timezone *
                 </Label>
                 <Input
                   ref={timezoneRef}
@@ -409,7 +397,7 @@ export function CronDialog({
                 <p
                   id={`${fieldId}-tz-hint`}
                   className={cn(
-                    "text-xs",
+                    "text-sm",
                     showTimezoneError
                       ? "text-destructive"
                       : "text-muted-foreground",
@@ -454,7 +442,7 @@ export function CronDialog({
             </div>
 
             {error && (
-              <p role="alert" className="text-xs text-destructive">
+              <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
             )}
@@ -477,7 +465,7 @@ export function CronDialog({
               className={pending ? "cursor-not-allowed" : "cursor-pointer"}
               disabled={pending}
             >
-              {pending ? "Saving..." : mode === "create" ? "Create" : "Save"}
+              {pending ? "Saving…" : mode === "create" ? "Create" : "Save"}
             </Button>
           </DialogFooter>
         </form>

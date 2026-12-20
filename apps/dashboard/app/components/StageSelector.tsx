@@ -1,5 +1,6 @@
 "use client";
 
+import { StageDot } from "@/app/components/StageDot";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import {
@@ -179,6 +180,7 @@ export function StageSelector(): React.JSX.Element | null {
             />
           }
         >
+          {selectedStage && <StageDot kind={selectedStage.kind} />}
           {selectedStage?.name ?? "Stage"}
           <ChevronDown className="size-3.5 text-muted-foreground" />
         </DropdownMenuTrigger>
@@ -189,23 +191,25 @@ export function StageSelector(): React.JSX.Element | null {
           className="flex max-h-[min(24rem,var(--available-height))] w-56 flex-col overflow-hidden"
         >
           <DropdownMenuGroup className="flex min-h-0 flex-1 flex-col">
-            <DropdownMenuLabel>Stages</DropdownMenuLabel>
-            <DropdownMenuSeparator />
+            <DropdownMenuLabel variant="muted">Stages</DropdownMenuLabel>
 
             <div className="min-h-0 flex-1 fade-block overflow-y-auto">
               {stages.map((stage: Doc<"stages">) => (
                 <DropdownMenuItem
                   key={stage._id}
+                  inset
                   data-active={stage._id === stageId}
                   className="cursor-pointer"
                   onClick={() => setStageId(stage._id)}
                 >
+                  <StageDot kind={stage.kind} />
                   {stage.name}
                 </DropdownMenuItem>
               ))}
 
               {!productionStage && canWrite && (
                 <DropdownMenuItem
+                  inset
                   className="cursor-pointer"
                   onClick={() => {
                     setError(null);
@@ -229,8 +233,8 @@ export function StageSelector(): React.JSX.Element | null {
                   setCreateOpen(true);
                 }}
               >
-                <Plus className="size-4" />
-                New Stage
+                <Plus />
+                New stage
               </DropdownMenuItem>
             </>
           )}
@@ -246,14 +250,17 @@ export function StageSelector(): React.JSX.Element | null {
             </DialogDescription>
           </DialogHeader>
           <form
+            className="grid gap-4"
             onSubmit={(e) => {
               e.preventDefault();
               void handleCreate();
             }}
           >
-            <div className="grid gap-4 py-4">
-              <div className="grid gap-2">
-                <Label htmlFor="stage-name">Stage name</Label>
+            <div className="grid gap-3 py-2">
+              <div className="grid gap-1">
+                <Label htmlFor="stage-name" variant="muted">
+                  Stage name
+                </Label>
                 <Input
                   ref={nameInput}
                   id="stage-name"
@@ -263,8 +270,8 @@ export function StageSelector(): React.JSX.Element | null {
                 />
               </div>
 
-              <div className="grid gap-2">
-                <Label>Initialize from</Label>
+              <div className="grid gap-1">
+                <Label variant="muted">Initialize from</Label>
                 <div className="grid gap-2">
                   <button
                     type="button"
@@ -278,8 +285,8 @@ export function StageSelector(): React.JSX.Element | null {
                   >
                     <Plus className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <div>
-                      <p className="text-xs font-medium">Empty stage</p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-sm font-medium">Empty stage</p>
+                      <p className="text-sm text-muted-foreground">
                         Start fresh with no services or config
                       </p>
                     </div>
@@ -297,8 +304,8 @@ export function StageSelector(): React.JSX.Element | null {
                   >
                     <Copy className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <div>
-                      <p className="text-xs font-medium">Duplicate existing</p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-sm font-medium">Duplicate existing</p>
+                      <p className="text-sm text-muted-foreground">
                         Copy all services and config from a stage
                       </p>
                     </div>
@@ -307,8 +314,10 @@ export function StageSelector(): React.JSX.Element | null {
               </div>
 
               {createMode === "duplicate" && (
-                <div className="grid gap-2">
-                  <Label htmlFor="dup-source">Copy from</Label>
+                <div className="grid gap-1">
+                  <Label htmlFor="dup-source" variant="muted">
+                    Copy from
+                  </Label>
                   <Select
                     items={stages.map((stage: Doc<"stages">) => ({
                       label: stage.name,
@@ -363,7 +372,7 @@ export function StageSelector(): React.JSX.Element | null {
       <Dialog open={productionOpen} onOpenChange={setProductionOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Initialize Production</DialogTitle>
+            <DialogTitle>Initialize production</DialogTitle>
             <DialogDescription>
               Copy the current Development configuration into a deployable
               Production stage.
@@ -371,7 +380,7 @@ export function StageSelector(): React.JSX.Element | null {
           </DialogHeader>
 
           <div className="grid gap-3 py-2">
-            <Label>Deployment region</Label>
+            <Label variant="muted">Deployment region</Label>
             <div className="grid gap-2">
               {regionOptions.map((region) => (
                 <button
@@ -394,10 +403,10 @@ export function StageSelector(): React.JSX.Element | null {
                 >
                   <span className="flex items-center gap-2">
                     <span className="text-lg">{region.flag}</span>
-                    <span className="text-xs font-medium">{region.label}</span>
+                    <span className="text-sm font-medium">{region.label}</span>
                   </span>
                   {!region.enabled && (
-                    <span className="rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
+                    <span className="rounded border border-border px-1.5 py-0.5 text-sm text-muted-foreground">
                       Soon
                     </span>
                   )}
@@ -424,7 +433,7 @@ export function StageSelector(): React.JSX.Element | null {
             >
               {isInitializingProduction
                 ? "Initializing…"
-                : "Initialize Production"}
+                : "Initialize production"}
             </Button>
           </DialogFooter>
         </DialogContent>

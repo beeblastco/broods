@@ -36,7 +36,9 @@ const STRUCTURAL_FRAME_FIELDS = new Set<string>([
 
 export class LiveNatsPublisher implements NatsPublisher {
   private connectionPromise: Promise<NatsConnection> | null = null;
+  private resolvedConnection: NatsConnection | null = null;
   private streamReady: Promise<void> | null = null;
+  private isStreamReady = false;
   private readonly subject: string;
   private sequence = 0;
   private scrubValues: string[] | null = null;
@@ -64,13 +66,19 @@ export class LiveNatsPublisher implements NatsPublisher {
   }
 
   async publish(data: Record<string, unknown>): Promise<void> {
-    const connection = await this.getConnection().catch((): null => null);
+    const connection =
+      this.resolvedConnection ??
+      (await this.getConnection().catch((): null => null));
     if (!connection) return;
+    this.resolvedConnection = connection;
     try {
-      if (!this.streamReady) {
-        this.streamReady = ensureResponseStream(connection);
+      if (!this.isStreamReady) {
+        if (!this.streamReady) {
+          this.streamReady = ensureResponseStream(connection);
+        }
+        await this.streamReady;
+        this.isStreamReady = true;
       }
-      await this.streamReady;
 
       this.sequence++;
       // Core publish for live-subscriber speed; the bound stream still captures it,
@@ -129,7 +137,8 @@ export class LiveNatsPublisher implements NatsPublisher {
       this.scrubValuesFor = contextSecrets;
     }
     const safe: Record<string, unknown> = {};
-    for (const [field, value] of Object.entries(data)) {
+    for (const field in data) {
+      const value = data[field];
       safe[field] = STRUCTURAL_FRAME_FIELDS.has(field)
         ? value
         : redactWithRunSecrets(value, this.scrubValues);

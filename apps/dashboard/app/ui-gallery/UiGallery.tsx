@@ -31,6 +31,7 @@ import {
   type CanvasRefusalHandle,
 } from "@/app/components/canvas/CanvasRefusal";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
+import { BaseNode } from "@/app/components/node/BaseNode";
 import { OnboardingDialog } from "@/app/components/OnboardingDialog";
 import { SpecsValue } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
 import { StatusDot } from "@/app/components/StatusDot";
@@ -93,6 +94,7 @@ import {
   ReactFlowProvider,
   type Edge,
   type Node,
+  type NodeProps,
 } from "@xyflow/react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -103,7 +105,10 @@ import {
   type VolumePoint,
 } from "../(main)/[projectId]/dashboard/components/ObservabilityToolbar";
 import type { RangePreset, TimeWindow } from "@/app/lib/queryTokens";
-import { ObservabilityPageStandIn } from "./ObservabilityPageStandIn";
+import {
+  GALLERY_AGENTS,
+  ObservabilityPageStandIn,
+} from "./ObservabilityPageStandIn";
 import { SandboxInstancesStandIn } from "./SandboxInstancesStandIn";
 import { DataTableStandIn } from "./DataTableStandIn";
 import { MotionStandIn } from "./MotionStandIn";
@@ -112,7 +117,9 @@ import { DockApplyStandIn } from "./DockApplyStandIn";
 import { InlineEditStandIn } from "./InlineEditStandIn";
 import { UsageChartStandIn } from "./UsageChartStandIn";
 import { AllowanceStandIn } from "./AllowanceStandIn";
+import { ResourceLedgerStandIn, ResourcesStandIn } from "./ResourcesStandIn";
 import { CodeSetStandIn } from "./CodeSetStandIn";
+import { AddServiceStandIn } from "./AddServiceStandIn";
 import { WorkspaceFilesStandIn } from "./WorkspaceFilesStandIn";
 
 const LEVEL_OPTIONS = [
@@ -202,6 +209,25 @@ const FRAME_EDGES: Edge[] = [
     type: "subagent",
   },
 ];
+
+const FRAME_NODE_TYPES = {
+  ...CANVAS_NODE_TYPES,
+  agent: (props: NodeProps): React.JSX.Element =>
+    props.id === "support" ? (
+      <BaseNode
+        id={props.id}
+        nodeType="agent"
+        data={{ label: props.id, managedBy: "cli" }}
+        icon={null}
+        agentReadiness="ready"
+        subtitle="claude-haiku-5-5"
+        runs={{ hours: [], since: 0, lastFinishedAt: null }}
+        showSideHandles
+      />
+    ) : (
+      <CANVAS_NODE_TYPES.agent {...props} />
+    ),
+};
 
 const FRAME_NODES: Node[] = applyTidyLayout(
   [
@@ -431,6 +457,10 @@ export function UiGallery(): React.JSX.Element {
     );
   }
 
+  if (dashboardTab === "resources") return <ResourcesStandIn />;
+
+  if (dashboardTab === "resource-ledger") return <ResourceLedgerStandIn />;
+
   if (dashboardTab === "sandbox") {
     return <SandboxInstancesStandIn />;
   }
@@ -459,6 +489,10 @@ export function UiGallery(): React.JSX.Element {
     return <CodeSetStandIn />;
   }
 
+  if (dashboardTab === "add-service") {
+    return <AddServiceStandIn />;
+  }
+
   return (
     <main
       className="flex flex-col gap-10 p-8"
@@ -474,6 +508,7 @@ export function UiGallery(): React.JSX.Element {
           onSearchChange={setSearch}
           searchPlaceholder="Search logs · level: source: agent: trace: event:"
           searchFields={LOG_FIELDS}
+          agents={GALLERY_AGENTS}
           range={range}
           onRangeChange={setRange}
           window={timeWindow}
@@ -485,7 +520,7 @@ export function UiGallery(): React.JSX.Element {
           refreshTitle="Refresh"
           isError={false}
         />
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           query <span data-toolbar-query>{search}</span>
           {timeWindow && (
             <>
@@ -510,14 +545,14 @@ export function UiGallery(): React.JSX.Element {
       </section>
 
       <section data-fixture="allowance" className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium">Resources, one project</h2>
+        <h2 className="text-sm font-medium">Limits, one project</h2>
         <AllowanceStandIn
           view={{ scope: "project", projectId: "support-bot" }}
         />
       </section>
 
       <section data-fixture="allowance-org" className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium">Resources, the organization</h2>
+        <h2 className="text-sm font-medium">Limits, the organization</h2>
         <AllowanceStandIn view={{ scope: "all" }} />
       </section>
 
@@ -649,7 +684,7 @@ export function UiGallery(): React.JSX.Element {
             Architecture
           </Link>
         </nav>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           pressed <span data-press-count>{pressCount}</span>, tab{" "}
           <span data-press-tab>{pressTab}</span>, level{" "}
           <span data-press-level>{pressLevel}</span>
@@ -673,13 +708,13 @@ export function UiGallery(): React.JSX.Element {
                 <DetailPanel
                   title="stand-in row 3"
                   meta={
-                    <div className="mt-0.5 text-2xs text-muted-foreground">
+                    <div className="mt-0.5 text-xs text-muted-foreground">
                       INFO · gateway
                     </div>
                   }
                   onClose={() => setDetailOpen(false)}
                 >
-                  <p className="text-xs">Detail body</p>
+                  <p className="text-sm">Detail body</p>
                 </DetailPanel>
               )
             }
@@ -706,7 +741,7 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="sandbox-size" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Sandbox size</h2>
-        <table className="w-fit text-xs whitespace-nowrap">
+        <table className="w-fit text-sm whitespace-nowrap">
           <tbody>
             {SIZE_ROWS.map((row) => (
               <tr
@@ -849,7 +884,7 @@ function CanvasConnectFixture(): React.JSX.Element {
         </div>
         <output
           data-testid="connect-log"
-          className="text-2xs text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
           {edges.map((edge) => edge.id).join(" | ")}
         </output>
@@ -869,10 +904,10 @@ function CanvasNodeMenuFixture({
     <ContextMenu>
       <ContextMenuTrigger
         data-testid={`menu-target-${nodeId}`}
-        className="flex h-16 w-44 cursor-context-menu flex-col justify-center rounded-md border border-border px-3 text-xs"
+        className="flex h-16 w-44 cursor-context-menu flex-col justify-center rounded-md border border-border px-3 text-sm"
       >
         {nodeId}
-        <output className="text-2xs text-muted-foreground">{last}</output>
+        <output className="text-xs text-muted-foreground">{last}</output>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-60">
         <CanvasNodeMenu
@@ -1017,7 +1052,7 @@ function CanvasDropFixture(): React.JSX.Element {
         </div>
         <output
           data-testid="drop-log"
-          className="text-2xs text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
           {last}
         </output>
@@ -1091,7 +1126,7 @@ function CanvasFramesFixture({
           <ReactFlow
             nodes={graph.nodes}
             edges={graph.edges}
-            nodeTypes={CANVAS_NODE_TYPES}
+            nodeTypes={FRAME_NODE_TYPES}
             edgeTypes={CANVAS_EDGE_TYPES}
             colorMode={light ? "light" : "dark"}
             connectionMode={ConnectionMode.Loose}
@@ -1183,9 +1218,9 @@ function LogTableStandIn(): React.JSX.Element {
 
 function StandInTable(): React.JSX.Element {
   return (
-    <table className="w-full table-fixed font-mono text-xs">
+    <table className="w-full table-fixed font-mono text-mono">
       <thead className="sticky top-0 z-10 border-b border-border bg-card/95">
-        <tr className="text-left text-2xs uppercase tracking-wide text-muted-foreground">
+        <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
           <th className="px-3 py-2 font-medium">Time</th>
           <th className="px-3 py-2 font-medium">Level</th>
           <th className="px-3 py-2 font-medium">Service</th>

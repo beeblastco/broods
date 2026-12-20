@@ -851,7 +851,7 @@ export function WorkspaceFilesView({
       />
 
       {error && (
-        <div className="mx-3 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div className="mx-3 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {error}
           <button
             className="ml-2 cursor-pointer underline"
@@ -873,7 +873,7 @@ export function WorkspaceFilesView({
           <div className="h-full fade-block overflow-y-auto">
             {files === undefined ? (
               <div className="flex items-center justify-center py-10">
-                <span className="text-xs text-muted-foreground">Loading…</span>
+                <span className="text-sm text-muted-foreground">Loading…</span>
               </div>
             ) : tree.length === 0 && uploading.size === 0 ? (
               <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
@@ -881,10 +881,10 @@ export function WorkspaceFilesView({
                   <Upload className="size-4 text-muted-foreground" />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <p className="text-xs font-medium text-foreground/70">
+                  <p className="text-sm font-medium text-foreground/70">
                     No files yet
                   </p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-sm text-muted-foreground">
                     Drop files or folders here, or use the buttons above.
                   </p>
                 </div>
@@ -930,7 +930,7 @@ export function WorkspaceFilesView({
                       aria-selected={false}
                       aria-disabled
                       aria-busy
-                      className="flex h-5.5 items-center gap-1.5 pl-5 text-xs text-muted-foreground"
+                      className="flex h-5.5 items-center gap-1.5 pl-5 text-sm text-muted-foreground"
                     >
                       <Upload className="size-3" />
                       <span className="truncate font-mono">{name}</span>
@@ -964,7 +964,7 @@ export function WorkspaceFilesView({
           <div className="flex size-12 items-center justify-center rounded-full border-2 border-dashed border-primary/50 bg-background">
             <Upload className="size-5 text-primary/70" />
           </div>
-          <p className="text-xs font-medium text-primary/80">Drop to upload</p>
+          <p className="text-sm font-medium text-primary/80">Drop to upload</p>
         </div>
       )}
 
@@ -1335,7 +1335,7 @@ export function rowActionsClassName(isSelected: boolean): string {
 
 export function treeRowClassName(isSelected: boolean): string {
   return cn(
-    "group flex h-5.5 select-none items-center gap-0 pl-(--indent) pr-1 text-xs",
+    "group flex h-5.5 select-none items-center gap-0 pl-(--indent) pr-1 text-sm",
     "cursor-pointer outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
     isSelected
       ? "bg-accent text-accent-foreground"
@@ -1430,7 +1430,7 @@ function TreeRow({
         ) : (
           <>
             <span
-              className="flex-1 truncate font-mono text-xs"
+              className="flex-1 truncate font-mono text-mono"
               onDoubleClick={(e) => {
                 if (!canWrite) return;
                 e.stopPropagation();
@@ -1441,7 +1441,7 @@ function TreeRow({
             </span>
 
             {!node.isFolder && node.sizeBytes !== undefined && isSelected && (
-              <span className="mr-1 shrink-0 text-2xs text-muted-foreground">
+              <span className="mr-1 shrink-0 text-xs text-muted-foreground">
                 {formatBytes(node.sizeBytes)}
               </span>
             )}

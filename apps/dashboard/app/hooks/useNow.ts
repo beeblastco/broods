@@ -12,7 +12,15 @@ export function useNow(tickMs: number | null = CLOCK_TICK_MS): number {
     if (tickMs === null) return;
     const timer = setInterval(() => setNow(Date.now()), tickMs);
 
-    return () => clearInterval(timer);
+    const refresh = (): void => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    };
+    document.addEventListener("visibilitychange", refresh);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [tickMs]);
 
   return now;

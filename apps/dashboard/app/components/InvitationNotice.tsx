@@ -57,7 +57,7 @@ export function InvitationNotice({
   }
 
   return (
-    <div className="divide-y divide-border border-b border-border bg-muted text-xs">
+    <div className="divide-y divide-border border-b border-border bg-muted text-sm">
       {answers.map((answer) => (
         <AnswerLine
           key={answer.invitation.invitationId}

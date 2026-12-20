@@ -17,6 +17,7 @@ interface WriteInput {
   file_path: string;
   content: string;
   workspace?: string;
+  createOnly?: boolean;
 }
 
 export default function writeTool(context: SandboxToolContext): ToolSet {
@@ -30,7 +31,8 @@ Usage notes:
 - Always prefer this over \`bash\` redirection for creating files.`,
       inputSchema: jsonSchema(inputSchema(context)),
       execute: async function (input) {
-        const { file_path, content, workspace } = input as WriteInput;
+        const { file_path, content, workspace, createOnly } =
+          input as WriteInput;
         try {
           const ws = resolveWorkspace(context.workspaces, workspace);
           if (!ws?.sandbox) {
@@ -41,11 +43,15 @@ Usage notes:
             return toolError("Error: file_path must reference a file");
           }
           if (filesInCore(ws)) {
+            if (createOnly)
+              return toolError(
+                "Error: createOnly needs a sandbox that mounts the workspace",
+              );
             await diskWrite(ws, rel, content ?? "");
 
             return `Wrote ${rel} (${Buffer.byteLength(content ?? "")} bytes)`;
           }
-          const code = writeScript(rel, content ?? "");
+          const code = writeScript(rel, content ?? "", createOnly === true);
           const result = await runSandbox(ws.sandbox, ws.namespace, code, {
             onSandboxCpu: context.onSandboxCpu,
             metadata: sandboxRunMetadata(context, ws),
@@ -68,8 +74,12 @@ Usage notes:
 }
 
 // A reader never sees half a file: the bytes land beside it, are checked whole and synced, then
-// renamed over it. The folder's fsync is what makes a Byeol mount ship the rename.
-function writeScript(rel: string, content: string): string {
+// renamed over it, or linked when createOnly, which Byeol fails across mounts if the file exists.
+function writeScript(
+  rel: string,
+  content: string,
+  createOnly: boolean,
+): string {
   const q = shellQuote(rel);
   const temp = shellQuote(`.${crypto.randomUUID()}.broods-write`);
 
@@ -80,8 +90,12 @@ function writeScript(rel: string, content: string): string {
     `printf '%s' ${shellQuote(toBase64(content))} | base64 -d > "$t" || exit 1`,
     `[ "$(wc -c < "$t")" -eq ${Buffer.byteLength(content)} ] || { printf 'Error: short write to %s\\n' ${q} >&2; exit 1; }`,
     `if [ -e ${q} ]; then chmod "$(stat -c %a ${q} 2>/dev/null || stat -f %Lp ${q})" "$t" || exit 1; fi`,
-    `sync "$t" && mv -f "$t" ${q} && sync "$d" || exit 1`,
-    `printf 'Wrote %s (%s bytes)\\n' ${q} ${Buffer.byteLength(content)}`,
+    createOnly
+      ? `sync "$t" && ln "$t" ${q} && sync "$d" || exit 1`
+      : `sync "$t" && mv -f "$t" ${q} && sync "$d" || exit 1`,
+    createOnly
+      ? `printf 'Created %s\\n' ${q}`
+      : `printf 'Wrote %s (%s bytes)\\n' ${q} ${Buffer.byteLength(content)}`,
   ].join("\n");
 }
 
@@ -94,6 +108,10 @@ function inputSchema(context: SandboxToolContext): JSONSchema7 {
       file_path: {
         type: "string",
         description: "Path to write, relative to the workspace root.",
+      },
+      createOnly: {
+        type: "boolean",
+        description: "Create atomically and fail if the file exists.",
       },
       content: { type: "string", description: "Full file contents to write." },
       ...(workspaceProp ? { workspace: workspaceProp as JSONSchema7 } : {}),

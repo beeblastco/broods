@@ -112,7 +112,7 @@ private def agentLoopOptions (opts hooks : Json) : Json :=
       ("subagentWatch", field opts "subagentCoordinator"),
       ("dispatchSessionMessage", fn "dispatchSessionMessage"),
       ("pendingWork", fn "pendingWork"),
-      ("hooks", hooks)] ++ contextKeys)
+      ("hooks", hooks), ("deferFinalPersist", toJson (field opts "deferFinalPersist" == .bool true))] ++ contextKeys)
 
 private def callbacksArgument : Json :=
   Json.mkObj

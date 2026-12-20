@@ -17,7 +17,7 @@
     "@docusaurus/plugin-client-redirects": "3.10.2",
     "@docusaurus/preset-classic": "^3.10.2",
     "@mdx-js/react": "^3.1.1",
-    "@scalar/docusaurus": "^0.8.70",
+    "@scalar/docusaurus": "^0.8.71",
     "pele": "1.13.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -25,7 +25,7 @@
   "devDependencies": {
     "@docusaurus/types": "3.10.2",
     "@types/node": "^26.6.12",
-    "@types/react": "19.3.3",
+    "@types/react": "19.3.4",
     "webpack": "5.113.0"
   },
   "peerDependencies": {

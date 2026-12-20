@@ -7,10 +7,12 @@ import {
   internalQuery,
   query,
   type QueryCtx,
+  type MutationCtx,
 } from "../_generated/server";
 import { authKit } from "../auth";
 import {
   addProjectUsage,
+  addSourceUsage,
   addUsage,
   budgetStatus,
   budgetUsage,
@@ -18,6 +20,9 @@ import {
   projectUsage,
   type BudgetStatus,
   type BudgetUsage,
+  meterDay,
+  type UsageOrigin,
+  recordContributions,
 } from "../model/usageMeter";
 import { getActiveCaller } from "../model/activeCaller";
 import { planValidator, usageQuantityFields } from "../schema";
@@ -25,6 +30,8 @@ import { planValidator, usageQuantityFields } from "../schema";
 // Core's retries end within a minute; a day of ids is ample.
 const USAGE_WRITE_RETENTION_MS = 24 * 60 * 60 * 1000;
 const USAGE_WRITE_PRUNE_BATCH = 500;
+// The dashboard shows twelve months; the project and account days are kept for good.
+const SOURCE_DAY_RETENTION_MS = 366 * 24 * 60 * 60 * 1000;
 
 const resourceCapsValidator = v.object({
   sandboxHours: v.number(),
@@ -84,10 +91,32 @@ const budgetUsageValidator = v.object({
   pool: v.optional(poolUsageValidator),
 });
 
+const recordedUsageValidator = v.object({
+  hostedMcpGbSeconds: v.optional(usageQuantityFields.hostedMcpGbSeconds),
+  hostedMcpRequests: v.optional(usageQuantityFields.hostedMcpRequests),
+  workerMs: v.optional(usageQuantityFields.workerMs),
+  workerRequests: v.optional(usageQuantityFields.workerRequests),
+  storageGbMonths: v.optional(usageQuantityFields.storageGbMonths),
+  egressGb: v.optional(usageQuantityFields.egressGb),
+  ingressGb: v.optional(usageQuantityFields.ingressGb),
+});
+
 const usageSourceValidator = v.object({
+  contributions: v.optional(
+    v.array(
+      v.object({
+        traces: v.array(
+          v.object({ traceId: v.string(), endpointId: v.string() }),
+        ),
+        usage: recordedUsageValidator,
+      }),
+    ),
+  ),
   projectId: v.optional(v.string()),
   agentId: v.optional(v.string()),
   workspaceId: v.optional(v.string()),
+  mcpServerId: v.optional(v.string()),
+  sandboxConfigId: v.optional(v.string()),
 });
 
 export const claimWarning = internalMutation({
@@ -213,22 +242,32 @@ export const listWorkspaces = internalQuery({
 export const record = internalMutation({
   args: {
     accountId: v.string(),
-    usage: v.object({
-      hostedMcpGbSeconds: v.optional(usageQuantityFields.hostedMcpGbSeconds),
-      hostedMcpRequests: v.optional(usageQuantityFields.hostedMcpRequests),
-      workerMs: v.optional(usageQuantityFields.workerMs),
-      workerRequests: v.optional(usageQuantityFields.workerRequests),
-      storageGbMonths: v.optional(usageQuantityFields.storageGbMonths),
-      egressGb: v.optional(usageQuantityFields.egressGb),
-      ingressGb: v.optional(usageQuantityFields.ingressGb),
-    }),
+    usage: recordedUsageValidator,
     at: v.optional(v.number()),
     writeId: v.optional(v.string()),
     source: v.optional(usageSourceValidator),
+    // More usage of the same account in the same write, each from its own source.
+    others: v.optional(
+      v.array(
+        v.object({
+          usage: recordedUsageValidator,
+          source: v.optional(usageSourceValidator),
+        }),
+      ),
+    ),
     projectStorage: v.optional(
       v.array(
         v.object({
           projectId: v.id("projects"),
+          storageGbMonths: v.number(),
+        }),
+      ),
+    ),
+    workspaceStorage: v.optional(
+      v.array(
+        v.object({
+          projectId: v.id("projects"),
+          workspaceId: v.id("workspaceConfigs"),
           storageGbMonths: v.number(),
         }),
       ),
@@ -250,10 +289,28 @@ export const record = internalMutation({
       await ctx.db.insert("usageWrites", { writeId: writeId, createdAt: now });
     }
     const at = args.at ?? now;
-    const projectId = args.source
-      ? await usageProject(ctx, account, args.source)
-      : undefined;
-    await addUsage(ctx, account._id, args.usage, at, projectId);
+    const entries = [
+      { usage: args.usage, source: args.source },
+      ...(args.others ?? []),
+    ];
+    for (const { usage, source } of entries) {
+      const projectId = source
+        ? await usageProject(ctx, account, source)
+        : undefined;
+      const origin = source
+        ? await usageOrigin(ctx, account, source)
+        : undefined;
+      await addUsage(ctx, account._id, usage, at, projectId, origin);
+      if (!projectId || !origin || !source?.contributions?.length) continue;
+      await linkContributions(
+        ctx,
+        account,
+        projectId,
+        origin,
+        source.contributions,
+        at,
+      );
+    }
     for (const share of args.projectStorage ?? []) {
       await addProjectUsage(
         ctx,
@@ -261,6 +318,67 @@ export const record = internalMutation({
         share.projectId,
         { storageGbMonths: share.storageGbMonths },
         at,
+      );
+    }
+    for (const share of args.workspaceStorage ?? []) {
+      await addSourceUsage(
+        ctx,
+        account._id,
+        share.projectId,
+        { service: { kind: "workspace", id: share.workspaceId } },
+        { storageGbMonths: share.storageGbMonths },
+        at,
+      );
+    }
+
+    return null;
+  },
+});
+
+export const pruneContributions = internalMutation({
+  args: { projectId: v.optional(v.id("projects")) },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const projectId = args.projectId;
+    const expired = projectId
+      ? await ctx.db
+          .query("resourceContributions")
+          .withIndex("by_service", (q) => q.eq("projectId", projectId))
+          .take(USAGE_WRITE_PRUNE_BATCH)
+      : await ctx.db
+          .query("resourceContributions")
+          .withIndex("by_at", (q) => q.lt("at", Date.now() - 90 * 86400000))
+          .take(USAGE_WRITE_PRUNE_BATCH);
+    for (const row of expired) await ctx.db.delete(row._id);
+    if (expired.length === USAGE_WRITE_PRUNE_BATCH)
+      await ctx.scheduler.runAfter(
+        0,
+        internal.account.budget.pruneContributions,
+        args,
+      );
+
+    return null;
+  },
+});
+
+export const pruneSourceDays = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx): Promise<null> => {
+    const expired = await ctx.db
+      .query("usageSourceDays")
+      .withIndex("by_day", (q) =>
+        q.lt("day", meterDay(Date.now() - SOURCE_DAY_RETENTION_MS)),
+      )
+      .take(USAGE_WRITE_PRUNE_BATCH);
+    for (const row of expired) {
+      await ctx.db.delete(row._id);
+    }
+    if (expired.length === USAGE_WRITE_PRUNE_BATCH) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.account.budget.pruneSourceDays,
+        {},
       );
     }
 
@@ -292,6 +410,32 @@ export const pruneUsageWrites = internalMutation({
     return null;
   },
 });
+
+// A sandbox or an MCP server outranks the workspace it ran in: it is what the time is billed for.
+async function usageOrigin(
+  ctx: QueryCtx,
+  account: Doc<"accounts">,
+  source: Infer<typeof usageSourceValidator>,
+): Promise<UsageOrigin> {
+  const agentId =
+    source.agentId === undefined
+      ? null
+      : ctx.db.normalizeId("agents", source.agentId);
+  const agent = agentId ? await ctx.db.get(agentId) : null;
+  const service: UsageOrigin["service"] =
+    source.mcpServerId !== undefined
+      ? { kind: "mcp", id: source.mcpServerId }
+      : source.sandboxConfigId !== undefined
+        ? { kind: "sandbox", id: source.sandboxConfigId }
+        : source.workspaceId !== undefined
+          ? { kind: "workspace", id: source.workspaceId }
+          : undefined;
+
+  return {
+    ...(agent?.accountId === account._id ? { agent: agent._id } : {}),
+    ...(service ? { service: service } : {}),
+  };
+}
 
 async function usageProject(
   ctx: QueryCtx,
@@ -325,4 +469,45 @@ async function usageProject(
   const project = projectId ? await ctx.db.get(projectId) : null;
 
   return project?.orgId === account.orgId ? project._id : undefined;
+}
+
+async function linkContributions(
+  ctx: MutationCtx,
+  account: Doc<"accounts">,
+  projectId: Id<"projects">,
+  origin: UsageOrigin,
+  contributions: NonNullable<
+    Infer<typeof usageSourceValidator>["contributions"]
+  >,
+  at: number,
+): Promise<void> {
+  const endpoints = new Map<string, Id<"stages">>();
+  for (const contribution of contributions) {
+    const traces: Doc<"resourceContributions">["traces"] = [];
+    for (const { endpointId, traceId } of contribution.traces) {
+      if (!/^[a-f0-9]{32}$/.test(traceId)) continue;
+      let stageId = endpoints.get(endpointId);
+      if (!stageId) {
+        const deployment = await ctx.db
+          .query("agentDeployments")
+          .withIndex("by_accountId_and_endpointId", (q) =>
+            q.eq("accountId", account._id).eq("endpointId", endpointId),
+          )
+          .first();
+        if (deployment?.projectId !== projectId) continue;
+        stageId = deployment.stageId;
+        endpoints.set(endpointId, stageId);
+      }
+      traces.push({ stageId: stageId, traceId: traceId });
+    }
+    await recordContributions(
+      ctx,
+      account._id,
+      projectId,
+      origin,
+      contribution.usage,
+      at,
+      traces,
+    );
+  }
 }

@@ -590,6 +590,8 @@ private def traceAttribute (call : Json) : Prog Json := redactAttribute call (Tw
 
 /-- `onChunk`: stamps the chunk type into the active step's timing. -/
 private def onChunk (call : Json) : Prog Json := do
+  if !undef (Twin.moduleValue call "streamWatchdog") then
+    let _ ← Prog.effect "streamWatchdog?.onPart" [field (Twin.callArg call 0) "chunk"]
   let now ← Prog.effect "Date.now"
   let _ ← Prog.effect "stepTiming.recordChunk" [field (field (Twin.callArg call 0) "chunk") "type", now]
   return Twin.undefinedJson
@@ -612,6 +614,8 @@ private def streamYielded (call : Json) : Prog Json := do
 
 /-- `release` of the run finalizer: detaches the abort listener. -/
 private def finalizerRelease (call : Json) : Prog Json := do
+  if !undef (Twin.moduleValue call "streamWatchdog") then
+    let _ ← Prog.effect "streamWatchdog?.stop"
   if !undef (Twin.moduleValue call "releaseSandboxOccupancy") then
     return ← Prog.unsupported "a held sandbox occupancy is released through a callback the model does not name"
   if !undef (field (Twin.moduleValue call "options") "abortSignal") then

@@ -214,11 +214,12 @@ def gatewayClose (call : Json) : Prog Json := do
   return Twin.undefinedJson
 
 /-- The `connection`, `jetstream` and `kv` calls `bucket` makes, ending in the spent-ticket bucket. -/
-private def spentBucket : Prog Json := do
+private def spentBucket (cached : Bool) : Prog Json := do
   let _ ← Prog.effect "connection" []
-  let _ ← Prog.effect "(await connection()) .jetstream" []
   let names ← Prog.effect "natsNames" []
-  Prog.effect "(await connection()) .jetstream() .views.kv"
+  if cached then return Twin.undefinedJson
+  let _ ← Prog.effect "conn.jetstream" []
+  Prog.effect "conn.jetstream().views.kv"
     [field names "spentTicketBucket",
      Json.mkObj [("history", toJson 1), ("storage", toJson "file"), ("ttl", toJson 120000)]]
 
@@ -232,7 +233,7 @@ private def keyExists (error : Json) : Bool :=
 def spendTicket (call : Json) : Prog Json :=
   Prog.catchFail
     (do
-      let _ ← spentBucket
+      let _ ← spentBucket false
       let key ← Prog.effect "spentTicketKey" [Twin.callArg call 0]
       let _ ← Prog.effect "(await bucket()).create" [key, Json.mkObj [("$bytes", toJson "")]]
       return toJson true)
@@ -240,7 +241,8 @@ def spendTicket (call : Json) : Prog Json :=
 
 /-- `natsSpentTickets`'s `release`: deletes the ticket's spent mark. -/
 def releaseTicket (call : Json) : Prog Json := do
-  let _ ← spentBucket
+  -- Release follows a successful spend on the same connection and bucket.
+  let _ ← spentBucket true
   let key ← Prog.effect "spentTicketKey" [Twin.callArg call 0]
   let _ ← Prog.effect "(await bucket()).delete" [key]
   return Twin.undefinedJson

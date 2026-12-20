@@ -1,6 +1,7 @@
 // MCP sign-in's browser step: WorkOS sends an MCP client's sign-in here (its Login URI), and
 // the org picked here goes into the client's token, so dashboard switching never moves it.
 
+import { Private } from "@/app/components/Private";
 import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { connectMcpClient } from "@/app/mcp-auth/start/actions";
@@ -146,11 +147,11 @@ function OrgPicker({
   return (
     <form action={connectMcpClient} className="flex w-72 flex-col gap-3">
       <input type="hidden" name="external_auth_id" value={externalAuthId} />
-      <p className="text-xs text-warning">
+      <p className="text-sm text-warning">
         Connect only if you started this from your MCP client. It works in the
         organization you pick until you connect again.
       </p>
-      <StatusFacts facts={[["Account", email]]} />
+      <StatusFacts facts={[["Account", <Private>{email}</Private>]]} />
       <fieldset className="flex max-h-52 flex-col overflow-y-auto rounded-md border text-left">
         <legend className="sr-only">Organization</legend>
         {orgs.map((org, index) => (
@@ -167,16 +168,16 @@ function OrgPicker({
               className="cursor-pointer accent-primary"
             />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-xs font-medium text-foreground">
+              <span className="truncate text-sm font-medium text-foreground">
                 {org.name}
               </span>
-              <span className="font-mono text-2xs text-muted-foreground">
+              <span className="font-mono text-xs text-muted-foreground">
                 {org.slug}
               </span>
             </span>
-            <span className="flex flex-col items-end text-xs text-muted-foreground">
+            <span className="flex flex-col items-end text-sm text-muted-foreground">
               {roleLabel(org.role)}
-              {org.selected && <span className="text-2xs">Selected now</span>}
+              {org.selected && <span className="text-xs">Selected now</span>}
             </span>
           </label>
         ))}

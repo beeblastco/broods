@@ -69,6 +69,10 @@ tags:
       Scoped API roles (`brole_...`). A role carries a policy over the
       `<resource>:read`/`<resource>:write` API action namespace and is exchanged
       via assume-role for a short-lived `bsts_...` session token.
+  - name: Traces
+    description: >-
+      Reveal the sealed content of a sensitive run's trace, for people allowed
+      "See sensitive trace content". Every reveal and refusal is audited.
   - name: Audit
     description: >-
       The account's hash-chained, append-only audit ledger: config mutations,
@@ -336,7 +340,7 @@ paths:
                 runOverridesDisabled:
                   value:
                     error:
-                      message: "Agent agent_... does not accept system messages or model overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them."
+                      message: "Agent agent_... does not accept system messages, model or tool overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them."
                       type: permission_error
                       code: run_overrides_disabled
                       param: allowRunOverrides
@@ -1258,6 +1262,61 @@ paths:
           description: Login revoked
         "401":
           description: Not a `bcli_` login, unknown, lent to an agent, or already revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/projects:
+    post:
+      tags:
+        - Accounts
+      summary: Create a project
+      description: >-
+        Creates a project in the login's org with its Development stage. A name
+        already in use returns that project with `created: false`, the one
+        `broods dev` with that name deploys to. Authenticate with a `broods
+        login` token (`bcli_...`) of an org owner or admin. The dashboard
+        agent's lent login may call it until its conversation reads logs.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        "201":
+          description: Project created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedProject"
+        "200":
+          description: A project of that name already existed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedProject"
+        "400":
+          description: No name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Not a `bcli_` login of an org owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: A lent login whose conversation read logs (`read_only_after_logs`)
           content:
             application/json:
               schema:
@@ -2285,6 +2344,261 @@ paths:
         "404":
           description: The project or stage does not exist, or has no deployment yet
 
+  /v1/account/projects/{project}/stages/{stage}/sandboxes:
+    post:
+      tags:
+        - Accounts
+      summary: Add a dashboard-owned sandbox to a stage
+      description: >-
+        Create a sandbox in one project stage together with its card on the
+        dashboard's Architecture canvas. The sandbox is owned by the dashboard,
+        not by code: it stays editable and deletable there. A manifest sync
+        leaves it alone unless the manifest declares a sandbox of the same
+        name, which takes it over. `broods sandbox add` calls this route.
+        Pass `agent` to connect the sandbox to an agent built in the dashboard;
+        an agent defined in code takes its sandboxes from its manifest and is
+        refused. Authenticate with the account key, a project key (`bpdk_...`)
+        for this stage, or a `broods login` token (`bcli_...`). Recorded in the
+        audit ledger as a sandbox `created` event.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+        - name: stage
+          in: path
+          required: true
+          description: Stage name, e.g. `development`
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  description: Sandbox name, unique among the stage's sandboxes
+                agent:
+                  type: string
+                  description: Name of a dashboard-built agent in the stage to connect the sandbox to
+                config:
+                  type: object
+                  additionalProperties: true
+                  description: >-
+                    Sandbox config, the same shape `POST /v1/sandboxes` takes.
+                    Defaults to the `lambda` provider with permission mode `ask`
+            examples:
+              default:
+                value:
+                  name: builder
+      responses:
+        "201":
+          description: Sandbox and card created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sandboxId, name]
+                properties:
+                  sandboxId:
+                    type: string
+                  name:
+                    type: string
+        "400":
+          description: Missing name, or a config the sandbox rules refuse
+        "401":
+          description: Missing token, an unknown key, or a project key for another project or stage
+        "404":
+          description: The project, stage or named agent does not exist
+        "405":
+          description: Any method but `POST`
+        "409":
+          description: >-
+            A sandbox of that name already exists in the stage, the agent is
+            defined in code, or the agent has no card on the canvas
+  /v1/account/projects/{project}/stages/{stage}/deploys:
+    get:
+      tags:
+        - Accounts
+      summary: List a stage's deploys
+      description: >-
+        The last 50 deploys of a stage, newest first. A deploy is a manifest
+        sync whose body carries a `deploy` object: `broods deploy` sends one,
+        from a laptop, from CI and from the dashboard's Apply; `broods dev`
+        does not, so its syncs are not listed. Each entry says who deployed,
+        from where, the commit, and what the deploy changed on the stage. A
+        deploy the server refused is listed as `failed` with its error; a
+        refusal late in a deploy can leave part of it applied.
+        Authenticate with the account key, a project key (`bpdk_...`) for this
+        stage, or a `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+        - name: stage
+          in: path
+          required: true
+          description: Stage name, e.g. `production`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The deploys, newest first. Empty for a stage with none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deploys]
+                properties:
+                  deploys:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        [id, number, status, origin, by, changes, createdAt]
+                      properties:
+                        id:
+                          type: string
+                        number:
+                          type: integer
+                          description: Counts up from 1 per stage
+                        status:
+                          type: string
+                          enum: [live, replaced, failed]
+                          description: "`live` is the newest deploy that worked"
+                        origin:
+                          type: string
+                          enum: [cli, apply, github]
+                          description: A laptop (`cli`), the dashboard's Apply, or GitHub Actions
+                        by:
+                          type: string
+                          description: The member's name, the project key's name, or `account key`
+                        title:
+                          type: string
+                          description: The subject of the commit that was checked out
+                        commitSha:
+                          type: string
+                        branch:
+                          type: string
+                        dirty:
+                          type: boolean
+                          description: The checkout had uncommitted changes
+                        error:
+                          type: string
+                          description: Why a `failed` deploy was refused
+                        changes:
+                          type: array
+                          items:
+                            type: object
+                            required: [change, kind, name]
+                            properties:
+                              change:
+                                type: string
+                                enum: [added, changed, removed]
+                              kind:
+                                type: string
+                              name:
+                                type: string
+                              fields:
+                                type: array
+                                description: Top-level config keys that differ, for `changed`
+                                items:
+                                  type: string
+                        createdAt:
+                          type: integer
+                          description: Milliseconds since the epoch
+        "401":
+          description: Missing token, an unknown key, or a project key for another project or stage
+        "405":
+          description: Any method but `GET`
+  /v1/account/projects/{project}/stages/{stage}/hand-changes:
+    get:
+      tags:
+        - Accounts
+      summary: List what people changed in a stage since its last sync
+      description: >-
+        The agents, sandboxes and workspaces that were added, edited or removed
+        through the dashboard or the API, not by a manifest sync, since the
+        stage last took one. `broods deploy` reads this first and stops when
+        the list is not empty, unless it runs with `--overwrite`. Environment
+        variables and canvas layout moves are not listed. Authenticate with the
+        account key, a project key (`bpdk_...`) for this stage, or a
+        `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: path
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+        - name: stage
+          in: path
+          required: true
+          description: Stage name, e.g. `production`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The changes, oldest first. Empty for a stage that never synced
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [syncedAt, changes, unchecked]
+                properties:
+                  syncedAt:
+                    type: integer
+                    nullable: true
+                    description: When the stage last took a sync, in milliseconds since the epoch
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      required: [change, kind, name, by, at]
+                      properties:
+                        change:
+                          type: string
+                          enum: [added, changed, removed]
+                        kind:
+                          type: string
+                          enum: [agent, sandbox, workspace]
+                        name:
+                          type: string
+                        by:
+                          type: string
+                          description: The person's name when recorded, else where the change came from, such as `dashboard` or `API`
+                        at:
+                          type: integer
+                          description: Milliseconds since the epoch
+                  unchecked:
+                    type: string
+                    nullable: true
+                    enum: [busy, old, null]
+                    description: >-
+                      Set when the list may miss changes. `busy`: more records
+                      since the last sync than one read covers. `old`: the last
+                      sync is older than the account keeps its audit records.
+                      `broods deploy` stops on either, unless it runs with
+                      `--overwrite`.
+        "401":
+          description: Missing token, an unknown key, or a project key for another project or stage
+        "405":
+          description: Any method but `GET`
   /v1/account/projects/{project}/stages/{stage}/user-token-secret:
     post:
       tags:
@@ -6589,13 +6903,30 @@ paths:
   /v1/usage:
     get:
       tags: [Accounts]
-      summary: Read one stage's or one workspace's usage
+      summary: Read one stage's or one workspace's usage, or a project's resource usage
       description: >-
         The numbers the dashboard's Usage tab shows: tokens, invocations, model
         calls, run time and sandbox CPU over a range. With `workspaceId`
         instead of `project` and `stage`, the workspace's size at each daily
         storage snapshot in the range, oldest first (`storage`). Account
         secret, a CLI login, or a role with `account:read`.
+
+
+        With `view=resources` it answers for the whole project instead:
+        sandbox hours, hosted MCP hours and calls, storage, egress and ingress
+        per UTC day, one row per agent and service. `stage` and `range` are
+        ignored. With no filter the rows add up to what the project was
+        billed: the row with no agent and no service holds the usage none of
+        the others claims. The split is kept for a year and has no per-tool
+        level.
+
+
+        With `view=bill` it answers what this UTC month costs: the plan's flat
+        monthly price (extra developer seats are billed on top and not
+        included), the stage's model tokens so far and forecast to the month's
+        end at public per-million USD rates, and each plan limit's use,
+        forecast and the UTC day it runs out at this pace. Usage past a limit
+        stops runs; it is never billed. `range` is ignored.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: project
@@ -6605,6 +6936,7 @@ paths:
         - name: stage
           in: query
           required: false
+          description: Required unless `view=resources` or `workspaceId`.
           schema: { type: string }
         - name: workspaceId
           in: query
@@ -6615,33 +6947,156 @@ paths:
           required: false
           description: Defaults to `7d`.
           schema: { type: string, enum: ["1h", "3h", "1d", "7d", "30d", "1y"] }
+        - name: view
+          in: query
+          required: false
+          schema: { type: string, enum: ["resources", "bill"] }
+        - name: from
+          in: query
+          required: false
+          description: >-
+            `view=resources` only. A UTC day. Defaults to 29 days before `to`.
+            A range holds at most 366 days.
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: false
+          description: "`view=resources` only. A UTC day. Defaults to today."
+          schema: { type: string, format: date }
+        - name: resource
+          in: query
+          required: false
+          description: "`view=resources` only. Keeps the rows that used it."
+          schema:
+            type: string
+            enum: ["sandbox", "mcp", "storage", "egress", "ingress"]
+        - name: agent
+          in: query
+          required: false
+          description: "`view=resources` only. An agent id or name."
+          schema: { type: string }
+        - name: service
+          in: query
+          required: false
+          description: >-
+            `view=resources` only. The id or name of a sandbox, an MCP server
+            or a workspace.
+          schema: { type: string }
       responses:
         "200":
-          description: The stage's usage
+          description: >-
+            The stage's usage, with `view=resources` the project's, or with
+            `view=bill` this month's bill
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [range, startTimeMs, endTimeMs, totals]
+                    properties:
+                      range: { type: string }
+                      startTimeMs: { type: integer }
+                      endTimeMs: { type: integer }
+                      totals:
+                        type: object
+                        additionalProperties: { type: number }
+                  - type: object
+                    required: [workspaceId, range, storage]
+                    properties:
+                      workspaceId: { type: string }
+                      range: { type: string }
+                      storage:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            at: { type: string, format: date-time }
+                            bytes: { type: integer }
+                  - $ref: "#/components/schemas/ResourceUsage"
+                  - $ref: "#/components/schemas/StageBill"
+        "400":
+          description: >-
+            Neither `workspaceId` nor both `project` and `stage`, an unknown
+            `range` or `resource`, or a bad day range
+        "404":
+          { description: No deployed stage, project or workspace by that name }
+  /v1/traces/{traceId}/reveal:
+    post:
+      tags: [Traces]
+      summary: Reveal one trace step's sensitive content
+      description: >-
+        A run that called a sensitive MCP tool records each content attribute
+        (`tool.input`, `model.response`, ...) as `hmac-sha256:<hex>` and, unless
+        the server is `hash-only`, an encrypted copy beside it as
+        `<key>.sealed`; a recorded error keeps `<type>: hmac-sha256:<hex>` and
+        seals its message as `error.sealed`, sent here as `error`. Send one
+        step's sealed values as the trace holds them;
+        core checks that the caller holds "See sensitive trace content"
+        (`traces:reveal`; owners and admins always do) for the stage, writes one
+        audit row (`trace.revealed` or `trace.reveal_refused`, naming the fields
+        that opened) and answers the text. Only a stage ticket (`bdts_`) minted
+        for a signed-in person, by the dashboard or `broods login`, can be
+        allowed; any other account credential is refused, and logged. The
+        operator admin key belongs to no account, so it is refused with no
+        audit row. A value that no longer opens (cut short by trace storage,
+        from another span or stage, or sealed under a rotated key) comes back
+        `null`.
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: traceId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{32}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [spanId, sealed]
+              properties:
+                spanId:
+                  type: string
+                  pattern: "^[0-9a-f]{16}$"
+                sealed:
+                  type: object
+                  minProperties: 1
+                  maxProperties: 16
+                  propertyNames:
+                    pattern: "^[a-z][a-z0-9_.]{0,127}$"
+                  description: Attribute key (without `.sealed`) to its `aes-256-gcm:` value.
+                  additionalProperties:
+                    type: string
+      responses:
+        "200":
+          description: The step's text, one entry per sealed field
           content:
             application/json:
               schema:
                 type: object
+                required: [traceId, spanId, revealed]
                 properties:
-                  range: { type: string }
-                  startTimeMs: { type: integer }
-                  endTimeMs: { type: integer }
-                  totals:
+                  traceId: { type: string }
+                  spanId: { type: string }
+                  revealed:
                     type: object
-                    additionalProperties: { type: number }
-                  workspaceId: { type: string }
-                  storage:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        at: { type: string, format: date-time }
-                        bytes: { type: integer }
-        "400":
-          {
-            description: "Neither `workspaceId` nor both `project` and `stage`, or an unknown `range`",
-          }
-        "404": { description: No deployed stage or no workspace by that name }
+                    additionalProperties:
+                      type: [string, "null"]
+        "400": { description: A malformed body }
+        "401": { description: Missing or invalid credential }
+        "403":
+          description: >-
+            `trace_reveal_forbidden`: the signed-in person may not see sensitive
+            trace content in this stage, and the refusal is in the audit log.
+            A credential that names no person is refused with no audit row.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The audit row could not be written, so nothing was revealed.
   /v1/audit:
     get:
       tags: [Audit]
@@ -7196,6 +7651,23 @@ paths:
           description: Cron job deleted
 
   /v1/crons/{cronId}/runs:
+    post:
+      tags: [Cron Jobs]
+      summary: Start a saved recurring job once, even if its timer is paused
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: cronId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Dispatch accepted. The timer and saved inputs remain unchanged.
+        "400":
+          description: One-time job
+        "404":
+          description: Job not found
     get:
       tags:
         - Cron Jobs
@@ -7923,6 +8395,141 @@ components:
                 properties:
                   repoId: { type: string }
                   name: { type: string }
+    ResourceAmounts:
+      type: object
+      required:
+        [
+          sandboxHours,
+          hostedMcpHours,
+          hostedMcpRequests,
+          storageGb,
+          egressGb,
+          ingressGb,
+        ]
+      properties:
+        sandboxHours: { type: number }
+        hostedMcpHours: { type: number }
+        hostedMcpRequests: { type: number }
+        storageGb:
+          type: [number, "null"]
+          description: >-
+            A size, not a sum: the last daily measurement in the range. Null
+            before the first one.
+        egressGb: { type: number }
+        ingressGb: { type: number }
+    StageBill:
+      type: object
+      required: [month, enforced, plan, planEur, modelCost, limits]
+      properties:
+        month: { type: string, description: "UTC month, `YYYY-MM`." }
+        enforced:
+          {
+            type: boolean,
+            description: "False on a self-hosted install with no plans.",
+          }
+        plan:
+          {
+            type: string,
+            enum: [free, pro],
+            description: "`free` is the Hobby plan.",
+          }
+        planEur:
+          {
+            type: number,
+            description: "Flat monthly price, extra seats excluded.",
+          }
+        modelCost:
+          type: object
+          description: The stage's model tokens at public USD rates; the provider bills them.
+          required: [soFarUsd, forecastUsd, unpricedModels]
+          properties:
+            soFarUsd: { type: number }
+            forecastUsd:
+              {
+                type: number,
+                description: "So far, carried to the month's end at this pace.",
+              }
+            unpricedModels:
+              type: array
+              items: { type: string }
+              description: Models with no public rate, not counted.
+        limits:
+          type: array
+          items:
+            type: object
+            required: [resource, used, cap, forecast, runsOut]
+            properties:
+              resource:
+                {
+                  type: string,
+                  enum: [sandboxHours, hostedMcpHours, storageGb, egressGb],
+                }
+              used: { type: [number, "null"] }
+              cap:
+                {
+                  type: [number, "null"],
+                  description: "Null when the plan has no cap.",
+                }
+              forecast:
+                {
+                  type: [number, "null"],
+                  description: "Null for storage, which is not paced.",
+                }
+              runsOut:
+                type: [string, "null"]
+                format: date
+                description: UTC day the cap runs out at this pace, null when it lasts the month.
+    ResourceUsage:
+      type: object
+      required: [project, from, to, trackedFrom, totals, rows]
+      properties:
+        project: { type: string }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        trackedFrom:
+          type: [string, "null"]
+          format: date
+          description: >-
+            The first day in the range that has a split. Earlier days are all
+            unattributed.
+        totals: { $ref: "#/components/schemas/ResourceAmounts" }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [agent, shared, service, totals, days]
+            properties:
+              agent:
+                type: [object, "null"]
+                description: Null when no agent is known.
+                required: [id, name, deleted]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  deleted: { type: boolean }
+              shared:
+                type: boolean
+                description: >-
+                  More than one agent used this service in the range; each
+                  has its own row.
+              service:
+                type: [object, "null"]
+                required: [kind, id, name, deleted]
+                properties:
+                  kind: { type: string, enum: [sandbox, mcp, workspace] }
+                  id: { type: string }
+                  name: { type: string }
+                  deleted: { type: boolean }
+              totals: { $ref: "#/components/schemas/ResourceAmounts" }
+              days:
+                type: array
+                items:
+                  allOf:
+                    - $ref: "#/components/schemas/ResourceAmounts"
+                    - type: object
+                      required: [day]
+                      properties:
+                        day: { type: string, format: date }
     Readiness:
       type: object
       required: [status, checks]
@@ -8042,6 +8649,27 @@ components:
         model:
           $ref: "#/components/schemas/RunModelOverrides"
 
+        tools:
+          $ref: "#/components/schemas/RunToolOverrides"
+
+    RunToolOverrides:
+      type: object
+      additionalProperties: false
+      properties:
+        activeTools:
+          type: array
+          items: { type: string }
+        denyTools:
+          type: array
+          items: { type: string }
+        needsApproval:
+          type: array
+          items: { type: string }
+
+        requireHook:
+          type: array
+          items: { type: string }
+          description: Each named tool requires an explicit allow from onToolCall.
     RunModelOverrides:
       type: object
       description: >-
@@ -8054,9 +8682,9 @@ components:
         | low | medium | high | xhigh`) over per-provider reasoning settings in
         `providerOptions`; when both are set the provider-specific setting wins.
         An agent with `config.harness` refuses `providerOptions` here (400).
-        The reserved keys `provider`, `modelId`, `output`, and `apiKey` are
-        rejected so a request cannot swap the model, provider, structured output
-        contract, or credentials.
+        When the agent has an enforcing policy, changing provider or modelId needs
+        a matching agent.invoke allow rule.
+        output and apiKey remain reserved.
       example:
         temperature: 0.3
         maxOutputTokens: 4096
@@ -8447,6 +9075,52 @@ components:
           channel.message.sending,
         ]
 
+    CreatedProject:
+      type: object
+      required: [created, project, stageId]
+      properties:
+        created:
+          type: boolean
+          description: False when a project of that name already existed
+        project:
+          type: object
+          required:
+            [
+              id,
+              name,
+              slug,
+              empty,
+              stageCount,
+              agentCount,
+              variableCount,
+              deploymentCount,
+              fileCount,
+              updatedAt,
+            ]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            slug:
+              type: string
+            empty:
+              type: boolean
+            stageCount:
+              type: integer
+            agentCount:
+              type: integer
+            variableCount:
+              type: integer
+            deploymentCount:
+              type: integer
+            fileCount:
+              type: integer
+            updatedAt:
+              type: number
+        stageId:
+          type: [string, "null"]
+          description: The project's default (Development) stage; null only for an older project that has none
     Error:
       type: object
       required:
@@ -8502,6 +9176,7 @@ components:
                 | `invalid_range` | 400 | `fromSeq` or `toSeq` is not a positive integer, or `fromSeq` is past `toSeq` (audit verify). |
                 | `invalid_request` | 400 | Default for a 400 and any unmapped 4xx: the request is malformed. |
                 | `invalid_since` | 400 | `since` is not a non-negative integer (audit ledger). |
+                | `invocation_denied` | 403 | An enforcing policy denies this invocation or fails to evaluate, or the run sends a provider, model ID or tool override (any model or tool override on a schedule) that the agent's enforcing policy does not allow. |
                 | `job_result_not_found` | 404 | Unknown background job result, or its completion token does not match. |
                 | `job_result_settled` | 409 | The background job result was already completed. |
                 | `manifest_conflict` | 409 | The stage changed since the CLI read it. Re-read and retry the sync. |
@@ -8530,6 +9205,7 @@ components:
                 | `slack_error` | 502 | Slack returned another error or did not answer in time (channel directory). |
                 | `status_access_denied` | 403 | The run status belongs to another deployment than this credential's. |
                 | `too_many_auth_failures` | 429 | Too many unauthorized attempts from this client address, whatever credentials they carried. A valid credential still authenticates. Retry after `Retry-After`. |
+                | `trace_reveal_forbidden` | 403 | The caller may not see sensitive trace content in this stage. Ask an owner or admin for "See sensitive trace content". |
                 | `unauthorized` | 401 | Missing, invalid or revoked credential. |
                 | `unknown_webhook_stage` | 404 | No stage of this account is deployed at the webhook URL's endpoint id. |
                 | `unknown_webhook_url` | 404 | The webhook path matches neither webhook URL shape. |
@@ -9059,6 +9735,10 @@ components:
         conversationKey:
           type: string
           description: Optional public conversation key. Defaults to `cron:{cronId}`.
+        model:
+          $ref: "#/components/schemas/RunModelOverrides"
+        tools:
+          $ref: "#/components/schemas/RunToolOverrides"
         scheduleExpression:
           type: string
           description: Schedule expression, such as `cron(...)`, `rate(...)`, or `at(...)`
@@ -9132,6 +9812,10 @@ components:
         conversationKey:
           type: string
           example: cron:daily-maintenance
+        model:
+          $ref: "#/components/schemas/RunModelOverrides"
+        tools:
+          $ref: "#/components/schemas/RunToolOverrides"
         scheduleExpression:
           type: string
           example: cron(0 8 * * ? *)
@@ -9162,6 +9846,14 @@ components:
         conversationKey:
           oneOf:
             - type: string
+            - type: "null"
+        model:
+          oneOf:
+            - $ref: "#/components/schemas/RunModelOverrides"
+            - type: "null"
+        tools:
+          oneOf:
+            - $ref: "#/components/schemas/RunToolOverrides"
             - type: "null"
         scheduleExpression:
           type: string
@@ -10313,6 +11005,22 @@ components:
               minimum: 1
               maximum: 10000000
               description: "Input tokens of the turn's last model call that trigger compaction (default: `500000`). Set it below the model's context window for models under 500k tokens"
+            idle:
+              type: object
+              description: >-
+                Compacts an idle conversation in the background shortly before
+                its prompt cache expires so the summary reads from cache and
+                the next turn starts small. Delay follows the agent's prompt
+                cache TTL (4.5m on a 5m cache, 55m on a 1h cache).
+              properties:
+                enabled:
+                  type: boolean
+                  description: "Idle compaction (default: `false`; defaults to `true` when the `idle` object is set)"
+                minContextLength:
+                  type: integer
+                  minimum: 1
+                  maximum: 10000000
+                  description: "Minimum last-call input tokens required before arming idle compaction (default: `50000`)"
 
     ToolsConfig:
       type: object
@@ -10412,10 +11120,12 @@ components:
         sensitive:
           oneOf:
             - type: boolean
+            - type: string
+              enum: [hash-only]
             - type: array
               items:
                 type: string
-          description: "`true`, or tool names whose calls make the run's trace metadata only, with each input and output replaced by a keyed hash."
+          description: "`true`, or tool names, whose calls make the run's trace keep each input and output as a keyed hash plus an encrypted copy that `POST /v1/traces/{traceId}/reveal` opens for permitted people. `hash-only` keeps the hash alone."
         runtime:
           type: string
           enum: [auto, lambda]
@@ -10493,6 +11203,8 @@ components:
         sensitive:
           oneOf:
             - type: boolean
+            - type: string
+              enum: [hash-only]
             - type: array
               items:
                 type: string
@@ -10555,6 +11267,8 @@ components:
         sensitive:
           oneOf:
             - type: boolean
+            - type: string
+              enum: [hash-only]
             - type: array
               items:
                 type: string

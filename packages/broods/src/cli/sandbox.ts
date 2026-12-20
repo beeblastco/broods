@@ -14,6 +14,7 @@ import {
 } from "./utils.ts";
 
 export const SANDBOX_VERBS = [
+  "add",
   "list",
   "get",
   "delete",
@@ -39,6 +40,10 @@ agent code declares them and \`broods deploy\` syncs them; these verbs read and
 act on what is deployed.
 
 Sandboxes:
+  add <name> [--agent <name>]            Add a sandbox to the stage without code. The dashboard
+                                         shows and edits it; deploy takes it over only when broods/
+                                         declares one of the same name. --agent connects it to an
+                                         agent built in the dashboard
   list [--name-prefix <p>] [--label k=v]...
                                          Sandboxes in the account, those whose name starts with <p>
                                          and that carry every label given
@@ -66,6 +71,7 @@ Persistent reservations (--key is the reservation key, like an agent's conversat
 These verbs print JSON when stdout is not a terminal.
 
 Options:
+  --agent <name>        With add: the dashboard-built agent to connect it to
   --key <key>           The reservation key
   --output <json|text>  Force JSON or text output
   --json                Print the result as JSON

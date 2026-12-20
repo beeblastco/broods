@@ -66,7 +66,7 @@ export function KeyForm({
   return (
     <div className="flex w-full max-w-80 flex-col gap-4">
       <BroodsMark className="size-6 self-start" />
-      <h1 className="text-sm font-semibold text-foreground">Sign in</h1>
+      <h1 className="text-base font-semibold text-foreground">Sign in</h1>
       {sso && (
         <form
           onSubmit={(event) => void startSso(event)}
@@ -150,11 +150,11 @@ function AdminKeyForm({
         Sign in with the admin key
       </Button>
       <Collapsible>
-        <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 text-xs text-muted-foreground">
+        <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 text-sm text-muted-foreground">
           <ChevronRight className="size-3 transition-transform group-data-panel-open:rotate-90" />
           Where is my key?
         </CollapsibleTrigger>
-        <CollapsibleContent className="flex flex-col gap-1 pt-2 text-xs text-muted-foreground">
+        <CollapsibleContent className="flex flex-col gap-1 pt-2 text-sm text-muted-foreground">
           <p>
             It is the stack&apos;s ADMIN_ACCOUNT_SECRET. On the local stack:
           </p>

@@ -22,6 +22,7 @@ import { EmptyState, NoPermission } from "@/app/components/EmptyState";
 import { RevealSecretDialog } from "@/app/components/RevealSecretDialog";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -201,7 +202,7 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
   useShortcut("table.create", () => canWrite && account && setCreating(true));
 
   if (account === undefined || listed === undefined) {
-    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
   }
   if (listed === null) {
     return (
@@ -225,6 +226,10 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="API access"
+        description="Keys that call the Broods API for this organization."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}
@@ -326,7 +331,7 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
                     ? relativeTime(key.lastUsedAt, now)
                     : isScoped(key)
                       ? "never"
-                      : ""}
+                      : "—"}
                 </DataTableCell>
                 <DataTableCell>
                   <ExpiryLabel expiresAt={key.expiresAt} now={now} />
@@ -394,7 +399,7 @@ function AccessCell({
               <button
                 type="button"
                 aria-label={`Not saved: ${error}`}
-                className="cursor-help text-2xs text-destructive"
+                className="cursor-help text-xs text-destructive"
               />
             }
           >
@@ -716,91 +721,100 @@ function KeyDialog({
               : "Reaches only what you allow. Shown once."}
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="org-key-name" variant="muted">
-              Name
-            </Label>
-            <Input
-              id="org-key-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Grafana"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="org-key-description" variant="muted">
-              Description
-            </Label>
-            <Input
-              id="org-key-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Reads the audit log"
-            />
-          </div>
-          {!orgKey && (
-            <>
-              <DialogSelect
-                id="org-key-scope"
-                label="Scope"
-                value={stageId}
-                items={scopeItems(stages)}
-                onPick={setStageId}
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="org-key-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="org-key-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Grafana"
               />
-              <DialogSelect
-                id="org-key-expiry"
-                label="Expires"
-                value={expiry}
-                items={expiryItems()}
-                onPick={setExpiry}
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="org-key-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="org-key-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Reads the audit log"
               />
-              <div className="grid gap-1">
+            </div>
+            {!orgKey && (
+              <>
                 <DialogSelect
-                  id="org-key-access"
-                  label="Access"
-                  value={preset}
-                  items={[
-                    { value: "read", label: PRESET_WORDS.read },
-                    { value: "full", label: PRESET_WORDS.full },
-                  ]}
-                  onPick={(value) =>
-                    setPreset(value === "full" ? "full" : "read")
-                  }
+                  id="org-key-scope"
+                  label="Scope"
+                  value={stageId}
+                  items={scopeItems(stages)}
+                  onPick={setStageId}
                 />
-                <p className="text-xs text-muted-foreground">
-                  {preset === "full"
-                    ? `Every config area. Sandboxes: ${SANDBOX_WRITE_WARNING.toLowerCase()}`
-                    : "Narrow it per config area in the panel."}
-                </p>
-              </div>
-            </>
-          )}
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className={canSubmit ? "cursor-pointer" : "cursor-not-allowed"}
-            onClick={submit}
-            disabled={!canSubmit}
-          >
-            {pending ? "Saving…" : orgKey ? "Save" : "Create key"}
-          </Button>
-        </DialogFooter>
+                <DialogSelect
+                  id="org-key-expiry"
+                  label="Expires"
+                  value={expiry}
+                  items={expiryItems()}
+                  onPick={setExpiry}
+                />
+                <div className="grid gap-1">
+                  <DialogSelect
+                    id="org-key-access"
+                    label="Access"
+                    value={preset}
+                    items={[
+                      { value: "read", label: PRESET_WORDS.read },
+                      { value: "full", label: PRESET_WORDS.full },
+                    ]}
+                    onPick={(value) =>
+                      setPreset(value === "full" ? "full" : "read")
+                    }
+                  />
+                  <p className="text-sm text-muted-foreground">
+                    {preset === "full"
+                      ? `Every config area. Sandboxes: ${SANDBOX_WRITE_WARNING.toLowerCase()}`
+                      : "Narrow it per config area in the panel."}
+                  </p>
+                </div>
+              </>
+            )}
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className={canSubmit ? "cursor-pointer" : "cursor-not-allowed"}
+              type="submit"
+              disabled={!canSubmit}
+            >
+              {pending ? "Saving…" : orgKey ? "Save" : "Create key"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -842,7 +856,7 @@ function ProvisionAccount({
         }
       />
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
@@ -871,7 +885,7 @@ function RevealKey({
 
 function Saved(): React.JSX.Element {
   return (
-    <span className="flex items-center gap-1 text-2xs text-muted-foreground">
+    <span className="flex items-center gap-1 text-xs text-muted-foreground">
       <Check className="size-3 text-success" />
       Saved
     </span>
@@ -999,13 +1013,13 @@ function ScopedKeyPanel({
     >
       <DetailRows rows={facts} />
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-xs font-medium">API access</h4>
+        <h4 className="text-sm font-medium">API access</h4>
         <div className="flex items-center gap-2">
           {saved === "access" && <Saved />}
           {canWrite ? (
@@ -1020,7 +1034,7 @@ function ScopedKeyPanel({
               }
             />
           ) : (
-            <span className="text-xs text-muted-foreground">
+            <span className="text-sm text-muted-foreground">
               {PRESET_WORDS[presetOf(orgKey)]}
             </span>
           )}
@@ -1039,7 +1053,7 @@ function ScopedKeyPanel({
               <DataTableCell muted={levels[area] === "none"}>
                 {AREA_LABELS[area]}
                 {area === "sandboxes" && levels[area] === "write" && (
-                  <p className="text-2xs text-warning">
+                  <p className="text-xs text-warning">
                     {SANDBOX_WRITE_WARNING}
                   </p>
                 )}
@@ -1062,7 +1076,7 @@ function ScopedKeyPanel({
           ))}
         </DataTableBody>
       </DataTable>
-      <p className="mt-1.5 text-xs text-muted-foreground">
+      <p className="mt-1.5 text-sm text-muted-foreground">
         A scoped key never runs agents or manages roles.
       </p>
 

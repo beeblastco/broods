@@ -1,6 +1,7 @@
 // `broods login`'s browser step: the terminal prints a code and waits, and the approval
 // here is what it collects.
 
+import { Private } from "@/app/components/Private";
 import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { approveCliLogin } from "@/app/cli-auth/start/actions";
@@ -96,7 +97,7 @@ export default async function CliAuthStartPage({
       >
         <input type="hidden" name="code_challenge" value={codeChallenge} />
         <input type="hidden" name="org" value={org.slug} />
-        <p className="text-xs text-warning">
+        <p className="text-sm text-warning">
           Approve only if you ran broods login yourself. Whoever sent you this
           link gets your access.
         </p>
@@ -104,13 +105,13 @@ export default async function CliAuthStartPage({
           <p className="font-mono text-2xl tracking-widest text-foreground">
             {code}
           </p>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Must match your terminal
           </p>
         </div>
         <StatusFacts
           facts={[
-            ["Account", email],
+            ["Account", email ? <Private>{email}</Private> : null],
             ["Organization", org.name],
             ["Device", device && <span className="font-mono">{device}</span>],
           ]}

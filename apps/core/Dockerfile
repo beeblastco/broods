@@ -25,6 +25,7 @@ FROM deps AS builder
 WORKDIR /app
 # The storage provider require()s @broods/convex/_generated/api (committed).
 COPY packages/ai-sdk-sandbox ./packages/ai-sdk-sandbox
+COPY packages/broods/src/observability-contracts.ts ./packages/broods/src/
 COPY packages/convex ./packages/convex
 COPY apps/core ./apps/core
 # The cloudflare executor clamps its requests with the bridge's own limits, and

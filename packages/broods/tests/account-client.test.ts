@@ -624,6 +624,24 @@ test("forkWorkspaceCheckpoint posts the name to the checkpoint's fork path", asy
   });
 });
 
+test("resource usage asks the usage route for the resources view and skips unset filters", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    { status: 200, body: { rows: [] } },
+    { status: 404, body: { error: "No project gone" } },
+  ]);
+
+  await client.readResourceUsage("support bot", {
+    resource: "mcp",
+    agent: undefined,
+    from: "2026-01-01",
+  });
+
+  expect(calls[0]?.url).toBe(
+    "https://gateway.example.com/v1/usage?view=resources&project=support+bot&resource=mcp&from=2026-01-01",
+  );
+  expect(await client.readResourceUsage("gone")).toBeNull();
+});
+
 test("baseUrl defaults to the managed gateway when option and env var are absent", (): void => {
   const savedBaseUrl = process.env.BROODS_BASE_URL;
   delete process.env.BROODS_BASE_URL;
@@ -635,4 +653,16 @@ test("baseUrl defaults to the managed gateway when option and env var are absent
   } finally {
     if (savedBaseUrl !== undefined) process.env.BROODS_BASE_URL = savedBaseUrl;
   }
+});
+
+test("requests one saved run without sending new inputs", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    { status: 200, body: { accepted: true } },
+  ]);
+  await client.runCron("job_1");
+  expect(calls[0]).toMatchObject({
+    method: "POST",
+    url: "https://gateway.example.com/v1/crons/job_1/runs",
+    body: "{}",
+  });
 });

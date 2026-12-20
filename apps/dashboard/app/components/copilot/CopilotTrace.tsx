@@ -69,8 +69,8 @@ export function CopilotTrace({
   const status = seconds
     ? `${tools > 0 ? "Worked" : "Thought"} for ${seconds}`
     : tools > 0
-      ? "Working..."
-      : "Thinking...";
+      ? "Working…"
+      : "Thinking…";
   const summary =
     tools > 0
       ? `${status} · ${tools} ${tools === 1 ? "tool" : "tools"}`
@@ -83,11 +83,11 @@ export function CopilotTrace({
         onOpenChange={(open) => setToggled(open)}
       >
         <TraceCollapsibleTrigger>
-          <TraceLine size="sm">
+          <TraceLine>
             <TraceTitle>{summary}</TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent size="sm">
+        <TraceCollapsibleContent>
           <Trace>
             {trace.map((part) =>
               part.kind === "reasoning" ? (
@@ -129,7 +129,7 @@ function Payload({
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-xs">{label}</span>
+      <span className="text-sm">{label}</span>
       {images.map((src, index) => (
         // oxlint-disable-next-line nextjs/no-img-element -- a data URL: nothing to optimize
         <img
@@ -140,11 +140,11 @@ function Payload({
           className="max-h-64 w-auto rounded-md border"
         />
       ))}
-      <pre className="max-h-60 overflow-auto rounded-md bg-muted p-2 font-mono text-xs whitespace-pre-wrap wrap-break-word text-foreground">
+      <pre className="max-h-60 overflow-auto rounded-md bg-muted p-2 font-mono text-mono whitespace-pre-wrap wrap-break-word text-foreground">
         {cut ? text.slice(0, MAX_PAYLOAD_CHARS) : text}
       </pre>
       {cut && (
-        <span className="text-xs">
+        <span className="text-sm">
           First 4 KB of {Math.ceil(text.length / 1024)} KB shown.
         </span>
       )}
@@ -179,7 +179,7 @@ function ToolStep({
       onOpenChange={(open) => setToggled(open)}
     >
       <TraceCollapsibleTrigger>
-        <TraceLine size="sm" status={tone === "error" ? "error" : undefined}>
+        <TraceLine status={tone === "error" ? "error" : undefined}>
           <StatusDot tone={tone} label={STEP_LABEL[tone]} />
           <TraceTitle>{step.title}</TraceTitle>
           {step.endedAt !== undefined && (
@@ -189,7 +189,7 @@ function ToolStep({
           )}
         </TraceLine>
       </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent size="sm">
+      <TraceCollapsibleContent>
         <div className="flex flex-col gap-2">
           {step.input !== undefined && (
             <Payload label="Input" value={step.input} />

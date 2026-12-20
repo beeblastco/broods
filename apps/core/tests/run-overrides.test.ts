@@ -6,6 +6,26 @@ import {
 } from "../src/shared/domain/agent-config.ts";
 
 describe("parseRunOverrides", () => {
+  it("keeps per-run limits separate from agent defaults", (): void => {
+    const change = parseRunOverrides({
+      model: { provider: "anthropic", modelId: "small", reasoning: "low" },
+      tools: {
+        activeTools: ["read"],
+        requireHook: ["read"],
+        needsApproval: ["read"],
+      },
+    });
+    const config = { denyTools: ["write"] };
+    const applied = applyRunOverrides(config, change);
+    expect(applied.model?.modelId).toBe("small");
+    expect(applied.runTools).toEqual({
+      activeTools: ["read"],
+      needsApproval: ["read"],
+      requireHook: ["read"],
+    });
+    expect(applied.denyTools).toEqual(["write"]);
+    expect(() => parseRunOverrides({ tools: { headers: {} } })).toThrow();
+  });
   it("accepts system messages and whitelisted model overrides", () => {
     const overrides = parseRunOverrides({
       system: { role: "system", content: "one-turn instructions" },
@@ -25,8 +45,8 @@ describe("parseRunOverrides", () => {
     });
   });
 
-  it("rejects reserved identity/credential keys (provider/modelId/output/apiKey)", () => {
-    for (const key of ["provider", "modelId", "output", "apiKey"]) {
+  it("rejects reserved output and credential keys", () => {
+    for (const key of ["output", "apiKey"]) {
       expect(() => parseRunOverrides({ model: { [key]: "x" } })).toThrow(
         /cannot be overridden per run/,
       );

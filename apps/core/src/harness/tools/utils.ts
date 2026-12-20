@@ -106,6 +106,7 @@ export type MessageChild = (
 ) => Promise<AgentMessageResult>;
 
 export interface SubagentWatch {
+  readonly hasQueuedResults?: boolean;
   takeParentMessages(): Promise<IngressUserMessage[]>;
 }
 
@@ -226,6 +227,7 @@ export function storableUserParts(value: JSONValue): UserContentPart[] {
 }
 
 // Workspaces are not inherited: a predefined child keeps its own, whatever a record narrowed.
+// A run's tool limits are: a child must not widen what its parent was allowed.
 export function subagentConfig(
   config: AgentConfig,
   parent: AgentConfig,
@@ -241,6 +243,7 @@ export function subagentConfig(
     ...config,
     ...(policies.length > 0 ? { policies: policies } : {}),
     ...(denyTools.length > 0 ? { denyTools: denyTools } : {}),
+    ...(parent.runTools ? { runTools: parent.runTools } : {}),
     subagent: {
       ...config.subagent,
       enabled: false,

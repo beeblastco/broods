@@ -1,3 +1,5 @@
+import { applyRunOverrides } from "../shared/domain/agent-config.ts";
+import { evaluateChannelInvoke, refusesInvocation } from "./policy.ts";
 import { APPLY_RUN_PATH, handleApplyRunRequest } from "./apply-runs.ts";
 import { RUNNER_JOB_PATH, handleRunnerJobRequest } from "./runner-jobs.ts";
 import type {
@@ -107,6 +109,7 @@ import {
   applyMessageSendingHook,
   createAgentHookDispatcher,
 } from "./hook-dispatcher.ts";
+import { cancelIdleCompaction } from "./idle-compaction.ts";
 import {
   acceptIngress,
   getConversationDispatchTarget,
@@ -119,6 +122,7 @@ import {
   releaseIngressOwner,
   takeNextIngress,
   type AppliedIngress,
+  type AsyncResultSettlement,
   type IngressAdmission,
   type IngressCandidate,
   type IngressConfigRef,
@@ -158,6 +162,10 @@ import { LiveNatsPublisher } from "./nats-publisher.ts";
 import { createSandboxExecutor } from "./sandbox/index.ts";
 import { sandboxJobRef } from "./tools/async-status.tool.ts";
 import { hashedErrorText } from "./trace-content.ts";
+import {
+  handleTraceRevealRequest,
+  routesToTraceReveal,
+} from "./trace-reveal.ts";
 import {
   admitRun,
   refundRun,
@@ -249,6 +257,9 @@ const CONTINUATION_DEPENDENCIES: ContinuationDependencies = {
   subagents: { resumeParent: resumeAfterSubagentResult },
 };
 
+class CronInvocationDeniedError extends Error {}
+class CronOverridesRejectedError extends Error {}
+
 interface AsyncWorkerInvocation {
   kind: "direct-api-async-worker";
   event: DirectInboundEvent;
@@ -264,6 +275,7 @@ interface CronInvocation {
   accountId: string;
   cronId: string;
   scheduledTime?: string;
+  manual?: boolean;
 }
 
 interface DirectTurn {
@@ -324,8 +336,14 @@ export async function settleFailedIngressAndDrain(
   session: Pick<Session, "releaseConversationLease" | "settleIngress">,
   error: string,
   dispatchNext: () => Promise<boolean>,
+  asyncResult?: AsyncResultSettlement,
 ): Promise<boolean> {
-  await session.settleIngress("failed", { error: error }).catch(() => {});
+  await session
+    .settleIngress("failed", {
+      error: error,
+      ...(asyncResult ? { asyncResult: asyncResult } : {}),
+    })
+    .catch(() => {});
   const transferred = await dispatchNext().catch(() => false);
   if (!transferred) {
     await session.releaseConversationLease().catch(() => {});
@@ -371,6 +389,9 @@ async function handleRequest(
   }
   if (routesToMcpConnection(event.path)) {
     return handleMcpConnectionRequest(event);
+  }
+  if (routesToTraceReveal(event.path)) {
+    return handleTraceRevealRequest(event);
   }
   if (routesToProtectedResource(normalizePath(event.path))) {
     return handleProtectedResourceRequest();
@@ -465,7 +486,16 @@ async function handleCronHttpRequest(request: CoreRequest): Promise<Response> {
     return errorResponse(400, "Invalid cron invocation");
   }
 
-  const refusal = await handleScheduledCron(payload);
+  let refusal: PlanRefusal | null;
+  try {
+    refusal = await handleScheduledCron(payload);
+  } catch (err) {
+    if (err instanceof CronOverridesRejectedError)
+      return errorResponse(400, err.message);
+    if (!(err instanceof CronInvocationDeniedError)) throw err;
+
+    return errorResponse(403, err.message, { code: "invocation_denied" });
+  }
 
   return refusal
     ? planRefusalResponse(refusal)
@@ -485,7 +515,15 @@ async function handleScheduledCron(
 
     return null;
   }
-  if (job.status !== "active") {
+  if (event.manual === true && isOneTimeSchedule(job.scheduleExpression)) {
+    logInfo("Cron job skipped because a one-time job cannot run on demand", {
+      accountId: event.accountId,
+      cronId: event.cronId,
+    });
+
+    return null;
+  }
+  if (job.status !== "active" && event.manual !== true) {
     logInfo("Cron job skipped because it is paused", {
       accountId: event.accountId,
       cronId: event.cronId,
@@ -831,7 +869,10 @@ async function resumeConversation(options: {
       eventId: ownedContinuation.eventId,
       conversationKey: ownedContinuation.conversationKey,
     });
-    await invokeContinuationWorker(ownedContinuation, options.delivery);
+    await invokeContinuationWorker(
+      { ...ownedContinuation, pendingResultCreated: true },
+      options.delivery,
+    );
   } catch (err) {
     const error =
       err instanceof Error ? err.message : "Failed to start continuation";
@@ -1045,6 +1086,9 @@ async function handleDirectRequest(
   const ownedEvent = {
     ...event,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
   };
 
   if (event.connectionId) {
@@ -1248,6 +1292,9 @@ async function handleAsyncRequest(
   await startOwnedAsyncRun({
     ...event,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
   });
 
   return acceptedAsyncResponse(
@@ -1321,10 +1368,12 @@ async function handleAsyncWorkerRequest(
     recorded = true;
   };
   try {
-    await createPendingAsyncAgentResult({
-      eventId: event.asyncResultEventId ?? event.eventId,
-      conversationKey: event.conversationKey,
-    });
+    if (!event.pendingResultCreated) {
+      await createPendingAsyncAgentResult({
+        eventId: event.asyncResultEventId ?? event.eventId,
+        conversationKey: event.conversationKey,
+      });
+    }
     const command = queuedCommand(event.events, event.replyTarget?.channelName);
     if (command) {
       session = directSession(event);
@@ -1529,6 +1578,7 @@ async function handleNatsWorkerRequest(
         agentConfig: event.agentConfig,
         dependencies: CONTINUATION_DEPENDENCIES,
         ...(context ? { context: context } : {}),
+        deferFinalPersist: true,
         consumeStream: (stream) =>
           pipeAgentStream(stream, (chunk): Promise<void> =>
             fencedPublisher.publish(chunk),
@@ -1641,6 +1691,9 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       conversationKey: event.conversationKey,
       commandToken: outcome.commandToken,
     });
+    if (outcome.commandToken === "/new" || outcome.commandToken === "/clear") {
+      cancelIdleCompaction(event.conversationKey);
+    }
     await executeCommand(outcome.commandToken, {
       conversationKey: event.conversationKey,
       channel: event.channel,
@@ -1806,6 +1859,9 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
     projectSlug: event.projectSlug,
     stageSlug: event.stageSlug,
     ownerGeneration: admission.ownerGeneration,
+    ...(admission.hasHistory !== undefined
+      ? { hasHistory: admission.hasHistory }
+      : {}),
     channelActions: event.channel,
     principal: runPrincipal(
       event,
@@ -1870,6 +1926,7 @@ async function runChannelTurns(
   const hooks = await createAgentHookDispatcher(
     event.accountId,
     event.agentConfig ?? {},
+    owned.principal?.chain,
   );
 
   try {
@@ -2087,6 +2144,7 @@ async function runChannelTurns(
           channelPrincipalChain(identity, event.channelName),
         ),
       });
+      hooks.setStartedBy(session.principal?.chain);
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
     }
@@ -2137,8 +2195,9 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
     return;
   }
 
+  cancelIdleCompaction(event.conversationKey);
   // Context is stored, never run, so only the durable `events` matter.
-  await session.appendIngressEvents(
+  await session.appendChannelContext(
     (
       await ingestChannelAttachments(event.events, event.attachments, {
         accountId: event.accountId,
@@ -2163,7 +2222,10 @@ async function handleStatusRequest(
   event: StatusInboundEvent,
 ): Promise<Response> {
   const result = event.ingress;
-  const asyncResult = await getAsyncAgentResult(event.eventId);
+  const asyncResult =
+    result.asyncResult !== undefined
+      ? result.asyncResult
+      : await getAsyncAgentResult(event.eventId);
 
   // Pollers keep waiting while the async record is nonterminal, even past the envelope's settle.
   const status =
@@ -2275,6 +2337,7 @@ function directSession(event: DirectInboundEvent): Session {
     projectSlug: event.projectSlug,
     stageSlug: event.stageSlug,
     ownerGeneration: event.ownerGeneration,
+    ...(event.hasHistory !== undefined ? { hasHistory: event.hasHistory } : {}),
     channelActions: event.replyTarget
       ? (channelActionsFromConfig(
           event.agentConfig,
@@ -2292,6 +2355,7 @@ function directSession(event: DirectInboundEvent): Session {
 async function failOwnedIngress(
   event: DirectInboundEvent,
   error: string,
+  asyncResult?: AsyncResultSettlement,
 ): Promise<void> {
   if (event.ownerGeneration === undefined) return;
   const session = new Session({
@@ -2314,8 +2378,11 @@ async function failOwnedIngress(
     ownerGeneration: event.ownerGeneration,
   });
   // A failed schedule recurses via dispatchAppliedIngress, one envelope per level, so it ends.
-  await settleFailedIngressAndDrain(session, error, () =>
-    dispatchNextIngress(session, event),
+  await settleFailedIngressAndDrain(
+    session,
+    error,
+    () => dispatchNextIngress(session, event),
+    asyncResult,
   );
 }
 
@@ -2496,6 +2563,7 @@ export async function dispatchAppliedIngress(
         }
       : {}),
   };
+  let pendingResultCreated = false;
   try {
     event.agentConfig = await loadAppliedIngressConfig({
       accountId: base.accountId,
@@ -2509,7 +2577,8 @@ export async function dispatchAppliedIngress(
         eventId: event.eventId,
         conversationKey: event.conversationKey,
       });
-      await invokeAsyncWorker(event);
+      pendingResultCreated = true;
+      await invokeAsyncWorker({ ...event, pendingResultCreated: true });
     }
   } catch (error) {
     const owner = {
@@ -2525,12 +2594,18 @@ export async function dispatchAppliedIngress(
         (): boolean => false,
       ));
     if (!requeued) {
-      await failOwnedIngress(
-        event,
+      const failure =
         error instanceof Error
           ? error.message
-          : "Failed to schedule queued ingress",
-      );
+          : "Failed to schedule queued ingress";
+      // Fence the polling update so a lost requeue response cannot fail a live turn.
+      const asyncResult = pendingResultCreated
+        ? {
+            eventIds: asyncResultEventIds(event),
+            outcome: { status: "failed" as const, error: failure },
+          }
+        : undefined;
+      await failOwnedIngress(event, failure, asyncResult);
     }
     throw error;
   }
@@ -2628,6 +2703,9 @@ async function dispatchSessionMessage(
       await invokeAsyncWorker({
         ...event,
         ownerGeneration: admission.ownerGeneration,
+        ...(admission.hasHistory !== undefined
+          ? { hasHistory: admission.hasHistory }
+          : {}),
       });
     } catch (error) {
       await failOwnedIngress(
@@ -2685,7 +2763,13 @@ async function admitInternalContinuation(
 
   return {
     admission: admission,
-    owned: { ...event, ownerGeneration: admission.ownerGeneration },
+    owned: {
+      ...event,
+      ownerGeneration: admission.ownerGeneration,
+      ...(admission.hasHistory !== undefined
+        ? { hasHistory: admission.hasHistory }
+        : {}),
+    },
   };
 }
 
@@ -2754,7 +2838,7 @@ async function startOwnedAsyncRun(
     return;
   }
   try {
-    await invokeAsyncWorker(ownedEvent);
+    await invokeAsyncWorker({ ...ownedEvent, pendingResultCreated: true });
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to start async worker";
@@ -2886,6 +2970,40 @@ async function createCronDirectEvent(
     agentConfig: toRuntimeAgentConfig(agent.config),
   });
 
+  const decision = await evaluateChannelInvoke(target.agentConfig, {
+    accountId: job.accountId,
+    agentId: job.agentId,
+    project: target.projectSlug,
+    stage: target.stageSlug,
+    endpointId: target.endpointId,
+    conversationKey: target.conversationKey,
+    trigger: "cron",
+    cronName: job.name,
+    cronManagedBy: job.managedBy,
+    delivery: target.replyTarget ? "channel" : "direct",
+    channel: target.replyTarget?.channelName,
+    override: {
+      model: job.model,
+      tools: job.tools,
+      hasModel: !!job.model,
+      hasTools: !!job.tools,
+      hasSystem: job.events.some((event): boolean => event.role === "system"),
+    },
+  });
+  if (refusesInvocation(decision, !!(job.model || job.tools)))
+    throw new CronInvocationDeniedError(
+      "Scheduled invocation was refused by an agent policy",
+    );
+  const overrides = { model: job.model, tools: job.tools };
+  try {
+    target.agentConfig = applyRunOverrides(target.agentConfig, overrides);
+  } catch (err) {
+    throw new CronOverridesRejectedError(
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  target.configRef = { ...target.configRef, ...overrides };
+
   return {
     accountId: job.accountId,
     agentId: job.agentId,
@@ -2902,6 +3020,7 @@ async function createCronDirectEvent(
     schedule: {
       name: job.name,
       expression: job.scheduleExpression,
+      ...(job.managedBy ? { managedBy: job.managedBy } : {}),
       ...(job.timezone ? { timezone: job.timezone } : {}),
     },
     ...target,
@@ -2994,6 +3113,7 @@ async function streamDirectContinuation(
       agentConfig: event.agentConfig,
       dependencies: CONTINUATION_DEPENDENCIES,
       context: context,
+      deferFinalPersist: true,
       consumeStream: async (stream): Promise<void> => {
         try {
           await pipeAgentStream(stream, async (chunk): Promise<void> => {

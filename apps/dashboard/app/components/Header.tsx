@@ -35,8 +35,8 @@ export function Header(): React.JSX.Element {
         <OrgSwitcher />
         {role === "member" && (
           <span
-            className="flex shrink-0 select-none items-center gap-1 text-2xs text-warning/90"
-            title="Members read everything and change nothing. Ask an org admin for changes."
+            className="flex shrink-0 select-none items-center gap-1 text-xs text-warning/90"
+            title="Members read everything and change nothing. Ask an organization admin for changes."
           >
             <Lock className="size-3" />
             read-only

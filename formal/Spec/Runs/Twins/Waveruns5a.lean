@@ -103,7 +103,8 @@ private def drainRoute : Nat → Prog Unit
           (fun error => if (error.getObjVal? "$unsupported").isOk then .fail error else pure ())
           |>.bind fun _ => drainRoute limit
 
-/-- `handleRequest`: picks a worker, an internal path, an MCP path, or the public router. -/
+/-- `handleRequest`: picks a worker, an internal path, an MCP path, the trace reveal, or the public
+router. -/
 def handleRequest (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let context := Twin.callArg call 1
@@ -123,6 +124,8 @@ def handleRequest (call : Json) : Prog Json := do
     return ← Prog.effect "handleApplyRunRequest" [event]
   if truthy (← Prog.effect "routesToMcpConnection" [path]) then
     return ← Prog.effect "handleMcpConnectionRequest" [event]
+  if truthy (← Prog.effect "routesToTraceReveal" [path]) then
+    return ← Prog.effect "handleTraceRevealRequest" [event]
   if truthy (← Prog.effect "routesToProtectedResource" [← Prog.effect "normalizePath" [path]]) then
     return ← Prog.effect "handleProtectedResourceRequest"
   if (← Prog.effect "normalizePath" [path]) == .str "/mcp" then
@@ -260,6 +263,8 @@ private def channelCommandReply (event token : Json) : Prog Json := do
             ("accountId", accountId)]]
     if !truthy (← Prog.effect "claimSession" [session]) then
       return Twin.undefinedJson
+  if token == "/new" || token == "/clear" then
+    let _ ← Prog.effect "cancelIdleCompaction" [field event "conversationKey"]
   let extracted ← Prog.effect "extractText" [field event "content"]
   let text ← Prog.effect "commandText" [token, extracted]
   let _ ← Prog.effect "executeCommand"

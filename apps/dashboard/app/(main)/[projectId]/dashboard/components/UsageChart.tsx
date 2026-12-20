@@ -24,6 +24,8 @@ export interface UsageChartSeries {
   key: string;
   label: string;
   color: string;
+  /** A line kind draws it dashed, for a forecast. */
+  dashed?: boolean;
 }
 
 // Stacked bottom to top; the parts sum to totalTokens (see tokenParts).
@@ -100,13 +102,21 @@ export function UsageChart({
     () => rows.map((row) => row.map((value) => value ?? 0)),
     [rows],
   );
+  // Lines are not stacked: the axis reaches the highest point, not a bin's sum.
   const ticks = useMemo(
     () =>
       niceTicks(
-        Math.max(0, ...drawn.map((row) => row.reduce((a, b) => a + b, 0))),
+        Math.max(
+          0,
+          ...drawn.map((row) =>
+            kind === "line"
+              ? Math.max(0, ...row)
+              : row.reduce((a, b) => a + b, 0),
+          ),
+        ),
         tickCount,
       ),
-    [drawn, tickCount],
+    [drawn, kind, tickCount],
   );
   const yMaxTarget = useMemo(() => [[ticks[ticks.length - 1]]], [ticks]);
   const yMax = useTween(yMaxTarget)[0][0] || 1;
@@ -140,7 +150,7 @@ export function UsageChart({
             ? "Usage over time. Arrow keys move, Enter shows traces."
             : "Usage over time. Arrow keys move."
         }
-        className={`block w-full text-2xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
+        className={`block w-full text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft") setHover(Math.max(0, active - 1));
           else if (event.key === "ArrowRight")
@@ -239,7 +249,7 @@ export function UsageLegend({
   return (
     <div
       className={cn(
-        "flex flex-wrap gap-3 text-2xs text-muted-foreground",
+        "flex flex-wrap gap-3 text-xs text-muted-foreground",
         className,
       )}
     >
@@ -456,6 +466,7 @@ function LineLayers({
                 fill="none"
                 strokeWidth={2}
                 strokeLinejoin="round"
+                strokeDasharray={s.dashed ? "5 4" : undefined}
                 className="stroke-(--series-color)"
                 style={{ "--series-color": s.color }}
               />
@@ -571,7 +582,7 @@ function ChartTooltip({
   return (
     <div
       ref={measureRef}
-      className="pointer-events-none absolute top-1.5 left-0 z-10 min-w-44 translate-x-(--tooltip-x) rounded-md border border-border bg-popover px-2.5 py-1.5 text-2xs shadow-sm transition-transform duration-150 ease-out"
+      className="pointer-events-none absolute top-1.5 left-0 z-10 min-w-44 translate-x-(--tooltip-x) rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs shadow-sm transition-transform duration-150 ease-out"
       style={{ "--tooltip-x": `${Math.round(left)}px` }}
     >
       <div className="mb-1 font-medium tabular-nums">{title}</div>
@@ -596,7 +607,7 @@ function ChartTooltip({
               </span>
             </div>
           ))}
-        {series.length > 1 && (
+        {series.length > 1 && !series.some((item) => item.dashed) && (
           <div className="mt-0.5 flex items-center justify-between gap-3 border-t border-border pt-0.5 font-medium">
             <span className="text-muted-foreground">Total</span>
             <span className="tabular-nums">

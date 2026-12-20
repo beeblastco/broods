@@ -46,7 +46,7 @@ export function UsageChartStandIn(): React.JSX.Element {
               setBins(n);
               setSelected(null);
             }}
-            className="cursor-pointer rounded-md border border-border px-2 py-1 text-xs"
+            className="cursor-pointer rounded-md border border-border px-2 py-1 text-sm"
           >
             {n} bins
           </button>

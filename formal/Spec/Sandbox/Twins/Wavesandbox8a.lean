@@ -133,24 +133,32 @@ private def create (call : Json) (createOpts : Json) : Prog Json := do
   let _ ← Prog.effect "assertSnapshotBootable" [field (config call) "controlPlane", field createOpts "image"]
   createOutcome (← Prog.attempt "this.#client.sandboxes.create" [createOpts])
 
-/-- `#reconnect`'s budget: a 60 s timer armed in the expiry promise's executor, raced against the
-reconnect, and cleared once the race ends either way. -/
-private def withReconnectBudget (inner : Prog Json) : Prog Json := do
-  Prog.drain (fun label _ => do
-    if label != "arg0" then Prog.unsupported s!"callback {label}"
-    let _ ← Prog.effect "setTimeout" [Json.mkObj [("$fn", toJson "")], toJson (60000 : Nat)]) 1
-  let timer := Json.mkObj [("$opaque", toJson "Timeout"), ("$fields", Json.mkObj [])]
-  let result ← Prog.catchFail inner fun error => do
-    -- A timer that fired ran its callback, which rejects the race, before the clear.
-    Prog.drain (fun _ _ => Prog.unsupported "a reconnect past its 60 s budget") 1
-    Prog.spawn "clearTimeout" [timer]
-    Prog.fail error
-  Prog.spawn "clearTimeout" [timer]
-  return result
+/-- `RECONNECT_BUDGET_MS` in workdir-executor.ts. -/
+private def reconnectBudgetMs : Nat := 60000
 
-/-- `#reconnectStored`. -/
-private def reconnectStored (externalId : Json) : Prog Json := do
-  let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
+private def isUnsupported (error : Json) : Bool := (error.getObjVal? "$unsupported").toOption.isSome
+
+/-- The entry `resumesInFlight` held for this sandbox when the call began, if any. -/
+private def resumeInFlight (call externalId : Json) : Option Json :=
+  let pairs := (field (Twin.moduleValue call "resumesInFlight") "$map").getArr?.toOption.getD #[]
+  (pairs.toList.find? (fun pair => same (Twin.arg pair 0) externalId)).map (Twin.arg · 1)
+
+/-- An awaited effect: `none` when the recording never saw it settle: the budget ran out. -/
+private def awaitEffect (fn : String) (args : List Json) : Prog (Option Json) := do
+  match ← Prog.attempt fn args with
+  | .ok value => return some value
+  | .threw error _ => Prog.fail error
+  | .pending => return none
+
+/-- `#reconnectStored`: `none` when an answer never came before the budget ran out. -/
+private def reconnectStored (call externalId : Json) : Prog (Option Json) := do
+  match resumeInFlight call externalId with
+  | none => pure ()
+  | some promise =>
+    let settled := ((field promise "$fields").getObjVal? "$resolved").toOption.isSome
+    if !settled then
+      Prog.unsupported "a resume in flight the recording does not show resolved"
+  let some sandbox ← awaitEffect "this.#client.sandboxes.get" [externalId] | return none
   let rawState := sandboxState sandbox
   let state ← Prog.effect "mapWorkdirState" [rawState]
   if same state (toJson "error") || same state (toJson "terminating") then
@@ -160,12 +168,37 @@ private def reconnectStored (externalId : Json) : Prog Json := do
       [toJson s!"workdir sandbox {str externalId} is {str rawState}{suffix}"]
     Prog.fail gone
   if same rawState (toJson "stopped") || same rawState (toJson "standby") then
-    let _ ← Prog.effect "resumeWithClock" [sandbox]
-  return sandbox
+    let some _ ← awaitEffect "resumeWithClock" [sandbox] | return none
+  return some sandbox
 
-/-- `#reconnect`: `#reconnectStored` within its budget. -/
-private def reconnect (externalId : Json) : Prog Json :=
-  withReconnectBudget (reconnectStored externalId)
+/-- `#reconnect`: `#reconnectStored` raced against a timer that rejects after the budget. -/
+def reconnect (call externalId : Json) : Prog Json := do
+  let executor : Prog (Option (String × Json)) := .input .done
+  match ← executor with
+  | some ("arg0", _) => pure ()
+  | _ => Prog.unsupported "the promise executor did not run first"
+  let timer ← Prog.effect "setTimeout" [fnRef, toJson reconnectBudgetMs]
+  let raced ← tryCatch (reconnectStored call externalId) fun error => do
+    if isUnsupported error then Prog.fail error
+    let _ ← Prog.effect "clearTimeout" [timer]
+    Prog.fail error
+  match raced with
+  | some sandbox =>
+    let _ ← Prog.effect "clearTimeout" [timer]
+    return sandbox
+  | none =>
+    let fired : Prog (Option (String × Json)) := .input .done
+    match ← fired with
+    | some ("arg0", _) => pure ()
+    | _ => Prog.unsupported "an answer that never came while the timer did not fire"
+    let expired := Json.mkObj [("$error", Json.mkObj
+      [("name", toJson "Error"),
+       ("message", toJson (s!"workdir host did not answer a reconnect to sandbox {str externalId} " ++
+         s!"within {reconnectBudgetMs / 1000}s; it may still be resuming, try again")),
+       ("fields", Json.mkObj []), ("$class", toJson "Error")])]
+    let _ ← Prog.effect "reject" [expired]
+    let _ ← Prog.effect "clearTimeout" [timer]
+    Prog.fail expired
 
 private def metadataOf (request : Json) : Json := field request "metadata"
 
@@ -200,12 +233,12 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
   | _ => pure ()
   if !truthy winner then
     Prog.throwError "Error" "failed to reserve workdir sandbox (lost create race)"
-  return (← reconnect winner, false)
+  return (← reconnect call winner, false)
 
 /-- Uses a stored sandbox, and falls through to a new one when it is gone for good. -/
 private def reuseReserved (call request key externalId : Json) : Prog (Option (Json × Bool)) := do
   let attempt : Prog (Option (Json × Bool)) := do
-    let sandbox ← reconnect externalId
+    let sandbox ← reconnect call externalId
     Prog.spawn "saveSandboxInstance"
       [toJson "sandbox", key, externalId, controlPlaneField call "accountId",
        controlPlaneField call "releaseAfterIdleSeconds"]

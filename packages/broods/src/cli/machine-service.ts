@@ -55,6 +55,8 @@ const AUDIT_DETAIL_MAX = 4_000;
 const AUDIT_MAX_BYTES = 10 * 1024 ** 2;
 const CAFFEINATE = "/usr/bin/caffeinate";
 const CONNECT_WAIT_MS = 20_000;
+const GRANT_POLL_MS = 5_000;
+const MAX_UNAVAILABLE_CHARS = 500;
 const ORPHAN_CHECK_MS = 5_000;
 const POWER_CHECK_MS = 30_000;
 const PMSET = "/usr/bin/pmset";
@@ -77,11 +79,13 @@ const STATUS_FILE = join(SERVICE_DIR, "status.json");
 
 /** What `setup` decided, read back by the service on every start. */
 export interface MachineServiceConfig {
+  allowApps?: string[];
   baseUrl: string;
   bash: boolean;
   /** Absent in a setup written before screen control existed. */
   computer?: boolean;
   cwd: string;
+  denyApps?: string[];
   /** Where the private key lives. Absent in a Mac setup made before Linux support. */
   key?: "enclave" | "file" | "tpm";
   instance: string;
@@ -92,6 +96,11 @@ export interface MachineServiceConfig {
   sandbox: string;
   sandboxId: string;
   sandboxShell: boolean;
+}
+
+interface ScreenCheck {
+  error?: string;
+  permissions?: DesktopPermissions;
 }
 
 interface ServiceStatus {
@@ -156,17 +165,21 @@ export async function machineServe(): Promise<void> {
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
   let screen: DesktopPermissions | undefined;
-  const status = (state: ServiceStatus["state"], detail?: string): void =>
+  let screenError: string | undefined;
+  let currentState: ServiceStatus["state"] = "connecting";
+  const status = (state: ServiceStatus["state"], detail?: string): void => {
+    currentState = state;
     writePrivate(
       STATUS_FILE,
       JSON.stringify({
         state: state,
         sandbox: config.sandbox,
-        detail: detail ?? missingGrants(screen),
+        detail: detail ?? screenUnavailable(screen, screenError),
         since: new Date().toISOString(),
         screen: screen,
       }),
     );
+  };
   const log = (line: string): void =>
     console.log(`${new Date().toISOString()} ${line}`);
   const profile = LINUX ? "" : shellSandboxProfile(homedir());
@@ -195,7 +208,13 @@ export async function machineServe(): Promise<void> {
         });
       }
       power?.pause(false);
-      screen = config.computer ? await screenGrants(log) : undefined;
+      const checked = config.computer
+        ? await screenGrants(log, !existsSync(SCREEN_ASKED_FILE))
+        : undefined;
+      screen = checked?.permissions;
+      screenError = checked?.error;
+      const initialMissing = !screenError ? missingGrants(screen) : undefined;
+      if (initialMissing) log(initialMissing);
       // A stop during the grant check fired before the listener below exists.
       if (stop.signal.aborted) break;
       status("connecting");
@@ -205,6 +224,22 @@ export async function machineServe(): Promise<void> {
       const watcher = watch(SERVICE_DIR, (): void => {
         if (existsSync(PAUSED_FILE)) run.abort();
       });
+      const computerReady = Boolean(
+        screen?.screenRecording && screen.accessibility,
+      );
+      const stopGrantPoll = startGrantPoll({
+        enabled: Boolean(screen && !screenError && !computerReady),
+        initial: screen,
+        log: log,
+        onChange: (next): void => {
+          screen = next;
+          status(currentState);
+        },
+        onGranted: (): void => {
+          log("screen control permissions granted, enabling screen control");
+          run.abort();
+        },
+      });
       try {
         await runMachineDaemon({
           audit: (entry): void => {
@@ -213,11 +248,16 @@ export async function machineServe(): Promise<void> {
             if (entry.kind === "disconnected")
               status("connecting", entry.detail);
           },
+          allowApps: config.allowApps,
           baseUrl: config.baseUrl,
           bash: config.bash,
-          computer: screen?.screenRecording && screen.accessibility,
+          computer: computerReady,
+          computerUnavailable: config.computer
+            ? screenUnavailable(screen, screenError)
+            : undefined,
           credential: (): Promise<string> => machineProof(key),
           cwd: config.cwd,
+          denyApps: config.denyApps,
           instance: config.instance,
           log: log,
           mcpFile: config.mcpFile,
@@ -238,6 +278,7 @@ export async function machineServe(): Promise<void> {
           signal: run.signal,
         });
       } finally {
+        stopGrantPoll?.();
         watcher.close();
         stop.signal.removeEventListener("abort", onAbort);
       }
@@ -288,11 +329,15 @@ export async function machineSetup(
     optionValue(args, "--agents")?.split(","),
   );
   const mcpFile = optionValue(args, "--mcp");
+  const allowApps = csvList(optionValue(args, "--allow-apps"));
+  const denyApps = csvList(optionValue(args, "--deny-apps"));
   const config: MachineServiceConfig = {
+    ...(allowApps ? { allowApps: allowApps } : {}),
     baseUrl: auth.baseUrl,
     bash: !hasFlag(args, "--no-bash"),
     computer: hasFlag(args, "--computer"),
     cwd: resolve(optionValue(args, "--cwd") ?? homedir()),
+    ...(denyApps ? { denyApps: denyApps } : {}),
     instance: previous?.instance ?? crypto.randomUUID(),
     key: keyKind,
     lidClosed: hasFlag(args, "--lid-closed"),
@@ -347,7 +392,7 @@ export function machineStatus(): void {
       ...(LINUX
         ? []
         : [
-            `  screen    ${config.computer ? (missingGrants(status?.screen) ?? "agents can see and control it, outside the bash sandbox") : "off"}`,
+            `  screen    ${screenStatusLine(config.computer, status)}`,
             `  lid       ${config.lidClosed ? "stays awake when closed, on power only" : "sleeps when closed"}`,
           ]),
       `  folder    ${config.cwd}`,
@@ -463,6 +508,160 @@ export function sleepSudoersRule(user: string): string {
   return `${user} ALL=(root) NOPASSWD: ${PMSET} -a disablesleep 0, ${PMSET} -a disablesleep 1\n`;
 }
 
+/** Returns a local diagnosis when `broods machine <sandbox>` targets this computer's service. */
+export function localServiceNotice(
+  sandbox: string,
+  wantComputer: boolean,
+  baseUrl?: string,
+): string | undefined {
+  if (!existsSync(CONFIG_FILE)) return undefined;
+  const config = readConfig();
+  if (config.sandbox !== sandbox) return undefined;
+  if (baseUrl && normalizeUrl(baseUrl) !== normalizeUrl(config.baseUrl)) {
+    return undefined;
+  }
+  const status = readStatus();
+  const state = serviceState(serviceLoaded(), status);
+
+  return formatLocalServiceNotice({
+    computer: Boolean(config.computer),
+    detail: status?.detail,
+    sandbox: sandbox,
+    screen: status?.screen,
+    state: state,
+    wantComputer: wantComputer,
+  });
+}
+
+/** Pure formatter for local service mismatch diagnostics. */
+export function formatLocalServiceNotice(input: {
+  computer: boolean;
+  detail?: string;
+  sandbox: string;
+  screen?: DesktopPermissions;
+  state: ServiceStatus["state"] | "starting";
+  wantComputer: boolean;
+}): string {
+  const missing = input.computer ? missingGrants(input.screen) : undefined;
+  if (input.state === "stopped") {
+    return `${input.sandbox} is registered as this computer's background service, and it is stopped. Run \`broods machine start\`.`;
+  }
+  if (input.state === "paused") {
+    return `${input.sandbox} is registered as this computer's background service, and it is paused. Resume it in the Broods menu or run \`broods machine start\`.`;
+  }
+  if (input.wantComputer && !input.computer) {
+    return `${input.sandbox} is registered as this computer's background service with screen control off. Turn on "Screen control" in the Broods menu (do not run \`broods machine ${input.sandbox} --computer\`).`;
+  }
+  if (missing) {
+    return `${input.sandbox} is registered as this computer's background service (${input.state}), and ${missing}.`;
+  }
+  if (input.computer && input.detail?.startsWith("screen control ")) {
+    return `${input.sandbox} is registered as this computer's background service (${input.state}), and ${input.detail}.`;
+  }
+
+  return `${input.sandbox} is already running as this computer's background service (${input.state}). Run \`broods machine status\` to inspect it.`;
+}
+
+/** What to tell the user while screen control lacks a macOS grant, or nothing when it has both. */
+export function missingGrants(
+  screen: DesktopPermissions | undefined,
+): string | undefined {
+  const missing = [
+    ...(screen?.screenRecording === false ? ["Screen Recording"] : []),
+    ...(screen?.accessibility === false ? ["Accessibility"] : []),
+  ];
+
+  return missing.length > 0
+    ? `screen control needs ${missing.join(" and ")} for Broods in System Settings > Privacy & Security (open Privacy Settings from the Broods menu; it turns on automatically once granted)`
+    : undefined;
+}
+
+/** Polls macOS grants while waiting for permission, stopping once both are granted. */
+export function watchScreenGrants(options: {
+  check: () => Promise<DesktopPermissions | undefined>;
+  initial: DesktopPermissions;
+  intervalMs?: number;
+  onChange: (permissions: DesktopPermissions) => void;
+  onGranted: () => void;
+}): () => void {
+  let current = options.initial;
+  let checking = false;
+  let stopped = false;
+  const stop = (): void => {
+    stopped = true;
+    clearInterval(timer);
+  };
+  const poll = async (): Promise<void> => {
+    if (checking || stopped) return;
+    checking = true;
+    try {
+      const next = await options.check();
+      if (stopped || !next) return;
+      if (
+        next.screenRecording === current.screenRecording &&
+        next.accessibility === current.accessibility
+      ) {
+        return;
+      }
+      current = next;
+      options.onChange(next);
+      if (next.screenRecording && next.accessibility) {
+        stop();
+        options.onGranted();
+      }
+    } finally {
+      checking = false;
+    }
+  };
+  const timer = setInterval((): void => {
+    void poll();
+  }, options.intervalMs ?? GRANT_POLL_MS);
+
+  return stop;
+}
+
+/** Re-prompts macOS for Broods' missing screen grants and opens Privacy Settings. */
+export function repairServiceScreenGrants(): boolean {
+  if (LINUX || !existsSync(CONFIG_FILE)) return false;
+  const config = readConfig();
+  if (!config.computer) return false;
+  const screen = readStatus()?.screen;
+  if (!screen || (screen.screenRecording && screen.accessibility)) return false;
+  rmSync(SCREEN_ASKED_FILE, { force: true });
+  installService(config.menu);
+  const pane = !screen.screenRecording
+    ? "Privacy_ScreenCapture"
+    : "Privacy_Accessibility";
+  spawnSync("/usr/bin/open", [
+    `x-apple.systempreferences:com.apple.preference.security?${pane}`,
+  ]);
+
+  return true;
+}
+
+/** Returns the service's current state and last reported screen grants on macOS. */
+export function serviceScreenStatus():
+  | {
+      computer: boolean;
+      detail?: string;
+      sandbox: string;
+      screen?: DesktopPermissions;
+      state: ServiceStatus["state"] | "starting";
+    }
+  | undefined {
+  if (LINUX || !existsSync(CONFIG_FILE)) return undefined;
+  const config = readConfig();
+  const status = readStatus();
+
+  return {
+    computer: Boolean(config.computer),
+    detail: status?.detail,
+    sandbox: config.sandbox,
+    screen: status?.screen,
+    state: serviceState(serviceLoaded(), status),
+  };
+}
+
 /** The path that keeps naming this binary after an upgrade moves the versioned one. */
 export function stableBinary(binary: string, searchPath: string): string {
   const stable = searchPath
@@ -509,6 +708,15 @@ async function createOrReadKey(
 }
 
 // Runs the Secure Enclave helper on this computer's key blob and returns what it printed.
+function csvList(raw: string | undefined): string[] | undefined {
+  const list = raw
+    ?.split(",")
+    .map((entry): string => entry.trim())
+    .filter(Boolean);
+
+  return list?.length ? list : undefined;
+}
+
 function enclave(command: "init" | "pub" | "sign", input?: string): string {
   const run = spawnSync(
     buildSwiftHelper("broods-enclave", enclaveSource),
@@ -552,10 +760,14 @@ function installService(menu: boolean): void {
     return;
   }
   // Built before the old service stops, so a failed Swift build leaves it running.
+  const menuBinary = buildSwiftHelper(DISPLAY_NAME, menuSource);
+  const previousPlist = existsSync(serviceFile())
+    ? readFileSync(serviceFile(), "utf8")
+    : undefined;
   const plist = launchdPlist({
     label: SERVICE_LABEL,
     programArguments: [
-      buildSwiftHelper(DISPLAY_NAME, menuSource),
+      menuBinary,
       STATUS_FILE,
       PAUSED_FILE,
       CONFIG_FILE,
@@ -567,6 +779,10 @@ function installService(menu: boolean): void {
     logFile: LOG_FILE,
     path: path,
   });
+  // A rebuilt Broods binary gets a new macOS TCC identity and needs grants requested again.
+  if (previousPlist && !previousPlist.includes(menuBinary)) {
+    rmSync(SCREEN_ASKED_FILE, { force: true });
+  }
   restartWith(plist);
   const loaded = launchctl([
     "bootstrap",
@@ -632,18 +848,51 @@ function launchctl(args: string[]): { status: number | null; stderr: string } {
   return { status: run.status, stderr: run.stderr ?? "" };
 }
 
-// What to tell the user while screen control lacks a macOS grant, or nothing when it has both.
-function missingGrants(
-  screen: DesktopPermissions | undefined,
-): string | undefined {
-  const missing = [
-    ...(screen?.screenRecording === false ? ["Screen Recording"] : []),
-    ...(screen?.accessibility === false ? ["Accessibility"] : []),
-  ];
+function normalizeUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
 
-  return missing.length > 0
-    ? `screen control needs ${missing.join(" and ")} for Broods in System Settings > Privacy & Security, then Pause and Resume in the menu or \`broods machine start\``
-    : undefined;
+function screenStatusLine(
+  computer: boolean | undefined,
+  status: ServiceStatus | undefined,
+): string {
+  if (!computer) return "off";
+
+  return (
+    missingGrants(status?.screen) ??
+    (status?.detail?.startsWith("screen control ")
+      ? status.detail
+      : "agents can see and control it, outside the bash sandbox")
+  );
+}
+
+function screenUnavailable(
+  screen: DesktopPermissions | undefined,
+  error: string | undefined,
+): string | undefined {
+  const message = error
+    ? `screen control could not start: ${error}`
+    : missingGrants(screen);
+
+  return message?.slice(0, MAX_UNAVAILABLE_CHARS);
+}
+
+function startGrantPoll(options: {
+  enabled: boolean;
+  initial: DesktopPermissions | undefined;
+  log: (line: string) => void;
+  onChange: (permissions: DesktopPermissions) => void;
+  onGranted: () => void;
+}): (() => void) | undefined {
+  if (!options.enabled || !options.initial) return undefined;
+
+  return watchScreenGrants({
+    check: async (): Promise<DesktopPermissions | undefined> =>
+      (await screenGrants(options.log, false)).permissions,
+    initial: options.initial,
+    onChange: options.onChange,
+    onGranted: options.onGranted,
+  });
 }
 
 // Resolves when the paused file appears or goes, or on a stop.
@@ -741,21 +990,19 @@ async function registerComputer(
 // The prompts show once per setup. A helper that cannot start leaves screen control off.
 async function screenGrants(
   log: (line: string) => void,
-): Promise<DesktopPermissions> {
+  request: boolean,
+): Promise<ScreenCheck> {
   try {
-    const desktop = await startDesktop(!existsSync(SCREEN_ASKED_FILE));
+    const desktop = await startDesktop(request, { overlay: false });
     desktop.driver.stop();
-    writePrivate(SCREEN_ASKED_FILE, "");
-    const missing = missingGrants(desktop.permissions);
-    if (missing) log(missing);
+    if (request) writePrivate(SCREEN_ASKED_FILE, "");
 
-    return desktop.permissions;
+    return { permissions: desktop.permissions };
   } catch (error) {
-    log(
-      `screen control is off: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    const message = error instanceof Error ? error.message : String(error);
+    log(`screen control is off: ${message}`);
 
-    return { screenRecording: false, accessibility: false };
+    return { error: message };
   }
 }
 

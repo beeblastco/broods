@@ -65,6 +65,7 @@ import type { ProviderOptions, ToolResultOutput } from "@ai-sdk/provider-utils";
 import {
   getObservabilityContext,
   getTracer,
+  isOtelTelemetryRegistered,
   mintSpanId,
   mintTraceId,
   observabilityAttributes,
@@ -101,10 +102,19 @@ import {
 import { configString } from "./sandbox/utils.ts";
 import {
   CompactionError,
+  type CompactionPrefix,
   type CompactionResult,
   compactionSpanAttributes,
+  idleCompactionDelayMs,
   shouldAutoCompact,
+  shouldIdleCompact,
+  stripToolExecutors,
 } from "./compaction.ts";
+import {
+  cancelIdleCompaction,
+  scheduleIdleCompaction,
+} from "./idle-compaction.ts";
+import { hasLiveOwner } from "./ingress.ts";
 import {
   createAgentLifecycleEmitter,
   toLifecycleValue,
@@ -112,7 +122,6 @@ import {
 } from "./lifecycle.ts";
 import type { PinnedFetchTransport } from "../shared/http.ts";
 import {
-  channelPolicyIdentity,
   createPolicyToolApproval,
   createRuntimeToolApproval,
 } from "./policy.ts";
@@ -122,6 +131,7 @@ import {
   markedForCache,
   modelOutputFromModelConfig,
   modelSettingsFromModelConfig,
+  promptCacheTtlMsFromModelConfig,
   providerOptionsFromModelConfig,
   resolveConfiguredModel,
   withCacheBreakpoint,
@@ -129,11 +139,15 @@ import {
 import { createDeadlinePolicy } from "./deadline-policy.ts";
 import { stripReasoningFromMessages } from "./pruning.ts";
 import { createRunFinalizer } from "./run-finalizer.ts";
-import { createRunSpanTracker, type RunSpanTracker } from "./run-spans.ts";
 import {
+  createRunSpanTracker,
+  type RunSpanIdentity,
+  type RunSpanTracker,
+} from "./run-spans.ts";
+import {
+  Session,
   stripEnvelopeFieldsFromMessages,
   type ConversationIngressEvent,
-  type Session,
   type TurnContextSnapshot,
 } from "./session.ts";
 import { rootEventId } from "./async-tool-result.ts";
@@ -144,7 +158,13 @@ import {
   type RunOpenWork,
 } from "./questions.ts";
 import { serializeToolCalls, wrapToolsWithOwnerFence } from "./tool-execute.ts";
-import { hashedErrorText, hashTraceContent } from "./trace-content.ts";
+import {
+  hashedErrorText,
+  hashTraceContent,
+  sealHashedAttributes,
+  type SensitiveContent,
+  type TraceAttributes,
+} from "./trace-content.ts";
 import { COMPUTER_TOOL_NAME } from "./tools/computer.tool.ts";
 import { createTools } from "./tools/index.ts";
 import type { SandboxStandIn } from "./tools/sandbox-stand-in.ts";
@@ -257,6 +277,8 @@ export interface AgentLoopOptions {
   deadlineMs?: number;
   // Another slot runs the conversation on, so near the deadline stop instead of winding down.
   canYield?: boolean;
+  // When true, the caller immediately settles/takesNext, so final rows can ride that mutation.
+  deferFinalPersist?: boolean;
   // Test seam: webhook delivery opens its own pinned socket, not a mockable global.
   webhookTransport?: PinnedFetchTransport;
 }
@@ -314,6 +336,7 @@ export async function runAgentLoop(
   reply?: AgentReplyHooks,
   options: AgentLoopOptions = {},
 ): Promise<AgentLoopStream> {
+  cancelIdleCompaction(session.conversationKey);
   let didFail = false;
   let failureText: string | null = null;
   const stopMessage = options.stopMessage ?? USER_STOP_MESSAGE;
@@ -329,7 +352,11 @@ export async function runAgentLoop(
   );
   const hooks =
     options.hooks ??
-    (await createAgentHookDispatcher(session.accountId, agentConfig));
+    (await createAgentHookDispatcher(
+      session.accountId,
+      agentConfig,
+      session.principal?.chain,
+    ));
   const taskTotals = createTaskTotals();
   const sandboxCpu = createSandboxCpuLedger();
 
@@ -348,7 +375,13 @@ export async function runAgentLoop(
     spanId: rootSpanId,
     otelContext: rootOtelContext,
     spans,
-  } = startRunRoot(session, rootSpanName, runStartedAt);
+  } = startRunRoot(
+    session,
+    rootSpanName,
+    runStartedAt,
+    otelContextApi.active(),
+    (spanId, attributes, error) => sealContent(spanId, attributes, error),
+  );
   const sandboxMetadata: SandboxRunMetadata = {
     traceId: traceId,
     taskId: session.eventId,
@@ -374,24 +407,63 @@ export async function runAgentLoop(
       getObservabilityContext()?.secretValues ?? [],
       MAX_TRACE_ATTRIBUTE_CHARS,
     );
-  // Once the run holds a sensitive tool's content, conversation content is traced as a hash.
-  const contentAttribute = (value: unknown): string =>
-    session.holdsSensitiveContent
-      ? hashTraceContent(session.accountId, value)
-      : traceAttribute(value);
-  // The model still gets the full error; only what is recorded keeps its type and a hash.
-  const recordedError = (error: unknown, message: string): string =>
-    session.holdsSensitiveContent
-      ? hashedErrorText(session.accountId, error, message)
-      : message;
+  // Once the run holds a sensitive tool's content, conversation content is traced as a hash,
+  // and a revealable run keeps the text until its span seals it beside the hash.
+  const pendingContent = new Map<string, string>();
+  const contentAttribute = (value: unknown, maxChars?: number): string => {
+    if (!session.holdsSensitiveContent) {
+      return traceAttribute(value).slice(0, maxChars);
+    }
+    const hash = hashTraceContent(session.accountId, value);
+    if (session.holdsSensitiveContent === true) {
+      pendingContent.set(hash, traceAttribute(value).slice(0, maxChars));
+    }
+
+    return hash;
+  };
+  const sealContent = <T extends TraceAttributes>(
+    spanId: string,
+    attributes: T,
+    error?: string,
+  ): T => {
+    if (session.holdsSensitiveContent !== true) {
+      pendingContent.clear();
+
+      return attributes;
+    }
+
+    return sealHashedAttributes(
+      {
+        accountId: session.accountId ?? "",
+        endpointId: session.endpointId ?? "",
+        traceId: traceId,
+        spanId: spanId,
+      },
+      attributes,
+      pendingContent,
+      error,
+    );
+  };
+  // The model still gets the full error; what is recorded keeps its type and a hash, and a
+  // revealable run seals the message beside it on the span that records it.
+  const recordedError = (error: unknown, message: string): string => {
+    if (!session.holdsSensitiveContent) return message;
+    const recorded = hashedErrorText(session.accountId, error, message);
+    if (session.holdsSensitiveContent === true) {
+      pendingContent.set(recorded, message);
+    }
+
+    return recorded;
+  };
   const recordedErrorDetails = (
     error: unknown,
   ): Record<string, unknown> | undefined =>
     session.holdsSensitiveContent ? undefined : serializeError(error);
-  const sensitiveTools = new Set<string>();
+  const sensitiveTools = new Map<string, SensitiveContent>();
   const holdSensitiveContent = (toolNames: string[]): void => {
-    if (toolNames.some((name) => sensitiveTools.has(name))) {
-      session.holdsSensitiveContent = true;
+    for (const name of toolNames) {
+      const mark = sensitiveTools.get(name);
+      if (mark) session.markSensitive(mark);
     }
   };
 
@@ -412,54 +484,82 @@ export async function runAgentLoop(
   const environment = session.environmentText(
     agentMachine ? formatSandboxStatus(agentMachine) : [],
   );
+  const tracingActive = otelRootSpan.isRecording() || hasTracePublisher();
+  let cachedSystemRef: SystemModelMessage[] | undefined;
+  let cachedSystemText = "";
+  let cachedSystemChars = 0;
+  const cachedSystemTraceAttributes = (
+    system: SystemModelMessage[],
+  ): Record<string, string | number> => {
+    if (system !== cachedSystemRef) {
+      cachedSystemRef = system;
+      cachedSystemText = system.map((message) => message.content).join("\n\n");
+      cachedSystemChars = system.reduce(
+        (total, message) => total + message.content.length,
+        0,
+      );
+    }
+
+    return {
+      "model.system": contentAttribute(cachedSystemText),
+      "model.system_part_count": system.length,
+      "model.system_chars": cachedSystemChars,
+    };
+  };
   const taskInput = contentAttribute(
     latestUserText(turnContext.messages),
-  ).slice(0, MAX_TASK_INPUT_CHARS);
+    MAX_TASK_INPUT_CHARS,
+  );
   const principalChain =
     session.principal && principalChainLabel(session.principal);
-  let rootRunningAttributes: Record<string, string | number | boolean> = {
-    "agent.environment": traceAttribute(environment),
-    ...(session.principal
-      ? { "principal.agentId": session.principal.agentId }
-      : {}),
-    ...(principalChain ? { "principal.chain": principalChain } : {}),
-    ...scheduleAttributes(session),
-    "task.id": session.eventId,
-    "task.state": "running",
-    "task.delivery": session.delivery?.kind ?? "direct",
-    "task.input": taskInput,
-    "agent.message_count": turnContext.messages.length,
-    "model.provider": configuredModel.providerName,
-    "model.id": agentConfig.model?.modelId ?? "unknown",
-    "model.input": contentAttribute(
-      messagesWithoutMediaBytes(turnContext.messages),
-    ),
-    ...systemTraceAttributes(turnContext.system, contentAttribute),
-    ...(rootEventId(session.eventId) !== session.eventId
-      ? { "task.root_id": rootEventId(session.eventId) }
-      : {}),
-    ...(subagentParent
-      ? {
-          "parent.task_id": subagentParent.parentTaskId,
-          "parent.trace_id": subagentParent.parentTraceId,
-        }
-      : {}),
-  };
-  otelRootSpan.setAttributes(rootRunningAttributes);
-  void publishSpan({
-    traceId: traceId,
-    spanId: rootSpanId,
-    name: rootSpanName,
-    kind: rootSpanKind,
-    startTimeMs: runStartedAt,
-    endTimeMs: runStartedAt,
-    durationMs: 0,
-    status: "running",
-    endpointId: session.endpointId,
-    agentId: session.agentId,
-    conversationKey: session.conversationKey,
-    attributes: rootRunningAttributes,
-  });
+  let rootRunningAttributes: Record<string, string | number | boolean> =
+    tracingActive
+      ? sealContent(rootSpanId, {
+          "agent.environment": traceAttribute(environment),
+          ...(session.principal
+            ? { "principal.agentId": session.principal.agentId }
+            : {}),
+          ...(principalChain ? { "principal.chain": principalChain } : {}),
+          ...scheduleAttributes(session),
+          "task.id": session.eventId,
+          "task.state": "running",
+          "task.delivery": session.delivery?.kind ?? "direct",
+          "task.input": taskInput,
+          "agent.message_count": turnContext.messages.length,
+          "model.provider": configuredModel.providerName,
+          "model.id": agentConfig.model?.modelId ?? "unknown",
+          "model.input": contentAttribute(
+            messagesWithoutMediaBytes(turnContext.messages),
+          ),
+          ...cachedSystemTraceAttributes(turnContext.system),
+          ...(rootEventId(session.eventId) !== session.eventId
+            ? { "task.root_id": rootEventId(session.eventId) }
+            : {}),
+          ...(subagentParent
+            ? {
+                "parent.task_id": subagentParent.parentTaskId,
+                "parent.trace_id": subagentParent.parentTraceId,
+              }
+            : {}),
+        })
+      : {};
+  if (tracingActive) {
+    otelRootSpan.setAttributes(rootRunningAttributes);
+    void publishSpan({
+      traceId: traceId,
+      spanId: rootSpanId,
+      name: rootSpanName,
+      kind: rootSpanKind,
+      startTimeMs: runStartedAt,
+      endTimeMs: runStartedAt,
+      durationMs: 0,
+      status: "running",
+      endpointId: session.endpointId,
+      agentId: session.agentId,
+      conversationKey: session.conversationKey,
+      attributes: rootRunningAttributes,
+    });
+  }
 
   if (turnContext.timings) {
     const { phases, prepareEndedMs, prepareStartedMs } = turnContext.timings;
@@ -488,7 +588,7 @@ export async function runAgentLoop(
     });
   }
 
-  const stepTiming = createStepTimingTracker(traceAttribute);
+  const stepTiming = createStepTimingTracker(contentAttribute);
   const runAbort = new AbortController();
   let terminalError: Error | undefined;
   const abortRun = (): void => {
@@ -505,6 +605,22 @@ export async function runAgentLoop(
       signal: runAbort.signal,
     });
   }
+  const maxTurn = agentConfig.agent?.maxTurn ?? MAX_AGENT_ITERATIONS;
+  const deadline = createDeadlinePolicy({
+    deadlineMs: options.deadlineMs,
+    canYield: options.canYield === true,
+    windDownMs: DEADLINE_WIND_DOWN_MS,
+    maxTurn: maxTurn,
+    now: Date.now,
+  });
+  const usesAiSdkHarness = agentConfig.harness !== undefined;
+  const streamWatchdog = usesAiSdkHarness
+    ? undefined
+    : createStreamWatchdog((error): void => {
+        if (runAbort.signal.aborted) return;
+        terminalError ??= error;
+        runAbort.abort(error);
+      });
   // Finalize after terminal logs and replies: they still need the tenant and trace context.
   const finalizer = createRunFinalizer({
     session: session,
@@ -520,10 +636,12 @@ export async function runAgentLoop(
       ...rootRunningAttributes,
       ...systemTraceAttributes(turnContext.system, contentAttribute),
     }),
+    tracingActive: tracingActive,
     modelProvider: configuredModel.providerName,
     modelId: agentConfig.model?.modelId,
     taskInput: taskInput,
     serialize: contentAttribute,
+    seal: (attributes, error) => sealContent(rootSpanId, attributes, error),
     recordError: recordedError,
     spans: spans,
     stepTiming: stepTiming,
@@ -538,8 +656,15 @@ export async function runAgentLoop(
         pendingWork: options.pendingWork,
       }),
     publish: publishSpan,
-    recordUsage: recordTaskUsage,
+    recordUsage: (input): Promise<void> =>
+      recordTaskUsage(
+        input.status === "completed" &&
+          (deadline.hasYielded() || options.subagentWatch?.hasQueuedResults)
+          ? { ...input, waiting: true }
+          : input,
+      ),
     release: (): void => {
+      streamWatchdog?.stop();
       options.abortSignal?.removeEventListener("abort", abortRun);
       releaseSandboxOccupancy?.();
     },
@@ -630,38 +755,31 @@ export async function runAgentLoop(
     ).catch(failSetup)),
   };
   // Computer actions in one step share a screen, so they run in the model's order.
+  const computerToolNames = new Set<string>([COMPUTER_TOOL_NAME]);
+  for (const [name, standIn] of sandboxStandIns) {
+    if (standIn.runsAs.includes("computer")) computerToolNames.add(name);
+  }
   const { tools, reserve: reserveComputerTurn } = serializeToolCalls(
     wrapToolsWithOwnerFence(
-      wrapToolsWithHooks(builtTools, hooks, sandboxStandIns),
+      wrapToolsWithHooks(
+        builtTools,
+        hooks,
+        sandboxStandIns,
+        agentConfig.runTools?.requireHook,
+      ),
       session,
     ),
-    COMPUTER_TOOL_NAME,
+    computerToolNames,
   );
   const policyToolApproval = await createPolicyToolApproval(
     agentConfig,
-    {
-      accountId: session.accountId,
-      project: session.projectSlug,
-      stage: session.stageSlug,
-      endpointId: session.endpointId,
-      agentId: session.agentId,
-      principal: session.principal,
-      conversationKey: session.conversationKey,
-      delivery: session.policyDelivery?.kind ?? "direct",
-      channel:
-        session.policyDelivery?.kind === "channel"
-          ? session.policyDelivery.channelName
-          : undefined,
-      ...(session.policyDelivery?.kind === "channel"
-        ? channelPolicyIdentity(session.policyDelivery.identity)
-        : {}),
-    },
+    session.policyContext(),
     resolvedWorkspaces,
     {
       mcpIdsByName: policyMcpIdsByName,
       sandboxes: sandboxes,
       hidesInput: (toolName: string): boolean =>
-        session.holdsSensitiveContent || sensitiveTools.has(toolName),
+        session.holdsSensitiveContent !== false || sensitiveTools.has(toolName),
     },
   ).catch(failSetup);
   const { approval: toolApproval, startStep: startApprovalStep } =
@@ -720,16 +838,44 @@ export async function runAgentLoop(
     modelProvider: configuredModel.providerName,
     modelId: agentConfig.model?.modelId,
   };
-  const usesAiSdkHarness = agentConfig.harness !== undefined;
   // A harness adapter keeps its own context, so its turns never compact the stored one.
+  let messagesOverridden = false;
+  let lastStepStartedAt = 0;
+  let lastStepInstructions: SystemModelMessage[] = turnContext.system;
+  let lastStepMessages: ModelMessage[] | undefined;
   const autoCompact = async (
     lastInputTokens: number | undefined,
     contextExceeded = false,
+    trailingMessages?: ModelMessage[],
+    expectedLastCursor?: string,
   ): Promise<void> => {
-    if (
-      usesAiSdkHarness ||
-      !shouldAutoCompact(agentConfig, lastInputTokens, contextExceeded)
-    ) {
+    if (usesAiSdkHarness) return;
+    if (!shouldAutoCompact(agentConfig, lastInputTokens, contextExceeded)) {
+      if (
+        !messagesOverridden &&
+        !deadline.isWindingDown() &&
+        expectedLastCursor &&
+        trailingMessages &&
+        lastStepMessages &&
+        lastInputTokens !== undefined &&
+        shouldIdleCompact(agentConfig, lastInputTokens) &&
+        session.persistsHistory()
+      ) {
+        schedulePostTurnCompaction(
+          session,
+          agentConfig,
+          {
+            channelContextCursor: turnContext.channelContextCursor,
+            instructions: lastStepInstructions,
+            messages: [...lastStepMessages, ...trailingMessages],
+            tools: stripToolExecutors(enabledTools),
+          },
+          lastInputTokens,
+          lastStepStartedAt,
+          expectedLastCursor,
+        );
+      }
+
       return;
     }
     const startedMs = Date.now();
@@ -774,10 +920,14 @@ export async function runAgentLoop(
   });
   if (hooks.hasHooksFor("agent.started")) {
     const mutation = await hooks.runMutation("agent.started", {
+      cronName: session.schedule?.name,
+      cronManagedBy: session.schedule?.managedBy,
       system: turnContext.system.map((message) => message.content).join("\n\n"),
       messages: toLifecycleValue(turnContext.messages),
     });
+    const originalMessages = turnContext.messages;
     applyAgentStartedMutation(turnContext, mutation);
+    messagesOverridden = turnContext.messages !== originalMessages;
   }
 
   let activeHarnessSession: HarnessAgentSession | undefined;
@@ -792,27 +942,29 @@ export async function runAgentLoop(
     },
   );
 
-  rootRunningAttributes = {
-    ...rootRunningAttributes,
-    ...systemTraceAttributes(turnContext.system, contentAttribute),
-    "agent.tools": traceAttribute(Object.keys(tools)),
-    "agent.tool_count": Object.keys(tools).length,
-  };
-  otelRootSpan.setAttributes(rootRunningAttributes);
-  void publishSpan({
-    traceId: traceId,
-    spanId: rootSpanId,
-    name: rootSpanName,
-    kind: rootSpanKind,
-    startTimeMs: runStartedAt,
-    endTimeMs: runStartedAt,
-    durationMs: 0,
-    status: "running",
-    endpointId: session.endpointId,
-    agentId: session.agentId,
-    conversationKey: session.conversationKey,
-    attributes: rootRunningAttributes,
-  });
+  if (tracingActive) {
+    rootRunningAttributes = sealContent(rootSpanId, {
+      ...rootRunningAttributes,
+      ...cachedSystemTraceAttributes(turnContext.system),
+      "agent.tools": traceAttribute(Object.keys(tools)),
+      "agent.tool_count": Object.keys(tools).length,
+    });
+    otelRootSpan.setAttributes(rootRunningAttributes);
+    void publishSpan({
+      traceId: traceId,
+      spanId: rootSpanId,
+      name: rootSpanName,
+      kind: rootSpanKind,
+      startTimeMs: runStartedAt,
+      endTimeMs: runStartedAt,
+      durationMs: 0,
+      status: "running",
+      endpointId: session.endpointId,
+      agentId: session.agentId,
+      conversationKey: session.conversationKey,
+      attributes: rootRunningAttributes,
+    });
+  }
 
   const attemptTrackedModel = wrapLanguageModel({
     model: configuredModel.model,
@@ -824,14 +976,6 @@ export async function runAgentLoop(
     ),
   });
 
-  const maxTurn = agentConfig.agent?.maxTurn ?? MAX_AGENT_ITERATIONS;
-  const deadline = createDeadlinePolicy({
-    deadlineMs: options.deadlineMs,
-    canYield: options.canYield === true,
-    windDownMs: DEADLINE_WIND_DOWN_MS,
-    maxTurn: maxTurn,
-    now: Date.now,
-  });
   const aiRuntimeContext = {
     traceName: rootSpanName,
     properties: process.env.DEPLOYMENT_ENVIRONMENT
@@ -853,17 +997,21 @@ export async function runAgentLoop(
     ...(enabledTools ? { tools: enabledTools } : {}),
     ...(toolApproval ? { toolApproval: toolApproval } : {}),
     ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
-    runtimeContext: aiRuntimeContext,
-    // Inputs and outputs off: our own span rows carry them, redacted.
-    telemetry: {
-      functionId: "harness.agent",
-      includeRuntimeContext: {
-        traceName: true,
-        properties: true,
-      },
-      recordInputs: false,
-      recordOutputs: false,
-    },
+    ...(isOtelTelemetryRegistered()
+      ? {
+          runtimeContext: aiRuntimeContext,
+          // Inputs and outputs off: our own span rows carry them, redacted.
+          telemetry: {
+            functionId: "harness.agent",
+            includeRuntimeContext: {
+              traceName: true,
+              properties: true,
+            },
+            recordInputs: false,
+            recordOutputs: false,
+          },
+        }
+      : {}),
     stopWhen: [
       ...(maxTurn === AGENT_MAX_TURN_UNLIMITED ? [] : [isStepCount(maxTurn)]),
       (): boolean =>
@@ -894,6 +1042,8 @@ export async function runAgentLoop(
       persistedResponseCount = responseMessages.length;
       let stepMessages = messages;
       if (steering) {
+        // Steers do not say who sent them, so the run no longer knows who drives it.
+        hooks.setStartedBy(undefined);
         const steeringEvents = steering.events as ConversationIngressEvent[];
         const steeringSystem =
           await session.appendIngressEvents(steeringEvents);
@@ -936,6 +1086,7 @@ export async function runAgentLoop(
         cacheBreakpoint,
         refreshed.storedSystemEnd,
       );
+      lastStepInstructions = instructions;
       turnContext.system = refreshed.system;
       if (deadline.isWindingDown()) {
         logInfo("Run winding down before its deadline", {
@@ -959,18 +1110,23 @@ export async function runAgentLoop(
       };
     },
     onChunk: ({ chunk }) => {
+      streamWatchdog?.onPart(chunk);
       stepTiming.recordChunk(chunk.type, Date.now());
     },
     onStepStart: async ({ stepNumber, messages }) => {
       startApprovalStep();
+      lastStepMessages = messages;
       const now = Date.now();
+      lastStepStartedAt = now;
       stepTiming.startStep(stepNumber, now);
-      spans.open("model.step", stepNumber, now, undefined, {
-        "agent.step_number": stepNumber,
-        "step.state": "running",
-        "model.input": contentAttribute(messagesWithoutMediaBytes(messages)),
-        ...systemTraceAttributes(turnContext.system, contentAttribute),
-      });
+      if (tracingActive) {
+        spans.open("model.step", stepNumber, now, undefined, {
+          "agent.step_number": stepNumber,
+          "step.state": "running",
+          "model.input": contentAttribute(messagesWithoutMediaBytes(messages)),
+          ...cachedSystemTraceAttributes(turnContext.system),
+        });
+      }
     },
     onToolExecutionStart: async ({ toolCall }) => {
       // Before any await: the SDK gets here in the model's call order.
@@ -984,17 +1140,19 @@ export async function runAgentLoop(
       ) {
         stepTiming.startStep(stepNumber, now);
       }
-      const parent =
-        stepNumber !== undefined ? spans.get(stepNumber) : undefined;
-      spans.open("tool.call", toolCall.toolCallId, now, parent, {
-        "tool.name": toolCall.toolName,
-        "tool.call_id": toolCall.toolCallId,
-        "tool.state": "running",
-        "tool.input": contentAttribute(toolCall.input),
-        ...(stepNumber !== undefined
-          ? { "agent.step_number": stepNumber }
-          : {}),
-      });
+      if (tracingActive) {
+        const parent =
+          stepNumber !== undefined ? spans.get(stepNumber) : undefined;
+        spans.open("tool.call", toolCall.toolCallId, now, parent, {
+          "tool.name": toolCall.toolName,
+          "tool.call_id": toolCall.toolCallId,
+          "tool.state": "running",
+          "tool.input": contentAttribute(toolCall.input),
+          ...(stepNumber !== undefined
+            ? { "agent.step_number": stepNumber }
+            : {}),
+        });
+      }
       toolStepNumbers.set(toolCall.toolCallId, stepNumber);
       recordToolCallSummary(toolCallSummaries, toolCall, {
         stepNumber: stepNumber,
@@ -1012,21 +1170,14 @@ export async function runAgentLoop(
       const error =
         toolOutput.type === "tool-error" ? toolOutput.error : undefined;
       const toolEndMs = Date.now();
-      const openSpan = spans.get(toolCall.toolCallId);
+      const openSpan = tracingActive
+        ? spans.get(toolCall.toolCallId)
+        : undefined;
       const toolDurationMs = toolSpanDurationMs(
         openSpan?.startTimeMs ?? toolEndMs,
         toolEndMs,
         toolExecutionMs,
       );
-      const tracked =
-        openSpan ??
-        spans.late("tool.call", toolEndMs - toolDurationMs, {
-          "tool.name": toolCall.toolName,
-          "tool.call_id": toolCall.toolCallId,
-        });
-      const toolSpanEndMs = tracked.startTimeMs + toolDurationMs;
-      const toolInput =
-        tracked.attributes["tool.input"] ?? contentAttribute(toolCall.input);
       const outputErrorText = toolOutputErrorText(output);
       const toolSucceeded =
         toolOutput.type === "tool-result" && !outputErrorText;
@@ -1039,30 +1190,41 @@ export async function runAgentLoop(
       const recordedErrorText =
         errorText === undefined ? undefined : recordedError(error, errorText);
       const compute = sandboxCpu.takeToolCompute(toolCall.toolCallId);
-      const computeAttributes = compute
-        ? {
-            "tool.compute.type": compute.type,
-            "tool.compute.cpu_usec": compute.cpuUsec,
-          }
-        : {};
-      const outputAttributes = toolSucceeded
-        ? { "tool.output": contentAttribute(outputWithoutMediaBytes(output)) }
-        : {};
-      spans.close(
-        tracked,
-        toolSpanEndMs,
-        toolSucceeded ? "ok" : "error",
-        {
-          "tool.state": toolSucceeded ? "completed" : "failed",
-          "tool.input": toolInput,
-          ...computeAttributes,
-          ...outputAttributes,
-          ...(stepNumber !== undefined
-            ? { "agent.step_number": stepNumber }
-            : {}),
-        },
-        recordedErrorText,
-      );
+      if (tracingActive) {
+        const tracked =
+          openSpan ??
+          spans.late("tool.call", toolEndMs - toolDurationMs, {
+            "tool.name": toolCall.toolName,
+            "tool.call_id": toolCall.toolCallId,
+          });
+        const toolSpanEndMs = tracked.startTimeMs + toolDurationMs;
+        const toolInput =
+          tracked.attributes["tool.input"] ?? contentAttribute(toolCall.input);
+        const computeAttributes = compute
+          ? {
+              "tool.compute.type": compute.type,
+              "tool.compute.cpu_usec": compute.cpuUsec,
+            }
+          : {};
+        const outputAttributes = toolSucceeded
+          ? { "tool.output": contentAttribute(outputWithoutMediaBytes(output)) }
+          : {};
+        spans.close(
+          tracked,
+          toolSpanEndMs,
+          toolSucceeded ? "ok" : "error",
+          {
+            "tool.state": toolSucceeded ? "completed" : "failed",
+            "tool.input": toolInput,
+            ...computeAttributes,
+            ...outputAttributes,
+            ...(stepNumber !== undefined
+              ? { "agent.step_number": stepNumber }
+              : {}),
+          },
+          recordedErrorText,
+        );
+      }
 
       recordToolCallSummary(toolCallSummaries, toolCall, {
         stepNumber: stepNumber,
@@ -1208,46 +1370,48 @@ export async function runAgentLoop(
         },
       );
 
-      const tracked = spans.get(stepNumber);
-      if (tracked) {
-        // The dashboard sums live usage off these spans; there is no separate usage channel.
-        spans.close(tracked, stepEndMs, "ok", {
-          "agent.step_number": stepNumber,
-          "step.state": "completed",
-          "model.finish_reason": finishReason,
-          "agent.tool_call_count": toolCalls.length,
-          ...timing,
-          ...modelTokenAttributes({
-            ...stepTokens,
-            cacheWriteTokens: stepCacheWriteTokens,
-          }),
-          "model.response": contentAttribute(text),
-          "model.reasoning": contentAttribute(reasoningText ?? ""),
-          "model.tool_calls": contentAttribute(toolCalls),
-          "model.tool_results": contentAttribute(
-            toolResults.map((result) => ({
-              ...result,
-              output: outputWithoutMediaBytes(result.output),
-            })),
-          ),
-        });
-      }
-      const liveRoleCpu = sandboxCpu.roleAttributes();
-      if (Object.keys(liveRoleCpu).length > 0) {
-        void publishSpan({
-          traceId: traceId,
-          spanId: rootSpanId,
-          name: rootSpanName,
-          kind: rootSpanKind,
-          startTimeMs: runStartedAt,
-          endTimeMs: runStartedAt,
-          durationMs: 0,
-          status: "running",
-          endpointId: session.endpointId,
-          agentId: session.agentId,
-          conversationKey: session.conversationKey,
-          attributes: { ...rootRunningAttributes, ...liveRoleCpu },
-        });
+      if (tracingActive) {
+        const tracked = spans.get(stepNumber);
+        if (tracked) {
+          // The dashboard sums live usage off these spans; there is no separate usage channel.
+          spans.close(tracked, stepEndMs, "ok", {
+            "agent.step_number": stepNumber,
+            "step.state": "completed",
+            "model.finish_reason": finishReason,
+            "agent.tool_call_count": toolCalls.length,
+            ...timing,
+            ...modelTokenAttributes({
+              ...stepTokens,
+              cacheWriteTokens: stepCacheWriteTokens,
+            }),
+            "model.response": contentAttribute(text),
+            "model.reasoning": contentAttribute(reasoningText ?? ""),
+            "model.tool_calls": contentAttribute(toolCalls),
+            "model.tool_results": contentAttribute(
+              toolResults.map((result) => ({
+                ...result,
+                output: outputWithoutMediaBytes(result.output),
+              })),
+            ),
+          });
+        }
+        const liveRoleCpu = sandboxCpu.roleAttributes();
+        if (Object.keys(liveRoleCpu).length > 0) {
+          void publishSpan({
+            traceId: traceId,
+            spanId: rootSpanId,
+            name: rootSpanName,
+            kind: rootSpanKind,
+            startTimeMs: runStartedAt,
+            endTimeMs: runStartedAt,
+            durationMs: 0,
+            status: "running",
+            endpointId: session.endpointId,
+            agentId: session.agentId,
+            conversationKey: session.conversationKey,
+            attributes: { ...rootRunningAttributes, ...liveRoleCpu },
+          });
+        }
       }
       stepTiming.endActiveStep(stepNumber);
     },
@@ -1319,14 +1483,30 @@ export async function runAgentLoop(
 
       try {
         const unpersisted = responseMessages.slice(persistedResponseCount);
-        await session.persistModelMessages(
+        const toPersist =
           approvalRequests.length > 0
             ? withApprovalToolCalls(unpersisted, approvalRequests)
-            : unpersisted,
-          {
-            dedupeKeys: responseDedupeKeys(persistedResponseCount, unpersisted),
-          },
+            : unpersisted;
+        const dedupeKeys = responseDedupeKeys(
+          persistedResponseCount,
+          unpersisted,
         );
+        const canDeferPersist =
+          options.deferFinalPersist === true &&
+          session.ownerGeneration !== undefined &&
+          typeof session.stageModelMessages === "function" &&
+          approvals.length === 0 &&
+          !deadline.hasYielded() &&
+          questionSummaries.length === 0 &&
+          parentQuestion === undefined &&
+          options.pendingWork?.() === undefined;
+        const cursors = canDeferPersist
+          ? await session.stageModelMessages(toPersist, {
+              dedupeKeys: dedupeKeys,
+            })
+          : await session.persistModelMessages(toPersist, {
+              dedupeKeys: dedupeKeys,
+            });
         persistedResponseCount = responseMessages.length;
 
         // A yielded run's next pass answers from these results; a pending approval wins.
@@ -1444,7 +1624,12 @@ export async function runAgentLoop(
             toolCalls: toLifecycleValue(tools.toolCalls),
             response: toLifecycleValue(finalResponse),
           });
-          await autoCompact(steps.at(-1)?.usage.inputTokens);
+          await autoCompact(
+            steps.at(-1)?.usage.inputTokens,
+            false,
+            unpersisted,
+            cursors?.at(-1),
+          );
 
           return;
         }
@@ -1460,7 +1645,12 @@ export async function runAgentLoop(
           toolCalls: toLifecycleValue(tools.toolCalls),
           response: toLifecycleValue(finalResponse),
         });
-        await autoCompact(steps.at(-1)?.usage.inputTokens);
+        await autoCompact(
+          steps.at(-1)?.usage.inputTokens,
+          false,
+          unpersisted,
+          cursors?.at(-1),
+        );
       } catch (err) {
         const errorText = errorMessage(err);
         const tools = summarizeToolsUsed(toolCallSummaries);
@@ -1504,7 +1694,12 @@ export async function runAgentLoop(
         agentConfig: agentConfig,
         agentReservationKey: agentMachineKey,
         applySteering: (): Promise<void> =>
-          applyHarnessSteeringBeforeTurn(session, turnContext, agentConfig),
+          applyHarnessSteeringBeforeTurn(
+            session,
+            turnContext,
+            agentConfig,
+            hooks,
+          ),
         configuredApprovals: configuredApprovals,
         createAgent: createConfiguredHarnessAgent,
         isolated: options.isolatedSandbox === true,
@@ -1546,6 +1741,7 @@ export async function runAgentLoop(
                     session,
                     activeHarnessSession!,
                     agentConfig.harness!.type,
+                    hooks,
                   ).catch((error: unknown): void => runAbort.abort(error));
                 }
               : streamOptions.onStepStart,
@@ -1570,11 +1766,15 @@ export async function runAgentLoop(
     );
     throw terminalError;
   }
-  void watchModelStream(stream.fullStream, usesAiSdkHarness, (error): void => {
-    if (runAbort.signal.aborted) return;
-    terminalError ??= error;
-    runAbort.abort(error);
-  });
+  if (usesAiSdkHarness) {
+    void watchModelStream(stream.fullStream, true, (error): void => {
+      if (runAbort.signal.aborted) return;
+      terminalError ??= error;
+      runAbort.abort(error);
+    });
+  } else {
+    streamWatchdog?.start();
+  }
   let harnessStreamFinalized = false;
   const finalizeHarnessStream = async (
     streamError?: unknown,
@@ -1756,6 +1956,23 @@ export function runCompactCommand(
   input: string,
   instructions: string,
 ): Promise<number> {
+  cancelIdleCompaction(session.conversationKey);
+
+  return runCompactionTask(session, input, instructions);
+}
+
+async function runCompactionTask(
+  session: Session,
+  input: string,
+  instructions: string,
+  idle?: {
+    prefix: CompactionPrefix;
+    expectedOwnerGeneration?: number;
+    expectedLastCursor: string;
+    abortSignal: AbortSignal;
+    lastInputTokens: number;
+  },
+): Promise<number> {
   const startedAt = Date.now();
   const kind: ObservabilitySpanRow["kind"] = session.trigger ?? "task";
   const root = startRunRoot(session, `agent.${kind}`, startedAt);
@@ -1763,10 +1980,21 @@ export function runCompactCommand(
   return runWithObservabilityScope(
     async (): Promise<number> => {
       let outcome: CompactionOutcome | undefined;
+      let committed = false;
       try {
-        const result = await session.compactConversation(instructions);
+        const result = idle
+          ? await session.compactIdleConversation(idle)
+          : await session.compactConversation(instructions);
+        if (result && "committed" in result)
+          committed = result.committed === true;
         outcome = result ? { result: result } : undefined;
       } catch (err) {
+        if (
+          idle &&
+          idle.abortSignal.aborted &&
+          (!(err instanceof CompactionError) || !err.spent.modelCalls)
+        )
+          return 0;
         outcome = {
           error: err instanceof Error ? err : new Error(errorMessage(err)),
         };
@@ -1780,8 +2008,15 @@ export function runCompactCommand(
           root,
           startedAt,
           outcome,
+          idle
+            ? {
+                "compaction.trigger": "idle",
+                "compaction.input_tokens": idle.lastInputTokens,
+                "compaction.dropped": !committed,
+              }
+            : undefined,
         ).catch((err: unknown): void => {
-          logError("Recording the /compact run failed", {
+          logError("Recording the compaction run failed", {
             conversationKey: session.conversationKey,
             error: errorMessage(err),
           });
@@ -1866,6 +2101,7 @@ async function applyHarnessSteeringBeforeTurn(
   session: Session,
   turnContext: TurnContextSnapshot,
   agentConfig: AgentConfig,
+  hooks: HookDispatcher,
 ): Promise<void> {
   let steeringEventCount = 0;
   for (;;) {
@@ -1873,6 +2109,8 @@ async function applyHarnessSteeringBeforeTurn(
     if (!steering) {
       break;
     }
+    // As at a step boundary: a steer does not say who sent it.
+    hooks.setStartedBy(undefined);
     const events = steering.events as ConversationIngressEvent[];
     const ephemeralSystem = await session.appendIngressEvents(events);
     turnContext.ephemeralSystem.push(...ephemeralSystem);
@@ -2038,6 +2276,106 @@ function harnessReadsMedia(part: ImagePart | FilePart): boolean {
   }
 }
 
+interface StreamWatchdog {
+  start: () => void;
+  onPart: (part: TextStreamPart<ToolSet>) => void;
+  stop: () => void;
+}
+
+// Tracks silence directly from onChunk instead of teeing fullStream or re-arming a timer per chunk.
+function createStreamWatchdog(fail: (error: Error) => void): StreamWatchdog {
+  const firstChunkMs = positiveIntegerEnv(
+    "MODEL_FIRST_CHUNK_TIMEOUT_MS",
+    DEFAULT_MODEL_FIRST_CHUNK_TIMEOUT_MS,
+  );
+  const chunkMs = positiveIntegerEnv(
+    "MODEL_CHUNK_TIMEOUT_MS",
+    DEFAULT_MODEL_CHUNK_TIMEOUT_MS,
+  );
+  const openToolCalls = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerFiresAt = 0;
+  let deadlineAt = 0;
+  let activeLimitMs = firstChunkMs;
+  let stopped = false;
+
+  const schedule = (delayMs: number): void => {
+    clearTimeout(timer);
+    const wait = Math.max(1, delayMs);
+    timerFiresAt = Date.now() + wait;
+    timer = setTimeout((): void => {
+      timer = undefined;
+      if (stopped || openToolCalls.size > 0) return;
+      const remaining = deadlineAt - Date.now();
+      if (remaining > 0) {
+        schedule(remaining);
+
+        return;
+      }
+      stopped = true;
+      fail(
+        new Error(
+          `The model sent no output for ${Math.ceil(activeLimitMs / 1000)}s, so the run was stopped`,
+        ),
+      );
+    }, wait);
+    timer.unref?.();
+  };
+
+  const bump = (limitMs: number): void => {
+    activeLimitMs = limitMs;
+    deadlineAt = Date.now() + limitMs;
+    if (openToolCalls.size > 0) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+
+      return;
+    }
+    if (!timer || deadlineAt < timerFiresAt) {
+      schedule(limitMs);
+    }
+  };
+
+  const stop = (): void => {
+    stopped = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  return {
+    start: (): void => {
+      if (!stopped) bump(firstChunkMs);
+    },
+    onPart: (part): void => {
+      if (stopped) return;
+      if (part.type === "finish") {
+        stop();
+
+        return;
+      }
+      if (part.type === "tool-call" && part.providerExecuted !== true) {
+        openToolCalls.add(part.toolCallId);
+      } else if (
+        part.type === "tool-result" ||
+        part.type === "tool-error" ||
+        part.type === "tool-output-denied"
+      ) {
+        openToolCalls.delete(part.toolCallId);
+      }
+      if (MODEL_CALL_BOUNDARY_PART_TYPES.has(part.type)) {
+        bump(firstChunkMs);
+      } else if (MODEL_CONTENT_CHUNK_TYPES.has(part.type)) {
+        bump(chunkMs);
+      }
+    },
+    stop: stop,
+  };
+}
+
 // Not the SDK's `timeout`: its firstChunkMs starts only once a response arrives, and
 // HarnessAgent ignores it. The clock stops while a tool runs; on streamText a
 // provider-executed call streams from the model itself, so only a harness's stops it.
@@ -2120,6 +2458,10 @@ function formatUsageSummary(usage: LanguageModelUsage | undefined): string {
   const totals = usageTokenTotals(usage);
 
   return `${totals.inputTokens} in / ${totals.outputTokens} out / ${totals.totalTokens} total token(s)`;
+}
+
+function hasTracePublisher(): boolean {
+  return getSharedNatsConn() !== null;
 }
 
 function publishSpan(row: ObservabilitySpanRow): Promise<void> {
@@ -2429,6 +2771,56 @@ function toolOutputWithoutMediaBytes(
   };
 }
 
+function schedulePostTurnCompaction(
+  session: Session,
+  agentConfig: AgentConfig,
+  prefix: CompactionPrefix,
+  lastInputTokens: number,
+  startedAt: number,
+  expectedLastCursor: string,
+): void {
+  const ttlMs = promptCacheTtlMsFromModelConfig(agentConfig);
+  if (!ttlMs) return;
+  const {
+    conversationKey,
+    accountId,
+    agentId,
+    endpointId,
+    projectSlug,
+    stageSlug,
+    delivery,
+    ownerGeneration,
+  } = session;
+  const idleSession = new Session({
+    eventId: `idle-compact:${crypto.randomUUID()}`,
+    conversationKey: conversationKey,
+    accountId: accountId,
+    agentId: agentId,
+    agentConfig: agentConfig,
+    delivery: delivery,
+    endpointId: endpointId,
+    projectSlug: projectSlug,
+    stageSlug: stageSlug,
+    persist: true,
+  });
+  scheduleIdleCompaction({
+    conversationKey: conversationKey,
+    fireAt: startedAt + idleCompactionDelayMs(ttlMs),
+    waitForIdle: ownerGeneration !== undefined && hasLiveOwner(conversationKey),
+    run: async (signal: AbortSignal): Promise<void> => {
+      if (Date.now() >= startedAt + ttlMs || hasLiveOwner(conversationKey))
+        return;
+      await runCompactionTask(idleSession, "[idle compaction]", "", {
+        expectedOwnerGeneration: ownerGeneration,
+        expectedLastCursor: expectedLastCursor,
+        prefix: prefix,
+        abortSignal: signal,
+        lastInputTokens: lastInputTokens,
+      });
+    },
+  });
+}
+
 function recordCompactionTask(
   session: Session,
   input: string,
@@ -2436,6 +2828,7 @@ function recordCompactionTask(
   root: RunRoot,
   startedAt: number,
   outcome: CompactionOutcome,
+  extraSpanAttributes?: Record<string, string | number | boolean>,
 ): Promise<void> {
   const context = getObservabilityContext();
   const serialize = (value: unknown): string =>
@@ -2453,13 +2846,10 @@ function recordCompactionTask(
         ? outcome.error.spent
         : undefined;
   if ("result" in outcome) {
-    root.spans.phase(
-      "phase.compaction",
-      "Compaction",
-      startedAt,
-      endMs,
-      compactionSpanAttributes(outcome.result),
-    );
+    root.spans.phase("phase.compaction", "Compaction", startedAt, endMs, {
+      ...compactionSpanAttributes(outcome.result),
+      ...extraSpanAttributes,
+    });
   }
   const taskTotals = createTaskTotals();
   if (spent) taskTotals.addCompaction(spent.usage);
@@ -2511,6 +2901,7 @@ function startRunRoot(
   name: string,
   startedAt: number,
   parent: OtelContext = otelContextApi.active(),
+  seal?: RunSpanIdentity["seal"],
 ): RunRoot {
   const tracer = getTracer();
   const scope = sessionObservabilityScope(session);
@@ -2541,6 +2932,7 @@ function startRunRoot(
         conversationKey: session.conversationKey,
       },
       publish: publishSpan,
+      ...(seal ? { seal: seal } : {}),
     }),
   };
 }

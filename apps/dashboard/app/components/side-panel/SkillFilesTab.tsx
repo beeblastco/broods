@@ -200,12 +200,12 @@ export function SkillFilesTab({
         <div className="flex shrink-0 flex-col gap-0.5 border-b border-border bg-muted/20 px-3 py-2">
           <div className="flex items-center gap-1.5">
             <BookOpen className="size-3 text-muted-foreground" />
-            <span className="font-mono text-xs font-medium text-foreground/80">
+            <span className="font-mono text-mono font-medium text-foreground/80">
               {skillMeta.name ?? "—"}
             </span>
           </div>
           {skillMeta.description && (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               {skillMeta.description}
             </p>
           )}
@@ -215,12 +215,12 @@ export function SkillFilesTab({
       {files !== undefined && !hasSkillMd && (
         <div className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning/5 px-3 py-1.5">
           <AlertTriangle className="size-3 shrink-0 text-warning" />
-          <span className="flex-1 text-xs text-warning">
+          <span className="flex-1 text-sm text-warning">
             SKILL.md required at the root
           </span>
           {canWrite && (
             <button
-              className="cursor-pointer text-xs font-medium text-warning underline"
+              className="cursor-pointer text-sm font-medium text-warning underline"
               onClick={() => setShowCreateSkillMd(true)}
             >
               Create
@@ -232,7 +232,7 @@ export function SkillFilesTab({
       {unsupportedFiles.length > 0 && (
         <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5">
           <AlertTriangle className="size-3 shrink-0 text-destructive" />
-          <span className="text-xs text-destructive">
+          <span className="text-sm text-destructive">
             {unsupportedFiles.length} unsupported file type
             {unsupportedFiles.length > 1 ? "s" : ""}. Skill bundles are
             text-only
@@ -270,7 +270,7 @@ export function SkillFilesTab({
 
       {status.type !== "idle" && status.message && (
         <div
-          className={`shrink-0 flex items-center gap-2 px-3 py-1.5 text-xs ${
+          className={`shrink-0 flex items-center gap-2 px-3 py-1.5 text-sm ${
             status.type === "error"
               ? "bg-destructive/10 text-destructive"
               : "bg-success/10 text-success"
@@ -351,7 +351,7 @@ function CreateSkillMdForm({
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 shadow-md">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-foreground">
+        <span className="text-sm font-medium text-foreground">
           Create SKILL.md
         </span>
         <button
@@ -362,7 +362,7 @@ function CreateSkillMdForm({
           <X className="size-3.5" />
         </button>
       </div>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Lowercase letters, numbers, hyphens. Required at the bundle root.
       </p>
       <div className="flex flex-col gap-1">
@@ -381,7 +381,7 @@ function CreateSkillMdForm({
           }
         />
         {nameInvalid && (
-          <p id={`${formId}-name-error`} className="text-xs text-destructive">
+          <p id={`${formId}-name-error`} className="text-sm text-destructive">
             Name must start and end with a letter or number.
           </p>
         )}
@@ -424,7 +424,7 @@ function TokenPrompt({
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 shadow-md">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-foreground">{label}</span>
+        <span className="text-sm font-medium text-foreground">{label}</span>
         <button
           className="cursor-pointer text-muted-foreground hover:text-foreground"
           onClick={onCancel}
@@ -432,7 +432,7 @@ function TokenPrompt({
           <X className="size-3.5" />
         </button>
       </div>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Your account key (starts with <code>bask_</code>). Saved in session
         only.
       </p>

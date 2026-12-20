@@ -49,7 +49,6 @@ import {
   capsReached,
   PLAN_LIMITS,
 } from "@broods/convex/model/planLimits";
-import type { Id } from "@broods/convex/_generated/dataModel";
 import { useAction, useQuery } from "convex/react";
 import { ArrowRight, ArrowUpRight, CreditCard, Plus } from "lucide-react";
 import Link from "next/link";
@@ -112,7 +111,8 @@ interface Notice {
 }
 
 interface Props {
-  projectId: Id<"projects">;
+  // The page that hosts the billing and usage tabs, e.g. /settings/org.
+  basePath: string;
 }
 
 // Checkout returns with success=true before Stripe's webhook updates the plan.
@@ -121,7 +121,7 @@ const ACTIVATING_NOTICE: Notice = {
   text: "Payment received. Activating Pro…",
 };
 
-export function BillingPanel({ projectId }: Props): React.JSX.Element {
+export function BillingPanel({ basePath }: Props): React.JSX.Element {
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [portalLoading, setPortalLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -155,7 +155,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
     setActionError(null);
     try {
       const origin = window.location.origin;
-      const returnPath = `/${projectId}/dashboard?tab=billing`;
+      const returnPath = `${basePath}?tab=billing`;
       const { url } = await createCheckoutSession({
         successUrl: `${origin}${returnPath}&success=true`,
         cancelUrl: `${origin}${returnPath}`,
@@ -174,7 +174,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
     try {
       const origin = window.location.origin;
       const { url } = await createPortalSession({
-        returnUrl: `${origin}/${projectId}/dashboard?tab=billing`,
+        returnUrl: `${origin}${basePath}?tab=billing`,
       });
       window.location.href = url;
     } catch (err) {
@@ -195,11 +195,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
           budget={budget}
           current={shown}
           status={seats?.status}
-          usageHref={tabHref(
-            `/${projectId}/dashboard`,
-            "usage",
-            searchParams.toString(),
-          )}
+          usageHref={tabHref(basePath, "usage", searchParams.toString())}
           actions={
             <PlanActions
               seats={seats}
@@ -212,7 +208,7 @@ export function BillingPanel({ projectId }: Props): React.JSX.Element {
           }
         />
         {actionError && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {actionError}
           </p>
         )}
@@ -247,14 +243,14 @@ function PlanCard({
 }): React.JSX.Element | null {
   // Wait for both, so the current plan is never marked on a guess.
   if (budget === undefined || status === undefined) {
-    return <Skeleton className="h-164 rounded-lg sm:h-88" />;
+    return <Skeleton className="h-164 rounded-2xl sm:h-88" />;
   }
   if (budget?.enforced === false) return null;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card">
+    <div className="overflow-hidden rounded-2xl border border-border bg-card">
       <PlanTable current={current} status={status ?? null} />
-      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-2 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-3 py-2.5">
         <ClosestCap budget={budget} usageHref={usageHref} />
         {actions}
       </div>
@@ -299,7 +295,7 @@ function PlanTable({
           </TableBody>
         </Table>
       </div>
-      <div className="grid divide-y divide-border text-xs sm:hidden">
+      <div className="grid divide-y divide-border text-sm sm:hidden">
         {PLANS.map((plan) => (
           <div key={plan}>
             <h3 className="px-2 py-2.5 font-medium">
@@ -365,7 +361,7 @@ function PlanActions({
           onClick={onUpgrade}
           disabled={checkoutLoading || !owner}
         >
-          <ArrowUpRight className="size-3.5" />
+          <ArrowUpRight />
           {checkoutLoading ? "Loading…" : "Upgrade to Pro"}
         </Button>
       )}
@@ -396,7 +392,7 @@ function AddSeatButton({ seats }: { seats: OrgSeats }): React.JSX.Element {
       {confirming && (
         <ConfirmDialog
           title="Add a developer seat"
-          description={`Add ${seatCount(seatsToAdd)} for ${perMonth(seatsToAdd)}, to use in any of your orgs. You are charged now for the rest of this period.`}
+          description={`Add ${seatCount(seatsToAdd)} for ${perMonth(seatsToAdd)}, to use in any of your organizations. You are charged now for the rest of this period.`}
           verb="Add seat"
           variant="default"
           pending={pending}
@@ -427,7 +423,7 @@ function SeatsSection({
     <>
       <Section title="Developer seats" description={seatsDescription(seats)}>
         {(rows.length > 0 || canAdd) && (
-          <div className="overflow-hidden rounded-lg border border-border bg-card">
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
             {rows.length > 0 && (
               <Table>
                 <TableHeader>
@@ -451,7 +447,7 @@ function SeatsSection({
               </Table>
             )}
             {canAdd && (
-              <div className="flex justify-end border-t border-border px-2 py-2.5">
+              <div className="flex justify-end border-t border-border px-3 py-2.5">
                 <AddSeatButton seats={seats} />
               </div>
             )}
@@ -470,15 +466,15 @@ function YourSeat({ seats }: { seats: OrgSeats }): React.JSX.Element {
       : "Your own Pro plan is billed separately.";
   const paidBy = seats.paid
     ? `A developer seat from ${seats.ownerName}'s Pro plan.`
-    : `A seat in ${seats.ownerName}'s org.`;
+    : `A seat in ${seats.ownerName}'s organization.`;
 
   return (
     <Section title="Your seat">
-      <div className="grid gap-0.5 rounded-lg border border-border bg-card px-4 py-3">
-        <span className="text-sm font-semibold text-foreground">
+      <div className="grid gap-0.5 rounded-2xl border border-border bg-card px-4 py-3">
+        <span className="text-base font-semibold text-foreground">
           Developer seat in {seats.org.name}
         </span>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {paidBy} {own}
         </p>
       </div>
@@ -493,7 +489,7 @@ function MonthlyBill({
 }): React.JSX.Element {
   return (
     <Section title="What you pay each month">
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <div className="overflow-hidden rounded-2xl border border-border bg-card">
         <Table>
           <TableBody>
             <TableRow>
@@ -548,7 +544,7 @@ function ClosestCap({
       {budget && used != null && (
         <span
           className={cn(
-            "text-xs tabular-nums",
+            "text-sm tabular-nums",
             BUDGET_LEVEL_TEXT[budget.level],
           )}
         >
@@ -606,14 +602,14 @@ function NoticeBar({
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-4 rounded-lg border px-4 py-2.5",
+        "flex items-center justify-between gap-4 rounded-2xl border px-4 py-2.5",
         notice.tone === "warning" && "border-warning/40 bg-warning/5",
         notice.tone === "destructive" &&
           "border-destructive/40 bg-destructive/5",
         notice.tone === "info" && "border-info/40 bg-info/5",
       )}
     >
-      <p className="text-xs text-foreground">{notice.text}</p>
+      <p className="text-sm text-foreground">{notice.text}</p>
       {notice.action && actionable && (
         <Button
           size="sm"
@@ -755,7 +751,7 @@ function planDetail(
   plan: PlanTier,
 ): string | null {
   if (seats && !seats.isOwner) {
-    return `This org runs on ${seats.ownerName}'s ${PLAN_CONFIGS[plan].label} plan. You are not charged.`;
+    return `This organization runs on ${seats.ownerName}'s ${PLAN_CONFIGS[plan].label} plan. You are not charged.`;
   }
   const billing = seats?.billing;
   if (billing) {
@@ -775,7 +771,7 @@ function planDetail(
   if (!seats) return reset;
   const who = seats.members === 1 ? "Just you" : `${seats.members} members`;
 
-  return `${reset} ${who} in this org.`;
+  return `${reset} ${who} in this organization.`;
 }
 
 // Nothing until budget and seats are known, so the line never swaps under the reader.
@@ -804,7 +800,7 @@ function seatsDescription(seats: OrgSeats): string {
   if (paid) {
     const extra = extraSeats > 0 ? ` and ${extraSeats} extra` : "";
 
-    return `${developers} of ${seats.seats} developer seats used across your orgs. ${PRO_INCLUDED_DEVELOPER_SEATS} included with Pro${extra}.`;
+    return `${developers} of ${seats.seats} developer seats used across your organizations. ${PRO_INCLUDED_DEVELOPER_SEATS} included with Pro${extra}.`;
   }
   if (billing) {
     return "Seats on hold until Stripe has the payment.";

@@ -51,7 +51,7 @@ export function QuestionCard({
   }
 
   return (
-    <div className="rounded-md border border-border bg-background text-xs">
+    <div className="rounded-md border border-border bg-background text-sm">
       {questions.map((question) => {
         const current = choices[question.id];
 
@@ -61,7 +61,7 @@ export function QuestionCard({
             className="border-b border-border/60 px-2.5 py-2 last:border-b-0"
           >
             <p className="mb-1.5 flex items-center gap-2">
-              <span className="rounded-sm border border-border px-1 text-3xs text-muted-foreground">
+              <span className="rounded-sm border border-border px-1 text-xs text-muted-foreground">
                 {question.header}
               </span>
               <span className="text-foreground">{question.question}</span>

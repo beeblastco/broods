@@ -221,7 +221,7 @@ export function FilePreview({
                     : `${file.path} (double-click to keep open)`
                 }
                 className={cn(
-                  "cursor-pointer py-1.5 pr-1 pl-2.5 font-mono text-xs outline-hidden focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+                  "cursor-pointer py-1.5 pr-1 pl-2.5 font-mono text-mono outline-hidden focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
                   !pinned && "italic",
                 )}
                 onClick={() => onActivate(file.path)}
@@ -309,11 +309,11 @@ function FileBody({
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
-        <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
           {file.path}
         </span>
         {file.sizeBytes !== undefined && (
-          <span className="shrink-0 text-2xs text-muted-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground">
             {formatBytes(file.sizeBytes)}
           </span>
         )}
@@ -324,7 +324,7 @@ function FileBody({
                 key={option}
                 aria-pressed={view === option}
                 className={cn(
-                  "cursor-pointer px-2 py-0.5 text-xs font-medium capitalize",
+                  "cursor-pointer px-2 py-0.5 text-sm font-medium capitalize",
                   view === option
                     ? "bg-accent text-accent-foreground"
                     : "text-muted-foreground",
@@ -385,11 +385,11 @@ function PreviewContent({
   language: CodeLanguage;
 }): React.JSX.Element {
   if (state.status === "loading") {
-    return <p className="px-3 py-2 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-3 py-2 text-sm text-muted-foreground">Loading…</p>;
   }
   if (state.status === "failed") {
     return (
-      <p role="alert" className="px-3 py-2 text-xs text-destructive">
+      <p role="alert" className="px-3 py-2 text-sm text-destructive">
         {state.error}
       </p>
     );
@@ -441,7 +441,7 @@ function PreviewNotice({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col items-start gap-2 px-3 py-3">
-      <p className="text-xs text-muted-foreground">{text}</p>
+      <p className="text-sm text-muted-foreground">{text}</p>
       <Button
         size="sm"
         variant="outline"

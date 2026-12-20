@@ -357,6 +357,7 @@ export async function writeS3Object(
   options: {
     contentType?: string;
     executable?: boolean;
+    createOnly?: boolean;
     access?: S3Access;
   } = {},
 ): Promise<number> {
@@ -369,6 +370,7 @@ export async function writeS3Object(
   });
   try {
     await putS3Object(bucket, key, body, {
+      createOnly: options.createOnly,
       contentType: options.contentType,
       metadata: posixMetadata(
         key.endsWith("/") ? "directory" : "file",
@@ -395,8 +397,16 @@ export async function writeS3Object(
   }
 }
 
+let cachedStsClient: STSClient | null = null;
+
+function getStsClient(): STSClient {
+  cachedStsClient ??= new STSClient({});
+
+  return cachedStsClient;
+}
+
 async function assumeSigner(roleArn: string): Promise<S3Access> {
-  const result = await new STSClient({}).send(
+  const result = await getStsClient().send(
     new AssumeRoleCommand({
       RoleArn: roleArn,
       RoleSessionName: "broods-core-presign",
@@ -468,6 +478,7 @@ async function putS3Object(
   options: {
     contentType?: string;
     metadata?: Record<string, string>;
+    createOnly?: boolean;
     access?: S3Access;
   } = {},
 ): Promise<void> {
@@ -476,6 +487,7 @@ async function putS3Object(
       Bucket: bucket,
       Key: key,
       Body: body,
+      ...(options.createOnly ? { IfNoneMatch: "*" } : {}),
       ...(options.contentType ? { ContentType: options.contentType } : {}),
       ...(options.metadata ? { Metadata: options.metadata } : {}),
     }),

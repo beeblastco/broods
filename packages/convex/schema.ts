@@ -10,6 +10,8 @@ import { CONNECTION_TYPE_NAMES } from "./model/connections";
 import { policyDocumentValidator } from "./model/policyDocument";
 import { principalLinkValidator } from "./model/principal";
 import { SANDBOX_PROVIDERS } from "./model/sandboxProviders";
+import { STAGE_DEPLOY_ORIGINS } from "./model/stageDeploy";
+import { stageDeployChangeValidator } from "./model/stageDeployShapes";
 import { STAGE_SOURCE_ORIGINS } from "./model/stageSource";
 import { WORKSPACE_SEARCH_DIMENSIONS } from "./model/workspaceSearch";
 import { handbackValidator } from "./model/subagentResults";
@@ -88,6 +90,30 @@ export const stagesFields = {
   deploymentRegion: v.optional(deploymentRegionValidator),
   isDefault: v.boolean(),
   updatedAt: v.number(),
+};
+
+// One row per `broods deploy`, Apply or CI deploy of a stage; `broods dev` syncs write none.
+export const stageDeploysFields = {
+  stageId: v.id("stages"),
+  number: v.number(),
+  status: v.union(v.literal("ok"), v.literal("failed")),
+  origin: v.union(...STAGE_DEPLOY_ORIGINS.map((origin) => v.literal(origin))),
+  by: v.string(),
+  title: v.optional(v.string()),
+  commitSha: v.optional(v.string()),
+  branch: v.optional(v.string()),
+  dirty: v.optional(v.boolean()),
+  error: v.optional(v.string()),
+  changes: v.array(stageDeployChangeValidator),
+  manifestHash: v.optional(v.string()),
+  createdAt: v.number(),
+};
+
+// The canvas as a deploy left it, apart from its row so listing deploys reads no canvas.
+export const stageDeployCanvasesFields = {
+  deployId: v.id("stageDeploys"),
+  nodes: v.array(canvasNodeValidator),
+  edges: v.array(canvasEdgeValidator),
 };
 
 // Its own table so a manifest sync never invalidates subscriptions on `stages`.
@@ -322,6 +348,7 @@ export const mcpFields = {
   runtime: v.optional(v.union(v.literal("auto"), v.literal("lambda"))),
   bundleStorageKey: v.optional(v.string()),
   sha256: v.optional(v.string()),
+  explorerTokenId: v.optional(v.id("environmentVariables")),
   // Values may be `${NAME}` refs resolved at sync, so secrets never sit on this row.
   headers: v.optional(v.record(v.string(), v.string())),
   oauth: v.optional(
@@ -346,8 +373,10 @@ export const mcpFields = {
   connectionIv: v.optional(v.string()),
   connectionTag: v.optional(v.string()),
   allowedTools: v.optional(v.array(v.string())),
-  // Traces keep no content of these tools: true for all, or the tool names listed.
-  sensitive: v.optional(v.union(v.boolean(), v.array(v.string()))),
+  // Traces seal these tools' content: true for all, or the names listed; "hash-only" keeps a hash.
+  sensitive: v.optional(
+    v.union(v.boolean(), v.literal("hash-only"), v.array(v.string())),
+  ),
   disabled: v.optional(v.boolean()),
   nodeId: v.optional(v.string()),
   sourceCode: v.optional(v.string()),
@@ -828,6 +857,8 @@ export const githubSignInsFields = {
       baseUrl: v.string(),
     }),
   ),
+  /** The round trip opened the App's install page, not the sign-in page. */
+  install: v.optional(v.boolean()),
   expiresAt: v.number(),
 };
 
@@ -1293,6 +1324,14 @@ export const runtimeConversationCoordinatorsFields = {
   updatedAt: v.number(),
 };
 export const ingressConfigRefValidator = v.object({
+  tools: v.optional(
+    v.object({
+      activeTools: v.optional(v.array(v.string())),
+      denyTools: v.optional(v.array(v.string())),
+      needsApproval: v.optional(v.array(v.string())),
+      requireHook: v.optional(v.array(v.string())),
+    }),
+  ),
   model: v.optional(v.record(v.string(), v.any())),
   channel: v.optional(
     v.object({ channelName: v.string(), ...channelTargetRefsFields }),
@@ -1444,6 +1483,7 @@ export const runtimeAsyncAgentResultsFields = {
   eventId: v.string(),
   conversationKey: v.string(),
   subagent: v.optional(subagentTaskValidator),
+  sensitive: v.optional(v.union(v.literal(true), v.literal("hash-only"))),
   handback: v.optional(handbackValidator),
   status: v.union(
     v.literal("processing"),
@@ -1507,6 +1547,15 @@ export const cronsFields = {
   agentId: v.id("agents"),
   events: v.array(v.any()),
   conversationKey: v.optional(v.string()),
+  tools: v.optional(
+    v.object({
+      activeTools: v.optional(v.array(v.string())),
+      denyTools: v.optional(v.array(v.string())),
+      needsApproval: v.optional(v.array(v.string())),
+      requireHook: v.optional(v.array(v.string())),
+    }),
+  ),
+  model: v.optional(v.record(v.string(), v.any())),
   scheduleExpression: v.string(),
   timezone: v.optional(v.string()),
   status: v.union(v.literal("active"), v.literal("paused")),
@@ -1655,6 +1704,28 @@ export const usageProjectDaysFields = {
   updatedAt: v.number(),
 };
 
+export const usageServiceKindValidator = v.union(
+  v.literal("sandbox"),
+  v.literal("mcp"),
+  v.literal("workspace"),
+);
+
+// One project day split by who used it. Names are the ones at the row's first write, kept for
+// when the agent or service is deleted; `serviceId` is an id of the table `serviceKind` names.
+export const usageSourceDaysFields = {
+  accountId: v.id("accounts"),
+  projectId: v.id("projects"),
+  day: v.string(),
+  agent: v.optional(v.id("agents")),
+  agentName: v.optional(v.string()),
+  serviceKind: v.optional(usageServiceKindValidator),
+  serviceId: v.optional(v.string()),
+  serviceName: v.optional(v.string()),
+  ...usageQuantityFields,
+  storageGb: v.optional(v.number()),
+  updatedAt: v.number(),
+};
+
 export const usageWritesFields = {
   writeId: v.string(),
   createdAt: v.number(),
@@ -1707,6 +1778,17 @@ export const usageRollupsFields = {
   updatedAt: v.number(),
 };
 
+// Finished runs per agent per hour: the canvas card's activity strip and the projects list read it.
+export const agentRunHoursFields = {
+  accountId: v.id("accounts"),
+  endpointId: v.string(),
+  agentId: v.string(),
+  bucketStart: v.number(),
+  completed: v.number(),
+  failed: v.number(),
+  lastFinishedAt: v.number(),
+};
+
 export default defineSchema({
   users: defineTable(usersFields)
     .index("by_authId", ["authId"])
@@ -1725,6 +1807,14 @@ export default defineSchema({
     .index("by_linkClaimRepoId", ["linkClaim.repoId"]),
   stages: defineTable(stagesFields).index("by_projectId", ["projectId"]),
   stageSyncs: defineTable(stageSyncsFields).index("by_stageId", ["stageId"]),
+  stageDeploys: defineTable(stageDeploysFields).index("by_stageId_and_number", [
+    "stageId",
+    "number",
+  ]),
+  stageDeployCanvases: defineTable(stageDeployCanvasesFields).index(
+    "by_deployId",
+    ["deployId"],
+  ),
   stageSources: defineTable(stageSourcesFields)
     .index("by_stageId_and_revision", ["stageId", "revision"])
     .index("by_storageId", ["storageId"]),
@@ -1739,6 +1829,16 @@ export default defineSchema({
     "by_projectId_and_stageId",
     ["projectId", "stageId"],
   ),
+  runtimeKeys: defineTable({
+    deploymentId: v.id("agentDeployments"),
+    name: v.string(),
+    apiKeyHash: v.string(),
+    keyHint: v.string(),
+    createdBy: v.string(),
+    lastUsedAt: v.optional(v.number()),
+  })
+    .index("by_deployment_name", ["deploymentId", "name"])
+    .index("by_apiKeyHash", ["apiKeyHash"]),
   agentDeployments: defineTable(agentDeploymentsFields)
     .index("by_projectId_and_stageId_and_status", [
       "projectId",
@@ -1915,10 +2015,14 @@ export default defineSchema({
     .index("by_stageId", ["stageId"])
     .index("by_revealedByAuthId", ["revealedByAuthId"])
     .index("by_revealedByCliAuthId", ["revealedByCliAuthId"]),
-  auditEvents: defineTable(auditEventsFields).index("by_accountId_and_seq", [
-    "accountId",
-    "seq",
-  ]),
+  auditEvents: defineTable(auditEventsFields)
+    .index("by_accountId_and_seq", ["accountId", "seq"])
+    // Config changes are rare beside run events: a scan by kind never wades through those.
+    .index("by_accountId_and_resourceKind_and_seq", [
+      "accountId",
+      "resource.kind",
+      "seq",
+    ]),
   auditChainHeads: defineTable(auditChainHeadsFields).index("by_accountId", [
     "accountId",
   ]),
@@ -2129,6 +2233,10 @@ export default defineSchema({
       "modelId",
     ],
   ),
+  agentRunHours: defineTable(agentRunHoursFields).index(
+    "by_accountId_endpointId_bucketStart_agentId",
+    ["accountId", "endpointId", "bucketStart", "agentId"],
+  ),
   usageMeters: defineTable(usageMetersFields).index("by_accountId_and_month", [
     "accountId",
     "month",
@@ -2141,10 +2249,48 @@ export default defineSchema({
     "accountId",
     "day",
   ]),
-  usageProjectDays: defineTable(usageProjectDaysFields).index(
-    "by_accountId_and_day_and_projectId",
-    ["accountId", "day", "projectId"],
-  ),
+  usageProjectDays: defineTable(usageProjectDaysFields)
+    .index("by_accountId_and_day_and_projectId", [
+      "accountId",
+      "day",
+      "projectId",
+    ])
+    .index("by_projectId_and_day", ["projectId", "day"]),
+  resourceContributions: defineTable({
+    accountId: v.id("accounts"),
+    projectId: v.id("projects"),
+    serviceId: v.optional(v.string()),
+    agentId: v.optional(v.id("agents")),
+    resource: v.union(
+      v.literal("sandbox"),
+      v.literal("mcp"),
+      v.literal("ingress"),
+      v.literal("egress"),
+    ),
+    at: v.number(),
+    amount: v.number(),
+    traces: v.array(v.object({ stageId: v.id("stages"), traceId: v.string() })),
+  })
+    .index("by_accountId", ["accountId"])
+    .index("by_service", ["projectId", "resource", "serviceId", "at"])
+    .index("by_service_agent", [
+      "projectId",
+      "resource",
+      "serviceId",
+      "agentId",
+      "at",
+    ])
+    .index("by_at", ["at"]),
+  usageSourceDays: defineTable(usageSourceDaysFields)
+    .index("by_accountId_projectId_day_and_source", [
+      "accountId",
+      "projectId",
+      "day",
+      "agent",
+      "serviceKind",
+      "serviceId",
+    ])
+    .index("by_day", ["day"]),
   usageWrites: defineTable(usageWritesFields)
     .index("by_writeId", ["writeId"])
     .index("by_createdAt", ["createdAt"]),

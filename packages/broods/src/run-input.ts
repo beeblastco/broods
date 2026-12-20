@@ -1,3 +1,5 @@
+import type { AccountModelProviderName } from "../../convex/model/modelProviders.ts";
+import type { RunTools } from "../../convex/model/cronRules.ts";
 import type {
   LanguageModelCallOptions,
   ModelMessage,
@@ -12,11 +14,15 @@ type JsonCallSettings = Partial<
 >;
 
 export type AgentRunModelOverrides = JsonCallSettings &
-  Pick<StreamTextOptions, "providerOptions">;
+  Pick<StreamTextOptions, "providerOptions"> & {
+    provider?: AccountModelProviderName;
+    modelId?: string;
+  };
 
 export type AgentRunOverrides = {
   system?: SystemModelMessage | SystemModelMessage[];
   model?: AgentRunModelOverrides;
+  tools?: RunTools;
 };
 
 export type AgentRunEventInput =

@@ -655,6 +655,11 @@ private def recordUsage (call : Json) : Prog Json := do
   let accountId := Twin.callArg call 0
   let usage := Twin.callArg call 1
   let source := Twin.callArg call 2
+  let contributors := Twin.callArg call 3
+  let traces ← if undef contributors then do
+      let current ← Prog.effect "usageTrace" [accountId]
+      pure (if truthy current then [current] else [])
+    else pure (items contributors)
   let pendingTable := Twin.moduleValue call "pendingUsage"
   let sources := (usageMapEntries pendingTable).find? (fun entry => entry.1 == accountId)
     |>.map (·.2) |>.getD (Json.mkObj [("$map", Json.arr #[])])
@@ -662,7 +667,8 @@ private def recordUsage (call : Json) : Prog Json := do
     let value := field source name
     if undef value then Json.null else value
   let key := toJson (Twin.jsonStringify 8
-    (Json.arr #[part "projectId", part "agentId", part "workspaceId"]))
+    (Json.arr #[part "projectId", part "agentId", part "workspaceId", part "mcpServerId",
+      part "sandboxConfigId"]))
   let merged :=
     match (usageMapEntries sources).find? (fun entry => entry.1 == key) |>.map (·.2) with
     | some pending =>
@@ -673,8 +679,23 @@ private def recordUsage (call : Json) : Prog Json := do
       let base := Json.mkObj [("usage", usage), ("source", source)]
       if undef source then Json.mkObj [("usage", usage)]
       else base.setObjVal! "$keys" (Json.arr #[toJson "usage", toJson "source"])
-  Prog.setState "module.pendingUsage"
-    (usageMapSet pendingTable accountId (usageMapSet sources key merged))
+  let mut next := usageMapSet sources key merged
+  if truthy source && !traces.isEmpty then
+    let previous := field merged "source"
+    let contribution := Json.mkObj [("traces", toJson traces), ("usage", usage)]
+    let rows := items (field previous "contributions") ++ [contribution]
+    let updated := previous.setObjVal! "contributions" (toJson rows)
+    next := usageMapSet sources key (merged.setObjVal! "source" updated)
+    let counts := Twin.moduleValue call "pendingTraceCounts"
+    let old := (usageMapEntries counts).lookup accountId |>.getD Json.null
+    let count := old.getNat?.toOption.getD 0 + traces.length
+    if count < 200 then
+      Prog.setState "module.pendingTraceCounts" (usageMapSet counts accountId (toJson count))
+    else
+      Prog.spawn "queueAccountWrite" [accountId, .bool true]
+      let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", toJson "Promise")]]
+      next := Json.mkObj [("$map", .arr #[])]
+  Prog.setState "module.pendingUsage" (usageMapSet pendingTable accountId next)
   if Twin.moduleValue call "scheduledFlush" != Json.null then return Twin.undefinedJson
   let timer ← Prog.effect "setTimeout" [Json.mkObj [("$fn", toJson "")], toJson (5000 : Nat)]
   Prog.setState "module.scheduledFlush"
@@ -1036,6 +1057,8 @@ private def moreTwins : List Twin :=
 
 private def summarizeBlocks (minSplit : Nat) (call : Json) : Prog Json := do
   let blocks := Twin.callArg call 0
+  let depth := (Twin.callArg call 2).getNat?.toOption.getD 0
+  let next := toJson (depth + 1)
   let requestSummary := Twin.callArg call 1
   match ← Prog.attempt "requestSummary" [blocks] with
   | .ok value => return value
@@ -1051,11 +1074,22 @@ private def summarizeBlocks (minSplit : Nat) (call : Json) : Prog Json := do
       if body.toList.any (·.toNat > 65535) then
         return ← Prog.unsupported "halving a block with surrogate pairs"
       Prog.effect "summarizeBlocks"
-        [toJson [String.ofList (body.toList.take (body.length / 2))], requestSummary]
+        [toJson [String.ofList (body.toList.take (body.length / 2))], requestSummary, next]
     | _ =>
       let middle := (list.length + 1) / 2
-      let older ← Prog.effect "summarizeBlocks" [toJson (list.take middle), requestSummary]
-      let newer ← Prog.effect "summarizeBlocks" [toJson (list.drop middle), requestSummary]
+      let left := [toJson (list.take middle), requestSummary, next]
+      let right := [toJson (list.drop middle), requestSummary, next]
+      let (older, newer) ← if depth == 0 then do
+          let answers ← Prog.all [("summarizeBlocks", left), ("summarizeBlocks", right)]
+          let values ← answers.mapM fun answer => match answer with
+            | .ok value => pure value
+            | .threw reason _ => Prog.fail reason
+            | .pending => Prog.unsupported "unfinished split"
+          pure (values[0]!, values[1]!)
+        else do
+          let older ← Prog.effect "summarizeBlocks" left
+          let newer ← Prog.effect "summarizeBlocks" right
+          pure (older, newer)
       Prog.effect "requestSummary"
         [toJson [s!"Older part:\n{str older}", s!"Newer part:\n{str newer}"]]
 

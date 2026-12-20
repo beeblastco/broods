@@ -100,12 +100,22 @@ private def positiveInt (args : Json) : Json :=
   then Twin.arg args 1
   else let parsed := n v
        if Js.isSafeInteger parsed && parsed > 0 then Js.floatJson parsed else Twin.arg args 1
+/-- `parseTicket`: the signed fields, `sandboxWrite` when true, and the viewer when it names a
+dashboard user or a CLI login by a string `authId`. -/
 private def parseTicket (args : Json) : Json :=
   let v := Twin.arg args 0
   let keys := ["accountId", "endpointId", "projectId", "projectSlug", "stageId", "stageSlug"]
+  let viewer := f v "viewer"
+  let viewerKind := f viewer "kind"
+  let viewerAuthId := f viewer "authId"
+  let isObject := match viewer with | .obj _ => true | .arr _ => true | _ => false
+  let named := isObject && (viewerKind == j "dashboardUser" || viewerKind == j "cli") &&
+    viewerAuthId.getStr?.isOk
   if !(keys.all fun k => (f v k).getStr?.isOk) || !(f v "expiresAt").getNum?.isOk then Json.null
   else Json.mkObj ((keys.map fun k => (k, f v k)) ++
     (if f v "sandboxWrite" == toJson true then [("sandboxWrite", toJson true)] else []) ++
+    (if named then [("viewer", Json.mkObj [("kind", viewerKind), ("authId", viewerAuthId)])]
+     else []) ++
     [("expiresAt", f v "expiresAt")])
 private def ruleMatches (args : Json) : Json :=
   let rule := Twin.arg args 0
@@ -273,6 +283,7 @@ private def cleanupObs (call : Json) : Prog Json := do
   let _ ← Prog.effect "clearTimeout" [f state "lifetime"]
   let _ ← Prog.effect "cleanupObservabilityStream" [sock, j "logs"]
   let _ ← Prog.effect "cleanupObservabilityStream" [sock, j "traces"]
+  let _ ← Prog.effect "notifyObservabilityDrain" [sock]
   let _ ← Prog.effect "obsState.delete" [sock]
   pure Twin.undefinedJson
 
@@ -446,11 +457,13 @@ private def embeddableDenial (call : Json) : Prog Json := do
 private def publicDenial (call : Json) : Prog Json := do
   let auth := Twin.callArg call 0
   let req := Twin.callArg call 1
-  let agent ← Prog.effect "context.agentLoader" [f req "accountId", f req "agentId"]
+  let args := [f req "accountId", f req "agentId"]
+  let values ← Prog.joinAll [("context.agentLoader", args), ("context.deploymentLoader", args)]
+  let agent := values[0]!
+  let deployment := values[1]!
   if !truth agent || (f (f agent "config") "publicAccess" != toJson true && !truth (f auth "stageTicket")) then
     return Json.mkObj [("code", j "public_access_disabled"),
       ("message", j ("Agent " ++ s (f req "agentId") ++ " is not publicly accessible."))]
-  let deployment ← Prog.effect "context.deploymentLoader" [f req "accountId", f req "agentId"]
   let matched ← Prog.effect "deploymentScopeMatches" [auth, deployment]
   if !truth matched then return ← Prog.effect "accessDenied"
   let ingress := f (f req "ingress") "publicDeploymentIngress"
@@ -634,9 +647,19 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
     if n now >= deadline then return undef
     Prog.input fun
       | none => Prog.unsupported "the promise executor was not entered"
-      | some (_, entered) => do
-        let _ ← Prog.effect "setTimeout" [Twin.arg entered 0, num 20]
-        drainPolls socket limit deadline fuel
+      | some (_, _) => do
+        let waiters ← Prog.effect "obsDrainWaiters.get" [socket]
+        if u waiters then
+          let _ ← Prog.effect "obsDrainWaiters.set" [socket, Json.mkObj [("$set", .arr #[])]]
+        let started ← Prog.effect "Date.now"
+        let delay := Js.floatJson (min 20.0 (max 1.0 (deadline - n started)))
+        let timer ← Prog.effect "setTimeout" [Json.mkObj [("$fn", j "wake")], delay]
+        Prog.input fun
+          | some ("wake", _) => do
+            let _ ← Prog.effect "clearTimeout" [timer]
+            let _ ← Prog.effect "resolve"
+            drainPolls socket limit deadline fuel
+          | _ => Prog.unsupported "drain timer did not wake"
 
 private def waitDrain (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
@@ -822,9 +845,10 @@ private def stageSessionAuth (call : Json) : Prog Json := do
   pure (Json.mkObj [("kind", j "deployment"), ("account", account),
     ("endpointId", f ticket "endpointId"), ("projectSlug", f ticket "projectSlug"),
     ("stageSlug", f ticket "stageSlug"), ("stageTicket", Json.mkObj
-      [("projectId", f ticket "projectId"), ("stageId", f ticket "stageId"),
-       ("sandboxWrite", toJson (f ticket "sandboxWrite" == toJson true)),
-       ("expiresAt", f ticket "expiresAt")])])
+      ([("projectId", f ticket "projectId"), ("stageId", f ticket "stageId"),
+        ("sandboxWrite", toJson (f ticket "sandboxWrite" == toJson true))] ++
+       (if truth (f ticket "viewer") then [("viewer", f ticket "viewer")] else []) ++
+       [("expiresAt", f ticket "expiresAt")]))])
 
 private def serviceAccount (headers : Json) : Prog Json := do
   let accountId := orElse (f headers "x-account-id") (f headers "X-Account-Id")

@@ -998,6 +998,7 @@ function startCore(state: InstanceState): void {
       GIT_CACHE_DIR: join(instanceDir(state.instanceId), "git-cache"),
       // Small, so the git-hosting case can push past it.
       GIT_MAX_PUSH_BYTES: String(8 * 1024 * 1024),
+      IDLE_COMPACTION_MAX_DELAY_MS: "2000",
       MEDIA_TICKET_SECRET: state.secrets.mediaTicket,
       PORT: String(ports(state).core),
       PUBLIC_BASE_URL: `http://127.0.0.1:${ports(state).edge}`,

@@ -13,6 +13,9 @@ import {
 
 export const SIDEBAR_COOKIE = "sidebar_state";
 
+/** `?tab=usage&focus=cost` scrolls to and rings the Usage tab's "Cost this month". */
+export const COST_FOCUS = "cost";
+
 export interface NavTab {
   danger?: boolean;
   id: string;
@@ -31,7 +34,8 @@ export const DASHBOARD_TABS = [
   { id: "monitoring", label: "Monitoring" },
   { id: "tracing", label: "Tracing" },
   { id: "usage", label: "Usage" },
-  { id: "billing", label: "Billing & Plan" },
+  { id: "resources", label: "Resources" },
+  { id: "billing", label: "Billing & plan" },
   { id: "api-key", label: "Runtime key" },
 ] as const;
 
@@ -55,6 +59,7 @@ export const SETTINGS_TABS = [
 export const ORG_TABS = [
   { id: "general", label: "General" },
   { id: "usage", label: "Usage" },
+  { id: "billing", label: "Billing" },
   { id: "members", label: "Members" },
   { id: "roles", label: "Roles" },
   { id: "policies", label: "Policies" },

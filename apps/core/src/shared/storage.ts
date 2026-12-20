@@ -43,6 +43,7 @@ export interface TaskUsageInput {
   conversationKey: string;
   /** `${eventId}#${traceId}`: one row per model pass. */
   taskId: string;
+  waiting?: boolean;
   modelProvider: string;
   modelId: string;
   finishedAt: number;
@@ -224,6 +225,12 @@ interface AccountHookStore {
 }
 
 interface McpStore {
+  loadExplorerToken(
+    accountId: string,
+    serverId: string,
+    url: string,
+    authorization: string,
+  ): Promise<string | null>;
   getById(accountId: string, serverId: string): Promise<McpRecord | null>;
   removeAllForAccount(accountId: string): Promise<number>;
   loadConnection(
@@ -318,27 +325,43 @@ interface MachineKeyStore {
   } | null>;
 }
 
+export interface UsageTrace {
+  traceId: string;
+  endpointId: string;
+}
+
 export interface UsageSource {
+  contributions?: Array<{ traces: UsageTrace[]; usage: MeterUsage }>;
   projectId?: string;
   agentId?: string;
   workspaceId?: string;
+  mcpServerId?: string;
+  sandboxConfigId?: string;
+}
+
+export type MeterUsage = Pick<
+  Partial<UsageQuantities>,
+  | "hostedMcpGbSeconds"
+  | "hostedMcpRequests"
+  | "workerMs"
+  | "workerRequests"
+  | "egressGb"
+  | "ingressGb"
+>;
+
+export interface SourcedUsage {
+  usage: MeterUsage;
+  source?: UsageSource;
 }
 
 interface BudgetStore {
   get(accountId: string): Promise<BudgetStatus | null>;
-  /** Never throws: a failed write is retried, then logged with its usage. */
+  /** Never throws: a failed write is retried, then logged. `others` ride the same write. */
   record(
     accountId: string,
-    usage: Pick<
-      Partial<UsageQuantities>,
-      | "hostedMcpGbSeconds"
-      | "hostedMcpRequests"
-      | "workerMs"
-      | "workerRequests"
-      | "egressGb"
-      | "ingressGb"
-    >,
+    usage: MeterUsage,
     source?: UsageSource,
+    others?: SourcedUsage[],
   ): Promise<void>;
   claimWarning(accountId: string): Promise<boolean>;
 }
@@ -367,8 +390,52 @@ export type AuditLedgerInput = {
     }
 );
 
+export interface TraceRevealInput {
+  accountId: string;
+  projectId?: string;
+  stageId?: string;
+  traceId: string;
+  spanId: string;
+  fields: string[];
+  // The fields that opened; written only on an allowed reveal.
+  opened: string[];
+  actor: {
+    kind:
+      | "dashboardUser"
+      | "cli"
+      | "role"
+      | "deployKey"
+      | "apiAccountSecret"
+      | "agent";
+    id?: string;
+  };
+  // Set for a signed-in person: their current permission decides, not the ticket's age.
+  viewerAuthId?: string;
+}
+
 interface AuditLedgerStore {
   append(input: AuditLedgerInput): Promise<void>;
+  // Writes the reveal's audit row and answers whether it is allowed; throws when it could not.
+  recordTraceReveal(input: TraceRevealInput): Promise<boolean>;
+}
+
+interface DirectLookupStore {
+  accountAndAgent(
+    secretHash: string,
+    agentId: string,
+  ): Promise<{ account: AccountRecord; agent: AgentRecord | null } | null>;
+  deploymentAndAgent(
+    apiKeyHash: string,
+    agentId: string,
+  ): Promise<
+    | (AgentDeploymentScope & {
+        account: AccountRecord;
+        userTokenSecret?: EncryptedBlob;
+        agent: AgentRecord | null;
+        agentDeployment: AgentStageScope | null;
+      })
+    | null
+  >;
 }
 
 export interface Storage {
@@ -378,6 +445,7 @@ export interface Storage {
   agents: AgentStore;
   budgets: BudgetStore;
   agentDeployments: AgentDeploymentStore;
+  directLookups?: DirectLookupStore;
   channelRecords: ChannelRecordStore;
   crons: CronStore;
   sandboxConfigs: SandboxConfigStore;

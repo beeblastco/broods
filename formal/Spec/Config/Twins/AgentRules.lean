@@ -596,7 +596,10 @@ def sessionSchema : Schema :=
       [("pruning", .nullish (.object false [("enabled", optionalBoolean)] none)),
        ("autoCompaction", .nullish (.object false
           [("enabled", optionalBoolean),
-           ("maxContextLength", .optional (Spec.Zod.positiveInteger 10000000))] none))]
+           ("maxContextLength", .optional (Spec.Zod.positiveInteger 10000000)),
+           ("idle", .nullish (.object false
+             [("enabled", optionalBoolean),
+              ("minContextLength", .optional (Spec.Zod.positiveInteger 10000000))] none))] none))]
       none)
     fun session =>
       if has session "compaction" then

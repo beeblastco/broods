@@ -21,8 +21,8 @@ import { EmptyState, LockedValue } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusWord } from "@/app/components/StatusDot";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
-import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import {
   Dialog,
@@ -162,11 +162,15 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
   useShortcut("table.create", () => canChange && setInviting(true));
 
   if (members === undefined) {
-    return <p className="px-6 pt-6 text-xs text-muted-foreground">Loading…</p>;
+    return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="Members"
+        description="People in this organization and the role each holds."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}
@@ -174,12 +178,12 @@ export function MembersPanel({ org }: Props): React.JSX.Element {
           fields={QUERY_FIELDS}
           placeholder="Search members · role:"
         />
-        {seats?.enforced && seats.isOwner && (
-          <Badge variant="outline">
+        {seats?.enforced && seats.isOwner && seats.seats > 0 && (
+          <span className="text-xs whitespace-nowrap text-muted-foreground">
             {seats.billing && !seats.paid
               ? "Seats on hold until Stripe has the payment"
               : `${seats.developers} of ${seats.seats} developer seats used`}
-          </Badge>
+          </span>
         )}
         <FilterButton columns={[{ label: "Role", filter: filters.role }]} />
         {canChange && (
@@ -369,7 +373,7 @@ function MemberPanel({
     >
       <DetailRows rows={facts} />
       {error && (
-        <p role="alert" className="mt-2 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
         </p>
       )}
@@ -440,7 +444,7 @@ function PendingInvitations({
 
   return (
     <>
-      <h3 className="flex items-center gap-2 border-t border-border px-3 pt-2.5 pb-1.5 text-xs font-medium">
+      <h3 className="flex items-center gap-2 border-t border-border px-3 pt-2.5 pb-1.5 text-sm font-medium">
         Pending invitations
         <span className="text-muted-foreground">{invitations.length}</span>
       </h3>
@@ -471,7 +475,7 @@ function PendingInvitations({
                   <StatusWord tone="ended">
                     <span
                       title="They see it after they sign in with this email."
-                      className="cursor-help underline decoration-dotted underline-offset-3"
+                      className="cursor-help underline decoration-dotted underline-offset-2"
                     >
                       no account yet
                     </span>
@@ -617,7 +621,7 @@ function RoleItem({
       <span className="flex min-w-0 flex-col">
         <span className="truncate">{option.label}</span>
         {option.description && (
-          <span className="truncate text-2xs text-muted-foreground">
+          <span className="truncate text-xs text-muted-foreground">
             {option.description}
           </span>
         )}
@@ -697,99 +701,109 @@ function InviteDialog({
             They join when they accept. No email is sent, so tell them.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="invite-email" variant="muted">
-              Email
-            </Label>
-            <Input
-              id="invite-email"
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="ada@example.com"
-            />
-          </div>
-          {step !== "upgrade" && step !== "billing" && (
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
             <div className="grid gap-1">
-              <Label htmlFor="invite-role" variant="muted">
-                Role
+              <Label htmlFor="invite-email" variant="muted">
+                Email
               </Label>
-              <Select
-                items={options}
-                value={role}
-                onValueChange={(value) => value !== null && setRole(value)}
-              >
-                <SelectTrigger
-                  id="invite-role"
-                  className="w-full cursor-pointer"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {options.map((option) => (
-                    <SelectItem
-                      key={option.value}
-                      value={option.value}
-                      className="cursor-pointer"
-                    >
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Input
+                id="invite-email"
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="ada@example.com"
+              />
             </div>
-          )}
-          {seats && step !== "invite" && (
-            <SeatNotice seats={seats} step={step} />
-          )}
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          {step === "upgrade" || step === "billing" ? (
+            {step !== "upgrade" && step !== "billing" && (
+              <div className="grid gap-1">
+                <Label htmlFor="invite-role" variant="muted">
+                  Role
+                </Label>
+                <Select
+                  items={options}
+                  value={role}
+                  onValueChange={(value) => value !== null && setRole(value)}
+                >
+                  <SelectTrigger
+                    id="invite-role"
+                    className="w-full cursor-pointer"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {options.map((option) => (
+                      <SelectItem
+                        key={option.value}
+                        value={option.value}
+                        className="cursor-pointer"
+                      >
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {seats && step !== "invite" && (
+              <SeatNotice seats={seats} step={step} />
+            )}
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
             <Button
+              type="button"
+              variant="ghost"
               size="sm"
               className="cursor-pointer"
-              onClick={openStripe}
+              onClick={onClose}
               disabled={pending}
             >
-              <ArrowUpRight />
-              {pending
-                ? "Loading…"
-                : step === "billing"
-                  ? "Manage billing"
-                  : `Upgrade · ${perMonth(proQuantity(seats?.developers ?? 0))}`}
+              Cancel
             </Button>
-          ) : (
-            <Button
-              size="sm"
-              className="cursor-pointer"
-              onClick={submit}
-              disabled={pending || !email.trim()}
-            >
-              {step === "seat"
-                ? pending
-                  ? "Paying…"
-                  : "Pay for seat and invite"
-                : pending
-                  ? "Inviting…"
-                  : "Invite"}
-            </Button>
-          )}
-        </DialogFooter>
+            {step === "upgrade" || step === "billing" ? (
+              <Button
+                type="button"
+                size="sm"
+                className="cursor-pointer"
+                onClick={openStripe}
+                disabled={pending}
+              >
+                <ArrowUpRight />
+                {pending
+                  ? "Loading…"
+                  : step === "billing"
+                    ? "Manage billing"
+                    : `Upgrade · ${perMonth(proQuantity(seats?.developers ?? 0))}`}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                className="cursor-pointer"
+                type="submit"
+                disabled={pending || !email.trim()}
+              >
+                {step === "seat"
+                  ? pending
+                    ? "Paying…"
+                    : "Pay for seat and invite"
+                  : pending
+                    ? "Inviting…"
+                    : "Invite"}
+              </Button>
+            )}
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -804,7 +818,7 @@ function SeatNotice({
 }): React.JSX.Element {
   return (
     <div
-      className="grid gap-1 rounded-md bg-muted px-3 py-2.5 text-xs"
+      className="grid gap-1 rounded-md bg-muted px-3 py-2.5 text-sm"
       data-testid="invite-seat-notice"
     >
       <p className="font-medium text-foreground">
@@ -827,8 +841,8 @@ function SeatNotice({
           <p className="text-muted-foreground">
             Charged now to the card on file, prorated to{" "}
             {formatDay(seats.billing.currentPeriodEnd * 1000)}, and usable in
-            any of your orgs. If the payment fails, nobody is invited. A
-            developer already in another of your orgs joins free.
+            any of your organizations. If the payment fails, nobody is invited.
+            A developer already in another of your organizations joins free.
           </p>
         </>
       )}

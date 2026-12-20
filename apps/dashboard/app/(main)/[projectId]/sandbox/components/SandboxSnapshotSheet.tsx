@@ -31,8 +31,8 @@ function Field({
 }): React.JSX.Element {
   return (
     <div className="flex items-start justify-between gap-4 border-b border-border py-2 last:border-0">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-right text-xs text-foreground">{value}</span>
+      <span className="text-sm text-muted-foreground">{label}</span>
+      <span className="text-right text-sm text-foreground">{value}</span>
     </div>
   );
 }
@@ -80,7 +80,7 @@ export function SandboxSnapshotSheet({
             />
           </div>
 
-          <p className="mt-4 text-xs text-muted-foreground">
+          <p className="mt-4 text-sm text-muted-foreground">
             Launch a sandbox on the stage it was taken on from this image with
             the Snapshot select on its sandbox node, or set{" "}
             <code className="font-mono">snapshot</code> to the image id in code.

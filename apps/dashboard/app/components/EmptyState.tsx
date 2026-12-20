@@ -5,6 +5,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/app/components/ui/tooltip";
+import { CopyButton } from "@/app/components/CopyButton";
 import { Lock } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { useParams, useSearchParams } from "next/navigation";
@@ -13,19 +14,27 @@ import type { ReactNode } from "react";
 export function EmptyState({
   title,
   detail,
+  command,
   action,
   icon,
 }: {
   title: string;
   detail?: ReactNode;
+  command?: string;
   action?: ReactNode;
   icon?: ReactNode;
 }): React.JSX.Element {
   return (
     <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
       {icon && <div className="text-muted-foreground">{icon}</div>}
-      <p className="text-xs text-foreground">{title}</p>
-      {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+      <p className="text-sm text-foreground">{title}</p>
+      {detail && <p className="text-sm text-muted-foreground">{detail}</p>}
+      {command && (
+        <div className="flex items-center gap-1 text-sm">
+          <code className="font-mono text-foreground">{command}</code>
+          <CopyButton value={command} label="command" />
+        </div>
+      )}
       {action && <div className="mt-2">{action}</div>}
     </div>
   );
@@ -86,7 +95,7 @@ export function PageLink({
   return (
     <a
       href={target}
-      className="cursor-pointer text-foreground underline underline-offset-3"
+      className="cursor-pointer text-foreground underline underline-offset-2"
       {...handlers(target)}
     >
       {children}

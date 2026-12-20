@@ -26,10 +26,15 @@ import {
 import {
   MachineSandboxExecutor,
   isMachineUpgrade,
+  machineDisplay,
   recheckMachine,
   runMachineComputerAction,
   type MachineSocketData,
 } from "../src/harness/sandbox/machine-executor.ts";
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createOpenAI } from "@ai-sdk/openai";
+import { createTools } from "../src/harness/tools/index.ts";
+import type { SandboxStandIn } from "../src/harness/tools/sandbox-stand-in.ts";
 import {
   serializeToolCalls,
   type ToolExecute,
@@ -89,6 +94,8 @@ const sockets: WebSocket[] = [];
 
 interface FakeDaemon {
   computerActions?: string[];
+  computerUnavailable?: string;
+  display?: { width: number; height: number };
   force?: boolean;
   /** The bearer it connects with; the account key when unset. */
   token?: string;
@@ -697,6 +704,40 @@ test("the computer tool reaches a daemon started with --computer, and names the 
   });
 });
 
+test("computer use reports the daemon's computerUnavailable diagnosis, and registered machines point to the Broods menu", async () => {
+  const grant: MachineKeyGrant = { allowedAgents: ["agent_1"] };
+  setStorageForTests(machineStorage([], grant));
+  const server = core();
+  const base = machineExecutorConfig();
+  const config = {
+    ...base,
+    controlPlane: { ...base.controlPlane!, agentId: "agent_1" },
+  };
+
+  await connectDaemon(server, "my-mac", () => {}, {
+    token: await machineKeyProof(),
+    computerUnavailable:
+      "screen control needs Screen Recording and Accessibility for Broods",
+  });
+  await expect(
+    runMachineComputerAction(config, { action: "screenshot" }),
+  ).rejects.toThrow(
+    'computer use is unavailable on machine sandbox "my-mac": screen control needs Screen Recording and Accessibility for Broods',
+  );
+
+  await connectDaemon(server, "my-mac", () => {}, {
+    token: await machineKeyProof(),
+  });
+  const offError = await runMachineComputerAction(config, {
+    action: "screenshot",
+  }).then(
+    () => "",
+    (error: Error) => error.message,
+  );
+  expect(offError).toContain('turn on "Screen control" in the Broods menu');
+  expect(offError).not.toContain("broods machine my-mac --computer");
+});
+
 test("a CLI that lists no computer actions is refused open_application at once", async () => {
   const server = core();
   await connectDaemon(server, "my-mac", () => {}, {
@@ -1285,6 +1326,8 @@ function connectDaemon(
           hostname: daemon.hostname ?? "test-host",
           computer: daemon.onComputer !== undefined,
           computerActions: daemon.computerActions,
+          computerUnavailable: daemon.computerUnavailable,
+          display: daemon.display,
           mcp: daemon.mcp,
           // One shared instance, so a fake connecting twice is a reconnect.
           instance: daemon.instance ?? "test-daemon",
@@ -1316,6 +1359,141 @@ function core(): Bun.Server<MachineSocketData> {
 
   return server;
 }
+
+test("a batch frame validates nested actions, tracks display size, and gates approval on mutating steps or safetyChecks", async () => {
+  const server = core();
+  const received: MachineComputerFrame[] = [];
+  await connectDaemon(server, "my-mac", () => {}, {
+    computerActions: [
+      "batch",
+      "left_click",
+      "type",
+      "screenshot",
+      "inspect_ui",
+    ],
+    display: { width: 1280, height: 720 },
+    onComputer: (frame, socket): void => {
+      received.push(frame);
+      socket.send(
+        JSON.stringify({
+          type: "computer-result",
+          id: frame.id,
+          image: { data: PNG_1X1, mediaType: "image/png" },
+          app: "com.apple.Safari",
+        }),
+      );
+    },
+  });
+
+  expect(machineDisplay(machineExecutorConfig())).toEqual({
+    width: 1280,
+    height: 720,
+  });
+
+  const claudeTools = await createTools(
+    {
+      accountId: MACHINE_ACCOUNT_ID,
+      conversationKey: "conv",
+      modelProviderName: "anthropic",
+      modelProvider: createAnthropic({ apiKey: "test" }),
+      sandboxes: [machine()],
+    },
+    { model: { modelId: "claude-opus-4-6" } },
+  );
+  expect(claudeTools.computer).toMatchObject({
+    id: "anthropic.computer_20251124",
+    args: { displayWidthPx: 1280, displayHeightPx: 720, enableZoom: true },
+  });
+
+  await expect(
+    runMachineComputerAction(machineExecutorConfig(), {
+      action: "batch",
+      actions: [{ action: "click_element", element: "e1" }],
+    }),
+  ).rejects.toThrow("too old for click_element");
+
+  const approvalOpts = {
+    configuredApprovals: new Map<string, true>(),
+    workspaces: [],
+    sandboxes: [machine()],
+  };
+  expect(
+    compatibilityApprovalStatus(
+      "computer",
+      {
+        action: "batch",
+        actions: [{ action: "inspect_ui" }, { action: "screenshot" }],
+      },
+      approvalOpts,
+    ),
+  ).toBeUndefined();
+  expect(
+    compatibilityApprovalStatus(
+      "computer",
+      {
+        action: "batch",
+        actions: [
+          { action: "left_click", coordinate: [10, 20] },
+          { action: "screenshot" },
+        ],
+      },
+      approvalOpts,
+    ),
+  ).toBe("user-approval");
+  expect(
+    compatibilityApprovalStatus(
+      "computer",
+      {
+        action: "batch",
+        actions: [{ action: "screenshot" }],
+        safetyChecks: [{ id: "chk_1", code: "sensitive" }],
+      },
+      { ...approvalOpts, sandboxes: [machine("my-mac", "bypass")] },
+    ),
+  ).toBe("user-approval");
+
+  const openai = createOpenAI({ apiKey: "test" });
+  const standIns = new Map<string, SandboxStandIn>();
+  const tools = await createTools(
+    {
+      accountId: MACHINE_ACCOUNT_ID,
+      conversationKey: "conv",
+      modelProviderName: "openai",
+      modelProvider: openai,
+      sandboxes: [machine("my-mac", "bypass")],
+      sandboxStandIns: standIns,
+    },
+    { model: { modelId: "gpt-6.1-terra" } },
+  );
+  const output = await tools.computer!.execute!(
+    {
+      actions: [
+        { type: "click", button: "left", x: 100, y: 200 },
+        { type: "type", text: "hi" },
+      ],
+      pendingSafetyChecks: [{ id: "sc_1", code: "confirm" }],
+      status: "completed",
+    } as never,
+    { toolCallId: "call-openai", messages: [], context: {} },
+  );
+
+  expect(received).toHaveLength(1);
+  expect(received[0]).toMatchObject({
+    action: "batch",
+    actions: [
+      { action: "left_click", coordinate: [100, 200] },
+      { action: "type", text: "hi" },
+      { action: "screenshot" },
+    ],
+  });
+  expect(output).toEqual({
+    output: {
+      type: "computer_screenshot",
+      imageUrl: `data:image/png;base64,${PNG_1X1}`,
+    },
+    acknowledgedSafetyChecks: [{ id: "sc_1", code: "confirm" }],
+  });
+});
 
 function machine(
   name: "my-mac" | "other-mac" = "my-mac",

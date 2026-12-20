@@ -1,3 +1,5 @@
+import type { PolicyDecisionInput } from "../shared/domain/policy.ts";
+import { channelPolicyIdentity, allowedWorkspaces } from "./policy.ts";
 import type { HarnessAgentSkill } from "@ai-sdk/harness/agent";
 import {
   systemModelMessageSchema,
@@ -55,7 +57,10 @@ import {
 } from "./channel-media.ts";
 import {
   COMPACTION_MARKER,
+  CompactionError,
+  type CompactionPrefix,
   type CompactionResult,
+  type ConversationSummary,
   isCompactionSummaryMessage,
   summarizeConversation,
 } from "./compaction.ts";
@@ -91,6 +96,7 @@ import {
 } from "./skills.ts";
 import { bashTargetLines } from "./tools/filesystem-utils.ts";
 import { MEMORY_INDEX_PATH } from "./tools/memory.tool.ts";
+import { strictestSensitive, type SensitiveContent } from "./trace-content.ts";
 
 // Half of Convex's per-mutation caps (16 MiB of arguments, 16,000 written documents).
 const APPEND_EVENT_BYTES = 8 * 1_024 * 1_024;
@@ -126,6 +132,7 @@ const TOOL_RESULT_DEPTH = 7;
 export type RunTrigger = "cron";
 
 export interface RunSchedule {
+  managedBy?: "cli";
   name: string;
   expression: string;
   timezone?: string;
@@ -140,7 +147,7 @@ export type IngressUserMessage = UserModelMessage & {
   metadata?: unknown;
   dedupeKey?: string;
   // Quotes a sensitive tool's content: stored marked, and the session storing it holds it.
-  sensitive?: true;
+  sensitive?: SensitiveContent;
 };
 
 export type ConversationIngressEvent =
@@ -155,6 +162,7 @@ export interface StepBoundary {
 }
 
 export interface TurnContextSnapshot {
+  channelContextCursor?: string;
   messages: ModelMessage[];
   system: SystemModelMessage[];
   // Also inside `system`; kept apart so a prepareStep rebuild does not drop them.
@@ -239,7 +247,7 @@ interface StoredEventBase {
   // Set when the message's keys are stored escaped, see escapedKeys.
   escapedKeys?: true;
   // Written while the conversation held a sensitive tool's content: later runs trace no content.
-  sensitive?: true;
+  sensitive?: SensitiveContent;
 }
 
 interface MessageProducer {
@@ -286,6 +294,8 @@ export interface SessionOptions {
   stageSlug?: string;
   // Convex fencing token; absent only on context-only writes that run no model turn.
   ownerGeneration?: number;
+  // False when admission already proved the conversation has no stored rows yet.
+  hasHistory?: boolean;
   channelActions?: ChannelActions;
   trigger?: RunTrigger;
   schedule?: RunSchedule;
@@ -295,7 +305,7 @@ export interface SessionOptions {
   userConversationKey?: string | undefined;
   /** From the live request's user token only; never stored, so a rebuilt run has none. */
   userCredential?: string | undefined;
-  holdsSensitiveContent?: boolean;
+  holdsSensitiveContent?: SensitiveContent | false;
 }
 
 export interface IngestedChannelEvents {
@@ -320,8 +330,8 @@ export class Session {
   readonly schedule: RunSchedule | undefined;
   readonly principal: Principal | undefined;
   readonly userConversationKey: string | undefined;
-  // Once true, this run traces no content and every event it stores is marked `sensitive`.
-  holdsSensitiveContent: boolean;
+  // Once set, this run traces no plain content and every event it stores carries the mark.
+  holdsSensitiveContent: SensitiveContent | false;
   // A # field, so no JSON.stringify or log of the session carries it.
   readonly #userCredential: string | undefined;
   private readonly agentConfig: AgentConfig;
@@ -333,6 +343,9 @@ export class Session {
   private ownerConfirmedAt = Number.NEGATIVE_INFINITY;
   // They ride the next fenced mutation (step boundary, settle, takeNext), not an append.
   private pendingStoredEvents: AppendedConversationEvent[] = [];
+  // Staged final assistant messages must persist before a turn may settle completed.
+  private requiredPendingStoredEvents = false;
+  private knownEmptyHistory: boolean;
   // Pi's entries for the next checkpoint save, which carries them.
   private pendingHarnessEntries: HarnessSessionEntry[] = [];
   // This turn's `async_status` reads: tool call id to the async tool result it
@@ -361,6 +374,7 @@ export class Session {
     this.projectSlug = options.projectSlug;
     this.stageSlug = options.stageSlug;
     this.ownerGeneration = options.ownerGeneration;
+    this.knownEmptyHistory = options.hasHistory === false;
     this.channelActions = options.channelActions;
     this.trigger = options.trigger;
     this.schedule = options.schedule;
@@ -377,6 +391,10 @@ export class Session {
 
   get userCredential(): string | undefined {
     return this.#userCredential;
+  }
+
+  persistsHistory(): boolean {
+    return this.persist;
   }
 
   // Called per exec, so no `brt_` token ages in the queue while the run waits for a slot.
@@ -534,6 +552,14 @@ export class Session {
     await this.writeFenced([], (inline) => this.appendStoredEvents(inline));
   }
 
+  async appendChannelContext(
+    events: ConversationIngressEvent[],
+  ): Promise<void> {
+    const rows = await this.storedEvents(splitIngressEvents(events).persisted);
+    for (const row of rows) row.cursor += "#context";
+    await this.appendStoredEvents(rows);
+  }
+
   async appendIngressEvents(
     events: ConversationIngressEvent[],
   ): Promise<SystemModelMessage[]> {
@@ -590,12 +616,29 @@ export class Session {
           (): boolean => false,
         );
         if (retried) return;
+        // Try persisting pending rows outside the settle transaction before giving up on them.
+        const pending = this.pendingStoredEvents;
+        const flushedSeparately = await this.appendStoredEvents(pending).then(
+          (): boolean => true,
+          (): boolean => false,
+        );
+        if (flushedSeparately) {
+          this.pendingStoredEvents = [];
+          this.requiredPendingStoredEvents = false;
+          await settle([]);
+
+          return;
+        }
+        if (status === "completed" && this.requiredPendingStoredEvents) {
+          throw err;
+        }
         logError("History rows dropped so the turn could settle", {
           eventId: this.eventId,
-          rows: this.pendingStoredEvents.length,
+          rows: pending.length,
           error: err instanceof Error ? err.message : String(err),
         });
         this.pendingStoredEvents = [];
+        this.requiredPendingStoredEvents = false;
         await settle([]);
       },
     );
@@ -646,7 +689,38 @@ export class Session {
     } = {},
   ): Promise<string[]> {
     const events = await this.storedEvents(messages, options.dedupeKeys);
-    await this.appendStoredEvents(events, options.onSaved);
+    if (
+      this.pendingStoredEvents.length > 0 &&
+      this.ownerGeneration !== undefined
+    ) {
+      if (options.onSaved) {
+        await this.writeFenced([], (inline) => this.appendStoredEvents(inline));
+        await this.appendStoredEvents(events, options.onSaved);
+      } else {
+        await this.writeFenced(events, (inline) =>
+          this.appendStoredEvents(inline),
+        );
+      }
+    } else {
+      await this.appendStoredEvents(events, options.onSaved);
+    }
+
+    return events.map((entry): string => entry.cursor);
+  }
+
+  /** Stages rows onto `pendingStoredEvents` so they ride the turn's settle or takeNext write. */
+  async stageModelMessages(
+    messages: ConversationIngressEvent[],
+    options: {
+      dedupeKeys?: string[];
+    } = {},
+  ): Promise<string[]> {
+    const events = await this.storedEvents(messages, options.dedupeKeys);
+    if (events.length > 0) {
+      this.pendingStoredEvents.push(...events);
+      this.requiredPendingStoredEvents = true;
+      this.trackSystemCursor(events);
+    }
 
     return events.map((entry): string => entry.cursor);
   }
@@ -726,28 +800,9 @@ export class Session {
   async compactConversation(
     instructions: string,
   ): Promise<CompactionResult | null> {
+    await this.flushPendingStoredEvents();
     const entries = await this.loadConversationEntries();
-    this.noteSensitiveEntries(entries);
-    const activeEntries = projectActiveConversationEntries(entries);
-    const systemContextSnapshot = createSystemContextSnapshot(entries);
-    // Not rehydrated: the summarizer needs only the text around stored media.
-    const messages = projectEntriesToMessages(
-      activeEntries,
-      modelIdentityFromModelConfig(this.agentConfig),
-    );
-    if (messages.length === 0 || hasPendingToolApprovalResponse(messages)) {
-      return null;
-    }
-    const summary = await summarizeConversation({
-      accountId: this.accountId,
-      conversationKey: this.conversationKey,
-      priorSummaries: systemContextSnapshot.messages.filter(
-        isCompactionSummaryMessage,
-      ),
-      messages: stripEnvelopeFieldsFromMessages(messages),
-      agentConfig: this.agentConfig,
-      instructions: instructions,
-    });
+    const summary = await this.summarizeEntries(entries, instructions);
     if (!summary) {
       return null;
     }
@@ -755,7 +810,57 @@ export class Session {
     await this.persistModelMessages([message]);
     forgetMemoryIndexSnapshots(this.conversationKey);
 
-    return { ...cost, messageCount: messages.length };
+    return cost;
+  }
+
+  // Commits only if no turn started or wrote rows while summarizing.
+  async compactIdleConversation(options: {
+    expectedOwnerGeneration?: number;
+    expectedLastCursor: string;
+    prefix?: CompactionPrefix;
+    abortSignal?: AbortSignal;
+  }): Promise<(CompactionResult & { committed: boolean }) | null> {
+    if (options.abortSignal?.aborted) return null;
+    const entries = await this.loadConversationEntries();
+    if (options.abortSignal?.aborted) return null;
+    if (entries.at(-1)?.createdAt !== options.expectedLastCursor) return null;
+    if (
+      options.prefix &&
+      channelContextCursor(entries) !== options.prefix.channelContextCursor
+    )
+      return null;
+    const summary = await this.summarizeEntries(
+      entries,
+      "",
+      options.prefix,
+      options.abortSignal,
+    );
+    if (!summary) return null;
+    const { message, ...cost } = summary;
+    if (options.abortSignal?.aborted) {
+      return { ...cost, committed: false };
+    }
+    try {
+      const rows = await this.storedEvents([message]);
+      if (rows.length === 0 || options.abortSignal?.aborted) {
+        return { ...cost, committed: false };
+      }
+      const committed = await runtime.mutate("appendIdleCompactionEvent", {
+        conversationKey: this.conversationKey,
+        ...(options.expectedOwnerGeneration !== undefined
+          ? { expectedOwnerGeneration: options.expectedOwnerGeneration }
+          : {}),
+        expectedLastCursor: options.expectedLastCursor,
+        events: rows,
+      });
+      if (committed) {
+        forgetMemoryIndexSnapshots(this.conversationKey);
+      }
+
+      return { ...cost, committed: committed };
+    } catch (error) {
+      throw new CompactionError(error, cost);
+    }
   }
 
   async createEphemeralTurnContext(
@@ -830,6 +935,9 @@ export class Session {
       system: system,
       ephemeralSystem: ephemeralSystem,
       systemContextSnapshot: systemContextSnapshot,
+      ...(this.agentConfig.session?.autoCompaction?.idle
+        ? { channelContextCursor: channelContextCursor(history.entries) }
+        : {}),
       timings: {
         prepareStartedMs: prepareStartedMs,
         prepareEndedMs: Date.now(),
@@ -928,8 +1036,41 @@ export class Session {
     return this.resolvedWorkspaces()[0]?.namespace ?? "";
   }
 
+  policyContext(): Omit<PolicyDecisionInput, "action"> {
+    return {
+      accountId: this.accountId,
+      project: this.projectSlug,
+      stage: this.stageSlug,
+      endpointId: this.endpointId,
+      agentId: this.agentId,
+      principal: this.principal,
+      conversationKey: this.conversationKey,
+      trigger:
+        this.trigger ??
+        (this.policyDelivery?.kind === "channel" ? "channel" : "direct"),
+      cronName: this.schedule?.name,
+      cronManagedBy: this.schedule?.managedBy,
+      delivery: this.policyDelivery?.kind ?? "direct",
+      channel:
+        this.policyDelivery?.kind === "channel"
+          ? this.policyDelivery.channelName
+          : undefined,
+      ...(this.policyDelivery?.kind === "channel"
+        ? channelPolicyIdentity(this.policyDelivery.identity)
+        : {}),
+    };
+  }
+
   resolvedWorkspaces(): ResolvedWorkspace[] {
     return this.resolvedRuntime?.workspaces ?? [];
+  }
+
+  /** Marks the run as holding sensitive content; a hash-only mark is never lowered. */
+  markSensitive(mark: SensitiveContent | false | undefined): void {
+    this.holdsSensitiveContent = strictestSensitive(
+      this.holdsSensitiveContent,
+      mark,
+    );
   }
 
   /** Records that tool call `toolCallId` handed the model the async tool result `resultId`. */
@@ -998,7 +1139,9 @@ export class Session {
         dedupeKey: row.dedupeKey ?? row.cursor,
       }),
     );
+    const hadRequired = this.requiredPendingStoredEvents;
     this.pendingStoredEvents = [];
+    this.requiredPendingStoredEvents = false;
     try {
       const batches = storedEventBatches(rows);
       const inline = batches.pop() ?? [];
@@ -1007,6 +1150,8 @@ export class Session {
       return await write(inline, rows);
     } catch (err) {
       this.pendingStoredEvents = [...rows, ...this.pendingStoredEvents];
+      this.requiredPendingStoredEvents =
+        hadRequired || this.requiredPendingStoredEvents;
       throw err;
     }
   }
@@ -1167,7 +1312,12 @@ export class Session {
           ? { userConversationKey: this.userConversationKey }
           : {}),
       },
-    ).then((resolved) => {
+    ).then(async (resolved) => {
+      resolved.workspaces = await allowedWorkspaces(
+        this.agentConfig,
+        this.policyContext(),
+        resolved.workspaces,
+      );
       this.resolvedRuntime = resolved;
 
       return resolved;
@@ -1396,11 +1546,18 @@ export class Session {
     appended: AppendedConversationEvent[],
     turnContent: ReadonlyMap<string, UserContent>,
   ): Promise<TurnHistory> {
+    const skipHistoryRead =
+      this.knownEmptyHistory &&
+      this.agentConfig.harness === undefined &&
+      this.delivery?.kind !== "channel";
+    this.knownEmptyHistory = false;
     const entries = withUnwrittenRows(
       await timePhase(phases, "historyMs", () =>
-        this.agentConfig.harness === undefined
-          ? this.loadConversationEntries()
-          : this.loadHarnessTurnEntries(appended),
+        skipHistoryRead
+          ? Promise.resolve([])
+          : this.agentConfig.harness === undefined
+            ? this.loadConversationEntries()
+            : this.loadHarnessTurnEntries(appended),
       ),
       appended,
     );
@@ -1433,9 +1590,7 @@ export class Session {
   }
 
   private noteSensitiveEntries(entries: StoredConversationEntry[]): void {
-    if (entries.some(({ event }) => event.sensitive === true)) {
-      this.holdsSensitiveContent = true;
-    }
+    for (const { event } of entries) this.markSensitive(event.sensitive);
   }
 
   private nextCreatedAt(): string {
@@ -1458,6 +1613,39 @@ export class Session {
 
       return resultId === undefined ? [] : [resultId];
     });
+  }
+
+  private async summarizeEntries(
+    entries: StoredConversationEntry[],
+    instructions: string,
+    prefix?: CompactionPrefix,
+    abortSignal?: AbortSignal,
+  ): Promise<(ConversationSummary & { messageCount: number }) | null> {
+    this.noteSensitiveEntries(entries);
+    const activeEntries = projectActiveConversationEntries(entries);
+    const systemContextSnapshot = createSystemContextSnapshot(entries);
+    // Not rehydrated: the summarizer needs only the text around stored media.
+    const messages = projectEntriesToMessages(
+      activeEntries,
+      modelIdentityFromModelConfig(this.agentConfig),
+    );
+    if (messages.length === 0 || hasPendingToolApprovalResponse(messages)) {
+      return null;
+    }
+    const summary = await summarizeConversation({
+      accountId: this.accountId,
+      conversationKey: this.conversationKey,
+      priorSummaries: systemContextSnapshot.messages.filter(
+        isCompactionSummaryMessage,
+      ),
+      messages: stripEnvelopeFieldsFromMessages(messages),
+      agentConfig: this.agentConfig,
+      instructions: instructions,
+      prefix: prefix,
+      abortSignal: abortSignal,
+    });
+
+    return summary ? { ...summary, messageCount: messages.length } : null;
   }
 
   /**
@@ -1492,10 +1680,10 @@ export class Session {
         this.eventId,
         producer,
       );
-      if (created?.sensitive) this.holdsSensitiveContent = true;
+      this.markSensitive(created?.sensitive);
       const event =
         created && this.holdsSensitiveContent
-          ? { ...created, sensitive: true as const }
+          ? { ...created, sensitive: this.holdsSensitiveContent }
           : created;
       const source = messages[index];
       const dedupeKey =
@@ -1517,6 +1705,14 @@ export class Session {
         : [];
     });
   }
+}
+
+function channelContextCursor(
+  entries: StoredConversationEntry[],
+): string | undefined {
+  return entries.findLast((entry): boolean =>
+    entry.createdAt.endsWith("#context"),
+  )?.createdAt;
 }
 
 export function createStoredEventFromModelMessage(
@@ -1544,7 +1740,7 @@ export function createStoredEventFromModelMessage(
         metadata,
       );
 
-      return event && sensitive ? { ...event, sensitive: true } : event;
+      return event && sensitive ? { ...event, sensitive: sensitive } : event;
     }
     case "assistant":
       return toStoredConversationEvent(

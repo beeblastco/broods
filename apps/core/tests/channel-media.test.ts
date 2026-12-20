@@ -145,12 +145,15 @@ beforeEach(() => {
         accountId: string,
         usage: Parameters<Storage["budgets"]["record"]>[1],
         source?: Parameters<Storage["budgets"]["record"]>[2],
+        others: NonNullable<Parameters<Storage["budgets"]["record"]>[3]> = [],
       ): Promise<void> {
-        meterWrites.push({
-          accountId: accountId,
-          usage: usage,
-          ...(source ? { source: source } : {}),
-        });
+        for (const entry of [{ usage: usage, source: source }, ...others]) {
+          meterWrites.push({
+            accountId: accountId,
+            usage: entry.usage,
+            ...(entry.source ? { source: entry.source } : {}),
+          });
+        }
       },
     },
   } as never);
@@ -231,7 +234,7 @@ describe("ingestInboundAttachments", () => {
       {
         accountId: ACCOUNT,
         usage: { ingressGb: PNG_BYTES.byteLength / 1e9 },
-        source: { agentId: "agent_1" },
+        source: { agentId: "agent_1", workspaceId: "ws_1" },
       },
     ]);
   });
@@ -1531,12 +1534,15 @@ function storageWithWorkspace(): Storage {
         accountId: string,
         usage: Parameters<Storage["budgets"]["record"]>[1],
         source?: Parameters<Storage["budgets"]["record"]>[2],
+        others: NonNullable<Parameters<Storage["budgets"]["record"]>[3]> = [],
       ): Promise<void> {
-        meterWrites.push({
-          accountId: accountId,
-          usage: usage,
-          ...(source ? { source: source } : {}),
-        });
+        for (const entry of [{ usage: usage, source: source }, ...others]) {
+          meterWrites.push({
+            accountId: accountId,
+            usage: entry.usage,
+            ...(entry.source ? { source: entry.source } : {}),
+          });
+        }
       },
     },
     workspaceConfigs: {

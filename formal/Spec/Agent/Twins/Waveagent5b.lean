@@ -41,6 +41,9 @@ private def truthy (value : Json) : Bool :=
   | .num number => number != 0
   | other => !isUndef other
 
+private def setKey (value : Json) (key : String) (next : Json) : Json :=
+  value.setObjVal! key next
+
 /-- An object literal: a key whose value is `undefined` is not recorded. -/
 private def obj (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
@@ -325,16 +328,23 @@ def completeTask (call : Json) : Prog Json := do
   let pending := thisField call "pending"
   let shouldInject := isBig pending || mapHas pending taskId || mapHas detached taskId
   let recorded := thisField call "recorded"
+  let own := field completion "sensitive"
+  let mark :=
+    if !isStr status "failed" then undef
+    else if truthy own then own
+    else member (parentSession call) "holdsSensitiveContent"
+  let finished := if truthy mark then setKey completion "sensitive" mark else completion
   if isStr status "failed" && !isBig recorded && !setCapped recorded && !setHas recorded eventId then
     let error := field completion "error"
     let _ ← Prog.attempt "recordAsyncAgentResult"
       [eventId,
-       Json.mkObj [("status", toJson "failed"),
-                   ("error", if isUndef error then toJson "Subagent task failed" else error)]]
+       obj [("status", toJson "failed"),
+            ("error", if isUndef error then toJson "Subagent task failed" else error),
+            ("sensitive", if truthy mark then mark else undef)]]
   if !shouldInject then return undef
   let results ← allOk
     [("this.getHooks", []),
-     ("parentVisibleCompletion", [completion, thisField call "parentAgentConfig", promiseValue])]
+     ("parentVisibleCompletion", [finished, thisField call "parentAgentConfig", promiseValue])]
   let visible := results.getD 1 undef
   let question := isStr (field visible "status") "awaiting_input"
   let runs : List Json := [self, payer]
@@ -411,7 +421,9 @@ def resumeLostSubagentResult (call : Json) : Prog Json := do
   let parent := obj
     [("accountId", accountId), ("agentId", agentId), ("eventId", parentEventId),
      ("conversationKey", parentKey), ("delivery", field task "parentDelivery")]
-  match ← Prog.attempt "resumeParent" [parent, taskId, message, eventId, target] with
+  let mark := field row "sensitive"
+  let sent := if truthy mark then setKey message "sensitive" mark else message
+  match ← Prog.attempt "resumeParent" [parent, taskId, sent, eventId, target] with
   | .threw _ _ => return message
   | .pending => Prog.unsupported "unfinished resume"
   | .ok outcome =>
@@ -506,16 +518,21 @@ private def compactionPrompt : String :=
 private structure Spent where
   usage : Json
   modelCalls : Nat := 0
+  summary : Outcome := .pending
 
 /-- One `requestSummary`: a failed model call goes back to `summarizeBlocks`, spending nothing. -/
 private def requestSummary (call : Json) (configured providerOptions : Json) (suffix : String)
-    (spent : Spent) (blocks : Json) : Prog Spent := do
+    (blocks : Json) : Prog Outcome := do
   let input := Twin.callArg call 0
   let settings ← Prog.effect "modelSettingsFromModelConfig" [field input "agentConfig"]
   let environment := Twin.env call "DEPLOYMENT_ENVIRONMENT"
   let content := "\n\n".intercalate ((items blocks).map text) ++ suffix
+  let cached := field input "prefix"
   let request := spread settings
-    [("model", field configured "model"), ("instructions", toJson compactionPrompt),
+    ([("model", field configured "model"),
+      ("instructions", if truthy cached then field cached "instructions" else toJson compactionPrompt)] ++
+     (if truthy (field cached "tools") then [("tools", field cached "tools")] else []) ++
+     (if truthy (field input "abortSignal") then [("abortSignal", field input "abortSignal")] else []) ++ [
      ("runtimeContext", Json.mkObj
        [("traceName", toJson "harness.compaction"),
         ("properties", if truthy environment then
@@ -525,10 +542,20 @@ private def requestSummary (call : Json) (configured providerOptions : Json) (su
         ("includeRuntimeContext", Json.mkObj
           [("traceName", toJson true), ("properties", toJson true)]),
         ("recordInputs", toJson false), ("recordOutputs", toJson false)]),
-     ("messages", arr [Json.mkObj [("role", toJson "user"), ("content", toJson content)]])]
+     ("messages", arr (items (field cached "messages") ++
+       [Json.mkObj [("role", toJson "user"), ("content", toJson content)]]))])
   let withOptions := if truthy providerOptions
     then request.setObjVal! "providerOptions" providerOptions else request
-  let result ← Prog.effect "generateText" [withOptions]
+  Prog.attempt "generateText" [withOptions]
+
+private def chargeSummary (configured cached : Json) (spent : Spent) (reply : Outcome) : Prog Spent := do
+  let .ok response := reply | return { spent with summary := reply }
+  -- The SDK exposes the final step through getters, while the recorder stores its fields.
+  let result := if field response "$opaque" == .str "DefaultGenerateTextResult" then
+      let step := (items (member response "steps")).getLast?.getD undef
+      let parts := (items (member step "content")).filter fun part => field part "type" == .str "text"
+      (field step "$fields").setObjVal! "text" (toJson (String.join (parts.map fun part => text (field part "text"))))
+    else response
   let callUsage ← Prog.effect "usageTokenTotals" [field result "usage"]
   let written := field callUsage "cacheWriteTokens"
   let cacheWrite ←
@@ -538,7 +565,12 @@ private def requestSummary (call : Json) (configured providerOptions : Json) (su
         [field configured "providerName", field result "providerMetadata"]
   let usage ← Prog.effect "addUsageTokenTotals"
     [spent.usage, spread callUsage [("cacheWriteTokens", cacheWrite)]]
-  return { usage := usage, modelCalls := spent.modelCalls + 1 }
+  let answer := field result "text"
+  let outcome := if truthy cached && (field result "finishReason" != toJson "stop" ||
+      (text answer).trimAscii.isEmpty) then
+      Outcome.threw (Prog.errorJson "Error" "Idle compaction did not return a complete summary") false
+    else Outcome.ok answer
+  return { usage := usage, modelCalls := spent.modelCalls + 1, summary := outcome }
 
 private def drainSummaries (call : Json) (configured providerOptions : Json) (suffix : String) :
     Nat → Spent → Prog Spent
@@ -546,12 +578,19 @@ private def drainSummaries (call : Json) (configured providerOptions : Json) (su
   | limit + 1, spent =>
     .input fun
       | none => pure spent
-      | some ("requestSummary", args) =>
-        Prog.bind
-          (Prog.catchFail (requestSummary call configured providerOptions suffix spent (Twin.arg args 0))
-            (fun error =>
-              if isUndef (field error "$unsupported") then pure spent else throw error))
-          (drainSummaries call configured providerOptions suffix limit)
+      | some ("requestSummary", args) => do
+        let request := requestSummary call configured providerOptions suffix
+        let charge := chargeSummary configured (field (Twin.callArg call 0) "prefix")
+        let first ← request (Twin.arg args 0)
+        let next ← match first with
+          | .ok _ => Prog.input fun
+            | some ("requestSummary", more) => do
+              let second ← request (Twin.arg more 0)
+              charge (← charge spent first) second
+            | none => charge spent first
+            | some (other, _) => Prog.unsupported s!"callback {other}"
+          | _ => charge spent first
+        drainSummaries call configured providerOptions suffix limit next
       | some (other, _) => Prog.unsupported s!"callback {other}"
 
 private def spentJson (configured : Json) (spent : Spent) : List (String × Json) :=
@@ -567,13 +606,15 @@ def summarizeConversation (call : Json) : Prog Json := do
   if context.isEmpty then return Json.null
   let config := field input "agentConfig"
   let configured ← Prog.effect "resolveConfiguredModel" [config, field input "accountId"]
-  let providerOptions ← Prog.effect "providerOptionsFromModelConfig" [config]
+  let cached := truthy (field input "prefix")
+  let providerOptions ← Prog.effect "providerOptionsFromModelConfig"
+    [config, if cached then field input "conversationKey" else undef]
   let _ ← Prog.effect "Date.now"
   let suffix ← Prog.effect "formatInstructions" [field input "instructions"]
   let initial ← Prog.effect "usageTokenTotals" [undef]
-  let formatted ← Prog.effect "formatMessagesForCompaction" [arr context]
+  let formatted ← if cached then pure undef else Prog.effect "formatMessagesForCompaction" [arr context]
   let spent ← drainSummaries call configured providerOptions (text suffix) 32 { usage := initial }
-  let summary ← Prog.attempt "summarizeBlocks" [formatted, fnNamed "requestSummary"]
+  let summary ← if cached then pure spent.summary else Prog.attempt "summarizeBlocks" [formatted, fnNamed "requestSummary"]
   match summary with
   | .pending => Prog.unsupported "the summary never finished"
   | .threw error _ =>

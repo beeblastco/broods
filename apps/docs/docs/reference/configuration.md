@@ -71,11 +71,11 @@ The agent's model, instructions, tools, and what it can reach. See [Agents](../g
 | `skills`            | `enabled`, `allowed` skill resources                                                                                                                                         |
 | `scheduler`         | `{ enabled: true }` gives the agent scheduling tools                                                                                                                         |
 | `browser`           | `{ enabled: true }` gives the agent `browse`. The first sandbox is a `lambda` sandbox with `image: "obscura"` and `allow-all`, or a `machine` sandbox with obscura installed |
-| `session`           | `pruning.enabled`, `autoCompaction.enabled`, `autoCompaction.maxContextLength`                                                                                               |
+| `session`           | `pruning.enabled`, `autoCompaction.enabled`, `autoCompaction.maxContextLength`, `autoCompaction.idle.enabled`, `autoCompaction.idle.minContextLength`                        |
 | `hooks`             | Code hook callbacks and `webhooks` for lifecycle events                                                                                                                      |
 | `policies`          | Policies that gate the agent. Each carries its own mode                                                                                                                      |
 | `publicAccess`      | Open the agent to the runtime key. Default `false`                                                                                                                           |
-| `allowRunOverrides` | Let runtime-key callers send `system` and `model` overrides. Default `false`                                                                                                 |
+| `allowRunOverrides` | Let runtime-key callers send `system`, `tools` and `model` overrides. Default `false`                                                                                        |
 
 ```ts
 import { defineAgent, env } from "broods";
@@ -329,6 +329,7 @@ Authorization rules for agents, attached through `policies` on an agent or chann
 | `mode`  | `enforce` blocks denied actions and fails closed. `audit`, the default, only logs |
 | `rules` | `{ id, effect: "allow" \| "deny", actions, resources?, conditions? }`             |
 
+- Include `workspace_attach` in a rule's `resources.toolNames` to check `workspace.read` for every workspace before loading its memory or exposing its tools. Restrict broad read rules to the intended workspace names. `write` takes `createOnly: true` to create a file atomically without overwriting an existing one, on a workspace a sandbox mounts.
 - Actions are `agent.invoke`, `tool.call`, `workspace.read`, `workspace.write`, `workspace.exec`, `subagent.run`, `skill.load`.
 - Resource selectors are `toolNames`, `mcpIds`, `workspaceIds`, `workspaceNames`, `filePaths`, `subagentIds`, `skillPaths`.
 - Conditions are `{ attribute, operator, value }`, with operators `equals`, `notEquals`, `in`, `notIn`, `prefix`, `contains`. Attributes include `project`, `stage`, `agentId`, `channel`, `channelId`, `userId`, `userRoles`, `toolName`, `mcpId`, `filePath`, `sandboxPermissionMode`, and tool input as `tool.input.<field>`.
@@ -357,15 +358,17 @@ export const myAgent = defineAgent({ name: "my-agent", policies: [guard] });
 
 Runs an agent on a schedule. Give `input` or `events`. See [Scheduling](../guides/scheduling.md).
 
-| Field                | Description                                     |
-| -------------------- | ----------------------------------------------- |
-| `agent`              | Agent resource or name. Required                |
-| `scheduleExpression` | `cron(...)`, `rate(...)` or `at(...)`. Required |
-| `input` / `events`   | One text message, or full model messages        |
-| `timezone`           | IANA name. Default UTC                          |
-| `conversationKey`    | Conversation to run in. Default `cron:<cronId>` |
-| `status`             | `active` or `paused`                            |
-| `description`        | Free text                                       |
+| Field                | Description                                                                                                                                                                                                                                                                                                       |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`              | Agent resource or name. Required                                                                                                                                                                                                                                                                                  |
+| `model`              | Optional per-run provider, model ID and settings. When the agent has an enforcing policy, a matching `agent.invoke` allow rule is required.                                                                                                                                                                       |
+| `tools`              | Optional `activeTools`, `denyTools`, `needsApproval` and `requireHook` lists. Tools in `requireHook` need an explicit allow from onToolCall, even if the hook is missing or fails. Not supported with `config.harness`. When the agent has an enforcing policy, a matching `agent.invoke` allow rule is required. |
+| `scheduleExpression` | `cron(...)`, `rate(...)` or `at(...)`. Required                                                                                                                                                                                                                                                                   |
+| `input` / `events`   | One text message, or full model messages                                                                                                                                                                                                                                                                          |
+| `timezone`           | IANA name. Default UTC                                                                                                                                                                                                                                                                                            |
+| `conversationKey`    | Conversation to run in. Default `cron:<cronId>`                                                                                                                                                                                                                                                                   |
+| `status`             | `active` or `paused`                                                                                                                                                                                                                                                                                              |
+| `description`        | Free text                                                                                                                                                                                                                                                                                                         |
 
 ```ts
 export const dailyDigest = defineCron({

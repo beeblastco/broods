@@ -283,6 +283,11 @@ const accountScopedReads: ReadonlyArray<
       .take(ACCOUNT_DELETE_BATCH_SIZE),
   (ctx, accountId) =>
     ctx.db
+      .query("resourceContributions")
+      .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
       .query("usageMeters")
       .withIndex("by_accountId_and_month", (q) => q.eq("accountId", accountId))
       .take(ACCOUNT_DELETE_BATCH_SIZE),
@@ -295,6 +300,13 @@ const accountScopedReads: ReadonlyArray<
     ctx.db
       .query("usageProjectDays")
       .withIndex("by_accountId_and_day_and_projectId", (q) =>
+        q.eq("accountId", accountId),
+      )
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("usageSourceDays")
+      .withIndex("by_accountId_projectId_day_and_source", (q) =>
         q.eq("accountId", accountId),
       )
       .take(ACCOUNT_DELETE_BATCH_SIZE),
@@ -370,6 +382,18 @@ export async function deleteAccountContentsBatch(
     return false;
   }
 
+  const agentRunHours = await ctx.db
+    .query("agentRunHours")
+    .withIndex("by_accountId_endpointId_bucketStart_agentId", (q) =>
+      q.eq("accountId", accountId),
+    )
+    .take(ACCOUNT_DELETE_BATCH_SIZE);
+  if (agentRunHours.length > 0) {
+    for (const hour of agentRunHours) await ctx.db.delete(hour._id);
+
+    return false;
+  }
+
   await ctx.db.delete(accountId);
 
   return true;
@@ -413,6 +437,9 @@ export async function purgeProject(
     .collect();
   for (const deploy of deploys) await ctx.db.delete(deploy._id);
 
+  await ctx.scheduler.runAfter(0, internal.account.budget.pruneContributions, {
+    projectId: projectId,
+  });
   await ctx.db.delete(projectId);
 }
 

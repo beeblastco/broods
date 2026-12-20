@@ -24,6 +24,7 @@ import {
   type Storage,
 } from "../src/shared/storage.ts";
 import type { McpRecord } from "../src/shared/domain/mcp.ts";
+import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import {
   callMcpTool,
   mcpConnection,
@@ -58,6 +59,48 @@ afterEach(() => {
 });
 
 describe("createTools", () => {
+  it("intersects the final registry and never restores denied tools", async (): Promise<void> => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+    const context = {
+      ...createToolContext(),
+      sandboxes: [
+        {
+          name: "web",
+          sandbox: {
+            provider: "lambda" as const,
+            image: "obscura" as const,
+            network: { mode: "allow-all" as const },
+          },
+        },
+      ],
+    };
+    const requirements = new Map<string, true>();
+    const config = {
+      browser: { enabled: true },
+      runTools: {
+        activeTools: ["browse", "absent"],
+        needsApproval: ["browse"],
+      },
+    };
+    const tools = await createTools(
+      { ...context, approvalRequirements: requirements },
+      config,
+    );
+    expect(Object.keys(tools)).toEqual(["browse"]);
+    expect(requirements.get("browse")).toBe(true);
+    expect(
+      await createTools(context, {
+        ...config,
+        denyTools: ["browse"],
+      }),
+    ).toEqual({});
+    expect(
+      await createTools(context, {
+        ...config,
+        runTools: { activeTools: [] },
+      }),
+    ).toEqual({});
+  });
   it("returns no tools when agent config does not list tools", async () => {
     const { createTools } = await import("../src/harness/tools/index.ts");
 
@@ -344,6 +387,21 @@ describe("createTools", () => {
       (tools.urlContext as { needsApproval?: unknown })?.needsApproval,
     ).toBeUndefined();
     expect(urlContextMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses run-level approval or a required hook on a tool the provider runs", async (): Promise<void> => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+
+    for (const runTools of [
+      { needsApproval: ["urlContext"] },
+      { requireHook: ["urlContext"] },
+    ])
+      await expect(
+        createTools(sandboxContext() as never, {
+          tools: { urlContext: {} },
+          runTools: runTools,
+        }),
+      ).rejects.toThrow("runs on the provider");
   });
 
   it("withholds denied tools including sandbox ones config.tools cannot name", async () => {
@@ -1541,16 +1599,21 @@ describe("connected MCP servers", () => {
         ] as never;
       },
     });
-    const hidden = async (record: McpRecord): Promise<string[]> => {
+    const marks = async (
+      record: McpRecord,
+    ): Promise<Map<string, true | "hash-only">> => {
       setStorageForTests(storageWithMcp(record));
-      const sensitiveTools = new Set<string>();
+      const sensitiveTools = new Map<string, true | "hash-only">();
       await createTools(
         { ...createToolContext(), sensitiveTools: sensitiveTools },
         { mcp: { [serverId]: {} } },
       );
 
-      return [...sensitiveTools];
+      return sensitiveTools;
     };
+    const hidden = async (record: McpRecord): Promise<string[]> => [
+      ...(await marks(record)).keys(),
+    ];
 
     expect(await hidden(mcpRecord({ sensitive: ["query"] }))).toEqual([
       "search__query",
@@ -1564,6 +1627,14 @@ describe("connected MCP servers", () => {
     expect(await hidden(mcpRecord({ sensitive: ["qeury"] }))).toEqual([
       "search__query",
       "search__status",
+    ]);
+    expect([...(await marks(mcpRecord({ sensitive: "hash-only" })))]).toEqual([
+      ["search__query", "hash-only"],
+      ["search__status", "hash-only"],
+    ]);
+    expect([...(await marks(mcpRecord({ sensitive: true })))]).toEqual([
+      ["search__query", true],
+      ["search__status", true],
     ]);
   });
 
@@ -1602,6 +1673,53 @@ describe("connected MCP servers", () => {
         }),
       ),
     ).toEqual([]);
+  });
+
+  it("treats the account owner signed in over MCP as the owner who may sign a server in", async () => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+    setMcpForTests({
+      listTools: async function () {
+        throw new Error("HTTP 401 Unauthorized");
+      },
+    });
+    const told = async (chain: PrincipalLink[]): Promise<string> => {
+      setStorageForTests(storageWithMcp(mcpRecord()));
+      const offered = await createTools(
+        {
+          ...createToolContext(),
+          session: {
+            principal: {
+              kind: "agent",
+              accountId: "acct_test",
+              agentId: "agent_test",
+              chain: chain,
+            },
+            delivery: { kind: "http" },
+          } as never,
+        },
+        { mcp: { [serverId]: {} } },
+      );
+
+      return String(
+        await (offered.search__sign_in as unknown as ChannelTestTool).execute(
+          {},
+          {} as never,
+        ),
+      );
+    };
+
+    expect(
+      await told([
+        { kind: "user", id: "user_01", channel: "mcp" },
+        { kind: "api", keyKind: "account" },
+      ]),
+    ).not.toContain("the owner of this agent has to connect it");
+    expect(
+      await told([
+        { kind: "user", id: "user_42" },
+        { kind: "api", keyKind: "deployment" },
+      ]),
+    ).toContain("the owner of this agent has to connect it");
   });
 
   it("surfaces an isError tool result as a thrown error", async () => {
@@ -1888,7 +2006,10 @@ function storageWithCronStore(crons: Partial<Storage["crons"]>): Storage {
     roleSessions: {} as never,
     accountApiKeys: {} as never,
     taskUsage: {} as never,
-    auditLedger: { append: async (): Promise<void> => {} },
+    auditLedger: {
+      append: async (): Promise<void> => {},
+      recordTraceReveal: async (): Promise<boolean> => false,
+    },
   };
 }
 
@@ -1943,6 +2064,7 @@ function storageWithMcp(record: McpRecord): Storage {
       removeAllForAccount: async function (): Promise<number> {
         return 0;
       },
+      loadExplorerToken: async (): Promise<null> => null,
       loadConnection: async (): Promise<null> => null,
       setConnection: async (): Promise<boolean> => false,
       saveRefreshedConnection: async (): Promise<boolean> => false,

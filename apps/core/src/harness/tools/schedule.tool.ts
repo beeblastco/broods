@@ -1,4 +1,4 @@
-import { tool, type ToolSet } from "ai";
+import { tool, zodSchema, type ToolSet } from "ai";
 import { z } from "zod";
 import {
   normalizeUpdateCronInput,
@@ -22,48 +22,58 @@ const scheduleSchema = z
 const nameSchema = z.string().trim().min(1).max(120);
 const instructionsSchema = z.string().trim().min(1);
 
-const cancelScheduleInput = z.strictObject({
-  cronId: cronIdSchema.describe("Id of the scheduled task to cancel."),
-});
+const cancelScheduleInput = zodSchema(
+  z.strictObject({
+    cronId: cronIdSchema.describe("Id of the scheduled task to cancel."),
+  }),
+);
 
-const scheduleInput = z.strictObject({
-  name: nameSchema.describe(
-    "Short human-readable name for the task, e.g. 'daily-standup-summary'.",
-  ),
-  instructions: instructionsSchema.describe(
-    "What to do when the task fires, written as a self-contained instruction: the run starts from the conversation history, not from this turn's context.",
-  ),
-  schedule: scheduleSchema,
-  timezone: z
-    .string()
-    .describe(
-      "Optional IANA timezone the schedule is read in, e.g. 'Asia/Ho_Chi_Minh'. Defaults to UTC.",
-    )
-    .optional(),
-});
+const scheduleInput = zodSchema(
+  z.strictObject({
+    name: nameSchema.describe(
+      "Short human-readable name for the task, e.g. 'daily-standup-summary'.",
+    ),
+    instructions: instructionsSchema.describe(
+      "What to do when the task fires, written as a self-contained instruction: the run starts from the conversation history, not from this turn's context.",
+    ),
+    schedule: scheduleSchema,
+    timezone: z
+      .string()
+      .describe(
+        "Optional IANA timezone the schedule is read in, e.g. 'Asia/Ho_Chi_Minh'. Defaults to UTC.",
+      )
+      .optional(),
+  }),
+);
 
-const updateScheduleInput = z.strictObject({
-  cronId: cronIdSchema.describe("Id of the scheduled task to change."),
-  name: nameSchema.describe("New human-readable name for the task.").optional(),
-  instructions: instructionsSchema
-    .describe(
-      "Replacement instructions to run when the task fires. Replaces the stored ones outright.",
-    )
-    .optional(),
-  schedule: scheduleSchema.optional(),
-  timezone: z
-    .string()
-    .describe("IANA timezone the schedule is read in, e.g. 'Asia/Ho_Chi_Minh'.")
-    .optional(),
-  status: z
-    .enum(["active", "paused"])
-    .describe(
-      "'paused' stops the task firing without deleting it; 'active' resumes it.",
-    )
-    .optional(),
-});
+const updateScheduleInput = zodSchema(
+  z.strictObject({
+    cronId: cronIdSchema.describe("Id of the scheduled task to change."),
+    name: nameSchema
+      .describe("New human-readable name for the task.")
+      .optional(),
+    instructions: instructionsSchema
+      .describe(
+        "Replacement instructions to run when the task fires. Replaces the stored ones outright.",
+      )
+      .optional(),
+    schedule: scheduleSchema.optional(),
+    timezone: z
+      .string()
+      .describe(
+        "IANA timezone the schedule is read in, e.g. 'Asia/Ho_Chi_Minh'.",
+      )
+      .optional(),
+    status: z
+      .enum(["active", "paused"])
+      .describe(
+        "'paused' stops the task firing without deleting it; 'active' resumes it.",
+      )
+      .optional(),
+  }),
+);
 
-const listSchedulesInput = z.strictObject({});
+const listSchedulesInput = zodSchema(z.strictObject({}));
 
 export interface ScheduleContext {
   accountId: string;

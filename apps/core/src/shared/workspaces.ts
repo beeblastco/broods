@@ -210,33 +210,45 @@ export async function resolveAgentRuntime(
   async function loadWorkspaces(
     defaultSandboxId: string | undefined,
   ): Promise<ResolvedWorkspace[]> {
-    const sandbox = defaultSandboxId
-      ? (await loadSandbox(defaultSandboxId)).sandbox
-      : undefined;
+    const refs = agentConfig.workspaces ?? [];
+    if (refs.length === 0) return [];
+    if (!accountId) {
+      throw new Error("Cannot resolve workspace reference without an account");
+    }
+    const [defaultSandbox, loadedRefs] = await Promise.all([
+      defaultSandboxId
+        ? loadSandbox(defaultSandboxId).then((loaded) => loaded.sandbox)
+        : Promise.resolve(undefined),
+      Promise.all(
+        refs.map(async (ref) => {
+          const [record, customSandbox] = await Promise.all([
+            storage.workspaceConfigs.getById(accountId, ref.workspaceId),
+            typeof ref.sandbox === "string" && ref.sandbox.length > 0
+              ? loadSandbox(ref.sandbox).then((loaded) => loaded.sandbox)
+              : Promise.resolve(undefined),
+          ]);
+
+          return {
+            ref: ref,
+            record: record,
+            customSandbox: customSandbox,
+          };
+        }),
+      ),
+    ]);
     const workspaces: ResolvedWorkspace[] = [];
-    for (const ref of agentConfig.workspaces ?? []) {
-      if (!accountId) {
-        throw new Error(
-          "Cannot resolve workspace reference without an account",
-        );
-      }
-      const record = await storage.workspaceConfigs.getById(
-        accountId,
-        ref.workspaceId,
-      );
+    for (const { ref, record, customSandbox } of loadedRefs) {
       if (!record) {
         throw new Error(
           `Referenced workspace not found: ${ref.workspaceId} (as "${ref.name}")`,
         );
       }
-      let effectiveSandbox: WorkspaceSandboxConfig | undefined;
-      if (ref.sandbox === null) {
-        effectiveSandbox = undefined;
-      } else if (typeof ref.sandbox === "string" && ref.sandbox.length > 0) {
-        effectiveSandbox = (await loadSandbox(ref.sandbox)).sandbox;
-      } else {
-        effectiveSandbox = sandbox;
-      }
+      const effectiveSandbox: WorkspaceSandboxConfig | undefined =
+        ref.sandbox === null
+          ? undefined
+          : typeof ref.sandbox === "string" && ref.sandbox.length > 0
+            ? customSandbox
+            : defaultSandbox;
       assertSandboxReachesWorkspace(ref.name, effectiveSandbox);
       const mount = attachMount(ref, effectiveSandbox);
       const subdirectory = mount.root;

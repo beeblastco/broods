@@ -270,6 +270,7 @@ function fakeStorage(): Storage {
     mcp: {
       getById: none,
       removeAllForAccount: zero,
+      loadExplorerToken: none,
       loadConnection: none,
       setConnection: async () => false,
       saveRefreshedConnection: async () => false,
@@ -283,7 +284,10 @@ function fakeStorage(): Storage {
       touchLastUsed: async () => undefined,
     },
     taskUsage: { record: async () => undefined },
-    auditLedger: { append: async () => undefined },
+    auditLedger: {
+      append: async () => undefined,
+      recordTraceReveal: async () => false,
+    },
   };
 }
 
@@ -315,6 +319,7 @@ function session(): Session {
     conversationKey: CONVERSATION_KEY,
     eventId: `evt_${Date.now()}`,
     filesystemNamespace: (): string => "fs-bench",
+    policyContext: (): Record<string, never> => ({}),
     resolvedWorkspaces: (): never[] => [],
     sandboxes: (): never[] => [],
     environmentText: (): string => "<environment>",

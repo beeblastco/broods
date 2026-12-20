@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
+import Spec.Sandbox.Twins.Wavesandbox8a
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign4/sandbox4b.tsv`.
@@ -135,36 +136,6 @@ private def e2bSnapshot (call : Json) : Prog Json := do
 
 private def workdirState (sandbox : Json) : Json := field (Twin.field sandbox "data") "state"
 
-/-- `#reconnect`'s budget: a 60 s timer armed in the expiry promise's executor, raced against the
-reconnect, and cleared once the race ends either way. -/
-private def withReconnectBudget (inner : Prog Json) : Prog Json := do
-  Prog.drain (fun label _ => do
-    if label != "arg0" then Prog.unsupported s!"callback {label}"
-    let _ ← Prog.effect "setTimeout" [Json.mkObj [("$fn", toJson "")], toJson (60000 : Nat)]) 1
-  let timer := Json.mkObj [("$opaque", toJson "Timeout"), ("$fields", Json.mkObj [])]
-  let result ← Prog.catchFail inner fun error => do
-    -- A timer that fired ran its callback, which rejects the race, before the clear.
-    Prog.drain (fun _ _ => Prog.unsupported "a reconnect past its 60 s budget") 1
-    Prog.spawn "clearTimeout" [timer]
-    Prog.fail error
-  Prog.spawn "clearTimeout" [timer]
-  return result
-
-/-- `#reconnectStored`. -/
-private def workdirReconnectStored (externalId : Json) : Prog Json := do
-  let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
-  let state := workdirState sandbox
-  let mapped ← Prog.effect "mapWorkdirState" [state]
-  if mapped == jsStr "error" || mapped == jsStr "terminating" then
-    return ← Prog.unsupported "workdirRecordError on a dead sandbox"
-  if state == jsStr "stopped" || state == jsStr "standby" then
-    let _ ← Prog.effect "resumeWithClock" [sandbox]
-  return sandbox
-
-/-- `#reconnect`: `#reconnectStored` within its budget. -/
-private def workdirReconnect (externalId : Json) : Prog Json :=
-  withReconnectBudget (workdirReconnectStored externalId)
-
 /-- `#workDir`. -/
 private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
   let root ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
@@ -208,7 +179,7 @@ private def workdirResume (call : Json) : Prog Json := do
     let error ← Prog.effect "new SandboxGoneError"
       [jsStr "no reserved workdir sandbox for this Harness session"]
     return ← Prog.fail error
-  let sandbox ← workdirReconnect externalId
+  let sandbox ← Wavesandbox8a.reconnect call externalId
   runLifecycle cfg (← workDir cfg key)
   let plane := field cfg "controlPlane"
   ignoring "saveSandboxInstance"
@@ -474,16 +445,14 @@ private def machineComputerAction (call : Json) : Prog Json := do
   let input := Twin.callArg call 1
   let connection ← Prog.effect "connectedMachine" [Twin.callArg call 0]
   if !truthy (field connection "computer") then
-    let name := str (field connection "name")
-    let error ← Prog.effect "new ClientError"
-      [jsStr s!"computer use is off on machine sandbox \"{name}\". On that computer, turn on \"Let agents control the screen\" in the Broods menu, or restart a terminal session with `broods machine {name} --computer`.",
-       jsStr "conflict"]
+    let message ← Prog.effect "computerOffMessage" [connection]
+    let error ← Prog.effect "new ClientError" [message, jsStr "conflict"]
     return ← Prog.fail error
-  let action := field input "action"
-  let listed := match field (field connection "computerActions") "$set" with
-    | .arr values => values.contains action
-    | _ => false
-  if !listed then
+  let required ← Prog.effect "requiredComputerActions" [input]
+  let supported := field (field connection "computerActions") "$set"
+  let actions := required.getArr?.toOption.getD #[]
+  if let some action := actions.find? (fun action =>
+      !(supported.getArr?.toOption.getD #[]).contains action) then
     let name := str (field connection "name")
     let error ← Prog.effect "new ClientError"
       [jsStr s!"the broods CLI on machine sandbox \"{name}\" is too old for {str action}. On that computer, update it with `npm install -g broods`, then restart it: `broods machine start`, or stop it in its terminal and rerun `broods machine {name} --computer`.",
@@ -493,6 +462,9 @@ private def machineComputerAction (call : Json) : Prog Json := do
   let duration := field input "duration"
   let some seconds := (if nullish duration then some 0 else wholeNumber duration)
     | Prog.unsupported "a fractional duration"
+  let steps := (field input "actions").getArr?.toOption.getD #[]
+  let seconds := steps.foldl (fun total step =>
+    total + (wholeNumber (field step "duration")).getD 0) seconds
   let frame := spread input (Json.mkObj [("type", jsStr "computer"), ("id", id)])
   let reply ← Prog.effect "sendFrame" [connection, frame, toJson (30000 + seconds * 1000)]
   checkReply reply "computer-result" "a computer action"

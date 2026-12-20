@@ -32,6 +32,12 @@ export interface DesktopDisplay {
   scale: number;
 }
 
+export interface DesktopOptions {
+  allowApps?: string[];
+  denyApps?: string[];
+  overlay?: boolean;
+}
+
 export interface DesktopPermissions {
   accessibility: boolean;
   screenRecording: boolean;
@@ -53,8 +59,16 @@ export class DesktopDriver {
   #exited = false;
   readonly #pending = new Map<string, PendingReply>();
 
-  constructor(binary: string) {
-    this.#child = spawn(binary, [], { stdio: ["pipe", "pipe", "inherit"] });
+  constructor(binary: string, options: DesktopOptions = {}) {
+    const args: string[] = [];
+    if (options.overlay === false) args.push("--no-overlay");
+    if (options.denyApps?.length) {
+      args.push("--deny-apps", options.denyApps.join(","));
+    }
+    if (options.allowApps?.length) {
+      args.push("--allow-apps", options.allowApps.join(","));
+    }
+    this.#child = spawn(binary, args, { stdio: ["pipe", "pipe", "inherit"] });
     createInterface({ input: this.#child.stdout }).on(
       "line",
       (line: string): void => {
@@ -134,8 +148,14 @@ export class DesktopDriver {
   }
 }
 
-export async function startDesktop(request: boolean): Promise<DesktopReport> {
-  const driver = new DesktopDriver(buildSwiftHelper(HELPER_NAME, helperSource));
+export async function startDesktop(
+  request: boolean,
+  options: DesktopOptions = {},
+): Promise<DesktopReport> {
+  const driver = new DesktopDriver(
+    buildSwiftHelper(HELPER_NAME, helperSource),
+    options,
+  );
   try {
     const display = await driver.display();
     const permissions = await driver.permissions(request);

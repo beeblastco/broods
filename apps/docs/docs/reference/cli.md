@@ -227,14 +227,67 @@ Syncs the `production` stage once, or the `stages.deploy` stage set with `define
 It also stores the stage's source (`broods/` text files, `package.json`, `bun.lock`); see [Stored source](../guides/deploying.md#stored-source). In GitHub Actions it records `GITHUB_SHA` with it.
 
 ```bash
-broods deploy [--prune] [--rotate-key] [--region <region>] [--stage <name>]
+broods deploy [--prune] [--overwrite] [--rotate-key] [--region <region>] [--stage <name>]
+broods deploys [--json] [--stage <name>]
 ```
 
 | Flag           | Description                                                                      |
 | -------------- | -------------------------------------------------------------------------------- |
 | `--prune`      | Delete remote resources the project no longer declares                           |
+| `--overwrite`  | Deploy even though the stage was changed by hand since the last deploy           |
 | `--rotate-key` | Mint a fresh runtime key and write it to `.env.local`. The old key stops working |
 | `--region`     | Production's region, pinned by its first deploy. Defaults to `eu-west-1`         |
+
+### Changes made by hand
+
+Before it sends anything, `deploy` asks the stage what people changed outside a sync since the last one. If there is anything, it prints the list, deploys nothing and exits with code 1, in CI too:
+
+```text
+✖ Deploy stopped: demo-app/production was changed by hand since the last deploy (3 days ago).
+
+  added     sandbox   builder   dashboard, 2 days ago
+  changed   agent     support   Ann, yesterday          code owns this: deploy puts the code's version back
+  removed   sandbox   scratch   API, yesterday          code owns this: deploy creates it again
+
+Nothing was deployed.
+  To keep a change to something code owns, copy it into broods/ first.
+  To go ahead, run the same command again with --overwrite.
+```
+
+- A change counts when an agent, sandbox or workspace was added, edited or removed through the dashboard or the API. Environment variables, an agent's own secrets and moving cards on Architecture do not count. Neither does an agent, sandbox or workspace the API made, which belongs to the account and not to a stage's code.
+- `--overwrite` deploys anyway. Code wins for what `broods/` declares. Something made by hand that the code does not declare is left alone; only `--prune` removes resources, and only ones code created.
+- The list starts again after every sync, so the next deploy passes until someone changes the stage by hand again. A stage that was never synced has nothing to compare.
+- `dev` does not check. It syncs on every save.
+- Deploy also stops when it cannot read every change: the last deploy is older than the account keeps its audit records (90 days by default), or the account wrote more than 5,000 agent, sandbox and workspace records since. `--overwrite` goes ahead.
+- The list starts at the stage's last sync of any kind, a `dev` sync or a dashboard Apply included. The copy of the repo Broods stores after a GitHub deploy does not restart it. Apply itself always goes ahead: its change is the one you just approved in the dashboard.
+- Not listed, because nothing records them against the stage: an edit made on the Architecture canvas to a sandbox or workspace that already existed, a connection drawn or removed there, and an API call made with a `broods login` token or a project key.
+
+The read is `GET /v1/account/projects/{project}/stages/{stage}/hand-changes`, and SDK callers use `BroodsSyncClient.handChanges`. The check lives in the CLI: `putManifest` itself never refuses for this.
+
+### Deploy history
+
+Every `deploy` is recorded on the stage: when, who, from where (a laptop, CI or the dashboard's Apply), the commit that was checked out, and what the deploy changed. `broods deploys` lists the last 50, newest first:
+
+```bash
+broods deploys [--json] [--stage <name>]
+```
+
+```text
+#3  failed    1 h ago     Bob     laptop  -         Add weekly digest cron
+    Cron job weekly-digest references unknown deployed agent: digest
+#2  live      3 h ago     ci-key  CI      4f70d21   Tighten triage prompt
+    changed agent triage (agent)
+#1  replaced  2 days ago  Ann     laptop  9c1e4ab+  Give support a browser sandbox
+    added sandbox browser
+```
+
+- `live` is the newest deploy that worked. A `failed` one was refused by the server and is listed with its error. A refusal late in a deploy can leave part of it applied: the failed row lists what it changed, and `broods diff` shows where the stage stands.
+- The commit, branch and its subject line come from `git` in the folder you deploy from. A `+` after the commit means there were uncommitted changes. Outside a git checkout they are left out.
+- What changed is the stage before the deploy compared with the stage after it, so a deploy that puts back something edited by hand lists that too. For a changed resource the top-level config keys that differ are named.
+- `dev` syncs are not deploys and are not listed.
+- After a deploy the CLI prints a link that opens the list on the dashboard's Architecture page. There, the history icon under the zoom buttons opens it, and picking a deploy shows the canvas as that deploy left it.
+
+The read is `GET /v1/account/projects/{project}/stages/{stage}/deploys`, SDK callers use `BroodsSyncClient.listDeploys`, and the MCP server has `list-deploys`. A sync is a deploy when its body carries `deploy`: pass it as the last argument of `putManifest`.
 
 ### Production region
 
@@ -341,21 +394,22 @@ The CLI trades your login token for a 15-minute stage session ticket and refresh
 Prints one run's trace by id and exits: every model step and tool call with its status, duration and error. Needs a `broods login` token and a deployed stage, like `logs`.
 
 ```bash
-broods trace <trace-id> [--json]
+broods trace <trace-id> [--json] [--reveal]
 ```
 
-| Flag     | Description                                                                                                                                       |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--json` | Print every span as a JSON array, with its full attributes: system prompt, model input, reasoning, response, tool input and output, and the error |
+| Flag       | Description                                                                                                                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--json`   | Print every span as a JSON array, with its full attributes: system prompt, model input, reasoning, response, tool input and output, and the error                                                                    |
+| `--reveal` | With `--json`, print a [sensitive run](../guides/observability.md#sensitive-tools)'s content in place of its hash. Needs "See sensitive trace content" (owners and admins have it) and writes one audit row per step |
 
-The trace id is the 32-character id on the run in the dashboard Tracing tab. Its **Copy prompt for agent** button copies the ids plus this command, so a coding agent can read the run and fix or audit it. Traces are kept 30 days, so one older than the seven-day search window still opens by id until then.
+The trace id is the 32-character id on the run in the dashboard Tracing tab. Its **Copy prompt for agent** button copies the ids plus this command, so a coding agent can read the run and fix or audit it. Traces are kept 90 days, so one older than the seven-day search window still opens by id until then.
 
 ## runs
 
-Prints the stage's recent runs, newest first, with the trace id `broods trace` takes. Needs a `broods login` token and a deployed stage. `--agent` asks the gateway for that agent's runs only. `--status` filters the newest 500 runs. Both search the last seven days.
+Prints the stage's recent runs, newest first, with the trace id `broods trace` takes. Needs a `broods login` token and a deployed stage. `--agent` takes the agent's name or id and asks the gateway for that agent's runs only. `--status` filters the newest 500 runs. Both search the last seven days.
 
 ```bash
-broods runs [--limit <n>] [--agent <id>] [--status <status>] [--json]
+broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
 ```
 
 ## signup
@@ -460,9 +514,10 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 
 ## sandbox
 
-Reads and deletes the sandboxes your agent code declares, lists their live reservations, and runs a command on, refreshes, suspends, resumes, stops, starts, forks, terminates or snapshots one reservation of a persistent sandbox, or moves files in and out of it. `<sandbox>` is its id or its name. See [Sandboxes](../guides/sandboxes/index.md).
+Adds a sandbox without code, reads and deletes the sandboxes your agent code declares, lists their live reservations, and runs a command on, refreshes, suspends, resumes, stops, starts, forks, terminates or snapshots one reservation of a persistent sandbox, or moves files in and out of it. `<sandbox>` is its id or its name. See [Sandboxes](../guides/sandboxes/index.md).
 
 ```bash
+broods sandbox add <name> [--agent <name>]
 broods sandbox list [--name-prefix <prefix>] [--label <key>=<value>]...
 broods sandbox get <sandbox>
 broods sandbox delete <sandbox> [--yes]
@@ -494,6 +549,23 @@ broods sandbox download <sandbox> <path> [local] --key <reservation-key>
 - `upload` writes a local file, or stdin for `-`, at an absolute path, parent folders made, up to 32 MiB. `download` writes the file to `local`, or to stdout.
 - `delete` and `terminate` ask first; without a terminal they need `--yes`.
 
+### add
+
+Adds a sandbox to the current stage without writing code.
+
+| Option           | Description                                     |
+| ---------------- | ----------------------------------------------- |
+| `--agent <name>` | Connect it to an agent built in the dashboard   |
+| `--project`      | Project, default `BROODS_PROJECT` or the folder |
+| `--stage`        | Stage, default `BROODS_STAGE` or `development`  |
+
+- The sandbox is owned by the dashboard, not by code. It appears on Architecture as a card, and you edit or delete it there. `deploy` leaves it alone, `--prune` included, as long as `broods/` declares no sandbox of the same name. Declaring one takes it over: the next sync replaces its config and code owns it from then on.
+- It starts with the default config (`lambda`, permission mode `ask`). Change the config on the dashboard.
+- `--agent` works for an agent built in the dashboard. An agent defined in code takes its sandboxes from its code, so the command refuses it.
+- A name already used by a sandbox in the stage is refused.
+
+The route is `POST /v1/account/projects/{project}/stages/{stage}/sandboxes`. SDK callers use `BroodsSyncClient.addSandbox`, which also takes a `config`.
+
 ## audit
 
 Prints the account's audit events, newest first, without the hash chain. It reads the newest 500 and says so when older ones exist.
@@ -509,6 +581,29 @@ Prints the stage's tokens, invocations, model calls and run time.
 ```bash
 broods usage [--range <1h|3h|1d|7d|30d|1y>] [--json]
 ```
+
+`broods usage bill` prints what this month costs and where it is heading at this pace.
+
+```bash
+broods usage bill [--json]
+```
+
+- The Broods plan is a flat monthly price. Usage past a plan limit stops runs; it is never billed. Extra developer seats are billed on top and are not shown.
+- Model tokens are what your model provider bills. They are estimated at each model's public per-million USD rate; a model with no public rate is named and left out.
+- The forecast carries this month's daily pace so far to the month's last day. Each limit shows the UTC day it runs out at that pace, when that is within the month. Storage is a size, so it has no forecast.
+
+`broods usage resources` prints what the project's bill is made of instead: sandbox hours, hosted MCP hours and calls, storage, egress and ingress, one row per agent and service (a sandbox, an MCP server or a workspace).
+
+```bash
+broods usage resources [--from <day>] [--to <day>] [--resource <sandbox|mcp|storage|egress|ingress>] [--agent <id|name>] [--service <id|name>] [--json]
+```
+
+- Days are UTC, like `2026-01-31`. The default is the 30 days ending today, and a range holds at most 366 days.
+- With no filter the rows add up to what the project was billed. The `unattributed` row is the usage no agent or service claims, and all of it for days before the split was recorded.
+- A sandbox's time goes to the agent that last used it. When more than one agent used a service in the range, each agent has its own row, marked `(shared)`.
+- Storage is a size, measured once a day, so its figure is the last measurement in the range, not a sum.
+- Egress and ingress count the media and files that pass through channels, not a sandbox's own network traffic.
+- The split is kept for a year. There is no per-tool split.
 
 ## keys
 
@@ -598,7 +693,7 @@ broods github repos                      # repos the org's connected accounts le
 broods github link acme/web              # main deploys Development, or Production when the project has it
 broods github link acme/web --production-branch main --development-branch dev
 broods github unlink [--yes]
-broods github connect                    # install the Broods GitHub App on another account
+broods github connect                    # connect accounts with the Broods GitHub App, or install it
 broods github runners                    # Actions runner labels and the latest jobs they ran
 broods github runners add broods-linux --sandbox <sandbox-id>
 broods github runners remove broods-linux
@@ -650,6 +745,8 @@ broods machine --doctor [--request]
 | `--computer`           | Also serve the `computer` tool for screenshots, mouse and keyboard. macOS only                              |
 | `--mcp <file>`         | Run the stdio MCP servers in this `.mcp.json` for MCP rows on this sandbox                                  |
 | `--force`              | Take the record over from another daemon                                                                    |
+| `--deny-apps <ids>`    | Comma-separated bundle ids blocked from screenshots and input                                               |
+| `--allow-apps <ids>`   | Bundle ids removed from the default sensitive-app blocklist (`*` clears all)                                |
 | `--doctor [--request]` | Check the Screen Recording and Accessibility grants `--computer` needs. `--request` shows the macOS prompts |
 
 - Runs from any folder. Project and stage come from `--project` and `--stage`, then `BROODS_PROJECT` and `BROODS_STAGE` in the nearest `.env.local` or `.env` in this folder or a parent, then the ones it last connected with on that login.
@@ -665,9 +762,9 @@ Serves the account config plane to a coding agent over MCP on stdio. Start it fr
 claude mcp add broods -- broods mcp
 ```
 
-Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `list-sandbox-instances` lists live reservations, and `sandbox-action` runs a command on one, refreshes, suspends, resumes, terminates, snapshots it or opens a terminal. `workspace-files` lists, reads, writes, appends, deletes and links a workspace's files. `repos` creates, lists, forks and deletes git repos, mints their tokens, reads and commits without a clone and manages push webhooks. `account-key` lists, mints and revokes scoped keys, and `get-billing` reads the plan status. The others are `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
+Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `list-sandbox-instances` lists live reservations, and `sandbox-action` runs a command on one, refreshes, suspends, resumes, terminates, snapshots it or opens a terminal. `workspace-files` lists, reads, writes, appends, deletes and links a workspace's files. `repos` creates, lists, forks and deletes git repos, mints their tokens, reads and commits without a clone and manages push webhooks. `account-key` lists, mints and revokes scoped keys, and `get-billing` reads the plan status. The others are `list-machines`, `set-machine-agents`, `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
-With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `list-stages` and `create-stage`. Creating a stage under a new project name creates the project. The same login also brings the single sign-on tools `get-sso`, `update-sso`, `add-sso-connection`, `remove-sso-connection` (with `confirm: true`) and `get-sso-portal-link`, which answer only a member's own login.
+With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys`, `create-stage` and `add-sandbox`. `create-project` makes the project with its Development stage. A name already in use returns that project. `create-stage` needs the project to exist. `add-sandbox` does what `broods sandbox add` does. The same login also brings the single sign-on tools `get-sso`, `update-sso`, `add-sso-connection`, `remove-sso-connection` (with `confirm: true`) and `get-sso-portal-link`, which answer only a member's own login.
 
 The server reads credentials from the environment once, at startup.
 
@@ -682,7 +779,7 @@ The server enforces these guards itself.
 - A delete needs `confirm: true` and takes one id.
 - There is no tool that reads env values.
 - `list-runs` and `read-logs` default to the last hour. Supply epoch-millisecond `from` and `to` for an older range; follow `nextTo` with the same `from` to continue. Empty pages may have older results. `incomplete` means retry the same page.
-- `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit` and `read-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
+- `list-runs`, `read-trace` and `read-logs` need a `broods login`, and open a read-only ticket for that one stage. With a stored login they register even with no account credential in the environment. `read-audit`, `read-bill`, `read-usage` and `read-resource-usage` use the account credential in the environment when there is one, so a role's policy still bounds them, and the stored login otherwise.
 - A stage-scoped resource refuses a call with no scope.
 - `rotate-secret`, `delete-project` and `delete-stage` stay unregistered unless `BROODS_MCP_ALLOW_DESTRUCTIVE=1` is exported in the shell that starts the server. A value in `.env` or `.env.local` is ignored, since the agent can write those files.
 

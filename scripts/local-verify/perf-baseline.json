@@ -1,7 +1,7 @@
 {
   "convexCalls": {
-    "sse text turn": 8,
-    "sse bash tool turn": 10
+    "sse text turn": 5,
+    "sse bash tool turn": 7
   },
   "timingsP50Ms": {
     "darwin-arm64": {

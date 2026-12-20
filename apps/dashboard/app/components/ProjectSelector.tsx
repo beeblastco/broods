@@ -29,7 +29,6 @@ export function ProjectSelector(): React.JSX.Element | null {
   const projects = useQuery(api.dashboardReads.projects, queryArgs) as
     | Doc<"projects">[]
     | undefined;
-  const currentUser = useQuery(api.user.getCurrent, queryArgs);
   const router = useRouter();
   const { handlers } = useRouteIntent();
   const params = useParams<{ projectId?: string }>();
@@ -62,8 +61,6 @@ export function ProjectSelector(): React.JSX.Element | null {
     (p: Doc<"projects">) => p._id === currentProjectId,
   );
   const displayName = selectedProject?.name ?? "Select project";
-  const userName = currentUser?.name?.split(" ")[0] ?? "";
-  const projectsLabel = userName ? `${userName}'s projects` : "Projects";
 
   if (projects.length === 0) {
     if (!canWrite) return null;
@@ -77,7 +74,7 @@ export function ProjectSelector(): React.JSX.Element | null {
           onClick={() => setDialogOpen(true)}
         >
           <Plus className="size-3.5" />
-          New Project
+          New project
         </Button>
 
         <LazyCreateProjectDialog
@@ -110,8 +107,7 @@ export function ProjectSelector(): React.JSX.Element | null {
           className="flex max-h-[min(24rem,var(--available-height))] w-72 flex-col overflow-hidden"
         >
           <DropdownMenuGroup className="flex min-h-0 flex-1 flex-col">
-            <DropdownMenuLabel>{projectsLabel}</DropdownMenuLabel>
-            <DropdownMenuSeparator />
+            <DropdownMenuLabel variant="muted">Projects</DropdownMenuLabel>
 
             <div className="min-h-0 flex-1 fade-block overflow-y-auto">
               {projects.map((project: Doc<"projects">) => (
@@ -137,8 +133,8 @@ export function ProjectSelector(): React.JSX.Element | null {
                 className="cursor-pointer"
                 onClick={() => setDialogOpen(true)}
               >
-                <Plus className="size-4" />
-                New Project
+                <Plus />
+                New project
               </DropdownMenuItem>
             </>
           )}

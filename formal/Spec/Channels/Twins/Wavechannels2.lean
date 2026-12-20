@@ -1388,7 +1388,9 @@ private def ingest (c : Json) : Prog Json := do
     let _ ← Prog.effect "recordUsage" [get context "accountId",
       Json.mkObj [("ingressGb", ingressGb received)],
       if get context "agentId" == Twin.undefinedJson then Twin.undefinedJson
-      else Json.mkObj [("agentId", get context "agentId")]]
+      else Json.mkObj ([("agentId", get context "agentId")] ++
+        (if live (get context "workspace")
+          then [("workspaceId", get (get context "workspace") "workspaceId")] else []))]
   let provider := get (get (get context "agentConfig") "model") "provider"
   let mut ingested : List (Json × Json) := []
   for item in read do

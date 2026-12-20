@@ -152,9 +152,17 @@ const SNAPSHOTS: Doc<"sandboxSnapshots">[] = [
   },
 ];
 
+// The second has run already, so only the first shows as not started.
+const CONFIGURED = [
+  { id: "sb_fresh", name: "fresh-box", provider: "lambda" },
+  { id: CONFIG_ID, name: "code-runner", provider: "lambda" },
+];
+
 export function SandboxInstancesStandIn(): React.JSX.Element {
   const hydrated = useHydrated();
   const filler = Number(useSearchParams().get("rows") ?? 0);
+  if (!hydrated) return <div />;
+
   const instances = [
     ...INSTANCES,
     ...Array.from({ length: filler }, (_, index): Doc<"sandboxInstances"> =>
@@ -175,6 +183,7 @@ export function SandboxInstancesStandIn(): React.JSX.Element {
       <SandboxInstancesTable
         instances={instances}
         machines={MACHINES}
+        configured={filler > 0 ? [] : CONFIGURED}
         agents={AGENTS}
         snapshots={SNAPSHOTS}
         projectId={PROJECT_ID}

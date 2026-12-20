@@ -79,6 +79,7 @@ export const asyncAgentOutcomeValidator = v.object({
   approvals: runtimeAsyncAgentResultsFields.approvals,
   questions: runtimeAsyncAgentResultsFields.questions,
   question: runtimeAsyncAgentResultsFields.question,
+  sensitive: runtimeAsyncAgentResultsFields.sensitive,
 });
 
 const asyncAgentDoc = v.object({
@@ -190,6 +191,20 @@ export const appendConversationEvent = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const accountId = await requireActiveKeyAccount(ctx, args.conversationKey);
+    // A delayed channel batch must advance the cursor even if a reply or summary landed first.
+    if (args.events[0]?.cursor.endsWith("#context")) {
+      const latest = await ctx.db
+        .query("runtimeConversationEvents")
+        .withIndex("by_conversationKey_and_cursor", (q) =>
+          q.eq("conversationKey", args.conversationKey),
+        )
+        .order("desc")
+        .first();
+      if (latest && args.events[0].cursor <= latest.cursor) {
+        for (const row of args.events)
+          row.cursor = `${latest.cursor}#${row.cursor}`;
+      }
+    }
     await insertConversationEvents(
       ctx,
       accountId,
@@ -761,6 +776,10 @@ export async function writeAsyncAgentResult(
     approvals: outcome.approvals,
     questions: outcome.questions,
     question: outcome.question,
+    sensitive:
+      row.sensitive === "hash-only"
+        ? row.sensitive
+        : (outcome.sensitive ?? row.sensitive),
     ...(handback === "detached" && row.handback !== "stored"
       ? { handback: handback }
       : {}),

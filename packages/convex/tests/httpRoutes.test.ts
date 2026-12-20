@@ -93,7 +93,7 @@ describe("config-plane HTTP routes", () => {
 
   // Sits right above cliHttp's `/v1/account/projects/` pathPrefix: assert the handler.
   it("mounts the CLI project surface on its own handler", () => {
-    for (const method of ["GET", "DELETE"] as const) {
+    for (const method of ["GET", "POST", "DELETE"] as const) {
       const route = http.lookup("/v1/account/projects", method);
       expect(route, `${method} /v1/account/projects`).toBeTruthy();
       expect(route?.[0], `${method} /v1/account/projects`).toBe(

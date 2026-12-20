@@ -47,7 +47,7 @@ export function DetailPanel({
     <>
       <div className="border-b border-border/60 px-3 py-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1 truncate text-xs font-medium">
+          <div className="min-w-0 flex-1 truncate text-sm font-medium">
             {title}
           </div>
           {actions && (
@@ -111,8 +111,8 @@ export function DetailSplit({
         "--table-min": `${tableMinWidth}px`,
       }}
       className={cn(
-        "group/split relative flex h-full min-h-0 w-full flex-1 overflow-hidden bg-card has-[>[data-slot=resizable-handle]:active]:cursor-col-resize has-[>[data-slot=resizable-handle]:active]:**:cursor-col-resize",
-        !flush && "rounded-lg border border-border",
+        "group/split relative flex h-full min-h-0 w-full flex-1 overflow-hidden has-[>[data-slot=resizable-handle]:active]:cursor-col-resize has-[>[data-slot=resizable-handle]:active]:**:cursor-col-resize",
+        !flush && "rounded-lg border border-border bg-card",
       )}
     >
       <div

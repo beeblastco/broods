@@ -69,6 +69,7 @@ const ACCOUNT_PAGES: LoadPage[] = [
   { name: "Projects", path: "/projects" },
   { name: "Org", path: "/settings/org" },
   { name: "OrgUsage", path: "/settings/org?tab=usage" },
+  { name: "OrgBilling", path: "/settings/org?tab=billing" },
   { name: "OrgMembers", path: "/settings/org?tab=members" },
   { name: "OrgRoles", path: "/settings/org?tab=roles" },
   { name: "OrgPolicies", path: "/settings/org?tab=policies" },

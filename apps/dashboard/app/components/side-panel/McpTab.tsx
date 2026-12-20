@@ -171,7 +171,7 @@ export function McpTab({
   if (!canQuery) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Select a stage before editing this server.
         </p>
       </div>
@@ -180,7 +180,7 @@ export function McpTab({
   if (server === undefined) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Loading server configuration…
         </p>
       </div>
@@ -226,7 +226,7 @@ export function McpTab({
         {fileInput}
         {transportField}
         <div className="flex flex-col items-start gap-2">
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             One .ts or .js file whose default export is a createMcpHandler
             server. It may import @modelcontextprotocol/server, zod and Node
             built-ins.
@@ -255,7 +255,7 @@ export function McpTab({
           <SectionHeader>
             Server code (Node · @modelcontextprotocol/server + zod)
           </SectionHeader>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Save bundles the code, runs it in the sandbox, and lists its tools;
             a server that fails to build or answer never uploads.
           </p>
@@ -278,7 +278,7 @@ export function McpTab({
               className="h-8 font-mono"
             />
           </div>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             The server must speak MCP spec 2026-07-28; older protocol revisions
             are refused at save with a negotiation error.
           </p>
@@ -297,7 +297,7 @@ export function McpTab({
           variant="code"
           className="resize-y"
         />
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Credential headers must reference an account env var like{" "}
           <code>{"${NAME}"}</code>; it resolves at agent sync, never stored
           here.
@@ -336,7 +336,7 @@ export function McpTab({
             disabled={isSaving || isFormatting}
             onClick={handleSave}
           >
-            {isSaving ? "Verifying…" : "Save Server"}
+            {isSaving ? "Verifying…" : "Save server"}
           </Button>
         )}
         <SavedBadge state={saveState} />
@@ -387,14 +387,14 @@ function BundleManagedNotice({
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
       <SectionHeader>Bundle</SectionHeader>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         This server was uploaded by the CLI or SDK, which bundles it from your
         project. The source stays with your code. Run <code>broods dev</code> or{" "}
         <code>broods deploy</code> to change it.
       </p>
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Checksum</SectionHeader>
-        <code className="break-all text-xs text-foreground">
+        <code className="break-all text-sm text-foreground">
           {server.sha256}
         </code>
       </div>
@@ -410,7 +410,7 @@ function MachineManagedNotice({
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
       <SectionHeader>On your computer</SectionHeader>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         This server runs where{" "}
         <code>
           broods machine {server.sandbox} --mcp {"<file>"}
@@ -461,7 +461,7 @@ function SaveError({ state }: { state: SaveState }): React.JSX.Element | null {
   if (state.kind !== "failed") return null;
 
   return (
-    <p role="alert" className="text-xs text-destructive">
+    <p role="alert" className="text-sm text-destructive">
       {state.message}
     </p>
   );
@@ -471,7 +471,7 @@ function SavedBadge({ state }: { state: SaveState }): React.JSX.Element | null {
   if (state.kind !== "saved") return null;
 
   return (
-    <span className="flex items-center gap-1 text-xs text-success">
+    <span className="flex items-center gap-1 text-sm text-success">
       <Check className="size-3" />
       {state.verified
         ? `Verified · ${state.toolCount} tool${state.toolCount === 1 ? "" : "s"}`

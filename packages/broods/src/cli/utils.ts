@@ -31,8 +31,9 @@ export const GLOBAL_OPTIONS = `Global options:
   -h, --help            Show this help`;
 
 const VALUE_OPTIONS = new Set([
-  "--allowed-ip",
   "--actions",
+  "--agent",
+  "--allowed-ip",
   "--agents",
   "--base-url",
   "--byeol",
@@ -72,7 +73,9 @@ const VALUE_OPTIONS = new Set([
   "--ref",
   "--region",
   "--repo",
+  "--resource",
   "--sandbox",
+  "--service",
   "--sso-url",
   "--timeout",
   "--to",

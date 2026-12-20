@@ -335,12 +335,18 @@ private def exitedCleanly (args : Json) : Json :=
 private def microvmShellConnection (call : Json) : Prog Json := do
   let id := Twin.callArg call 0
   let cmd ← Prog.effect "new GetMicrovmCommand" [Json.mkObj [("microvmIdentifier", id)]]
-  let info ← Prog.effect "client.send" [cmd]
+  let tokenInput := Json.mkObj [("microvmIdentifier", id), ("expirationInMinutes", toJson (30 : Nat))]
+  let tokenCmd := Json.mkObj [("$opaque", toJson "CreateMicrovmShellAuthTokenCommand")]
+  let replies ← Prog.all [("client.send", [cmd]), ("new CreateMicrovmShellAuthTokenCommand", [tokenInput]),
+    ("client.send", [tokenCmd])]
+  let values ← replies.mapM fun outcome => match outcome with
+    | .ok value => pure value
+    | .threw error _ => Prog.fail error
+    | .pending => Prog.unsupported "unfinished microvm request"
+  let info := values[0]!
+  let result := values[2]!
   if !truthy (get info "endpoint") then
     return ← Prog.throwError "Error" s!"MicroVM {text id} has no endpoint"
-  let cmd ← Prog.effect "new CreateMicrovmShellAuthTokenCommand"
-    [Json.mkObj [("microvmIdentifier", id), ("expirationInMinutes", toJson (30 : Nat))]]
-  let result ← Prog.effect "client.send" [cmd]
   let token := get (get result "authToken") "X-aws-proxy-auth"
   if !truthy token then
     return ← Prog.throwError "Error" "CreateMicrovmShellAuthToken did not return an X-aws-proxy-auth token"

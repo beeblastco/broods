@@ -1,4 +1,9 @@
-import { generateText, type ModelMessage, type SystemModelMessage } from "ai";
+import {
+  generateText,
+  type ModelMessage,
+  type SystemModelMessage,
+  type ToolSet,
+} from "ai";
 import { DEFAULT_COMPACTION_PROMPT } from "../shared/.generated/compaction-prompt.ts";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
 import { isContextLengthError, toErrorMessage } from "../shared/errors.ts";
@@ -18,10 +23,25 @@ import {
 } from "./usage-metering.ts";
 
 const DEFAULT_AUTO_COMPACTION_MAX_CONTEXT_LENGTH = 500_000;
+export const DEFAULT_IDLE_COMPACTION_MIN_CONTEXT_LENGTH = 50_000;
+const SHORT_CACHE_TTL_MAX_MS = 5 * 60 * 1_000;
+const IDLE_COMPACTION_SHORT_MARGIN_MS = 30_000;
+const IDLE_COMPACTION_LONG_MARGIN_MS = 5 * 60 * 1_000;
+const MIN_IDLE_COMPACTION_DELAY_MS = 1_000;
 const MIN_SPLIT_MESSAGE_LENGTH = 1_000;
 export const COMPACTION_MARKER = "<session-compaction-summary>";
 const COMPACTION_MARKER_END = "</session-compaction-summary>";
 const COMPACTION_MESSAGE_SEPARATOR = "\n\n";
+const CACHED_COMPACTION_TOOL_GUARD =
+  "\n\nRespond with the summary text only. Do not call any tools.";
+
+/** Exact last-step prompt shape so compaction reads the warm prompt cache. */
+export interface CompactionPrefix {
+  channelContextCursor?: string;
+  instructions: SystemModelMessage[];
+  messages: ModelMessage[];
+  tools?: ToolSet;
+}
 
 export interface CompactionUsage {
   usage: UsageTokenTotals;
@@ -55,6 +75,25 @@ export interface SummarizeConversationInput {
   messages: ModelMessage[];
   agentConfig: AgentConfig;
   instructions?: string;
+  prefix?: CompactionPrefix;
+  abortSignal?: AbortSignal;
+}
+
+export function idleCompactionDelayMs(ttlMs: number): number {
+  const marginMs =
+    ttlMs <= SHORT_CACHE_TTL_MAX_MS
+      ? IDLE_COMPACTION_SHORT_MARGIN_MS
+      : IDLE_COMPACTION_LONG_MARGIN_MS;
+  const derived = Math.max(MIN_IDLE_COMPACTION_DELAY_MS, ttlMs - marginMs);
+  const capRaw = process.env.IDLE_COMPACTION_MAX_DELAY_MS;
+  if (capRaw !== undefined) {
+    const cap = Number(capRaw);
+    if (Number.isSafeInteger(cap) && cap > 0) {
+      return Math.min(derived, cap);
+    }
+  }
+
+  return derived;
 }
 
 export function shouldAutoCompact(
@@ -70,6 +109,48 @@ export function shouldAutoCompact(
     config?.maxContextLength ?? DEFAULT_AUTO_COMPACTION_MAX_CONTEXT_LENGTH;
 
   return lastInputTokens >= configuredMax;
+}
+
+export function shouldIdleCompact(
+  agentConfig: AgentConfig,
+  lastInputTokens: number | undefined,
+): boolean {
+  if (lastInputTokens === undefined) return false;
+  const config = agentConfig.session?.autoCompaction;
+  if (
+    !config?.idle ||
+    config.enabled === false ||
+    config.idle.enabled === false
+  )
+    return false;
+  const minContextLength =
+    config.idle.minContextLength ?? DEFAULT_IDLE_COMPACTION_MIN_CONTEXT_LENGTH;
+
+  return lastInputTokens >= minContextLength;
+}
+
+// Keeps provider schemas intact for prefix matching while preventing tool execution and closures.
+export function stripToolExecutors(
+  tools: ToolSet | undefined,
+): ToolSet | undefined {
+  if (!tools) return undefined;
+  const entries = Object.entries(tools);
+  if (entries.length === 0) return undefined;
+  const stripped: ToolSet = {};
+  for (const [name, tool] of entries) {
+    const {
+      execute: _execute,
+      needsApproval: _needsApproval,
+      toModelOutput: _toModelOutput,
+      onInputStart: _onInputStart,
+      onInputDelta: _onInputDelta,
+      onInputAvailable: _onInputAvailable,
+      ...schemaOnly
+    } = tool;
+    stripped[name] = schemaOnly;
+  }
+
+  return stripped;
 }
 
 export function compactionSpanAttributes(
@@ -104,7 +185,11 @@ export async function summarizeConversation(
     input.agentConfig,
     input.accountId,
   );
-  const providerOptions = providerOptionsFromModelConfig(input.agentConfig);
+  const { prefix } = input;
+  const providerOptions = providerOptionsFromModelConfig(
+    input.agentConfig,
+    prefix ? input.conversationKey : undefined,
+  );
   const startedAt = Date.now();
   const suffix = formatInstructions(input.instructions);
   let usage = usageTokenTotals(undefined);
@@ -113,7 +198,9 @@ export async function summarizeConversation(
     const result = await generateText({
       ...modelSettingsFromModelConfig(input.agentConfig),
       model: configuredModel.model,
-      instructions: DEFAULT_COMPACTION_PROMPT,
+      instructions: prefix?.instructions ?? DEFAULT_COMPACTION_PROMPT,
+      tools: prefix?.tools,
+      abortSignal: input.abortSignal,
       runtimeContext: {
         traceName: "harness.compaction",
         properties: process.env.DEPLOYMENT_ENVIRONMENT
@@ -129,8 +216,8 @@ export async function summarizeConversation(
         recordInputs: false,
         recordOutputs: false,
       },
-      // Per-call data rides the user message so the static system prompt stays cacheable.
       messages: [
+        ...(prefix?.messages ?? []),
         {
           role: "user",
           content: `${blocks.join(COMPACTION_MESSAGE_SEPARATOR)}${suffix}`,
@@ -149,6 +236,9 @@ export async function summarizeConversation(
         ),
     });
     modelCalls += 1;
+    if (prefix && (result.finishReason !== "stop" || !result.text.trim())) {
+      throw new Error("Idle compaction did not return a complete summary");
+    }
 
     return result.text;
   };
@@ -160,10 +250,16 @@ export async function summarizeConversation(
   });
   let text: string;
   try {
-    text = await summarizeBlocks(
-      formatMessagesForCompaction(compactableContext),
-      requestSummary,
-    );
+    // A background attempt must never retry the whole history at uncached rates.
+    text = prefix
+      ? await requestSummary([
+          DEFAULT_COMPACTION_PROMPT +
+            (prefix.tools ? CACHED_COMPACTION_TOOL_GUARD : ""),
+        ])
+      : await summarizeBlocks(
+          formatMessagesForCompaction(compactableContext),
+          requestSummary,
+        );
   } catch (error) {
     throw new CompactionError(error, spent());
   }
@@ -214,6 +310,7 @@ function stringifyMessageContent(content: ModelMessage["content"]): string {
 async function summarizeBlocks(
   blocks: string[],
   requestSummary: (blocks: string[]) => Promise<string>,
+  depth = 0,
 ): Promise<string> {
   try {
     return await requestSummary(blocks);
@@ -225,13 +322,34 @@ async function summarizeBlocks(
       return summarizeBlocks(
         [block.slice(0, Math.floor(block.length / 2))],
         requestSummary,
+        depth + 1,
       );
     }
     const middle = Math.ceil(blocks.length / 2);
+    if (depth === 0) {
+      const [olderResult, newerResult] = await Promise.allSettled([
+        summarizeBlocks(blocks.slice(0, middle), requestSummary, depth + 1),
+        summarizeBlocks(blocks.slice(middle), requestSummary, depth + 1),
+      ]);
+      if (olderResult.status === "rejected") throw olderResult.reason;
+      if (newerResult.status === "rejected") throw newerResult.reason;
 
-    return requestSummary([
-      `Older part:\n${await summarizeBlocks(blocks.slice(0, middle), requestSummary)}`,
-      `Newer part:\n${await summarizeBlocks(blocks.slice(middle), requestSummary)}`,
-    ]);
+      return requestSummary([
+        `Older part:\n${olderResult.value}`,
+        `Newer part:\n${newerResult.value}`,
+      ]);
+    }
+    const older = await summarizeBlocks(
+      blocks.slice(0, middle),
+      requestSummary,
+      depth + 1,
+    );
+    const newer = await summarizeBlocks(
+      blocks.slice(middle),
+      requestSummary,
+      depth + 1,
+    );
+
+    return requestSummary([`Older part:\n${older}`, `Newer part:\n${newer}`]);
   }
 }

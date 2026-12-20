@@ -31,7 +31,7 @@ export function ToggleRow({
       <div className="flex flex-col">
         <span
           id={`${id}-label`}
-          className="flex items-center gap-1 text-xs font-medium text-foreground"
+          className="flex items-center gap-1 text-sm font-medium text-foreground"
         >
           {label}
           {locked && <CodeSetLock />}
@@ -39,7 +39,7 @@ export function ToggleRow({
         {description && (
           <span
             id={`${id}-description`}
-            className="text-xs text-muted-foreground"
+            className="text-sm text-muted-foreground"
           >
             {description}
           </span>
@@ -80,7 +80,7 @@ export function CodeSetRow({
       data-code-set={locked || undefined}
       className={cn(
         className,
-        locked && "-mx-2 rounded-md bg-muted px-2 py-1.5",
+        locked && "-mx-2 rounded-xl bg-muted px-2 py-1.5",
       )}
     >
       {children}

@@ -268,12 +268,19 @@ def loadHarnessTurnEntries (call : Json) : Prog Json := do
   | [.threw error _, _] | [_, .threw error _] => throw error
   | _ => Prog.unsupported "a read never finished"
 
+/-- `strictestSensitive` in `trace-content.ts`: the mark a run holds after `next`. A held
+`"hash-only"` is never lowered, and no mark (`undefined`, `false`) keeps what is held. -/
+def strictest (held next : Json) : Json :=
+  if held == toJson "hash-only" || !truthy next then held else next
+
 private def appendedEvent (self : Json) (dedupeKeys : Json) (producer : Json) (source : Json)
-    (index : Nat) (holds : Bool) (message : Json) : Prog (List Json × Bool) := do
+    (index : Nat) (holds : Json) (message : Json) : Prog (List Json × Json) := do
   let created ← Prog.effect "createStoredEventFromModelMessage"
     [message, field self "eventId", producer]
-  let holds := holds || truthy (field created "sensitive")
-  let event := if truthy created && holds then created.setObjVal! "sensitive" (toJson true)
+  let mark := if truthy created then field created "sensitive" else undef
+  let _ ← Prog.effect "this.markSensitive" [mark]
+  let holds := strictest holds mark
+  let event := if truthy created && truthy holds then created.setObjVal! "sensitive" holds
     else created
   let fromKeys := if isUndef dedupeKeys then undef else (items dedupeKeys).getD index undef
   let dedupeKey := if !isNullish fromKeys then fromKeys
@@ -313,8 +320,8 @@ def storedEvents (call : Json) : Prog Json := do
     if isUndef accountId then pure messages
     else Prog.effect "sealConversationMedia" [messages, accountId]
   let sources := items messages
-  let held := field self "holdsSensitiveContent"
-  let mut holds := truthy held
+  -- Each row's `this.markSensitive` changes the mark; `holds` follows it through `strictest`.
+  let mut holds := field self "holdsSensitiveContent"
   let mut rows : List Json := []
   let mut index := 0
   for message in items sealedMessages do
@@ -323,21 +330,11 @@ def storedEvents (call : Json) : Prog Json := do
     rows := rows ++ row
     holds := next
     index := index + 1
-  if holds && !truthy held then
-    Prog.setState "self.holdsSensitiveContent" (toJson true)
   return arr rows
 
 /-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
 private def objDefined (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
-
-/-- `COMPACTION_MARKER` in `compaction.ts`. -/
-private def compactionMarker : String := "<session-compaction-summary>"
-
-private def isCompactionSummary (message : Json) : Bool :=
-  match (field message "content").getStr? with
-  | .ok content => content.startsWith compactionMarker
-  | _ => false
 
 private def systemMessage (content : Json) : Json :=
   Json.mkObj [("role", toJson "system"), ("content", content)]
@@ -413,37 +410,28 @@ def loadRefreshedSystemPromptParts (call : Json) : Prog Json := do
     [field refreshed "messages", if isNullish ephemeral then arr [] else ephemeral]
   return spread (Json.mkObj [("systemContextSnapshot", refreshed)]) parts
 
-/-- `Session.noteSensitiveEntries` -/
+/-- `Session.noteSensitiveEntries`: each loaded row's mark goes through `markSensitive`. -/
 def noteSensitiveEntries (call : Json) : Prog Json := do
-  let marked := (items (Twin.callArg call 0)).any fun entry =>
-    field (field entry "event") "sensitive" == toJson true
-  if marked then
-    Prog.setChanged "self.holdsSensitiveContent" (thisField call "holdsSensitiveContent")
-      (toJson true)
+  for entry in items (Twin.callArg call 0) do
+    let _ ← Prog.effect "this.markSensitive" [field (field entry "event") "sensitive"]
   return undef
+
+/-- `Session.markSensitive`: the held mark becomes `strictestSensitive(held, mark)`. -/
+def markSensitive (call : Json) : Prog Json := do
+  let held := thisField call "holdsSensitiveContent"
+  let next ← Prog.effect "strictestSensitive" [held, Twin.callArg call 0]
+  Prog.setChanged "self.holdsSensitiveContent" held next
+  return undef
+
+/-- `strictestSensitive` in `trace-content.ts`. -/
+def strictestSensitive (call : Json) : Prog Json :=
+  pure (strictest (Twin.callArg call 0) (Twin.callArg call 1))
 
 /-- `Session.compactConversation` -/
 def compactConversation (call : Json) : Prog Json := do
-  let config := thisField call "agentConfig"
-  if truncated config then return ← Prog.unsupported "agentConfig is cut off in the recording"
+  let _ ← Prog.effect "this.flushPendingStoredEvents"
   let entries ← Prog.effect "this.loadConversationEntries"
-  let _ ← Prog.effect "this.noteSensitiveEntries" [entries]
-  let active ← Prog.effect "projectActiveConversationEntries" [entries]
-  let snapshot ← Prog.effect "createSystemContextSnapshot" [entries]
-  let identity ← Prog.effect "modelIdentityFromModelConfig" [config]
-  let messages ← Prog.effect "projectEntriesToMessages" [active, identity]
-  if (items messages).isEmpty then return Json.null
-  let pending ← Prog.effect "hasPendingToolApprovalResponse" [messages]
-  if truthy pending then return Json.null
-  let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [messages]
-  let summary ← Prog.effect "summarizeConversation"
-    [objDefined
-      [("accountId", thisField call "accountId"),
-       ("conversationKey", thisField call "conversationKey"),
-       ("priorSummaries", arr ((items (field snapshot "messages")).filter isCompactionSummary)),
-       ("messages", stripped),
-       ("agentConfig", config),
-       ("instructions", Twin.callArg call 0)]]
+  let summary ← Prog.effect "this.summarizeEntries" [entries, Twin.callArg call 0]
   if !truthy summary then return Json.null
   let _ ← Prog.effect "this.persistModelMessages" [arr [field summary "message"]]
   let _ ← Prog.effect "forgetMemoryIndexSnapshots" [thisField call "conversationKey"]
@@ -451,7 +439,7 @@ def compactConversation (call : Json) : Prog Json := do
     | .obj kvs => kvs.foldl (fun (acc : Json) key value =>
         if key == "message" then acc else acc.setObjVal! key value) (Json.mkObj [])
     | _ => Json.mkObj []
-  return cost.setObjVal! "messageCount" (toJson (items messages).length)
+  return cost
 
 /-- The callback `stepBoundary` hands to `writeFenced`. -/
 private def stepBoundaryWrite (call : Json) (options : Json) (generation : Json) (args : Json) :
@@ -553,10 +541,11 @@ private def observabilityAttributes (scope : Json) : Json :=
      ("stage", field scope "stage"), ("endpoint_id", field scope "endpointId"),
      ("agent_id", field scope "agentId"), ("conversation_key", field scope "conversationKey")]
 
-/-- `startRunRoot` -/
+/-- `startRunRoot`: the root span and its tracker, which seals through `seal` when one is passed. -/
 def startRunRoot (call : Json) : Prog Json := do
   let session := Twin.callArg call 0
   let parent := Twin.param call 3
+  let sealer := Twin.callArg call 4
   let tracer ← Prog.effect "getTracer"
   let scope ← Prog.effect "sessionObservabilityScope" [session]
   let span ← Prog.effect "tracer.startSpan"
@@ -583,7 +572,8 @@ def startRunRoot (call : Json) : Prog Json := do
             if isUndef v then field session "agentId" else v),
           ("conversationKey", Twin.field session "conversationKey" |> fun v =>
             if isUndef v then field session "conversationKey" else v)]),
-       ("publish", Json.mkObj [("$fn", toJson "publishSpan")])]]
+       ("publish", Json.mkObj [("$fn", toJson "publishSpan")])] |> fun identity =>
+        if isUndef sealer then identity else identity.setObjVal! "seal" sealer]
   return Json.mkObj
     [("span", span), ("traceId", traceId), ("spanId", spanId), ("otelContext", otelContext),
      ("spans", spans)]
@@ -661,24 +651,35 @@ def validateSkillBundle (call : Json) : Prog Json := do
       let metadata ← Prog.effect "parseSkillMarkdown" [toJson decoded]
       return Json.mkObj [("metadata", metadata), ("files", arr files)]
 
-/-- The `/compact` body inside `runWithObservabilityScope`. -/
-private def compactBody (session input kindValue root startedAt instructions : Json) :
+/-- The shared compaction body inside `runWithObservabilityScope`. -/
+private def compactBody (session input kindValue root startedAt instructions idle : Json) (aborted : Bool) :
     Prog Json := do
   let outcome : Option Json ←
-    match ← Prog.attempt "session.compactConversation" [instructions] with
+    match ← (if truthy idle then Prog.attempt "session.compactIdleConversation" [idle]
+             else Prog.attempt "session.compactConversation" [instructions]) with
     | .ok result =>
       pure (if truthy result then some (Json.mkObj [("result", result)]) else none)
     | .pending => Prog.unsupported "compaction never finished"
     | .threw error _ =>
-      if isUndef (field error "$error") then do
+      let body := field error "$error"
+      let spent := field (field body "fields") "spent"
+      if truthy idle && aborted &&
+          (field body "$class" != "CompactionError" || !truthy (field spent "modelCalls")) then
+        pure none
+      else if isUndef body then do
         let message ← Prog.effect "errorMessage" [error]
         pure (some (Json.mkObj [("error", Prog.errorJson "Error" (text message))]))
       else pure (some (Json.mkObj [("error", error)]))
   match outcome with
   | none => return toJson (0 : Nat)
   | some value =>
+    let extra := if truthy idle then Json.mkObj
+      [("compaction.trigger", toJson "idle"),
+       ("compaction.input_tokens", field idle "lastInputTokens"),
+       ("compaction.dropped", .bool (field (field value "result") "committed" != .bool true))]
+      else undef
     match ← Prog.attempt "recordCompactionTask"
-        [session, input, kindValue, root, startedAt, value] with
+        [session, input, kindValue, root, startedAt, value, extra] with
     | .threw error _ =>
       let _ ← Prog.effect "errorMessage" [error]
     | _ => pure ()
@@ -689,6 +690,11 @@ private def compactBody (session input kindValue root startedAt instructions : J
 /-- `runCompactCommand` -/
 def runCompactCommand (call : Json) : Prog Json := do
   let session := Twin.callArg call 0
+  let _ ← Prog.effect "cancelIdleCompaction" [prop session "conversationKey"]
+  Prog.effect "runCompactionTask" [session, Twin.callArg call 1, Twin.callArg call 2]
+
+def runCompactionTask (call : Json) : Prog Json := do
+  let session := Twin.callArg call 0
   let input := Twin.callArg call 1
   let startedAt ← Prog.effect "Date.now"
   let trigger := prop session "trigger"
@@ -697,7 +703,9 @@ def runCompactCommand (call : Json) : Prog Json := do
   let _ ← Prog.effect "sessionObservabilityScope" [session]
   let _ ← Prog.effect "session.secretValues"
   .input fun
-    | some ("arg0", _) => compactBody session input kind root startedAt (Twin.callArg call 2)
+    | some ("arg0", _) =>
+      compactBody session input kind root startedAt (Twin.callArg call 2) (Twin.callArg call 3)
+        (Twin.abortedRead call 0)
     | _ => Prog.unsupported "the scope did not enter its callback"
 
 private def isolatedSandboxReleaseSeconds : Nat := 24 * 60 * 60
@@ -811,6 +819,8 @@ def twins : List Spec.Twin :=
   , Twin.traced (stored "Session.buildSystemPromptParts") buildSystemPromptParts
   , Twin.traced (stored "Session.loadRefreshedSystemPromptParts") loadRefreshedSystemPromptParts
   , Twin.traced (stored "Session.noteSensitiveEntries") noteSensitiveEntries
+  , Twin.traced (stored "Session.markSensitive") markSensitive
+  , Twin.traced "apps/core/src/harness/trace-content.ts#strictestSensitive" strictestSensitive
   , Twin.traced (stored "Session.compactConversation") compactConversation
   , Twin.traced (stored "Session.stepBoundary") stepBoundary
   , Twin.traced (stored "ingestChannelAttachments") ingestChannelAttachments
@@ -819,6 +829,7 @@ def twins : List Spec.Twin :=
   , Twin.traced "apps/core/src/harness/harness.ts#startRunRoot" startRunRoot
   , Twin.traced "apps/core/src/shared/skills.ts#validateSkillBundle" validateSkillBundle
   , Twin.traced "apps/core/src/harness/harness.ts#runCompactCommand" runCompactCommand
+  , Twin.traced "apps/core/src/harness/harness.ts#runCompactionTask" runCompactionTask
   , Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#prepareHarnessTurn" prepareHarnessTurn
   ]
 

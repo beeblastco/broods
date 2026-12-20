@@ -10,6 +10,7 @@ import { OBSERVABILITY_TICKET_PREFIX } from "@broods/convex/model/observabilityT
 import {
   openStageSessionTicket,
   STAGE_SESSION_TICKET_PREFIX,
+  type TicketViewer,
 } from "@broods/convex/model/stageSessionTicket";
 import {
   openUserToken,
@@ -19,10 +20,11 @@ import {
 import { createHash, timingSafeEqual } from "node:crypto";
 import { decryptAccountBlob } from "./convex/account-keys.ts";
 import { hashAccountSecret, type AccountRecord } from "./domain/accounts.ts";
+import type { AgentRecord } from "./domain/agents.ts";
 import { optionalEnv, requireEnv } from "./env.ts";
 import { waitUntil } from "./in-flight.ts";
 import { openRunToken } from "./run-token.ts";
-import { getStorage } from "./storage.ts";
+import { getStorage, type AgentStageScope } from "./storage.ts";
 
 const KEY_LAST_USED_WRITE_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -31,7 +33,13 @@ const keyLastUsedWrites = new Map<string, number>();
 
 export type AuthContext =
   | { kind: "admin" }
-  | { kind: "account"; account: AccountRecord; viaServiceToken?: boolean }
+  | {
+      kind: "account";
+      account: AccountRecord;
+      viaServiceToken?: boolean;
+      // The WorkOS user an MCP OAuth sign-in proved; absent for an account key.
+      signedInUserId?: string;
+    }
   | {
       kind: "deployment";
       account: AccountRecord;
@@ -60,6 +68,7 @@ export interface StageTicketScope {
   projectId: string;
   stageId: string;
   sandboxWrite: boolean;
+  viewer?: TicketViewer;
   expiresAt: number;
 }
 
@@ -151,6 +160,91 @@ export async function resolveBearerAuth(
   }
 
   return null;
+}
+
+export interface DirectAuthAndAgentResult {
+  auth: AuthContext | null;
+  preloadedAgent?: AgentRecord | null;
+  preloadedDeployment?: AgentStageScope | null;
+}
+
+export async function resolveDirectAuthAndAgent(
+  headers: Record<string, string>,
+  agentId: string,
+): Promise<DirectAuthAndAgentResult | undefined> {
+  const lookups = getStorage().directLookups;
+  if (!lookups) return undefined;
+  const token = extractBearerToken(headers.authorization);
+  if (!token) return { auth: null };
+  const adminSecret = optionalEnv("ADMIN_ACCOUNT_SECRET");
+  if (
+    (adminSecret && timingSafeStringEqual(token, adminSecret)) ||
+    isServiceToken(headers, token)
+  ) {
+    return undefined;
+  }
+
+  if (token.startsWith(ACCOUNT_KEY_PREFIX)) {
+    const keyHash = hashAccountSecret(token);
+    const result = await lookups.accountAndAgent(keyHash, agentId);
+    if (!result) {
+      return { auth: await resolveScopedKeyAuth(keyHash) };
+    }
+    if (result.account.status !== "active") {
+      return { auth: null };
+    }
+
+    return {
+      auth: { kind: "account", account: result.account },
+      preloadedAgent: result.agent,
+    };
+  }
+
+  if (token.startsWith(RUNTIME_KEY_PREFIX)) {
+    const apiKeyHash = sha256Hex(token);
+    const result = await lookups.deploymentAndAgent(apiKeyHash, agentId);
+    if (!result || result.account.status !== "active") {
+      return { auth: null };
+    }
+    const userTokenHeader = headers[USER_TOKEN_HEADER];
+    let user: UserToken | undefined;
+    if (userTokenHeader !== undefined) {
+      const secret = result.userTokenSecret
+        ? (
+            await decryptAccountBlob(
+              result.accountId,
+              "agentDeployments:userTokenSecretCiphertext",
+              result.userTokenSecret,
+            )
+          ).value
+        : undefined;
+      const opened =
+        typeof secret === "string"
+          ? await openUserToken(userTokenHeader.trim(), secret)
+          : null;
+      if (!opened) return { auth: null };
+      user = opened;
+    }
+    const now = Date.now();
+    if (claimLastUsedWrite(keyLastUsedWrites, apiKeyHash, now)) {
+      waitUntil(getStorage().agentDeployments.touchLastUsed(apiKeyHash, now));
+    }
+
+    return {
+      auth: {
+        kind: "deployment",
+        account: result.account,
+        endpointId: result.endpointId,
+        projectSlug: result.projectSlug,
+        stageSlug: result.stageSlug,
+        ...(user ? { user: user } : {}),
+      },
+      preloadedAgent: result.agent,
+      preloadedDeployment: result.agentDeployment,
+    };
+  }
+
+  return undefined;
 }
 
 // Hashing both sides keeps the comparison constant-time regardless of length.
@@ -278,6 +372,7 @@ async function resolveStageSessionAuth(
       projectId: ticket.projectId,
       stageId: ticket.stageId,
       sandboxWrite: ticket.sandboxWrite === true,
+      ...(ticket.viewer ? { viewer: ticket.viewer } : {}),
       expiresAt: ticket.expiresAt,
     },
   };

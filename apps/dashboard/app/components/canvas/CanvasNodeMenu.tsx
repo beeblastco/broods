@@ -85,9 +85,7 @@ export function CanvasNodeMenu({
         <>
           <ContextMenuSeparator />
           <ContextMenuGroup>
-            <ContextMenuLabel variant="muted" className="text-xs">
-              Links
-            </ContextMenuLabel>
+            <ContextMenuLabel variant="muted">Links</ContextMenuLabel>
             <div className={SCROLLING_GROUP}>
               {links.map((link) =>
                 link.kind === "make-default" ? (
@@ -102,7 +100,7 @@ export function CanvasNodeMenu({
                         ? `Make default for ${link.agentLabel}`
                         : "Make default"}
                       {link.disabledReason && (
-                        <span className="text-2xs text-muted-foreground">
+                        <span className="text-xs text-muted-foreground">
                           {link.disabledReason}
                         </span>
                       )}
@@ -123,7 +121,7 @@ export function CanvasNodeMenu({
                     <LinkIcon otherType={link.otherType} />
                     <span className="min-w-0 truncate">{link.label}</span>
                     {!link.locked && (
-                      <span className="ml-auto text-xs text-muted-foreground">
+                      <span className="ml-auto text-sm text-muted-foreground">
                         {link.mount ? "Unmount" : "Unlink"}
                       </span>
                     )}
@@ -138,9 +136,7 @@ export function CanvasNodeMenu({
         <>
           <ContextMenuSeparator />
           <ContextMenuGroup>
-            <ContextMenuLabel variant="muted" className="text-xs">
-              Mounts on
-            </ContextMenuLabel>
+            <ContextMenuLabel variant="muted">Mounts on</ContextMenuLabel>
             <div className={SCROLLING_GROUP}>
               {mounts.map((target) => {
                 const row =
@@ -171,7 +167,7 @@ export function CanvasNodeMenu({
         <>
           <ContextMenuSeparator />
           <ContextMenuGroup>
-            <ContextMenuLabel variant="muted" className="text-xs">
+            <ContextMenuLabel variant="muted">
               Group · {groups[0].frameLabel}
             </ContextMenuLabel>
             {groups.map((action, index) => (

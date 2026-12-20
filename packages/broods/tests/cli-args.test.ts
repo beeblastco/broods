@@ -18,6 +18,13 @@ test("positionalArgs drops --stage and the name it carries", (): void => {
   expect(positionalArgs(args)).toEqual(["helper", "say hi"]);
 });
 
+test("positionalArgs drops --agent and the name it carries", (): void => {
+  expect(positionalArgs(["add", "--agent", "support", "builder"])).toEqual([
+    "add",
+    "builder",
+  ]);
+});
+
 test("positionalArgs keeps the token after an inline --stage=value", (): void => {
   expect(positionalArgs(["helper", "--stage=staging", "say hi"])).toEqual([
     "helper",

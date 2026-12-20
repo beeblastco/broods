@@ -31,7 +31,9 @@ import {
 import {
   extractBearerToken,
   resolveBearerAuth,
+  resolveDirectAuthAndAgent,
   type AuthContext,
+  type DirectAuthAndAgentResult,
 } from "../shared/auth.ts";
 import type {
   ChannelActions,
@@ -63,7 +65,10 @@ import {
   type RunOverrides,
 } from "../shared/domain/agent-config.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
-import type { PrincipalLink } from "../shared/domain/principal.ts";
+import {
+  channelPrincipalChain,
+  type PrincipalLink,
+} from "../shared/domain/principal.ts";
 import {
   channelActorRoles,
   channelRecordMatchesWorkspace,
@@ -157,7 +162,13 @@ import {
 } from "./ingress.ts";
 import { toLifecycleValue } from "./lifecycle.ts";
 import { workspaceDisk } from "./sandbox/byeol-mount.ts";
-import { channelPolicyIdentity, evaluateChannelInvoke } from "./policy.ts";
+import { RUN_TOOLS } from "@broods/convex/model/cronRules";
+import {
+  channelPolicyIdentity,
+  evaluateChannelInvoke,
+  isPolicyEnabled,
+  refusesInvocation,
+} from "./policy.ts";
 import type { ConversationIngressEvent, RunSchedule } from "./session.ts";
 import { WORKER_QUEUE_FULL } from "./worker-queue.ts";
 import {
@@ -249,6 +260,8 @@ export interface DirectInboundEvent {
   requestedMode: IngressMode;
   idempotencyKey: string;
   ownerGeneration?: number;
+  hasHistory?: boolean;
+  pendingResultCreated?: boolean;
   connectionId?: string;
   ephemeralSystem?: SystemModelMessage[];
   replyTarget?: {
@@ -430,6 +443,7 @@ interface HttpRoutingContext {
   }): Promise<IngressStatusRecord | null>;
   directApiEnabled: boolean;
   cacheAgentLists: boolean;
+  useCombinedDirectLookup: boolean;
   waitUntil(promise: Promise<unknown>): void;
 }
 
@@ -530,6 +544,10 @@ export function createIncomingEventRouter(
       ingressStatusByEventIdLoader: ingressStatusByEventIdLoader,
       directApiEnabled: directApiEnabled,
       cacheAgentLists: options.cacheAgentLists ?? false,
+      useCombinedDirectLookup:
+        !options.authResolver &&
+        !options.agentLoader &&
+        !options.deploymentLoader,
       waitUntil: waitUntil,
     });
 }
@@ -776,7 +794,37 @@ async function handleHttpRequest(
     if (readOnly) return jsonResponse(200, readOnly);
   }
 
-  const auth = await context.authResolver(request.headers);
+  let parsedBody: unknown;
+  let hasParsedBody = false;
+  let combinedDirect: DirectAuthAndAgentResult | undefined;
+  if (!socketScope && context.useCombinedDirectLookup && method === "POST") {
+    try {
+      parsedBody = JSON.parse(request.body);
+      hasParsedBody = true;
+      const bodyRecord = parseOr(configObject, parsedBody);
+      if (
+        bodyRecord &&
+        typeof bodyRecord.agentId === "string" &&
+        bodyRecord.agentId.trim().length > 0
+      ) {
+        const agentId = normalizeDirectIdentifier(
+          "agentId",
+          bodyRecord.agentId,
+        );
+        combinedDirect = await resolveDirectAuthAndAgent(
+          request.headers,
+          agentId,
+        );
+      }
+    } catch {
+      // Invalid JSON or agentId falls through so auth errors precede 400 validation errors.
+    }
+  }
+
+  const auth =
+    combinedDirect !== undefined
+      ? combinedDirect.auth
+      : await context.authResolver(request.headers);
 
   // Observability takes only a member's stage ticket: the embeddable key sits in frontends,
   // and logs carry every user's chats and tool payloads.
@@ -840,10 +888,26 @@ async function handleHttpRequest(
         context,
         deployment,
         auth.kind === "role" ? auth.role : undefined,
+        hasParsedBody
+          ? {
+              parsedBody: parsedBody,
+              preloadedAgent: combinedDirect?.preloadedAgent,
+              preloadedDeployment: combinedDirect?.preloadedDeployment,
+            }
+          : undefined,
       )),
       principalChain: [
         ...(deployment?.user
           ? [{ kind: "user", id: deployment.user.userId } as const]
+          : []),
+        ...(auth.kind === "account" && auth.signedInUserId
+          ? [
+              {
+                kind: "user",
+                id: auth.signedInUserId,
+                channel: "mcp",
+              } as const,
+            ]
           : []),
         { kind: "api", keyKind: auth.kind } as const,
       ],
@@ -1201,6 +1265,7 @@ async function refuseChannelInvoke(
   identity: ChannelIdentity | undefined,
 ): Promise<string | null> {
   const decision = await evaluateChannelInvoke(agentConfig, {
+    trigger: "channel",
     accountId: account.accountId,
     agentId: agentId,
     channel: channelName,
@@ -1811,6 +1876,7 @@ async function processChannelMessage(
       const hooks = await createAgentHookDispatcher(
         event.accountId,
         event.agentConfig,
+        channelPrincipalChain(event.identity, event.channelName),
       );
       const mutation = await hooks.runMutation("channel.message.received", {
         channel: event.channelName,
@@ -2209,15 +2275,24 @@ async function parseDirectPayload(
   context: Pick<HttpRoutingContext, "agentLoader" | "deploymentLoader">,
   deploymentAuth?: Extract<AuthContext, { kind: "deployment" }>,
   role?: RolePrincipal,
+  preloaded?: {
+    parsedBody?: unknown;
+    preloadedAgent?: AgentRecord | null;
+    preloadedDeployment?: AgentDeploymentScope | null;
+  },
 ): Promise<DirectInboundEvent> {
   let parsed: unknown;
 
-  try {
-    parsed = JSON.parse(bodyText);
-  } catch (err) {
-    throw new Error(
-      `Invalid request JSON: ${err instanceof Error ? err.message : String(err)}`,
-    );
+  if (preloaded && "parsedBody" in preloaded) {
+    parsed = preloaded.parsedBody;
+  } else {
+    try {
+      parsed = JSON.parse(bodyText);
+    } catch (err) {
+      throw new Error(
+        `Invalid request JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   const record = parseOr(configObject, parsed);
@@ -2242,9 +2317,13 @@ async function parseDirectPayload(
   }
   const agentId = normalizeDirectIdentifier("agentId", record.agentId);
   const [agent, deployment, roleRuns] = await Promise.all([
-    context.agentLoader(account.accountId, agentId),
+    preloaded?.preloadedAgent !== undefined
+      ? Promise.resolve(preloaded.preloadedAgent)
+      : context.agentLoader(account.accountId, agentId),
     deploymentAuth
-      ? context.deploymentLoader(account.accountId, agentId)
+      ? preloaded?.preloadedDeployment !== undefined
+        ? Promise.resolve(preloaded.preloadedDeployment)
+        : context.deploymentLoader(account.accountId, agentId)
       : Promise.resolve(null),
     role ? roleMayRun(role, agentId, ["runs:write"]) : Promise.resolve(true),
   ]);
@@ -2293,6 +2372,46 @@ async function parseDirectPayload(
     overrides,
     events,
   );
+  const runtimeConfig = toRuntimeAgentConfig(agent.config);
+  const scope =
+    deployment ??
+    (isPolicyEnabled(runtimeConfig)
+      ? await context.deploymentLoader(account.accountId, agent.agentId)
+      : null);
+  const decision = await evaluateChannelInvoke(runtimeConfig, {
+    accountId: account.accountId,
+    agentId: agent.agentId,
+    project: scope?.projectSlug,
+    stage: scope?.stageSlug,
+    endpointId: scope?.endpointId,
+    trigger: "direct",
+    delivery: "direct",
+    conversationKey: conversation.conversationKey,
+    override: {
+      model: overrides?.model,
+      tools: overrides?.tools,
+      hasModel: !!overrides?.model,
+      hasTools: !!overrides?.tools,
+      hasSystem:
+        !!overrides?.system ||
+        events.some((event): boolean => event.role === "system"),
+    },
+  });
+  if (
+    refusesInvocation(
+      decision,
+      !!(
+        overrides?.model?.provider ||
+        overrides?.model?.modelId ||
+        overrides?.tools
+      ),
+    )
+  ) {
+    throw new DirectForbiddenError(
+      "Invocation was refused by an agent policy",
+      { code: "invocation_denied" },
+    );
+  }
   assertOneDirectPayloadShape(continuation, {
     eventCount: events.length,
     answerCount: answers.length,
@@ -2319,11 +2438,8 @@ async function parseDirectPayload(
   return {
     accountId: account.accountId,
     agentId: agent.agentId,
-    agentConfig: applyRunOverrides(
-      toRuntimeAgentConfig(agent.config),
-      overrides,
-    ),
-    configRef: { model: overrides?.model },
+    agentConfig: applyRunOverrides(runtimeConfig, overrides),
+    configRef: { model: overrides?.model, tools: overrides?.tools },
     eventId: scopedDirectEventId(account.accountId, agent.agentId, rawEventId),
     publicEventId: rawEventId,
     runId: createRunId(),
@@ -2433,9 +2549,9 @@ function assertOneDirectPayloadShape(
       "Request body cannot combine continue with events or answers",
     );
   }
-  if (continuation && hasOverrides) {
+  if ((continuation || answerCount > 0) && hasOverrides) {
     throw new Error(
-      "Request body cannot combine continue with system or model overrides",
+      "Request body cannot combine continue or answers with system, model or tool overrides",
     );
   }
   if (!continuation && eventCount === 0 && answerCount === 0) {
@@ -2561,7 +2677,7 @@ function assertRunOverridesAllowed(
     (overrides !== undefined || events.some((event) => event.role === "system"))
   ) {
     throw new DirectForbiddenError(
-      `Agent ${agent.agentId} does not accept system messages or model overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.`,
+      `Agent ${agent.agentId} does not accept system messages, model or tool overrides from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.`,
       { code: "run_overrides_disabled", param: "allowRunOverrides" },
     );
   }
@@ -2620,6 +2736,8 @@ export function parseRunOverrides(
   }
   const overrides: RunOverrides = {};
 
+  if (record.tools !== undefined)
+    overrides.tools = RUN_TOOLS.parse(record.tools);
   if (record.system !== undefined) {
     overrides.system = parseSystemOverride(record.system);
   }

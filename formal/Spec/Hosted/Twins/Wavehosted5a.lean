@@ -339,9 +339,22 @@ private def handleMcpServiceRpc (call : Json) : Prog Json := do
         pure (Sum.inl (← refuse 404 "MCP server not found"))
       else
         let agents ← Prog.effect "connectedAgents" [accountId, record]
-        let base ← Prog.effect "agentConnection" [record, agents]
-        let sandbox ← Prog.effect "explorerSandboxTarget" [accountId, record, agents]
-        pure (Sum.inr (if undef sandbox then base else set base "sandbox" sandbox))
+        let auth := field (field record "headers") "Authorization"
+        if (items agents).isEmpty && field record "transport" == toJson "http" &&
+            truthy (field record "url") && (str auth).startsWith "Bearer ${" then
+          let _ ← Prog.effect "getStorage"
+          let token ← Prog.effect "getStorage().mcp.loadExplorerToken"
+            [accountId, field record "serverId", field record "url", auth]
+          if !truthy token then
+            pure (Sum.inl (← refuse 400 "Check the server URL and stage token."))
+          else
+            let base ← Prog.effect "mcpConnection"
+              [record, obj [("Authorization", toJson ("Bearer " ++ str token))]]
+            pure (Sum.inr (set base "uncached" (toJson true)))
+        else
+          let base ← Prog.effect "agentConnection" [record, agents]
+          let sandbox ← Prog.effect "explorerSandboxTarget" [accountId, record, agents]
+          pure (Sum.inr (if undef sandbox then base else set base "sandbox" sandbox))
     else do
       let probe ← Prog.effect "parseProbe" [field body "probe"]
       if isStr probe then

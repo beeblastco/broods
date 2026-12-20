@@ -5,7 +5,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -17,6 +16,8 @@ import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SecretInput } from "@/app/components/SecretInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { DocsLink } from "@/app/components/DocsLink";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -189,19 +190,20 @@ export function WebhooksPanel({
   }
 
   if (agents === undefined && stageId) {
-    return <p className="text-xs text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-sm font-semibold">Webhooks</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Outbound events delivered to your services. Webhooks defined in the
-          SDK read their URL and secret from environment variables.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Webhooks"
+        description={
+          <DocsLink href="https://docs.broods.app/guides/webhooks">
+            Docs
+          </DocsLink>
+        }
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -284,7 +286,7 @@ export function WebhooksPanel({
                       )
                     }
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
+                      "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-sm font-medium transition-colors",
                       canWrite ? "cursor-pointer" : "cursor-not-allowed",
                       webhook.enabled
                         ? "bg-success/15 text-success hover:bg-success/25"
@@ -354,18 +356,16 @@ export function WebhooksPanel({
                   ? "No webhooks configured."
                   : "No webhooks match the search."
               }
+              detail={
+                rows.length === 0 && "Send an agent's events to a URL you run."
+              }
             />
           )
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={rows.length}
-          noun={["webhook", "webhooks"]}
-        />
       </div>
       {/* The pill flips optimistically and snaps back on rejection; this says why. */}
       {toggleError && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {toggleError}
         </p>
       )}
@@ -454,7 +454,7 @@ function AddWebhookDialog({
             <Label
               htmlFor={`${fieldId}-agent`}
               variant="muted"
-              className="text-xs"
+              className="text-sm"
             >
               Agent
             </Label>
@@ -494,12 +494,9 @@ function AddWebhookDialog({
             <Label
               htmlFor={`${fieldId}-url`}
               variant="muted"
-              className="text-xs"
+              className="text-sm"
             >
-              Webhook URL{" "}
-              <span aria-hidden="true" className="text-destructive">
-                *
-              </span>
+              Webhook URL
             </Label>
             <Input
               id={`${fieldId}-url`}
@@ -514,12 +511,9 @@ function AddWebhookDialog({
             <Label
               htmlFor={`${fieldId}-secret`}
               variant="muted"
-              className="text-xs"
+              className="text-sm"
             >
-              Signing secret{" "}
-              <span aria-hidden="true" className="text-destructive">
-                *
-              </span>
+              Signing secret
             </Label>
             <SecretInput
               id={`${fieldId}-secret`}
@@ -535,7 +529,7 @@ function AddWebhookDialog({
             <Label
               htmlFor={`${fieldId}-events`}
               variant="muted"
-              className="text-xs"
+              className="text-sm"
             >
               Events
             </Label>
@@ -547,7 +541,7 @@ function AddWebhookDialog({
             />
           </div>
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}

@@ -310,9 +310,9 @@ async function readStatus(
 }
 
 /**
- * Starts a round trip through GitHub and answers the page to open. Without
- * `createRepo` it installs the App on another account (org admins only);
- * with it, the user signs in so Broods can create the repo as them.
+ * Starts a round trip through GitHub and answers the page to open: the user signs in. Without
+ * `createRepo` (org admins only), `finish` keeps the accounts that already have the App, or sends
+ * the user on to install it; with it, Broods creates the repo as them.
  */
 export const begin = mutation({
   args: {
@@ -327,33 +327,42 @@ export const begin = mutation({
       throw new Error("User not found or not authenticated");
     }
 
-    return await startSignIn(ctx, user.id, createRepo, returnTo);
+    return await startSignIn(ctx, user.id, {
+      createRepo: createRepo,
+      returnTo: returnTo,
+    });
   },
 });
 
 /**
- * `begin` without a new repo, for a `broods login` token in its org: installs the App on another
- * account.
+ * `begin` without a new repo, in a given org: for a `broods login` token, and for `finish` to go
+ * on to the App's install page (`install`) when signing in found no new account.
  */
 export const beginFor = internalMutation({
-  args: { authId: v.string(), orgId: v.id("orgs") },
+  args: {
+    authId: v.string(),
+    orgId: v.id("orgs"),
+    returnTo: githubSignInsFields.returnTo,
+    install: githubSignInsFields.install,
+  },
   returns: v.object({ url: v.string() }),
-  handler: async (ctx, { authId, orgId }): Promise<{ url: string }> =>
-    await startSignIn(ctx, authId, undefined, undefined, orgId),
+  handler: async (ctx, { authId, ...request }): Promise<{ url: string }> =>
+    await startSignIn(ctx, authId, request),
 });
 
 // Records the round trip's state and answers GitHub's page for it.
 async function startSignIn(
   ctx: MutationCtx,
   authId: string,
-  createRepo: Doc<"githubSignIns">["createRepo"],
-  returnTo: string | undefined,
-  orgIdForConnect?: Id<"orgs">,
+  request: Pick<Doc<"githubSignIns">, "createRepo" | "returnTo" | "install"> & {
+    orgId?: Id<"orgs">;
+  },
 ): Promise<{ url: string }> {
+  const { createRepo, install } = request;
   const app = requireGitHubApp();
   const orgId = createRepo
     ? (await requireLinkAccess(ctx, authId, createRepo.projectId)).orgId
-    : await requireOrgAdmin(ctx, authId, orgIdForConnect);
+    : await requireOrgAdmin(ctx, authId, request.orgId);
   if (createRepo && !/^[A-Za-z0-9._-]{1,100}$/.test(createRepo.name)) {
     throw new ClientError("Repo names use letters, digits, '.', '-' and '_'.");
   }
@@ -369,12 +378,13 @@ async function startSignIn(
     authId: authId,
     orgId: orgId,
     createRepo: createRepo,
-    returnTo: localPath(returnTo),
+    returnTo: localPath(request.returnTo),
+    install: install,
     expiresAt: now + SIGN_IN_TTL_MS,
   });
 
   return {
-    url: createRepo ? authorizeUrl(app, state) : installUrl(app, state),
+    url: install ? installUrl(app, state) : authorizeUrl(app, state),
   };
 }
 
@@ -392,11 +402,16 @@ export const finish = action({
   returns: v.object({
     projectId: v.optional(v.id("projects")),
     returnTo: v.optional(v.string()),
+    installUrl: v.optional(v.string()),
   }),
   handler: async (
     ctx,
     args,
-  ): Promise<{ projectId?: Id<"projects">; returnTo?: string }> => {
+  ): Promise<{
+    projectId?: Id<"projects">;
+    returnTo?: string;
+    installUrl?: string;
+  }> => {
     // Check authenticated user
     const user = await authKit.getAuthUser(ctx);
     if (!user) {
@@ -422,10 +437,21 @@ export const finish = action({
       ) {
         throw new ClientError("You are not an admin of that GitHub account.");
       }
-      await ctx.runMutation(internal.github.storeInstallations, {
+      const added = await ctx.runMutation(internal.github.storeInstallations, {
         orgId: signIn.orgId,
         installations: installations,
       });
+      // A sign-in that found no new account goes on to install the App; an install never loops.
+      if (added === 0 && !signIn.install) {
+        const { url } = await ctx.runMutation(internal.github.beginFor, {
+          authId: user.id,
+          orgId: signIn.orgId,
+          returnTo: signIn.returnTo,
+          install: true,
+        });
+
+        return { installUrl: url };
+      }
 
       return { returnTo: signIn.returnTo };
     }
@@ -723,7 +749,7 @@ export const unlinkFor = internalMutation({
  * `broods github` with a `broods login` token, in the org the token acts in:
  * the project's link and the org's accounts (`GET`), the repos it may link
  * (`GET /repos`), a link (`POST /link`), an unlink (`DELETE /link`), and the
- * App's install page (`POST /connect`). `?project=` names the project.
+ * GitHub sign-in that connects accounts (`POST /connect`). `?project=` names the project.
  */
 export const cli = httpAction(async (ctx, request): Promise<Response> => {
   try {
@@ -957,12 +983,13 @@ export const takeSignIn = internalMutation({
     orgId: githubSignInsFields.orgId,
     returnTo: githubSignInsFields.returnTo,
     createRepo: githubSignInsFields.createRepo,
+    install: githubSignInsFields.install,
   }),
   handler: async (
     ctx,
     { state, authId },
   ): Promise<
-    Pick<Doc<"githubSignIns">, "orgId" | "createRepo" | "returnTo">
+    Pick<Doc<"githubSignIns">, "orgId" | "createRepo" | "returnTo" | "install">
   > => {
     const row = await ctx.db
       .query("githubSignIns")
@@ -977,17 +1004,19 @@ export const takeSignIn = internalMutation({
       orgId: row.orgId,
       createRepo: row.createRepo,
       returnTo: row.returnTo,
+      install: row.install,
     };
   },
 });
 
-/** Upserts the installations a signed-in GitHub user administers for the org. */
+/** Upserts the accounts a signed-in GitHub user administers; the new count, null with no org. */
 export const storeInstallations = internalMutation({
   args: { orgId: v.id("orgs"), installations: v.array(installationValidator) },
-  returns: v.null(),
-  handler: async (ctx, { orgId, installations }): Promise<null> => {
+  returns: v.union(v.number(), v.null()),
+  handler: async (ctx, { orgId, installations }): Promise<number | null> => {
     // The org may have been deleted while the user was on GitHub.
     if (!(await ctx.db.get(orgId))) return null;
+    let added = 0;
     const existing = await ctx.db
       .query("githubInstallations")
       .withIndex("by_orgId", (q) => q.eq("orgId", orgId))
@@ -1001,11 +1030,15 @@ export const storeInstallations = internalMutation({
         orgId: orgId,
         updatedAt: Date.now(),
       };
-      if (row) await ctx.db.patch(row._id, fields);
-      else await ctx.db.insert("githubInstallations", fields);
+      if (row) {
+        await ctx.db.patch(row._id, fields);
+      } else {
+        await ctx.db.insert("githubInstallations", fields);
+        added += 1;
+      }
     }
 
-    return null;
+    return added;
   },
 });
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { RevealValue } from "@/app/components/RevealValue";
 import { Private } from "@/app/components/Private";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
 import {
@@ -66,16 +67,16 @@ const DOC_LINKS: ReadonlyArray<{
   icon: LucideIcon;
   label: string;
 }> = [
-  { href: "https://docs.broods.app/", icon: FileText, label: "Documents" },
+  { href: "https://docs.broods.app/", icon: FileText, label: "Docs" },
   {
     href: "https://docs.broods.app/terms",
     icon: ScrollText,
-    label: "Terms of Service",
+    label: "Terms of service",
   },
   {
     href: "https://docs.broods.app/privacy",
     icon: Shield,
-    label: "Privacy Policy",
+    label: "Privacy policy",
   },
   {
     href: "https://docs.broods.app/support",
@@ -90,10 +91,12 @@ export function UserMenu(): React.JSX.Element | null {
   const { theme, resolvedTheme, setTheme } = useTheme();
   const router = useRouter();
   const params = useParams<{ projectId?: string }>();
+  const signedIn = useSignedIn();
   const activeOrg = useQuery(
     api.dashboardReads.activeOrg,
-    useSignedIn() ? {} : "skip",
+    signedIn ? {} : "skip",
   );
+  const currentUser = useQuery(api.user.getCurrent, signedIn ? {} : "skip");
   const warmAccountRoutes = useCallback(
     (open: boolean) => {
       if (!open) return;
@@ -110,8 +113,13 @@ export function UserMenu(): React.JSX.Element | null {
 
   const firstName = user?.firstName ?? "";
   const lastName = user?.lastName ?? "";
-  const name = (`${firstName} ${lastName}`.trim() || user?.email) ?? "User";
+  // Blank until the saved name loads, so the WorkOS name never swaps under the reader.
+  const displayName =
+    currentUser === undefined
+      ? ""
+      : currentUser?.name || `${firstName} ${lastName}`.trim() || "User";
   const email = user?.email ?? null;
+  const name = displayName === email ? "User" : displayName;
   const picture = user?.profilePictureUrl ?? null;
   const initials = name
     .split(" ")
@@ -137,13 +145,13 @@ export function UserMenu(): React.JSX.Element | null {
           >
             <Avatar data-private="">
               {picture && <AvatarImage src={picture} alt={name} />}
-              <AvatarFallback>{isLoading ? "..." : initials}</AvatarFallback>
+              <AvatarFallback>{isLoading ? "…" : initials}</AvatarFallback>
             </Avatar>
             <div className="grid flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium" data-private="">
                 {name}
               </span>
-              <span className="truncate text-xs text-muted-foreground">
+              <span className="truncate text-sm text-muted-foreground">
                 {PLAN_CONFIGS[plan].label} plan
               </span>
             </div>
@@ -162,8 +170,12 @@ export function UserMenu(): React.JSX.Element | null {
                     <Private>{name}</Private>
                   </p>
                   {email && (
-                    <p className="text-xs leading-none text-muted-foreground">
-                      <Private>{email}</Private>
+                    <p className="text-sm leading-none text-muted-foreground">
+                      <RevealValue
+                        key={email}
+                        label="email"
+                        load={async (): Promise<string> => email}
+                      />
                     </p>
                   )}
                 </div>

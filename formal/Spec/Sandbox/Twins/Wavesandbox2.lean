@@ -173,6 +173,9 @@ private def callTool (call : Json) : Prog Json := do
 
 private def offersTargetChoice (call : Json) : Prog Json := do
   let context := Twin.callArg call 1
+  if Twin.callArg call 0 == toJson "computer" then
+    let machines ← Prog.effect "machineSandboxes" [field context "sandboxes"]
+    return toJson (decide ((items machines).length > 1))
   if (items (field context "workspaces")).length > 1 then return toJson true
   if Twin.callArg call 0 != toJson "bash" then return toJson false
   let choices ← Prog.effect "sandboxParamChoices" [context]
@@ -1083,11 +1086,13 @@ private def sandboxStandIn (call : Json) : Prog Json := do
   let tool := str (field context "toolName")
   let standIn ← Prog.effect "standInFor" [Twin.callArg call 0, context]
   if !truthy standIn then
-    return ← Prog.throwError "Error" s!"config.tools.{tool} ({id}) runs in the caller's code, and Broods has no sandbox tool for it. Supported: Anthropic bash and text editor, OpenAI shell, local shell, apply patch and custom tools. Connect an MCP server for anything else."
+    return ← Prog.throwError "Error" s!"config.tools.{tool} ({id}) runs in the caller's code, and Broods has no sandbox tool for it. Supported: Anthropic bash, computer and text editor, OpenAI computer, shell, local shell, apply patch and custom tools. Connect an MCP server for anything else."
   for name in (items (field standIn "runsAs")).map str do
     if !truthy (field (field context "sandboxTools") name) then
       return ← Prog.throwError "Error" (s!"config.tools.{tool} ({id}) runs as {name}, which needs " ++
-        if name == "bash" then "a sandbox in config.sandboxes" else "a writable workspace in config.workspaces")
+        if name == "bash" then "a sandbox in config.sandboxes"
+        else if name == "computer" then "a machine sandbox in config.sandboxes"
+        else "a writable workspace in config.workspaces")
     if truthy (← Prog.effect "offersTargetChoice" [toJson name, field context "fileContext"]) then
       return ← Prog.throwError "Error" s!"config.tools.{tool} ({id}) has no input to pick a workspace or sandbox, and this agent has more than one for {name}. Keep one, or use the Broods tools."
   return standIn
@@ -1162,6 +1167,9 @@ private def standInFor (call : Json) : Prog Json := do
   let context := Twin.callArg call 1
   if id == "anthropic.bash_20241022" || id == "anthropic.bash_20250124" then
     return ← Prog.effect "anthropicBash" [context]
+  if (items (field (Twin.moduleValue call "ANTHROPIC_COMPUTER_IDS") "$set")).contains (toJson id) then
+    return ← Prog.effect "anthropicComputer" [context]
+  if id == "openai.computer" then return ← Prog.effect "openaiComputer" [context]
   if id.startsWith "anthropic.text_editor_" then return ← Prog.effect "textEditor" [context]
   if id == "openai.apply_patch" then return ← Prog.effect "applyPatch" [context]
   if id == "openai.custom" then return ← Prog.effect "customTool" [context]

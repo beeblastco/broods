@@ -94,6 +94,7 @@ import {
   type AgentMessageResult,
   type MessageChild,
 } from "./tools/utils.ts";
+import type { SensitiveContent } from "./trace-content.ts";
 
 const PERSISTENT_SUBAGENT_KEY_PREFIX = "subagent-persistent-";
 const PERSISTENT_SUBAGENT_KEY =
@@ -162,7 +163,7 @@ interface SubagentCompletion {
   question?: string;
   exchangeId?: string;
   // The child held a sensitive tool's content, so its answer may quote it.
-  sensitive?: true;
+  sensitive?: SensitiveContent;
   // What the parent actually sees, after subagent.visibility + an onSubagentFinish
   // hook. Undefined => render the raw response.
   visibleResult?: JSONValue;
@@ -328,6 +329,15 @@ export class SubagentCoordinator {
     return this.launch(resolvedTasks);
   };
 
+  get hasQueuedResults(): boolean {
+    return this.outbox.some(this.deliverable);
+  }
+
+  private readonly deliverable = ({
+    completion,
+  }: QueuedParentMessage): boolean =>
+    completion.status !== "running" || this.detached.has(completion.taskId);
+
   get pendingCount(): number {
     return this.pending.size;
   }
@@ -390,13 +400,7 @@ export class SubagentCoordinator {
     // A running notice is stale once its child has finished: that child
     // resumed the parent with its result itself, even while the detach that
     // queued the notice was still writing.
-    const queued = this.outbox
-      .splice(0)
-      .filter(
-        ({ completion }): boolean =>
-          completion.status !== "running" ||
-          this.detached.has(completion.taskId),
-      );
+    const queued = this.outbox.splice(0).filter(this.deliverable);
     const messages = queued.map(({ message }): IngressUserMessage => message);
     if (messages.length === 0) return messages;
     // A large write takes several appends: a failure puts back only what none saved. An
@@ -1224,6 +1228,7 @@ export class SubagentCoordinator {
       stageSlug: this.parentSession.stageSlug,
       ownerGeneration: admitted?.ownerGeneration,
       trigger: this.parentSession.trigger,
+      schedule: this.parentSession.schedule,
       persist: task.persistent,
       policyDelivery: this.parentSession.policyDelivery,
       userConversationKey: this.parentSession.userConversationKey,
@@ -1328,6 +1333,9 @@ export class SubagentCoordinator {
 
       return await this.completeRun(childSession, task, finish);
     } catch (error) {
+      // The failure's message reaches the parent and may quote what a sensitive tool returned.
+      const sensitive = childSession.holdsSensitiveContent;
+      if (sensitive) this.parentSession.markSensitive(sensitive);
       await this.recordOutcome(childSession, task, {
         status: "failed",
         error: toErrorMessage(error),
@@ -1353,7 +1361,7 @@ export class SubagentCoordinator {
   ): Promise<SubagentCompletion> {
     // Its answer may quote what a sensitive tool returned.
     const sensitive = childSession.holdsSensitiveContent;
-    if (sensitive) this.parentSession.holdsSensitiveContent = true;
+    if (sensitive) this.parentSession.markSensitive(sensitive);
     if (finish.status === "awaiting_input") {
       // History pruning drops older tool calls, so without this line the resumed child no longer
       // sees that it asked. Losing it risks a repeated question, never the question itself.
@@ -1388,7 +1396,7 @@ export class SubagentCoordinator {
 
     return {
       ...taskMetadata(task),
-      ...(sensitive ? { sensitive: true } : {}),
+      ...(sensitive ? { sensitive: sensitive } : {}),
       ...(finish.status === "completed"
         ? finish
         : {
@@ -1406,10 +1414,12 @@ export class SubagentCoordinator {
   ): Promise<void> {
     if (this.recorded.has(task.eventId)) return;
     const { status, ...settlement } = outcomeSettlement(outcome);
+    const sensitive = childSession.holdsSensitiveContent;
+    const stored = sensitive ? { ...outcome, sensitive: sensitive } : outcome;
     const settled = await childSession
       .settleIngress(status, {
         ...settlement,
-        asyncResult: { eventIds: [task.eventId], outcome: outcome },
+        asyncResult: { eventIds: [task.eventId], outcome: stored },
       })
       .catch((error: unknown): boolean => {
         logError("Failed to settle subagent ingress", {
@@ -1427,7 +1437,7 @@ export class SubagentCoordinator {
     if (!settled) {
       await recordAsyncAgentResult(
         task.eventId,
-        outcome,
+        stored,
         toolResultIds.length > 0 ? { toolResultIds: toolResultIds } : {},
       );
     }
@@ -1552,6 +1562,15 @@ export class SubagentCoordinator {
       this.pending.has(completion.taskId) ||
       this.detached.has(completion.taskId);
 
+    // The parent took the child's mark before a failure reached here, so it covers the error.
+    const failedMark =
+      completion.status === "failed"
+        ? (completion.sensitive ?? this.parentSession.holdsSensitiveContent)
+        : false;
+    const finished = failedMark
+      ? { ...completion, sensitive: failedMark }
+      : completion;
+
     if (
       completion.status === "failed" &&
       !this.recorded.has(completion.eventId)
@@ -1559,6 +1578,7 @@ export class SubagentCoordinator {
       await recordAsyncAgentResult(completion.eventId, {
         status: "failed",
         error: completion.error ?? "Subagent task failed",
+        ...(failedMark ? { sensitive: failedMark } : {}),
       }).catch((error) => {
         logError("Failed to mark subagent task failed", {
           taskId: completion.taskId,
@@ -1572,7 +1592,7 @@ export class SubagentCoordinator {
     }
 
     const visible = await parentVisibleCompletion(
-      completion,
+      finished,
       this.parentAgentConfig,
       this.getHooks(),
     );
@@ -1647,6 +1667,7 @@ export class SubagentCoordinator {
       this.hooksPromise = createAgentHookDispatcher(
         this.parentSession.accountId,
         this.parentAgentConfig,
+        this.parentSession.principal?.chain,
       );
     }
 
@@ -1670,7 +1691,9 @@ export class SubagentCoordinator {
     await this.resumeParent(
       this.parentSession,
       taskId,
-      completion.sensitive ? { ...message, sensitive: true } : message,
+      completion.sensitive
+        ? { ...message, sensitive: completion.sensitive }
+        : message,
       completion.eventId,
     ).catch((error: unknown): void => {
       logError("Failed to resume the parent with a late subagent message", {
@@ -1956,7 +1979,7 @@ async function resumeLostSubagentResult(
         delivery: task.parentDelivery,
       },
       taskId,
-      message,
+      row.sensitive ? { ...message, sensitive: row.sensitive } : message,
       row.eventId,
       target,
     );

@@ -250,7 +250,7 @@ function Surfaces(): React.JSX.Element {
             <button
               type="button"
               data-drop-canvas
-              className="cursor-pointer rounded-md border border-border px-2 py-1 text-xs"
+              className="cursor-pointer rounded-md border border-border px-2 py-1 text-sm"
               onClick={() => setLiveCanvas(false)}
             >
               Unmount canvas bindings
@@ -270,11 +270,11 @@ function Surfaces(): React.JSX.Element {
             />
           </section>
 
-          <p data-warmed className="font-mono text-2xs text-muted-foreground">
+          <p data-warmed className="font-mono text-xs text-muted-foreground">
             {warmed}
           </p>
 
-          <ol data-ran className="font-mono text-2xs text-muted-foreground">
+          <ol data-ran className="font-mono text-xs text-muted-foreground">
             {ran.map(({ id, entry }) => (
               <li key={id} data-ran-entry>
                 {entry}

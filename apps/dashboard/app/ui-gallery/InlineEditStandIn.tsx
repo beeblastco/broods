@@ -11,7 +11,8 @@ import {
 } from "@/app/components/canvas/CanvasFramesContext";
 import { CanvasNodeMenu } from "@/app/components/canvas/CanvasNodeMenu";
 import { InfraAnalysisProvider } from "@/app/components/canvas/InfraAnalysisContext";
-import { ProjectCard } from "@/app/components/ProjectCard";
+import { DataTable, DataTableBody } from "@/app/components/DataTable";
+import { ProjectRow } from "@/app/components/ProjectRow";
 import { Button } from "@/app/components/ui/button";
 import {
   ContextMenu,
@@ -50,6 +51,19 @@ const CARD_NODES: Node[] = [
   },
 ];
 
+const NO_STAGES: readonly never[] = [];
+
+const HOUR_MS = 60 * 60 * 1000;
+
+// Counted from `runsSince` 0: a quiet night, a busy day, one hour with failures.
+const ALPHA_RUNS = [9, 10, 11, 12, 13, 14, 15, 16, 20, 23].map(
+  (hour, index) => ({
+    start: hour * HOUR_MS,
+    completed: 2 + ((index * 5) % 9),
+    failed: hour === 14 ? 2 : 0,
+  }),
+);
+
 const CARD_ANALYSIS = analyzeCanvasInfra(CARD_NODES, []);
 
 export function InlineEditStandIn(): React.JSX.Element {
@@ -76,32 +90,33 @@ export function InlineEditStandIn(): React.JSX.Element {
         <CardCanvas onRename={(name) => record(`card ${name}`)} />
       </section>
 
-      <section
-        data-fixture="inline-edit-project"
-        className="grid max-w-3xl grid-cols-3 gap-4"
-      >
-        <ProjectCardStandIn
-          initialName="alpha"
-          href={`${PAGE}&opened=alpha`}
-          canWrite={true}
-          onRename={(name) => {
-            record(`project ${name}`);
+      <section data-fixture="inline-edit-project" className="max-w-3xl">
+        <DataTable>
+          <DataTableBody>
+            <ProjectCardStandIn
+              initialName="alpha"
+              href={`${PAGE}&opened=alpha`}
+              canWrite={true}
+              onRename={(name) => {
+                record(`project ${name}`);
 
-            return Promise.resolve();
-          }}
-        />
-        <ProjectCardStandIn
-          initialName="beta"
-          href={`${PAGE}&opened=beta`}
-          canWrite={true}
-          onRename={() => Promise.reject(new Error("Name already taken."))}
-        />
-        <ProjectCardStandIn
-          initialName="gamma"
-          href={`${PAGE}&opened=gamma`}
-          canWrite={false}
-          onRename={() => Promise.resolve()}
-        />
+                return Promise.resolve();
+              }}
+            />
+            <ProjectCardStandIn
+              initialName="beta"
+              href={`${PAGE}&opened=beta`}
+              canWrite={true}
+              onRename={() => Promise.reject(new Error("Name already taken."))}
+            />
+            <ProjectCardStandIn
+              initialName="gamma"
+              href={`${PAGE}&opened=gamma`}
+              canWrite={false}
+              onRename={() => Promise.resolve()}
+            />
+          </DataTableBody>
+        </DataTable>
       </section>
 
       <section data-fixture="press-links" className="flex flex-col gap-2">
@@ -109,7 +124,7 @@ export function InlineEditStandIn(): React.JSX.Element {
         <PressLinks />
       </section>
 
-      <ol data-renamed className="font-mono text-2xs text-muted-foreground">
+      <ol data-renamed className="font-mono text-xs text-muted-foreground">
         {renamed.map(({ id, entry }) => (
           <li key={id} data-renamed-entry>
             {entry}
@@ -251,10 +266,20 @@ function ProjectCardStandIn({
   const [name, setName] = useState(initialName);
 
   return (
-    <ProjectCard
+    <ProjectRow
       name={name}
       description={`The ${initialName} project`}
       href={href}
+      stages={NO_STAGES}
+      runs={
+        initialName === "alpha"
+          ? ALPHA_RUNS
+          : initialName === "beta"
+            ? NO_STAGES
+            : undefined
+      }
+      runsSince={0}
+      updated="2h"
       canWrite={canWrite}
       onRename={(next) => {
         setName(next);
@@ -315,7 +340,7 @@ function PressLinks(): React.JSX.Element {
       >
         Reset
       </Link>
-      <span data-opened className="font-mono text-xs">
+      <span data-opened className="font-mono text-mono">
         {opened ?? "none"}
       </span>
     </nav>

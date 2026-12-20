@@ -31,11 +31,13 @@ import type {
 } from "../../shared/workspaces.ts";
 import type { RunSessionMessageDispatch } from "../ingress.ts";
 import type { PendingQuestionSummary } from "../questions.ts";
+import { machineDisplay } from "../sandbox/machine-executor.ts";
 import type {
   SandboxCpuSample,
   SandboxRunPrincipal,
 } from "../sandbox/types.ts";
 import type { Session } from "../session.ts";
+import type { SensitiveContent } from "../trace-content.ts";
 import {
   listMcpTools,
   mcpConnection,
@@ -47,7 +49,7 @@ import askQuestionsTool from "./ask-questions.tool.ts";
 import asyncStatusTool from "./async-status.tool.ts";
 import bashTool from "./bash.tool.ts";
 import browseTool from "./browse.tool.ts";
-import computerTool from "./computer.tool.ts";
+import computerTool, { COMPUTER_TOOL_NAME } from "./computer.tool.ts";
 import {
   sendFilesTool,
   sendImagesTool,
@@ -130,8 +132,8 @@ export interface ToolContext {
   approvalRequirements?: Map<string, true>;
   sandboxStandIns?: Map<string, SandboxStandIn>;
   policyMcpIdsByName?: Map<string, string>;
-  // Filled with the model-facing names of every sensitive MCP tool.
-  sensitiveTools?: Set<string>;
+  // Filled with the model-facing name of every sensitive MCP tool and how its content is kept.
+  sensitiveTools?: Map<string, SensitiveContent>;
   channel?: ChannelToolContext;
 }
 
@@ -377,6 +379,17 @@ export async function createTools(
     fileContext: sandboxContext,
     standIns: standIns,
   });
+  const nativeComputer = finalizeComputerStandIns(tools, agentConfig, context, {
+    machines: machines,
+    sandboxTools: sandboxTools,
+    fileContext: sandboxContext,
+    standIns: standIns,
+  });
+
+  if (nativeComputer) {
+    tools[COMPUTER_TOOL_NAME] = nativeComputer.tool;
+    standIns.set(COMPUTER_TOOL_NAME, nativeComputer.standIn);
+  }
 
   // Needs a delivery to resume on; a subagent has none and a cron-fired run has nobody to answer.
   const session = context.session;
@@ -421,7 +434,31 @@ export async function createTools(
   }
 
   // Withhold last, so a channel's deny list also covers sandbox and MCP tools.
-  withholdTools(tools, agentConfig.denyTools, standIns, sandboxTools);
+  const limits = agentConfig.runTools;
+  withholdTools(
+    tools,
+    [...(agentConfig.denyTools ?? []), ...(limits?.denyTools ?? [])],
+    standIns,
+    sandboxTools,
+  );
+  if (limits?.activeTools) {
+    for (const name of Object.keys(tools))
+      if (!limits.activeTools.includes(name)) delete tools[name];
+  }
+  // A stand-in counts as each Broods tool it runs as; a provider-run tool cannot be gated at all.
+  const gated = (listed: readonly string[] = []): string[] =>
+    Object.keys(tools).filter((name): boolean =>
+      [name, ...(standIns.get(name)?.runsAs ?? [])].some((gate): boolean =>
+        listed.includes(gate),
+      ),
+    );
+  const approved = gated(limits?.needsApproval);
+  for (const name of [...approved, ...gated(limits?.requireHook)])
+    if (typeof tools[name]?.execute !== "function")
+      throw new Error(
+        `runTools: ${name} runs on the provider, no approval or hook can gate it`,
+      );
+  for (const name of approved) context.approvalRequirements?.set(name, true);
 
   return tools;
 }
@@ -435,6 +472,136 @@ function externalToolRuntimeConfig(config: AgentToolConfig): AgentToolConfig {
   } = config;
 
   return runtimeConfig;
+}
+
+function finalizeComputerStandIns(
+  tools: ToolSet,
+  agentConfig: AgentConfig,
+  context: Omit<ToolContext, "config">,
+  options: {
+    machines: ResolvedAgentSandbox[];
+    sandboxTools: ToolSet;
+    fileContext: SandboxToolContext;
+    standIns: Map<string, SandboxStandIn>;
+  },
+): { tool: ToolSet[string]; standIn: SandboxStandIn } | undefined {
+  for (const [toolName, standIn] of options.standIns) {
+    if (standIn.toModelOutput && tools[toolName]) {
+      tools[toolName] = {
+        ...tools[toolName],
+        toModelOutput: standIn.toModelOutput,
+      };
+    }
+  }
+  if (
+    options.machines.length !== 1 ||
+    !tools[COMPUTER_TOOL_NAME] ||
+    options.standIns.has(COMPUTER_TOOL_NAME) ||
+    Object.hasOwn(agentConfig.tools ?? {}, COMPUTER_TOOL_NAME) ||
+    !context.modelProvider
+  ) {
+    return;
+  }
+  const spec = nativeComputerSpec(
+    context.modelProviderName,
+    agentConfig.model?.modelId,
+    options.machines[0]!,
+  );
+  if (!spec) return;
+  let build: ReturnType<typeof providerToolBuild>;
+  try {
+    build = providerToolBuild(COMPUTER_TOOL_NAME, {
+      ...context,
+      config: { type: "provider", id: spec.id, args: spec.args },
+    });
+  } catch {
+    return;
+  }
+  const standIn = sandboxStandIn(spec.id, {
+    toolName: COMPUTER_TOOL_NAME,
+    command: undefined,
+    sandboxTools: options.sandboxTools,
+    fileContext: options.fileContext,
+  });
+  const built = build.factory({
+    ...build.args,
+    execute: standIn.execute.bind(standIn),
+  });
+
+  return {
+    tool: standIn.toModelOutput
+      ? { ...built, toModelOutput: standIn.toModelOutput }
+      : built,
+    standIn: standIn,
+  };
+}
+
+const ANTHROPIC_20251124_PREFIXES = [
+  "claude-opus-4-7",
+  "claude-opus-4-6",
+  "claude-sonnet-4-6",
+  "claude-opus-4-5",
+];
+const ANTHROPIC_20250124_PREFIXES = [
+  "claude-haiku-4-5",
+  "claude-sonnet-4-5",
+  "claude-opus-4-1",
+  "claude-opus-4-0",
+  "claude-sonnet-4-0",
+];
+const OPENAI_COMPUTER_PREFIXES = [
+  "gpt-5.4",
+  "gpt-6.1-terra",
+  "gpt-6-astra",
+  "computer-use",
+];
+
+function matchesAnyPrefix(value: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix): boolean => value.startsWith(prefix));
+}
+
+function nativeComputerSpec(
+  provider: AccountModelProviderName,
+  modelId: string | undefined,
+  machine: ResolvedAgentSandbox,
+): { id: string; args: Record<string, unknown> } | undefined {
+  const model = modelId?.trim().toLowerCase() ?? "";
+  if (!model) return undefined;
+  if (provider === "openai") {
+    return matchesAnyPrefix(model, OPENAI_COMPUTER_PREFIXES)
+      ? { id: "openai.computer", args: {} }
+      : undefined;
+  }
+  if (provider !== "anthropic") return undefined;
+  if (
+    /^claude-(opus|sonnet|haiku|fable)-5/.test(model) ||
+    model.startsWith("claude-opus-4-8")
+  ) {
+    return { id: "anthropic.computer_toolset_20260801", args: {} };
+  }
+  const display = machineDisplay(machine.sandbox);
+  if (!display) return undefined;
+  if (matchesAnyPrefix(model, ANTHROPIC_20251124_PREFIXES)) {
+    return {
+      id: "anthropic.computer_20251124",
+      args: {
+        displayWidthPx: display.width,
+        displayHeightPx: display.height,
+        enableZoom: true,
+      },
+    };
+  }
+  if (matchesAnyPrefix(model, ANTHROPIC_20250124_PREFIXES)) {
+    return {
+      id: "anthropic.computer_20250124",
+      args: {
+        displayWidthPx: display.width,
+        displayHeightPx: display.height,
+      },
+    };
+  }
+
+  return undefined;
 }
 
 function harnessNameError(toolName: string): string {
@@ -511,9 +678,13 @@ async function registerMcpTools(
             !authorizationHeaderName(record.headers) &&
             MCP_AUTH_FAILURE_PATTERN.test(message)
           ) {
-            // Owner only: an account key started the run and its reply stays off channels.
+            // Owner only: an account key started the run (behind its MCP sign-in, if any)
+            // and its reply stays off channels.
             const session = context.session;
-            const requester = session?.principal?.chain?.[0];
+            const chain = session?.principal?.chain;
+            const signedIn =
+              chain?.[0]?.kind === "user" && chain[0].channel === "mcp";
+            const requester = chain?.[signedIn ? 1 : 0];
             tools[mcpToolName(record.name, "sign_in")] = mcpSignInTool(
               record,
               requester?.kind === "api" &&
@@ -564,8 +735,9 @@ async function registerMcpTools(
         context.approvalRequirements?.set(name, true);
       context.policyMcpIdsByName?.set(name, server.serverId);
     }
+    const mark = server.record.sensitive === "hash-only" ? "hash-only" : true;
     for (const name of sensitiveMcpToolNames(server)) {
-      context.sensitiveTools?.add(name);
+      context.sensitiveTools?.set(name, mark);
     }
     Object.assign(tools, serverTools);
   }
@@ -652,7 +824,10 @@ function sensitiveMcpToolNames(server: ResolvedMcpServer): string[] {
       },
     );
   }
-  const hidesAll = record.sensitive === true || unknown.length > 0;
+  const hidesAll =
+    record.sensitive === true ||
+    record.sensitive === "hash-only" ||
+    unknown.length > 0;
 
   return remoteTools
     .filter((remote) => hidesAll || listed.includes(remote.name))

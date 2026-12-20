@@ -151,6 +151,66 @@ describe("runtime ingress", () => {
     ).toEqual(channelTarget);
   });
 
+  test("reports hasHistory accurately on admission and combines status with asyncResult", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    const first = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "first-turn",
+        mode: "followup",
+      }),
+    );
+    expect(first.outcome).toBe("owner");
+    expect(first.hasHistory).toBe(false);
+
+    const beforeAsyncRow = await t.query(
+      internal.runtimeIngress.getStatusWithResult,
+      { accountId: accountId, runId: "run_first-turn" },
+    );
+    expect(beforeAsyncRow?.ingress.eventId).toBe("first-turn");
+    expect(beforeAsyncRow?.asyncResult).toBeNull();
+
+    await t.mutation(internal.runtime.createAsyncAgentResult, {
+      eventId: "first-turn",
+      conversationKey: conversationKey,
+    });
+    const withAsyncRow = await t.query(
+      internal.runtimeIngress.getStatusWithResult,
+      { accountId: accountId, runId: "run_first-turn" },
+    );
+    expect(withAsyncRow?.asyncResult?.status).toBe("processing");
+
+    const preseededKey = `${conversationKey}:preseeded`;
+    await t.mutation(internal.runtime.appendConversationEvent, {
+      conversationKey: preseededKey,
+      events: [
+        {
+          cursor: "2026-01-01T00:00:00.000Z#seed#0000",
+          event: {
+            version: 1,
+            sourceEventId: "seed",
+            message: { role: "user", content: "pre-existing" },
+          },
+        },
+      ],
+    });
+    const firstWithPreexistingHistory = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: preseededKey,
+        eventId: "first-preseeded-turn",
+        mode: "followup",
+      }),
+    );
+    expect(firstWithPreexistingHistory.outcome).toBe("owner");
+    expect(firstWithPreexistingHistory.hasHistory).toBe(true);
+  });
+
   test("returns public deployment ingress provenance from delivery, never from channel deliveries", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);
@@ -1569,7 +1629,11 @@ describe("runtime ingress", () => {
       result: "answer",
       asyncResult: {
         eventIds: ["owner"],
-        outcome: { status: "completed" as const, response: "answer" },
+        outcome: {
+          status: "completed" as const,
+          response: "answer",
+          sensitive: "hash-only" as const,
+        },
       },
     };
 
@@ -1599,8 +1663,37 @@ describe("runtime ingress", () => {
     ).toMatchObject({
       status: "completed",
       response: "answer",
+      sensitive: "hash-only",
       handback: "pending",
     });
+  });
+
+  test("keeps a result's strictest sensitive mark across later writes", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    await t.mutation(internal.runtime.createAsyncAgentResult, {
+      eventId: "marked",
+      conversationKey: conversationKeyFor(accountId),
+    });
+    const write = async (sensitive?: true | "hash-only"): Promise<unknown> => {
+      await t.mutation(internal.runtime.updateAsyncAgentResult, {
+        eventId: "marked",
+        status: "failed",
+        error: "boom",
+        ...(sensitive ? { sensitive: sensitive } : {}),
+      });
+
+      return (
+        await t.query(internal.runtime.getAsyncAgentResult, {
+          eventId: "marked",
+        })
+      )?.sensitive;
+    };
+
+    expect(await write(true)).toBe(true);
+    expect(await write("hash-only")).toBe("hash-only");
+    expect(await write(true)).toBe("hash-only");
+    expect(await write()).toBe("hash-only");
   });
 
   test("admits a late subagent result only while its parent has not stored it", async (): Promise<void> => {
@@ -3903,5 +3996,117 @@ describe.each(LATE_RESULT_KINDS)("a late $name's resume", (kind) => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("appendIdleCompactionEvent", () => {
+  test("only commits at the idle generation and cursor, once", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    const turn1 = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "turn-1",
+        mode: "followup",
+      }),
+    );
+    await t.mutation(internal.runtimeIngress.appendConversationEvent, {
+      conversationKey: conversationKey,
+      ownerEventId: "turn-1",
+      ownerGeneration: turn1.ownerGeneration!,
+      events: [
+        {
+          cursor: "cursor-1",
+          event: { version: 1, message: { role: "user", content: "hello" } },
+        },
+      ],
+    });
+
+    const summaryEvent = [
+      {
+        cursor: "cursor-summary",
+        event: {
+          version: 1,
+          message: {
+            role: "system",
+            content:
+              "<session-compaction-summary>\nStale\n</session-compaction-summary>",
+          },
+        },
+      },
+    ];
+
+    const commit = (
+      generation: number,
+      cursor = "cursor-1",
+    ): Promise<boolean> =>
+      t.mutation(internal.runtimeIngress.appendIdleCompactionEvent, {
+        conversationKey: conversationKey,
+        expectedOwnerGeneration: generation,
+        expectedLastCursor: cursor,
+        events: summaryEvent,
+      });
+    expect(await commit(turn1.ownerGeneration!)).toBe(false);
+    await t.mutation(internal.runtimeIngress.releaseOwner, {
+      conversationKey: conversationKey,
+      ownerEventId: "turn-1",
+      ownerGeneration: turn1.ownerGeneration!,
+    });
+    const turn2 = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "turn-2",
+        mode: "followup",
+      }),
+    );
+    await t.mutation(internal.runtimeIngress.releaseOwner, {
+      conversationKey: conversationKey,
+      ownerEventId: "turn-2",
+      ownerGeneration: turn2.ownerGeneration!,
+    });
+
+    expect(await commit(turn1.ownerGeneration!)).toBe(false);
+    expect(await commit(turn2.ownerGeneration!, "cursor-0")).toBe(false);
+    expect(await commit(turn2.ownerGeneration!)).toBe(true);
+    expect(await commit(turn2.ownerGeneration!)).toBe(false);
+    // The context cursor predates the reply, but its write arrives after the summary.
+    await t.mutation(internal.runtime.appendConversationEvent, {
+      conversationKey: conversationKey,
+      events: [
+        {
+          cursor: "cursor-0#context",
+          event: {
+            version: 1,
+            message: { role: "user", content: "late context" },
+          },
+        },
+      ],
+    });
+    await t.mutation(internal.runtime.appendConversationEvent, {
+      conversationKey: conversationKey,
+      events: [
+        {
+          cursor: "cursor-2#context",
+          event: {
+            version: 1,
+            message: { role: "user", content: "next context" },
+          },
+        },
+      ],
+    });
+    const listed = await t.query(internal.runtime.listConversationEvents, {
+      conversationKey: conversationKey,
+      fromSystemPrefix: "<session-compaction-summary>",
+    });
+    expect(listed.page.map((row) => row.cursor)).toEqual([
+      "cursor-1#idle",
+      "cursor-1#idle#cursor-0#context",
+      "cursor-2#context",
+    ]);
   });
 });

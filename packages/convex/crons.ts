@@ -83,6 +83,12 @@ crons.interval(
   internal.usage.pruneExpiredTaskUsage,
   {},
 );
+crons.interval(
+  "prune agent run hours",
+  { hours: 24 },
+  internal.usage.pruneExpiredAgentRunHours,
+  {},
+);
 // Sandbox writes bill their own running time; this catches those idle for the hour.
 crons.interval(
   "accrue sandbox usage",
@@ -94,6 +100,18 @@ crons.interval(
   "prune usage write ids",
   { hours: 24 },
   internal.account.budget.pruneUsageWrites,
+  {},
+);
+crons.interval(
+  "prune resource contributions",
+  { hours: 1 },
+  internal.account.budget.pruneContributions,
+  {},
+);
+crons.interval(
+  "prune usage source days",
+  { hours: 24 },
+  internal.account.budget.pruneSourceDays,
   {},
 );
 crons.interval(

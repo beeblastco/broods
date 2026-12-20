@@ -20,9 +20,12 @@ import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { fadeBelow } from "@/app/lib/fadeBelow";
+import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { formatDateTimeMillis } from "@/app/lib/formatTime";
 import { tabHref } from "@/app/lib/navigation";
 import {
+  type AgentName,
+  agentIdsFor,
   effectiveWindow,
   parseQuery,
   rangeMs,
@@ -48,6 +51,8 @@ const LOG_QUERY_FIELDS = [
   "trace",
   "event",
 ] as const;
+
+const NO_AGENTS: readonly AgentName[] = [];
 
 type LogQueryField = (typeof LOG_QUERY_FIELDS)[number];
 
@@ -91,12 +96,16 @@ interface Props {
   projectSlug: string | undefined;
   stageSlug: string | undefined;
   apiKey: string | undefined;
+  agents?: readonly AgentName[];
+  onAgentsWanted?: () => void;
 }
 
 export function MonitoringPanel({
   projectSlug,
   stageSlug,
   apiKey,
+  agents = NO_AGENTS,
+  onAgentsWanted,
 }: Props): React.JSX.Element {
   const { navigate } = useRouteIntent();
   const pathname = usePathname();
@@ -137,8 +146,8 @@ export function MonitoringPanel({
   );
   const deferredFilter = useDeferredValue(filter);
   const query = useMemo(
-    () => parseQuery(deferredFilter, LOG_QUERY_FIELDS),
-    [deferredFilter],
+    () => agentIdsFor(parseQuery(deferredFilter, LOG_QUERY_FIELDS), agents),
+    [deferredFilter, agents],
   );
 
   const {
@@ -231,6 +240,8 @@ export function MonitoringPanel({
         onSearchChange={setFilter}
         searchPlaceholder="Search logs · level: source: agent: trace: event:"
         searchFields={LOG_QUERY_FIELDS}
+        agents={agents}
+        onAgentsWanted={onAgentsWanted}
         range={range}
         onRangeChange={setRange}
         window={timeWindow}
@@ -254,7 +265,7 @@ export function MonitoringPanel({
         </Button>
       )}
       {error && history === "failed" && entries.length > 0 && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
@@ -267,7 +278,7 @@ export function MonitoringPanel({
               key={entryKey(selected)}
               title={selectedSummary}
               meta={
-                <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
+                <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
                   <span>{sourceLabel(selected)}</span>
                   <StatusDot
                     tone={LEVEL_TONE[selected.level]}
@@ -295,7 +306,7 @@ export function MonitoringPanel({
           )
         }
       >
-        <table className="w-full table-fixed text-xs">
+        <table className="w-full table-fixed text-sm">
           <colgroup>
             <col className="w-40" />
             <col className="w-19" />
@@ -330,15 +341,10 @@ export function MonitoringPanel({
               <tr>
                 <td
                   colSpan={4}
-                  className="h-32 text-center text-xs text-muted-foreground"
+                  className="h-32 text-center text-sm text-muted-foreground"
                 >
                   {entries.length === 0 || end.shownHistory === "loading"
-                    ? emptyStreamMessage(
-                        end.shownHistory,
-                        error,
-                        "logs",
-                        "selected range",
-                      )
+                    ? emptyStreamMessage(end.shownHistory, error, "logs")
                     : "No loaded logs match the current filters."}
                   {entries.length === 0 &&
                     history === "loaded" &&
@@ -372,7 +378,7 @@ export function MonitoringPanel({
 function detailRows(entry: ObservabilityLogEntry): DetailRow[] {
   const rows: DetailRow[] = [];
   if (isTraceId(entry.traceId)) {
-    rows.push({ key: "traceId", label: "Trace id", value: entry.traceId });
+    rows.push({ key: "traceId", label: "Trace ID", value: entry.traceId });
   }
   if (entry.endpointId) {
     rows.push({
@@ -496,6 +502,10 @@ const LogRow = memo(function LogRow({
 }): React.JSX.Element {
   const parsed = useMemo(() => parseLogMessage(entry.message), [entry.message]);
   const eventType = parsed.eventType ?? entry.eventType;
+  const meter =
+    parsed.summary === "isolate.usage"
+      ? parseOr(configObject, entry.data)
+      : undefined;
 
   return (
     <tr
@@ -522,9 +532,20 @@ const LogRow = memo(function LogRow({
       </td>
       <td className="px-3 py-1.5 max-w-0 truncate text-foreground/90">
         {parsed.summary}
-        {eventType && (
-          <span className="ml-1.5 text-muted-foreground">{eventType}</span>
+        {typeof meter?.toolName === "string" && (
+          <span> · {meter.toolName}</span>
         )}
+        {typeof meter?.cpuMs === "number" && (
+          <span className="text-muted-foreground">
+            {" "}
+            · {meter.cpuMs.toFixed(2)} ms CPU
+          </span>
+        )}
+        {eventType &&
+          eventType.toLowerCase() !== entry.level.toLowerCase() &&
+          eventType !== parsed.summary && (
+            <span className="ml-1.5 text-muted-foreground">{eventType}</span>
+          )}
       </td>
     </tr>
   );

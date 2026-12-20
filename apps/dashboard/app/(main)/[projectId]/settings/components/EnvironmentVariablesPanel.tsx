@@ -4,17 +4,18 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
 } from "@/app/components/DataTable";
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { EmptyState } from "@/app/components/EmptyState";
+import { RevealValue } from "@/app/components/RevealValue";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SecretInput } from "@/app/components/SecretInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -28,8 +29,9 @@ import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { Check, Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { Check, Plus, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 type EnvironmentVariable = FunctionReturnType<
   typeof api.environmentVariables.list
@@ -73,53 +75,17 @@ export function EnvironmentVariablesPanel({
   });
 
   const [adding, setAdding] = useState(false);
+  const newButton = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Keyed by id and updatedAt, so a value set after the reveal is not shown as current.
-  const [revealedState, setRevealedState] = useState<{
-    stageId: Id<"stages"> | null;
-    values: Record<string, string>;
-  }>({ stageId: null, values: {} });
-  const revealed =
-    revealedState.stageId === stageId ? revealedState.values : {};
-
   const [deletingVar, setDeletingVar] = useState<EnvironmentVariable | null>(
     null,
   );
   const [isDeletingVar, setIsDeletingVar] = useState(false);
 
   useShortcut("table.create", () => canWrite && stageId && setAdding(true));
-
-  async function toggleReveal(variable: EnvironmentVariable): Promise<void> {
-    if (!stageId) return;
-    const revealKey = `${variable._id}:${variable.updatedAt}`;
-    if (revealed[revealKey] !== undefined) {
-      setRevealedState((prev) => {
-        const next = {
-          ...(prev.stageId === stageId ? prev.values : {}),
-        };
-        delete next[revealKey];
-
-        return { stageId: stageId, values: next };
-      });
-
-      return;
-    }
-    const { value: plaintext } = await revealVariable({
-      projectId: projectId,
-      stageId: stageId,
-      variableId: variable._id,
-    });
-    setRevealedState((prev) => ({
-      stageId: stageId,
-      values: {
-        ...(prev.stageId === stageId ? prev.values : {}),
-        [revealKey]: plaintext,
-      },
-    }));
-  }
 
   async function handleAdd(): Promise<void> {
     if (!name.trim() || busy || !stageId) return;
@@ -139,7 +105,7 @@ export function EnvironmentVariablesPanel({
       });
       setName("");
       setValue("");
-      setAdding(false);
+      closeAdd();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -148,10 +114,16 @@ export function EnvironmentVariablesPanel({
   }
 
   function cancelAdd(): void {
-    setAdding(false);
+    closeAdd();
     setName("");
     setValue("");
     setError(null);
+  }
+
+  // The button is disabled while the row is open, so it takes focus only once that has rendered.
+  function closeAdd(): void {
+    flushSync(() => setAdding(false));
+    newButton.current?.focus();
   }
 
   async function handleDeleteVar(): Promise<void> {
@@ -169,19 +141,17 @@ export function EnvironmentVariablesPanel({
   }
 
   if (variables === undefined && stageId) {
-    return <p className="text-xs text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   const total = variables?.length ?? 0;
 
   return (
-    <section className="grid gap-2">
-      <div>
-        <h2 className="text-sm font-semibold">Environment variables</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          Set per stage. Values stay masked until revealed.
-        </p>
-      </div>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card">
+    <section className="flex flex-col">
+      <ListTitle
+        title="Environment variables"
+        description="Set per stage. Values stay masked until revealed."
+      />
+      <div className="overflow-x-auto">
         <Toolbar>
           <SearchInput
             value={list.query}
@@ -191,6 +161,7 @@ export function EnvironmentVariablesPanel({
           />
           {canWrite && (
             <Button
+              ref={newButton}
               size="sm"
               className="cursor-pointer"
               disabled={!stageId || adding}
@@ -207,7 +178,7 @@ export function EnvironmentVariablesPanel({
               <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
               <DataTableHead>Value</DataTableHead>
               <DataTableHead sort={list.sortFor("updatedAt")}>
-                Updated at
+                Updated
               </DataTableHead>
               <DataTableHead align="right" />
             </tr>
@@ -277,63 +248,46 @@ export function EnvironmentVariablesPanel({
               </DataTableRow>
             )}
             {list.shown.map((v) => {
-              const shown = revealed[`${v._id}:${v.updatedAt}`];
-
               return (
                 <DataTableRow key={v._id}>
                   <DataTableCell className="font-mono font-medium">
                     <span className="block max-w-64 truncate">{v.name}</span>
                   </DataTableCell>
                   <DataTableCell className="font-mono">
-                    <span className="block max-w-96 truncate">
-                      {shown !== undefined
-                        ? shown || (
-                            <span className="text-muted-foreground">empty</span>
-                          )
-                        : "••••••••"}
-                    </span>
+                    {canWrite && stageId ? (
+                      <div className="max-w-96">
+                        <RevealValue
+                          key={`${stageId}:${v.updatedAt}`}
+                          label={v.name}
+                          load={async (): Promise<string> =>
+                            (
+                              await revealVariable({
+                                projectId: projectId,
+                                stageId: stageId,
+                                variableId: v._id,
+                              })
+                            ).value
+                          }
+                        />
+                      </div>
+                    ) : (
+                      "••••••••"
+                    )}
                   </DataTableCell>
                   <DataTableCell muted>{formatDate(v.updatedAt)}</DataTableCell>
                   <DataTableCell align="right">
                     {canWrite && (
-                      <>
-                        <IconTooltip
-                          label={
-                            shown !== undefined
-                              ? `Hide ${v.name}`
-                              : `Reveal ${v.name}`
-                          }
+                      <IconTooltip label={`Delete ${v.name}`}>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          tone="muted-destructive"
+                          className="cursor-pointer"
+                          onClick={() => setDeletingVar(v)}
                         >
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            tone="muted"
-                            className="cursor-pointer"
-                            onClick={() =>
-                              toggleReveal(v).catch((err) =>
-                                setError(toErrorMessage(err)),
-                              )
-                            }
-                          >
-                            {shown !== undefined ? (
-                              <EyeOff className="size-3.5" />
-                            ) : (
-                              <Eye className="size-3.5" />
-                            )}
-                          </Button>
-                        </IconTooltip>
-                        <IconTooltip label={`Delete ${v.name}`}>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            tone="muted-destructive"
-                            className="cursor-pointer"
-                            onClick={() => setDeletingVar(v)}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </IconTooltip>
-                      </>
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </IconTooltip>
                     )}
                   </DataTableCell>
                 </DataTableRow>
@@ -352,17 +306,17 @@ export function EnvironmentVariablesPanel({
                   ? "No variables yet."
                   : "No variables match the search."
               }
+              detail={
+                total === 0 &&
+                "Add one here, or push the ones your code reads from .env.local."
+              }
+              command={total === 0 ? "broods env sync" : undefined}
             />
           )
         )}
-        <DataTableFooter
-          shown={list.shown.length}
-          total={total}
-          noun={["variable", "variables"]}
-        />
       </div>
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}

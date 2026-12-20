@@ -81,7 +81,7 @@ private def obj (fields : List (String × Json)) : Json :=
   Json.mkObj (fields.filter (·.2 != undef))
 
 private def sandboxSection (context agentConfig sandboxContext : Json) (hasBackground : Bool) :
-    Prog Json := do
+    Prog (Json × Json) := do
   let workspaces := orEmptyArray (get context "workspaces")
   let sandboxes := orEmptyArray (get context "sandboxes")
   let defaultSandbox := match items sandboxes with
@@ -135,7 +135,7 @@ private def sandboxSection (context agentConfig sandboxContext : Json) (hasBackg
        obj ([("appId", get githubApp "appId"), ("privateKey", get githubApp "privateKey")]
          ++ optional "apiUrl" (get githubApp "apiUrl")),
        get session "eventId"]
-  return tools
+  return (tools, machines)
 
 private def channelSection (context agentConfig start : Json) : Prog Json := do
   let mut tools := start
@@ -235,7 +235,7 @@ def createTools (call : Json) : Prog Json := do
   let _ ← Prog.effect "hasStandaloneSandbox" [sandboxContext]
   let hasBackground ←
     someEffect "sandboxSupportsBackgroundJobs" (get · "sandbox") (items workspaces)
-  let sandboxTools ← sandboxSection context agentConfig sandboxContext hasBackground
+  let (sandboxTools, machines) ← sandboxSection context agentConfig sandboxContext hasBackground
   let beforeProviders ← skillAndScheduleSection context agentConfig
     (← subagentSection context agentConfig (← channelSection context agentConfig sandboxTools))
   let standIns :=
@@ -247,7 +247,17 @@ def createTools (call : Json) : Prog Json := do
         ("standIns", standIns)]]
   if anyEnabled (get agentConfig "tools") then
     return ← Prog.unsupported "registerProviderTools wrote to tools; a recording does not show what"
-  let beforeMcp ← questionsSection context beforeProviders
+  let native ← Prog.effect "finalizeComputerStandIns"
+    [beforeProviders, agentConfig, context,
+      obj [("machines", machines), ("sandboxTools", sandboxTools), ("fileContext", sandboxContext),
+        ("standIns", standIns)]]
+  let (tools, standIns) := if isNullish native then (beforeProviders, standIns) else
+    let entry := Json.arr #[toJson "computer", get native "standIn"]
+    (assign beforeProviders (obj [("computer", get native "tool")]),
+     obj [("$map", toJson (items (get standIns "$map") ++ [entry]))])
+  let context := if isNullish (get context "sandboxStandIns") then context
+    else context.setObjVal! "sandboxStandIns" standIns
+  let beforeMcp ← questionsSection context tools
   let _ ← Prog.effect "registerMcpTools" [beforeMcp, agentConfig, context]
   if anyEnabled (get agentConfig "mcp") then
     return ← Prog.unsupported "registerMcpTools wrote to tools; a recording does not show what"

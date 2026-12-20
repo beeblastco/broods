@@ -156,7 +156,10 @@ export async function handleSandboxConfigRoute(
       action: "deleted",
       resource: { kind: "sandbox", id: existing._id, name: existing.name },
       summary: "Sandbox config deleted",
-      detailsJson: auditDetailsJson({ sandboxId: existing._id }),
+      detailsJson: auditDetailsJson({
+        sandboxId: existing._id,
+        managedBy: existing.managedBy,
+      }),
     });
 
     return json({ deleted: true });

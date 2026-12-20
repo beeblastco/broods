@@ -61,6 +61,7 @@ interface ParentPassOptions {
   // The worker's budget: its abort ends the pass and skips the wait on async
   // work it left running, and a pass near its deadline yields the slot.
   context?: RequestContext;
+  deferFinalPersist?: boolean;
   consumeStream(stream: AgentLoopStream): Promise<void>;
   onLoopErrorText?(error: string): Promise<void>;
   onApprovalRequired?(approvals: ToolApprovalSummary[]): Promise<void>;
@@ -226,6 +227,7 @@ async function runParentPasses(
     (await createAgentHookDispatcher(
       options.session.accountId,
       options.agentConfig,
+      options.session.principal?.chain,
     ));
   options.subagentCoordinator.attachHooks(hooks);
 
@@ -261,6 +263,7 @@ async function runParentPasses(
         pendingWork: (): TaskWaitingOn | undefined =>
           options.subagentCoordinator.runningCount > 0 ? "subagent" : undefined,
         hooks: hooks,
+        deferFinalPersist: options.deferFinalPersist === true,
         ...(options.context
           ? {
               ...(options.context.abortSignal

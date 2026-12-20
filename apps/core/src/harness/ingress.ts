@@ -12,6 +12,7 @@ import {
   channelRuntimeAgentConfig,
   resolveChannelAgentId,
 } from "../shared/domain/channel-record.ts";
+import { restoredKeys } from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import {
   accountAgentScopedKey,
@@ -25,7 +26,12 @@ import { getStorage } from "../shared/storage.ts";
 import {
   storableOutcome,
   type AsyncAgentOutcome,
+  type AsyncAgentResultRecord,
 } from "./async-agent-result.ts";
+import {
+  cancelIdleCompaction,
+  notifyConversationIdle,
+} from "./idle-compaction.ts";
 
 export const CHANNEL_SESSION_KEY_FORMAT = `channel prefix plus platform ids, e.g. ${TELEGRAM_INTEGRATION_PREFIX}<chatId> (negative for groups), ${SLACK_INTEGRATION_PREFIX}<teamId>:<channelId>[:<threadTs>]`;
 const DEFAULT_INGRESS_TTL_MS = 15 * 60 * 1000;
@@ -101,6 +107,7 @@ export interface IngressChannelRef extends ChannelTargetRefs {
 // Stored instead of the resolved config, which holds decrypted secrets. `{}`: the agent's own.
 export interface IngressConfigRef {
   model?: RunOverrides["model"];
+  tools?: RunOverrides["tools"];
   channel?: IngressChannelRef;
 }
 
@@ -215,9 +222,23 @@ export type IngressAdmission = {
   status?: IngressStatus;
   ownerGeneration?: number;
   sequence?: number;
+  hasHistory?: boolean;
   // Promoted from an expired owner's queue: the caller must dispatch it.
   recovered?: AppliedIngress;
 };
+
+export type IngressStatusAsyncResult = Pick<
+  AsyncAgentResultRecord,
+  | "eventId"
+  | "conversationKey"
+  | "status"
+  | "response"
+  | "approvals"
+  | "questions"
+  | "error"
+  | "createdAt"
+  | "updatedAt"
+>;
 
 export interface IngressStatusRecord {
   eventId: string;
@@ -235,18 +256,24 @@ export interface IngressStatusRecord {
   stoppedByUser?: boolean;
   result?: unknown;
   publicDeploymentIngress?: PublicDeploymentIngress;
+  asyncResult?: IngressStatusAsyncResult | null;
 }
 
 export async function acceptIngress(
   input: IngressCandidate,
 ): Promise<IngressAdmission> {
   // A command waits its own turn: steered, the model would read it as text; collected, batched.
-  const candidate: IngressCandidate = queuedCommand(
-    input.events,
-    input.delivery.kind === "channel" ? input.delivery.channel : undefined,
-  )
-    ? { ...input, requestedMode: "followup" }
-    : input;
+  const ownTurn =
+    (input.configRef?.tools || input.configRef?.model) &&
+    (input.requestedMode === "steer" || input.requestedMode === "collect");
+  const candidate: IngressCandidate =
+    ownTurn ||
+    queuedCommand(
+      input.events,
+      input.delivery.kind === "channel" ? input.delivery.channel : undefined,
+    )
+      ? { ...input, requestedMode: "followup" }
+      : input;
   const serializedPayload = JSON.stringify({
     events: candidate.events,
     ...(candidate.configRef !== undefined
@@ -292,6 +319,8 @@ export async function acceptIngress(
     maxQueuedCount: DEFAULT_INGRESS_MAX_COUNT,
     maxQueuedBytes: DEFAULT_INGRESS_MAX_BYTES,
   });
+  if (admission.outcome === "queued")
+    cancelIdleCompaction(candidate.conversationKey);
   if (admission.recovered) {
     trackOwner({
       conversationKey: candidate.conversationKey,
@@ -333,11 +362,25 @@ export function getConversationDispatchTarget(options: {
   return runtime.query("getConversationTarget", options);
 }
 
-export function getIngressStatus(options: {
+export async function getIngressStatus(options: {
   accountId: string;
   runId: string;
 }): Promise<IngressStatusRecord | null> {
-  return runtime.query("getIngressStatus", options);
+  const result = await runtime.query("getIngressStatusWithResult", options);
+  if (!result) return null;
+  const asyncResult = result.asyncResult
+    ? result.asyncResult.approvals
+      ? {
+          ...result.asyncResult,
+          approvals: restoredKeys(result.asyncResult.approvals),
+        }
+      : result.asyncResult
+    : null;
+
+  return {
+    ...result.ingress,
+    asyncResult: asyncResult,
+  };
 }
 
 export function getIngressStatusByEventId(options: {
@@ -346,6 +389,10 @@ export function getIngressStatusByEventId(options: {
   eventId: string;
 }): Promise<IngressStatusRecord | null> {
   return runtime.query("getIngressStatusByEventId", options);
+}
+
+export function hasLiveOwner(conversationKey: string): boolean {
+  return liveOwners.has(conversationKey);
 }
 
 export async function interruptLiveOwners(error: string): Promise<number> {
@@ -434,17 +481,14 @@ export async function loadAppliedIngressConfig(options: {
       target: configRef.channel,
     });
 
-    return loaded.agentConfig;
+    return applyRunOverrides(loaded.agentConfig, configRef);
   }
   const agent = await getStorage().agents.getById(accountId, agentId);
   if (!agent) {
     throw new Error(`Agent not found: ${agentId}`);
   }
 
-  return applyRunOverrides(
-    toRuntimeAgentConfig(agent.config),
-    configRef.model ? { model: configRef.model } : undefined,
-  );
+  return applyRunOverrides(toRuntimeAgentConfig(agent.config), configRef);
 }
 
 export async function prepareSessionMessage(options: {
@@ -566,7 +610,7 @@ export async function releaseIngressOwner(
     ownerGeneration: owner.ownerGeneration,
     ...(requeue ? { requeue: true } : {}),
   });
-  forgetOwner(owner);
+  forgetOwner(owner, !requeue);
 }
 
 export function renewIngressOwner(
@@ -629,7 +673,7 @@ export async function takeNextIngress(
     ...(settle ? { settle: storableSettlement(settle) } : {}),
     ...(events.length > 0 ? { events: events } : {}),
   });
-  forgetOwner(options);
+  forgetOwner(options, next === null);
   if (next) {
     trackOwner({
       conversationKey: options.conversationKey,
@@ -641,13 +685,15 @@ export async function takeNextIngress(
   return next;
 }
 
-function forgetOwner(owner: LiveOwner): void {
+function forgetOwner(owner: LiveOwner, notifyIdle = true): void {
   const held = liveOwners.get(owner.conversationKey);
   if (
     held?.ownerEventId === owner.ownerEventId &&
     held.ownerGeneration === owner.ownerGeneration
   ) {
     liveOwners.delete(owner.conversationKey);
+    if (notifyIdle) notifyConversationIdle(owner.conversationKey);
+    else cancelIdleCompaction(owner.conversationKey);
   }
 }
 
@@ -661,4 +707,5 @@ function storableSettlement<T extends { result?: unknown }>(settlement: T): T {
 
 function trackOwner(owner: LiveOwner): void {
   liveOwners.set(owner.conversationKey, owner);
+  cancelIdleCompaction(owner.conversationKey);
 }

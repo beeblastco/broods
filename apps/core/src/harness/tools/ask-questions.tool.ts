@@ -1,4 +1,4 @@
-import { tool, type ToolSet } from "ai";
+import { tool, zodSchema, type ToolSet } from "ai";
 import { z } from "zod";
 import type { ChannelQuestion } from "../../shared/channels.ts";
 import { logInfo } from "../../shared/log.ts";
@@ -75,6 +75,8 @@ const askQuestionsInput = z.strictObject({
 
 export type AskQuestionsInput = z.infer<typeof askQuestionsInput>;
 
+const askQuestionsInputSchema = zodSchema(askQuestionsInput);
+
 export interface AskQuestionsContext {
   conversationKey: string;
   eventId: string;
@@ -98,7 +100,7 @@ export default function askQuestionsTool(
       description: `Ask the person you are working for up to ${MAX_QUESTIONS} structured questions, each with ${MIN_OPTIONS} to ${MAX_OPTIONS} options, for decisions that are theirs to make. Do not use it for confirmation you can infer from the request, the code, or a sensible default. Every question already accepts the person's own typed answer, so never add an option like "Other" or "Type my own"; picking it would end the question before they could type.
 
 The tool returns a statusId at once and the answer is delivered into this conversation automatically when it arrives ("no_answer" if nobody answers in time). With blocking false (default) keep working on what does not depend on the answer. With blocking true, end your turn right after this call with no further tool calls; the answer will resume the conversation. Never ask the same question twice or poll async_status for it.`,
-      inputSchema: askQuestionsInput,
+      inputSchema: askQuestionsInputSchema,
       execute: async function (input, options): Promise<AskQuestionsOutput> {
         const invalid = validateQuestions(input.questions);
         if (invalid) {

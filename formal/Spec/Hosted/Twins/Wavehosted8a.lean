@@ -57,7 +57,8 @@ private def drainInvoked : Nat → Option Json → Prog (Option Json)
 
 /-- `runBatch`: the pump, the frame reader and the close overlap; usage is metered in `finally`. -/
 def runBatch (call : Json) : Prog Json := do
-  let record := Twin.callArg call 0
+  let record := field (Twin.callArg call 0) "record"
+  let agentId := field (Twin.callArg call 0) "agentId"
   let requests := Twin.callArg call 1
   let name := field record "name"
   let queue ← Prog.effect "new FrameQueue"
@@ -78,7 +79,12 @@ def runBatch (call : Json) : Prog Json := do
          Json.mkObj
           [("hostedMcpGbSeconds", Spec.Access.Js.floatJson (seconds * hostedMcpMemoryGb)),
            ("hostedMcpRequests", toJson (1 : Nat))],
-         Json.mkObj [("projectId", field record "projectId")]]
+         Json.mkObj ([("projectId", field record "projectId"),
+           ("mcpServerId", field record "serverId")] ++
+           (if agentId == Twin.undefinedJson then [] else [("agentId", agentId)])),
+         match field (Twin.callArg call 0) "contributors" with
+         | .arr values => .arr values
+         | _ => .arr #[]]
   let transportError : Option Json := match outcomes.head? with
     | some (.threw error _) => some error
     | _ => none

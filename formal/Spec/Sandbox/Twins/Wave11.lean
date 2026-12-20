@@ -536,40 +536,6 @@ private def snapshot (call : Json) : Prog Json := do
     return ← Prog.fail failure
   return Json.mkObj [("snapshotId", name)]
 
-/-- `#reconnect`'s budget: a 60 s timer armed in the expiry promise's executor, raced against the
-reconnect, and cleared once the race ends either way. -/
-private def withReconnectBudget (inner : Prog Json) : Prog Json := do
-  Prog.drain (fun label _ => do
-    if label != "arg0" then Prog.unsupported s!"callback {label}"
-    let _ ← Prog.effect "setTimeout" [Json.mkObj [("$fn", toJson "")], toJson (60000 : Nat)]) 1
-  let timer := Json.mkObj [("$opaque", toJson "Timeout"), ("$fields", Json.mkObj [])]
-  let result ← Prog.catchFail inner fun error => do
-    -- A timer that fired ran its callback, which rejects the race, before the clear.
-    Prog.drain (fun _ _ => Prog.unsupported "a reconnect past its 60 s budget") 1
-    Prog.spawn "clearTimeout" [timer]
-    Prog.fail error
-  Prog.spawn "clearTimeout" [timer]
-  return result
-
-/-- `#reconnectStored` of the workdir executor. -/
-private def wdReconnectStored (externalId : Json) : Prog Json := do
-  let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
-  let rawState := field (Twin.field sandbox "data") "state"
-  let state ← Prog.effect "mapWorkdirState" [rawState]
-  if state == jsStr "error" || state == jsStr "terminating" then
-    let reason ← Prog.effect "workdirRecordError" [sandbox]
-    let suffix := if truthy reason then s!": {str reason}" else ""
-    let gone ← Prog.effect "new SandboxGoneError"
-      [jsStr s!"workdir sandbox {str externalId} is {str rawState}{suffix}"]
-    return ← Prog.fail gone
-  if rawState == jsStr "stopped" || rawState == jsStr "standby" then
-    let _ ← Prog.effect "resumeWithClock" [sandbox]
-  return sandbox
-
-/-- `#reconnect` of the workdir executor: `#reconnectStored` within its budget. -/
-private def wdReconnect (externalId : Json) : Prog Json :=
-  withReconnectBudget (wdReconnectStored externalId)
-
 /-- `#workspaceRoot` of the workdir executor. -/
 private def wdRoot (cfg : Json) : Prog String := do
   let options := orElse (field cfg "options") (Json.mkObj [])
@@ -577,14 +543,14 @@ private def wdRoot (cfg : Json) : Prog String := do
   return str (← Prog.effect "stripTrailingSlashes" [orElse configured (jsStr "/mnt/workspaces")])
 
 /-- `#jobContext`. -/
-private def wdJobContext (cfg request : Json) : Prog (Json × String) := do
+private def wdJobContext (call request : Json) : Prog (Json × String) := do
   let key ← Prog.effect "sandboxReservationKey" [request]
   if !truthy key then
     return ← fail "job operations require a persistent sandbox reservation key"
   let externalId ← Prog.effect "getSandboxExternalId" [jsStr "sandbox", key]
   if !truthy externalId then return ← fail "no reserved workdir sandbox for this workspace"
-  let sandbox ← wdReconnect externalId
-  return (sandbox, (← wdRoot cfg) ++ "/.fp-jobs/" ++ str key)
+  let sandbox ← Wavesandbox8a.reconnect call externalId
+  return (sandbox, (← wdRoot (config call)) ++ "/.fp-jobs/" ++ str key)
 
 /-- `#shell` of the workdir executor. -/
 private def wdShell (cmd : Json) : Prog Json := do
@@ -593,7 +559,7 @@ private def wdShell (cmd : Json) : Prog Json := do
 
 private def wdJobStatus (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
-  let (_, dir) ← wdJobContext (config call) request
+  let (_, dir) ← wdJobContext call request
   let script ← Prog.effect "statusScript" [jsStr dir, field request "jobId"]
   let stdout ← wdShell script
   Prog.effect "parseJobStatus" [field request "jobId", stdout]
@@ -601,7 +567,7 @@ private def wdJobStatus (call : Json) : Prog Json := do
 private def wdJobLogs (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let bytes := orElse (field request "outputLimitBytes") (toJson (65536 : Nat))
-  let (_, dir) ← wdJobContext (config call) request
+  let (_, dir) ← wdJobContext call request
   let script ← Prog.effect "logsScript" [jsStr dir, field request "jobId", bytes]
   let stdout ← wdShell script
   let logs ← Prog.effect "truncateText" [stdout, bytes]
@@ -611,7 +577,7 @@ private def wdJobLogs (call : Json) : Prog Json := do
 
 private def wdStopJob (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
-  let (_, dir) ← wdJobContext (config call) request
+  let (_, dir) ← wdJobContext call request
   let stop ← Prog.effect "stopScript" [jsStr dir, field request "jobId"]
   let _ ← wdShell stop
   let script ← Prog.effect "statusScript" [jsStr dir, field request "jobId"]

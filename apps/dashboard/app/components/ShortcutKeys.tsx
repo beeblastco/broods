@@ -44,17 +44,13 @@ export function ShortcutKeys({
             suppressHydrationWarning
             aria-label={glyph?.name}
             className={cn(
-              "flex items-center justify-center",
+              "flex items-center justify-center font-sans",
               bordered
-                ? "rounded-sm border border-border px-1 text-xs text-foreground/80"
-                : "min-w-4 text-xs text-muted-foreground",
+                ? "rounded-sm border border-border px-1 text-sm text-foreground/80"
+                : "min-w-4 text-sm text-muted-foreground",
             )}
           >
-            {glyph ? (
-              <glyph.icon className={bordered ? "size-3" : "size-4"} />
-            ) : (
-              token
-            )}
+            {glyph ? <glyph.icon className="size-3" /> : token}
           </kbd>
         );
       })}

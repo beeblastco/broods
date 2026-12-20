@@ -111,6 +111,11 @@ export const snapshotAccount = internalAction({
       workspaceId: Id<"workspaceConfigs">;
       bytes: number;
     }[] = [];
+    const workspaceStorage: {
+      projectId: Id<"projects">;
+      workspaceId: Id<"workspaceConfigs">;
+      storageGbMonths: number;
+    }[] = [];
     for (const { projectId, workspaceId, diskIds } of args.workspaces) {
       let held = 0;
       for (const id of diskIds)
@@ -119,6 +124,11 @@ export const snapshotAccount = internalAction({
       workspaceBytes.push({ workspaceId: workspaceId, bytes: held });
       if (projectId) {
         projectBytes.set(projectId, (projectBytes.get(projectId) ?? 0) + held);
+        workspaceStorage.push({
+          projectId: projectId,
+          workspaceId: workspaceId,
+          storageGbMonths: toGbMonths(held),
+        });
       }
     }
     await ctx.runMutation(internal.account.budget.record, {
@@ -129,6 +139,7 @@ export const snapshotAccount = internalAction({
         projectId: projectId,
         storageGbMonths: toGbMonths(held),
       })),
+      workspaceStorage: workspaceStorage,
     });
     if (workspaceBytes.length > 0)
       await ctx.runMutation(internal.workspace.usage.recordSnapshots, {

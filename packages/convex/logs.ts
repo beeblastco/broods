@@ -3,11 +3,16 @@ import type { Doc } from "./_generated/dataModel";
 import { internalQuery, query, type QueryCtx } from "./_generated/server";
 import { activeDeployment } from "./agent/deployments";
 import { authKit } from "./auth";
-import { priceLookupIds } from "./model/modelPricing";
+import { getCallerActiveOrgId, listProjects } from "./dashboardReads";
+import { estimateModelTokenCost, priceLookupIds } from "./model/modelPricing";
+import { forecastAmount, monthPace } from "./model/monthForecast";
+import { getProjectStage } from "./model/ownership/stage";
 import { resolveProjectStage } from "./model/projectScope";
 import { projectEndpoints, type UsageEndpoint } from "./model/usageEndpoints";
 import { modelPricesFields } from "./schema";
 import { taskIdParts, type UsageGrain } from "./usage";
+
+const RUN_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const usageRange = v.union(
   v.literal("1h"),
@@ -34,6 +39,14 @@ const usageBucket = v.object({
   agentSandboxCpuUsec: v.number(),
   toolSandboxCpuUsec: v.number(),
 });
+
+const runHour = v.object({
+  start: v.number(),
+  completed: v.number(),
+  failed: v.number(),
+});
+
+type RunHour = Infer<typeof runHour>;
 
 const modelRef = v.object({ modelProvider: v.string(), modelId: v.string() });
 
@@ -63,6 +76,16 @@ const usageStats = v.object({
     toolSandboxCpuUsec: v.number(),
   }),
 });
+
+export const monthCost = v.object({
+  month: v.string(),
+  days: v.array(v.object({ day: v.string(), usd: v.number() })),
+  soFarUsd: v.number(),
+  forecastUsd: v.number(),
+  unpricedModels: v.array(v.string()),
+});
+
+const DAY_SECONDS = 24 * 60 * 60;
 
 const RANGE_CONFIG: Record<
   "1h" | "3h" | "1d" | "7d" | "30d" | "1y",
@@ -133,6 +156,120 @@ export const fetchModelRates = query({
   },
 });
 
+/** The name of each deployed agent of a stage, by the agent id its runs carry. */
+export const fetchAgentNames = query({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.optional(v.id("stages")),
+  },
+  returns: v.array(v.object({ agentId: v.string(), name: v.string() })),
+  handler: async (ctx, { projectId, stageId }) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    const stage = await getProjectStage(ctx, authUser.id, projectId, stageId);
+    if (!stage) return [];
+
+    const configs = await ctx.db
+      .query("agentConfigs")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId).eq("stageId", stage._id),
+      )
+      .collect();
+
+    return configs.flatMap((config) =>
+      config.agentId ? [{ agentId: config.agentId, name: config.name }] : [],
+    );
+  },
+});
+
+/** Finished runs per hour for each agent of a stage, for 24 hours from the hour `since`. */
+export const fetchAgentRuns = query({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.optional(v.id("stages")),
+    since: v.number(),
+  },
+  returns: v.array(
+    v.object({
+      agentConfigId: v.id("agentConfigs"),
+      agentId: v.union(v.string(), v.null()),
+      name: v.string(),
+      hours: v.array(runHour),
+      lastFinishedAt: v.union(v.number(), v.null()),
+    }),
+  ),
+  handler: async (ctx, { projectId, stageId, since }) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    const stage = await getProjectStage(ctx, authUser.id, projectId, stageId);
+    if (!stage) return [];
+
+    const configs = await ctx.db
+      .query("agentConfigs")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId).eq("stageId", stage._id),
+      )
+      .collect();
+    const deployment = await activeDeployment(ctx, projectId, stage._id);
+    const rows = deployment
+      ? await collectAgentRunHours(ctx, deployment, since)
+      : [];
+
+    return configs.map((config) => {
+      const own = rows.filter((row) => row.agentId === config.agentId);
+
+      return {
+        agentConfigId: config._id,
+        agentId: config.agentId ?? null,
+        name: config.name,
+        hours: sumRunHours(own),
+        lastFinishedAt:
+          own.length > 0
+            ? Math.max(...own.map((row) => row.lastFinishedAt))
+            : null,
+      };
+    });
+  },
+});
+
+/** Finished runs per hour for each project of the caller's organization, all stages together. */
+export const fetchProjectRuns = query({
+  args: { since: v.number() },
+  returns: v.array(
+    v.object({ projectId: v.id("projects"), hours: v.array(runHour) }),
+  ),
+  handler: async (ctx, { since }) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    const projects = await listProjects(
+      ctx,
+      await getCallerActiveOrgId(ctx, authUser.id),
+    );
+
+    return await Promise.all(
+      projects.map(async (project) => {
+        const endpoints = await projectEndpoints(ctx, authUser.id, project._id);
+        const rows = await Promise.all(
+          endpoints.map((endpoint) =>
+            collectAgentRunHours(ctx, endpoint, since),
+          ),
+        );
+
+        return { projectId: project._id, hours: sumRunHours(rows.flat()) };
+      }),
+    );
+  },
+});
+
 export const fetchUsageStats = query({
   args: {
     projectId: v.id("projects"),
@@ -177,6 +314,29 @@ export const usageForAccountStage = internalQuery({
     return deployment
       ? await usageForEndpoints(ctx, [deployment], range)
       : null;
+  },
+});
+
+// The Usage tab's "Cost this month": model tokens at public rates, carried to the month's end.
+// Convex reruns a query on writes, not as time passes, so the client sends the hour.
+export const fetchMonthCost = query({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.optional(v.id("stages")),
+    nowMs: v.number(),
+  },
+  returns: monthCost,
+  handler: async (ctx, args) => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) {
+      throw new Error("User not found or not authenticated");
+    }
+
+    return await monthCostForEndpoints(
+      ctx,
+      await projectEndpoints(ctx, authUser.id, args.projectId, args.stageId),
+      args.nowMs,
+    );
   },
 });
 
@@ -226,6 +386,49 @@ async function usageForEndpoints(
   const rates = await modelRates(ctx, buckets);
 
   return { ...base, buckets: buckets, rates: rates, totals: totals };
+}
+
+export async function monthCostForEndpoints(
+  ctx: QueryCtx,
+  endpoints: UsageEndpoint[],
+  nowMs: number,
+): Promise<Infer<typeof monthCost>> {
+  const pace = monthPace(nowMs);
+  const batches = await Promise.all(
+    endpoints.map((endpoint) =>
+      collectUsageRollups(ctx, endpoint, "day", pace.startMs, pace.endMs),
+    ),
+  );
+  const { buckets } = aggregateUsage(batches.flat(), DAY_SECONDS);
+  const rates = new Map(
+    (await modelRates(ctx, buckets)).map((row) => [
+      `${row.modelProvider}::${row.modelId}`,
+      row,
+    ]),
+  );
+  const byDay = new Map<string, number>();
+  const unpriced = new Set<string>();
+  for (const bucket of buckets) {
+    const cost = estimateModelTokenCost(
+      rates.get(`${bucket.modelProvider}::${bucket.modelId}`),
+      bucket,
+    );
+    if (cost === null) {
+      unpriced.add(bucket.modelId);
+      continue;
+    }
+    const day = new Date(bucket.bucketStart).toISOString().slice(0, 10);
+    byDay.set(day, (byDay.get(day) ?? 0) + cost.total);
+  }
+  const soFarUsd = [...byDay.values()].reduce((sum, usd) => sum + usd, 0);
+
+  return {
+    month: pace.month,
+    days: [...byDay].map(([day, usd]) => ({ day: day, usd: usd })),
+    soFarUsd: soFarUsd,
+    forecastUsd: forecastAmount(soFarUsd, pace),
+    unpricedModels: [...unpriced],
+  };
 }
 
 // `taskUsage` is pruned after 90 days, so older bins list no tasks.
@@ -307,22 +510,59 @@ export const fetchUsageTasks = query({
   },
 });
 
+export async function collectAgentRunHours(
+  ctx: QueryCtx,
+  endpoint: UsageEndpoint,
+  since: number,
+): Promise<Doc<"agentRunHours">[]> {
+  return await ctx.db
+    .query("agentRunHours")
+    .withIndex("by_accountId_endpointId_bucketStart_agentId", (q) =>
+      q
+        .eq("accountId", endpoint.accountId)
+        .eq("endpointId", endpoint.endpointId)
+        .gte("bucketStart", since)
+        .lt("bucketStart", since + RUN_WINDOW_MS),
+    )
+    .collect();
+}
+
+export function sumRunHours(rows: Doc<"agentRunHours">[]): RunHour[] {
+  const byStart = new Map<number, RunHour>();
+  for (const row of rows) {
+    const hour = byStart.get(row.bucketStart) ?? {
+      start: row.bucketStart,
+      completed: 0,
+      failed: 0,
+    };
+    hour.completed += row.completed;
+    hour.failed += row.failed;
+    byStart.set(row.bucketStart, hour);
+  }
+
+  return [...byStart.values()].sort((a, b) => a.start - b.start);
+}
+
 export async function collectUsageRollups(
   ctx: QueryCtx,
   endpoint: UsageEndpoint,
   grain: UsageGrain,
   startMs: number,
+  endMs?: number,
 ): Promise<Doc<"usageRollups">[]> {
   return await ctx.db
     .query("usageRollups")
     .withIndex(
       "by_accountId_endpointId_grain_bucketStart_modelProvider_modelId",
-      (q) =>
-        q
+      (q) => {
+        const range = q
           .eq("accountId", endpoint.accountId)
           .eq("endpointId", endpoint.endpointId)
           .eq("grain", grain)
-          .gte("bucketStart", startMs),
+          .gte("bucketStart", startMs);
+
+        return endMs === undefined ? range : range.lt("bucketStart", endMs);
+      },
     )
     .collect();
 }

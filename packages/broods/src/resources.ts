@@ -36,7 +36,7 @@ import type {
 } from "./contracts.ts";
 import type { Tool } from "ai";
 import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "../../convex/model/envRefs.ts";
-import type { McpRuntime } from "./account.ts";
+import type { AuditPrincipalLink, McpRuntime } from "./account.ts";
 
 export type { ChannelPartition };
 
@@ -162,11 +162,12 @@ export interface McpDefinitionConfig {
   };
   allowedTools?: string[];
   /**
-   * Keep this server's tool data out of traces: `true` for every tool, or the tool names listed.
+   * Keep this server's tool data out of plain traces: `true` for every tool, or the names listed.
    * Once a run calls one, its traces from then on, and every later run of the conversation,
-   * keep names, timings, tokens and errors, with each input and output replaced by a keyed hash.
+   * replace each input and output with a keyed hash and an encrypted copy that only people
+   * allowed "See sensitive trace content" can reveal. `"hash-only"` keeps the hash alone.
    */
-  sensitive?: boolean | string[];
+  sensitive?: boolean | string[] | "hash-only";
 }
 
 export type ChannelType =
@@ -586,6 +587,12 @@ export interface HookContext {
    * replies and each subagent's own run start fresh.
    */
   state: Record<string, unknown>;
+  /**
+   * Who started the run, requester first, then each agent that delegated it. Trust `id` only
+   * with `channel`, never `name`. Absent when Broods does not know, such as a steered run or a
+   * resumed direct run: treat that as untrusted.
+   */
+  startedBy?: readonly AuditPrincipalLink[];
 }
 
 type Handler<Event, Result> = (
@@ -629,7 +636,12 @@ export type ChannelMessageReceived =
  */
 export interface AgentHooks {
   onStart?: Handler<
-    { system: string; messages: unknown[] },
+    {
+      system: string;
+      messages: unknown[];
+      cronName?: string;
+      cronManagedBy?: "cli";
+    },
     { system?: string; messages?: unknown[] }
   >;
   onStepFinish?: Handler<
@@ -650,7 +662,7 @@ export interface AgentHooks {
     }
   >;
   onToolResult?: Handler<
-    { toolName: string; output: unknown },
+    { toolName: string; output: unknown; filePath?: string },
     { output?: unknown }
   >;
   onFinish?: Handler<
@@ -726,7 +738,7 @@ export type AgentDefinitionConfig = EnvRefString<
   policies?: readonly (PolicyResource | string)[];
   /** Serve this agent on the public runtime endpoint. Off by default. */
   publicAccess?: boolean;
-  /** Accept `system` and `model` run overrides; off answers `403 run_overrides_disabled`. */
+  /** Accept `system`, `model` and `tools` overrides from runtime and scoped keys. */
   allowRunOverrides?: boolean;
 };
 
