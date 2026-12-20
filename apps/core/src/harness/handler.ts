@@ -1942,9 +1942,9 @@ async function runChannelTurns(
   let activeConfig = event.agentConfig ?? {};
   let released = false;
   let approvalRetries = 0;
-  const hooks = await createAgentHookDispatcher(
+  let hooks = await createAgentHookDispatcher(
     event.accountId,
-    event.agentConfig ?? {},
+    activeConfig,
     owned.startedBy,
   );
 
@@ -2168,7 +2168,12 @@ async function runChannelTurns(
           ? { startedByUnknown: true }
           : {}),
       });
-      hooks.setStartedBy(session.startedBy);
+      // Each queued turn is its own run: its hooks start with an empty ctx.state.
+      hooks = await createAgentHookDispatcher(
+        event.accountId,
+        activeConfig,
+        session.startedBy,
+      );
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
     }

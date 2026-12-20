@@ -30,6 +30,7 @@ import {
 } from "../src/harness/compaction.ts";
 import * as harness from "../src/harness/harness.ts";
 import * as hookDispatcher from "../src/harness/hook-dispatcher.ts";
+import * as hookRunner from "../src/harness/hook-runner.ts";
 import type { AgentReplyHooks } from "../src/harness/harness.ts";
 import * as ingress from "../src/harness/ingress.ts";
 import type {
@@ -1120,6 +1121,55 @@ describe("channel senders", (): void => {
 
     const alice = [{ kind: "user", id: "U1", channel: "slack" }];
     expect(startedBy).toEqual([alice, carol, alice, undefined]);
+  });
+
+  it("starts a queued turn's hooks with an empty ctx.state", async (): Promise<void> => {
+    const seen: unknown[] = [];
+    spyOn(hookRunner, "runCodeHook").mockImplementation(
+      async ({ state }): Promise<hookRunner.CodeHookOutcome> => {
+        seen.push(state);
+
+        return { mutation: undefined, state: { lastAsker: "alice" } };
+      },
+    );
+    const turns: hookDispatcher.HookDispatcher[] = [];
+    spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(
+      async (
+        accountId,
+        _config,
+        chain,
+      ): Promise<hookDispatcher.HookDispatcher> => {
+        const index = new Map([["agent.started" as const, [{} as never]]]);
+        const hooks = hookDispatcher.createHookDispatcher(
+          accountId!,
+          index,
+          {} as never,
+          chain,
+        );
+        turns.push(hooks);
+
+        return hooks;
+      },
+    );
+    let taken = false;
+    runtime.mutate = (async (name: string): Promise<unknown> => {
+      if (name === "acceptIngress") {
+        return { outcome: "owner", ownerGeneration: 1 };
+      }
+      if (name !== "takeNextIngress" || taken) return null;
+      taken = true;
+
+      return queued;
+    }) as never;
+
+    await handleChannelRequest(aliceMessage());
+    await drainInProcessWorkers();
+    const started = { system: "", messages: [] };
+    await turns[0]!.runMutation("agent.started", started);
+    await turns.at(-1)!.runMutation("agent.started", started);
+
+    // Bob's turn must not see what Alice's turn left in ctx.state.
+    expect(seen).toEqual([{}, {}]);
   });
 
   it("stores a channel message's sender on its envelope", async (): Promise<void> => {
