@@ -719,6 +719,9 @@ private def prepareStep (call : Json) : Prog Json := do
       let taken ← Prog.effect "options.subagentWatch?.takeParentMessages"
       pure (if nullish taken then [] else array taken)
   if parentMessages.length > 0 then
+    -- Taking them can run `steeredBy` inside the watch, which only ever ends trust.
+    if startedBy != Twin.undefinedJson then
+      return ← Prog.unsupported "a parent message may end trust inside the watch, unrecorded"
     let _ ← Prog.effect "hooks.setStartedBy" [startedBy]
     let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [Json.arr parentMessages.toArray]
     stepMessages := stepMessages ++ array stripped

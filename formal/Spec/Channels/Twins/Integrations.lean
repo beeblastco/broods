@@ -1,5 +1,7 @@
 import Spec.Channels.Twins.Commands
 import Spec.Channels.Twins.Record
+import Spec.Config.Twins.AgentRules
+import Spec.Access.Twins.Js
 
 /-!
 Twins of the decisions in `apps/core/src/harness/integrations.ts`: request paths, direct-API payloads,
@@ -386,11 +388,23 @@ private def reservedModelKeys : List String :=
 private def runToolKeys : List String :=
   ["activeTools", "denyTools", "needsApproval", "requireHook"]
 
-/-- `cronText(120, true)`: a name of 1 to 120 characters once trimmed. -/
+/-- `cronText(120, true)`: 1 to 120 UTF-16 units once trimmed. -/
 private def runToolName (value : Json) : Bool :=
   match value with
-  | .str text => let trimmed := text.trimAscii.toString; !trimmed.isEmpty && trimmed.length <= 120
+  | .str text =>
+    let trimmed := jsTrim text
+    !trimmed.isEmpty && Spec.Access.Js.utf16Length trimmed <= 120
   | _ => false
+
+/-- `provider` and `modelId` as `MODEL` types them: a known provider, a string id. -/
+private def modelIdentityOk (model : Json) : Bool :=
+  (match field? model "provider" with
+    | none => true
+    | some (.str name) => Spec.Config.providerNames.contains name
+    | some _ => false) &&
+  (match field? model "modelId" with
+    | none | some (.str _) => true
+    | some _ => false)
 
 /-- `RUN_TOOLS.parse`: the parsed lists, or `none` when zod would throw a message not modelled. -/
 private def runTools (raw : Json) : Option Json :=
@@ -427,6 +441,9 @@ def parseRunOverrides (record : Json) : Json :=
         | [key] => Spec.Twin.threw s!"model.{key} cannot be overridden per run"
         | _ :: _ :: _ => Spec.Twin.unsupported "several reserved keys, in an unknown order"
         | [] =>
+          if !modelIdentityOk model then
+            Spec.Twin.unsupported "a provider or modelId zod refuses, with a message not modelled"
+          else
           match checkModel "model" model with
           | .threw message => Spec.Twin.threw message
           | .outside reason => Spec.Twin.unsupported reason

@@ -1544,19 +1544,21 @@ private def handleCronHttpRequest (call : Json) : Prog Json := do
     let valid ← Prog.effect "isCronInvocation" [payload]
     if !truthy valid then
       return ← Prog.effect "errorResponse" [toJson (400 : Nat), .str "Invalid cron invocation"]
-    let refusal ← match ← Prog.attempt "handleScheduledCron" [payload] with
-      | .ok value => pure value
-      | .pending => Prog.unsupported "handleScheduledCron never finished"
-      | .threw error _ => do
-        let cls := field (field error "$error") "$class"
-        let message := field (field error "$error") "message"
-        if cls == .str "CronOverridesRejectedError" then
-          return ← Prog.effect "errorResponse" [toJson (400 : Nat), message]
-        if cls != .str "CronInvocationDeniedError" then Prog.fail error
-        return ← Prog.effect "errorResponse"
+    match ← Prog.attempt "handleScheduledCron" [payload] with
+    | .pending => Prog.unsupported "handleScheduledCron never finished"
+    | .threw error _ =>
+      let cls := field (field error "$error") "$class"
+      let message := field (field error "$error") "message"
+      if cls == .str "CronOverridesRejectedError" then
+        Prog.effect "errorResponse" [toJson (400 : Nat), message]
+      else if cls == .str "CronInvocationDeniedError" then
+        Prog.effect "errorResponse"
           [toJson (403 : Nat), message, Json.mkObj [("code", .str "invocation_denied")]]
-    if truthy refusal then return ← Prog.effect "planRefusalResponse" [refusal]
-    return obj [("$response", obj [("status", toJson (204 : Nat)), ("headers", toJson ([] : List Json))])]
+      else Prog.fail error
+    | .ok refusal =>
+      if truthy refusal then Prog.effect "planRefusalResponse" [refusal]
+      else pure (obj [("$response", obj [("status", toJson (204 : Nat)),
+        ("headers", toJson ([] : List Json))])])
 
 private def startScheduledAgentRun (call : Json) : Prog Json := do
   let job := Twin.callArg call 0
