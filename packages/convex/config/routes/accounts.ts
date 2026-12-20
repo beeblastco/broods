@@ -9,6 +9,7 @@ import {
   keyHint,
   sha256Hex,
 } from "../../model/accountSecrets";
+import { ADMIN_ONLY_REFUSAL, memberDenial } from "../../model/access";
 import { roleDenial, rolePrincipal } from "../../model/apiAuthorization";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import {
@@ -175,15 +176,19 @@ async function handleSelfAccountRoute(
         "Minting a key requires the account key or a CLI login",
       );
     }
+    if (accountAuth.kind === "member") {
+      return jsonError(403, ADMIN_ONLY_REFUSAL);
+    }
     if (req.method !== "POST") return methodNotAllowed(["POST"]);
 
     return await createStageKeyResponse(ctx, req, accountAuth, actor);
   }
-  if (accountAuth.kind === "role") {
-    const denial = roleDenial(rolePrincipal(accountAuth.role), req.method, {
-      type: "account",
-      id: account._id,
-    });
+  if (accountAuth.kind === "role" || accountAuth.kind === "member") {
+    const resource = { type: "account" as const, id: account._id };
+    const denial =
+      accountAuth.kind === "role"
+        ? roleDenial(rolePrincipal(accountAuth.role), req.method, resource)
+        : memberDenial(accountAuth.policies, req.method, resource);
     if (denial) return jsonError(403, denial);
   }
 
@@ -289,17 +294,18 @@ function normalizeAccountUpdateInput(value: unknown): AccountUpdateInput {
 async function patchSelfResponse(
   ctx: ActionCtx,
   req: Request,
-  auth: Extract<ConfigAuth, { kind: "account" | "role" }>,
+  auth: Extract<ConfigAuth, { kind: "account" | "member" | "role" }>,
   actor: AuditActor,
 ): Promise<Response> {
   const input = await parseJsonRequest(req);
   if (
-    auth.kind === "role" &&
+    auth.kind !== "account" &&
     normalizeAccountUpdateInput(input).auditRetentionDays !== undefined
   ) {
-    const denial = roleDenial(rolePrincipal(auth.role), req.method, {
-      type: "audit",
-    });
+    const denial =
+      auth.kind === "role"
+        ? roleDenial(rolePrincipal(auth.role), req.method, { type: "audit" })
+        : memberDenial(auth.policies, req.method, { type: "audit" });
     if (denial) return jsonError(403, denial);
   }
 

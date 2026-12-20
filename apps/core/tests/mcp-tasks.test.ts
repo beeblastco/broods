@@ -60,6 +60,21 @@ const CREDENTIALS: Record<string, AuthContext> = {
     projectSlug: "demo",
     stageSlug: "dev",
   },
+  readOnly: {
+    kind: "deployment",
+    account: ACCOUNT,
+    endpointId: "env_1",
+    projectSlug: "demo",
+    stageSlug: "dev",
+    stageTicket: {
+      projectId: "proj_1",
+      stageId: "stage_1",
+      sandboxWrite: false,
+      readOnly: true,
+      admin: false,
+      expiresAt: 1_900_000_000_000,
+    },
+  },
 };
 const TASKS = { extensions: { [TASKS_EXTENSION_ID_V2]: {} } };
 type StorageStubs = { [Store in keyof Storage]?: Partial<Storage[Store]> };
@@ -774,6 +789,16 @@ describe("handleMcpRequest", () => {
         },
       ],
     ]);
+  });
+
+  it("stops nothing for a read-only stage session", async () => {
+    const { error } = await rpc(
+      mcpRequest("tasks/cancel", { taskId: "run_1" }, { token: "readOnly" }),
+      replayOf({ run_1: run({ runId: "run_1", conversationKey: "mcp-1" }) }),
+    );
+
+    expect(error?.message).toContain("can only read");
+    expect(stops).toEqual([]);
   });
 
   it("stops nothing when the task already finished", async () => {

@@ -6190,6 +6190,46 @@ export declare const internal: {
           };
           authId: string;
           lentToAgent: boolean;
+          memberPolicies?: Array<{
+            document: {
+              mode?: "enforce" | "audit";
+              rules: Array<{
+                actions: Array<string>;
+                conditions?: Array<{
+                  attribute: string;
+                  operator:
+                    | "equals"
+                    | "notEquals"
+                    | "in"
+                    | "notIn"
+                    | "prefix"
+                    | "contains";
+                  value:
+                    | string
+                    | number
+                    | boolean
+                    | Array<string>
+                    | Array<number>
+                    | Array<boolean>;
+                }>;
+                effect: "allow" | "deny";
+                id: string;
+                resources?: {
+                  filePaths?: Array<string>;
+                  mcpIds?: Array<string>;
+                  resourceIds?: Array<string>;
+                  skillPaths?: Array<string>;
+                  subagentIds?: Array<string>;
+                  toolNames?: Array<string>;
+                  workspaceIds?: Array<string>;
+                  workspaceNames?: Array<string>;
+                };
+              }>;
+              version: 1;
+            };
+            projectId?: Id<"projects">;
+            stageId?: Id<"stages">;
+          }>;
           observed: boolean;
         }
       >;
@@ -6225,6 +6265,48 @@ export declare const internal: {
               storageExternalId?: string;
               updatedAt: number;
               username: string;
+            };
+            role?: {
+              accountId: Id<"accounts">;
+              policy: {
+                mode?: "enforce" | "audit";
+                rules: Array<{
+                  actions: Array<string>;
+                  conditions?: Array<{
+                    attribute: string;
+                    operator:
+                      | "equals"
+                      | "notEquals"
+                      | "in"
+                      | "notIn"
+                      | "prefix"
+                      | "contains";
+                    value:
+                      | string
+                      | number
+                      | boolean
+                      | Array<string>
+                      | Array<number>
+                      | Array<boolean>;
+                  }>;
+                  effect: "allow" | "deny";
+                  id: string;
+                  resources?: {
+                    filePaths?: Array<string>;
+                    mcpIds?: Array<string>;
+                    resourceIds?: Array<string>;
+                    skillPaths?: Array<string>;
+                    subagentIds?: Array<string>;
+                    toolNames?: Array<string>;
+                    workspaceIds?: Array<string>;
+                    workspaceNames?: Array<string>;
+                  };
+                }>;
+                version: 1;
+              };
+              projectId?: Id<"projects">;
+              roleId: string;
+              stageId?: Id<"stages">;
             };
           }
         | { refused: string }

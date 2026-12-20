@@ -236,17 +236,20 @@ describe("CLI tokens follow the current org membership", () => {
     ).toMatchObject({ accountId: accountId, authId: ADMIN_AUTH_ID });
   });
 
-  test("stops resolving once the user is demoted or removed", async () => {
+  test("demoted, it keeps only the member's role; removed, it stops resolving", async () => {
     const t = roleTest();
     const { accountId, orgId } = await seed(t);
     const tokenHash = await seedToken(t, accountId, orgId);
 
     await setAdminRole(t, "member");
+    await expect(
+      t.mutation(internal.cli.auth.resolveCliToken, { tokenHash: tokenHash }),
+    ).rejects.toThrow("Only an org owner or admin");
     expect(
-      await t.mutation(internal.cli.auth.resolveCliToken, {
+      await t.mutation(internal.cli.auth.resolveAccountLogin, {
         tokenHash: tokenHash,
       }),
-    ).toBeNull();
+    ).toMatchObject({ authId: ADMIN_AUTH_ID, memberPolicies: [] });
 
     await setAdminRole(t, null);
     expect(

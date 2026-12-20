@@ -622,6 +622,8 @@ private def authTwins : List Spec.Twin :=
         if !truthy auth then toJson false
         else if !deploymentScopeMatches auth (Spec.Twin.arg args 2) then
           Spec.Twin.threw "Agent not found"
+        else if fieldTruthy (field auth "stageTicket") "readOnly" then
+          Spec.Twin.threw "This stage session can only read: your role does not allow runs:write"
         else if fieldTruthy auth "stageTicket" then toJson false
         else if field (field agent "config") "publicAccess" != .bool true then
           let agentId := (str? (field agent "agentId")).getD "undefined"

@@ -194,6 +194,8 @@ const CHANNEL_CREDENTIAL_CANDIDATE_LIMIT = 25;
 const CHANNEL_AGENT_LIST_TTL_MS = 10_000;
 const CHANNEL_AGENT_LIST_RELOAD_AFTER_MS = 1_000;
 const CHANNEL_AGENT_LIST_CACHE_LIMIT = 256;
+export const READ_ONLY_SESSION_MESSAGE =
+  "This stage session can only read: your role does not allow runs:write";
 const RUN_PATH = "/v1/runs";
 const RUN_PATH_PREFIX = `${RUN_PATH}/`;
 const FILES_SUFFIX = "/files";
@@ -2606,7 +2608,7 @@ export async function listRunnableAgents(
         }).allow,
     );
   }
-  if (auth.kind !== "deployment") return [];
+  if (auth.kind !== "deployment" || auth.stageTicket?.readOnly) return [];
   if (!auth.stageTicket && auth.user?.conversations !== undefined) return [];
   const stage = await agents.listForEndpoint(
     auth.account.accountId,
@@ -2663,6 +2665,11 @@ function admitStageCredential(
   // Another stage's agent answers like an unknown one, so nothing leaks.
   if (!deploymentScopeMatches(auth, deployment)) {
     throw new DirectNotFoundError("Agent not found");
+  }
+  if (auth.stageTicket?.readOnly) {
+    throw new DirectForbiddenError(READ_ONLY_SESSION_MESSAGE, {
+      code: "read_only_session",
+    });
   }
   // A member's ticket already reads every trace in the stage, so it runs private agents too.
   if (auth.stageTicket) return false;

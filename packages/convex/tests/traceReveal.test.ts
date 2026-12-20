@@ -136,6 +136,21 @@ test("owners and admins reveal, members only where a role grants it, everything 
   });
   expect(await reveal("auth_member")).toBe(true);
   expect(await reveal("auth_member", seeded.otherStageId)).toBe(false);
+  // `broods trace --reveal`: a member's CLI ticket is judged and audited as the same person.
+  const cliReveal = (stageId: Id<"stages">): Promise<boolean> =>
+    t.mutation(internal.audit.ledger.recordTraceReveal, {
+      accountId: seeded.accountId,
+      projectId: seeded.projectId,
+      stageId: stageId,
+      traceId: "a".repeat(32),
+      spanId: "b".repeat(16),
+      fields: ["tool.output"],
+      opened: ["tool.output"],
+      actor: { kind: "cli", id: "auth_member" },
+      viewerAuthId: "auth_member",
+    });
+  expect(await cliReveal(seeded.stageId)).toBe(true);
+  expect(await cliReveal(seeded.otherStageId)).toBe(false);
   expect(await reveal("auth_owner", seeded.stageId, [])).toBe(true);
 
   const rows = await t.run(
@@ -152,8 +167,11 @@ test("owners and admins reveal, members only where a role grants it, everything 
     ["trace.reveal_refused", "role"],
     ["trace.revealed", "member@example.com"],
     ["trace.reveal_refused", "member@example.com"],
+    ["trace.revealed", "member@example.com"],
+    ["trace.reveal_refused", "member@example.com"],
     ["trace.revealed", "owner@example.com"],
   ]);
+  expect(rows.slice(7, 9).map((row) => row.actor.kind)).toEqual(["cli", "cli"]);
   expect(rows.at(-1)?.summary).toBe(
     "Revealed nothing: no field of this trace step opened",
   );

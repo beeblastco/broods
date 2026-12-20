@@ -10,14 +10,24 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { assertStageName } from "../lib/slug";
-import { cliLoginTokenHash, resolveActiveCliToken } from "./auth";
+import {
+  cliLoginTokenHash,
+  resolveActiveCliToken,
+  type AccountLogin,
+} from "./auth";
 import {
   duplicateStageContents,
   kindForStageName,
   removeStage,
 } from "../stage";
 import { stageNameEquals, resolveProject } from "../model/projectScope";
-import { orgIdOf } from "../model/ownership/org";
+import { memberAccess, memberGrants } from "../model/access";
+import {
+  getOrgMembership,
+  orgIdOf,
+  orgRoleMeets,
+  userByAuthId,
+} from "../model/ownership/org";
 import { getProjectForRole } from "../model/ownership/project";
 import { byDefaultThenName } from "../model/defaultStage";
 import { json, jsonError, methodNotAllowed } from "../model/httpJson";
@@ -252,10 +262,31 @@ export const mintSessionByAccount = internalMutation({
       stageNameEquals(entry.name, args.stage),
     );
     if (!stage) return null;
+    const user = await userByAuthId(ctx, args.authId);
+    const membership = user
+      ? await getOrgMembership(ctx, projectDoc.orgId, user._id)
+      : null;
+    const admin = membership !== null && orgRoleMeets(membership.role, "admin");
+    const policies =
+      user && !admin
+        ? ((await memberAccess(ctx, projectDoc.orgId, user))?.policies ?? [])
+        : [];
+    const scope = { projectId: projectDoc._id, stageId: stage._id };
+    // Below admin the role decides, read live; a ticket keeps what it got for its short TTL.
+    if (!admin && !memberGrants(policies, "runs:read", scope, {})) {
+      throw new ClientError(
+        `Your role does not allow runs:read on ${args.project}/${args.stage}`,
+        "forbidden",
+      );
+    }
+    const sandboxWrite =
+      admin || memberGrants(policies, "sandboxes:write", scope, {});
+    const runsWrite = admin || memberGrants(policies, "runs:write", scope, {});
 
-    // A login token resolves only for an org owner or admin, so it may claim machine sandboxes.
     return await mintStageSessionTicket(ctx, projectDoc._id, stage._id, {
-      sandboxWrite: true,
+      ...(sandboxWrite ? { sandboxWrite: true as const } : {}),
+      ...(runsWrite ? {} : { readOnly: true as const }),
+      ...(admin ? { admin: true as const } : {}),
       viewer: { kind: "cli", authId: args.authId },
     });
   },
@@ -288,6 +319,16 @@ export const mintObservabilityByLogin = internalMutation({
       ? await activeDeployment(ctx, projectDoc._id, stage._id)
       : null;
     if (!deployment) return null;
+    if (
+      resolved.memberPolicies &&
+      !memberGrants(
+        resolved.memberPolicies,
+        "runs:read",
+        { projectId: projectDoc._id, stageId: deployment.stageId },
+        {},
+      )
+    )
+      return null;
     // Each read mints a ticket, so a conversation audits its first opening of a stage, not every
     // read: an agent debugging would otherwise push real events out of the audit log.
     const marks =
@@ -380,12 +421,13 @@ export const sessionHttpHandle = httpAction(
   async (ctx, req): Promise<Response> => {
     try {
       const tokenHash = await cliLoginTokenHash(req);
-      const resolved = tokenHash
-        ? await ctx.runMutation(internal.cli.auth.resolveCliToken, {
+      // A member may mint one too: the mint judges their role for that stage.
+      const resolved: AccountLogin | null = tokenHash
+        ? await ctx.runMutation(internal.cli.auth.resolveAccountLogin, {
             tokenHash: tokenHash,
           })
         : null;
-      if (!resolved) {
+      if (!resolved || resolved.lentToAgent) {
         return jsonError(401, "Stage sessions require a `broods login` token");
       }
       const body = (await req.json()) as { project?: unknown; stage?: unknown };
@@ -398,7 +440,7 @@ export const sessionHttpHandle = httpAction(
       const session = await ctx.runMutation(
         internal.cli.stages.mintSessionByAccount,
         {
-          accountId: resolved.accountId,
+          accountId: resolved.account._id,
           authId: resolved.authId,
           project: body.project,
           stage: body.stage,
@@ -412,6 +454,8 @@ export const sessionHttpHandle = httpAction(
             `${body.project}/${body.stage} has no deployment. Run \`broods dev\` or \`broods deploy\` first.`,
           );
     } catch (error) {
+      const clientError = clientErrorResponse(error);
+      if (clientError) return clientError;
       if (error instanceof SyntaxError) {
         return jsonError(400, "Request body must be valid JSON");
       }
