@@ -292,6 +292,11 @@
     animation-range:
       0 var(--fade-size),
       calc(100% - var(--fade-size)) 100%;
+
+    /* Base UI unmounts a leaving part once its own animations end; this one never does. */
+    &[data-ending-style] {
+      animation: none;
+    }
   }
 }
 
