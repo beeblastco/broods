@@ -1190,6 +1190,8 @@ private def writeInputSchema (call : Json) : Prog Json := do
   let workspace ← Prog.effect "workspaceParamSchema" [field (Twin.callArg call 0) "workspaces"]
   return obj [("type", toJson "object"), ("properties", obj
     ([("file_path", stringProp "Path to write, relative to the workspace root."),
+      ("createOnly", obj [("type", toJson "boolean"),
+        ("description", toJson "Create atomically and fail if the file exists.")]),
       ("content", stringProp "Full file contents to write.")] ++ optionalKey "workspace" workspace)),
     ("required", toJson ["file_path", "content"]), ("additionalProperties", toJson false)]
 
