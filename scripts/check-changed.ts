@@ -119,22 +119,30 @@ function planChecks(files: string[]): Check[] {
 }
 
 async function changedFiles(): Promise<string[]> {
-  const mergeBase = (
+  const base = (
     await git(["merge-base", "HEAD", "origin/dev"]).catch(() => "")
   ).trim();
-  if (!mergeBase) {
-    console.warn(
-      "check:changed: no origin/dev, so committed changes are skipped. Run `git fetch origin dev`.",
+  if (!base) {
+    console.error(
+      "check:changed: no origin/dev to compare against. Run `git fetch origin dev`, or `bun run check` for everything.",
     );
+    process.exit(1);
   }
-  const base = mergeBase || "HEAD";
+  // --no-renames lists both sides of a move, so the workspace a file left is checked too.
   const lists = await Promise.all([
-    git(["diff", "--name-only", "--diff-filter=ACMRD", base]),
-    git(["ls-files", "--others", "--exclude-standard"]),
+    git([
+      "diff",
+      "-z",
+      "--name-only",
+      "--no-renames",
+      "--diff-filter=ACMD",
+      base,
+    ]),
+    git(["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
   const files = lists
-    .join("\n")
-    .split("\n")
+    .join("\0")
+    .split("\0")
     .filter((line) => line !== "");
 
   return [...new Set(files)].filter((file) => !file.includes("/_generated/"));

@@ -27,7 +27,7 @@ if { [ -d node_modules ] || bun install --frozen-lockfile; } >"$state/log" 2>&1 
 fi
 
 echo try >>"$state/tries"
-if [ "$(wc -l <"$state/tries")" -gt 3 ]; then
+if [ "$(wc -l <"$state/tries")" -ge 3 ]; then
   rm -f "$state/tries"
   echo "$fingerprint" >"$state/gaveup"
   echo '{"systemMessage": "check:changed still fails after three tries; stopping anyway."}'
