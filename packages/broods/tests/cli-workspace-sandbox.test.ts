@@ -19,6 +19,29 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
       const body = request.method === "GET" ? "" : await request.text();
       calls.push(`${request.method} ${url.pathname}${url.search}`);
       const route = `${request.method} ${url.pathname}`;
+      if (route === "GET /v1/workspaces" && url.searchParams.has("deleted"))
+        return Response.json({
+          workspaces: [
+            { workspaceId: "ws_old", name: "old", deletedAt: "2026-12-01" },
+          ],
+        });
+      if (route === "POST /v1/workspaces/ws_old/undelete")
+        return Response.json({ workspaceId: "ws_old", name: "old" });
+      if (route === "POST /v1/workspaces/ws_docs/relist")
+        return Response.json({
+          workspaceId: "ws_docs",
+          name: "docs",
+          config: {},
+          status: {
+            bytes: 5,
+            inodes: 2,
+            writers: 0,
+            notMirroredCount: 1,
+            notMirrored: [{ key: "a\u0001b", reason: "a control character" }],
+            notImportedCount: 0,
+            notImported: [],
+          },
+        });
       if (route === "GET /v1/workspaces")
         return Response.json({
           workspaces: [{ workspaceId: "ws_docs", name: "docs" }],
@@ -31,20 +54,40 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
           },
           { status: 201 },
         );
-      if (route === "POST /v1/workspaces/ws_docs/files") {
-        const upload = JSON.parse(body) as {
-          path: string;
-          contentBase64: string;
-        };
-        files.set(
-          upload.path,
-          Buffer.from(upload.contentBase64, "base64").toString(),
-        );
+      const filePath = url.searchParams.get("path") ?? "";
+      if (route === "PUT /v1/workspaces/ws_docs/file") {
+        files.set(filePath, body);
 
-        return Response.json(
-          { file: { path: upload.path, name: upload.path, isFolder: false } },
-          { status: 201 },
-        );
+        return new Response(null, { headers: { ETag: '"v1"' } });
+      }
+      if (route === "POST /v1/workspaces/ws_docs/file") {
+        files.set(filePath, (files.get(filePath) ?? "") + body);
+
+        return new Response(null, { headers: { ETag: '"v2"' } });
+      }
+      if (route === "GET /v1/workspaces/ws_docs/file")
+        return files.has(filePath)
+          ? new Response(files.get(filePath))
+          : Response.json({ error: "not found" }, { status: 404 });
+      if (route === "DELETE /v1/workspaces/ws_docs/files") {
+        const { paths } = JSON.parse(body) as { paths: string[] };
+
+        return Response.json({
+          results: paths.map((path): Record<string, unknown> =>
+            files.delete(path)
+              ? { path: path, deleted: true }
+              : { path: path, deleted: false, error: "not found" },
+          ),
+        });
+      }
+      if (route === "POST /v1/workspaces/ws_docs/upload-links") {
+        const { path } = JSON.parse(body) as { path: string };
+
+        return Response.json({
+          uploadPath: `/v1/uploads/${encodeURIComponent(path)}`,
+          path: path,
+          expiresInSeconds: 60,
+        });
       }
       if (route === "POST /v1/workspaces/ws_docs/download-links") {
         const { path } = JSON.parse(body) as { path: string };
@@ -75,6 +118,15 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
         });
       if (route === "POST /v1/sandboxes/sb_1/suspend")
         return Response.json({ status: "suspended" });
+      if (route === "POST /v1/workspaces/ws_docs/mount-tokens")
+        return Response.json({
+          tokenId: "mt_1",
+          token: "secret-token",
+          server: "byeol.example:7000",
+          tls: true,
+          expiresAt: 0,
+          ...(JSON.parse(body) as Record<string, unknown>),
+        });
 
       return Response.json({ error: "unexpected" }, { status: 500 });
     },
@@ -155,6 +207,34 @@ test("create, put from stdin, cat, link and delete a workspace by name", async (
   expect(calls).toContain("DELETE /v1/workspaces/ws_docs");
 });
 
+test("append adds to the end, upload-link answers a URL, rm deletes several and names the missing", async (): Promise<void> => {
+  const { baseUrl } = serveBackend();
+  await runCli(baseUrl, ["workspace", "put", "docs", "log.txt"], "one\n");
+  await runCli(baseUrl, ["workspace", "append", "docs", "log.txt"], "two\n");
+  const cat = await runCli(baseUrl, ["workspace", "cat", "docs", "log.txt"]);
+  const upload = await runCli(baseUrl, [
+    "workspace",
+    "upload-link",
+    "docs",
+    "in.txt",
+  ]);
+  const removed = await runCli(baseUrl, [
+    "workspace",
+    "rm",
+    "docs",
+    "log.txt",
+    "gone.txt",
+  ]);
+
+  expect(cat.stdout).toBe("one\ntwo\n");
+  expect(JSON.parse(upload.stdout).url).toBe(`${baseUrl}/v1/uploads/in.txt`);
+  expect(removed.exitCode).toBe(1);
+  expect(JSON.parse(removed.stdout).results).toEqual([
+    { path: "log.txt", deleted: true },
+    { path: "gone.txt", deleted: false, error: "not found" },
+  ]);
+});
+
 test("a missing file is an error, not empty output", async (): Promise<void> => {
   const { baseUrl } = serveBackend();
 
@@ -185,6 +265,40 @@ test("sandbox verbs print JSON when piped and text on request", async (): Promis
   expect(keyless.stderr).toContain("Missing --key");
 });
 
+test("workspace relist lists the bucket now and prints the names that stay on one side", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const relisted = await runCli(baseUrl, [
+    "workspace",
+    "relist",
+    "docs",
+    "--output",
+    "text",
+  ]);
+
+  expect(calls).toContain("POST /v1/workspaces/ws_docs/relist");
+  expect(relisted.stdout).toContain(
+    "1 names stay on the disk, not in the bucket:\n  a\u0001b: a control character",
+  );
+});
+
+test("workspace trash lists deleted ones and undelete restores by id", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const trash = await runCli(baseUrl, ["workspace", "trash"]);
+  const restored = await runCli(baseUrl, [
+    "workspace",
+    "undelete",
+    "ws_old",
+    "--output",
+    "text",
+  ]);
+
+  expect(JSON.parse(trash.stdout).workspaces[0].workspaceId).toBe("ws_old");
+  expect(restored.stdout.trim()).toBe("Restored old (ws_old)");
+  expect(calls).toContain("GET /v1/workspaces?deleted=1");
+});
+
 test("--verbose traces requests without the download token, --quiet drops notices", async (): Promise<void> => {
   const { baseUrl } = serveBackend();
   await runCli(baseUrl, ["workspace", "put", "docs", "x.txt"], "secret");
@@ -205,9 +319,8 @@ test("--verbose traces requests without the download token, --quiet drops notice
 
   expect(verbose.stdout).toBe("secret");
   expect(verbose.stderr).toContain(
-    "POST " + baseUrl + "/v1/workspaces/ws_docs/download-links 200",
+    "GET " + baseUrl + "/v1/workspaces/ws_docs/file 200",
   );
-  expect(verbose.stderr).toContain("/v1/downloads/… 200");
   expect(verbose.stderr).not.toContain("x.txt");
   expect(quiet.stdout).toContain("Left it alone");
   expect(quiet.stderr).toBe("");

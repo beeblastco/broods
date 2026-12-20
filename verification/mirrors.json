@@ -49,7 +49,7 @@
   },
   "Gateway": {
     "apps/edge/src/routes.ts": {
-      "ROUTERS": "956ee52d7abe78d6",
+      "ROUTERS": "70c1bcf6fae43f7e",
       "resolveRouter": "3ee948aef0561a03"
     },
     "apps/core/src/shared/paths.ts": {
@@ -110,7 +110,7 @@
       "snapshotResource": "b0dd40b1a87b6ddd"
     },
     "packages/convex/model/cliSyncManifest.ts": {
-      "resourcesForStage": "cb7c3a16da868c14"
+      "resourcesForStage": "529ad4e6b1c6ec91"
     },
     "packages/convex/aws/skills.ts": {
       "unheld": "859948a54c97799a"
@@ -127,9 +127,9 @@
   },
   "SyncCron": {
     "packages/convex/cli/httpRoutes.ts": {
-      "desiredCrons": "6aec0f73e057490f",
+      "desiredCrons": "10a5428bb78ae063",
       "syncCrons": "b444460244d5980a",
-      "upsertDeclaredCron": "ae51ab6623c98f3a"
+      "upsertDeclaredCron": "5e2559ef7bc1457c"
     },
     "packages/convex/model/agentSync.ts": {
       "deleteAgentRow": "6067f5e49d72d132"

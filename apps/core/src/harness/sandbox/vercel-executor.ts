@@ -1,5 +1,6 @@
 import { ClientError } from "@broods/convex/model/clientError";
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import type {
   CommandFinished,
   NetworkPolicy,
@@ -30,13 +31,13 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  type ResolvedS3Mount,
-  type S3MountIdentity,
-  executorS3Context,
-  freshMountScript,
-  resolveS3Mount,
-  resolveS3MountIdentity,
-} from "./s3-mount.ts";
+  byeolDrainAllScript,
+  byeolMount,
+  byeolMountHost,
+  revokeSandboxTokens,
+  withDrain,
+} from "./byeol-mount.ts";
+import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -45,6 +46,7 @@ import type {
   SandboxJobLogs,
   SandboxJobRequest,
   SandboxJobStatus,
+  SandboxNetworkConfig,
   SandboxReleaseRequest,
   SandboxReservationRef,
   SandboxRunRequest,
@@ -68,10 +70,6 @@ import {
 const GENERATION_LENGTH = 8;
 const KEEP_ALIVE_SLACK_MS = 60_000;
 const EPHEMERAL_SETUP_SECONDS = 5 * 60;
-const MOUNT_LOCK = "/tmp/.fp-s3-mount.lock";
-// Vercel images lack mount-s3; fetching it needs egress to this host and the apt mirrors.
-const MOUNT_S3_PACKAGE =
-  "https://s3.amazonaws.com/mountpoint-s3-release/latest/${arch}/mount-s3.deb";
 const SNAPSHOT_ID_PREFIX = "snap_";
 
 type VercelSandboxClass = typeof import("@vercel/sandbox").Sandbox;
@@ -107,33 +105,42 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       : workspacePath(request);
 
     try {
-      await this.#ensureS3Mount(sandbox, request);
-      if (cwd) {
-        await this.#shell(sandbox, `mkdir -p ${shellQuote(cwd)}`, { cwd: "/" });
-      }
-      if (persistent && cwd) {
-        // Around the hooks: they cannot outlast the session, and the command keeps its window.
-        await this.#keepAlive(sandbox, request.timeoutSeconds);
-        await this.#runLifecycle(sandbox, sandboxReservationKey(request)!);
-        await this.#keepAlive(sandbox, request.timeoutSeconds);
-      }
-      const result = await sandbox.runCommand({
-        cmd: "bash",
-        args: ["-lc", request.code],
-        ...(cwd ? { cwd: cwd } : {}),
-        env: mergeSandboxEnv(this.#config.envVars, {
-          principal: request.principal,
-        }),
-        timeoutMs: request.timeoutSeconds * 1000,
+      return await withDrain(async (drainWith) => {
+        const drain = await this.#ensureMount(sandbox, request);
+        // The sandbox stops next, so what the mount holds must reach Byeol first.
+        if (!persistent && drain)
+          drainWith(async (): Promise<void> => {
+            await this.#shell(sandbox, drain, { cwd: "/" });
+          });
+        if (cwd) {
+          await this.#shell(sandbox, `mkdir -p ${shellQuote(cwd)}`, {
+            cwd: "/",
+          });
+        }
+        if (persistent && cwd) {
+          // Around the hooks: they cannot outlast the session, and the command keeps its window.
+          await this.#keepAlive(sandbox, request.timeoutSeconds);
+          await this.#runLifecycle(sandbox, sandboxReservationKey(request)!);
+          await this.#keepAlive(sandbox, request.timeoutSeconds);
+        }
+        const result = await sandbox.runCommand({
+          cmd: "bash",
+          args: ["-lc", request.code],
+          ...(cwd ? { cwd: cwd } : {}),
+          env: mergeSandboxEnv(this.#config.envVars, {
+            principal: request.principal,
+          }),
+          timeoutMs: request.timeoutSeconds * 1000,
+        });
+        return await this.#adaptResult(result, request, startedAt);
       });
-
-      return this.#adaptResult(result, request, startedAt);
     } finally {
       if (!persistent) {
         await sandbox.stop().then(
           (): void => endMeter?.(),
           (): void => {},
         );
+        await revokeSandboxTokens(request.namespace, sandbox.name);
       }
     }
   }
@@ -144,7 +151,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     const ns = this.#requirePersistent(request);
     const sandbox = await this.#acquire(request);
     const workDir = this.#workDir(ns);
-    await this.#ensureS3Mount(sandbox, request);
+    await this.#ensureMount(sandbox, request);
     await this.#shell(sandbox, `mkdir -p ${shellQuote(workDir)}`, { cwd: "/" });
     const jobId = request.jobId;
     await this.#keepAlive(sandbox, request.timeoutSeconds);
@@ -226,10 +233,20 @@ export class VercelSandboxExecutor implements SandboxExecutor {
         resume: false,
         ...vercelAuthOptions(this.#config),
       });
+      if (sandbox.status === "running")
+        await this.#shell(sandbox, byeolDrainAllScript(), { cwd: "/" }).catch(
+          (error: unknown): void => {
+            logWarn("vercel workspace drain before release failed", {
+              sandbox: name,
+              error: toErrorMessage(error),
+            });
+          },
+        );
       await sandbox.delete();
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
+    await revokeSandboxTokens(request.namespace ?? key, name);
     await deleteSandboxInstance(
       "vercel",
       key,
@@ -258,40 +275,38 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  // A resumed session loses its FUSE mount, and mount-s3 reads credentials only at start.
-  async #ensureS3Mount(
+  // A resumed session loses its FUSE mount. The token rides only this setup command's env.
+  // Answers the drain script.
+  async #ensureMount(
     sandbox: VercelSandbox,
     request: SandboxRunRequest,
-  ): Promise<void> {
-    if (!mountsWorkspace(request)) return;
-    const mountPath = workspacePath(request, this.#workspaceRoot())!;
-    const now = Math.floor(Date.now() / 1000);
-    const check = await sandbox.runCommand({
-      cmd: "bash",
-      args: ["-lc", freshMountScript(mountPath, now)],
-    });
-    if (check.exitCode === 0) return;
-    const mount = await resolveS3Mount(
-      executorS3Context(this.#config, request),
+  ): Promise<string | undefined> {
+    const namespace = request.namespace;
+    if (!namespace) return undefined;
+    const root = (request.workspaceRoot ?? this.#workspaceRoot()).replace(
+      /\/+$/,
+      "",
     );
-    if (!mount.credentials) {
-      throw new Error(
-        "vercel S3 workspace mounts need SANDBOX_MOUNT_ROLE_ARN in the harness runtime, or a workspace bucket with assumeRole or R2 auth",
-      );
-    }
+    const path = `${root}/${namespace}`;
+    const mountPath = shellQuote(path);
+    const parent = shellQuote(posix.dirname(path));
+    const mount = await byeolMount(
+      this.#config.storage,
+      namespace,
+      (): string => mountPath,
+      mountAttribution(this.#config, request),
+      sandbox.name,
+    );
     if (this.#persistent(request)) {
       await this.#keepAlive(sandbox, request.timeoutSeconds);
     }
-    await this.#shell(sandbox, mountScript(mount, mountPath, now), {
-      cwd: "/",
-      env: {
-        ...mount.credentials,
-        AWS_EC2_METADATA_DISABLED: "true",
-        ...(mount.region
-          ? { AWS_REGION: mount.region, AWS_DEFAULT_REGION: mount.region }
-          : {}),
-      },
-    });
+    await this.#shell(
+      sandbox,
+      `sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}\n${mount.script}`,
+      { cwd: "/", env: mount.env },
+    );
+
+    return mount.drain;
   }
 
   // Vercel's timeout is a hard cap, not an idle timer; past the plan's cap a refusal only logs.
@@ -351,7 +366,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     return `${this.#workspaceRoot()}/${namespace}`;
   }
 
-  // Off the S3 mount: no append there, and a marker in it would skip a new sandbox's onCreate.
+  // Off the workspace mount: a marker in it would skip a new sandbox's onCreate.
   #jobsDir(namespace: string): string {
     return `${this.#workspaceRoot()}/.fp-jobs/${namespace}`;
   }
@@ -612,57 +627,8 @@ async function commandError(
   return [stderr, stdout].filter(Boolean).join("\n") || fallback;
 }
 
-// The daemon holds the credentials and the agent has sudo, so they are prefix-scoped for an hour.
-function mountScript(
-  mount: ResolvedS3Mount,
-  mountPath: string,
-  now: number,
-): string {
-  const quotedPath = shellQuote(mountPath);
-  const mountArgs = [
-    "--allow-delete",
-    "--allow-overwrite",
-    "--allow-other",
-    ...(mount.prefix ? ["--prefix", mount.prefix] : []),
-    ...(mount.region ? ["--region", mount.region] : []),
-    ...(mount.endpoint ? ["--endpoint-url", mount.endpoint] : []),
-    mount.bucket,
-    mountPath,
-  ]
-    .map(shellQuote)
-    .join(" ");
-
-  return [
-    "set -e",
-    `exec 9>${MOUNT_LOCK}`,
-    "flock 9",
-    "if ! command -v mount-s3 >/dev/null; then",
-    '  arch="$(dpkg --print-architecture | sed s/amd64/x86_64/)"',
-    `  curl -fsSL -o /tmp/mount-s3.deb "${MOUNT_S3_PACKAGE}" || { echo "mount-s3 is not installed and could not be fetched; boot a snapshot that has it, or allow egress to s3.amazonaws.com and the Ubuntu mirrors" >&2; exit 1; }`,
-    "  sudo apt-get update -qq",
-    "  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/mount-s3.deb",
-    "  rm -f /tmp/mount-s3.deb",
-    "fi",
-    `if ! { ${freshMountScript(mountPath, now)}; }; then`,
-    `  sudo umount -l ${quotedPath} 2>/dev/null || true`,
-    `  sudo mkdir -p ${quotedPath}`,
-    `  sudo chown "$(id -u)":"$(id -g)" ${quotedPath}`,
-    `  sudo -E mount-s3 --uid "$(id -u)" --gid "$(id -g)" ${mountArgs}`,
-    `  echo ${now} | sudo tee "$stamp_file" >/dev/null`,
-    "fi",
-  ].join("\n");
-}
-
 function mountsWorkspace(request: { namespace?: string }): boolean {
   return !!request.namespace;
-}
-
-function s3Hosts(mount: S3MountIdentity): string[] {
-  const host = mount.endpoint
-    ? new URL(mount.endpoint).hostname
-    : `s3.${mount.region ? `${mount.region}.` : ""}amazonaws.com`;
-
-  return [host, `${mount.bucket}.${host}`];
 }
 
 function vercelAuthOptions(config: SandboxExecutorConfig): {
@@ -727,17 +693,22 @@ function vercelNetworkPolicy(
 ): NetworkPolicy {
   const network = config.network ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") return "allow-all";
-  const mountHosts = mountsWorkspace(request)
-    ? s3Hosts(resolveS3MountIdentity(executorS3Context(config, request)))
-    : [];
-  if (network.mode === "deny-all" && mountHosts.length === 0) return "deny-all";
-  const allow = [...(network.allowDomains ?? []), ...mountHosts];
+  const byeol = mountsWorkspace(request) ? byeolMountHost() : undefined;
+  if (network.mode === "deny-all" && !byeol) return "deny-all";
+  const listed: Omit<SandboxNetworkConfig, "mode"> =
+    network.mode === "deny-all" ? {} : network;
+  const allow = [
+    ...(listed.allowDomains ?? []),
+    ...(byeol && !byeol.ip ? [byeol.host] : []),
+  ];
+  const subnets = [
+    ...(listed.allowCidrs ?? []),
+    ...(byeol?.ip ? [`${byeol.host}/32`] : []),
+  ];
 
   return {
     ...(allow.length ? { allow: allow } : {}),
-    ...(network.allowCidrs?.length
-      ? { subnets: { allow: network.allowCidrs } }
-      : {}),
+    ...(subnets.length ? { subnets: { allow: subnets } } : {}),
   };
 }
 

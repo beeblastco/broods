@@ -65,7 +65,7 @@ export async function cliWorkspaceSandbox(
     `${listed.stderr} ${sandboxes.stderr}`,
   );
 
-  const deleted = broods(["workspace", "delete", name, "--yes"]);
+  const deleted = broods(["workspace", "delete", name, "--yes", "--purge"]);
   assertStep(
     "delete removes the workspace",
     deleted.status === 0 &&

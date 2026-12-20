@@ -312,6 +312,45 @@ def nonBlankRefinement (error : String) (inner : Schema) : Schema :=
     | .str s => if (trim s).isEmpty then fail [] error else .ok (some value)
     | _ => .ok (some value)
 
+/-- `RESERVED_MOUNT_PATHS`: the system directories a workspace may not be mounted on. -/
+def reservedMountPaths : List String :=
+  ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/run", "/sbin", "/sys",
+   "/usr", "/var"]
+
+/-- `\p{Cc}`: a control character. -/
+def isControlChar (c : Char) : Bool :=
+  c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F)
+
+/-- `mountPathProblem`: what is wrong with a workspace mount path, or none when it is fine. -/
+def mountPathProblem (path : String) : Option String :=
+  if !path.startsWith "/" || path == "/" then some "must be an absolute path below /"
+  else if path.endsWith "/" then some "must not end in /"
+  else if path.toList.any fun c => isSpace c || isControlChar c then
+    some "must not hold whitespace or control characters"
+  else if (String.ofList (path.toList.drop 1)).splitOn "/" |>.any (["", ".", ".."].contains ·) then
+    some "must not hold empty, . or .. parts"
+  else
+    (reservedMountPaths.find? fun system => path == system || path.startsWith s!"{system}/").map
+      fun system => s!"must not be in {system}, a system directory"
+
+/-- `subdirectoryParts`: a workspace subdirectory as its parts, or none when it reaches out or
+is malformed. -/
+def subdirectoryParts (value : String) : Option (List String) :=
+  let trimmed := ((value.toList.dropWhile (· == '/')).reverse.dropWhile (· == '/')).reverse
+  let parts := (String.ofList trimmed).splitOn "/"
+  if value.toList.any isControlChar then none
+  else if parts.any (["", ".", ".."].contains ·) then none
+  else some parts
+
+/-- A string refined by `problem`, which names what is wrong with it. -/
+def refinedString (problem : String → Option String) : Schema :=
+  .check (.string none) fun value =>
+    match value with
+    | .str s => match problem s with
+      | some message => fail [] message
+      | none => .ok (some value)
+    | _ => .ok (some value)
+
 def workspaceRef : Schema :=
   .object false
     [("name", workspaceName),
@@ -321,21 +360,33 @@ def workspaceRef : Schema :=
         | none => invalidType "string" (some "must be a non-empty string")
         | _ => invalidType "string" (some "must be a string"))),
      ("sandbox", .nullish (nonBlankRefinement "must be a non-empty string or null"
-        (.string (some "must be a non-empty string or null"))))]
+        (.string (some "must be a non-empty string or null")))),
+     ("path", .optional (refinedString mountPathProblem)),
+     ("subdirectory", .optional (refinedString fun value =>
+        if (subdirectoryParts value).isSome then none
+        else some "must be a path inside the workspace, without empty, . or .. parts"))]
     none
 
-/-- The first name repeated in the list, which runs in list order. -/
+/-- The first problem in list order: a repeated name, or a mount path that overlaps an earlier
+one. -/
 def workspaceRefs : Schema :=
   .check (.array workspaceRef) fun refs =>
-    let names := ((arr? refs).getD []).map fun ref => (field? ref "name").bind str?
-    let rec scan (seen : List String) (index : Nat) : List (Option String) → Parsed
+    let rec scan (seen paths : List String) (index : Nat) : List Json → Parsed
       | [] => .ok (some refs)
-      | some name :: rest =>
-        if seen.contains name then
-          fail [.index index, .key "name"] s!"\"{name}\" is used more than once"
-        else scan (name :: seen) (index + 1) rest
-      | none :: rest => scan seen (index + 1) rest
-    scan [] 0 names
+      | ref :: rest =>
+        let name := (field? ref "name").bind str?
+        if name.any seen.contains then
+          fail [.index index, .key "name"] s!"\"{name.getD ""}\" is used more than once"
+        else
+          let seen := match name with | some n => n :: seen | none => seen
+          match (field? ref "path").bind str? with
+          | none => scan seen paths (index + 1) rest
+          | some path =>
+            match paths.find? fun taken =>
+                taken == path || taken.startsWith s!"{path}/" || path.startsWith s!"{taken}/" with
+            | some other => fail [.index index, .key "path"] s!"overlaps {other}, where another workspace mounts"
+            | none => scan seen (paths ++ [path]) (index + 1) rest
+    scan [] [] 0 ((arr? refs).getD [])
 
 def webhookHook : Schema :=
   .check
@@ -1004,6 +1055,24 @@ def normalizeModelConfigTwin : Spec.Twin where
       (parseInput (.nullish modelSchema) (present (Spec.Twin.arg args 0)) label).json
     | _ => Spec.Twin.unsupported "label is not a string"
 
+def mountPathProblemTwin : Spec.Twin where
+  source := source "mountPathProblem"
+  run := fun args =>
+    match Spec.Twin.arg args 0 with
+    | .str path => match mountPathProblem path with
+      | some problem => .str problem
+      | none => .null
+    | _ => Spec.Twin.unsupported "path is not a string"
+
+def subdirectoryPartsTwin : Spec.Twin where
+  source := source "subdirectoryParts"
+  run := fun args =>
+    match Spec.Twin.arg args 0 with
+    | .str value => match subdirectoryParts value with
+      | some parts => toJson parts
+      | none => .null
+    | _ => Spec.Twin.unsupported "value is not a string"
+
 /-- The twins in this file. -/
 def agentRuleTwins : List Spec.Twin :=
   [normalizeAgentConfigTwin,
@@ -1013,5 +1082,9 @@ def agentRuleTwins : List Spec.Twin :=
    isPrivateIpv6Twin, assertPublicHttpsUrlTwin,
    isProviderToolNameTwin, isHarnessToolNameTwin, harnessToolNameProblemTwin,
    normalizeWebhookHookConfigTwin, normalizeModelConfigTwin]
+
+/-- Twins whose `undefined` result is compared as the recorded null, outside `guardNull`. -/
+def nullableAgentRuleTwins : List Spec.Twin :=
+  [mountPathProblemTwin, subdirectoryPartsTwin]
 
 end Spec.Config

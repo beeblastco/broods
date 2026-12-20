@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
 import { MAX_TIMEOUT_MS } from "../../cloudflare-worker/src/limits.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
+import { verifyByeolToken } from "../src/harness/sandbox/byeol-mount.ts";
 import * as instanceStore from "../src/harness/sandbox/instance-store.ts";
 import {
   WorkerSandboxExecutor,
@@ -319,14 +320,51 @@ it("reports stored files as a kept sandbox and drops them on release", async ():
   expect(mirrored).toEqual(["delete acct:workspace"]);
 });
 
-it("refuses a workspace mount and a plain-HTTP Worker outside loopback", (): void => {
-  expect(
-    (): WorkerSandboxExecutor =>
-      new WorkerSandboxExecutor({
-        ...config,
-        storage: { provider: "s3", bucket: "b" } as never,
-      }),
-  ).toThrow("cannot mount workspaces");
+it("mounts a workspace's disk through core with a token for that disk that dies with the call", async (): Promise<void> => {
+  process.env.BYEOL_URL = "http://byeol.test:7002";
+  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+  process.env.BYEOL_TOKEN_SECRET = "token-secret-0123456789abcdef0123456789";
+  process.env.PUBLIC_BASE_URL = "https://api.example.com/";
+  try {
+    await new WorkerSandboxExecutor(config).run({
+      ...request,
+      reservationKey: undefined,
+      namespace: "fs-0123abcd",
+    });
+  } finally {
+    delete process.env.BYEOL_URL;
+    delete process.env.BYEOL_ADMIN_SECRET;
+    delete process.env.BYEOL_TOKEN_SECRET;
+    delete process.env.PUBLIC_BASE_URL;
+  }
+  const exec = calls.find((call): boolean => call.url.endsWith("/exec"));
+  const workspace = exec?.body?.workspace as Record<string, string>;
+
+  expect(calls[0]?.url).toBe(
+    "http://byeol.test:7002/v1/disks/fs-0123abcd?mode=511",
+  );
+  expect(exec?.body?.cwd).toBe("/workspace/fs-0123abcd");
+  expect(workspace).toMatchObject({
+    path: "/workspace/fs-0123abcd",
+    url: "https://api.example.com/v1/byeol",
+    disk: "fs-0123abcd",
+  });
+  const claims = verifyByeolToken(
+    "token-secret-0123456789abcdef0123456789",
+    workspace.token ?? "",
+  );
+  // A files token for the run's account, which core's pass-through takes and a mount never gets.
+  expect(claims).toMatchObject({
+    disk: "fs-0123abcd",
+    write: true,
+    aud: "files",
+    account: "acct",
+  });
+  expect(claims?.sub).toBe(exec?.url.split("/").at(-2));
+  expect((claims?.exp ?? 0) - Date.now() / 1000).toBeLessThanOrEqual(25);
+});
+
+it("refuses a plain-HTTP Worker outside loopback", (): void => {
   process.env.CLOUDFLARE_WORKER_URL = "http://worker.example.com";
   expect(workerConnection).toThrow("must be https outside loopback");
   process.env.CLOUDFLARE_WORKER_URL = "http://127.0.0.1:8787/";

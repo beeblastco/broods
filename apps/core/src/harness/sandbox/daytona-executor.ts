@@ -1,6 +1,7 @@
 import { ClientError } from "@broods/convex/model/clientError";
 import { assertNoRetiredOptions } from "@broods/convex/model/sandboxRules";
 import { createHash, randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import { Daytona, type DaytonaV2Client } from "@daytona/sdk";
 import {
   type CreateSandboxOptions,
@@ -37,11 +38,13 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  type S3MountIdentity,
-  executorS3Context,
-  resolveS3Mount,
-  resolveS3MountIdentity,
-} from "./s3-mount.ts";
+  byeolDrainAllScript,
+  byeolMount,
+  byeolMountCidrs,
+  revokeSandboxTokens,
+  withDrain,
+} from "./byeol-mount.ts";
+import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -117,33 +120,44 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         );
 
     try {
-      await mountAwsS3Buckets(sandbox, request, this.#config);
-      if (persistent) {
-        await this.#runLifecycle(
-          sandbox,
-          this.#workDir(sandboxReservationKey(request)!),
-        );
-      }
-      const response = await sandbox.process.run(request.code, {
-        cwd: workspacePath(request),
-        // Per exec too: create options never reach a reconnected sandbox, nor would an edited env.
-        env: this.#execEnvVars(request),
-        executionTimeoutSeconds: request.timeoutSeconds,
-      });
-      const stdout = truncateText(response.stdout, request.outputLimitBytes);
-      const stderr = truncateText(response.stderr, request.outputLimitBytes);
+      return await withDrain(async (drainWith) => {
+        const drain = await mountWorkspace(sandbox, request, this.#config);
+        // The sandbox is deleted next, so what the mount holds must reach Byeol first.
+        if (!persistent && drain)
+          drainWith(async (): Promise<void> => {
+            const drained = await sandbox.process.run(drain);
+            if (!exitedCleanly(drained))
+              throw new Error(
+                `Daytona workspace drain failed\n${drained.output}`,
+              );
+          });
+        if (persistent) {
+          await this.#runLifecycle(
+            sandbox,
+            this.#workDir(sandboxReservationKey(request)!),
+          );
+        }
+        const response = await sandbox.process.run(request.code, {
+          cwd: workspacePath(request),
+          // Per exec too: create options never reach a reconnected sandbox or an edited env.
+          env: this.#execEnvVars(request),
+          executionTimeoutSeconds: request.timeoutSeconds,
+        });
+        const stdout = truncateText(response.stdout, request.outputLimitBytes);
+        const stderr = truncateText(response.stderr, request.outputLimitBytes);
 
-      return {
-        ok: exitedCleanly(response),
-        runtime: "bash",
-        exitCode: response.exitCode ?? null,
-        stdout: stdout.value,
-        stderr: stderr.value,
-        durationMs: Date.now() - startedAt,
-        timedOut: response.reason === "timed_out",
-        truncated: stdout.truncated || stderr.truncated,
-        provider: "daytona",
-      };
+        return {
+          ok: exitedCleanly(response),
+          runtime: "bash",
+          exitCode: response.exitCode ?? null,
+          stdout: stdout.value,
+          stderr: stderr.value,
+          durationMs: Date.now() - startedAt,
+          timedOut: response.reason === "timed_out",
+          truncated: stdout.truncated || stderr.truncated,
+          provider: "daytona",
+        };
+      });
     } finally {
       if (!persistent) {
         waitUntil(
@@ -157,6 +171,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
             },
           ),
         );
+        waitUntil(revokeSandboxTokens(request.namespace, sandbox.id));
       }
     }
   }
@@ -166,7 +181,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
     const sandbox = await this.#acquire(request);
-    await mountAwsS3Buckets(sandbox, request, this.#config);
+    await mountWorkspace(sandbox, request, this.#config);
     await this.#runLifecycle(sandbox, this.#workDir(ns));
     const jobId = request.jobId;
     const script = launchScript(
@@ -257,11 +272,13 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       });
     } else {
       try {
+        await drainBeforeRelease(daytonaClient(this.#config), externalId);
         await daytonaClient(this.#config).delete(externalId);
       } catch (err) {
         // Only a gone sandbox is forgotten; wrong creds throw so the caller tries its next config.
         if (!isSandboxGoneError(err) && !isV0Gone(err)) throw err;
       }
+      await revokeSandboxTokens(request.namespace ?? key, externalId);
     }
     await deleteSandboxInstance(
       "daytona",
@@ -336,7 +353,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     return `${this.#workspaceRoot()}/${namespace}`;
   }
 
-  // Beside the S3 mount, not under it, so the markers stay on the native, stop-persistent disk.
+  // Beside the workspace mount, not under it: the markers stay on the stop-persistent disk.
   #jobsDir(reservationKey: string): string {
     return `${this.#workspaceRoot()}/.fp-jobs/${reservationKey}`;
   }
@@ -619,8 +636,7 @@ async function daytonaCreateOptions(
   const options = config.options ?? {};
   await assertSnapshotBootable(config.controlPlane, config.snapshot);
   // No run identity: the sandbox outlives this run, and each exec lays its own over this env.
-  const baseEnv = mergeSandboxEnv(config.envVars);
-  const env = await daytonaEnvVars(config, request, baseEnv);
+  const env = mergeSandboxEnv(config.envVars);
   const region = configString(options.region) ?? optionalEnv("DAYTONA_REGION");
   const registryImage = configString(options.image);
 
@@ -630,7 +646,7 @@ async function daytonaCreateOptions(
     options: {
       ...(region ? { region: region } : {}),
       ...(Object.keys(env).length > 0 ? { env: env } : {}),
-      networkPolicy: daytonaNetworkPolicy(config),
+      networkPolicy: await daytonaNetworkPolicy(config, !!request.namespace),
       ...(persistent
         ? {
             persistent: true,
@@ -651,37 +667,20 @@ async function daytonaCreateOptions(
   };
 }
 
-// mount-s3 runs under `sudo -E` and reads creds from the env, which agent code reads too: only
-// the resolver's short-lived, prefix-scoped creds go here, never the harness's own.
-async function daytonaEnvVars(
+// Daytona enforces CIDRs only, so a workspace sandbox gets the Byeol host's addresses.
+async function daytonaNetworkPolicy(
   config: SandboxExecutorConfig,
-  request: Pick<SandboxRunRequest, "namespace" | "metadata">,
-  baseEnv: Record<string, string>,
-): Promise<Record<string, string>> {
-  const options = config.options ?? {};
-  if (options.mountAwsS3Buckets !== true) {
-    return baseEnv;
-  }
-  const mount = await resolveS3Mount(executorS3Context(config, request));
-
-  return {
-    ...baseEnv,
-    ...(mount.credentials ?? staticAwsKeys(baseEnv)),
-    ...(mount.region
-      ? { AWS_REGION: mount.region, AWS_DEFAULT_REGION: mount.region }
-      : {}),
-  };
-}
-
-function daytonaNetworkPolicy(
-  config: SandboxExecutorConfig,
-): NetworkPolicyInput {
+  mounts: boolean,
+): Promise<NetworkPolicyInput> {
   const network = config.network ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") {
     return { blockAll: false };
   }
+  const byeolCidrs = mounts ? await byeolMountCidrs() : [];
   if (network.mode === "deny-all") {
-    return { blockAll: true };
+    return byeolCidrs.length > 0
+      ? { blockAll: true, allowCidrs: byeolCidrs }
+      : { blockAll: true };
   }
   if ((network.allowDomains?.length ?? 0) > 0) {
     logWarn(
@@ -692,11 +691,11 @@ function daytonaNetworkPolicy(
     );
   }
 
+  const allowCidrs = [...(network.allowCidrs ?? []), ...byeolCidrs];
+
   return {
     blockAll: true,
-    ...((network.allowCidrs?.length ?? 0) > 0
-      ? { allowCidrs: network.allowCidrs }
-      : {}),
+    ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
   };
 }
 
@@ -744,58 +743,58 @@ function isV0Gone(error: unknown): boolean {
   return error instanceof DaytonaError && V0_GONE_CODES.has(error.code ?? "");
 }
 
-async function mountAwsS3Buckets(
-  sandbox: Sandbox,
-  request: { workspaceRoot?: string; namespace?: string },
-  config: SandboxExecutorConfig,
+// Every call: a restarted sandbox keeps its disk but loses its FUSE mounts. The token rides
+// only this setup command's env, never the agent's. Answers the drain script.
+// A started sandbox's mounts ship what they hold before the delete; a failure only logs.
+async function drainBeforeRelease(
+  client: DaytonaV2Client,
+  externalId: string,
 ): Promise<void> {
-  const options = config.options ?? {};
-  if (options.mountAwsS3Buckets !== true) {
-    return;
+  try {
+    const sandbox = await client.get(externalId);
+    if (sandbox.state !== "started") return;
+    const drained = await sandbox.process.run(byeolDrainAllScript());
+    if (!exitedCleanly(drained)) throw new Error(drained.output);
+  } catch (error) {
+    if (isSandboxGoneError(error) || isV0Gone(error)) return;
+    logWarn("daytona workspace drain before release failed", {
+      externalId: externalId,
+      error: toErrorMessage(error),
+    });
   }
-  // Identity only, no STS: the create path already put the assumed role's creds in the env.
-  const identity = resolveS3MountIdentity(executorS3Context(config, request));
+}
+
+async function mountWorkspace(
+  sandbox: Sandbox,
+  request: Pick<SandboxRunRequest, "namespace" | "workspaceRoot" | "metadata">,
+  config: SandboxExecutorConfig,
+): Promise<string | undefined> {
+  if (!request.namespace) return undefined;
   const workspaceRoot = (request.workspaceRoot ?? "/mnt/workspaces").replace(
     /\/+$/,
     "",
   );
-  await mountS3Bucket(
-    sandbox,
-    identity,
-    `${workspaceRoot}/${request.namespace}`,
+  const mountPath = shellQuote(`${workspaceRoot}/${request.namespace}`);
+  const parent = shellQuote(
+    posix.dirname(`${workspaceRoot}/${request.namespace}`),
   );
-}
+  const mount = await byeolMount(
+    config.storage,
+    request.namespace,
+    (): string => mountPath,
+    mountAttribution(config, request),
+    sandbox.id,
+  );
+  await executeDaytonaSetupCommand(
+    sandbox,
+    `sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}`,
+  );
+  const response = await sandbox.process.run(mount.script, { env: mount.env });
+  if (!exitedCleanly(response)) {
+    throw new Error(`Daytona workspace mount failed\n${response.output}`);
+  }
 
-// Every call: a restarted sandbox keeps its disk but loses its FUSE mounts.
-async function mountS3Bucket(
-  sandbox: Sandbox,
-  mount: S3MountIdentity,
-  mountPath: string,
-): Promise<void> {
-  await executeDaytonaSetupCommand(
-    sandbox,
-    `sudo mkdir -p ${shellQuote(mountPath)}`,
-  );
-  await executeDaytonaSetupCommand(
-    sandbox,
-    `sudo chown "$(id -u)":"$(id -g)" ${shellQuote(mountPath)}`,
-  );
-  const mountArgs = [
-    "--allow-delete",
-    "--allow-overwrite",
-    "--allow-other",
-    ...(mount.prefix ? ["--prefix", mount.prefix] : []),
-    ...(mount.region ? ["--region", mount.region] : []),
-    ...(mount.endpoint ? ["--endpoint-url", mount.endpoint] : []),
-    mount.bucket,
-    mountPath,
-  ]
-    .map(shellQuote)
-    .join(" ");
-  await executeDaytonaSetupCommand(
-    sandbox,
-    `mountpoint -q ${shellQuote(mountPath)} || sudo -E mount-s3 --uid "$(id -u)" --gid "$(id -g)" ${mountArgs}`,
-  );
+  return mount.drain;
 }
 
 // Pulling a ref under the name it already has returns that image, so every create can pull.
@@ -810,22 +809,4 @@ async function pulledImageName(
   });
 
   return name;
-}
-
-function staticAwsKeys(env: Record<string, string>): Record<string, string> {
-  const accessKeyId = env.AWS_ACCESS_KEY_ID;
-  const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error(
-      "Daytona AWS S3 mounts require SANDBOX_MOUNT_ROLE_ARN in the harness runtime or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in sandbox envVars.",
-    );
-  }
-
-  return {
-    AWS_ACCESS_KEY_ID: accessKeyId,
-    AWS_SECRET_ACCESS_KEY: secretAccessKey,
-    ...(env.AWS_SESSION_TOKEN
-      ? { AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN }
-      : {}),
-  };
 }

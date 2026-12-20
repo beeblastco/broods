@@ -10,26 +10,18 @@ import {
   type MediaTicket,
 } from "./shared/media-ticket.ts";
 import { contentTypeForPath } from "./shared/media-types.ts";
-import {
-  headS3Object,
-  readS3Bytes,
-  type S3Access,
-  type S3ObjectHead,
-} from "./shared/s3.ts";
+import { headS3Object, readS3Bytes, type S3ObjectHead } from "./shared/s3.ts";
 import { getStorage } from "./shared/storage.ts";
 import { recordUsage } from "./harness/plan-limits.ts";
-import {
-  resolveS3ReadTarget,
-  workspaceReadContext,
-} from "./harness/sandbox/s3-mount.ts";
+import { workspaceDisk } from "./harness/sandbox/byeol-mount.ts";
 
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 
 interface MediaObject {
-  bucket: string;
-  key: string;
-  access: S3Access | undefined;
   head: S3ObjectHead;
+  read: () => Promise<Uint8Array>;
+  /** An own-bucket workspace bills its own egress. */
+  billed: boolean;
 }
 
 export function routesToMedia(method: string, pathname: string): boolean {
@@ -114,7 +106,12 @@ export async function locateMediaObject(
       return null;
     }
 
-    return { bucket: bucket, key: key, access: undefined, head: head };
+    return {
+      head: head,
+      read: (): Promise<Uint8Array> =>
+        readS3Bytes(bucket, key, undefined, MAX_MEDIA_BYTES),
+      billed: true,
+    };
   }
 
   const record = await getStorage().workspaceConfigs.getById(
@@ -130,14 +127,9 @@ export async function locateMediaObject(
     return null;
   }
 
-  const target = await resolveS3ReadTarget(
-    workspaceReadContext(record.config.storage, ticket.namespace),
-  );
-  const key = `${target.prefix}${ticket.path}`;
-  const head = target.access
-    ? await headS3Object(target.bucket, key, target.access)
-    : await headS3Object(target.bucket, key);
-  if (!head) {
+  const disk = await workspaceDisk(record.config.storage, ticket.namespace);
+  const size = await disk.size(ticket.path);
+  if (size === null) {
     logWarn("media.object missing", {
       accountId: ticket.accountId,
       workspaceId: ticket.workspaceId,
@@ -147,21 +139,21 @@ export async function locateMediaObject(
     return null;
   }
 
-  return { bucket: target.bucket, key: key, access: target.access, head: head };
+  return {
+    head: { contentLength: size },
+    read: async (): Promise<Uint8Array> =>
+      (await disk.read(ticket.path, MAX_MEDIA_BYTES)) ?? new Uint8Array(),
+    billed: !record.config.storage.bucket,
+  };
 }
 
-// Core runs outside AWS: managed-bucket reads are billed egress; a tenant bucket bills the tenant.
+// Core runs outside AWS: managed reads are billed egress; a tenant bucket bills the tenant.
 export async function readMediaObject(
   object: MediaObject,
   ticket: MediaTicket,
 ): Promise<Uint8Array> {
-  const bytes = await readS3Bytes(
-    object.bucket,
-    object.key,
-    object.access,
-    MAX_MEDIA_BYTES,
-  );
-  if (!object.access) {
+  const bytes = await object.read();
+  if (object.billed) {
     recordUsage(
       ticket.accountId,
       { egressGb: bytes.byteLength / 1e9 },

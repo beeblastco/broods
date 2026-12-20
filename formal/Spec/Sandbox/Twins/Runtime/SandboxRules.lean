@@ -22,15 +22,19 @@ def platformWorkerProviders : List String := ["cloudflare", "worker"]
 
 def snapshotProviders : List String := ["sandbox", "lambda", "daytona", "e2b", "vercel"]
 
-def mountFlagProviders : List String := ["daytona", "sandbox"]
-
 def platformOptionKeys : List String := ["reservationKey", "workspaceRoot"]
 
 /-- `BOOT_HINT`. -/
 def bootHint : String := "set config.snapshot to pick what the sandbox boots from"
 
-/-- `RETIRED_OPTIONS[provider]`: each retired key with its hint, in `Object.entries` order. -/
+/-- `MOUNT_HINT`. -/
+def mountHint : String := "workspaces mount through the deployment's Byeol server"
+
+/-- `RETIRED_MOUNT_OPTIONS` then `RETIRED_OPTIONS[provider]`, in `Object.entries` order. -/
 def retiredOptions (provider : String) : List (String × String) :=
+  [("mountAwsS3Buckets", mountHint), ("s3Endpoint", mountHint)] ++ providerRetiredOptions provider
+
+where providerRetiredOptions (provider : String) : List (String × String) :=
   match provider with
   | "daytona" =>
     [("snapshot", bootHint),
@@ -40,6 +44,12 @@ def retiredOptions (provider : String) : List (String × String) :=
   | "e2b" => [("template", bootHint), ("templateId", bootHint)]
   | "vercel" => [("image", bootHint), ("runtime", bootHint)]
   | _ => []
+
+/-- `SERVICE_SANDBOX_PROVIDERS`, in its `Set` order. -/
+def serviceProviders : List String := ["sandbox", "lambda", "daytona", "vercel", "machine"]
+
+/-- `MAX_SANDBOX_SERVICES`. -/
+def maxSandboxServices : Nat := 10
 
 def providerMaxIdle (provider : String) : Option Nat :=
   match provider with
@@ -130,13 +140,46 @@ def checkHookList (path : String) (value : Option Json) : R Unit :=
       else fail s!"{path} must be a non-empty array of non-empty strings"
     | none => fail s!"{path} must be a non-empty array of non-empty strings"
 
+/-- The `services` entry of `SANDBOX_CONFIG_INPUT`: an array of objects, keys in shape order. -/
+def checkServicesShape (value : Option Json) : R Unit := do
+  match value with
+  | none => pure ()
+  | some list =>
+    match arrayOf list with
+    | none => fail "config.services must be an array"
+    | some items =>
+      for (service, index) in items.zipIdx do
+        let at_ := s!"config.services[{index}]"
+        if !isObj service then fail s!"{at_} must be an object"
+        for key in ["name", "command"] do
+          if !isNonEmptyString (get service key) then fail s!"{at_}.{key} must be a non-empty string"
+        match opt service "cwd" with
+        | none => pure ()
+        | some cwd => if !isNonEmptyString cwd then fail s!"{at_}.cwd must be a non-empty string"
+        checkPositive s!"{at_}.port" (opt service "port")
+        checkBool s!"{at_}.ingress" (opt service "ingress")
+
+/-- `SANDBOX_SIZE_NAMES`, smallest first. -/
+def sandboxSizeNames : List String :=
+  ["tiny", "xsmall", "small", "medium", "large", "xlarge", "2xlarge", "4xlarge"]
+
+/-- A size above `large`: only `sandbox` runs it, and only up to the operator's largest. -/
+def aboveLarge (size : String) : Bool :=
+  sandboxSizeNames.idxOf size > sandboxSizeNames.idxOf "large"
+
+/-- `assertOperatorSandboxSize`: the operator's `BROODS_MAX_SANDBOX_SIZE` is not modelled. -/
+def assertOperatorSize (config : Json) : R Unit :=
+  match get config "size" with
+  | .str size => if aboveLarge size then unsup "reads BROODS_MAX_SANDBOX_SIZE" else pure ()
+  | _ => pure ()
+
 /-- `SANDBOX_CONFIG_INPUT` in its declared field order, which decides the first issue. -/
 def checkConfigShape (config : Json) : R Unit := do
   if !isObj config then fail "config must be an object"
   checkEnum "config.provider" sandboxProviderNames (opt config "provider")
   checkEnum "config.fallbackProvider" sandboxProviderNames (opt config "fallbackProvider")
   checkEnum "config.permissionMode" ["edit", "ask", "bypass"] (opt config "permissionMode")
-  checkEnum "config.size" ["tiny", "xsmall", "small", "medium", "large"] (opt config "size")
+  checkEnum "config.size" sandboxSizeNames (opt config "size")
   checkBool "config.persistent" (opt config "persistent")
   checkString "config.snapshot" (opt config "snapshot")
   checkEnum "config.image" ["browser", "obscura"] (opt config "image")
@@ -149,6 +192,7 @@ def checkConfigShape (config : Json) : R Unit := do
     checkBounded "config.lifecycle.maxLifetimeSeconds" (30 * 24 * 60 * 60) (opt lifecycle "maxLifetimeSeconds")
   checkHookList "config.onCreate" (opt config "onCreate")
   checkHookList "config.onResume" (opt config "onResume")
+  checkServicesShape (opt config "services")
   match opt config "runtimes" with
   | none => pure ()
   | some list =>
@@ -214,6 +258,11 @@ def assertNetworkEnforceable (provider : String) (network : Json) : R Unit := do
 
 /-- `assertResourceLimits`, with the limits at their defaults. -/
 def assertResourceLimits (config : Json) (provider : String) : R Unit := do
+  match opt config "size" with
+  | some (.str size) =>
+    if provider != "sandbox" && aboveLarge size then
+      fail (α := Unit) s!"config.size {size} needs the sandbox provider; the largest size on {provider} is large"
+  | _ => pure ()
   let maxTimeout : Nat := if provider == "worker" then 60 else 600
   let check := fun (name : String) (max : Nat) => do
     match opt config name with
@@ -248,6 +297,55 @@ def stripLifecycle (lifecycle : Json) : Json :=
   objOf [("idleTimeoutSeconds", opt lifecycle "idleTimeoutSeconds"),
     ("maxLifetimeSeconds", opt lifecycle "maxLifetimeSeconds")]
 
+/-- `SANDBOX_SERVICE_NAME`: `^[a-z0-9][a-z0-9-]{0,62}$`. -/
+def isServiceName (name : String) : Bool :=
+  let lowerOrDigit := fun (c : Char) => ('a' ≤ c && c ≤ 'z') || c.isDigit
+  match name.toList with
+  | [] => false
+  | first :: rest => lowerOrDigit first && rest.length ≤ 62 && rest.all fun c => lowerOrDigit c || c == '-'
+
+/-- `normalizeServices`, over services already past the schema. -/
+def normalizeServices (config : Json) (provider : String) : R (Option Json) := do
+  match opt config "services" with
+  | none => pure none
+  | some list =>
+    if !serviceProviders.contains provider then
+      fail s!"config.services is not supported by the {provider} provider; use one of {", ".intercalate serviceProviders}"
+    if get config "persistent" != .bool true && provider != "machine" then
+      fail "config.services requires config.persistent to be true"
+    let services := (arrayOf list).getD []
+    if services.length > maxSandboxServices then
+      fail s!"config.services takes at most {maxSandboxServices} services"
+    let mut names : List String := []
+    let mut ports : List Json := []
+    let mut out : List Json := []
+    for (service, index) in services.zipIdx do
+      let at_ := s!"config.services[{index}]"
+      let name := (strOf (get service "name")).getD ""
+      if !isServiceName name || names.contains name then
+        fail s!"{at_}.name must be unique, lowercase letters, digits and dashes, at most 63 characters"
+      names := names ++ [name]
+      let port := opt service "port"
+      match port with
+      | some (.num number) =>
+        if !numLe number (numOfInt 65535) then fail s!"{at_}.port must be at most 65535"
+      | _ => pure ()
+      let ingress := get service "ingress" == .bool true
+      if ingress then
+        match port with
+        | none => fail s!"{at_}.ingress requires {at_}.port"
+        | some value =>
+          if ports.contains value then fail s!"{at_}.port is already another service's ingress"
+          ports := ports ++ [value]
+      let cwd := (strOf (get service "cwd")).getD ""
+      out := out ++ [objOf
+        [("name", some (.str name)),
+         ("command", some (.str (jsTrim ((strOf (get service "command")).getD "")))),
+         ("cwd", if cwd.isEmpty then none else some (.str (jsTrim cwd))),
+         ("port", port),
+         ("ingress", if ingress then some (.bool true) else none)]]
+    pure (some (Json.arr out.toArray))
+
 /-- `normalizePersistentFields`. -/
 def normalizePersistentFields (config : Json) (provider : String) : R (List (String × Option Json)) := do
   let lifecycle := opt config "lifecycle"
@@ -270,7 +368,9 @@ def normalizePersistentFields (config : Json) (provider : String) : R (List (Str
   | _, _ => pure ()
   if provider == "e2b" && (onCreate.isSome || onResume.isSome) then
     fail "config.onCreate and config.onResume are not supported by the e2b provider; use an E2B template or run setup commands explicitly"
-  pure [("lifecycle", lifecycle.map stripLifecycle), ("onCreate", onCreate), ("onResume", onResume)]
+  let services ← normalizeServices config provider
+  pure [("lifecycle", lifecycle.map stripLifecycle), ("onCreate", onCreate), ("onResume", onResume),
+    ("services", services)]
 
 /-- `requireString`. -/
 def requireString (value : Json) (name : String) : R String :=
@@ -329,17 +429,8 @@ def validateProviderOptions (provider : String) (options snapshot : Json) : R Un
   if has options "networkId" then
     let _ ← requireString (get options "networkId") "config.options.networkId"
     if provider != "vercel" then fail "config.options.networkId is only supported by the vercel provider"
-  if has options "mountAwsS3Buckets" then
-    match get options "mountAwsS3Buckets" with
-    | .bool _ => pure ()
-    | _ => fail "config.options.mountAwsS3Buckets must be a boolean"
-    if !mountFlagProviders.contains provider then
-      fail s!"config.options.mountAwsS3Buckets is only read by the daytona and sandbox providers, not {provider}; lambda and vercel mount any attached workspace without it"
   if provider == "machine" && has options "cwd" then
     let _ ← requireString (get options "cwd") "config.options.cwd"
-  if has options "s3Endpoint" then
-    let endpoint ← requireString (get options "s3Endpoint") "config.options.s3Endpoint"
-    assertStorageEndpoint endpoint "config.options.s3Endpoint"
   assertNoRetiredOptions provider options
   if provider == "daytona" then
     let image ← optionalString (opt options "image") "config.options.image"
@@ -577,6 +668,7 @@ def normalizeCreateInput (normalize : Json → R Json) (value : Json) : R Json :
   checkCreateInput value
   let name := jsTrim ((strAt value "name").getD "")
   let config ← normalize (get value "config")
+  assertOperatorSize config
   pure (objOf [("name", some (.str name)), ("description", trimmedField (get value "description")),
     ("config", some config)])
 
@@ -590,17 +682,13 @@ def normalizeUpdateInput (normalize : Json → R Json) (existing value : Json) :
       if !isObj patch then fail "config must be an object"
       refuseProtoKey patch
       normalize (← mergeConfigObjects existing patch)
+  if get config "size" != get existing "size" then assertOperatorSize config
   let name := (strAt value "name").map fun text => Json.str (jsTrim text)
   let description := match opt value "description" with
     | some .null => some Json.null
     | some item => trimmedField item
     | none => none
   pure (objOf [("name", name), ("description", description), ("config", some config)])
-
-/-- sandboxProviders.ts `supportsS3WorkspaceMount`. -/
-def supportsS3WorkspaceMount (provider : String) (options : Json) : Bool :=
-  ["lambda", "sandbox", "vercel"].contains provider ||
-    (provider == "daytona" && get options "mountAwsS3Buckets" == .bool true)
 
 /-- A provider argument as a string, or a stop. -/
 def providerArg (value : Json) : R String :=
@@ -701,8 +789,6 @@ def sandboxRulesTwins : List Spec.Twin :=
       if truthy (get row "projectId") && truthy (get row "stageId") then
         pure (Json.mkObj [("projectId", get row "projectId"), ("stageId", get row "stageId")])
       else pure (.str "account"),
-    twin "packages/convex/model/sandboxProviders.ts#supportsS3WorkspaceMount" fun args => do
-      pure (.bool (supportsS3WorkspaceMount (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1))),
     twin "packages/convex/model/workspaceRules.ts#assertStorageEndpoint" fun args => do
       match Spec.Twin.arg args 0, Spec.Twin.arg args 1 with
       | .str value, .str label =>

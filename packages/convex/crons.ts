@@ -120,6 +120,20 @@ crons.interval(
   internal.aws.storageMeter.snapshotAll,
   {},
 );
+// A deleted workspace's disks normally go with it; this catches any a failed purge left.
+crons.interval(
+  "sweep orphan workspace disks",
+  { hours: 24 },
+  internal.aws.workspaceFiles.sweepOrphanDisks,
+  {},
+);
+// Only while LEGACY_WORKSPACE_BUCKET is set: an unfinished import's keys last an hour.
+crons.interval(
+  "refresh workspace import keys",
+  { minutes: 20 },
+  internal.workspace.legacyImport.refreshKeys,
+  {},
+);
 // The write seams keep this live; the sweep heals any seam a future writer forgets.
 crons.interval(
   "reconcile channel endpoints",

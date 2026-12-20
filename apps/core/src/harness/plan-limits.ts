@@ -1,3 +1,4 @@
+import type { ByeolDiskLimits } from "@broods/convex/model/byeol";
 import { rateLimitHeaders } from "@broods/convex/model/httpJson";
 import {
   BUDGET_EXHAUSTED,
@@ -7,6 +8,7 @@ import {
   PLAN_LIMITS,
 } from "@broods/convex/model/planLimits";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
+import { positiveIntegerEnv } from "../shared/env.ts";
 import { errorResponse } from "../shared/http.ts";
 import { waitUntil } from "../shared/in-flight.ts";
 import { getObservabilityContext } from "../shared/otel.ts";
@@ -117,6 +119,26 @@ export async function assertSandboxBudget(accountId: string): Promise<void> {
 }
 
 // 402, not 429 or 403, for a budget: waiting a minute will not help and the key is fine.
+/**
+ * What one managed workspace disk may hold: the plan's storage cap, else the operator's
+ * `WORKSPACE_MAX_BYTES`, and `WORKSPACE_MAX_INODES`. Undefined when nothing caps it.
+ */
+export async function workspaceDiskLimits(
+  accountId: string | undefined,
+): Promise<ByeolDiskLimits | undefined> {
+  const status = accountId ? await budgetFor(accountId) : null;
+  const bytes = status
+    ? PLAN_LIMITS[status.plan].caps.storageGb * 1_000_000_000
+    : positiveIntegerEnv("WORKSPACE_MAX_BYTES", 0);
+  const inodes = positiveIntegerEnv("WORKSPACE_MAX_INODES", 0);
+  if (!bytes && !inodes) return undefined;
+
+  return {
+    ...(bytes ? { bytes: bytes } : {}),
+    ...(inodes ? { inodes: inodes } : {}),
+  };
+}
+
 export function planRefusalResponse(refusal: PlanRefusal): Response {
   if (refusal.kind === "budget") {
     return errorResponse(402, refusal.message, { code: BUDGET_EXHAUSTED });

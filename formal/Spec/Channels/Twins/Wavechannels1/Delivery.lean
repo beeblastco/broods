@@ -85,12 +85,12 @@ private def byteLength (bytes : Json) : Nat :=
   let padding := (encoded.toList.filter (· == '=')).length
   encoded.length * 3 / 4 - padding
 
+/-- `readMediaObject`: reads through the object's own `read`; a managed read is billed egress. -/
 private def readMediaObject (call : Json) : Prog Json := do
   let object := Twin.callArg call 0
   let ticket := Twin.callArg call 1
-  let bytes ← Prog.effect "readS3Bytes"
-    [get object "bucket", get object "key", get object "access", num maxMediaBytes]
-  if !jsTruthy (get object "access") then
+  let bytes ← Prog.effect "object.read" []
+  if jsTruthy (get object "billed") then
     let egress := normalize ⟨(byteLength bytes : Int), 9⟩
     let scope := if missing (get ticket "workspaceId") then undef
       else Json.mkObj [("workspaceId", get ticket "workspaceId")]
@@ -98,29 +98,37 @@ private def readMediaObject (call : Json) : Prog Json := do
       [get ticket "accountId", Json.mkObj [("egressGb", .num egress)], scope]
   return bytes
 
-private def located (bucket key access head : Json) : Json :=
-  Json.mkObj ([("bucket", bucket), ("key", key), ("head", head)] ++
-    if missing access then [] else [("access", access)])
+/-- A `MediaObject`: its size, a `read` closure, and whether the read bills managed egress. -/
+private def located (head : Json) (billed : Bool) : Json :=
+  Json.mkObj [("head", head), ("read", Json.mkObj [("$fn", .str "read")]), ("billed", .bool billed)]
 
+/-- `locateMediaObject`: an attachment in the managed bucket, or a file on the workspace's disk. -/
 private def locateMediaObject (call : Json) : Prog Json := do
   let ticket := Twin.callArg call 0
   if missing (get ticket "workspaceId") then
     let bucket ← Prog.effect "requireEnv" [.str "FILESYSTEM_BUCKET_NAME"]
     let key ← Prog.effect "attachmentStoreKey" [ticket]
     let head ← Prog.effect "headS3Object" [bucket, key]
-    return if jsTruthy head then located bucket key undef head else .null
+    return if jsTruthy head then located head true else .null
   let _ ← Prog.effect "getStorage"
   let record ← Prog.effect "getStorage().workspaceConfigs.getById"
     [get ticket "accountId", get ticket "workspaceId"]
   if !jsTruthy record then return .null
-  let context ← Prog.effect "workspaceReadContext"
-    [get (get record "config") "storage", get ticket "namespace"]
-  let target ← Prog.effect "resolveS3ReadTarget" [context]
-  let key := Json.str (text (get target "prefix") ++ text (get ticket "path"))
-  let access := get target "access"
-  let head ← Prog.effect "headS3Object"
-    (if jsTruthy access then [get target "bucket", key, access] else [get target "bucket", key])
-  return if jsTruthy head then located (get target "bucket") key access head else .null
+  let storage := get (get record "config") "storage"
+  let _ ← Prog.effect "workspaceDisk" [storage, get ticket "namespace"]
+  let size ← Prog.effect "disk.size" [get ticket "path"]
+  if size == .null then return .null
+  return located (Json.mkObj [("contentLength", size)]) (!jsTruthy (get storage "bucket"))
+
+/-- `locateMediaObject`'s attachment `read`: the managed bucket's object, capped. -/
+private def readAttachment (call : Json) : Prog Json :=
+  Prog.effect "readS3Bytes"
+    [Twin.moduleValue call "bucket", Twin.moduleValue call "key", undef, num maxMediaBytes]
+
+/-- `locateMediaObject`'s workspace `read`: the disk's file, or no bytes once it is gone. -/
+private def readWorkspaceFile (call : Json) : Prog Json := do
+  let bytes ← Prog.effect "disk.read" [get (Twin.moduleValue call "ticket") "path", num maxMediaBytes]
+  return if bytes == .null then Json.mkObj [("$bytes", .str "")] else bytes
 
 /-- `Math.max(0, Math.floor(exp - nowMs / 1000))`, exact in integers. -/
 private def maxAge (exp now : Int) : Nat := ((exp * 1000 - now) / 1000).toNat
@@ -280,6 +288,8 @@ def twins : List Twin :=
    Twin.traced (media "notFound") (fun _ => Prog.effect "errorResponse" [num 404, .str "Not found"]),
    Twin.traced (media "readMediaObject") readMediaObject,
    Twin.traced (media "locateMediaObject") locateMediaObject,
+   Twin.traced (media "locateMediaObject/read") readAttachment,
+   Twin.traced (media "locateMediaObject/read~2") readWorkspaceFile,
    Twin.traced (media "handleMediaRequest") handleMediaRequest,
    Twin.traced (pancake "createPancakeActions") (fun _ => pure pancakeActions),
    Twin.traced (pancake "createPancakeChannel") (fun _ => pure pancakeChannel),

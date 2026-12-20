@@ -130,7 +130,7 @@ private def takeDigits (n : Nat) (cs : List Char) : Option (Nat × List Char) :=
 /-- `Date.parse` of an RFC 3339 instant as Bun reads one: `YYYY-MM-DD`, `T` or `t`, `HH:MM`, optional
 `:SS` with an optional fraction of any length (cut to milliseconds), then `Z`, `z` or `±HH:MM`. A day
 past its month rolls over, as in Bun. Any other text is `none`, which the caller leaves unsupported. -/
-private def isoMillis (text : String) : Option Int := do
+def isoMillis (text : String) : Option Int := do
   let (year, cs) ← takeDigits 4 text.toList
   guard (cs.head? == some '-')
   let (month, cs) ← takeDigits 2 (cs.drop 1)
@@ -339,8 +339,9 @@ private def printed (response : Json) (fallback : String) : String :=
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg sandbox : Json) (dir : String) : Prog Unit := do
+  let services ← Prog.effect "declaredServices" [cfg]
   let script ← Prog.effect "lifecycleScript"
-    [jsStr dir, field cfg "onCreate", field cfg "onResume"]
+    [jsStr dir, field cfg "onCreate", field cfg "onResume", services]
   if !truthy script then return
   let response ← Prog.effect "sandbox.process.run" [script]
   if !truthy (← Prog.effect "exitedCleanly" [response]) then
@@ -409,7 +410,7 @@ private def runBackground (call : Json) : Prog Json := do
     return ← fail "background jobs require a persistent daytona sandbox reservation key"
   let ns := str (← Prog.effect "sandboxReservationKey" [request])
   let sandbox ← acquire cfg request
-  let _ ← Prog.effect "mountAwsS3Buckets" [sandbox, request, cfg]
+  let _ ← Prog.effect "mountWorkspace" [sandbox, request, cfg]
   runLifecycle cfg sandbox (← workDir cfg ns)
   let jobId := field request "jobId"
   let jobs ← jobsDir cfg ns
@@ -447,35 +448,6 @@ private def isEmptyObject (value : Json) : Bool :=
   | .obj entries => entries.toArray.all (fun entry => entry.1.startsWith "$")
   | _ => false
 
-/-- The body of `run`'s `try`. -/
-private def execute (cfg request sandbox startedAt : Json) (isPersistent : Bool) : Prog Json := do
-  let _ ← Prog.effect "mountAwsS3Buckets" [sandbox, request, cfg]
-  if isPersistent then
-    let key ← Prog.effect "sandboxReservationKey" [request]
-    runLifecycle cfg sandbox (← workDir cfg (str key))
-  let cwd ← Prog.effect "workspacePath" [request]
-  let env ← Prog.effect "mergeSandboxEnv"
-    [field cfg "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
-  let response ← Prog.effect "sandbox.process.run"
-    [field request "code", Json.mkObj (([("cwd", cwd), ("env", if isEmptyObject env then nothing else env),
-      ("executionTimeoutSeconds", field request "timeoutSeconds")]).filter (!undef ·.2))]
-  let limit := field request "outputLimitBytes"
-  let stdout ← Prog.effect "truncateText" [field response "stdout", limit]
-  let stderr ← Prog.effect "truncateText" [field response "stderr", limit]
-  let ok ← Prog.effect "exitedCleanly" [response]
-  let finished ← Prog.effect "Date.now"
-  let cut := field stdout "truncated"
-  return Json.mkObj
-    [("ok", ok),
-     ("runtime", jsStr "bash"),
-     ("exitCode", orElse (field response "exitCode") Json.null),
-     ("stdout", field stdout "value"),
-     ("stderr", field stderr "value"),
-     ("durationMs", elapsed finished startedAt),
-     ("timedOut", toJson (field response "reason" == jsStr "timed_out")),
-     ("truncated", if truthy cut then cut else field stderr "truncated"),
-     ("provider", daytona)]
-
 private def run (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
@@ -498,14 +470,12 @@ private def run (call : Json) : Prog Json := do
           let _ ← Prog.effect "endMeter"
       | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
       | .pending => pure ()
-  let result ← catching (execute cfg request sandbox startedAt isPersistent) fun error => do
-    cleanup
-    Prog.fail error
-  cleanup
-  return result
+  -- The rest runs as a `withDrain` callback, whose own calls the recording shows only in part.
+  let _ := (cleanup, startedAt)
+  Prog.unsupported "the command runs inside withDrain"
 
-/-- `release`: a sandbox on a removed `apiUrl` is forgotten without asking Daytona; otherwise only a
-gone sandbox is forgotten. The row goes either way. -/
+/-- `release`: a sandbox on a removed `apiUrl` is forgotten without asking Daytona; otherwise its
+mounts are drained, best effort, and only a gone sandbox is forgotten. The row goes either way. -/
 private def release (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
@@ -524,12 +494,15 @@ private def release (call : Json) : Prog Json := do
   if !removedApiUrl then
     catching
       (do
+        let client ← Prog.effect "daytonaClient" [cfg]
+        let _ ← Prog.effect "drainBeforeRelease" [client, externalId]
         let _ ← Prog.effect "daytonaClient" [cfg]
         let _ ← Prog.effect "daytonaClient(this.#config).delete" [externalId])
       fun error => do
         let gone ← Prog.effect "isSandboxGoneError" [error]
         if truthy gone then return
         if !truthy (← Prog.effect "isV0Gone" [error]) then Prog.fail error
+    let _ ← Prog.effect "revokeSandboxTokens" [orElse (field request "namespace") key, externalId]
   ignoring "deleteSandboxInstance" [daytona, key, accountOf cfg, externalId]
   return nothing
 
@@ -562,17 +535,6 @@ private def snapshot (call : Json) : Prog Json := do
     ignoring "client.images.delete" [field image "id"]
     return ← Prog.fail failure
   return Json.mkObj [("snapshotId", name)]
-
-private def staticAwsKeys (call : Json) : Prog Json := do
-  let env := Twin.callArg call 0
-  let accessKeyId := field env "AWS_ACCESS_KEY_ID"
-  let secretAccessKey := field env "AWS_SECRET_ACCESS_KEY"
-  if !truthy accessKeyId || !truthy secretAccessKey then
-    return ← fail ("Daytona AWS S3 mounts require SANDBOX_MOUNT_ROLE_ARN in the harness runtime " ++
-      "or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in sandbox envVars.")
-  let token := field env "AWS_SESSION_TOKEN"
-  return Json.mkObj ([("AWS_ACCESS_KEY_ID", accessKeyId), ("AWS_SECRET_ACCESS_KEY", secretAccessKey)] ++
-    (if truthy token then [("AWS_SESSION_TOKEN", token)] else []))
 
 /-- `#workspaceRoot` of the workdir executor. -/
 private def wdRoot (cfg : Json) : Prog String := do
@@ -666,8 +628,7 @@ private def wdSource (name : String) : String :=
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
-  [Twin.traced "apps/core/src/harness/sandbox/daytona-executor.ts#staticAwsKeys" staticAwsKeys,
-   Twin.traced (source "run") run,
+  [Twin.traced (source "run") run,
    Twin.traced (source "runBackground") runBackground,
    Twin.traced (source "jobStatus") jobStatus,
    Twin.traced (source "jobLogs") jobLogs,

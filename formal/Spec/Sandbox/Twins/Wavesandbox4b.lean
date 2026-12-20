@@ -41,6 +41,12 @@ private def errorOf (cls message : String) (name : String := "Error") : Json :=
 
 private def fail (message : String) : Prog Json := Prog.fail (errorOf "Error" message)
 
+/-- A field of an E2B command result, which is a `CommandExitError` for a non-zero exit. -/
+private def e2bResultField (result : Json) (key : String) : Json :=
+  match result.getObjVal? "$error" with
+  | .ok error => field (field error "fields") key
+  | .error _ => field result key
+
 private def config (call : Json) : Json := Twin.field (Twin.self call) "#config"
 private def accountOf (cfg : Json) : Json := field (field cfg "controlPlane") "accountId"
 
@@ -74,8 +80,28 @@ private def releaseWith (provider : String) (cfg request : Json) (kill : Json �
   let externalId ← releaseTarget provider request key
   if !truthy externalId then return nothing
   goneOr (kill externalId)
+  let ns := field request "namespace"
+  let _ ← Prog.effect "revokeSandboxTokens" [if nullish ns then key else ns, externalId]
   ignoring "deleteSandboxInstance" [jsStr provider, key, accountOf cfg, externalId]
   return nothing
+
+/-- `#drainBeforeRelease` of the E2B executor: ships what a reserved sandbox's mounts hold before
+the kill. Only a failure that is not a gone sandbox is logged. -/
+private def e2bDrainBeforeRelease (cfg externalId : Json) : Prog Unit :=
+  Prog.catchFail
+    (do
+      let _ ← Prog.effect "e2bModule"
+      let options ← Prog.effect "e2bApiOptions" [cfg]
+      let sandbox ← Prog.effect "Sandbox.connect" [externalId, options]
+      let script ← Prog.effect "byeolDrainAllScript"
+      let drained ← Prog.effect "e2bExec" [sandbox, script, Json.mkObj []]
+      if e2bResultField drained "exitCode" != toJson (0 : Nat) then
+        let output ← Prog.effect "e2bOutput" [drained]
+        let _ ← fail (str output))
+    fun error => do
+      let gone ← Prog.effect "isSandboxGoneError" [error]
+      if !truthy gone then
+        let _ ← Prog.effect "toErrorMessage" [error]
 
 private def e2bRelease (call : Json) : Prog Json := do
   let cfg := config call
@@ -85,10 +111,13 @@ private def e2bRelease (call : Json) : Prog Json := do
   let externalId ← releaseTarget "e2b" request key
   if !truthy externalId then return nothing
   let _ ← Prog.effect "e2bModule"
+  e2bDrainBeforeRelease cfg externalId
   goneOr do
     let options ← Prog.effect "e2bApiOptions" [cfg]
     let _ ← Prog.effect "Sandbox.kill" [externalId, options]
   ignoring "deleteSandboxInstance" [jsStr "e2b", key, accountOf cfg, externalId]
+  let ns := field request "namespace"
+  let _ ← Prog.effect "revokeSandboxTokens" [if nullish ns then key else ns, externalId]
   return nothing
 
 private def e2bSnapshot (call : Json) : Prog Json := do
@@ -116,7 +145,8 @@ private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg : Json) (dir : String) : Prog Unit := do
-  let script ← Prog.effect "lifecycleScript" [jsStr dir, field cfg "onCreate", field cfg "onResume"]
+  let services ← Prog.effect "declaredServices" [cfg]
+  let script ← Prog.effect "lifecycleScript" [jsStr dir, field cfg "onCreate", field cfg "onResume", services]
   if !truthy script then return
   let result ← Prog.effect "sandbox.exec" [script]
   if field result "exit_code" != toJson (0 : Nat) then
@@ -164,6 +194,21 @@ private def workdirRelease (call : Json) : Prog Json :=
   releaseWith "sandbox" cfg (Twin.callArg call 0) fun externalId => do
     let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
     let mapped ← Prog.effect "mapWorkdirState" [workdirState sandbox]
+    -- A running sandbox's mounts ship what they hold first; a failed drain only logs.
+    if mapped == jsStr "running" then
+      let script ← Prog.effect "byeolDrainAllScript"
+      let failed : Option Json ← match ← Prog.attempt "sandbox.exec" [script] with
+        | .ok result =>
+          if (field result "exit_code").getInt?.toOption == some 0 then pure none
+          else
+            let text (name : String) : String := (field result name).getStr?.toOption.getD ""
+            let message := if text "stderr" != "" then text "stderr"
+              else if text "stdout" != "" then text "stdout" else "workdir workspace drain failed"
+            pure (some (Prog.errorJson "Error" message))
+        | .threw error _ => pure (some error)
+        | .pending => Prog.unsupported "a drain that never settled"
+      if let some error := failed then
+        let _ ← Prog.effect "toErrorMessage" [error]
     if mapped != jsStr "terminating" then
       let _ ← Prog.effect "sandbox.delete"
 
@@ -296,15 +341,18 @@ private def workerInstanceInfo (call : Json) : Prog Json := do
   return .null
 
 /-- The `drop` callback handed to `releasePlatformSandbox`. -/
-private def workerDrop (args : Json) : Prog Unit := do
+private def workerDrop (request args : Json) : Prog Unit := do
   let connection ← Prog.effect "workerConnection"
   let _ ← Prog.effect "callPlatformWorker"
     [connection, jsStr "cloudflare v8 worker", jsStr ("/v1/sandboxes/" ++ str (Twin.arg args 0)),
      jsStr "DELETE"]
+  let ns := field request "namespace"
+  let key ← if nullish ns then Prog.effect "sandboxReservationKey" [request] else pure ns
+  let _ ← Prog.effect "revokeSandboxTokens" [key, Twin.arg args 0]
 
 private def workerRelease (call : Json) : Prog Json := do
   let cfg := config call
-  Prog.drain (fun _ args => workerDrop args) 8
+  Prog.drain (fun _ args => workerDrop (Twin.callArg call 0) args) 8
   let _ ← Prog.effect "releasePlatformSandbox"
     [jsStr "worker", accountOf cfg, Twin.callArg call 0, Json.mkObj [("$fn", jsStr "")]]
   return nothing
@@ -318,18 +366,65 @@ private def checkReply (reply : Json) (wanted what : String) : Prog Unit := do
   if field reply "type" != jsStr wanted then
     let _ ← fail s!"machine sandbox answered {what} with {str (field reply "type")}"
 
+/-- `#ensureServices`: a machine starts any declared service that is down before each command. -/
+private def machineEnsureServices (cfg connection : Json) : Prog Unit := do
+  let services ← Prog.effect "declaredServices" [cfg]
+  if !truthy services then return
+  let id ← Prog.effect "crypto.randomUUID"
+  let code ← Prog.effect "ensureServicesScript" [field services "dir", field services "list"]
+  let cwd ← Prog.effect "configString" [field (field cfg "options") "cwd"]
+  let env ← Prog.effect "mergeSandboxEnv" [field cfg "envVars"]
+  let reply ← Prog.effect "sendFrame"
+    [connection, obj [("type", jsStr "exec"), ("id", id), ("code", code), ("cwd", cwd), ("env", env),
+      ("timeoutSeconds", toJson (30 : Nat)), ("outputLimitBytes", toJson (65536 : Nat))],
+     toJson (35000 : Nat)]
+  if field reply "type" != jsStr "result" || field reply "exitCode" != toJson (0 : Nat) then
+    let detail := if field reply "type" == jsStr "result" then str (field reply "stderr")
+      else str (field reply "type")
+    Prog.throwError "Error" s!"machine services did not start\n{detail}"
+
 private def machineExecutorRun (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
   let connection ← Prog.effect "connectedMachine" [cfg]
+  machineEnsureServices cfg connection
+  -- Its own exec: a token in the command's env stays readable in /proc after `unset`.
+  let mount : Option Json ← if truthy (field request "namespace") then do
+      let attribution ← Prog.effect "mountAttribution" [cfg, request]
+      let path := field (field request "mount") "path"
+      Prog.drain (fun label _ => do
+        if label != "arg2" then Prog.unsupported s!"callback {label}"
+        if truthy path then
+          let _ ← Prog.effect "shellQuote" [path]) 1
+      let mount ← Prog.effect "byeolMount"
+        [field cfg "storage", field request "namespace", fnRef, attribution,
+         field (field cfg "controlPlane") "sandboxConfigId", field (field request "mount") "root"]
+      let setupId ← Prog.effect "crypto.randomUUID"
+      let mounted ← Prog.effect "sendFrame"
+        [connection, obj [("type", jsStr "exec"), ("id", setupId), ("code", field mount "script"),
+          ("env", field mount "env"), ("timeoutSeconds", toJson (30 : Nat)),
+          ("outputLimitBytes", field request "outputLimitBytes")],
+         toJson (35000 : Nat)]
+      if field mounted "type" != jsStr "result" || field mounted "exitCode" != toJson (0 : Nat) then
+        let detail := if field mounted "type" == jsStr "result" then str (field mounted "stderr")
+          else str (field mounted "type")
+        Prog.throwError "Error" s!"machine workspace mount failed\n{detail}"
+      pure (some mount)
+    else pure none
   let id ← Prog.effect "crypto.randomUUID"
   let cwd ← Prog.effect "configString" [field (field cfg "options") "cwd"]
   let env ← Prog.effect "mergeSandboxEnv"
-    [field cfg "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
+    [field cfg "envVars", (Json.mkObj
+      ((if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]) ++
+       (if truthy (field request "env") then [("requestEnv", field request "env")] else [])))]
   let seconds := field request "timeoutSeconds"
   let some whole := wholeNumber seconds | Prog.unsupported "a fractional timeout"
   let frame := obj
-    [("type", jsStr "exec"), ("id", id), ("code", field request "code"), ("cwd", cwd), ("env", env),
+    [("type", jsStr "exec"), ("id", id),
+     ("code", match mount with
+       | some m => jsStr s!"cd {str (field m "path")} || exit 1\n{str (field request "code")}"
+       | none => field request "code"),
+     ("cwd", cwd), ("env", env),
      ("timeoutSeconds", seconds), ("outputLimitBytes", field request "outputLimitBytes")]
   let reply ← Prog.effect "sendFrame" [connection, frame, toJson (whole * 1000 + 5000)]
   checkReply reply "result" "an exec"
@@ -414,6 +509,27 @@ private def workerMeter (cfg request duration : Json) : Prog Unit := do
 
 private def minNat (a b : Nat) : Nat := if a < b then a else b
 
+/-- `#workspace`: the Worker reaches the disk through core's `/v1/byeol` pass-through, with a token
+that lasts as long as the call can. -/
+private def workerWorkspace (id : String) (cfg request cwd : Json) (timeoutMs : Nat) :
+    Prog (Option Json) := do
+  let ns := field request "namespace"
+  if !truthy ns then return none
+  let baseUrl ← Prog.effect "getHarnessPublicUrl"
+  if !truthy baseUrl then
+    Prog.throwError "Error" "A worker sandbox reaches its workspace through core: set PUBLIC_BASE_URL"
+  let account := field (field cfg "controlPlane") "accountId"
+  if !truthy account then
+    Prog.throwError "Error" "A worker sandbox's workspace needs the run's account"
+  let attribution ← Prog.effect "mountAttribution" [cfg, request]
+  let ttl := (timeoutMs + 15000 + 999) / 1000
+  let minted ← Prog.effect "byeolDiskToken"
+    [field cfg "storage", ns, toJson ttl,
+     Json.mkObj [("aud", jsStr "files"), ("account", account), ("sub", jsStr id)], attribution]
+  return some (Json.mkObj
+    [("path", cwd), ("url", jsStr s!"{str baseUrl}/v1/byeol"),
+     ("disk", field minted "disk"), ("token", field minted "token")])
+
 /-- `#exec`. A Worker answer of 409, 413 or 500 (`RAN_STATUSES`) means the isolate ran, so it is
 metered. -/
 private def workerExec (cfg request : Json) (id : String) (persist : Bool) : Prog Json := do
@@ -423,18 +539,21 @@ private def workerExec (cfg request : Json) (id : String) (persist : Bool) : Pro
     | Prog.unsupported "a fractional output limit"
   let timeoutMs := minNat (seconds * 1000) 60000
   let startedAt ← Prog.effect "Date.now"
+  let cwd ← Prog.effect "requiredWorkspacePath" [request, jsStr "/workspace"]
+  let workspace ← workerWorkspace id cfg request cwd timeoutMs
   Prog.catchFail
     (do
       let connection ← Prog.effect "workerConnection"
-      let cwd ← Prog.effect "requiredWorkspacePath" [request, jsStr "/workspace"]
       let env ← Prog.effect "mergeSandboxEnv"
         [field cfg "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
-      let body := Json.mkObj
+      let body := Json.mkObj <|
         [("script", field request "code"), ("args", .arr #[]),
          ("cwd", cwd), ("env", env), ("timeoutMs", toJson timeoutMs),
          ("outputLimitBytes", toJson (minNat limit 1048576)),
          ("enableInternet", toJson (field (field cfg "network") "mode" == jsStr "allow-all")),
-         ("persist", toJson persist)]
+         ("persist", toJson persist)] ++ (match workspace with
+           | some value => [("workspace", value)]
+           | none => [])
       let _ ← Prog.effect "callPlatformWorker"
         [connection, workerLabel, jsStr s!"/v1/sandboxes/{id}/exec", jsStr "POST", body,
          toJson (timeoutMs + 15000)]
@@ -483,6 +602,36 @@ private def isCommandExitError (error : Json) : Bool :=
   (str (field (field error "$error") "$class")).endsWith "CommandExitError"
 
 private def promiseRef : Json := Json.mkObj [("$opaque", toJson "Promise")]
+
+/-- `e2bExec`: runs a command, and hands back a non-zero exit, which E2B throws as
+`CommandExitError`, as its result. -/
+private def e2bExec (call : Json) : Prog Json := do
+  let _ ← Prog.effect "e2bModule"
+  let sandbox := Twin.callArg call 0
+  if undef sandbox then
+    return ← Prog.fail
+      (errorOf "TypeError" "undefined is not an object (evaluating 'sandbox.commands')" "TypeError")
+  let ran ← Prog.attempt "sandbox.commands .run" [Twin.callArg call 1, Twin.callArg call 2]
+  match ran with
+  | .ok value => return value
+  | .threw error _ => if isCommandExitError error then return error else Prog.fail error
+  | .pending => Prog.unsupported "a command that never finished"
+
+/-- `e2bOutput`: stderr and the error text, each when present. -/
+private def e2bOutput (call : Json) : Prog Json := do
+  let result := Twin.callArg call 0
+  let parts := [e2bResultField result "stderr", e2bResultField result "error"].filter truthy
+  if parts.any (fun part => part.getStr?.toOption.isNone) then
+    return ← Prog.unsupported "output that is not text"
+  return jsStr ("\n".intercalate (parts.map str))
+
+/-- The next callback the outside entered, if any. -/
+private def entered : Prog (Option (String × Json)) := .input pure
+
+/-- What a body returned or threw. A call outside the model stays one. -/
+private def captured (body : Prog Json) : Prog (Except Json Json) :=
+  Prog.catchFail (body.bind fun value => pure (.ok value)) fun error =>
+    if (error.getObjVal? "$unsupported").isOk then Prog.fail error else pure (.error error)
 
 /-- `#persistent` of the E2B executor. -/
 private def e2bAcquire (cfg request : Json) : Prog Json := do
@@ -556,6 +705,8 @@ private def e2bRun (call : Json) : Prog Json := do
     if !isPersistent then
       let killed ← Prog.attempt "sandbox.kill"
       let _ ← Prog.effect "waitUntil" [promiseRef]
+      let _ ← Prog.effect "revokeSandboxTokens" [field request "namespace", field sandbox "sandboxId"]
+      let _ ← Prog.effect "waitUntil" [promiseRef]
       match killed with
       | .ok _ => if truthy endMeter then
           let _ ← Prog.effect "endMeter"
@@ -563,41 +714,40 @@ private def e2bRun (call : Json) : Prog Json := do
       | .pending => pure ()
   let some seconds := wholeNumber (field request "timeoutSeconds")
     | Prog.unsupported "a fractional timeout"
-  let answer ← Prog.catchFail
-    (do
-      let _ ← Prog.effect "e2bModule"
-      let envs ← Prog.effect "mergeSandboxEnv"
-        [field cfg "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
-      let ran ← Prog.attempt "sandbox.commands .run" [field request "code",
-        Json.mkObj [("timeoutMs", toJson (seconds * 1000)), ("envs", envs)]]
-      let result ← match ran with
-        | .ok value => pure value
-        | .threw error _ =>
-          if isCommandExitError error then pure (field (field error "$error") "fields")
-          else Prog.fail error
-        | .pending => Prog.unsupported "a command that never finished"
-      let limit := field request "outputLimitBytes"
-      let out := field result "stdout"
-      let stdout ← Prog.effect "truncateText" [if nullish out then jsStr "" else out, limit]
-      let parts := [field result "stderr", field result "error"].filter truthy
-      let joined := "\n".intercalate (parts.map str)
-      let stderr ← Prog.effect "truncateText" [jsStr joined, limit]
-      let now ← Prog.effect "Date.now"
-      let exitCode := field result "exitCode"
-      let code := if nullish exitCode then Json.null else exitCode
-      let elapsed := (now.getInt?.toOption.getD 0) - (startedAt.getInt?.toOption.getD 0)
-      pure (Json.mkObj
-        [("ok", toJson (code == toJson (0 : Nat))),
-         ("runtime", jsStr "bash"),
-         ("exitCode", code), ("stdout", field stdout "value"), ("stderr", field stderr "value"),
-         ("durationMs", toJson elapsed),
-         ("truncated", toJson (truthy (field stdout "truncated") || truthy (field stderr "truncated"))),
-         ("provider", jsStr "e2b")]))
-    fun error => do
-      cleanup
-      Prog.fail error
+  -- `#mountWorkspace` runs inside withDrain's callback, and the recording does not show its calls.
+  if truthy (field request "namespace") then
+    return ← Prog.unsupported "a workspace mount inside withDrain"
+  let some ("arg0", _) ← entered | Prog.unsupported "withDrain did not run its work"
+  let work ← captured do
+    let cwd ← Prog.effect "workspacePath" [request]
+    let env := field request "env"
+    let envs ← Prog.effect "mergeSandboxEnv"
+      [field cfg "envVars", obj [("principal", field request "principal"),
+        ("requestEnv", if truthy env then env else nothing)]]
+    let result ← Prog.effect "e2bExec" [sandbox, field request "code",
+      obj [("timeoutMs", toJson (seconds * 1000)), ("cwd", if truthy cwd then cwd else nothing),
+        ("envs", envs)]]
+    let limit := field request "outputLimitBytes"
+    let out := e2bResultField result "stdout"
+    let stdout ← Prog.effect "truncateText" [if nullish out then jsStr "" else out, limit]
+    let output ← Prog.effect "e2bOutput" [result]
+    let stderr ← Prog.effect "truncateText" [output, limit]
+    let now ← Prog.effect "Date.now"
+    let exitCode := e2bResultField result "exitCode"
+    let code := if nullish exitCode then Json.null else exitCode
+    let elapsed := (now.getInt?.toOption.getD 0) - (startedAt.getInt?.toOption.getD 0)
+    pure (Json.mkObj
+      [("ok", toJson (code == toJson (0 : Nat))),
+       ("runtime", jsStr "bash"),
+       ("exitCode", code), ("stdout", field stdout "value"), ("stderr", field stderr "value"),
+       ("durationMs", toJson elapsed),
+       ("truncated", toJson (truthy (field stdout "truncated") || truthy (field stderr "truncated"))),
+       ("provider", jsStr "e2b")])
+  let _ ← Prog.attempt "withDrain" [fnRef]
   cleanup
-  return answer
+  match work with
+  | .ok answer => return answer
+  | .error error => Prog.fail error
 
 private def e2bRunBackground (call : Json) : Prog Json := do
   let cfg := config call
@@ -605,6 +755,9 @@ private def e2bRunBackground (call : Json) : Prog Json := do
   if !(← persistent cfg request) then
     return ← fail "background jobs require a persistent e2b sandbox reservation key"
   let sandbox ← e2bAcquire cfg request
+  let path ← Prog.effect "workspacePath" [request]
+  if truthy (field request "namespace") && truthy path then
+    return ← Prog.unsupported "a workspace mount, which no recording reaches"
   let jobId := field request "jobId"
   let command ← Prog.effect "e2bBackgroundCommand" [request, jobId]
   let merged ← Prog.effect "mergeSandboxEnv" [field cfg "envVars"]
@@ -655,6 +808,8 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxSource "machine-executor" "runMachineMcpCall") machineMcpCall,
    Twin.traced (sandboxSource "machine-executor" "runMachineMcpList") machineMcpList,
    Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.run") e2bRun,
-   Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.runBackground") e2bRunBackground]
+   Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.runBackground") e2bRunBackground,
+   Twin.traced (sandboxSource "e2b-executor" "e2bExec") e2bExec,
+   Twin.traced (sandboxSource "e2b-executor" "e2bOutput") e2bOutput]
 
 end Spec.Sandbox.Wavesandbox4b

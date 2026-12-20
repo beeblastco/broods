@@ -1,0 +1,232 @@
+import { afterAll, afterEach, beforeEach, expect, it } from "bun:test";
+import { createHmac } from "node:crypto";
+import { handleByeolFilesRequest } from "../src/byeol-files.ts";
+import {
+  mintByeolToken,
+  type ByeolTokenGrant,
+} from "../src/harness/sandbox/byeol-mount.ts";
+import {
+  resetStorageForTests,
+  setStorageForTests,
+} from "../src/shared/storage.ts";
+
+const SECRET = "token-secret-0123456789abcdef0123456789";
+const ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+const DISK = "fs-0123abcd";
+const FILES: ByeolTokenGrant = { aud: "files", account: "acct_live" };
+
+let seen: { method: string; url: string; auth: string; body: string }[] = [];
+// What the disk's status says it refuses.
+let revoked: { before?: number; subs?: string[] } = {};
+const byeol = Bun.serve({
+  port: 0,
+  fetch: async (request): Promise<Response> => {
+    if (/^\/v1\/disks\/[^/]+$/.test(new URL(request.url).pathname))
+      return Response.json({ bytes: 0, writers: 0, revoked: revoked });
+    seen.push({
+      method: request.method,
+      url: request.url.slice(byeol.url.origin.length),
+      auth: request.headers.get("authorization") ?? "",
+      body: await request.text(),
+    });
+
+    return new Response("from byeol", {
+      status: 207,
+      headers: { "x-byeol-version": "v7" },
+    });
+  },
+});
+
+beforeEach((): void => {
+  seen = [];
+  revoked = {};
+  process.env.BYEOL_URL = byeol.url.origin;
+  process.env.BYEOL_ADMIN_SECRET = ADMIN_SECRET;
+  process.env.BYEOL_TOKEN_SECRET = SECRET;
+  setStorageForTests({
+    accounts: {
+      getById: async function (accountId: string) {
+        return { status: accountId === "acct_live" ? "active" : "disabled" };
+      },
+    },
+  } as never);
+});
+
+afterEach((): void => {
+  resetStorageForTests();
+});
+
+afterAll(async (): Promise<void> => {
+  await byeol.stop(true);
+});
+
+it("forwards a write on the token's disk with the admin secret and only path and mode", async (): Promise<void> => {
+  const response = await call(
+    "PUT",
+    `${DISK}/file?path=a%2Fb.txt&mode=511&uid=0`,
+    token(DISK, true),
+    "bytes",
+  );
+
+  expect(response.status).toBe(207);
+  expect(await response.text()).toBe("from byeol");
+  expect(seen).toEqual([
+    {
+      method: "PUT",
+      url: `/v1/disks/${DISK}/file?path=a%2Fb.txt&mode=511`,
+      auth: `Bearer ${ADMIN_SECRET}`,
+      body: "bytes",
+    },
+  ]);
+});
+
+it("forwards a conditional write's version and hands back the file's version", async (): Promise<void> => {
+  const response = await call(
+    "PUT",
+    `${DISK}/file?path=a.txt&if_version=v6`,
+    token(DISK, true),
+    "bytes",
+  );
+
+  expect(response.headers.get("x-byeol-version")).toBe("v7");
+  expect(seen.map((call) => call.url)).toEqual([
+    `/v1/disks/${DISK}/file?path=a.txt&if_version=v6`,
+  ]);
+});
+
+it("refuses a token the disk revoked, by its cut or its sandbox, and a body over 64 MiB, before Byeol sees it", async (): Promise<void> => {
+  revoked = { subs: ["sbx_gone"] };
+  const bySub = await call(
+    "GET",
+    "fs-revoked-sub/files?path=",
+    token("fs-revoked-sub", true, 60, {
+      aud: "files",
+      account: "acct_live",
+      sub: "sbx_gone",
+    }),
+  );
+  revoked = { before: Math.floor(Date.now() / 1000) + 1 };
+  const byCut = await call(
+    "GET",
+    "fs-revoked-cut/files?path=",
+    token("fs-revoked-cut", true),
+  );
+  revoked = {};
+  const tooBig = await handleByeolFilesRequest(
+    new Request(`http://core/v1/byeol/v1/disks/fs-too-big/file?path=big`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token("fs-too-big", true)}`,
+        "Content-Length": String(64 * 1024 * 1024 + 1),
+      },
+      body: "x",
+    }),
+  );
+
+  expect([bySub.status, byCut.status, tooBig.status]).toEqual([401, 401, 413]);
+  expect(seen).toHaveLength(0);
+});
+
+it("forwards an append and a mode change, and only their own flags", async (): Promise<void> => {
+  await call(
+    "POST",
+    `${DISK}/file?path=log.txt&append=1&create=1&offset=0`,
+    token(DISK, true),
+    "line\n",
+  );
+  await call(
+    "PATCH",
+    `${DISK}/file?path=run.sh&mode=511&uid=0`,
+    token(DISK, true),
+  );
+
+  expect(seen.map((call) => `${call.method} ${call.url} ${call.body}`)).toEqual(
+    [
+      `POST /v1/disks/${DISK}/file?path=log.txt&append=1&create=1 line\n`,
+      `PATCH /v1/disks/${DISK}/file?path=run.sh&mode=511 `,
+    ],
+  );
+});
+
+it("refuses another disk, an expired, read-only or malformed token on a write, and a route it does not pass", async (): Promise<void> => {
+  const answers = [
+    await call("GET", "fs-other/files?path=", token(DISK, true)),
+    await call("GET", `${DISK}/files?path=`, token(DISK, true, -1)),
+    await call("DELETE", `${DISK}/file?path=a`, token(DISK, false)),
+    await call("GET", `${DISK}/files?path=`, ADMIN_SECRET),
+    await call("GET", `${DISK}/files?path=`, malformed()),
+    await call("PUT", DISK, token(DISK, true)),
+    await call("PUT", `${DISK}/rename`, token(DISK, true)),
+  ].map((response): number => response.status);
+  const read = await call("GET", `${DISK}/file?path=a`, token(DISK, false));
+
+  expect(answers).toEqual([401, 401, 401, 401, 401, 404, 405]);
+  expect(read.status).toBe(207);
+  expect(seen).toHaveLength(1);
+});
+
+it("refuses a mount token, a token with no account, and one whose account is disabled", async (): Promise<void> => {
+  const answers = [
+    await call(
+      "GET",
+      `${DISK}/files?path=`,
+      token(DISK, true, 60, { aud: "mount" }),
+    ),
+    await call(
+      "GET",
+      `${DISK}/files?path=`,
+      mintByeolToken(SECRET, {
+        disk: DISK,
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 60,
+        write: true,
+        aud: "files",
+      }),
+    ),
+    await call(
+      "GET",
+      `${DISK}/files?path=`,
+      token(DISK, true, 60, { aud: "files", account: "acct_disabled" }),
+    ),
+  ].map((response): number => response.status);
+
+  expect(answers).toEqual([401, 401, 401]);
+  expect(seen).toHaveLength(0);
+});
+
+function call(
+  method: string,
+  route: string,
+  bearer: string,
+  body?: string,
+): Promise<Response> {
+  return handleByeolFilesRequest(
+    new Request(`http://core/v1/byeol/v1/disks/${route}`, {
+      method: method,
+      headers: { Authorization: `Bearer ${bearer}` },
+      ...(body === undefined ? {} : { body: body }),
+    }),
+  );
+}
+
+// Signed with the right secret and kid, but its claims part is not base64url JSON.
+function malformed(): string {
+  const body = `${token(DISK, true).split(".").slice(0, 2).join(".")}.%%%`;
+
+  return `${body}.${createHmac("sha256", SECRET).update(body).digest("base64url")}`;
+}
+
+function token(
+  disk: string,
+  write: boolean,
+  ttlSeconds = 60,
+  grant: ByeolTokenGrant = FILES,
+): string {
+  return mintByeolToken(SECRET, {
+    disk: disk,
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+    write: write,
+    ...grant,
+  });
+}

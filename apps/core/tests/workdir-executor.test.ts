@@ -9,17 +9,7 @@ import {
   jest,
   mock,
   setSystemTime,
-  spyOn,
 } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { requestBodyText } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
@@ -36,11 +26,16 @@ interface FetchCall {
 }
 
 let fetchCalls: FetchCall[] = [];
+let byeolCalls: string[] = [];
+const BYEOL_URL = "http://byeol.test:7002";
 let reconnectState = "running";
 let execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
 let createRefusal: number | null = null;
 let execRefusal: number | null = null;
-let mountCheckExitCode = 0;
+// Refuses the agent's command only, after its mount came up.
+let commandRefusal: number | null = null;
+let mountExitCode = 0;
+let drainResult = { exit_code: 0, stdout: "", stderr: "" };
 let pendingDelete: Promise<void> | null = null;
 let execElapsedMs = 0;
 let resumeInFlight = false;
@@ -93,14 +88,6 @@ function sandboxObject(id: string, state: string): Record<string, unknown> {
   };
 }
 
-function isMountCheck(body: Record<string, unknown> | undefined): boolean {
-  const env = body?.env;
-  const carriesCredentials =
-    typeof env === "object" && env !== null && "AWS_ACCESS_KEY_ID" in env;
-
-  return String(body?.cmd).includes("mountpoint -q") && !carriesCredentials;
-}
-
 function jsonResponse(payload: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -112,6 +99,13 @@ function jsonResponse(payload: unknown, status = 200): Response {
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
     const full = String(url);
+    if (full.startsWith(BYEOL_URL)) {
+      byeolCalls.push(
+        `${init?.method ?? "GET"} ${full.slice(BYEOL_URL.length)}`,
+      );
+
+      return jsonResponse({});
+    }
     const path = full.replace(/^https?:\/\/[^/]+/, "");
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body
@@ -146,8 +140,15 @@ const fetchMock = mock(
           execRefusal,
         );
       }
-      if (isMountCheck(body))
-        return jsonResponse({ exit_code: mountCheckExitCode, stdout: "" });
+      if (String(body?.cmd).includes("byeol mount"))
+        return jsonResponse({ exit_code: mountExitCode, stdout: "" });
+      if (String(body?.cmd).includes("kill -TERM"))
+        return jsonResponse(drainResult);
+      if (commandRefusal !== null)
+        return jsonResponse(
+          { error: { code: "internal", message: "exec lost" } },
+          commandRefusal,
+        );
       if (execElapsedMs > 0) setSystemTime(Date.now() + execElapsedMs);
 
       return jsonResponse(execResult);
@@ -247,25 +248,6 @@ await mock.module("../src/shared/convex/sandbox-snapshots.ts", () => ({
   upsertSandboxSnapshot: mock(async (): Promise<void> => {}),
 }));
 
-let lastAssumeRoleInput: Record<string, unknown> | undefined;
-const assumeRoleSendMock = mock(async () => ({
-  Credentials: {
-    AccessKeyId: "ASIA_TEMP",
-    SecretAccessKey: "temp-secret",
-    SessionToken: "temp-token",
-  },
-}));
-await mock.module("@aws-sdk/client-sts", () => ({
-  STSClient: class {
-    send = assumeRoleSendMock;
-  },
-  AssumeRoleCommand: class {
-    constructor(input: Record<string, unknown>) {
-      lastAssumeRoleInput = input;
-    }
-  },
-}));
-
 const NS = "fs-0123456789abcdef0123456789abcdef01234567";
 const BASE = "https://workdir.test";
 
@@ -318,7 +300,14 @@ beforeEach(() => {
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
   createRefusal = null;
   execRefusal = null;
-  mountCheckExitCode = 0;
+  commandRefusal = null;
+  mountExitCode = 0;
+  drainResult = { exit_code: 0, stdout: "", stderr: "" };
+  byeolCalls = [];
+  process.env.BYEOL_URL = BYEOL_URL;
+  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+  process.env.BYEOL_TOKEN_SECRET = "token-secret-0123456789abcdef0123456789";
+  process.env.BYEOL_MOUNT_ADDRESS = "byeol.test:7001";
   pendingDelete = null;
   execElapsedMs = 0;
   resumeInFlight = false;
@@ -326,15 +315,9 @@ beforeEach(() => {
   releaseHungResume = (): void => {};
   storedSandboxExternalId = null;
   storedReservedAt = Date.now();
-  process.env.AWS_REGION = "us-east-1";
-  process.env.FILESYSTEM_BUCKET_NAME = "workspace-bucket";
   delete process.env.WORKDIR_URL;
   delete process.env.WORKDIR_API_KEY;
-  // Default to the static-key (declarative) mount path; role tests opt in.
-  delete process.env.SANDBOX_MOUNT_ROLE_ARN;
-  lastAssumeRoleInput = undefined;
   fetchMock.mockClear();
-  assumeRoleSendMock.mockClear();
   getSandboxExternalIdMock.mockClear();
   claimSandboxInstanceMock.mockClear();
   saveSandboxInstanceMock.mockClear();
@@ -411,10 +394,73 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(
       fetchCalls.find((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
     ).toBeTruthy();
-    expect(execCalls()[0]!.body).toMatchObject({
+    const [, command, drain] = execCalls();
+    expect(command!.body).toMatchObject({
       cmd: "timeout -k 5 30 bash -c 'echo hi && ls'",
       cwd: `/mnt/workspaces/${NS}`,
     });
+    // The mount ships and stops before the sandbox is deleted.
+    expect(String(drain!.body?.cmd)).toStartWith(
+      `m='/mnt/workspaces/${NS}'\nif mountpoint -q "$m"; then`,
+    );
+    const deleted = fetchCalls.findIndex((c) => c.method === "DELETE");
+    expect(deleted).toBeGreaterThan(fetchCalls.indexOf(drain!));
+    await tick();
+    expect(byeolCalls).toContain(`POST /v1/disks/${NS}/revoke`);
+  });
+
+  it("fails an ephemeral run whose mount could not ship its writes", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+    drainResult = {
+      exit_code: 1,
+      stdout: "",
+      stderr: "workspace changes were not saved: NOT SHIPPED",
+    };
+
+    await expect(
+      executor.run({
+        code: "echo saved > file",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("workspace changes were not saved");
+    await tick();
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
+  });
+
+  it("drains a mounted workspace when the command fails, keeping the command's error and naming a failed drain", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+    commandRefusal = 500;
+    drainResult = {
+      exit_code: 1,
+      stdout: "",
+      stderr: "workspace changes were not saved: NOT SHIPPED",
+    };
+
+    const error = await executor
+      .run({
+        code: "echo saved > file",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(String(error)).toContain("exec lost");
+    expect(String(error)).toContain(
+      "the workspace's last writes may not be saved: workspace changes were not saved",
+    );
+    expect(execCommands().some((cmd) => cmd.includes("kill -TERM"))).toBe(true);
+    await tick();
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
   });
 
@@ -799,242 +845,106 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
   });
 
-  it("declares a top-level S3 mount and references AWS secret env names (not inline creds)", async () => {
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: {
-        workdirUrl: BASE,
-        mountAwsS3Buckets: true,
+  it("lets a workspace sandbox reach the Byeol host however its egress is set", async () => {
+    for (const [network, allow] of [
+      [{ mode: "deny-all" }, [{ type: "domain", value: "byeol.test" }]],
+      [
+        { mode: "restricted", allowCidrs: ["10.0.0.0/8"] },
+        [{ type: "domain", value: "byeol.test" }, "10.0.0.0/8"],
+      ],
+    ] as const) {
+      fetchCalls = [];
+      const executor = await newExecutor({
+        provider: "sandbox",
+        network: network,
+        options: { workdirUrl: BASE },
+      });
+      await executor.run({
+        code: "ls",
+        namespace: NS,
         workspaceRoot: "/mnt/workspaces",
-      },
-    });
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      expect((createBody().startup as Record<string, unknown>).network).toEqual(
+        { egress: "allowlist", allow: allow },
+      );
+    }
 
-    const result = await executor.run({
+    process.env.BYEOL_MOUNT_ADDRESS = "tls://10.1.2.3:7001";
+    fetchCalls = [];
+    await (
+      await newExecutor({
+        provider: "sandbox",
+        network: { mode: "deny-all" },
+        options: { workdirUrl: BASE },
+      })
+    ).run({
       code: "ls",
       namespace: NS,
       workspaceRoot: "/mnt/workspaces",
       timeoutSeconds: 30,
       outputLimitBytes: 4096,
     });
-
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    const body = createBody();
-    expect(body.mounts).toEqual([
-      {
-        type: "s3",
-        bucket: "workspace-bucket",
-        mount_path: `/mnt/workspaces/${NS}`,
-        // workdir defaults S3 mounts to read-only; the workspace mount opts out.
-        read_only: false,
-        prefix: `${NS}/`,
-        region: "us-east-1",
-      },
-    ]);
-    // mount-s3 reads spec.secret_env, which workdir fills from these named org secrets.
-    expect((body.startup as Record<string, unknown>).secrets).toEqual([
-      "AWS_ACCESS_KEY_ID",
-      "AWS_SECRET_ACCESS_KEY",
-    ]);
-    expect(JSON.stringify(body)).not.toContain("startup.env");
+    expect((createBody().startup as Record<string, unknown>).network).toEqual({
+      egress: "allowlist",
+      allow: ["10.1.2.3/32"],
+    });
   });
 
-  it("rejects an S3 mount without a namespace", async () => {
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, mountAwsS3Buckets: true },
-    });
-
-    await expect(
-      executor.run({ code: "ls", timeoutSeconds: 30, outputLimitBytes: 4096 }),
-    ).rejects.toThrow(
-      "an AWS S3 workspace mount requires a workspace namespace",
-    );
-  });
-
-  it("mounts S3 via exec with scoped assume-role credentials when SANDBOX_MOUNT_ROLE_ARN is set", async () => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: {
-        workdirUrl: BASE,
-        mountAwsS3Buckets: true,
-        workspaceRoot: "/mnt/workspaces",
-      },
-    });
-
-    const result = await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    // Role mode: the org secret store holds no per-namespace creds, so nothing mounts on create.
-    const body = createBody();
-    expect(body.mounts).toBeUndefined();
-    expect(
-      (body.startup as Record<string, unknown> | undefined)?.secrets,
-    ).toBeUndefined();
-
-    const mount = execCalls().find((c) =>
-      String(c.body?.cmd).includes("mount-s3"),
-    );
-    expect(mount).toBeTruthy();
-    expect(String(mount!.body?.cmd)).toContain(`'--prefix' '${NS}/'`);
-    expect(String(mount!.body?.cmd)).toContain("'--allow-delete'");
-    expect(String(mount!.body?.cmd)).toContain("'--allow-overwrite'");
-    // Clears a wedged FUSE endpoint first, and stamps the mount so aged credentials show.
-    expect(String(mount!.body?.cmd)).toContain("fusermount -u");
-    expect(String(mount!.body?.cmd)).toContain("umount -l");
-    expect(String(mount!.body?.cmd)).toContain(".mounted-at");
-    expect(String(mount!.body?.cmd)).toContain(`-lt ${45 * 60}`);
-    // The stamp is on agent-writable disk: a non-numeric one must read as unknown age, not
-    // abort the mount arithmetic and strand the workspace.
-    expect(String(mount!.body?.cmd)).toContain(
-      `case "$stamp" in '' | *[!0-9]* | 0?* | ???????????*) stamp=0 ;; esac;`,
-    );
-    expect(String(mount!.body?.cmd)).toContain(`[ "$age" -ge 0 ]`);
-    expect(mount!.body?.env).toMatchObject({
-      AWS_ACCESS_KEY_ID: "ASIA_TEMP",
-      AWS_SECRET_ACCESS_KEY: "temp-secret",
-      AWS_SESSION_TOKEN: "temp-token",
-    });
-    expect(String(lastAssumeRoleInput?.Policy)).toContain(
-      `workspace-bucket/${NS}/`,
-    );
-  });
-
-  it("mounts a managed workspace (no storage block) whenever the run has a namespace", async () => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    const result = await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    const mount = execCalls().find((c) =>
-      String(c.body?.cmd).includes("mount-s3"),
-    );
-    expect(mount).toBeTruthy();
-    expect(String(mount!.body?.cmd)).toContain(`'--prefix' '${NS}/'`);
-  });
-
-  it("declares a managed-workspace mount without a role (no storage, no opt-in flag)", async () => {
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(createBody().mounts).toEqual([
-      {
-        type: "s3",
-        bucket: "workspace-bucket",
-        mount_path: `/mnt/workspaces/${NS}`,
-        read_only: false,
-        prefix: `${NS}/`,
-        region: "us-east-1",
-      },
-    ]);
-  });
-
-  it("skips mounting for namespace-less runs when nothing opts in", async () => {
+  it("mounts the workspace's Byeol disk in its own exec, the token never in the command's env", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
       options: { workdirUrl: BASE },
     });
 
-    const result = await executor.run({
+    // A namespace of its own: core makes each managed disk once per process.
+    await executor.run({
       code: "ls",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
-    expect(createBody().mounts).toBeUndefined();
-    expect(
-      execCalls().some((c) => String(c.body?.cmd).includes("mount-s3")),
-    ).toBe(false);
-  });
-
-  it("mounts a bring-your-own bucket via exec using the workspace storage assume-role", async () => {
-    const { getStorage } = await import("../src/shared/storage.ts");
-    const externalId = spyOn(
-      getStorage().workspaceConfigs,
-      "storageExternalId",
-    ).mockImplementation(async (accountId) => `broods-ext-${accountId}`);
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-      storage: {
-        provider: "s3",
-        bucket: "acme-bucket",
-        prefix: "agents",
-        region: "us-west-2",
-        auth: {
-          type: "assumeRole",
-          roleArn: "arn:aws:iam::222222222222:role/byo",
-        },
-        owner: { accountId: "acct_byo", workspaceId: "ws_byo" },
-      },
-    });
-
-    const result = await executor.run({
-      code: "ls",
-      namespace: NS,
+      namespace: "fs-mounted",
       workspaceRoot: "/mnt/workspaces",
       timeoutSeconds: 30,
       outputLimitBytes: 4096,
     });
 
-    expect(result).toMatchObject({ ok: true, provider: "sandbox" });
     expect(createBody().mounts).toBeUndefined();
-    const mount = execCalls().find((c) =>
-      String(c.body?.cmd).includes("mount-s3"),
+    expect(byeolCalls).toEqual(["PUT /v1/disks/fs-mounted?mode=511"]);
+    const [mount, command] = execCalls();
+    expect(String(mount?.body?.cmd)).toStartWith(
+      "m='/mnt/workspaces/fs-mounted'",
     );
-    expect(mount).toBeTruthy();
-    expect(String(mount!.body?.cmd)).toContain("'acme-bucket'");
-    // A BYO mount is always prefix-scoped; whole-bucket mounts are refused.
-    expect(String(mount!.body?.cmd)).toContain("'--prefix' 'agents/'");
-    expect(mount!.body?.env).toMatchObject({
-      AWS_ACCESS_KEY_ID: "ASIA_TEMP",
-      AWS_SESSION_TOKEN: "temp-token",
-    });
-    expect(lastAssumeRoleInput?.RoleArn).toBe(
-      "arn:aws:iam::222222222222:role/byo",
+    expect(String(mount?.body?.cmd)).toContain("byeol mount --server");
+    expect(String(mount?.body?.cmd)).toContain("'byeol.test:7001'");
+    expect(Object.keys(mount?.body?.env as object)).toEqual(["BYEOL_TOKEN"]);
+    expect(command?.body?.cmd).toBe("timeout -k 5 30 bash -c 'ls'");
+    expect(command?.body?.cwd).toBe("/mnt/workspaces/fs-mounted");
+    expect(JSON.stringify(command?.body?.env ?? {})).not.toContain(
+      "BYEOL_TOKEN",
     );
-    expect(lastAssumeRoleInput?.ExternalId).toBe("broods-ext-acct_byo");
-    externalId.mockRestore();
   });
 
-  it("still deletes an ephemeral sandbox when minting its mount credentials fails", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    assumeRoleSendMock.mockImplementationOnce(async (): Promise<never> => {
-      throw new Error("sts down");
-    });
+  it("skips mounting for a run with no workspace", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
+      options: { workdirUrl: BASE },
+    });
+
+    await executor.run({
+      code: "echo hi",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(byeolCalls).toEqual([]);
+    expect(execCommands()).toEqual(["timeout -k 5 30 bash -c 'echo hi'"]);
+  });
+
+  it("fails the run with the mount's own error, and still deletes an ephemeral sandbox", async (): Promise<void> => {
+    mountExitCode = 1;
+    execResult = { exit_code: 1, stdout: "", stderr: "byeol mount failed" };
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
     });
 
     await expect(
@@ -1045,125 +955,9 @@ describe("WorkdirSandboxExecutor.run", () => {
         timeoutSeconds: 30,
         outputLimitBytes: 4096,
       }),
-    ).rejects.toThrow("sts down");
-    expect(
-      fetchCalls.some(
-        (c): boolean =>
-          c.method === "DELETE" && c.path === "/v1/sandboxes/sbx_new",
-      ),
-    ).toBe(true);
-    expect(execCalls()).toHaveLength(0);
-  });
-
-  it("leaves no unhandled rejection when the create fails while credentials are minting", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    createRefusal = 503;
-    assumeRoleSendMock.mockImplementationOnce(async (): Promise<never> => {
-      throw new Error("sts down");
-    });
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on("unhandledRejection", onUnhandled);
-    const executor = await newExecutor({
-      provider: "sandbox",
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    try {
-      await expect(
-        executor.run({
-          code: "ls",
-          namespace: NS,
-          workspaceRoot: "/mnt/workspaces",
-          timeoutSeconds: 30,
-          outputLimitBytes: 4096,
-        }),
-      ).rejects.toThrow("admission ceiling");
-      await tick();
-
-      expect(unhandled).toEqual([]);
-      expect(assumeRoleSendMock).toHaveBeenCalledTimes(1);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-    }
-  });
-
-  it("mounts a freshly created reserved sandbox without probing for a mount first", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(assumeRoleSendMock).toHaveBeenCalledTimes(1);
-    const commands = execCommands();
-    expect(commands).toHaveLength(2);
-    expect(commands[0]).toContain("mount-s3");
-    expect(commands[1]).toBe("timeout -k 5 30 bash -c 'ls'");
-  });
-
-  it("checks a reserved sandbox's live mount without minting credentials", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    storedSandboxExternalId = "sbx_stored";
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(assumeRoleSendMock).not.toHaveBeenCalled();
-    const commands = execCommands();
-    expect(commands).toHaveLength(2);
-    expect(commands[0]).toContain(`mountpoint -q '/mnt/workspaces/${NS}'`);
-    expect(commands[1]).toBe("timeout -k 5 30 bash -c 'ls'");
-  });
-
-  it("mints credentials and remounts when a reserved sandbox's mount is missing or stale", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    storedSandboxExternalId = "sbx_stored";
-    mountCheckExitCode = 1;
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    expect(assumeRoleSendMock).toHaveBeenCalledTimes(1);
-    const commands = execCommands();
-    expect(commands).toHaveLength(3);
-    expect(commands[1]).toContain("mount-s3");
-    expect(commands[2]).toBe("timeout -k 5 30 bash -c 'ls'");
+    ).rejects.toThrow("workdir workspace mount failed");
+    await drainInFlight();
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
   });
 
   it("reserves a persistent sandbox, reconnects by stored id, and never deletes it", async () => {
@@ -1203,12 +997,9 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
-  it("sets the guest clock to now after a resume, before the S3 remount", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
+  it("sets the guest clock to now after a resume, before the workspace mount", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     reconnectState = "stopped";
-    mountCheckExitCode = 1;
     const executor = await newExecutor({
       provider: "sandbox",
       persistent: true,
@@ -1224,11 +1015,11 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
 
     const commands = execCommands();
-    expect(commands).toHaveLength(4);
+    expect(commands).toHaveLength(3);
     const epoch = Number(/^date -u -s @(\d+) /.exec(commands[0] ?? "")?.[1]);
     expect(Math.abs(epoch - Date.now() / 1000)).toBeLessThan(5);
-    expect(commands[2]).toContain("mount-s3");
-    expect(commands[3]).toBe("timeout -k 5 30 bash -c 'ls'");
+    expect(commands[1]).toContain("byeol mount");
+    expect(commands[2]).toBe("timeout -k 5 30 bash -c 'ls'");
   });
 
   it("gives up on a host that does not resume the reservation within a minute", async (): Promise<void> => {
@@ -1324,95 +1115,6 @@ describe("WorkdirSandboxExecutor.run", () => {
       .catch((): void => {});
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
   });
-
-  it("sets the guest clock in the remount, for a caller that found the reservation resuming", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
-    storedSandboxExternalId = "sbx_stored";
-    reconnectState = "resuming";
-    mountCheckExitCode = 1;
-    const executor = await newExecutor({
-      provider: "sandbox",
-      persistent: true,
-      options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
-    });
-
-    await executor.run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-
-    const mount = execCommands().find((cmd): boolean =>
-      cmd.includes("mount-s3"),
-    );
-    expect(mount).toMatch(/date -u -s @\d+[^\n]*\n?[^\n]*mount-s3/);
-  });
-
-  // Runs the real remount script in sh, which is dash on CI as in the guest.
-  // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
-  it.skipIf(!Bun.which("flock"))(
-    "mounts a nested namespace and lets the next remount take the lock while the first mount-s3 daemon runs",
-    async (): Promise<void> => {
-      process.env.SANDBOX_MOUNT_ROLE_ARN =
-        "arn:aws:iam::123456789012:role/sandbox-mount";
-      storedSandboxExternalId = "sbx_stored";
-      reconnectState = "resuming";
-      mountCheckExitCode = 1;
-      const root = mkdtempSync(join(tmpdir(), "workdir-mount-"));
-      const pids = join(root, "daemon.pids");
-
-      try {
-        const executor = await newExecutor({
-          provider: "sandbox",
-          persistent: true,
-          options: { workdirUrl: BASE, workspaceRoot: root },
-        });
-        // An agent-isolated workspace: the lock's parent folder does not exist yet.
-        await executor.run({
-          code: "ls",
-          namespace: `${NS}/agent/fs-agent`,
-          workspaceRoot: root,
-          timeoutSeconds: 30,
-          outputLimitBytes: 4096,
-        });
-        const mount =
-          execCommands().find((cmd): boolean => cmd.includes("mount-s3")) ?? "";
-        // Stubs spare the host clock and mounts; mount-s3 forks a daemon like the real one.
-        const stubs = {
-          "mount-s3": `sleep 30 >/dev/null 2>&1 & echo $! >> '${pids}'`,
-          date: "exit 0",
-          fusermount: "exit 0",
-          mountpoint: "exit 1",
-        };
-        for (const [name, body] of Object.entries(stubs)) {
-          writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, {
-            mode: 0o755,
-          });
-        }
-        const env = { PATH: `${root}:${process.env.PATH}` };
-        expect(mount).not.toBe("");
-
-        const first = Bun.spawnSync(["sh", "-c", mount], { env: env });
-        expect(first.stderr.toString()).toBe("");
-        expect(first.exitCode).toBe(0);
-        expect(existsSync(pids)).toBe(true);
-        const second = Bun.spawnSync(["timeout", "3", "sh", "-c", mount], {
-          env: env,
-        });
-        expect(second.exitCode).toBe(0);
-      } finally {
-        // kill, not process.kill: a daemon that already exited must not hide the assertion.
-        const daemons = existsSync(pids)
-          ? readFileSync(pids, "utf8").trim().split("\n")
-          : [];
-        Bun.spawnSync(["kill", ...daemons]);
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-  );
 
   it("leaves the guest clock alone when the reservation is already running", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
@@ -1635,9 +1337,7 @@ describe("WorkdirSandboxExecutor background jobs", () => {
     expect(String(launch!.body?.cmd)).toContain("job_test.running");
   });
 
-  it("checks the reserved mount before launching a job, without minting credentials", async (): Promise<void> => {
-    process.env.SANDBOX_MOUNT_ROLE_ARN =
-      "arn:aws:iam::123456789012:role/sandbox-mount";
+  it("mounts the workspace before launching a job", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     const executor = await newExecutor({
       provider: "sandbox",
@@ -1654,10 +1354,9 @@ describe("WorkdirSandboxExecutor background jobs", () => {
       outputLimitBytes: 4096,
     });
 
-    expect(assumeRoleSendMock).not.toHaveBeenCalled();
     const commands = execCommands();
     expect(commands).toHaveLength(2);
-    expect(commands[0]).toContain(`mountpoint -q '/mnt/workspaces/${NS}'`);
+    expect(commands[0]).toStartWith(`m='/mnt/workspaces/${NS}'`);
     expect(commands[1]).toContain("setsid bash -c");
   });
 
@@ -1857,11 +1556,19 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     });
 
     await executor.release({ namespace: NS });
-    expect(
-      fetchCalls.some(
-        (c) => c.method === "DELETE" && c.path === "/v1/sandboxes/sbx_stored",
-      ),
-    ).toBe(true);
+    const deleted = fetchCalls.findIndex(
+      (c) => c.method === "DELETE" && c.path === "/v1/sandboxes/sbx_stored",
+    );
+    // Every Byeol mount it holds ships what it has before the sandbox goes.
+    const drained = fetchCalls.findIndex(
+      (c) =>
+        c.path.endsWith("/exec") &&
+        String(c.body?.cmd).includes('$3 == "fuse.byeol"'),
+    );
+    expect(drained).toBeGreaterThanOrEqual(0);
+    expect(deleted).toBeGreaterThan(drained);
+    // A token copied out of the sandbox stops working once it is released.
+    expect(byeolCalls).toContain(`POST /v1/disks/${NS}/revoke`);
     expect(deleteSandboxInstanceMock).toHaveBeenCalledWith(
       "sandbox",
       NS,

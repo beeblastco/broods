@@ -113,18 +113,12 @@ describe("workspaceStorageOwnAuth", (): void => {
 });
 
 describe("normalizeWorkspaceConfig storage", (): void => {
-  test("disk storage keeps no bucket fields", (): void => {
-    expect(
-      normalizeWorkspaceConfig({ storage: { provider: "disk" } }).storage,
-    ).toEqual({ provider: "disk" });
-  });
-
-  test("disk storage refuses a bucket field", (): void => {
+  test("disk storage was removed", (): void => {
     expect((): unknown =>
-      normalizeWorkspaceConfig({
-        storage: { provider: "disk", bucket: "mine" },
-      }),
-    ).toThrow('config.storage.bucket does not apply to "disk"');
+      normalizeWorkspaceConfig({ storage: { provider: "disk" } }),
+    ).toThrow(
+      '"disk" was removed: every workspace is a Byeol disk now, so omit config.storage',
+    );
   });
 
   test("a bucket needs a prefix", (): void => {

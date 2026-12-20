@@ -266,11 +266,11 @@ export const lambdaSandbox = defineSandbox({
 
 Persistent files, mounted into a sandbox. See [Workspaces](../guides/workspaces.md).
 
-| Field         | Default              | Description                                                                                                                                                                                                |
-| ------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage`     | `{ provider: "s3" }` | Managed bucket, your own with `bucket`, `region`, `prefix`, `endpoint`, `auth`, or `{ provider: "disk" }` on a persistent `worker` sandbox. See [Disk workspaces](../guides/workspaces.md#disk-workspaces) |
-| `partitioned` |                      | `"conversation"` lets channels split the workspace per conversation, `"agent"` gives each agent its own                                                                                                    |
-| `harness`     |                      | `workspace.enabled` for the workspace prompt, `memory.enabled` for structured memory. Both on by default                                                                                                   |
+| Field         | Default              | Description                                                                                                                                                       |
+| ------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`     | `{ provider: "s3" }` | The deployment's own disks, or your bucket with `bucket`, `region`, `prefix`, `endpoint`, `auth`. See [Workspaces](../guides/workspaces.md#bring-your-own-bucket) |
+| `partitioned` |                      | `"conversation"` lets channels split the workspace per conversation, `"agent"` gives each agent its own                                                           |
+| `harness`     |                      | `workspace.enabled` for the workspace prompt, `memory.enabled` for structured memory. Both on by default                                                          |
 
 ```ts
 export const notes = defineWorkspace({
@@ -329,7 +329,7 @@ Authorization rules for agents, attached through `policies` on an agent or chann
 | `mode`  | `enforce` blocks denied actions and fails closed. `audit`, the default, only logs |
 | `rules` | `{ id, effect: "allow" \| "deny", actions, resources?, conditions? }`             |
 
-- Include `workspace_attach` in a rule's `resources.toolNames` to check `workspace.read` for every workspace before loading its memory or exposing its tools. Restrict broad read rules to the intended workspace names. Managed S3 workspaces accept `createOnly: true` on `write` for atomic creation without overwriting an existing file.
+- Include `workspace_attach` in a rule's `resources.toolNames` to check `workspace.read` for every workspace before loading its memory or exposing its tools. Restrict broad read rules to the intended workspace names. `write` takes `createOnly: true` to create a file atomically without overwriting an existing one, on a workspace a sandbox mounts.
 - Actions are `agent.invoke`, `tool.call`, `workspace.read`, `workspace.write`, `workspace.exec`, `subagent.run`, `skill.load`.
 - Resource selectors are `toolNames`, `mcpIds`, `workspaceIds`, `workspaceNames`, `filePaths`, `subagentIds`, `skillPaths`.
 - Conditions are `{ attribute, operator, value }`, with operators `equals`, `notEquals`, `in`, `notIn`, `prefix`, `contains`. Attributes include `project`, `stage`, `agentId`, `channel`, `channelId`, `userId`, `userRoles`, `toolName`, `mcpId`, `filePath`, `sandboxPermissionMode`, and tool input as `tool.input.<field>`.

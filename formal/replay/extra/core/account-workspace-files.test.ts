@@ -6,7 +6,7 @@ interface SentCommand {
 }
 
 const sent: SentCommand[] = [];
-let listPages: Record<string, unknown>[] = [];
+let byeol: FakeByeol | undefined;
 
 function commandClass(
   name: string,
@@ -24,8 +24,6 @@ function commandClass(
 class FakeS3Client {
   async send(command: SentCommand): Promise<Record<string, unknown>> {
     sent.push(command);
-    if (command.name === "list") return listPages.shift() ?? {};
-
     return {};
   }
 }
@@ -65,6 +63,11 @@ const { deleteAccountRuntimeData } =
   await import("../../../../apps/core/src/accounts/cleanup.ts");
 const { setStorageForTests } =
   await import("../../../../apps/core/src/shared/storage.ts");
+const { workspaceNamespace } =
+  await import("../../../../apps/core/src/shared/workspaces.ts");
+const { startFakeByeol } =
+  await import("../../../../apps/core/tests/helpers/byeol.ts");
+type FakeByeol = ReturnType<typeof startFakeByeol>;
 
 process.env["CONVEX_URL"] ??= "https://convex.test";
 process.env["CONVEX_DEPLOY_KEY"] ??= "prod:test|key";
@@ -88,12 +91,6 @@ function install(workspaces: unknown[]): void {
     workspaceConfigs: {
       list: async (): Promise<unknown[]> => workspaces,
       removeAllForAccount: async (): Promise<number> => 0,
-      mintR2Credentials: async (): Promise<Record<string, string>> => ({
-        accessKeyId: "id",
-        secretAccessKey: "secret",
-        sessionToken: "token",
-        expiration: "2099-01-01T00:00:00.000Z",
-      }),
     },
   } as never);
   query.mockImplementation(async () => ({
@@ -113,79 +110,64 @@ function install(workspaces: unknown[]): void {
 
 afterEach((): void => {
   sent.length = 0;
-  listPages = [];
   query.mockReset();
   mutate.mockReset();
   setStorageForTests(null);
+  byeol?.stop();
+  byeol = undefined;
+  for (const name of [
+    "BYEOL_URL",
+    "BYEOL_ADMIN_SECRET",
+    "BYEOL_TOKEN_SECRET",
+    "BYEOL_MOUNT_ADDRESS",
+  ])
+    delete process.env[name];
   if (previousBucket === undefined)
     delete process.env["FILESYSTEM_BUCKET_NAME"];
   else process.env["FILESYSTEM_BUCKET_NAME"] = previousBucket;
 });
 
 describe("account workspace filesystems", (): void => {
-  test("a workspace on its own bucket is emptied under its own prefix", async (): Promise<void> => {
+  test("each workspace's disk and its isolated disks are destroyed", async (): Promise<void> => {
     delete process.env["FILESYSTEM_BUCKET_NAME"];
+    byeol = startFakeByeol();
+    const own = workspaceNamespace("acct_files", "ws_own");
+    const managed = workspaceNamespace("acct_files", "ws_managed");
+    const other = workspaceNamespace("acct_other", "ws_own");
+    for (const id of [own, `${own}-0123456789abcdef0123`, managed, other])
+      byeol.disks.set(id, new Map([["a.txt", new Uint8Array([1])]]));
     install([
       {
         workspaceId: "ws_own",
-        config: {
-          storage: {
-            bucket: "own-bucket",
-            prefix: "tenant/",
-            endpoint:
-              "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
-            region: "auto",
-            auth: { type: "r2" },
-            owner: { accountId: "acct_files", workspaceId: "ws_own" },
-          },
-        },
-      },
-    ]);
-    listPages = [{ Contents: [{ Key: "tenant/a" }, { Key: "tenant/b" }] }];
-
-    const summary = await deleteAccountRuntimeData(ACCOUNT as never);
-
-    expect(summary.filesystemObjectsDeleted).toBe(2);
-    const listed = sent.find((command) => command.name === "list");
-    expect(listed?.input["Bucket"]).toBe("own-bucket");
-    expect(String(listed?.input["Prefix"])).toMatch(/^tenant\//);
-  });
-
-  test("a named bucket without its own credentials is refused before any delete", async (): Promise<void> => {
-    delete process.env["FILESYSTEM_BUCKET_NAME"];
-    install([
-      {
-        workspaceId: "ws_bare",
         config: { storage: { bucket: "own-bucket", prefix: "tenant/" } },
       },
+      { workspaceId: "ws_managed", config: {} },
     ]);
-
-    await expect(deleteAccountRuntimeData(ACCOUNT as never)).rejects.toThrow(
-      "a named bucket is only reached with its own credentials",
-    );
-    expect(sent.filter((command) => command.name !== "list")).toEqual([]);
-  });
-
-  test("a managed workspace is emptied in the platform bucket", async (): Promise<void> => {
-    process.env["FILESYSTEM_BUCKET_NAME"] = "platform-bucket";
-    install([{ workspaceId: "ws_managed", config: {} }]);
-    listPages = [{ Contents: [{ Key: "x" }] }];
 
     const summary = await deleteAccountRuntimeData(ACCOUNT as never);
 
-    expect(summary.filesystemObjectsDeleted).toBe(1);
-    expect(
-      sent.find((command) => command.name === "list")?.input["Bucket"],
-    ).toBe("platform-bucket");
+    expect(summary.filesystemObjectsDeleted).toBe(3);
+    expect([...byeol.disks.keys()]).toEqual([other]);
+    expect(sent).toEqual([]);
   });
 
-  test("a managed workspace with no platform bucket has nothing to delete", async (): Promise<void> => {
+  test("an account with no workspaces asks Byeol nothing", async (): Promise<void> => {
     delete process.env["FILESYSTEM_BUCKET_NAME"];
-    install([{ workspaceId: "ws_managed", config: {} }]);
+    byeol = startFakeByeol();
+    install([]);
 
     const summary = await deleteAccountRuntimeData(ACCOUNT as never);
 
     expect(summary.filesystemObjectsDeleted).toBe(0);
-    expect(sent.filter((command) => command.name === "list")).toEqual([]);
+    expect(byeol.requests).toEqual([]);
+  });
+
+  test("a deployment with no Byeol server cannot delete a workspace", async (): Promise<void> => {
+    delete process.env["FILESYSTEM_BUCKET_NAME"];
+    install([{ workspaceId: "ws_managed", config: {} }]);
+
+    await expect(deleteAccountRuntimeData(ACCOUNT as never)).rejects.toThrow(
+      "This deployment has no Byeol server",
+    );
   });
 });

@@ -162,10 +162,25 @@ describe("createRoute", () => {
 
           return new Response("account");
         },
+        handleByeolFilesRequest: async (request) => {
+          calls.push(`byeol ${await request.text()}`);
+
+          return new Response("byeol");
+        },
         handleMediaRequest: async () => {
           calls.push("media");
 
           return new Response("media");
+        },
+        handleMountTokensRequest: async () => {
+          calls.push("mount-tokens");
+
+          return new Response("mount-tokens");
+        },
+        handleWorkspaceFilesRequest: async (request) => {
+          calls.push(`files ${await request.text()}`);
+
+          return new Response("files");
         },
         harnessHandler: async (_request, ctx) => {
           calls.push("harness");
@@ -174,7 +189,10 @@ describe("createRoute", () => {
           return new Response("harness");
         },
         readiness: async () => ({ convex: "ok" }),
+        routesToByeolFiles: () => false,
         routesToMedia: () => false,
+        routesToMountTokens: () => false,
+        routesToWorkspaceFiles: () => false,
         ...overrides,
       },
       REQUEST_BUDGET_MS,
@@ -205,6 +223,44 @@ describe("createRoute", () => {
       status: "degraded",
     });
     expect(calls).toEqual([]);
+  });
+
+  it("hands a Byeol file call its unread body", async () => {
+    const { route, calls } = routeWith({ routesToByeolFiles: () => true });
+
+    await route(
+      new Request("http://core/v1/byeol/v1/disks/d/file?path=a", {
+        method: "PUT",
+        body: "bytes",
+      }),
+      undefined,
+    );
+
+    expect(calls).toEqual(["byeol bytes"]);
+  });
+
+  it("hands a workspace file call its unread body, and refuses a buffered body past 10 MiB", async () => {
+    const { route, calls } = routeWith({
+      routesToWorkspaceFiles: (path) => path.endsWith("/file"),
+    });
+
+    await route(
+      new Request("http://core/v1/workspaces/w/file?path=a", {
+        method: "PUT",
+        body: "bytes",
+      }),
+      undefined,
+    );
+    const large = await route(
+      new Request("http://core/v1/runs", {
+        method: "POST",
+        body: new Uint8Array(10 * 1024 * 1024 + 1),
+      }),
+      undefined,
+    );
+
+    expect(calls).toEqual(["files bytes"]);
+    expect(large.status).toBe(413);
   });
 
   it("sends a media path to the media handler", async () => {

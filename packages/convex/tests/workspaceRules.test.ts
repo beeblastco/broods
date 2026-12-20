@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { byeolDiskId } from "../model/byeol";
+import { sandboxHoldsWorkspace } from "../model/sandboxProviders";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { internal } from "../_generated/api";
@@ -10,6 +12,8 @@ import {
   normalizeCreateWorkspaceConfigInput,
   normalizeUpdateWorkspaceConfigInput,
   normalizeWorkspaceConfig,
+  ownBucketStore,
+  workspaceEnvRefFields,
   type WorkspaceConfig,
 } from "../model/workspaceRules";
 import { upsertEnvironmentVariable } from "../model/environmentWrites";
@@ -55,8 +59,8 @@ describe("workspace config", () => {
       normalizeWorkspaceConfig({ storage: { provider: "vercel" } }),
     ).toThrow('config.storage.provider "vercel" is not supported yet');
     expect(() =>
-      normalizeWorkspaceConfig({ storage: { provider: "gcs" } }),
-    ).toThrow("config.storage.provider must be one of: s3");
+      normalizeWorkspaceConfig({ storage: { provider: "ftp" } }),
+    ).toThrow("config.storage.provider must be one of: s3, gcs, azure");
     expect(() => normalizeWorkspaceConfig({ storage: "s3" })).toThrow(
       "config.storage must be an object",
     );
@@ -246,9 +250,11 @@ describe("workspace config", () => {
     ).toThrow("config.storage.auth.roleArn must be a non-empty string");
     expect(() =>
       normalizeWorkspaceConfig({
-        storage: { provider: "s3", auth: { type: "keys" } },
+        storage: { provider: "s3", auth: { type: "ssh" } },
       }),
-    ).toThrow("config.storage.auth.type must be one of: managed, assumeRole");
+    ).toThrow(
+      "config.storage.auth.type must be one of: managed, assumeRole, r2, keys, gcs, azure, anonymous",
+    );
     expect(() =>
       normalizeWorkspaceConfig({
         storage: { provider: "s3", auth: "managed" },
@@ -292,6 +298,53 @@ describe("workspace config", () => {
       description: null,
       config: { storage: { provider: "s3" } },
     });
+  });
+
+  it("refuses an update that moves an existing workspace to other storage", () => {
+    const ownBucket: WorkspaceConfig = {
+      storage: {
+        provider: "s3",
+        bucket: "acme-workspaces",
+        prefix: "agents/",
+        auth: {
+          type: "assumeRole",
+          roleArn: "arn:aws:iam::111122223333:role/broods-mount",
+        },
+      },
+    };
+    const moves = [
+      { storage: { bucket: "acme-other" } },
+      { storage: { prefix: "elsewhere" } },
+      { storage: { region: "eu-west-1" } },
+      { storage: { bucket: null, prefix: null, auth: null } },
+    ];
+
+    for (const config of moves)
+      expect(() =>
+        normalizeUpdateWorkspaceConfigInput(ownBucket, { config: config }),
+      ).toThrow(
+        /^A workspace's storage cannot change .*Create a new workspace for the new storage$/,
+      );
+    expect(() =>
+      normalizeUpdateWorkspaceConfigInput(
+        { storage: { provider: "s3" } },
+        { config: ownBucket },
+      ),
+    ).toThrow(/cannot change/);
+    // A new role or the same prefix spelled with its slash is the same store.
+    expect(
+      normalizeUpdateWorkspaceConfigInput(ownBucket, {
+        config: {
+          storage: {
+            prefix: "agents",
+            auth: {
+              type: "assumeRole",
+              roleArn: "arn:aws:iam::111122223333:role/broods-mount-2",
+            },
+          },
+        },
+      }).config.storage.prefix,
+    ).toBe("agents");
   });
 
   it("keeps the existing config when no config patch is supplied", () => {
@@ -357,16 +410,12 @@ describe("workspace storage access", () => {
       normalizeWorkspaceConfig({
         storage: { provider: "s3", bucket: "acme", prefix: "agents" },
       }),
-    ).toThrow(
-      '"assumeRole" or "r2" is required when config.storage.bucket is set',
-    );
+    ).toThrow('is required when config.storage.bucket is set on provider "s3"');
     expect(() =>
       normalizeWorkspaceConfig({
         storage: { ...OWN_BUCKET, auth: { type: "managed" } },
       }),
-    ).toThrow(
-      '"assumeRole" or "r2" is required when config.storage.bucket is set',
-    );
+    ).toThrow('is required when config.storage.bucket is set on provider "s3"');
   });
 
   it("refuses a platform bucket, whatever its case", () => {
@@ -439,7 +488,7 @@ describe("workspace storage access", () => {
         storage: { provider: "s3", bucket: "acme", prefix: "agents/" },
       }),
     ).rejects.toThrow(
-      '"assumeRole" or "r2" is required when config.storage.bucket is set',
+      'is required when config.storage.bucket is set on provider "s3"',
     );
   });
 
@@ -499,14 +548,14 @@ describe("workspace storage access", () => {
     ]);
   });
 
-  it("applies the same endpoint rule to the sandbox s3Endpoint option", () => {
+  it("refuses the retired sandbox s3Endpoint option with its replacement", () => {
     expect(() =>
       normalizeSandboxConfig({
         provider: "daytona",
-        options: { s3Endpoint: "https://localhost:9000" },
+        options: { s3Endpoint: "https://s3.example.com" },
       }),
     ).toThrow(
-      "config.options.s3Endpoint must not point to a private or internal address",
+      "config.options.s3Endpoint was removed; workspaces mount through the deployment's Byeol server",
     );
   });
 });
@@ -527,7 +576,7 @@ describe("R2 workspace storage", () => {
           auth: { ...R2_BUCKET.auth, secretAccessKey: "plain-secret" },
         },
       }),
-    ).toThrow("must each be one ${NAME} env reference");
+    ).toThrow("must be one ${NAME} env reference");
     expect(() =>
       normalizeWorkspaceConfig({
         storage: { ...R2_BUCKET, endpoint: "https://s3.example.com" },
@@ -537,7 +586,7 @@ describe("R2 workspace storage", () => {
       normalizeWorkspaceConfig({
         storage: { provider: "s3", auth: R2_BUCKET.auth },
       }),
-    ).toThrow("R2 has no managed bucket");
+    ).toThrow('"r2" requires config.storage.bucket');
     expect(() =>
       normalizeWorkspaceConfig({
         storage: { ...R2_BUCKET, region: "eu-west-1" },
@@ -598,7 +647,7 @@ describe("R2 workspace storage", () => {
     }
 
     const credentials = await t.mutation(
-      internal.workspace.configs.r2Credentials,
+      internal.workspace.configs.bucketCredentials,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -606,6 +655,8 @@ describe("R2 workspace storage", () => {
       },
     );
 
+    if (!("sessionToken" in credentials) || !credentials.sessionToken)
+      throw new Error("R2 keys carry a session token");
     expect(credentials.accessKeyId).toBe("parent-key-id");
     const jwt = atob(credentials.sessionToken).replace(/^jwt\//, "");
     const [header, payload, signature] = jwt.split(".");
@@ -648,14 +699,14 @@ describe("R2 workspace storage", () => {
     );
 
     await expect(
-      t.mutation(internal.workspace.configs.r2Credentials, {
+      t.mutation(internal.workspace.configs.bucketCredentials, {
         accountId: accountId,
         workspaceId: workspaceId,
         prefix: "other/",
       }),
     ).rejects.toThrow("outside the workspace prefix");
     await expect(
-      t.mutation(internal.workspace.configs.r2Credentials, {
+      t.mutation(internal.workspace.configs.bucketCredentials, {
         accountId: otherAccountId,
         workspaceId: workspaceId,
         prefix: "broods/",
@@ -666,7 +717,7 @@ describe("R2 workspace storage", () => {
         accountId: accountId,
         name: "R2_SECRET_ACCESS_KEY",
       }),
-    ).rejects.toThrow("still referenced by an R2 workspace's keys");
+    ).rejects.toThrow("still referenced by a workspace's bucket keys");
     await t.mutation(internal.workspace.configs.update, {
       accountId: accountId,
       workspaceId: workspaceId,
@@ -740,12 +791,14 @@ describe("R2 workspace storage", () => {
         };
       },
     );
-    const mint = (): Promise<{ accessKeyId: string }> =>
-      t.mutation(internal.workspace.configs.r2Credentials, {
-        accountId: accountId,
-        workspaceId: workspaceId,
-        prefix: "broods/",
-      });
+    const mint = async (): Promise<string> => {
+      const keys = await t.mutation(
+        internal.workspace.configs.bucketCredentials,
+        { accountId: accountId, workspaceId: workspaceId, prefix: "broods/" },
+      );
+
+      return "accessKeyId" in keys ? keys.accessKeyId : "";
+    };
 
     await expect(mint()).rejects.toThrow(
       "${R2_SECRET_ACCESS_KEY} has no value; set it with broods env set",
@@ -758,19 +811,261 @@ describe("R2 workspace storage", () => {
         value: "stage-secret",
       });
     });
-    expect((await mint()).accessKeyId).toBe("stage-key-id");
+    expect(await mint()).toBe("stage-key-id");
   });
 });
 
-describe("disk workspace storage", () => {
-  it("takes no bucket field, since its files live on the sandbox", () => {
-    expect(normalizeWorkspaceConfig({ storage: { provider: "disk" } })).toEqual(
-      {
-        storage: { provider: "disk" },
+describe("own-bucket backends", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const KEYS = {
+    provider: "s3" as const,
+    bucket: "files",
+    prefix: "agents/",
+    endpoint: "https://s3.eu-central-003.backblazeb2.com",
+    auth: {
+      type: "keys" as const,
+      accessKeyId: "${B2_KEY_ID}",
+      secretAccessKey: "${B2_SECRET}",
+    },
+  };
+  const GCS = {
+    provider: "gcs" as const,
+    bucket: "files",
+    prefix: "agents/",
+    auth: { type: "gcs" as const, serviceAccountKey: "${GCS_KEY}" },
+  };
+  const AZURE = {
+    provider: "azure" as const,
+    account: "acmefiles",
+    bucket: "workspaces",
+    prefix: "agents/",
+    auth: { type: "azure" as const, accountKey: "${AZURE_KEY}" },
+  };
+
+  it("takes static keys on any S3-compatible store, GCS and Azure, each key an env ref", () => {
+    for (const storage of [KEYS, GCS, AZURE])
+      expect(normalizeWorkspaceConfig({ storage: storage }).storage).toEqual(
+        storage,
+      );
+    const client = {
+      ...AZURE,
+      auth: {
+        type: "azure" as const,
+        tenantId: "tenant",
+        clientId: "client",
+        clientSecret: "${AZURE_SECRET}",
       },
+    };
+    expect(normalizeWorkspaceConfig({ storage: client }).storage).toEqual(
+      client,
     );
     expect(() =>
-      normalizeWorkspaceConfig({ storage: { provider: "disk", prefix: "a/" } }),
-    ).toThrow('config.storage.prefix does not apply to "disk"');
+      normalizeWorkspaceConfig({
+        storage: { ...KEYS, auth: { ...KEYS.auth, secretAccessKey: "raw" } },
+      }),
+    ).toThrow("secretAccessKey must be one ${NAME} env reference");
+    expect(() =>
+      normalizeWorkspaceConfig({
+        storage: { ...AZURE, auth: { ...client.auth, accountKey: "${K}" } },
+      }),
+    ).toThrow("takes accountKey, or tenantId, clientId and clientSecret");
+  });
+
+  it("keeps each auth to its provider and each field to where it means something", () => {
+    expect(() =>
+      normalizeWorkspaceConfig({ storage: { ...GCS, auth: KEYS.auth } }),
+    ).toThrow('"gcs", "anonymous" is required');
+    expect(() =>
+      normalizeWorkspaceConfig({ storage: { ...KEYS, auth: GCS.auth } }),
+    ).toThrow('"assumeRole", "r2", "keys", "anonymous" is required');
+    expect(() =>
+      normalizeWorkspaceConfig({ storage: { ...GCS, region: "eu" } }),
+    ).toThrow('config.storage.region is only for provider "s3"');
+    expect(() =>
+      normalizeWorkspaceConfig({ storage: { ...AZURE, account: "Bad_Name" } }),
+    ).toThrow("config.storage.account must be the Azure storage account");
+    expect(() =>
+      normalizeWorkspaceConfig({ storage: { ...KEYS, account: "acme" } }),
+    ).toThrow('config.storage.account is only for provider "azure"');
+    expect(() =>
+      normalizeWorkspaceConfig({ storage: { provider: "gcs" } }),
+    ).toThrow('config.storage.provider "gcs" requires config.storage.bucket');
+    expect(() =>
+      normalizeWorkspaceConfig({
+        storage: { ...KEYS, endpoint: "http://10.0.0.5:9000" },
+      }),
+    ).toThrow("config.storage.endpoint must use https");
+  });
+
+  it("reads a public bucket with no keys on any provider", () => {
+    for (const provider of ["s3", "gcs"] as const) {
+      const storage = {
+        provider: provider,
+        bucket: "public-data",
+        prefix: "datasets/",
+        auth: { type: "anonymous" as const },
+      };
+      expect(normalizeWorkspaceConfig({ storage: storage }).storage).toEqual(
+        storage,
+      );
+      expect(
+        workspaceEnvRefFields(normalizeWorkspaceConfig({ storage: storage })),
+      ).toEqual({ r2AccessKeyEnv: undefined, r2SecretAccessKeyEnv: undefined });
+    }
+  });
+
+  it("indexes every secret env ref, so deleting one the workspace uses is refused", () => {
+    expect(workspaceEnvRefFields({ storage: KEYS })).toEqual({
+      r2AccessKeyEnv: "B2_KEY_ID",
+      r2SecretAccessKeyEnv: "B2_SECRET",
+    });
+    expect(workspaceEnvRefFields({ storage: GCS })).toEqual({
+      r2AccessKeyEnv: "GCS_KEY",
+      r2SecretAccessKeyEnv: undefined,
+    });
+    expect(workspaceEnvRefFields({ storage: AZURE }).r2AccessKeyEnv).toBe(
+      "AZURE_KEY",
+    );
+  });
+
+  it("builds the store Byeol is handed: scheme, Azure account, and no region to detect", () => {
+    expect(
+      ownBucketStore(KEYS, "agents/", {
+        accessKeyId: "id",
+        secretAccessKey: "s",
+      }),
+    ).toEqual({
+      scheme: "s3",
+      bucket: "files",
+      prefix: "agents/",
+      endpoint: KEYS.endpoint,
+      credentials: { accessKeyId: "id", secretAccessKey: "s" },
+    });
+    expect(ownBucketStore(AZURE, "agents/x/", { accountKey: "k" })).toEqual({
+      scheme: "az",
+      bucket: "acmefiles/workspaces",
+      prefix: "agents/x/",
+      credentials: { accountKey: "k" },
+    });
+    expect(
+      ownBucketStore(
+        { ...GCS, auth: { type: "anonymous" } },
+        "agents/",
+        undefined,
+      ),
+    ).toEqual({ scheme: "gs", bucket: "files", prefix: "agents/" });
+  });
+
+  it("hands out the stored keys, and Azure's app keys with their ids", async () => {
+    vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
+    const t = convexTest(schema, modules);
+    const now = Date.now();
+    const accountId = await t.run(async (ctx) => {
+      const orgId = await ctx.db.insert("orgs", {
+        name: "Beeblast",
+        slug: "beeblast",
+        ownerAuthId: "auth_owner",
+        plan: "free",
+        createdAt: now,
+      });
+
+      return await ctx.db.insert("accounts", {
+        orgId: orgId,
+        status: "active" as const,
+        createdAt: now,
+        updatedAt: now,
+        username: "beeblast",
+        secretHash: "hash",
+      });
+    });
+    for (const [name, value] of [
+      ["B2_KEY_ID", "key-id"],
+      ["B2_SECRET", "key-secret"],
+      ["AZURE_SECRET", "app-secret"],
+    ])
+      await t.mutation(internal.account.envVars.set, {
+        accountId: accountId,
+        name: name!,
+        value: value!,
+      });
+    const keysId = await t.mutation(internal.workspace.configs.create, {
+      accountId: accountId,
+      name: "keys",
+      config: { storage: KEYS },
+    });
+    const azureId = await t.mutation(internal.workspace.configs.create, {
+      accountId: accountId,
+      name: "azure",
+      config: {
+        storage: {
+          ...AZURE,
+          auth: {
+            type: "azure",
+            tenantId: "tenant",
+            clientId: "client",
+            clientSecret: "${AZURE_SECRET}",
+          },
+        },
+      },
+    });
+
+    expect(
+      await t.mutation(internal.workspace.configs.bucketCredentials, {
+        accountId: accountId,
+        workspaceId: keysId,
+        prefix: "agents/",
+      }),
+    ).toEqual({ accessKeyId: "key-id", secretAccessKey: "key-secret" });
+    expect(
+      await t.mutation(internal.workspace.configs.bucketCredentials, {
+        accountId: accountId,
+        workspaceId: azureId,
+        prefix: "agents/",
+      }),
+    ).toEqual({
+      tenantId: "tenant",
+      clientId: "client",
+      clientSecret: "app-secret",
+    });
+    await expect(
+      t.mutation(internal.account.envVars.remove, {
+        accountId: accountId,
+        name: "AZURE_SECRET",
+      }),
+    ).rejects.toThrow("still referenced by a workspace's bucket keys");
+  });
+});
+
+describe("workspace storage on Byeol", () => {
+  it("refuses the removed disk storage with what to do instead", () => {
+    expect(() =>
+      normalizeWorkspaceConfig({ storage: { provider: "disk" } }),
+    ).toThrow('"disk" was removed: every workspace is a Byeol disk now');
+  });
+
+  it("mounts on the sandboxes that run byeol mount or read it over the file API, and on nothing else", () => {
+    for (const provider of [
+      "machine",
+      "sandbox",
+      "daytona",
+      "vercel",
+      "worker",
+      "lambda",
+    ])
+      expect(sandboxHoldsWorkspace({ provider: provider })).toBe(true);
+    for (const provider of ["e2b", "cloudflare", "custom"])
+      expect(sandboxHoldsWorkspace({ provider: provider })).toBe(false);
+  });
+
+  it("names one disk per namespace within Byeol's id rules", async () => {
+    const base = "fs-5b8b6a7019251b79d388ec03c44dcc3751e6cddc";
+    const isolated = await byeolDiskId(`${base}/agent/fs-0123/users/fs-4567`);
+    expect(await byeolDiskId(base)).toBe(base);
+    expect(isolated).toMatch(/^[a-z0-9-]{1,64}$/);
+    expect(isolated.startsWith(`${base}-`)).toBe(true);
+    expect(await byeolDiskId(`${base}/agent/fs-89ab`)).not.toBe(isolated);
   });
 });

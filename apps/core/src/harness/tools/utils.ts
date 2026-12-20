@@ -150,7 +150,8 @@ export async function getOwnedSubagent(
 }
 
 export function isFatalSandboxSetupError(value: string): boolean {
-  return /allocated memory limit|resource limit|quota exceeded|invalid namespace: must match/i.test(
+  // "Disk quota exceeded" is a full workspace, which the command reports itself.
+  return /allocated memory limit|resource limit|(?<!disk )quota exceeded|invalid namespace: must match/i.test(
     value,
   );
 }

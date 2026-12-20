@@ -466,4 +466,11 @@ def mirrorUpsert (plane provider key id metadata : Json) (options : Option (List
        | some pairs => Json.mkObj (present pairs)
        | none => Spec.Twin.undefinedJson)])
 
+/-- byeol-mount.ts `byeolMountHost()` as an allow-list adds it: a host name, or an IP as `<ip>/32`. -/
+def byeolAllow : Option Json → List Json × List Json
+  | none => ([], [])
+  | some byeol =>
+    if field byeol "ip" == .bool true then ([], [.str s!"{text (field byeol "host")}/32"])
+    else ([field byeol "host"], [])
+
 end Spec.Sandbox.Tools

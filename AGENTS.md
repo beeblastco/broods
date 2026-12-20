@@ -23,7 +23,8 @@ Bun workspaces; each `package.json` has the scripts, and `check` is types only e
 - `apps/lambda` is plain `.mjs` with no build, deployed by `apps/core/sst.config.ts`. It, `packages/demos`, `verification` and `formal` are not workspaces.
 - `apps/edge` generates the Traefik config; nothing there runs as a service. `apps/discord-forwarder` exists because Discord delivers regular messages only over a Gateway socket.
 - `formal/` is a second Lean spec of the runtime, written from code only and tied to it by replay and recorded calls.
-- Beside this checkout, outside the repo: `../infra` (k8s and VMs; keep `apps/core/sst.config.ts` names and tags aligned with it) and `../lambda-sanbdox` (the Rust server behind the `"lambda"` sandbox provider).
+- `lambda-sandbox` is a git submodule (`git submodule update --init`), the Rust server behind the `"lambda"` sandbox provider. Root lint, format and comment checks skip it. Change it upstream, then move the pointer.
+- Beside this checkout, outside the repo: `../infra` (k8s and VMs; keep `apps/core/sst.config.ts` names and tags aligned with it) and `../byeol` (the file server that holds every workspace: one disk per workspace namespace). Sandboxes mount Byeol, core and Convex use its admin API, and nothing reads workspace files from a bucket. `local:up` needs its binary (`BYEOL_BIN` or a `byeol` on PATH), keeps its data across builds, and deletes it only with `local:up -- --reset-byeol`.
 - Product analytics and errors live in PostHog. Its Claude Code plugin is off in `.claude/settings.json` to save context; when a task needs that data, ask the user to turn it on in `.claude/settings.local.json`.
 
 They are one product. Traefik is the door, the gateway owns sockets, core owns runtime truth, Convex owns config and persistence, and the dashboard and CLI are two faces of the same config plane. When you change a public contract in one, walk the others.

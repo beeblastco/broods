@@ -2667,11 +2667,61 @@ export declare const api: {
       >;
     };
     filesPublic: {
+      checkpointChanges: FunctionReference<
+        "action",
+        "public",
+        {
+          name: string;
+          projectId: Id<"projects">;
+          to?: string;
+          workspaceId: string;
+        },
+        {
+          changes: Array<{
+            change: "added" | "changed" | "removed";
+            kind: "file" | "dir" | "symlink";
+            path: string;
+          }>;
+          truncated: boolean;
+        }
+      >;
+      checkpoints: FunctionReference<
+        "action",
+        "public",
+        { projectId: Id<"projects">; workspaceId: string },
+        {
+          checkpoints: Array<{ createdAt: string; name: string }>;
+          writers: number;
+        }
+      >;
+      createCheckpoint: FunctionReference<
+        "action",
+        "public",
+        { name: string; projectId: Id<"projects">; workspaceId: string },
+        { createdAt: string; name: string }
+      >;
+      deleteCheckpoint: FunctionReference<
+        "action",
+        "public",
+        { name: string; projectId: Id<"projects">; workspaceId: string },
+        boolean
+      >;
       downloadUrl: FunctionReference<
         "action",
         "public",
         { path: string; projectId: Id<"projects">; workspaceId: string },
         string
+      >;
+      forkCheckpoint: FunctionReference<
+        "action",
+        "public",
+        {
+          forkName?: string;
+          name: string;
+          projectId: Id<"projects">;
+          workspaceId: string;
+        },
+        { name: string; workspaceId: string }
       >;
       list: FunctionReference<
         "action",
@@ -2707,6 +2757,18 @@ export declare const api: {
           workspaceId: string;
         },
         null
+      >;
+      restoreCheckpoint: FunctionReference<
+        "action",
+        "public",
+        { name: string; projectId: Id<"projects">; workspaceId: string },
+        { restored: string; savedAs: string }
+      >;
+      shareLink: FunctionReference<
+        "action",
+        "public",
+        { path: string; projectId: Id<"projects">; workspaceId: string },
+        { downloadPath: string; expiresInSeconds: number }
       >;
       upload: FunctionReference<
         "action",
@@ -5742,12 +5804,55 @@ export declare const internal: {
       snapshotAccount: FunctionReference<
         "action",
         "internal",
-        { accountId: Id<"accounts">; snapshotAt: number },
+        {
+          accountId: Id<"accounts">;
+          snapshotAt: number;
+          workspaces: Array<{
+            diskIds: Array<string>;
+            projectId?: Id<"projects">;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
+        },
         null
       >;
       snapshotAll: FunctionReference<"action", "internal", {}, null>;
     };
     workspaceFiles: {
+      attach: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          path?: string;
+          storage?: {
+            account?: string;
+            auth?:
+              | { type: "managed" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
+              | { roleArn: string; type: "assumeRole" };
+            bucket?: string;
+            endpoint?: string;
+            prefix?: string;
+            provider: "s3" | "gcs" | "azure";
+            region?: string;
+          };
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
       downloadUrl: FunctionReference<
         "action",
         "internal",
@@ -5755,14 +5860,28 @@ export declare const internal: {
           accountId: Id<"accounts">;
           path: string;
           storage?: {
+            account?: string;
             auth?:
               | { type: "managed" }
-              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
               | { roleArn: string; type: "assumeRole" };
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3" | "gcs" | "azure";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
@@ -5775,14 +5894,28 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           storage?: {
+            account?: string;
             auth?:
               | { type: "managed" }
-              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
               | { roleArn: string; type: "assumeRole" };
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3" | "gcs" | "azure";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
@@ -5800,20 +5933,100 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
+          purge?: boolean;
           storage?: {
+            account?: string;
             auth?:
               | { type: "managed" }
-              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
               | { roleArn: string; type: "assumeRole" };
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3" | "gcs" | "azure";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
         },
         number
+      >;
+      purgeDeleted: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          attempt?: number;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
+      relist: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          storage?: {
+            account?: string;
+            auth?:
+              | { type: "managed" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
+              | { roleArn: string; type: "assumeRole" };
+            bucket?: string;
+            endpoint?: string;
+            prefix?: string;
+            provider: "s3" | "gcs" | "azure";
+            region?: string;
+          };
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null | {
+          bytes: number;
+          exclusiveWriter: boolean;
+          import?: {
+            bytes: number;
+            bytesDone: number;
+            errorCount: number;
+            files: number;
+            filesDone: number;
+            sourceDeleted?: number;
+            state: "listing" | "copying" | "complete";
+            verifiedAt?: string;
+          };
+          inStore: boolean;
+          inodes: number;
+          notImported?: Array<{ key: string; reason: string }>;
+          notImportedCount?: number;
+          notMirrored?: Array<{ key: string; reason: string }>;
+          notMirroredCount?: number;
+          pendingUploads?: number;
+          writers: number;
+        }
       >;
       removePath: FunctionReference<
         "action",
@@ -5822,19 +6035,68 @@ export declare const internal: {
           accountId: Id<"accounts">;
           path: string;
           storage?: {
+            account?: string;
             auth?:
               | { type: "managed" }
-              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
               | { roleArn: string; type: "assumeRole" };
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3" | "gcs" | "azure";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
         },
         number
+      >;
+      removePaths: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          paths: Array<string>;
+          storage?: {
+            account?: string;
+            auth?:
+              | { type: "managed" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
+              | { roleArn: string; type: "assumeRole" };
+            bucket?: string;
+            endpoint?: string;
+            prefix?: string;
+            provider: "s3" | "gcs" | "azure";
+            region?: string;
+          };
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{ deleted: boolean; error?: string; path: string }>
       >;
       renamePath: FunctionReference<
         "action",
@@ -5844,14 +6106,68 @@ export declare const internal: {
           newPath: string;
           path: string;
           storage?: {
+            account?: string;
             auth?:
               | { type: "managed" }
-              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
               | { roleArn: string; type: "assumeRole" };
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3" | "gcs" | "azure";
+            region?: string;
+          };
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        number
+      >;
+      sweepOrphanDisks: FunctionReference<
+        "action",
+        "internal",
+        { confirm?: Array<string> },
+        number
+      >;
+      undelete: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          storage?: {
+            account?: string;
+            auth?:
+              | { type: "managed" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
+              | { roleArn: string; type: "assumeRole" };
+            bucket?: string;
+            endpoint?: string;
+            prefix?: string;
+            provider: "s3" | "gcs" | "azure";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
@@ -5867,14 +6183,28 @@ export declare const internal: {
           contentType?: string;
           path: string;
           storage?: {
+            account?: string;
             auth?:
               | { type: "managed" }
-              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
               | { roleArn: string; type: "assumeRole" };
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3" | "gcs" | "azure";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
@@ -9728,6 +10058,7 @@ export declare const internal: {
         accountId: Id<"accounts">;
         config: any;
         createdAt: number;
+        deletedAt?: number;
         description?: string;
         managedBy?: "cli" | "dashboard" | "api";
         name: string;
@@ -10393,6 +10724,20 @@ export declare const internal: {
   };
   workspace: {
     configs: {
+      bucketCredentials: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: string; prefix: string; workspaceId: string },
+        | {
+            accessKeyId: string;
+            expiration?: string;
+            secretAccessKey: string;
+            sessionToken?: string;
+          }
+        | { serviceAccountKey: string }
+        | { accountKey: string }
+        | { clientId: string; clientSecret: string; tenantId: string }
+      >;
       create: FunctionReference<
         "mutation",
         "internal",
@@ -10404,16 +10749,23 @@ export declare const internal: {
         },
         Id<"workspaceConfigs">
       >;
+      expireTrashed: FunctionReference<
+        "mutation",
+        "internal",
+        { deletedAt: number; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
       getById: FunctionReference<
         "query",
         "internal",
-        { accountId: Id<"accounts">; workspaceId: string },
+        { accountId: Id<"accounts">; deleted?: boolean; workspaceId: string },
         {
           _creationTime: number;
           _id: Id<"workspaceConfigs">;
           accountId: Id<"accounts">;
           config: any;
           createdAt: number;
+          deletedAt?: number;
           description?: string;
           managedBy?: "cli" | "dashboard" | "api";
           name: string;
@@ -10427,13 +10779,14 @@ export declare const internal: {
       list: FunctionReference<
         "query",
         "internal",
-        { accountId: Id<"accounts"> },
+        { accountId: Id<"accounts">; deleted?: boolean },
         Array<{
           _creationTime: number;
           _id: Id<"workspaceConfigs">;
           accountId: Id<"accounts">;
           config: any;
           createdAt: number;
+          deletedAt?: number;
           description?: string;
           managedBy?: "cli" | "dashboard" | "api";
           name: string;
@@ -10444,11 +10797,35 @@ export declare const internal: {
           updatedAt: number;
         }>
       >;
+      listIdsPage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            accountId: Id<"accounts">;
+            managed: boolean;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
+        }
+      >;
       listPage: FunctionReference<
         "query",
         "internal",
         {
           accountId: Id<"accounts">;
+          deleted?: boolean;
           paginationOpts: {
             cursor: string | null;
             endCursor?: string | null;
@@ -10467,6 +10844,7 @@ export declare const internal: {
             accountId: Id<"accounts">;
             config: any;
             createdAt: number;
+            deletedAt?: number;
             description?: string;
             managedBy?: "cli" | "dashboard" | "api";
             name: string;
@@ -10505,21 +10883,22 @@ export declare const internal: {
           }>;
         }
       >;
-      r2Credentials: FunctionReference<
-        "mutation",
-        "internal",
-        { accountId: string; prefix: string; workspaceId: string },
-        {
-          accessKeyId: string;
-          expiration: string;
-          secretAccessKey: string;
-          sessionToken: string;
-        }
-      >;
       remove: FunctionReference<
         "mutation",
         "internal",
         { accountId: Id<"accounts">; workspaceId: string },
+        null
+      >;
+      trash: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+        null
+      >;
+      untrash: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
         null
       >;
       update: FunctionReference<
@@ -10543,6 +10922,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           expiresAt: number;
           filename: string;
+          kind?: "inline" | "upload";
           now: number;
           path: string;
           tokenHash: string;
@@ -10558,6 +10938,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           expiresAt: number;
           filename: string;
+          kind?: "inline" | "upload";
           path: string;
           workspaceId: Id<"workspaceConfigs">;
         } | null
@@ -10574,18 +10955,149 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           storage: {
+            account?: string;
             auth?:
               | { type: "managed" }
-              | { accessKeyId: string; secretAccessKey: string; type: "r2" }
+              | { type: "anonymous" }
+              | {
+                  accessKeyId: string;
+                  secretAccessKey: string;
+                  type: "r2" | "keys";
+                }
+              | { serviceAccountKey: string; type: "gcs" }
+              | { accountKey: string; type: "azure" }
+              | {
+                  clientId: string;
+                  clientSecret: string;
+                  tenantId: string;
+                  type: "azure";
+                }
               | { roleArn: string; type: "assumeRole" };
             bucket?: string;
             endpoint?: string;
             prefix?: string;
-            provider: "s3" | "disk";
+            provider: "s3" | "gcs" | "azure";
             region?: string;
           };
           workspaceId: Id<"workspaceConfigs">;
         } | null
+      >;
+    };
+    legacyImport: {
+      deleteSource: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+        Array<{ deleted: number; disk: string }>
+      >;
+      refreshKeys: FunctionReference<"action", "internal", {}, number>;
+      start: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId?: Id<"accounts">;
+          cursor?: string;
+          workspaceId?: Id<"workspaceConfigs">;
+        },
+        number
+      >;
+      status: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+        Array<{
+          disk: string;
+          import: null | {
+            bytes: number;
+            bytesDone: number;
+            errorCount: number;
+            files: number;
+            filesDone: number;
+            sourceDeleted?: number;
+            state: "listing" | "copying" | "complete";
+            verifiedAt?: string;
+          };
+        }>
+      >;
+      verify: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+        Array<{
+          bytes: number;
+          disk: string;
+          files: number;
+          matched: number;
+          mismatched: Array<{ key: string; reason: string }>;
+          mismatched_count: number;
+          verified: boolean;
+        }>
+      >;
+    };
+    mountTokens: {
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          expiresAt: number;
+          name: string;
+          now: number;
+          readOnly: boolean;
+          sub: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        {
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          readOnly: boolean;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"workspaceMountTokens">;
+        }
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          now: number;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        Array<{
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          readOnly: boolean;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"workspaceMountTokens">;
+        }>
+      >;
+      revoke: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          actor: { id?: string; kind: "apiAccountSecret" | "role" };
+          now: number;
+          tokenId: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null | {
+          sub: string;
+          token: {
+            createdAt: number;
+            expiresAt: number;
+            name: string;
+            readOnly: boolean;
+            revokedAt?: number;
+            status: "active" | "expired" | "revoked";
+            tokenId: Id<"workspaceMountTokens">;
+          };
+        }
       >;
     };
   };

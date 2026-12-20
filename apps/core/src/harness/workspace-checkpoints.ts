@@ -1,0 +1,68 @@
+// Checkpoints a run takes of its workspaces' shared files, the same Byeol snapshots the API lists.
+
+import { workspaceCheckpointsEachTurn } from "../shared/domain/workspace-config.ts";
+import { logWarn } from "../shared/log.ts";
+import type { ResolvedWorkspace } from "../shared/workspaces.ts";
+import { workspaceDisk } from "./sandbox/byeol-mount.ts";
+
+// Byeol's snapshot names; the API refuses any other.
+const CHECKPOINT_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/;
+const SUFFIX_LENGTH = 6;
+
+export interface TakenCheckpoint {
+  workspace: string;
+  name: string;
+}
+
+/** `<prefix>-20261212-143005-<random>`, in UTC, so two in one second stay apart. */
+export function checkpointNameAt(prefix: string, now: number): string {
+  const stamp = new Date(now).toISOString().slice(0, 19).replace(/[-:]/g, "");
+
+  return `${prefix}-${stamp.replace("T", "-")}-${crypto.randomUUID().slice(0, SUFFIX_LENGTH)}`;
+}
+
+/**
+ * Checkpoints one workspace's shared disk. An own-bucket workspace has plain objects, no
+ * snapshots, so it answers with why instead.
+ */
+export async function checkpointWorkspace(
+  workspace: ResolvedWorkspace,
+  name: string,
+): Promise<TakenCheckpoint> {
+  if (workspace.config.storage?.bucket)
+    throw new Error(
+      `workspace ${workspace.name} is in its own bucket, which has no checkpoints`,
+    );
+  if (!CHECKPOINT_NAME.test(name) || name === "head")
+    throw new Error(
+      "checkpoint names are 1 to 64 of A-Z, a-z, 0-9, ., _ and -, do not start with a dot, and are not head",
+    );
+  const shared = workspace.namespace.split("/")[0] ?? workspace.namespace;
+  await (await workspaceDisk(undefined, shared)).createCheckpoint(name);
+
+  return { workspace: workspace.name, name: name };
+}
+
+// Before a turn's first pass, for each workspace that opts in. A failed one is logged and the
+// turn goes on: the checkpoint is a safety net, not a gate.
+export async function takeTurnCheckpoints(
+  workspaces: readonly ResolvedWorkspace[],
+  now: number,
+): Promise<TakenCheckpoint[]> {
+  const taken: TakenCheckpoint[] = [];
+  for (const workspace of workspaces) {
+    if (!workspaceCheckpointsEachTurn(workspace.config)) continue;
+    try {
+      taken.push(
+        await checkpointWorkspace(workspace, checkpointNameAt("turn", now)),
+      );
+    } catch (error) {
+      logWarn("Turn checkpoint failed", {
+        workspace: workspace.workspaceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  return taken;
+}

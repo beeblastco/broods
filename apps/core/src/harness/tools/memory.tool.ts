@@ -1,21 +1,21 @@
 import { createHash } from "node:crypto";
+import { ByeolChangedError, type ByeolDisk } from "@broods/convex/model/byeol";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import { workspaceMemoryHarnessEnabled } from "../../shared/domain/workspace-config.ts";
 import { channelScopeKeyFromConversation } from "../../shared/runtime-keys.ts";
+import { workspaceDisk } from "../sandbox/byeol-mount.ts";
 import {
   resolveWorkspace,
-  runSandbox,
-  sandboxRunMetadata,
-  toBase64,
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
 export const MEMORY_DIR = "memory";
 export const MEMORY_INDEX_PATH = `${MEMORY_DIR}/MEMORY.md`;
+const MEMORY_INDEX_HEADER = "# Memory Index";
 const MEMORY_TYPES = ["user", "feedback", "project", "reference"] as const;
+const INDEX_REWRITE_ATTEMPTS = 5;
 
 export type MemoryToolContext = SandboxToolContext & {
   conversationKey: string;
@@ -89,36 +89,20 @@ Usage notes:
             content ?? "",
             "",
           ].join("\n");
-          const indexHeader = "# Memory Index";
           const indexLine = `- [${cleanTitle}](${slug}.md) — ${cleanDescription}`;
+          // On Byeol from core for every provider: a shell rewrite of the index would drop a line
+          // another save wrote between its read and its write.
+          const disk = await workspaceDisk(ws.config.storage, ws.namespace);
+          await disk.write(filePath, entry);
+          // Made empty if missing, in one call, so two first saves cannot drop each other's line.
+          await disk.append(MEMORY_INDEX_PATH, "", true);
+          await rewriteMemoryIndex(
+            disk,
+            (body): string =>
+              `${withoutMemoryLine(body, slug) || MEMORY_INDEX_HEADER}\n${indexLine}\n`,
+          );
 
-          const qFile = shellQuote(filePath);
-          const qIndex = shellQuote(MEMORY_INDEX_PATH);
-          const qHeader = shellQuote(indexHeader);
-          // Anchored to `- [title](slug.md) — ` so a mere cross-reference never matches;
-          // a safe BRE since slugs are [a-z0-9-] and titles have no `]`.
-          const indexLinePattern = `^- \\[[^]]*](${slug}\\.md) — `;
-          // mountpoint-s3 rejects O_APPEND and rename(), so the index is rebuilt in a variable and
-          // rewritten in one `>`; `sync` uploads both files before the sandbox freezes.
-          // grep exits 2 on a read error; the index is read first, so that error writes nothing.
-          const code =
-            `index_body='' && if [ -f ${qIndex} ]; then index_body=$(grep -v ${shellQuote(indexLinePattern)} ${qIndex}); [ "$?" -le 1 ] || exit 1; fi && ` +
-            `if [ -z "$index_body" ]; then index_body=${qHeader}; fi && ` +
-            `mkdir -p ${shellQuote(MEMORY_DIR)} && printf '%s' ${shellQuote(toBase64(entry))} | base64 -d > ${qFile} && sync ${qFile} && ` +
-            `printf '%s\\n%s\\n' "$index_body" ${shellQuote(indexLine)} > ${qIndex} && ` +
-            `sync ${qIndex} && printf 'Saved memory %s (indexed in %s)\\n' ${qFile} ${qIndex}`;
-          const result = await runSandbox(ws.sandbox, ws.namespace, code, {
-            onSandboxCpu: context.onSandboxCpu,
-            metadata: sandboxRunMetadata(context, ws),
-          });
-          if (!result.ok) {
-            return toolError(
-              `${result.stderr}${result.stdout}`.trim() ||
-                "Error: memory save failed",
-            );
-          }
-
-          return result.stdout.trim();
+          return `Saved memory ${filePath} (indexed in ${MEMORY_INDEX_PATH})`;
         } catch (cause) {
           // toolError throws; rethrow as is so a fatal setup error is not prefixed twice.
           throw cause instanceof Error ? cause : new Error(String(cause));
@@ -126,6 +110,46 @@ Usage notes:
       },
     }),
   };
+}
+
+// Rewrites the index from what it holds at that moment, on the version read: a write by another
+// save in between makes it read again. Answers false when there is no index.
+export async function rewriteMemoryIndex(
+  disk: ByeolDisk,
+  change: (body: string) => string | null,
+): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    const index = await disk.readVersioned(MEMORY_INDEX_PATH);
+    if (!index) return false;
+    const next = change(new TextDecoder().decode(index.bytes));
+    if (next === null) return false;
+    try {
+      await disk.write(MEMORY_INDEX_PATH, next, {
+        mode: "keep",
+        ifVersion: index.version,
+      });
+
+      return true;
+    } catch (error) {
+      if (!(error instanceof ByeolChangedError)) throw error;
+      if (attempt >= INDEX_REWRITE_ATTEMPTS)
+        throw new Error(
+          `Error: ${MEMORY_INDEX_PATH} kept changing while this rewrote it; retry`,
+        );
+    }
+  }
+}
+
+// The index without the line memory_save writes for `slug`, trailing newlines dropped as `$(...)`
+// drops them in the shell path.
+export function withoutMemoryLine(body: string, slug: string): string {
+  const line = new RegExp(`^- \\[[^\\]]*\\]\\(${slug}\\.md\\) — `);
+
+  return body
+    .split("\n")
+    .filter((entry): boolean => !line.test(entry))
+    .join("\n")
+    .replace(/\n+$/, "");
 }
 
 // A capped or empty slug gets a title hash: distinct titles must never share a file.

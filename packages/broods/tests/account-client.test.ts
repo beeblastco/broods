@@ -434,6 +434,105 @@ test("workspace files: upload unwraps the file, rename and delete return object 
   );
 });
 
+test("workspace checkpoints: list, create, changes, restore and delete hit the checkpoint paths", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    {
+      status: 200,
+      body: {
+        checkpoints: [{ name: "v1.2", createdAt: "2026-12-12T10:00:00Z" }],
+        writers: 2,
+      },
+    },
+    {
+      status: 201,
+      body: { checkpoint: { name: "v1.3", createdAt: "2026-12-12T11:00:00Z" } },
+    },
+    {
+      status: 200,
+      body: {
+        changes: [{ path: "notes.md", change: "changed", kind: "file" }],
+        truncated: false,
+      },
+    },
+    {
+      status: 200,
+      body: { restored: "v1.2", savedAs: "before-restore-20261212-110000" },
+    },
+    { status: 200, body: { deleted: true } },
+    {
+      status: 409,
+      body: {
+        error: {
+          message:
+            "Checkpoints are not available on a workspace in your own bucket",
+        },
+      },
+    },
+  ]);
+
+  expect((await client.listWorkspaceCheckpoints("ws 1")).writers).toBe(2);
+  expect(calls[0]?.url).toBe(
+    "https://gateway.example.com/v1/workspaces/ws%201/checkpoints",
+  );
+  expect((await client.createWorkspaceCheckpoint("ws_1", "v1.3")).name).toBe(
+    "v1.3",
+  );
+  expect(calls[1]?.method).toBe("POST");
+  expect(calls[1]?.body).toBe(JSON.stringify({ name: "v1.3" }));
+  expect(
+    (await client.listWorkspaceChanges("ws_1", "v1.2", { to: "v1.3" }))
+      .changes[0]?.change,
+  ).toBe("changed");
+  expect(calls[2]?.url).toBe(
+    "https://gateway.example.com/v1/workspaces/ws_1/checkpoints/v1.2/changes?to=v1.3",
+  );
+  expect(
+    (await client.restoreWorkspaceCheckpoint("ws_1", "v1.2")).savedAs,
+  ).toBe("before-restore-20261212-110000");
+  expect(calls[3]?.url).toBe(
+    "https://gateway.example.com/v1/workspaces/ws_1/checkpoints/v1.2/restore",
+  );
+  expect(await client.deleteWorkspaceCheckpoint("ws_1", "v1.2")).toBe(true);
+  expect(calls[4]?.method).toBe("DELETE");
+  const refused = await client
+    .listWorkspaceCheckpoints("ws_byo")
+    .catch((error: unknown): unknown => error);
+  expect(refused).toBeInstanceOf(BroodsAccountApiError);
+  expect((refused as BroodsAccountApiError).status).toBe(409);
+  expect(String((refused as Error).message)).toContain("your own bucket");
+});
+
+test("deleteWorkspace keeps the files in the trash unless asked to purge them", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    { status: 200, body: { deleted: true } },
+    { status: 200, body: { deleted: true } },
+  ]);
+
+  expect(await client.deleteWorkspace("ws_1")).toBe(true);
+  expect(await client.deleteWorkspace("ws 2", { purge: true })).toBe(true);
+  expect(calls.map((call): string => `${call.method} ${call.url}`)).toEqual([
+    "DELETE https://gateway.example.com/v1/workspaces/ws_1",
+    "DELETE https://gateway.example.com/v1/workspaces/ws%202?purge=1",
+  ]);
+});
+
+test("forkWorkspaceCheckpoint posts the name to the checkpoint's fork path", async (): Promise<void> => {
+  const fork = {
+    workspace: { workspaceId: "ws_2", name: "docs-fork" },
+    forkedFrom: { workspaceId: "ws_1", checkpoint: "v1" },
+  };
+  const { client, calls } = mockClient([{ status: 201, body: fork }]);
+
+  expect(
+    await client.forkWorkspaceCheckpoint("ws_1", "v1", { name: "docs-fork" }),
+  ).toEqual(fork);
+  expect(calls[0]).toMatchObject({
+    method: "POST",
+    url: "https://gateway.example.com/v1/workspaces/ws_1/checkpoints/v1/fork",
+    body: JSON.stringify({ name: "docs-fork" }),
+  });
+});
+
 test("resource usage asks the usage route for the resources view and skips unset filters", async (): Promise<void> => {
   const { client, calls } = mockClient([
     { status: 200, body: { rows: [] } },

@@ -520,10 +520,9 @@ function workspaceConfigFromConvex(
     workspaceId: doc._id,
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
-    // assumeRole sends the account's external id and R2 mints per workspace: both need the owner.
+    // An own bucket's keys are minted or read per workspace, so its storage names the owner.
     config:
-      config.storage?.auth?.type === "r2" ||
-      config.storage?.auth?.type === "assumeRole"
+      config.storage?.bucket && config.storage.auth
         ? {
             ...config,
             storage: {
@@ -673,18 +672,25 @@ const workspaceConfigs: Storage["workspaceConfigs"] = {
 
     return externalId;
   },
-  mintR2Credentials: async function (accountId, workspaceId, prefix) {
+  mintBucketCredentials: async function (accountId, workspaceId, prefix) {
     // Off the FIFO too: a mint writes nothing shared.
     return await adminMutation(
-      internal.workspace.configs.r2Credentials,
+      internal.workspace.configs.bucketCredentials,
       { accountId: accountId, workspaceId: workspaceId, prefix: prefix },
       { skipQueue: true },
     );
   },
+  // The trash too: its disks are already in Byeol's, which empties itself.
   removeAllForAccount: async function (accountId) {
-    const docs = await adminQuery(internal.workspace.configs.list, {
-      accountId: accountId,
-    });
+    const lists = await Promise.all(
+      [false, true].map((deleted) =>
+        adminQuery(internal.workspace.configs.list, {
+          accountId: accountId,
+          deleted: deleted,
+        }),
+      ),
+    );
+    const docs = lists.flat();
     await removeInBatches(docs, (doc) =>
       adminMutation(internal.workspace.configs.remove, {
         accountId: accountId,

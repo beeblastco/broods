@@ -11,12 +11,26 @@ inductive Provider where
 def providers : List Provider := [.sandbox, .lambda, .e2b, .daytona, .vercel,
   .cloudflare, .worker, .machine, .custom]
 
-/-- packages/convex/model/sandboxProviders.ts: workspace capability, including Daytona opt-in. -/
-def s3Mount (p : Provider) (optIn : Bool) : Bool :=
-  p == .lambda || p == .sandbox || p == .vercel || (p == .daytona && optIn)
+def providerName : Provider → String
+  | .sandbox => "sandbox" | .lambda => "lambda" | .e2b => "e2b"
+  | .daytona => "daytona" | .vercel => "vercel" | .cloudflare => "cloudflare"
+  | .worker => "worker" | .machine => "machine" | .custom => "custom"
 
-def holdsWorkspace (p : Provider) (disk persistent optIn : Bool) : Bool :=
-  if disk then p == .worker && persistent else s3Mount p optIn
+/-- packages/convex/model/sandboxProviders.ts: `byeol mount` in the shell (lambda from its image's
+`/run` hook), or Byeol's file API for worker. In `WORKSPACE_MOUNT_SANDBOX_PROVIDERS` order, which
+the hint prints. -/
+def mountProviders : List Provider :=
+  [.machine, .sandbox, .daytona, .vercel, .worker, .lambda, .e2b, .cloudflare]
+
+def mountsWorkspace (p : Provider) : Bool := mountProviders.contains p
+
+/-- `sandboxHoldsWorkspace`: a provider string outside the enum holds nothing. -/
+def holdsWorkspace (provider : String) : Bool :=
+  providers.any fun p => providerName p == provider && mountsWorkspace p
+
+/-- `WORKSPACE_SANDBOX_HINT`. -/
+def workspaceSandboxHint : String :=
+  s!"a workspace mounts only on a sandbox whose provider is one of {", ".intercalate (mountProviders.map providerName)}: give it one, or set sandbox: null to reach its files without a sandbox"
 
 def capabilities (p : Provider) : List Bool :=
   [p == .machine || p == .custom,
@@ -25,8 +39,7 @@ def capabilities (p : Provider) : List Bool :=
    p == .worker,
    p == .sandbox || p == .lambda,
    p == .sandbox || p == .lambda || p == .cloudflare,
-   p == .daytona || p == .sandbox,
-   [.daytona, .lambda, .sandbox, .vercel].contains p]
+   mountsWorkspace p]
 
 /-- ECMAScript TrimString WhiteSpace and LineTerminator code points. -/
 def jsWhitespace (c : Char) : Bool :=

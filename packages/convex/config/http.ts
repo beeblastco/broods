@@ -58,11 +58,18 @@ import {
 import { handleSkillRoute } from "./routes/skills";
 import {
   handleDownloadRedeemRoute,
-  handleWorkspaceDownloadLinkRoute,
+  handleWorkspaceLinkRoute,
   handleWorkspaceFilesRoute,
   parseDownloadRoute,
 } from "./routes/workspaceFiles";
-import { handleWorkspaceConfigRoute } from "./routes/workspaces";
+import {
+  handleWorkspaceCheckpointsRoute,
+  type CheckpointRoute,
+} from "./routes/workspaceCheckpoints";
+import {
+  handleWorkspaceConfigRoute,
+  type WorkspaceAction,
+} from "./routes/workspaces";
 
 type ConfigRoute =
   | { kind: "skills"; skillName?: string }
@@ -70,9 +77,18 @@ type ConfigRoute =
   | { kind: "mcp"; serverId?: string }
   | { kind: "mcpBundleUpload" }
   | { kind: "workspaceFiles"; workspaceId: string }
-  | { kind: "workspaceDownloadLinks"; workspaceId: string }
+  | {
+      kind: "workspaceLinks";
+      workspaceId: string;
+      link: "download" | "upload";
+    }
+  | ({ kind: "workspaceCheckpoints" } & CheckpointRoute)
   | { kind: "crons"; cronId?: string; runs: boolean }
-  | { kind: "workspaces"; workspaceId?: string }
+  | {
+      kind: "workspaces";
+      workspaceId?: string;
+      action?: WorkspaceAction;
+    }
   | { kind: "sandboxes"; sandboxId?: string }
   | { kind: "policies"; policyId?: string }
   | { kind: "channels"; channelId?: string }
@@ -280,7 +296,8 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
     case "mcpBundleUpload":
       return apiResource("mcp", undefined);
     case "workspaceFiles":
-    case "workspaceDownloadLinks":
+    case "workspaceLinks":
+    case "workspaceCheckpoints":
     case "workspaces":
       return apiResource("workspaces", route.workspaceId);
     case "crons":
@@ -362,13 +379,22 @@ async function dispatchResourceRoute(
         actor,
         route.workspaceId,
       );
-    case "workspaceDownloadLinks":
-      return await handleWorkspaceDownloadLinkRoute(
+    case "workspaceLinks":
+      return await handleWorkspaceLinkRoute(
         ctx,
         req,
         accountId,
         actor,
         route.workspaceId,
+        route.link,
+      );
+    case "workspaceCheckpoints":
+      return await handleWorkspaceCheckpointsRoute(
+        ctx,
+        req,
+        accountId,
+        actor,
+        route,
       );
     case "crons":
       return await handleCronRoute(
@@ -388,6 +414,7 @@ async function dispatchResourceRoute(
         actor,
         role,
         route.workspaceId,
+        route.action,
       );
     case "sandboxes":
       return await handleSandboxConfigRoute(
@@ -595,13 +622,39 @@ function parseWorkspaceRoute(pathname: string): ConfigRoute | null {
       workspaceId: decodeURIComponent(files[1]),
     };
 
-  const downloadLinks = pathname.match(
-    /^\/v1\/workspaces\/([^/]+)\/download-links$/,
+  const checkpoints = pathname.match(
+    /^\/v1\/workspaces\/([^/]+)\/checkpoints(?:\/([^/]+)(?:\/(changes|fork|restore))?)?$/,
   );
-  if (downloadLinks?.[1])
+  if (checkpoints?.[1])
     return {
-      kind: "workspaceDownloadLinks",
-      workspaceId: decodeURIComponent(downloadLinks[1]),
+      kind: "workspaceCheckpoints",
+      workspaceId: decodeURIComponent(checkpoints[1]),
+      ...(checkpoints[2] ? { name: decodeURIComponent(checkpoints[2]) } : {}),
+      ...(checkpoints[3] === "changes" ||
+      checkpoints[3] === "fork" ||
+      checkpoints[3] === "restore"
+        ? { leaf: checkpoints[3] }
+        : {}),
+    };
+
+  const links = pathname.match(
+    /^\/v1\/workspaces\/([^/]+)\/(download|upload)-links$/,
+  );
+  if (links?.[1] && (links[2] === "download" || links[2] === "upload"))
+    return {
+      kind: "workspaceLinks",
+      workspaceId: decodeURIComponent(links[1]),
+      link: links[2],
+    };
+
+  const action = pathname.match(
+    /^\/v1\/workspaces\/([^/]+)\/(undelete|relist)$/,
+  );
+  if (action?.[1] && (action[2] === "undelete" || action[2] === "relist"))
+    return {
+      kind: "workspaces",
+      workspaceId: decodeURIComponent(action[1]),
+      action: action[2],
     };
 
   const workspaces = pathname.match(/^\/v1\/workspaces(?:\/([^/]+))?$/);

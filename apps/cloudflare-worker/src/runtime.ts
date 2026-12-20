@@ -1,10 +1,16 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import {
   Bash,
+  MountableFs,
   type BashExecResult,
   type NetworkConfig,
 } from "just-bash/browser";
-import type { WorkerExecRequest, RuntimeExecResult } from "./contract.ts";
+import { ByeolFs } from "./byeol-fs.ts";
+import type {
+  RuntimeExecResult,
+  WorkerExecRequest,
+  WorkspaceFiles,
+} from "./contract.ts";
 import { MAX_OUTPUT_BYTES } from "./limits.ts";
 import {
   compressState,
@@ -26,13 +32,31 @@ const MAX_TOTAL_OUTPUT_BYTES = 8 * MAX_OUTPUT_BYTES;
 const MAX_UTF8_BYTES_PER_UNIT = 3;
 const UTF8_ENCODER = new TextEncoder();
 
+export interface RuntimeWorkspace {
+  path: string;
+  files: WorkspaceFiles;
+}
+
 export class Runtime extends WorkerEntrypoint {
+  // Only the sandbox's own disk is stored in R2; the workspace mounted over it lives on Byeol.
   async exec(
-    request: WorkerExecRequest,
+    request: Omit<WorkerExecRequest, "workspace">,
     state: Uint8Array | null,
+    workspace: RuntimeWorkspace | null,
   ): Promise<RuntimeExecResult> {
     const before = state === null ? null : await decodeState(state);
-    const fs = before === null ? emptyFs() : before.fs;
+    const scratch = before === null ? emptyFs() : before.fs;
+    const fs = workspace
+      ? new MountableFs({
+          base: scratch,
+          mounts: [
+            {
+              mountPoint: workspace.path,
+              filesystem: await ByeolFs.open(workspace.files),
+            },
+          ],
+        })
+      : scratch;
     await fs.mkdir(request.cwd, { recursive: true });
     const bash = new Bash({
       fs: fs,
@@ -73,7 +97,7 @@ export class Runtime extends WorkerEntrypoint {
           ),
       );
     if (!request.persist) return { result: result, state: null };
-    const after = await packState(fs, request.cwd);
+    const after = await packState(scratch, request.cwd);
     if (samePacked(before?.packed ?? null, after))
       return { result: result, state: "unchanged" };
 

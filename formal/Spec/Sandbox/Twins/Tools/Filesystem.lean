@@ -326,11 +326,15 @@ def workspaceRelative : Json → R String
 
 /-! ## Results -/
 
+/-- A "quota exceeded" not right after "disk ", the pattern's `(?<!disk )` lookbehind. -/
+def quotaNotDisk (lower : String) : Bool :=
+  (lower.splitOn "quota exceeded").dropLast.any fun before => !before.endsWith "disk "
+
 /-- `isFatalSandboxSetupError`, utils.ts:150. The pattern is ASCII, so `/i` folds ASCII only. -/
 def isFatalSandboxSetupError (value : String) : Bool :=
   let lower := String.ofList (value.toList.map asciiLower)
-  ["allocated memory limit", "resource limit", "quota exceeded", "invalid namespace: must match"].any
-    (contains lower)
+  ["allocated memory limit", "resource limit", "invalid namespace: must match"].any (contains lower)
+    || quotaNotDisk lower
 
 def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
   let stdout := text (field result "stdout")
@@ -348,7 +352,9 @@ def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
     let error := if trimmed != "" then trimmed else "sandbox command failed"
     if isFatalSandboxSetupError error then jsThrow error
   let status := if exitCode == Json.null then "command failed" else s!"exit code {text exitCode}"
-  return s!"{output}{separator}[{status}]"
+  let full := if contains (String.ofList (output.toList.map asciiLower)) "disk quota exceeded"
+    then "; the workspace is full, delete files to write more" else ""
+  return s!"{output}{separator}[{status}{full}]"
 
 /-! ## The twins -/
 

@@ -1,6 +1,7 @@
 path	class	status	lean	replay	note
 apps/core/src/accounts/cleanup.ts	decision	open	Spec.Access.cleanupBatches	formal/replay/access.test.ts	Only bounded batch kernel; reservation pagination, filesystem targets, ordered deletion and failure traces remain.
 apps/core/src/accounts/handler.ts	decision	open	Spec.Access.accountEndpoint	formal/replay/access.test.ts	Account-kind gate only; route dispatch, lifecycle provider decisions, budget and deletion orchestration remain.
+apps/core/src/byeol-files.ts	decision	open			Core's token-checked pass-through to Byeol's file API for worker sandboxes; no model yet, covered by apps/core/tests/byeol-files.test.ts.
 apps/core/src/harness/status-access.ts	decision	replayed	Spec.Access.statusDecision; subagentStatus; deploymentScopeMatches; embeddableReaches	formal/replay/access.test.ts	Public and child/parent gates replay with injected loaders; signed identifier parsing remains separately open in runtime-keys.
 apps/core/src/harness/trace-reveal.ts	decision	open	Spec.Access.TraceReveal		Twins of routesToTraceReveal, revealScope and handleTraceRevealRequest on apps/core/tests/trace-reveal.test.ts; no Model or theorem; the AES-GCM open is a boundary.
 apps/core/src/server.ts	decision	open	Spec.Access.coreAccountRoute	formal/replay/access.test.ts	Account dispatch predicate only; request conversion, budgets, shutdown and machine upgrades remain.
@@ -35,3 +36,13 @@ packages/convex/model/secretNames.ts	decision	replayed	Spec.Access.isSecretName	
 packages/convex/model/serviceBridge.ts	glue	excluded			Types, constants or environment/CLI wiring; no subsystem state transition claimed.
 packages/convex/model/stageSessionTicket.ts	protocol	open	Spec.Access.openTicket; ticketContext	formal/replay/access.test.ts	Purpose/expiry replay; base64url parser, signed-ticket grammar and exact claim validation remain.
 packages/convex/model/userToken.ts	protocol	open	Spec.Access.userOwns; embeddableReaches; openTicket	formal/replay/access.test.ts	User ownership is exercised by status replay; complete claim validation, credential encryption, skew/max TTL and requested-key projection remain.
+apps/core/src/workspace-files.ts	decision	open			Raw workspace file routes and link redemption streamed to Byeol; no model yet, covered by local-verify workspaceFilesApi and http-server routing tests.
+apps/core/src/shared/cli-login.ts	decision	open			A broods login resolved for core sandbox and raw file routes, read-only once observed; no model yet, covered by local-verify billing.
+apps/core/src/workspace-exec.ts	decision	open			One command on a fresh sandbox with workspaces mounted, all or none, read-only by token; no model yet, covered by local-verify workspaceExec.
+apps/core/src/workspace-mount-tokens.ts	decision	open			Mount tokens for one workspace minted, listed and revoked by session; no model yet, covered by local-verify workspaceMountToken and convex workspaceMountTokens tests.
+apps/core/src/git/api.ts	decision	open			Repos API: create, fork, delete with forks, tokens, read and commit without a clone; no model yet, covered by local-verify gitHosting, gitCommitApi and gitFork.
+apps/core/src/git/protocol.ts	decision	open			Git smart HTTP and LFS for one repo token: read or write, the push cap; no model yet, covered by local-verify gitHosting and apps/core/tests/git-tokens.test.ts.
+apps/core/src/git/store.ts	adapter	open			A repo's local copy synced with its Byeol disk under a per-repo lock; no model yet, covered by local-verify gitHosting and gitFork.
+apps/core/src/git/tokens.ts	decision	open			Repo tokens: signature, expiry and a live session for the same repo; no model yet, covered by apps/core/tests/git-tokens.test.ts.
+apps/core/src/git/webhooks.ts	decision	open			Push events delivered oldest first per repo with backoff; no model yet, covered by convex tests/gitRepos.test.ts and local-verify gitFork.
+packages/convex/model/gitRepos.ts	decision	open			Repo and branch name rules core and the config plane share; no model yet, covered by local-verify gitHosting and gitCommitApi.

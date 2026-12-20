@@ -64,7 +64,28 @@ const SANDBOX_DEFAULT_CONFIG = {
 };
 
 // The switch derives from all of these, so a prefix-only workspace still shows it on.
-const OWN_BUCKET_FIELDS = ["bucket", "region", "endpoint", "prefix"] as const;
+const OWN_BUCKET_FIELDS = [
+  "bucket",
+  "account",
+  "region",
+  "endpoint",
+  "prefix",
+] as const;
+const STORAGE_PROVIDERS = {
+  s3: "S3-compatible",
+  gcs: "Google Cloud Storage",
+  azure: "Azure Blob",
+};
+// The env refs an auth's keys name, as ` with ${A}, ${B}`; ids are shown as they are.
+const STORAGE_KEY_FIELDS = [
+  "accessKeyId",
+  "secretAccessKey",
+  "serviceAccountKey",
+  "accountKey",
+  "tenantId",
+  "clientId",
+  "clientSecret",
+] as const;
 
 // Always on: switching one off is code-only, so the panel reports it and never edits it.
 const HARNESS_FEATURES = [
@@ -333,8 +354,15 @@ export function WorkspaceResourceDetailsTab({
   // Local: switching on saves nothing until a bucket is typed, so a derived switch would snap
   // back off. It re-adopts the saved value when that changes elsewhere.
   const savedOwnBucket =
-    auth.type === "assumeRole" ||
+    (typeof auth.type === "string" && auth.type !== "managed") ||
     OWN_BUCKET_FIELDS.some((field) => typeof storage[field] === "string");
+  const provider =
+    typeof storage.provider === "string" ? storage.provider : "s3";
+  // Only an assume-role bucket is edited here; other keys are env refs set in code or the API.
+  const keysElsewhere =
+    typeof auth.type === "string" &&
+    auth.type !== "managed" &&
+    auth.type !== "assumeRole";
   const [ownBucket, setOwnBucket] = useState(savedOwnBucket);
   const [lastSavedOwnBucket, setLastSavedOwnBucket] = useState(savedOwnBucket);
   if (savedOwnBucket !== lastSavedOwnBucket) {
@@ -354,7 +382,7 @@ export function WorkspaceResourceDetailsTab({
   // Merges, not replaces: a bring-your-own bucket lives in `storage`.
   function setStorage(patch: Record<string, unknown>): void {
     setConfig({
-      storage: mergeDropping({ ...storage, provider: "s3" }, patch),
+      storage: mergeDropping({ ...storage, provider: provider }, patch),
     });
   }
 
@@ -397,12 +425,16 @@ export function WorkspaceResourceDetailsTab({
         <SectionHeader>Workspace config</SectionHeader>
         <div className="flex items-center justify-between gap-3">
           <span className="text-sm font-medium text-foreground">Storage</span>
-          <Select items={{ s3: "S3-compatible" }} value="s3" disabled>
+          <Select items={STORAGE_PROVIDERS} value={provider} disabled>
             <SelectTrigger size="sm" className="w-52 cursor-not-allowed">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="s3">S3-compatible</SelectItem>
+              {Object.entries(STORAGE_PROVIDERS).map(([value, label]) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -452,11 +484,11 @@ export function WorkspaceResourceDetailsTab({
               placeholder="teams/support"
               onCommit={(prefix) => setStorage({ prefix: prefix || undefined })}
             />
-            {auth.type === "r2" ? (
-              // No R2 editor yet: show it, and never let the select rewrite it.
+            {keysElsewhere ? (
+              // No editor for keys: show them, and never let the select rewrite them.
               <p className="text-sm text-muted-foreground">
-                Auth: Cloudflare R2 keys {String(auth.accessKeyId)} and{" "}
-                {String(auth.secretAccessKey)}. Edit them in code or the API.
+                Auth: {String(auth.type)}
+                {storageKeyRefs(auth)}. Edit it in code or the API.
               </p>
             ) : (
               <SelectField
@@ -679,6 +711,14 @@ function MachineConnectionStatus({
       </p>
     </div>
   );
+}
+
+function storageKeyRefs(auth: Record<string, unknown>): string {
+  const refs = STORAGE_KEY_FIELDS.map((field) => auth[field]).filter(
+    (value): value is string => typeof value === "string",
+  );
+
+  return refs.length > 0 ? ` with ${refs.join(", ")}` : "";
 }
 
 // `undefined` removes the key: these objects are persisted, where it would stay as a real key.

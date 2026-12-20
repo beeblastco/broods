@@ -1,4 +1,6 @@
 import Spec.Twin
+import Spec.Access.Twins.Crypto
+import Spec.Access.Twins.Js
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign4/sandbox4a.tsv`.
@@ -171,10 +173,14 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
       return ← clientError
         "config.storage.endpoint requires config.storage.bucket; the managed bucket has no custom endpoint"
     let _ ← Prog.effect "assertStorageEndpoint" [endpoint, toJson "config.storage.endpoint"]
+  let provider := field storage "provider"
   if !truthy bucket then
-    if authType == toJson "r2" then
+    if truthy auth && authType != toJson "managed" then
       return ← clientError
-        "config.storage.auth.type \"r2\" requires config.storage.bucket; R2 has no managed bucket"
+        s!"config.storage.auth.type \"{str authType}\" requires config.storage.bucket; only the managed bucket needs none"
+    if provider != toJson "s3" || truthy (field storage "account") then
+      return ← clientError
+        s!"config.storage.provider \"{str provider}\" requires config.storage.bucket; the managed bucket is \"s3\""
     return undef
   let lowered := (str bucket).toLower
   if bucketEnvNames.any (fun name =>
@@ -182,6 +188,16 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
       !isUndef value && (str value).toLower == lowered) then
     return ← clientError
       "config.storage.bucket must be a bucket you own; omit it to use the managed bucket"
+  let allowed ← match str provider with
+    | "s3" => pure ["assumeRole", "r2", "keys", "anonymous"]
+    | "gcs" => pure ["gcs", "anonymous"]
+    | "azure" => pure ["azure", "anonymous"]
+    | _ => Prog.unsupported "a provider the config schema refuses"
+  if !truthy auth || authType == toJson "managed" || !allowed.contains (str authType) then
+    let named := ", ".intercalate (allowed.map fun kind => s!"\"{kind}\"")
+    return ← clientError
+      s!"config.storage.auth.type {named} is required when config.storage.bucket is set on provider \"{str provider}\"; a named bucket is only reached with its own credentials"
+  let _ ← Prog.effect "assertProviderFields" [storage]
   if authType == toJson "r2" then
     let hasAccount ←
       if truthy endpoint then
@@ -195,10 +211,13 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
     if !isUndef region && region != toJson "auto" then
       return ← clientError "config.storage.region must be \"auto\" or omitted for R2"
     return auth
-  if authType != toJson "assumeRole" then
-    return ← clientError
-      "config.storage.auth.type \"assumeRole\" or \"r2\" is required when config.storage.bucket is set; a named bucket is only reached with its own credentials"
-  match roleArnAccount (str (field auth "roleArn")) with
+  if authType == toJson "assumeRole" then
+    let _ ← Prog.effect "assertCustomerRole" [field auth "roleArn"]
+  return auth
+
+/-- `assertCustomerRole`: an IAM role ARN outside the platform's AWS account. -/
+def assertCustomerRole (call : Json) : Prog Json := do
+  match roleArnAccount (str (Twin.callArg call 0)) with
   | none => clientError "config.storage.auth.roleArn must be an IAM role ARN"
   | some account =>
     let marker := s!"::{account}:"
@@ -208,7 +227,63 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
           !isUndef value && contains (str value) marker) then
       clientError "config.storage.auth.roleArn must not be a role in the platform AWS account"
     else
-      return auth
+      return undef
+
+/-- `assertProviderFields`: an Azure account only on Azure, a region only on `s3`. -/
+def assertProviderFields (call : Json) : Prog Json := do
+  let storage := Twin.callArg call 0
+  let provider := field storage "provider"
+  let account := field storage "account"
+  if provider == toJson "azure" then
+    let name := str account
+    let valid := 3 ≤ name.length && name.length ≤ 24 &&
+      name.toList.all (fun c => ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9'))
+    if !truthy account || !valid then
+      return ← clientError
+        "config.storage.account must be the Azure storage account name, 3 to 24 lowercase letters and digits"
+  else if truthy account then
+    return ← clientError "config.storage.account is only for provider \"azure\""
+  if provider != toJson "s3" && !isUndef (field storage "region") then
+    return ← clientError
+      s!"config.storage.region is only for provider \"s3\"; {str provider} buckets need none"
+  return undef
+
+/-- `ownBucketStore`: the store Byeol keeps a plain disk in, with the bucket's keys when there are
+any. An AWS role's region falls back to the platform's; R2 is always `auto`. -/
+def ownBucketStore (call : Json) : Prog Json := do
+  let storage := Twin.callArg call 0
+  let keys := Twin.callArg call 2
+  let auth ← Prog.effect "workspaceStorageOwnAuth" [storage]
+  let bucket := field storage "bucket"
+  if !truthy auth || !truthy bucket then
+    return ← Prog.throwError "Error" "Workspace storage is not a bucket of its own"
+  let provider := field storage "provider"
+  let region := match field auth "type" with
+    | .str "r2" => toJson "auto"
+    | .str "assumeRole" =>
+      orElse (field storage "region") (orElse (Twin.env call "AWS_REGION") (Twin.env call "AWS_DEFAULT_REGION"))
+    | _ => field storage "region"
+  let scheme := if provider == toJson "gcs" then "gs" else if provider == toJson "azure" then "az" else "s3"
+  let named := if provider == toJson "azure" then
+      toJson s!"{str (field storage "account")}/{str bucket}" else bucket
+  let credentials ← if truthy keys then do
+      pure [("credentials", ← Prog.effect "byeolKeys" [keys])]
+    else pure []
+  return Json.mkObj ([("scheme", toJson scheme), ("bucket", named), ("prefix", Twin.callArg call 1)] ++
+    (if truthy region then [("region", region)] else []) ++
+    (if truthy (field storage "endpoint") then [("endpoint", field storage "endpoint")] else []) ++
+    credentials)
+
+/-- `byeolKeys`: S3 keys carry their expiry as a `Date`; other kinds of key pass through. -/
+def byeolKeys (call : Json) : Prog Json := do
+  let keys := Twin.callArg call 0
+  if (keys.getObjVal? "accessKeyId").toOption.isNone then return keys
+  let rest := (Access.Js.entries keys).filter fun (key, _) => key != "expiration" && key != "$keys"
+  let expiration := field keys "expiration"
+  if !truthy expiration then return Json.mkObj rest
+  match Access.Js.isoMillis (str expiration) with
+  | some ms => return Json.mkObj (rest ++ [("expiresAt", Json.mkObj [("$date", toJson ms)])])
+  | none => Prog.unsupported "an expiry new Date would read differently"
 
 /-- `resolveS3MountIdentity`. -/
 def resolveS3MountIdentity (call : Json) : Prog Json := do
@@ -290,13 +365,19 @@ def vercelRelease (call : Json) : Prog Json := do
     if isUndef (Twin.field (Twin.self call) "#sandboxClass") then
       Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
     let auth ← vercelAuth config
-    let _ ← Prog.effect "Sandbox.get"
+    let sandbox ← Prog.effect "Sandbox.get"
       [Json.mkObj ([("name", name), ("resume", toJson false)] ++ auth)]
+    -- A running sandbox's mounts ship what they hold first; a failed drain only logs.
+    if field sandbox "status" == toJson "running" then
+      let _ ← Prog.effect "byeolDrainAllScript"
+      return ← Prog.unsupported "a drain through the private shell helper"
     let _ ← Prog.effect "sandbox.delete"
     return undef
   let _ ← Prog.catchFail body (rethrowingUnsupported fun error => do
     let gone ← Prog.effect "isSandboxGoneError" [error]
     if truthy gone then return undef else Prog.fail error)
+  let ns := field request "namespace"
+  let _ ← Prog.effect "revokeSandboxTokens" [if isNullish ns then key else ns, name]
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "vercel", key, field (field config "controlPlane") "accountId", name]
   return undef
@@ -347,9 +428,12 @@ def awsClient (call : Json) : Prog Json := do
             [("credentials", field access "credentials")] else []))]
     let _ ← Prog.effect "accessClients.set" [access, client]
     return client
+  let endpoint ← Prog.effect "optionalEnv" [toJson "AWS_ENDPOINT_URL_S3"]
   let existing := Twin.moduleValue call "defaultClient"
   if !isNullish existing then return existing
-  let client ← Prog.effect "new AwsS3Client" [options envRegion []]
+  let client ← Prog.effect "new AwsS3Client"
+    [options envRegion
+      (if truthy endpoint then [("endpoint", endpoint), ("forcePathStyle", toJson true)] else [])]
   Prog.setState "module.defaultClient" client
   return client
 
@@ -441,7 +525,7 @@ def microvmRelease (call : Json) : Prog Json := do
     if isNullish expected then Prog.effect "getSandboxExternalId" [toJson "lambda", key]
     else pure expected
   stateDropped call "reservedEndpoints" (· == str key)
-  stateDropped call "mountCredentialRefreshes" (· == str key)
+  stateDropped call "mountTokenRefreshes" (· == str key)
   if !truthy microvmId then return undef
   stateDropped call "authTokens" (·.startsWith (str microvmId ++ ":"))
   let command ← Prog.effect "new TerminateMicrovmCommand"
@@ -456,6 +540,8 @@ def microvmRelease (call : Json) : Prog Json := do
     | .pending => Prog.unsupported "termination never settled"
   if !terminated then
     return ← Prog.throwError "Error" s!"failed to terminate MicroVM {str microvmId}"
+  let ns := field request "namespace"
+  let _ ← Prog.effect "revokeSandboxTokens" [if isNullish ns then key else ns, microvmId]
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "lambda", key, field (field config "controlPlane") "accountId", microvmId]
   return undef
@@ -496,23 +582,24 @@ def cloudflareInstanceInfo (call : Json) : Prog Json := do
     return Json.mkObj [("externalId", id), ("state", toJson "running")]
   return Json.null
 
-/-- `markMountCredentialsFresh` refreshes the reservation's thirty-minute credential deadline. -/
-def markMountCredentialsFresh (call : Json) : Prog Json := do
-  let cache := Twin.moduleValue call "mountCredentialRefreshes"
+/-- `markMountTokenFresh` refreshes the reservation's 12-hour mount token deadline
+(`MOUNT_TOKEN_REWRITE_SECONDS`). -/
+def markMountTokenFresh (call : Json) : Prog Json := do
+  let cache := Twin.moduleValue call "mountTokenRefreshes"
   let entries := items (field cache "$map")
   if entries.length >= 512 then
     return ← Prog.unsupported "eviction mutates an effect argument without returning its new state"
   let now ← Prog.effect "Date.now"
   let _ ← Prog.effect "evictToCap" [cache, now]
   let key := Twin.callArg call 0
-  let value := Json.mkObj [("expiresAt", toJson (now.getInt?.toOption.getD 0 + 1800000))]
+  let value := Json.mkObj [("expiresAt", toJson (now.getInt?.toOption.getD 0 + 43200000))]
   let entry := Json.arr #[key, value]
   let found := entries.any (fun pair => Twin.arg pair 0 == key)
   let updated := if found then entries.map (fun pair =>
     if Twin.arg pair 0 == key then entry else pair) else entries ++ [entry]
   let next := Json.mkObj [("$map", Json.arr updated.toArray)]
   if next != cache then
-    Prog.setState "module.mountCredentialRefreshes" next
+    Prog.setState "module.mountTokenRefreshes" next
   return undef
 
 private def cachedEntry (cache : Json) (key : String) : Option Json :=
@@ -617,6 +704,7 @@ def normalizeWorkspaceStorage (call : Json) : Prog Json := do
         s!"config.storage.{extra} does not apply to \"disk\": its files live on the sandbox's own disk"
     | none => return Json.mkObj [("provider", toJson "disk")]
   let bucket := trimmedOrUndef (field value "bucket")
+  let account := trimmedOrUndef (field value "account")
   let region := trimmedOrUndef (field value "region")
   let endpoint := trimmedOrUndef (field value "endpoint")
   let keyPrefix := trimmedOrUndef (field value "prefix")
@@ -625,18 +713,22 @@ def normalizeWorkspaceStorage (call : Json) : Prog Json := do
       "config.storage.prefix is required when config.storage.bucket is set; the sandbox mount is scoped to that prefix"
   let auth ← Prog.effect "normalizeWorkspaceStorageAuth" [field value "auth"]
   let literals : List (String × Json) :=
-    [("config.storage.bucket", bucket), ("config.storage.region", region),
-     ("config.storage.endpoint", endpoint), ("config.storage.prefix", keyPrefix)] ++
+    [("config.storage.bucket", bucket), ("config.storage.account", account),
+     ("config.storage.region", region), ("config.storage.endpoint", endpoint),
+     ("config.storage.prefix", keyPrefix)] ++
     (if field auth "type" == toJson "assumeRole"
-      then [("config.storage.auth.roleArn", field auth "roleArn")] else [])
+      then [("config.storage.auth.roleArn", field auth "roleArn")] else []) ++
+    (if field auth "type" == toJson "azure" && !isUndef (field auth "tenantId")
+      then [("config.storage.auth.tenantId", field auth "tenantId"),
+        ("config.storage.auth.clientId", field auth "clientId")] else [])
   match literals.find? (fun (_, literal) => truthy literal && hasEnvPlaceholder (str literal)) with
-  | some (name, _) => clientError s!"{name} cannot be an env reference; only R2 keys take env()"
+  | some (name, _) => clientError s!"{name} cannot be an env reference; only bucket keys take env()"
   | none =>
     let provider := orElse (field value "provider") (toJson "s3")
     let optional (key : String) (item : Json) : List (String × Json) :=
       if truthy item then [(key, item)] else []
     let storage := Json.mkObj ([("provider", provider)] ++ optional "bucket" bucket ++
-      optional "region" region ++ optional "endpoint" endpoint ++ optional "prefix" keyPrefix ++
+      optional "account" account ++ optional "region" region ++ optional "endpoint" endpoint ++ optional "prefix" keyPrefix ++
       optional "auth" auth)
     let _ ← Prog.effect "workspaceStorageOwnAuth" [storage]
     return storage
@@ -655,10 +747,21 @@ def normalizeWorkspaceConfig (call : Json) : Prog Json := do
   let harnessKeys : List (String × Json) :=
     (if truthy workspacePrompt then [("workspace", workspacePrompt)] else []) ++
     (if truthy memory then [("memory", memory)] else [])
+  let checkpointKeys : List (String × Json) :=
+    (["tool", "eachTurn"].filter fun key => truthy (field (field config "checkpoints") key)).map
+      fun key => (key, toJson true)
+  if !checkpointKeys.isEmpty && truthy (field storage "bucket") then
+    return (← clientError "config.checkpoints is not available on a workspace in your own bucket: its files are plain objects, with no checkpoints")
   let isolation := field config "isolation"
+  let sources ← Prog.effect "sourcesSetting" [field config "sources"]
+  let search ← Prog.effect "searchSetting" [field config "search"]
+  let spreadOf (value : Json) : List (String × Json) :=
+    match value with | .obj kvs => kvs.toList | _ => []
   return Json.mkObj ([("storage", storage)] ++
     (if truthy isolation then [("isolation", isolation)] else []) ++
-    (if harnessKeys.isEmpty then [] else [("harness", Json.mkObj harnessKeys)]))
+    (if harnessKeys.isEmpty then [] else [("harness", Json.mkObj harnessKeys)]) ++
+    (if checkpointKeys.isEmpty then [] else [("checkpoints", Json.mkObj checkpointKeys)]) ++
+    spreadOf sources ++ spreadOf search)
 
 private def throwIfAborted (options : Json) : Prog Unit := do
   if truthy (field options "abortSignal") then
@@ -724,16 +827,6 @@ def resumeSession (call : Json) : Prog Json := do
   throwIfAborted options
   driverSession self options reservation
 
-private def readTarget (ws : Json) : Prog Json := do
-  let context ← Prog.effect "workspaceReadContext"
-    [field (field ws "config") "storage", field ws "namespace"]
-  Prog.effect "resolveS3ReadTarget" [context]
-
-/-- Calls an S3 helper with the target's `access` only when it has one. -/
-private def withAccess (label : String) (target : Json) (args : List Json) : Prog Outcome :=
-  let access := field target "access"
-  Prog.attempt label (args ++ (if truthy access then [access] else []))
-
 /-- `MAX_ATTACHMENT_BYTES` in `apps/core/src/shared/media-types.ts`. -/
 private def maxAttachmentBytes : Nat := 25 * 1024 * 1024
 
@@ -751,16 +844,35 @@ private def positive? (value : Json) (fallback : Nat) : Nat :=
     | none => fallback
   | _ => fallback
 
-/-- `s3ReadNumbered`. -/
-def s3ReadNumbered (call : Json) : Prog Json := do
+/-- `new TextDecoder().decode(bytes)` of the recorder's base64 `$bytes`, when it is valid UTF-8. -/
+private def decodedText (bytes : Json) : Option String :=
+  String.fromUTF8? (ByteArray.mk (Spec.Access.Crypto.base64Decode (str (field bytes "$bytes"))).toArray)
+
+/-- The label the recorder gives `(await workspaceDisk(...)).<method>` in `filesystem-utils.ts`. -/
+private def diskCall (method : String) : String :=
+  s!"( await workspaceDisk(ws.config.storage, ws.namespace) ).{method}"
+
+private def openDisk (ws : Json) : Prog Json :=
+  Prog.effect "workspaceDisk" [field (field ws "config") "storage", field ws "namespace"]
+
+/-- `filesInCore`: no sandbox, or one whose shell has no `node` (`SHELL_ONLY_SANDBOX_PROVIDERS`). -/
+def filesInCore (call : Json) : Prog Json := do
+  let sandbox := field (Twin.callArg call 0) "sandbox"
+  return toJson (!truthy sandbox || field sandbox "provider" == toJson "worker")
+
+/-- `diskReadNumbered`: numbered lines of one file read from Byeol in core. -/
+def diskReadNumbered (call : Json) : Prog Json := do
   let ws := Twin.callArg call 0
   let rel := str (Twin.callArg call 1)
-  let target ← readTarget ws
-  let key := str (field target "prefix") ++ rel
-  match ← Prog.attempt "readS3Text"
-      [field target "bucket", toJson key, field target "access", toJson maxAttachmentBytes] with
-  | .ok textJson =>
-    let text := str textJson
+  let read : Prog Outcome := do
+    let _ ← openDisk ws
+    Prog.attempt (diskCall "read") [toJson rel, toJson maxAttachmentBytes]
+  match ← Prog.catchFail read (fun cause => pure (.threw cause false)) with
+  | .ok bytes =>
+    if bytes == .null then
+      return ← Prog.effect "toolError" [toJson s!"Error: file not found: {rel}"]
+    let some text := decodedText bytes
+      | Prog.unsupported "file is not valid UTF-8, which TextDecoder replaces lossily"
     let parts := text.splitOn "\n"
     let lines := if text.endsWith "\n" then parts.dropLast else parts
     let start := positive? (Twin.callArg call 2) 1
@@ -770,47 +882,64 @@ def s3ReadNumbered (call : Json) : Prog Json := do
       padStart6 (toString (start + index)) ++ "\t" ++ line)
     pure (toJson (if numbered.isEmpty then "" else numbered ++ "\n"))
   | .threw cause _ =>
-    let missing ← Prog.effect "isMissingS3Error" [cause]
-    if truthy missing then
-      Prog.effect "toolError" [toJson s!"Error: file not found: {rel}"]
-    else if field (field cause "$error") "$class" == toJson "S3ObjectTooLargeError" then
-      let mib := (field (field (field cause "$error") "fields") "maxBytes").getNat?.toOption.getD 0
-      if mib % (1024 * 1024) != 0 then
+    if field (field cause "$error") "$class" == toJson "ByeolFileTooLargeError" then
+      let cap := (field (field (field cause "$error") "fields") "maxBytes").getNat?.toOption.getD 0
+      if cap % (1024 * 1024) != 0 then
         return ← Prog.unsupported "a read cap that is not whole MB"
       Prog.effect "toolError"
-        [toJson s!"Error: {rel} is over the {mib / 1024 / 1024} MB a workspace without a sandbox can read"]
+        [toJson s!"Error: {rel} is over the {cap / 1024 / 1024} MB core reads from a workspace"]
     else
       Prog.effect "toolError" [toJson (errorMessage cause)]
   | .pending => Prog.unsupported "read never settled"
 
-/-- Newest first, stable, as `sort` with `localeCompare` orders the ISO timestamps S3 reports. -/
+/-- Newest first, stable, as `sort` with `localeCompare` orders Byeol's ISO timestamps. -/
 private def sortNewestFirst (entries : List (String × String)) : List (String × String) :=
   entries.mergeSort fun a b => b.2 ≤ a.2
 
-/-- `s3Glob`. -/
-def s3Glob (call : Json) : Prog Json := do
+/-- `diskGlob`: matches the folder's files on Byeol in core, newest first. -/
+def diskGlob (call : Json) : Prog Json := do
   let ws := Twin.callArg call 0
   let pattern := Twin.callArg call 1
   let path := Twin.callArg call 2
-  let target ← readTarget ws
   let rootRel ←
     if truthy path then Prog.effect "toWorkspaceRelative" [path] else pure (toJson ".")
-  let keyPrefix := str (field target "prefix")
-  let searchPrefix := if rootRel == toJson "." then keyPrefix else s!"{keyPrefix}{str rootRel}/"
-  match ← withAccess "listS3Prefix" target [field target "bucket", toJson searchPrefix] with
-  | .ok objects =>
+  let folder := if rootRel == toJson "." then "" else str rootRel
+  let list : Prog Outcome := do
+    let _ ← openDisk ws
+    Prog.attempt (diskCall "list") [toJson folder]
+  match ← Prog.catchFail list (fun cause => pure (.threw cause false)) with
+  | .ok files =>
+    let searchPrefix := if folder.isEmpty then "" else s!"{folder}/"
     let _ ← Prog.effect "new Bun.Glob" [pattern]
     let mut kept : List (String × String) := []
-    for object in items objects do
-      let rel := String.ofList ((str (field object "key")).toList.drop searchPrefix.length)
-      if !rel.isEmpty && !rel.endsWith "/" then
+    for file in items files do
+      if field file "isFolder" == toJson true then continue
+      let rel := String.ofList ((str (field file "path")).toList.drop searchPrefix.length)
+      if !rel.isEmpty then
         let matched ← Prog.effect "matcher.match" [toJson rel]
         if truthy matched then
-          kept := kept ++ [(rel, str (orElse (field object "lastModified") (toJson "")))]
+          kept := kept ++ [(rel, str (field file "updatedAt"))]
     let matches_ := (sortNewestFirst kept).map (·.1)
     pure (toJson (if matches_.isEmpty then "No files found\n" else "\n".intercalate matches_ ++ "\n"))
   | .threw cause _ => Prog.effect "toolError" [toJson (errorMessage cause)]
   | .pending => Prog.unsupported "listing never settled"
+
+/-- `diskWrite`: a whole file on Byeol, keeping an existing file's executable bit. -/
+def diskWrite (call : Json) : Prog Json := do
+  let ws := Twin.callArg call 0
+  let rel := str (Twin.callArg call 1)
+  let _ ← openDisk ws
+  let parent := match rel.splitOn "/" with
+    | [] | [_] => ""
+    | parts => "/".intercalate parts.dropLast
+  let entries ← Prog.effect "disk.entries" [toJson parent]
+  let existing := (items entries).find? fun entry => field entry "path" == toJson rel
+  if let some entry := existing then
+    if field entry "isFolder" == toJson true then
+      let _ ← Prog.effect "toolError" [toJson s!"Error: {rel} is a directory"]
+  let mode := if existing.isSome then "keep" else "file"
+  let _ ← Prog.effect "disk.write" [toJson rel, Twin.callArg call 2, Json.mkObj [("mode", toJson mode)]]
+  return Twin.undefinedJson
 
 /-- `workspaceMediaUrl`. -/
 def workspaceMediaUrl (call : Json) : Prog Json := do
@@ -820,15 +949,9 @@ def workspaceMediaUrl (call : Json) : Prog Json := do
   if !truthy baseUrl then
     return ← Prog.effect "toolError"
       [toJson "Error: sending a workspace file needs PUBLIC_BASE_URL configured"]
-  let target ← readTarget ws
-  let key := str (field target "prefix") ++ str rel
-  let existsOutcome ← withAccess "s3ObjectExists" target [field target "bucket", toJson key]
-  let exists_ ←
-    match existsOutcome with
-    | .ok value => pure value
-    | .threw error _ => Prog.fail error
-    | .pending => Prog.unsupported "existence check never settled"
-  if !truthy exists_ then
+  let _ ← openDisk ws
+  let size ← Prog.effect "disk.size" [rel]
+  if size == .null then
     return ← Prog.effect "toolError" [toJson s!"Error: file not found: {str rel}"]
   let secrets ← Prog.effect "requireSecretsEnv" [toJson "MEDIA_TICKET_SECRET"]
   let token ← Prog.effect "sealMediaTicket"
@@ -837,13 +960,16 @@ def workspaceMediaUrl (call : Json) : Prog Json := do
      (items secrets).headD undef]
   return toJson (str baseUrl ++ "/v1/media/" ++ str token)
 
-/-- `workspaceMediaBytes`. -/
+/-- `workspaceMediaBytes`: a missing file throws, so the caller tells it from an empty one. -/
 def workspaceMediaBytes (call : Json) : Prog Json := do
   let ws := Twin.callArg call 0
-  let target ← readTarget ws
-  Prog.effect "readS3Bytes"
-    [field target "bucket", toJson (str (field target "prefix") ++ str (Twin.callArg call 1)),
-     field target "access", Twin.param call 2]
+  let rel := Twin.callArg call 1
+  let _ ← openDisk ws
+  let maxBytes := Twin.param call 2
+  let bytes ← Prog.effect "disk.read" [rel, maxBytes]
+  if bytes == .null then
+    return ← Prog.throwError "Error" s!"file not found: {str rel}"
+  return bytes
 
 /-- `runSandboxOn`. -/
 def runSandboxOn (call : Json) : Prog Json := do
@@ -1086,6 +1212,10 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/sandboxRules.ts#positiveIntegerEnv" positiveIntegerEnv,
    Twin.traced (rules ++ "assertStorageEndpoint") assertStorageEndpoint,
    Twin.traced (rules ++ "workspaceStorageOwnAuth") workspaceStorageOwnAuth,
+   Twin.traced (rules ++ "ownBucketStore") ownBucketStore,
+   Twin.traced (rules ++ "byeolKeys") byeolKeys,
+   Twin.traced (rules ++ "assertCustomerRole") assertCustomerRole,
+   Twin.traced (rules ++ "assertProviderFields") assertProviderFields,
    Twin.traced (sandboxDir ++ "s3-mount.ts#resolveS3MountIdentity") resolveS3MountIdentity,
    Twin.traced (microvm ++ "isMicrovmGone") isMicrovmGone,
    Twin.traced (sandboxDir ++ "utils.ts#isSandboxGoneError") isSandboxGoneError,
@@ -1102,15 +1232,17 @@ def twins : List Spec.Twin :=
    Twin.traced (microvm ++ "MicrovmSandboxExecutor.getInstanceInfo") microvmInstanceInfo,
    Twin.traced (sandboxDir ++ "cloudflare-executor.ts#CloudflareSandboxExecutor.getInstanceInfo")
      cloudflareInstanceInfo,
-   Twin.traced (microvm ++ "markMountCredentialsFresh") markMountCredentialsFresh,
+   Twin.traced (microvm ++ "markMountTokenFresh") markMountTokenFresh,
    Twin.traced (microvm ++ "MicrovmSandboxExecutor.createHarnessAuthToken") createHarnessAuthToken,
    Twin.traced (tools ++ "bashTargetLines") bashTargetLines,
    Twin.traced (rules ++ "normalizeWorkspaceStorage") normalizeWorkspaceStorage,
    Twin.traced (rules ++ "normalizeWorkspaceConfig") normalizeWorkspaceConfig,
    Twin.traced (driver ++ "createSession") createSession,
    Twin.traced (driver ++ "resumeSession") resumeSession,
-   Twin.traced (tools ++ "s3ReadNumbered") s3ReadNumbered,
-   Twin.traced (tools ++ "s3Glob") s3Glob,
+   Twin.traced (tools ++ "filesInCore") filesInCore,
+   Twin.traced (tools ++ "diskReadNumbered") diskReadNumbered,
+   Twin.traced (tools ++ "diskGlob") diskGlob,
+   Twin.traced (tools ++ "diskWrite") diskWrite,
    Twin.traced (tools ++ "workspaceMediaUrl") workspaceMediaUrl,
    Twin.traced (tools ++ "workspaceMediaBytes") workspaceMediaBytes,
    Twin.traced (tools ++ "runSandboxOn") runSandboxOn,

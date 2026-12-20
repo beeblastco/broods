@@ -1,7 +1,6 @@
-import { S3Client } from "@aws-sdk/client-s3";
-import { expect, mock, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
-  s3ReadNumbered,
+  diskReadNumbered,
   workspaceMediaBytes,
 } from "../src/harness/tools/filesystem-utils.ts";
 import readTool from "../src/harness/tools/read.tool.ts";
@@ -10,7 +9,7 @@ import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
 const workspace: ResolvedWorkspace = {
   name: "docs",
   workspaceId: "ws_1",
-  namespace: "acct/ws_1",
+  namespace: "fs-acct",
   config: { storage: { provider: "s3" } },
 };
 
@@ -29,8 +28,8 @@ test.each([
   [
     "read-only text read",
     "big.log",
-    s3ReadNumbered,
-    "big.log is over the 25 MB a workspace without a sandbox can read",
+    diskReadNumbered,
+    "big.log is over the 25 MB core reads from a workspace",
   ],
   [
     "audio read",
@@ -46,30 +45,30 @@ test.each([
 ])(
   "refuses a 2 GB workspace file on the %s path before buffering it",
   async (_path, rel, read, refusal): Promise<void> => {
-    process.env.FILESYSTEM_BUCKET_NAME = "bucket";
-    const buffer = mock(async (): Promise<never> => {
-      throw new Error("buffered the whole object");
-    });
-    const send = spyOn(S3Client.prototype, "send").mockImplementation(
-      (async () => ({
-        ContentLength: 2 * 1024 * 1024 * 1024,
-        Body: {
-          transformToByteArray: buffer,
-          transformToString: buffer,
-          transformToWebStream: () => ({
-            cancel: async (): Promise<void> => {},
-          }),
-        },
-      })) as never,
-    );
+    process.env.BYEOL_URL = "http://byeol.test";
+    process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+    let buffered = false;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (): Promise<Response> =>
+      new Response(
+        new ReadableStream(
+          {
+            pull: (): void => {
+              buffered = true;
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        { headers: { "content-length": String(2 * 1024 * 1024 * 1024) } },
+      )) as unknown as typeof fetch;
 
     const failure = await read(workspace, rel).then(
       (): string => "read",
       (error: unknown): string => String(error),
     );
-    send.mockRestore();
+    globalThis.fetch = realFetch;
 
     expect(failure).toContain(refusal);
-    expect(buffer).not.toHaveBeenCalled();
+    expect(buffered).toBe(false);
   },
 );

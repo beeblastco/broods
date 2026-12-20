@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { AccountSandbox } from "../../../packages/broods/src/account.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
 import {
   MODEL_KEY_HINT,
@@ -81,76 +80,9 @@ export async function vercelSandbox(context: VerifyContext): Promise<void> {
     `${JSON.stringify(wrote)}\n${JSON.stringify(read)}`,
   );
 
-  if (
-    !process.env.FILESYSTEM_BUCKET_NAME ||
-    !process.env.SANDBOX_MOUNT_ROLE_ARN
-  ) {
-    console.log(
-      "  skip the vercel workspace mount (set FILESYSTEM_BUCKET_NAME and SANDBOX_MOUNT_ROLE_ARN)",
-    );
-    return;
-  }
-  await workspaceCrossesSandboxes(context, `${key}-ws`);
-}
-
-// Only the S3 mount can carry the file from the reserved sandbox to a freshly booted one.
-async function workspaceCrossesSandboxes(
-  context: VerifyContext,
-  key: string,
-): Promise<void> {
-  const workspace = await context.account.createWorkspace({
-    name: key,
-    config: { storage: { provider: "s3" } },
-  });
-  const sandbox = (
-    name: string,
-    persistent: boolean,
-  ): Promise<AccountSandbox> =>
-    context.account.createSandbox({
-      name: name,
-      config: {
-        provider: "vercel",
-        persistent: persistent,
-        permissionMode: "bypass",
-        // The first mount installs mount-s3 from the Ubuntu mirrors.
-        network: { mode: "allow-all" },
-      },
-    });
-  const [writer, reader] = await Promise.all([
-    sandbox(`${key}-writer`, true),
-    sandbox(`${key}-reader`, false),
-  ]);
-  const marker = `vercel-s3-${context.runId}`;
-  const wrote = await turn(
-    context,
-    await commandAgent(
-      context,
-      `${key}-writer`,
-      writer.sandboxId,
-      workspace.workspaceId,
-    ),
-    `${key}-writer`,
-    "vercel workspace write",
-    `Run: echo ${marker} > notes.txt && sync && echo written`,
-  );
-  const read = await turn(
-    context,
-    await commandAgent(
-      context,
-      `${key}-reader`,
-      reader.sandboxId,
-      workspace.workspaceId,
-    ),
-    `${key}-reader`,
-    "vercel workspace read",
-    "Run: sha256sum notes.txt",
-  );
-  assertStep(
-    "a vercel workspace file written on one sandbox is read from a fresh one",
-    wrote.status === "completed" &&
-      read.status === "completed" &&
-      JSON.stringify(read.response ?? "").includes(sha256(`${marker}\n`)),
-    `${JSON.stringify(wrote)}\n${JSON.stringify(read)}`,
+  // A Vercel sandbox mounts a workspace from Byeol, and the stack's Byeol is on loopback.
+  console.log(
+    "  skip the vercel workspace mount (the local stack's Byeol is not reachable from Vercel)",
   );
 }
 
@@ -158,7 +90,6 @@ async function commandAgent(
   context: VerifyContext,
   name: string,
   sandboxId: string,
-  workspaceId?: string,
 ): Promise<string> {
   const { agentId } = await context.account.createAgent({
     name: name,
@@ -169,9 +100,6 @@ async function commandAgent(
           "Use the bash tool to run exactly the command the user gives, then reply with exactly its output and nothing else.",
       },
       sandboxes: [sandboxId],
-      ...(workspaceId
-        ? { workspaces: [{ name: "notes", workspaceId: workspaceId }] }
-        : {}),
     },
   });
 

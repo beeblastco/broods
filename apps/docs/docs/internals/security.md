@@ -231,8 +231,8 @@ Inline [code hooks](../guides/hooks.md) run in a V8 `isolated-vm` isolate. Bun c
 ## Sandboxes
 
 - Runs start from a cleared env: declared `envVars` plus the image's reserved vars. No account key enters a sandbox; background jobs call back with a per-job token.
-- Workspace mounts get one-hour STS credentials whose session policy allows only the workspace prefix. The session carries the agent or account in its name and, on the platform role, `SourceIdentity` and session tags, so CloudTrail attributes every S3 call. See [sandboxes](sandboxes.md#isolation-levels) and [storage](storage.md#bring-your-own-bucket).
-- `isolation: "agent"` gives each agent its own namespace, sandbox and mount credentials.
+- A workspace mount gets a Byeol token for one disk, signed with `BYEOL_TOKEN_SECRET`, in the env of the command that mounts and nowhere else (on `machine` too, as an exec of its own); it carries `aud: "mount"`, which core's `/v1/byeol` pass-through refuses, so a token read beside a mount opens nothing there; no bucket credential enters a sandbox. An own-bucket workspace's one-hour STS or R2 credentials, scoped to its prefix, go to the Byeol server only. See [storage](storage.md#bring-your-own-bucket).
+- `isolation: "agent"` gives each agent its own disk, sandbox and mount token.
 - File tools normalize paths and reject traversal before a provider sees the command.
 - E2B, Daytona and Vercel run outside the AWS boundary: isolated mounts, minimal env vars, provider-side egress controls.
 

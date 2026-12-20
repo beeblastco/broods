@@ -14,9 +14,6 @@ export const reservedSandbox = defineSandbox({
   },
   timeout: 120,
   outputLimitBytes: 65536,
-  options: {
-    mountAwsS3Buckets: true,
-  },
 });
 
 export const projectWorkspace = defineWorkspace({

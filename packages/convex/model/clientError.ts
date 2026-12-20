@@ -11,6 +11,7 @@ export const CLIENT_ERROR_STATUS = {
   not_found: 404,
   conflict: 409,
   manifest_conflict: 409,
+  service_unavailable: 503,
 } as const;
 
 export type ClientErrorCode = keyof typeof CLIENT_ERROR_STATUS;

@@ -35,6 +35,8 @@ const DEFAULT_REQUEST_BUDGET_MS = 10 * 60 * 1000;
 const BUFFERED_BODY_BUDGET_BYTES = 128 * 1024 * 1024;
 // Never refused for the budget: a few stalled uploads must not turn away every small request.
 const SMALL_BODY_BYTES = 64 * 1024;
+// A buffered body; only the streamed file routes take up to the server's larger cap.
+const MAX_BUFFERED_BODY_BYTES = 10 * 1024 * 1024;
 const BODY_READ_DEADLINE_MS = 60_000;
 const BUSY_RETRY_HEADERS = { "Retry-After": "5" };
 const INTERRUPT_BUDGET_MS = 3_000;
@@ -48,18 +50,26 @@ const ACCOUNT_RESOURCE_PATTERNS: RegExp[] = [
 
 let bufferedBodyBytes = 0;
 
-type BufferedBody = { text: string; bytes: number } | { refused: 408 | 503 };
+type BufferedBody =
+  | { text: string; bytes: number }
+  | { refused: 408 | 413 | 503 };
 
 // Injected, not imported: a static harness import drags the whole runtime into this file.
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
+  handleByeolFilesRequest: (request: Request) => Promise<Response>;
+  handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
+  handleMountTokensRequest: (request: Request) => Promise<Response>;
   harnessHandler: (
     request: CoreRequest,
     ctx: RequestContext,
   ) => Promise<Response>;
   readiness: () => Promise<Checks>;
+  routesToByeolFiles: (pathname: string) => boolean;
+  routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
+  routesToMountTokens: (pathname: string) => boolean;
 }
 
 // Routes by path, never Host: Traefik does not pass the client's Host.
@@ -81,15 +91,47 @@ export function createRoute(
       );
     }
 
+    // Before the body is read as text: a file upload is bytes, streamed through.
+    if (handlers.routesToByeolFiles(url.pathname)) {
+      const response = await handlers
+        .handleByeolFilesRequest(request)
+        .catch((err: unknown): Response => {
+          logError("Byeol file call failed", {
+            path: url.pathname,
+            error: toErrorMessage(err),
+          });
+
+          return errorResponse(502, "Byeol file call failed");
+        });
+
+      return withRequestId(
+        response,
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToMountTokens(url.pathname)) {
+      return withRequestId(
+        await handlers.handleMountTokensRequest(request),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
+    if (handlers.routesToWorkspaceFiles(url.pathname)) {
+      return withRequestId(
+        await handlers.handleWorkspaceFilesRequest(request),
+        resolveRequestId(request.headers.get("x-request-id")),
+      );
+    }
     const requestId = resolveRequestId(request.headers.get("x-request-id"));
     const body = await readBody(request);
     if ("refused" in body) {
       return withRequestId(
         body.refused === 503
           ? errorResponse(503, "Core is busy", {}, BUSY_RETRY_HEADERS)
-          : errorResponse(408, "Request body took too long", {
-              code: "request_timeout",
-            }),
+          : body.refused === 413
+            ? errorResponse(413, "Request body is too large")
+            : errorResponse(408, "Request body took too long", {
+                code: "request_timeout",
+              }),
         requestId,
       );
     }
@@ -186,7 +228,7 @@ async function readBody(request: Request): Promise<BufferedBody> {
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
-  let refused: 408 | 503 | undefined;
+  let refused: 408 | 413 | 503 | undefined;
   const deadline = setTimeout((): void => {
     refused = 408;
     void reader.cancel();
@@ -197,7 +239,9 @@ async function readBody(request: Request): Promise<BufferedBody> {
       if (done) break;
       bytes += value.byteLength;
       bufferedBodyBytes += value.byteLength;
-      if (
+      if (bytes > MAX_BUFFERED_BODY_BYTES) {
+        refused = 413;
+      } else if (
         bytes > SMALL_BODY_BYTES &&
         bufferedBodyBytes > BUFFERED_BODY_BUDGET_BYTES
       ) {
@@ -231,6 +275,12 @@ if (import.meta.main) {
   );
   const { handler: accountHandler } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
+  const { handleByeolFilesRequest, routesToByeolFiles } =
+    await import("./byeol-files.ts");
+  const { handleWorkspaceFilesRequest, routesToWorkspaceFiles } =
+    await import("./workspace-files.ts");
+  const { handleMountTokensRequest, routesToMountTokens } =
+    await import("./workspace-mount-tokens.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
   const { flushTaskUsage } = await import("./shared/convex/usage.ts");
@@ -248,6 +298,7 @@ if (import.meta.main) {
     await import("./shared/sandbox-snapshot-builds.ts");
   const { isMachineUpgrade, machineWebSocketHandler, upgradeMachineSocket } =
     await import("./harness/sandbox/machine-executor.ts");
+  const { startLegacyImport } = await import("./shared/legacy-import.ts");
 
   requireEnv("SERVICE_AUTH_SECRET");
   requireEnv("STAGE_TICKET_SECRET");
@@ -260,14 +311,21 @@ if (import.meta.main) {
   startSandboxSweeper();
   startSnapshotBuildWatcher();
   startIngressRecovery();
+  startLegacyImport();
 
   const route = createRoute(
     {
       accountHandler: accountHandler,
+      handleByeolFilesRequest: handleByeolFilesRequest,
       handleMediaRequest: handleMediaRequest,
+      handleMountTokensRequest: handleMountTokensRequest,
+      handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
       readiness: coreReadiness,
+      routesToByeolFiles: routesToByeolFiles,
       routesToMedia: routesToMedia,
+      routesToMountTokens: routesToMountTokens,
+      routesToWorkspaceFiles: routesToWorkspaceFiles,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),
   );
@@ -276,7 +334,8 @@ if (import.meta.main) {
     port: positiveIntegerEnv("PORT", 3000),
     hostname: optionalEnv("HOSTNAME") ?? "0.0.0.0",
     idleTimeout: 255,
-    maxRequestBodySize: 10 * 1024 * 1024,
+    // Byeol's cap for the streamed file routes; buffered routes stop at MAX_BUFFERED_BODY_BYTES.
+    maxRequestBodySize: 64 * 1024 * 1024 + 1024,
     fetch: (request, bunServer) =>
       isMachineUpgrade(request)
         ? upgradeMachineSocket(request, bunServer)

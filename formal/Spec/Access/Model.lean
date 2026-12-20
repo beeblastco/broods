@@ -5,13 +5,13 @@ import Spec.Assumptions
 namespace Spec.Access
 
 inductive Route where
-  | health | sockets | downloads | config | secretWebhooks | webhooks | media | core
+  | health | sockets | downloads | config | secretWebhooks | webhooks | media | ports | core
   deriving DecidableEq, Repr
 
 def routeName : Route → String
   | .health => "health" | .sockets => "sockets" | .downloads => "downloads"
   | .config => "config" | .secretWebhooks => "secret-webhooks"
-  | .webhooks => "webhooks" | .media => "media" | .core => "core"
+  | .webhooks => "webhooks" | .media => "media" | .ports => "ports" | .core => "core"
 
 def secretPath (r : Route) : Bool :=
   r == .downloads || r == .secretWebhooks || r == .media
@@ -43,11 +43,18 @@ def configPath (m : String) (p : List String) : Bool :=
   | ["", "v1", "agents", a, "channels", b, "directory"] => segment a && segment b && m == "GET"
   | ["", "v1", "env"] => m == "GET"
   | ["", "v1", "env", a] => segment a && ["PUT", "DELETE"].contains m
-  | ["", "v1", "workspaces", a, "download-links"] => segment a && m == "POST"
+  | ["", "v1", "workspaces", a, "download-links"]
+  | ["", "v1", "workspaces", a, "upload-links"] => segment a && m == "POST"
+  | ["", "v1", "workspaces", a, "undelete"] => segment a && m == "POST"
+  | ["", "v1", "workspaces", a, "relist"] => segment a && m == "POST"
+  | ["", "v1", "workspaces", a, "search"] => segment a && m == "GET"
   | ["", "v1", "audit"] | ["", "v1", "audit", "verify"] => m == "GET"
-  | ["", "v1", "usage"] => m == "GET"
+  | ["", "v1", "usage"] | ["", "v1", "sandbox-instances"] => m == "GET"
   | ["", "v1", "audit", "sink"] => ["GET", "PUT", "DELETE"].contains m
   | ["", "v1", "workspaces", a, "files"] | ["", "v1", "crons", a, "runs"] => segment a
+  | ["", "v1", "workspaces", a, "checkpoints"] => segment a
+  | ["", "v1", "workspaces", a, "checkpoints", b] => segment a && segment b
+  | ["", "v1", "workspaces", a, "checkpoints", b, l] => segment a && segment b && ["changes", "restore"].contains l
   | ["", "v1", r] => ["skills", "mcp", "hooks", "workspaces", "sandboxes", "machines", "policies", "roles", "channels", "crons"].contains r
   | ["", "v1", r, a] => segment a && ["skills", "mcp", "hooks", "workspaces", "sandboxes", "machines", "policies", "roles", "channels", "crons"].contains r
   | _ => false
@@ -59,6 +66,7 @@ def routeMatches (m path : String) (r : Route) : Bool :=
   | .sockets => socketPath p
   | .downloads => match p with
     | ["", "v1", "downloads", a] => segment a && ["GET", "HEAD"].contains m
+    | ["", "v1", "uploads", a] => segment a && m == "PUT"
     | _ => false
   | .config => configPath m p
   | .secretWebhooks =>
@@ -73,10 +81,14 @@ def routeMatches (m path : String) (r : Route) : Bool :=
     | "" :: "v1" :: "media" :: xs => xs != [] && ["GET", "HEAD"].contains m
     | ["", "v1", "mcp-connections", "callback"] => m == "GET"
     | _ => false
+  | .ports => match p with
+    | "" :: "v1" :: "ports" :: a :: b :: _ => segment a && segment b
+    | _ => false
   | .core => (normalized path) == "/mcp" || (normalized path) == "/.well-known/oauth-protected-resource" ||
       (normalized path) == "/.well-known/oauth-protected-resource/mcp" || (match p with | "" :: "v1" :: _ => true | _ => false)
 
-def routeOrder : List Route := [.health, .sockets, .downloads, .config, .secretWebhooks, .webhooks, .media, .core]
+def routeOrder : List Route :=
+  [.health, .sockets, .downloads, .config, .secretWebhooks, .webhooks, .media, .ports, .core]
 
 def resolveRoute (method path : String) : Option Route :=
   routeOrder.find? (routeMatches method.toUpper path)
@@ -275,7 +287,8 @@ def coreAccountRoute (method path : String) : Bool :=
   | ["", "v1", "mcp-service", "rpc"] => m == "POST"
   | ["", "v1", "sandboxes", a, "machine", "recheck"] => segment a && m == "POST"
   | ["", "v1", "sandboxes", a, action] => segment a && m == "POST" &&
-      ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal"].contains action
+      ["suspend", "resume", "terminate", "snapshot", "refresh", "exec", "terminal", "stop",
+        "start", "fork", "timeout", "network"].contains action
   | _ => false
 
 structure Window where

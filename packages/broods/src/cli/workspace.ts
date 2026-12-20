@@ -1,12 +1,15 @@
-import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { spawn } from "node:child_process";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
+import { basename, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
-import type { BroodsAccountClient } from "../account.ts";
+import type { AccountWorkspace, BroodsAccountClient } from "../account.ts";
 import { accountClient, expirySeconds } from "./account.ts";
 import {
   GLOBAL_OPTIONS,
+  hasFlag,
   optionValue,
   pickId,
   confirmed,
@@ -14,7 +17,6 @@ import {
   positionalArgs,
 } from "./utils.ts";
 
-const CAT_LINK_SECONDS = 60;
 const LINK_SECONDS = 86_400;
 
 export const WORKSPACE_VERBS = [
@@ -24,10 +26,19 @@ export const WORKSPACE_VERBS = [
   "delete",
   "ls",
   "put",
+  "append",
   "cat",
   "link",
+  "upload-link",
   "mv",
   "rm",
+  "checkpoint",
+  "fork",
+  "token",
+  "mount",
+  "trash",
+  "undelete",
+  "relist",
 ] as const;
 export const WORKSPACE_HELP = `Usage: broods workspace <verb> [workspace] [args]
 
@@ -36,35 +47,88 @@ workspace id or name.
 
 Workspaces:
   list                                   Workspaces in the account
-  get <workspace>                        One workspace with its config
+  get <workspace>                        One workspace with its config and its disk now: size, writers,
+                                         an own bucket's names that stay on one side, an import's progress
+  relist <workspace>                     List an own bucket now, not at its next 5-minute listing
   create <name> [--description <text>]   A new workspace
-  delete <workspace>                     Delete it and its files
+  delete <workspace> [--purge]           Delete it. Files sit in the trash for 7 days unless --purge
+  trash                                  Deleted workspaces still in the trash
+  undelete <workspace-id>                Bring one back from the trash, its files with it
 
 Files:
   ls <workspace> [prefix]                Files and folders, optionally under a prefix
-  put <workspace> <path> [file]          Upload a local file, or stdin when the file is - or left out
+  put <workspace> <path> [file]          Write a local file, or stdin when the file is - or left out (up to 64 MiB)
+  append <workspace> <path> [file]       Append a local file or stdin to the end, creating the file
   cat <workspace> <path>                 Print a file to stdout
-  link <workspace> <path>                A download link anyone holding it can use (--expires, default 1d)
+  link <workspace> <path>                A download link anyone holding it can use (--expires, default 1d;
+                                         --inline to view it in a browser)
+  upload-link <workspace> <path>         A link anyone holding it can PUT the file's bytes to (--expires)
   mv <workspace> <path> <new-path>       Rename a file or folder
-  rm <workspace> <path>                  Delete a file or folder
+  rm <workspace> <path>...               Delete files or folders
 
-The workspace and file verbs print JSON when stdout is not a terminal.
+Mount from anywhere (when the deployment lets mounts in from outside):
+  token create <workspace>               A mount token for byeol mount (--name, --read-only, --expires up to 24h)
+  token list <workspace>                 Its tokens: active, expired or revoked
+  token revoke <workspace> <token-id>    End the token's mounts and refuse it
+  mount <workspace> <dir>                Mount it at <dir> with byeol until Ctrl-C or the token expires
+                                         (--read-only, --expires up to 24h, --byeol <path to byeol>)
+
+Checkpoints:
+  checkpoint list <workspace>            Checkpoints, newest first, and how many mounts write now
+  checkpoint create <workspace> [name]   Checkpoint the files now (default name checkpoint-<UTC time>)
+  checkpoint changes <workspace> <name>  Paths added (A), changed (M) or deleted (D) since <name>
+  checkpoint restore <workspace> <name>  Checkpoint the files now, then put them back as <name> holds them
+  checkpoint delete <workspace> <name>   Delete a checkpoint
+  fork <workspace> <checkpoint> [name]   A new workspace with the same config, its files as <checkpoint> holds them
+                                         (default name <workspace>-<checkpoint>)
+
+A workspace in your own bucket has no checkpoints. The workspace and file verbs
+print JSON when stdout is not a terminal; checkpoint and fork print JSON with --json.
 
 Options:
   --output <json|text>  Force JSON or text output
   --json                Print the result as JSON
-  --expires <time>      With link: how long it lives, like 12h or 7d, up to 30d
-  --yes                 Skip the delete confirmation
+  --expires <time>      With link and upload-link: how long it lives, like 12h or 7d, up to 30d;
+                        with token create and mount, up to 24h (the default)
+  --inline              With link: the browser shows the file instead of saving it
+  --to <name>           With checkpoint changes: up to this checkpoint instead of now
+  --purge               With delete: delete the files now instead of the 7-day trash
+  --read-only           With token create and mount: the mount refuses writes (EROFS)
+  --name <name>         With token create: what the token is listed as
+  --byeol <path>        With mount: the byeol binary to run (default byeol on PATH)
+  --yes                 Skip the delete, restore and checkpoint delete confirmation
 
 ${GLOBAL_OPTIONS}`;
 
 export async function workspaceCommand(args: string[]): Promise<void> {
   const [verb, needle, ...rest] = positionalArgs(args);
   switch (verb) {
+    case "checkpoint":
+      return await checkpointCommand(args);
+    case "fork":
+      return await forkCommand(args);
     case "list":
       return await listWorkspaces(args);
+    case "trash":
+      return await listTrash(args);
+    case "undelete": {
+      if (!needle)
+        throw new Error(`Missing workspace id.\n\n${WORKSPACE_HELP}`);
+      const restored = await (
+        await accountClient(args)
+      ).undeleteWorkspace(needle);
+      printResult(
+        args,
+        restored,
+        `Restored ${restored.name} (${restored.workspaceId})`,
+      );
+
+      return;
+    }
     case "create":
       return await createWorkspace(args, needle);
+    case "token":
+      return await tokenCommand(args);
     case undefined:
       console.log(WORKSPACE_HELP);
 
@@ -79,23 +143,43 @@ export async function workspaceCommand(args: string[]): Promise<void> {
   switch (verb) {
     case "get":
       return await getWorkspace(args, client, workspaceId);
+    case "relist":
+      return printWorkspace(args, await client.relistWorkspace(workspaceId));
     case "delete":
       return await deleteWorkspace(args, client, workspaceId, needle);
     case "ls":
       return await listFiles(args, client, workspaceId, path);
+    case "mount":
+      if (!path) throw new Error(`Missing directory.\n\n${WORKSPACE_HELP}`);
+
+      return await mountWorkspace(args, client, workspaceId, path);
   }
   if (!path) throw new Error(`Missing path.\n\n${WORKSPACE_HELP}`);
   switch (verb) {
     case "put":
-      return await putFile(args, client, workspaceId, path, target);
+    case "append":
+      return await putFile(args, client, workspaceId, path, target, verb);
     case "cat":
       return await catFile(client, workspaceId, path);
     case "link":
-      return await linkFile(args, client, workspaceId, path);
+    case "upload-link":
+      return await linkFile(args, client, workspaceId, path, verb);
     case "rm": {
-      const deleted = await client.deleteWorkspaceFile(workspaceId, path);
-      if (deleted === 0) throw new Error(`No file or folder ${path}.`);
-      printResult(args, { deleted: deleted }, `Deleted ${path}`);
+      const results = await client.deleteWorkspaceFiles(workspaceId, [
+        path,
+        ...rest.slice(1),
+      ]);
+      const failed = results.filter((row): boolean => !row.deleted);
+      printResult(
+        args,
+        { results: results },
+        results
+          .map((row): string =>
+            row.deleted ? `Deleted ${row.path}` : `${row.path}: ${row.error}`,
+          )
+          .join("\n"),
+      );
+      if (failed.length > 0) process.exitCode = 1;
 
       return;
     }
@@ -118,16 +202,93 @@ async function catFile(
   workspaceId: string,
   path: string,
 ): Promise<void> {
-  const link = await client.createWorkspaceDownloadLink(workspaceId, path, {
-    expiresInSeconds: CAT_LINK_SECONDS,
-  });
-  if (!link) throw new Error(`No file ${path}.`);
-  const response = await fetch(link.url);
-  if (!response.ok || !response.body)
-    throw new Error(
-      `Could not read ${path}: HTTP ${response.status} ${await response.text()}`,
+  const response = await client.readWorkspaceFile(workspaceId, path);
+  if (!response) throw new Error(`No file ${path}.`);
+  if (response.body)
+    await pipeline(Readable.fromWeb(response.body), process.stdout);
+}
+
+async function checkpointCommand(args: string[]): Promise<void> {
+  const [, subcommand, needle, name] = positionalArgs(args);
+  if (!subcommand) {
+    console.log(WORKSPACE_HELP);
+
+    return;
+  }
+  if (!needle) throw new Error(`Missing workspace.\n\n${WORKSPACE_HELP}`);
+  const client = await accountClient(args);
+  const workspaceId = await findWorkspaceId(client, needle);
+  const json = hasFlag(args, "--json");
+  const print = (value: unknown, line: string): void =>
+    console.log(json ? JSON.stringify(value, null, 2) : line);
+
+  if (subcommand === "list" || subcommand === "ls") {
+    const listed = await client.listWorkspaceCheckpoints(workspaceId);
+    const lines = listed.checkpoints.map(
+      (checkpoint): string => `${checkpoint.createdAt}  ${checkpoint.name}`,
     );
-  await pipeline(Readable.fromWeb(response.body), process.stdout);
+    print(
+      listed,
+      [
+        `${listed.writers} writer(s) on live`,
+        ...(lines.length > 0 ? lines : ["No checkpoints yet."]),
+      ].join("\n"),
+    );
+
+    return;
+  }
+  if (subcommand === "create") {
+    const checkpoint = await client.createWorkspaceCheckpoint(
+      workspaceId,
+      name,
+    );
+    print(checkpoint, `Created checkpoint ${checkpoint.name}`);
+
+    return;
+  }
+  if (!name) throw new Error(`Missing checkpoint name.\n\n${WORKSPACE_HELP}`);
+  if (subcommand === "changes") {
+    const to = optionValue(args, "--to");
+    const diff = await client.listWorkspaceChanges(
+      workspaceId,
+      name,
+      to ? { to: to } : {},
+    );
+    const letter = { added: "A", changed: "M", removed: "D" } as const;
+    const lines = diff.changes
+      .filter((entry): boolean => entry.kind !== "dir")
+      .map((entry): string => `${letter[entry.change]} ${entry.path}`);
+    print(
+      diff,
+      [
+        ...(lines.length > 0 ? lines : [`No changes since ${name}.`]),
+        ...(diff.truncated ? ["(the list stopped at 100,000 paths)"] : []),
+      ].join("\n"),
+    );
+
+    return;
+  }
+  if (subcommand !== "restore" && subcommand !== "delete")
+    throw new Error(
+      `Unknown workspace checkpoint subcommand: ${subcommand}\n\n${WORKSPACE_HELP}`,
+    );
+  const question =
+    subcommand === "restore"
+      ? `Put the workspace back as ${name} holds it? The files now are checkpointed first.`
+      : `Delete checkpoint ${name}?`;
+  if (!(await confirmed(args, question))) return;
+  if (subcommand === "restore") {
+    const restored = await client.restoreWorkspaceCheckpoint(workspaceId, name);
+    print(
+      restored,
+      `Restored ${restored.restored}. The files before it are checkpoint ${restored.savedAs}.`,
+    );
+
+    return;
+  }
+  const deleted = await client.deleteWorkspaceCheckpoint(workspaceId, name);
+  if (!deleted) throw new Error(`No checkpoint named ${name}.`);
+  print({ deleted: deleted }, `Deleted checkpoint ${name}`);
 }
 
 async function createWorkspace(
@@ -155,9 +316,12 @@ async function deleteWorkspace(
   workspaceId: string,
   needle: string,
 ): Promise<void> {
-  if (!(await confirmed(args, `Delete workspace ${needle} and its files?`)))
-    return;
-  const deleted = await client.deleteWorkspace(workspaceId);
+  const purge = hasFlag(args, "--purge");
+  const question = purge
+    ? `Delete workspace ${needle} and its files now, with no trash to restore from?`
+    : `Delete workspace ${needle}? Its files stay in the trash for 7 days.`;
+  if (!(await confirmed(args, question))) return;
+  const deleted = await client.deleteWorkspace(workspaceId, { purge: purge });
   if (!deleted) throw new Error(`No workspace ${needle}.`);
   printResult(
     args,
@@ -183,6 +347,23 @@ async function findWorkspaceId(
   );
 }
 
+async function forkCommand(args: string[]): Promise<void> {
+  const [, needle, checkpoint, name] = positionalArgs(args);
+  if (!needle || !checkpoint)
+    throw new Error(`Missing workspace or checkpoint.\n\n${WORKSPACE_HELP}`);
+  const client = await accountClient(args);
+  const fork = await client.forkWorkspaceCheckpoint(
+    await findWorkspaceId(client, needle),
+    checkpoint,
+    name ? { name: name } : {},
+  );
+  console.log(
+    hasFlag(args, "--json")
+      ? JSON.stringify(fork, null, 2)
+      : `Forked ${needle} at ${checkpoint} as ${fork.workspace.name} (${fork.workspace.workspaceId})`,
+  );
+}
+
 async function getWorkspace(
   args: string[],
   client: BroodsAccountClient,
@@ -190,6 +371,12 @@ async function getWorkspace(
 ): Promise<void> {
   const workspace = await client.getWorkspace(workspaceId);
   if (!workspace) throw new Error(`No workspace ${workspaceId}.`);
+  printWorkspace(args, workspace);
+}
+
+function printWorkspace(args: string[], workspace: AccountWorkspace): void {
+  const status = workspace.status;
+  const copy = status?.import;
   printResult(
     args,
     workspace,
@@ -197,6 +384,30 @@ async function getWorkspace(
       `${workspace.name} (${workspace.workspaceId})`,
       ...(workspace.description ? [workspace.description] : []),
       `created ${workspace.createdAt}, updated ${workspace.updatedAt}`,
+      status
+        ? `${status.bytes} bytes in ${status.inodes} entries, ${status.writers} writing now${status.pendingUploads ? `, ${status.pendingUploads} changes not in the bucket yet` : ""}`
+        : "nothing written yet",
+      ...(status?.notMirroredCount
+        ? [
+            `${status.notMirroredCount} names stay on the disk, not in the bucket:`,
+            ...(status.notMirrored ?? []).map(
+              (entry): string => `  ${entry.key}: ${entry.reason}`,
+            ),
+          ]
+        : []),
+      ...(status?.notImportedCount
+        ? [
+            `${status.notImportedCount} bucket keys stay in the bucket, not on the disk:`,
+            ...(status.notImported ?? []).map(
+              (entry): string => `  ${entry.key}: ${entry.reason}`,
+            ),
+          ]
+        : []),
+      ...(copy
+        ? [
+            `import ${copy.state}: ${copy.filesDone} of ${copy.files} files, ${copy.bytesDone} of ${copy.bytes} bytes copied${copy.errorCount ? `, ${copy.errorCount} cannot be copied` : ""}`,
+          ]
+        : []),
       JSON.stringify(workspace.config, null, 2),
     ].join("\n"),
   );
@@ -207,11 +418,19 @@ async function linkFile(
   client: BroodsAccountClient,
   workspaceId: string,
   path: string,
+  verb: "link" | "upload-link",
 ): Promise<void> {
   const expires = optionValue(args, "--expires");
-  const link = await client.createWorkspaceDownloadLink(workspaceId, path, {
-    expiresInSeconds: expires ? expirySeconds(expires) : LINK_SECONDS,
-  });
+  const expiresInSeconds = expires ? expirySeconds(expires) : LINK_SECONDS;
+  const link =
+    verb === "upload-link"
+      ? await client.createWorkspaceUploadLink(workspaceId, path, {
+          expiresInSeconds: expiresInSeconds,
+        })
+      : await client.createWorkspaceDownloadLink(workspaceId, path, {
+          expiresInSeconds: expiresInSeconds,
+          ...(hasFlag(args, "--inline") ? { inline: true } : {}),
+        });
   if (!link) throw new Error(`No file ${path}.`);
   printResult(args, link, link.url);
 }
@@ -240,6 +459,19 @@ async function listFiles(
   );
 }
 
+async function listTrash(args: string[]): Promise<void> {
+  const workspaces = await (await accountClient(args)).listDeletedWorkspaces();
+  printResult(
+    args,
+    { workspaces: workspaces },
+    workspaces
+      .map((workspace): string =>
+        `${workspace.name.padEnd(24)} ${workspace.workspaceId}  deleted ${workspace.deletedAt ?? ""}`.trimEnd(),
+      )
+      .join("\n") || "The trash is empty.",
+  );
+}
+
 async function listWorkspaces(args: string[]): Promise<void> {
   const workspaces = await (await accountClient(args)).listWorkspaces();
   printResult(
@@ -255,12 +487,80 @@ async function listWorkspaces(args: string[]): Promise<void> {
   );
 }
 
+// Runs `byeol mount` in the foreground with a fresh token, revoked again once the mount stops.
+async function mountWorkspace(
+  args: string[],
+  client: BroodsAccountClient,
+  workspaceId: string,
+  dir: string,
+): Promise<void> {
+  const readOnly = hasFlag(args, "--read-only");
+  const created = await client.createWorkspaceMountToken(
+    workspaceId,
+    mountTokenOptions(args, `mount on ${hostname()}`),
+  );
+  const mountPath = resolve(dir);
+  await mkdir(mountPath, { recursive: true });
+  const tokenFile = `${mountPath}.token`;
+  await writeFile(tokenFile, `${created.token}\n`, { mode: 0o600 });
+  console.error(
+    `Mounting at ${mountPath} until ${new Date(created.expiresAt).toISOString()}; stop with Ctrl-C or fusermount3 -u ${mountPath}`,
+  );
+  try {
+    process.exitCode = await new Promise<number>((done, fail): void => {
+      spawn(
+        optionValue(args, "--byeol") ?? "byeol",
+        [
+          "mount",
+          "--server",
+          created.server,
+          ...(created.tls ? ["--tls"] : []),
+          "--token-file",
+          tokenFile,
+          "--cache-dir",
+          `${mountPath}.cache`,
+          ...(readOnly ? ["--read-only"] : []),
+          mountPath,
+        ],
+        { stdio: "inherit" },
+      )
+        .on("error", (error): void =>
+          fail(
+            new Error(
+              `could not run byeol (${error.message}): install it and fusermount3, or pass --byeol <path>`,
+            ),
+          ),
+        )
+        .on("exit", (code): void => done(code ?? 1));
+    });
+  } finally {
+    await rm(tokenFile, { force: true });
+    await client
+      .revokeWorkspaceMountToken(workspaceId, created.tokenId)
+      .catch((): null => null);
+  }
+}
+
+function mountTokenOptions(
+  args: string[],
+  name: string,
+): Parameters<BroodsAccountClient["createWorkspaceMountToken"]>[1] {
+  const expires = optionValue(args, "--expires");
+
+  return {
+    name: optionValue(args, "--name") ?? name,
+    readOnly: hasFlag(args, "--read-only"),
+    ...(expires ? { ttlSeconds: expirySeconds(expires) } : {}),
+  };
+}
+
 async function putFile(
   args: string[],
   client: BroodsAccountClient,
   workspaceId: string,
   path: string,
   source: string | undefined,
+  verb: "put" | "append",
 ): Promise<void> {
   const content =
     source === undefined || source === "-"
@@ -268,9 +568,66 @@ async function putFile(
       : await readFile(source);
   const target =
     path.endsWith("/") && source ? `${path}${basename(source)}` : path;
-  const file = await client.uploadWorkspaceFile(workspaceId, {
-    path: target,
-    contentBase64: content.toString("base64"),
-  });
-  printResult(args, file, `Wrote ${file.path} (${content.length} bytes)`);
+  if (verb === "append")
+    await client.appendWorkspaceFile(workspaceId, target, content);
+  else await client.writeWorkspaceFile(workspaceId, target, content);
+  printResult(
+    args,
+    { path: target, bytes: content.length },
+    `${verb === "append" ? "Appended to" : "Wrote"} ${target} (${content.length} bytes)`,
+  );
+}
+
+async function tokenCommand(args: string[]): Promise<void> {
+  const [, action, needle, tokenId] = positionalArgs(args);
+  if (!needle) throw new Error(`Missing workspace.\n\n${WORKSPACE_HELP}`);
+  const client = await accountClient(args);
+  const workspaceId = await findWorkspaceId(client, needle);
+  switch (action) {
+    case "create": {
+      const created = await client.createWorkspaceMountToken(
+        workspaceId,
+        mountTokenOptions(args, `token ${new Date().toISOString()}`),
+      );
+      printResult(
+        args,
+        created,
+        [
+          created.token,
+          `Shown once. Mount it with: BYEOL_TOKEN=<token> byeol mount --server ${created.server}${created.tls ? " --tls" : ""} --cache-dir <dir>.cache <dir>`,
+        ].join("\n"),
+      );
+
+      return;
+    }
+    case "list": {
+      const tokens = await client.listWorkspaceMountTokens(workspaceId);
+      printResult(
+        args,
+        { tokens: tokens },
+        tokens
+          .map(
+            (token): string =>
+              `${token.tokenId}  ${token.status}  ${token.readOnly ? "read-only " : "read-write"}  ${token.name}  until ${new Date(token.expiresAt).toISOString()}`,
+          )
+          .join("\n") || "No mount tokens.",
+      );
+
+      return;
+    }
+    case "revoke": {
+      if (!tokenId) throw new Error(`Missing token id.\n\n${WORKSPACE_HELP}`);
+      const revoked = await client.revokeWorkspaceMountToken(
+        workspaceId,
+        tokenId,
+      );
+      if (!revoked) throw new Error(`No mount token ${tokenId}.`);
+      printResult(args, revoked, `Revoked ${revoked.name}`);
+
+      return;
+    }
+  }
+  throw new Error(
+    `Unknown token action: ${action ?? "(none)"}\n\n${WORKSPACE_HELP}`,
+  );
 }

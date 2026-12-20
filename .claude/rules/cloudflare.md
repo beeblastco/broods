@@ -45,3 +45,7 @@ Three Workers that core calls over bearer-authenticated HTTP. Route shapes: `app
 - just-bash `maxOutputSize` counts both streams and is fatal (exit 126), so it stays at 8 MiB and the runtime cuts each stream to `outputLimitBytes`; a CPU kill reads as a 500.
 - Every stage shares the `broods-worker-state` bucket, safe only because a sandbox id is unique to its reservation.
 - `limits.cpuMs` is the real guard for a busy builtin; Miniflare does not enforce it, so the CPU kill is never exercised locally.
+- A call with `workspace` mounts that Byeol disk at `workspace.path` for one command (`src/byeol-fs.ts`). The isolate never sees the token or the network for it: the host passes an RPC target (`DiskFiles` in `index.ts`) and makes every call. Only the in-memory disk outside the mount goes to R2.
+- just-bash reads any failed fs call as a missing file, so the runtime lists the mount's root before the command, and a bad token fails the call with a 500 and Byeol's message.
+- Other sandboxes write the same disk meanwhile, so never decide from a listing what a write may destroy: `rm` without `-r` is one Byeol delete that refuses a folder with entries, and a write to an existing file sends no mode.
+- `index.ts` imports `packages/convex/model/byeol.ts`, so its imports are in the deploy's source list too.

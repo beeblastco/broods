@@ -31,9 +31,8 @@ export interface MessagesRequest {
 
 const realFetch = globalThis.fetch;
 
-// A workspace on a reserved sandbox (`crash`'s readers) reads its memory file at turn start:
-// this S3 has none, so such a turn runs with no AWS. Only as the stack's preload: an importer
-// would keep the listener open.
+// Core's S3 reads (skills, attachments) find nothing here, so a perf turn runs with no AWS.
+// Only as the stack's preload: an importer would keep the listener open.
 if (TRACE_PATH) {
   const emptyS3 = Bun.serve({
     port: 0,

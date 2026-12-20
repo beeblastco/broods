@@ -42,7 +42,9 @@ private def headerValue (request : Json) (name : String) : Json :=
     | none => Json.null
   | _ => Json.null
 
-/-- `createRoute`'s returned handler: health, readiness, the body read, then media, account and harness routes. -/
+/-- `createRoute`'s returned handler: health, readiness, Byeol files, git, sandbox files,
+sandbox processes, sandbox ports, mount tokens, workspace exec, workspace files, the body read,
+then media, account and harness routes. -/
 def createRouteReturn (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let method := field (field request "$request") "method"
@@ -60,12 +62,51 @@ def createRouteReturn (call : Json) : Prog Json := do
     let ready ← Prog.effect "readinessResponse" [checks]
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [ready, id]
+  if (← Prog.effect "handlers.routesToByeolFiles" [toJson path]) == toJson true then
+    let response ← match ← Prog.attempt "handlers .handleByeolFilesRequest" [request] with
+      | .ok response => pure response
+      | .threw error _ => do
+        let _ ← Prog.effect "toErrorMessage" [error]
+        Prog.effect "errorResponse" [toJson 502, toJson "Byeol file call failed"]
+      | .pending => Prog.unsupported "a Byeol file call that never settled"
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToGit" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleGitRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToSandboxFiles" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleSandboxFilesRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToSandboxProcesses" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleSandboxProcessRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToSandboxPorts" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleSandboxPortRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToMountTokens" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleMountTokensRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToWorkspaceExec" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleWorkspaceExecRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
+  if (← Prog.effect "handlers.routesToWorkspaceFiles" [toJson path]) == toJson true then
+    let response ← Prog.effect "handlers.handleWorkspaceFilesRequest" [request]
+    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
+    return ← Prog.effect "withRequestId" [response, id]
   let requestId ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
   let body ← Prog.effect "readBody" [request]
   if field body "refused" != Twin.undefinedJson then
     let refusal ← if field body "refused" == toJson 503 then
         Prog.effect "errorResponse" [toJson 503, toJson "Core is busy", Json.mkObj [],
           Twin.moduleValue call "BUSY_RETRY_HEADERS"]
+      else if field body "refused" == toJson 413 then
+        Prog.effect "errorResponse" [toJson 413, toJson "Request body is too large"]
       else
         Prog.effect "errorResponse" [toJson 408, toJson "Request body took too long",
           Json.mkObj [("code", toJson "request_timeout")]]

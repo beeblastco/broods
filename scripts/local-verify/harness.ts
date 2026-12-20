@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 
 import type { BroodsAccountClient } from "../../packages/broods/src/account.ts";
 import { runMachineDaemon } from "../../packages/broods/src/cli/machine.ts";
@@ -78,7 +79,22 @@ export interface SubagentStartedLog {
 export interface VerifyContext {
   account: BroodsAccountClient;
   accountSecret: string;
+  /** The stack's Byeol server, which holds every workspace. */
+  byeol: {
+    adminSecret: string;
+    bin: string;
+    mountAddress: string;
+    tokenSecret: string;
+    url: string;
+  };
   client: BroodsClient;
+  /** The stack's MinIO: own buckets, and `legacyBucket` that the cutover import reads. */
+  s3: {
+    endpoint: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    legacyBucket: string;
+  };
   configPlaneUrl: string;
   convex: (args: readonly string[]) => { ok: boolean; output: string };
   /** `convex` without blocking, for a case that serves a fake the backend calls. */
@@ -132,19 +148,25 @@ export async function connectMachine(
     envVars?: Record<string, string>;
     /** A `.mcp.json` whose stdio servers the daemon serves. */
     mcpFile?: string;
+    /** A machine sandbox that already exists under `name`; one is made when left out. */
+    sandboxId?: string;
     timeout?: number;
   },
 ): Promise<MachineConnection> {
-  const { sandboxId } = await context.account.createSandbox({
-    name: options.name,
-    config: {
-      provider: "machine",
-      permissionMode: "bypass",
-      network: { mode: "allow-all" },
-      ...(options.envVars ? { envVars: options.envVars } : {}),
-      ...(options.timeout ? { timeout: options.timeout } : {}),
-    },
-  });
+  const sandboxId =
+    options.sandboxId ??
+    (
+      await context.account.createSandbox({
+        name: options.name,
+        config: {
+          provider: "machine",
+          permissionMode: "bypass",
+          network: { mode: "allow-all" },
+          ...(options.envVars ? { envVars: options.envVars } : {}),
+          ...(options.timeout ? { timeout: options.timeout } : {}),
+        },
+      })
+    ).sandboxId;
   let output = "";
   const controller = new AbortController();
   const daemon = runMachineDaemon({
@@ -465,4 +487,35 @@ export function startedChildLog(
       record.parentEventId.endsWith(`:${eventKey}`) &&
       matches(record),
   );
+}
+
+// Waits for the mount's daemon to exit before deleting its folder and files, so a late cache
+// write does not leave them behind. Never deletes under a live mount.
+/** FUSE and other mounts under `root`, as `mount` lists them. */
+export function mountsUnder(root: string): string[] {
+  return spawnSync("mount", [], { encoding: "utf8" })
+    .stdout.split("\n")
+    .map((line) => line.split(" on ")[1]?.split(" type ")[0] ?? "")
+    .filter((mount) => mount.startsWith(`${root}/`));
+}
+
+export function unmountWorkspace(mountPath: string): void {
+  spawnSync("fusermount3", ["-u", mountPath]);
+  spawnSync("sh", [
+    "-c",
+    'p=$(cat "$1.pid" 2>/dev/null); n=0; while [ -n "$p" ] && kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done',
+    "sh",
+    mountPath,
+  ]);
+  if (spawnSync("mountpoint", ["-q", mountPath]).status === 0) return;
+  for (const suffix of [
+    "",
+    ".lock",
+    ".log",
+    ".pid",
+    ".cache",
+    ".token",
+    ".token-at",
+  ])
+    rmSync(`${mountPath}${suffix}`, { recursive: true, force: true });
 }

@@ -224,11 +224,14 @@ export const listWorkspaces = internalQuery({
       )
       .paginate(args.paginationOpts);
 
+    // An own bucket's files are the customer's to pay for.
     return {
-      page: result.page.map((workspace) => ({
-        workspaceId: workspace._id,
-        ...(workspace.projectId ? { projectId: workspace.projectId } : {}),
-      })),
+      page: result.page
+        .filter((workspace) => !workspace.config?.storage?.bucket)
+        .map((workspace) => ({
+          workspaceId: workspace._id,
+          ...(workspace.projectId ? { projectId: workspace.projectId } : {}),
+        })),
       isDone: result.isDone,
       continueCursor: result.continueCursor,
     };

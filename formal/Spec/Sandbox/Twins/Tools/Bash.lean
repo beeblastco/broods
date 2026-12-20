@@ -47,17 +47,6 @@ def reservedNote (context : Json) : String :=
   if borrowed.isEmpty then ""
   else s!"\n- {names borrowed} run on a reserved (persistent) sandbox: packages installed under $HOME (e.g. a uv/venv or npm prefix) survive across calls until the reservation ends. It is an execution layer you borrow, so writes outside the workspace directory are still rejected — keep results in the workspace."
 
-/-- `S3_MOUNT_SANDBOX_PROVIDERS`, convex/model/sandboxProviders.ts:39. -/
-private def s3MountProviders : List String := ["daytona", "lambda", "sandbox", "vercel"]
-
-def s3MountNote (context : Json) : String :=
-  let mounted := (contextWorkspaces context).any fun workspace =>
-    match fieldAt workspace ["sandbox", "provider"] with
-    | .str provider => s3MountProviders.contains provider
-    | _ => false
-  if !mounted then ""
-  else "\n- The workspace is an S3 mount with no rename or append: `sed -i`, `mv` and `>>` on its files fail. Use edit/write, or work in /tmp and `cp` back."
-
 /-- `choice === context.sandboxes?.[0]`: only the unsliced list can hold the first entry. -/
 private def choicesWithDefault (context : Json) : List (Json × Bool) :=
   let standalone := hasStandaloneSandbox context
@@ -128,7 +117,7 @@ def description (context : Json) : R String := do
       else
         "The sandbox is stateless: each call runs in a fresh container with no persistent storage. Files do NOT persist across calls, and shell state (working directory, environment variables, background processes) resets every call — keep the whole task in a single command, chaining steps with && or ;."
     return s!"Executes a bash command in {kind} Linux sandbox (bash, python3, and node on PATH).\n\nUsage notes:\n- {runtimeDescription sandbox}\n- Use proper quoting for paths or arguments containing spaces (e.g. cd \"path with spaces\").\n- Run programs directly, e.g. `python3 script.py` or `node app.js`. stdout and stderr are returned together, followed by `[exit code N]` when the command fails; very large output is truncated.{timeout}\n- {state}{sandboxesNote context}"
-  return s!"Executes a bash command on the attached workspace in a Linux sandbox (bash, python3, and node on PATH).\n\nUsage notes:\n- The selected workspace's sandbox may restrict runtimes; commands using disallowed runtimes are rejected before execution.\n- Use proper quoting for paths or arguments containing spaces (e.g. cd \"path with spaces\").\n- IMPORTANT: prefer the dedicated `read`, `write`, `edit`, `glob`, and `grep` tools over their bash equivalents (cat/sed/find/grep) — they are faster, safer, and return structured results.\n- Run programs directly, e.g. `python3 script.py` or `node app.js`. stdout and stderr are returned together, followed by `[exit code N]` when the command fails; very large output is truncated.{timeout}\n- Each command starts in the current workspace directory; use relative paths.{s3MountNote context}\n- DURABILITY: the workspace directory is the only storage that outlives the sandbox. Anything the task should keep — results, generated code, reports — must be written to a workspace-relative path.{writeGuardNote context}\n- Reading outside the workspace is fine: the sandbox is a whole Linux machine, so inspecting system files, installed packages, or /proc needs no special handling.\n- Files you write to the workspace persist across calls, but shell state does not: the working directory, environment variables, and background processes reset every call — chain dependent steps with && in a single command.{reservedNote context}{ownSandboxNote context}{sandboxesNote context}{backgroundNote context}"
+  return s!"Executes a bash command on the attached workspace in a Linux sandbox (bash, python3, and node on PATH).\n\nUsage notes:\n- The selected workspace's sandbox may restrict runtimes; commands using disallowed runtimes are rejected before execution.\n- Use proper quoting for paths or arguments containing spaces (e.g. cd \"path with spaces\").\n- IMPORTANT: prefer the dedicated `read`, `write`, `edit`, `glob`, and `grep` tools over their bash equivalents (cat/sed/find/grep) — they are faster, safer, and return structured results.\n- Run programs directly, e.g. `python3 script.py` or `node app.js`. stdout and stderr are returned together, followed by `[exit code N]` when the command fails; very large output is truncated.{timeout}\n- Each command starts in the current workspace directory; use relative paths.\n- DURABILITY: the workspace directory is the only storage that outlives the sandbox. Anything the task should keep — results, generated code, reports — must be written to a workspace-relative path.{writeGuardNote context}\n- Reading outside the workspace is fine: the sandbox is a whole Linux machine, so inspecting system files, installed packages, or /proc needs no special handling.\n- Files you write to the workspace persist across calls, but shell state does not: the working directory, environment variables, and background processes reset every call — chain dependent steps with && in a single command.{reservedNote context}{ownSandboxNote context}{sandboxesNote context}{backgroundNote context}"
 
 private def describedProp (kind description : String) : Json :=
   Json.mkObj [("type", Json.str kind), ("description", Json.str description)]
@@ -172,7 +161,6 @@ def bashTwins : List Spec.Twin := [
     | _ => noModel "command is not a string"),
   tool file "reservedNote" fun a => pure (Json.str (reservedNote (arg a 0))),
   tool file "reservedStandaloneNote" fun a => pure (Json.str (reservedStandaloneNote (arg a 0))),
-  tool file "s3MountNote" fun a => pure (Json.str (s3MountNote (arg a 0))),
   tool file "sandboxesNote" fun a => pure (Json.str (sandboxesNote (arg a 0))),
   tool file "sandboxParamSchema" fun a => pure (sandboxParamSchema (arg a 0)),
   tool file "timeoutNote" fun a => do return Json.str (← timeoutNote (arg a 0)),

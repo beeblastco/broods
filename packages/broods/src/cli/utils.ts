@@ -34,6 +34,7 @@ const VALUE_OPTIONS = new Set([
   "--agent",
   "--agents",
   "--base-url",
+  "--byeol",
   "--cwd",
   "--dashboard-url",
   "--description",

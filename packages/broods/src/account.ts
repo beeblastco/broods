@@ -38,12 +38,15 @@ import type {
   ConnectionStartResult,
   ConnectionType,
 } from "../../convex/model/connections.ts";
+import type { ByeolDiskSummary } from "../../convex/model/byeol.ts";
 
 export { BroodsApiError };
 
 // Copy of `DEFAULT_CORE_BASE_URL`: importing client.ts would pull in Node-only code.
 const DEFAULT_ACCOUNT_BASE_URL = "https://gateway.broods.app";
 const ACCOUNT_ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+
+type FileBody = NonNullable<RequestInit["body"]>;
 
 /** Objects merge key by key, `null` deletes a key, arrays and scalars replace. */
 export type ConfigPatch<T> = T extends readonly unknown[]
@@ -115,6 +118,20 @@ export interface AccountWorkspace {
   config: WorkspaceConfig;
   createdAt: string;
   updatedAt: string;
+  /** Set on a workspace in the trash. */
+  deletedAt?: string;
+  /** On `getWorkspace` only: the disk now, or null before anything wrote it. */
+  status?: WorkspaceStatus | null;
+}
+
+export type WorkspaceStatus = ByeolDiskSummary;
+
+export interface WorkspaceFileEntry {
+  path: string;
+  name: string;
+  isFolder: boolean;
+  sizeBytes?: number;
+  updatedAt?: string;
 }
 
 export interface WorkspaceDownloadLink {
@@ -123,12 +140,74 @@ export interface WorkspaceDownloadLink {
   expiresInSeconds: number;
 }
 
-export interface WorkspaceFileEntry {
+export interface WorkspaceFilesPage {
+  files: WorkspaceFileEntry[];
+  /** Pass back as `cursor` for the next page; unset on the last one. */
+  nextCursor?: string;
+}
+
+/** A file's size and version; send `etag` as `ifMatch` to write only over that version. */
+export interface WorkspaceFileStat {
+  size: number;
+  etag: string | null;
+}
+
+export interface WorkspaceDeleteResult {
   path: string;
+  deleted: boolean;
+  error?: string;
+}
+
+export interface WorkspaceMountToken {
+  tokenId: string;
   name: string;
-  isFolder: boolean;
-  sizeBytes?: number;
-  updatedAt?: string;
+  readOnly: boolean;
+  status: "active" | "expired" | "revoked";
+  expiresAt: number;
+  createdAt: number;
+  revokedAt?: number;
+}
+
+/** The token is shown once; `server` and `tls` are what `byeol mount` dials. */
+export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
+  token: string;
+  server: string;
+  tls: boolean;
+}
+
+export interface WorkspaceCheckpoint {
+  name: string;
+  createdAt: string;
+}
+
+export interface WorkspaceCheckpoints {
+  /** Newest first. */
+  checkpoints: WorkspaceCheckpoint[];
+  /** Sandbox mounts writing the workspace now. A restore waits until there are none. */
+  writers: number;
+}
+
+export interface WorkspaceChange {
+  path: string;
+  change: "added" | "changed" | "removed";
+  kind: "file" | "dir" | "symlink";
+}
+
+export interface WorkspaceChanges {
+  changes: WorkspaceChange[];
+  /** True when the list stopped at 100,000 paths. */
+  truncated: boolean;
+}
+
+export interface WorkspaceFork {
+  workspace: AccountWorkspace;
+  forkedFrom: { workspaceId: string; checkpoint: string };
+}
+
+export interface WorkspaceRestore {
+  restored: string;
+  /** The checkpoint of live taken just before the restore, so it can be undone. */
+  savedAs: string;
 }
 
 /** A computer registered with its own key, which opens only the machine socket. */
@@ -1139,6 +1218,16 @@ export class BroodsAccountClient {
     return result?.workspaces ?? [];
   }
 
+  /** Workspaces in the trash, which `undeleteWorkspace` brings back within 7 days. */
+  async listDeletedWorkspaces(): Promise<AccountWorkspace[]> {
+    const result = await this.request<{ workspaces: AccountWorkspace[] }>(
+      "GET",
+      "/v1/workspaces?deleted=1",
+    );
+
+    return result?.workspaces ?? [];
+  }
+
   async createWorkspace(input: {
     name: string;
     description?: string;
@@ -1182,13 +1271,48 @@ export class BroodsAccountClient {
     );
   }
 
-  async deleteWorkspace(workspaceId: string): Promise<boolean> {
+  /**
+   * Moves a workspace to the trash, where `undeleteWorkspace` brings it back with its files for
+   * 7 days. `purge` deletes it and its files now, one already in the trash too.
+   */
+  async deleteWorkspace(
+    workspaceId: string,
+    options: { purge?: boolean } = {},
+  ): Promise<boolean> {
     const result = await this.request<{ deleted: boolean }>(
       "DELETE",
-      `/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}${options.purge ? "?purge=1" : ""}`,
     );
 
     return result?.deleted ?? false;
+  }
+
+  /**
+   * Lists an own-bucket workspace's bucket now, instead of at its next 5-minute listing, and
+   * answers it with its disk status. 409 for a managed workspace, which holds every change.
+   */
+  async relistWorkspace(workspaceId: string): Promise<AccountWorkspace> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/relist`;
+    const result = await this.request<AccountWorkspace>("POST", path);
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return result;
+  }
+
+  /** Brings a workspace back from the trash with its files; 409 when its name is taken. */
+  async undeleteWorkspace(workspaceId: string): Promise<AccountWorkspace> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/undelete`;
+    const result = await this.request<AccountWorkspace>("POST", path);
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        path,
+        404,
+        "Workspace is not in the trash",
+      );
+
+    return result;
   }
 
   async listWorkspaceFiles(workspaceId: string): Promise<WorkspaceFileEntry[]> {
@@ -1198,6 +1322,135 @@ export class BroodsAccountClient {
     );
 
     return result?.files ?? [];
+  }
+
+  /**
+   * One page of files under `prefix`, sorted by path. `delimiter: "/"` lists one level, with its
+   * folders as entries. At most 1000 a page.
+   */
+  async listWorkspaceFilesPage(
+    workspaceId: string,
+    options: {
+      prefix?: string;
+      delimiter?: "/";
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ): Promise<WorkspaceFilesPage> {
+    const query = new URLSearchParams({
+      limit: String(options.limit ?? 1000),
+      ...(options.prefix ? { prefix: options.prefix } : {}),
+      ...(options.delimiter ? { delimiter: options.delimiter } : {}),
+      ...(options.cursor ? { cursor: options.cursor } : {}),
+    });
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/files?${query.toString()}`;
+    const result = await this.request<WorkspaceFilesPage>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Workspace not found");
+
+    return result;
+  }
+
+  /** The file's bytes as a stream, or one byte range of them (206). Null when missing. */
+  async readWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    options: { range?: { start: number; end?: number } } = {},
+  ): Promise<Response | null> {
+    const range = options.range;
+    const response = await this.send(
+      "GET",
+      workspaceFilePath(workspaceId, path),
+      range ? { Range: `bytes=${range.start}-${range.end ?? ""}` } : {},
+    );
+
+    return await rawFileResponse("GET", path, response);
+  }
+
+  async statWorkspaceFile(
+    workspaceId: string,
+    path: string,
+  ): Promise<WorkspaceFileStat | null> {
+    const response = await rawFileResponse(
+      "HEAD",
+      path,
+      await this.send("HEAD", workspaceFilePath(workspaceId, path)),
+    );
+
+    return response
+      ? {
+          size: Number(response.headers.get("content-length")),
+          etag: response.headers.get("etag"),
+        }
+      : null;
+  }
+
+  /**
+   * Writes the whole file, up to 64 MiB a call, streamed through. `mode`, `uid` and `gid` set its
+   * owner and permission bits as a mount sees them; `ifMatch` refuses the write if it changed.
+   */
+  async writeWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    body: FileBody,
+    options: {
+      mode?: number;
+      uid?: number;
+      gid?: number;
+      ifMatch?: string;
+    } = {},
+  ): Promise<void> {
+    const query = new URLSearchParams();
+    for (const field of ["mode", "uid", "gid"] as const) {
+      const value = options[field];
+      if (value !== undefined) query.set(field, String(value));
+    }
+    const response = await this.send(
+      "PUT",
+      workspaceFilePath(workspaceId, path, query),
+      options.ifMatch ? { "If-Match": options.ifMatch } : {},
+      body,
+    );
+
+    await fileWrite("PUT", path, response);
+  }
+
+  /** Appends at the end, creating the file; concurrent appends never overwrite each other. */
+  async appendWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    body: FileBody,
+  ): Promise<void> {
+    const response = await this.send(
+      "POST",
+      workspaceFilePath(workspaceId, path),
+      {},
+      body,
+    );
+
+    await fileWrite("POST", path, response);
+  }
+
+  /** Up to 2000 paths; a missing or invalid path is its own row, never the call's error. */
+  async deleteWorkspaceFiles(
+    workspaceId: string,
+    paths: string[],
+  ): Promise<WorkspaceDeleteResult[]> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/files`;
+    const result = await this.request<{ results: WorkspaceDeleteResult[] }>(
+      "DELETE",
+      path,
+      { paths: paths },
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "DELETE",
+        path,
+        404,
+        "Workspace not found",
+      );
+
+    return result.results;
   }
 
   async getWorkspaceFileUrl(
@@ -1214,13 +1467,57 @@ export class BroodsAccountClient {
   }
 
   /**
-   * A link to one file, up to 20 MiB, that anyone holding it can download until it expires
-   * (default a day, at most 30). Null when the workspace or file does not exist.
+   * A token that mounts the workspace from any machine with `byeol mount`, read-write or
+   * read-only, for up to 24 hours (the default). Off unless the deployment opens its mount
+   * address to outside clients.
+   */
+  async createWorkspaceMountToken(
+    workspaceId: string,
+    options: { name?: string; readOnly?: boolean; ttlSeconds?: number } = {},
+  ): Promise<CreatedWorkspaceMountToken> {
+    const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens`;
+    const created = await this.request<CreatedWorkspaceMountToken>(
+      "POST",
+      path,
+      options,
+    );
+    if (!created)
+      throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return created;
+  }
+
+  async listWorkspaceMountTokens(
+    workspaceId: string,
+  ): Promise<WorkspaceMountToken[]> {
+    const result = await this.request<{ tokens: WorkspaceMountToken[] }>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens`,
+    );
+
+    return result?.tokens ?? [];
+  }
+
+  /** Ends the token's mounts within seconds and refuses it from then on. Null when unknown. */
+  async revokeWorkspaceMountToken(
+    workspaceId: string,
+    tokenId: string,
+  ): Promise<WorkspaceMountToken | null> {
+    return await this.request<WorkspaceMountToken>(
+      "DELETE",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/mount-tokens/${encodeURIComponent(tokenId)}`,
+    );
+  }
+
+  /**
+   * A link to one file that anyone holding it can download, Range included, until it expires
+   * (default a day, at most 30). `inline` shows it in the browser, sandboxed. Null when the
+   * workspace or file does not exist.
    */
   async createWorkspaceDownloadLink(
     workspaceId: string,
     path: string,
-    options: { expiresInSeconds?: number } = {},
+    options: { expiresInSeconds?: number; inline?: boolean } = {},
   ): Promise<WorkspaceDownloadLink | null> {
     const result = await this.request<{
       downloadPath: string;
@@ -1235,6 +1532,31 @@ export class BroodsAccountClient {
     return result
       ? {
           url: `${this.baseUrl}${result.downloadPath}`,
+          path: result.path,
+          expiresInSeconds: result.expiresInSeconds,
+        }
+      : null;
+  }
+
+  /** A link anyone holding it can PUT one file's bytes to, up to 64 MiB, until it expires. */
+  async createWorkspaceUploadLink(
+    workspaceId: string,
+    path: string,
+    options: { expiresInSeconds?: number } = {},
+  ): Promise<WorkspaceDownloadLink | null> {
+    const result = await this.request<{
+      uploadPath: string;
+      path: string;
+      expiresInSeconds: number;
+    }>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/upload-links`,
+      { path: path, ...options },
+    );
+
+    return result
+      ? {
+          url: `${this.baseUrl}${result.uploadPath}`,
           path: result.path,
           expiresInSeconds: result.expiresInSeconds,
         }
@@ -1289,6 +1611,106 @@ export class BroodsAccountClient {
     );
 
     return result?.deleted ?? 0;
+  }
+
+  async listWorkspaceCheckpoints(
+    workspaceId: string,
+  ): Promise<WorkspaceCheckpoints> {
+    const path = checkpointsPath(workspaceId);
+    const result = await this.request<WorkspaceCheckpoints>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Workspace not found");
+
+    return result;
+  }
+
+  /** Without a name the checkpoint is called `checkpoint-<UTC time>`. */
+  async createWorkspaceCheckpoint(
+    workspaceId: string,
+    name?: string,
+  ): Promise<WorkspaceCheckpoint> {
+    const path = checkpointsPath(workspaceId);
+    const result = await this.request<{ checkpoint: WorkspaceCheckpoint }>(
+      "POST",
+      path,
+      name === undefined ? {} : { name: name },
+    );
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Workspace not found");
+
+    return result.checkpoint;
+  }
+
+  async deleteWorkspaceCheckpoint(
+    workspaceId: string,
+    name: string,
+  ): Promise<boolean> {
+    const result = await this.request<{ deleted: boolean }>(
+      "DELETE",
+      checkpointsPath(workspaceId, name),
+    );
+
+    return result?.deleted ?? false;
+  }
+
+  /**
+   * Forks a workspace from one of its checkpoints into a new workspace with the same config,
+   * whose files start as the checkpoint holds them and then change on their own.
+   */
+  async forkWorkspaceCheckpoint(
+    workspaceId: string,
+    checkpoint: string,
+    options: { name?: string } = {},
+  ): Promise<WorkspaceFork> {
+    const path = checkpointsPath(workspaceId, checkpoint, "fork");
+    const result = await this.request<WorkspaceFork>(
+      "POST",
+      path,
+      options.name ? { name: options.name } : {},
+    );
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        path,
+        404,
+        "Checkpoint not found",
+      );
+
+    return result;
+  }
+
+  /** Checkpoints live first, then puts the workspace back as `name` holds it. */
+  async restoreWorkspaceCheckpoint(
+    workspaceId: string,
+    name: string,
+  ): Promise<WorkspaceRestore> {
+    const path = checkpointsPath(workspaceId, name, "restore");
+    const result = await this.request<WorkspaceRestore>("POST", path);
+    if (!result)
+      throw new BroodsAccountApiError(
+        "POST",
+        path,
+        404,
+        "Checkpoint not found",
+      );
+
+    return result;
+  }
+
+  /** Paths changed since checkpoint `name`, up to live or to checkpoint `options.to`. */
+  async listWorkspaceChanges(
+    workspaceId: string,
+    name: string,
+    options: { to?: string } = {},
+  ): Promise<WorkspaceChanges> {
+    const query =
+      options.to === undefined ? "" : `?to=${encodeURIComponent(options.to)}`;
+    const path = `${checkpointsPath(workspaceId, name, "changes")}${query}`;
+    const result = await this.request<WorkspaceChanges>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Checkpoint not found");
+
+    return result;
   }
 
   async listSandboxes(): Promise<AccountSandbox[]> {
@@ -1856,14 +2278,12 @@ export class BroodsAccountClient {
     path: string,
     body?: unknown,
   ): Promise<T | null> {
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: method,
-      headers: {
-        Authorization: `Bearer ${this.bearerToken}`,
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+    const response = await this.send(
+      method,
+      path,
+      body !== undefined ? { "Content-Type": "application/json" } : {},
+      body !== undefined ? JSON.stringify(body) : undefined,
+    );
     if (response.status === 404) return null;
     if (!response.ok) {
       throw new BroodsAccountApiError(
@@ -1876,6 +2296,21 @@ export class BroodsAccountClient {
 
     return (await response.json()) as T;
   }
+
+  private async send(
+    method: string,
+    path: string,
+    headers: Record<string, string> = {},
+    body?: FileBody,
+  ): Promise<Response> {
+    return await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: method,
+      headers: { Authorization: `Bearer ${this.bearerToken}`, ...headers },
+      ...(body !== undefined ? { body: body } : {}),
+      // A streamed body must say so to Node's fetch.
+      ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+    });
+  }
 }
 
 // Lazy: the socket client reaches Node-only config, and this entry also loads on edge runtimes.
@@ -1883,6 +2318,17 @@ async function observabilityClient(): Promise<
   typeof import("./observability-client.ts")
 > {
   return await import("./observability-client.ts");
+}
+
+function checkpointsPath(
+  workspaceId: string,
+  name?: string,
+  leaf?: "changes" | "fork" | "restore",
+): string {
+  const base = `/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints`;
+  if (name === undefined) return base;
+
+  return `${base}/${encodeURIComponent(name)}${leaf ? `/${leaf}` : ""}`;
 }
 
 function envVar(name: string): string | undefined {
@@ -1905,4 +2351,50 @@ function stageScopeQuery(scope: StageScope): string {
   });
 
   return `?${query.toString()}`;
+}
+
+async function fileWrite(
+  method: string,
+  path: string,
+  response: Response,
+): Promise<void> {
+  if (!response.ok)
+    throw new BroodsAccountApiError(
+      method,
+      path,
+      response.status,
+      await response.text(),
+    );
+  await response.body?.cancel();
+}
+
+async function rawFileResponse(
+  method: string,
+  path: string,
+  response: Response,
+): Promise<Response | null> {
+  if (response.status === 404) {
+    await response.body?.cancel();
+
+    return null;
+  }
+  if (!response.ok)
+    throw new BroodsAccountApiError(
+      method,
+      path,
+      response.status,
+      await response.text(),
+    );
+
+  return response;
+}
+
+function workspaceFilePath(
+  workspaceId: string,
+  path: string,
+  query = new URLSearchParams(),
+): string {
+  query.set("path", path);
+
+  return `/v1/workspaces/${encodeURIComponent(workspaceId)}/file?${query.toString()}`;
 }

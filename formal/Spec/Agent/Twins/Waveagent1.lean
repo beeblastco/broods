@@ -37,7 +37,7 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   if configured.any (fun p => Twin.arg p 0 == toJson name) then return approval
   let workspace := match field input "workspace" with | .str s => toJson s | _ => Twin.undefinedJson
   let target ← Prog.effect "bashSandboxTarget" [field input "sandbox"]
-  if name == "bash" then
+  if name == "bash" || name == "git_remote" then
     if !undef (field input "sandbox") && undef target then return approval
     let needed ← Prog.effect "bashNeedsApproval"
       [obj [("workspaces", field opts "workspaces"), ("sandboxes", field opts "sandboxes")],
@@ -579,6 +579,8 @@ private def extraTwins : List Twin :=
      if value == toJson (0 : Nat) then toJson (9007199254740991 : Nat) else if undef value then Json.null else value),
    plain "apps/core/src/shared/domain/workspace-config.ts#workspaceGuidanceEnabled" (fun args =>
      toJson (field (field (field (Twin.arg args 0) "harness") "workspace") "enabled" != toJson false)),
+   plain "apps/core/src/shared/domain/workspace-config.ts#workspaceSearchTool" (fun args =>
+     toJson (!undef (field (Twin.arg args 0) "search"))),
    plain "apps/core/src/shared/domain/workspace-config.ts#workspaceMemoryHarnessEnabled" (fun args =>
      toJson (field (field (Twin.arg args 0) "storage") "provider" != toJson "disk" &&
        field (field (field (Twin.arg args 0) "harness") "memory") "enabled" != toJson false)),
@@ -1335,16 +1337,6 @@ private def deleteStaleFrom (bucket access : Json) (prefixText : String) (keep :
           | .threw error _ => Prog.fail error
           | _ => pure ()
 
-private def deleteStaleStagedSkillFiles (call : Json) : Prog Json := do
-  let target := Twin.callArg call 0
-  let bucket := field target "bucket"
-  let access := field target "access"
-  let prefixText := str (Twin.callArg call 1)
-  let keep := arr (field (Twin.callArg call 2) "$set")
-  let objects ← Prog.effect "listS3Prefix" [bucket, toJson prefixText, access]
-  deleteStaleFrom bucket access prefixText keep ((arr objects).filter fun o => !(str (field o "key")).endsWith "/")
-  pure Twin.undefinedJson
-
 /-- Whether `a` sorts before `b`: the sort's comparator, which only its sign matters to. -/
 private def bundleLess (a b : Json) : Prog Bool := do
   let order ← Prog.effect "compareSkillBundlePath" [field a "path", field b "path"]
@@ -1561,7 +1553,6 @@ private def batch2Twins : List Twin :=
    Twin.traced "apps/core/src/harness/policy.ts#loadPolicyDocuments" loadPolicyDocuments,
    Twin.traced (session ++ "Session.assertCurrentOwner") assertCurrentOwner,
    Twin.traced (session ++ "Session.appendConversationEvents") appendConversationEvents,
-   Twin.traced "apps/core/src/harness/skills.ts#deleteStaleStagedSkillFiles" deleteStaleStagedSkillFiles,
    Twin.traced "apps/core/src/harness/skills.ts#listSkillSourceFiles" listSkillSourceFiles,
    Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#parkAiSdkHarnessSession" parkAiSdkHarnessSession,
    Twin.traced (provider ++ "withToolImagesMoved") withToolImagesMoved,

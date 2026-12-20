@@ -744,6 +744,8 @@ export const workspaceConfigsFields = {
   r2AccessKeyEnv: v.optional(v.string()),
   r2SecretAccessKeyEnv: v.optional(v.string()),
   managedBy: managedByValidator,
+  // Set while the workspace is in the trash: its disks are in Byeol's and it reads as gone.
+  deletedAt: v.optional(v.number()),
   createdAt: v.number(),
   updatedAt: v.number(),
 };
@@ -984,9 +986,24 @@ export const workspaceDownloadTokensFields = {
   workspaceId: v.id("workspaceConfigs"),
   path: v.string(),
   filename: v.string(),
+  // Unset is a download served as an attachment; an upload token never reads.
+  kind: v.optional(v.union(v.literal("inline"), v.literal("upload"))),
   tokenHash: v.string(),
   expiresAt: v.number(),
   createdAt: v.number(),
+};
+
+// A token to mount a workspace from outside Broods. Only its session (`sub`) is kept, never the
+// token: revoking ends that session's mounts on Byeol.
+export const workspaceMountTokensFields = {
+  accountId: v.id("accounts"),
+  workspaceId: v.id("workspaceConfigs"),
+  name: v.string(),
+  sub: v.string(),
+  readOnly: v.boolean(),
+  expiresAt: v.number(),
+  createdAt: v.number(),
+  revokedAt: v.optional(v.number()),
 };
 
 export const runtimeConversationEventsFields = {
@@ -1810,6 +1827,10 @@ export default defineSchema({
     .index("by_tokenHash", ["tokenHash"])
     .index("by_accountId", ["accountId"])
     .index("by_expiresAt", ["expiresAt"]),
+  workspaceMountTokens: defineTable(workspaceMountTokensFields).index(
+    "by_accountId_and_workspaceId",
+    ["accountId", "workspaceId"],
+  ),
   uploadGrants: defineTable(uploadGrantsFields)
     .index("by_accountId_and_expiresAt", ["accountId", "expiresAt"])
     .index("by_expiresAt", ["expiresAt"]),

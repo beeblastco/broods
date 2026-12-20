@@ -25,6 +25,7 @@ import {
   MAX_WORKSPACE_FILE_BYTES,
   normalizeWorkspaceConfig,
 } from "../model/workspaceRules";
+import { workspaceDownloadTokensFields } from "../schema";
 
 export const DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS = 24 * 60 * 60;
 // Redeeming re-checks expiresAt; this per-mint sweep only keeps the table from growing.
@@ -36,6 +37,7 @@ const resolvedToken = v.object({
   workspaceId: v.id("workspaceConfigs"),
   path: v.string(),
   filename: v.string(),
+  kind: workspaceDownloadTokensFields.kind,
   expiresAt: v.number(),
 });
 
@@ -55,20 +57,30 @@ const workspaceFileDoc = v.object({
   updatedAt: v.number(),
 });
 
-// Lets file ops reach the bucket the sandbox actually mounts, not always the managed one.
+// An own bucket's disk needs that bucket's keys before any file op.
 export const workspaceStorageValidator = v.object({
-  provider: v.union(v.literal("s3"), v.literal("disk")),
+  provider: v.union(v.literal("s3"), v.literal("gcs"), v.literal("azure")),
   bucket: v.optional(v.string()),
+  account: v.optional(v.string()),
   region: v.optional(v.string()),
   endpoint: v.optional(v.string()),
   prefix: v.optional(v.string()),
   auth: v.optional(
     v.union(
       v.object({ type: v.literal("managed") }),
+      v.object({ type: v.literal("anonymous") }),
       v.object({
-        type: v.literal("r2"),
+        type: v.union(v.literal("r2"), v.literal("keys")),
         accessKeyId: v.string(),
         secretAccessKey: v.string(),
+      }),
+      v.object({ type: v.literal("gcs"), serviceAccountKey: v.string() }),
+      v.object({ type: v.literal("azure"), accountKey: v.string() }),
+      v.object({
+        type: v.literal("azure"),
+        tenantId: v.string(),
+        clientId: v.string(),
+        clientSecret: v.string(),
       }),
       v.object({
         type: v.literal("assumeRole"),
@@ -155,6 +167,7 @@ export const createDownloadToken = internalMutation({
     workspaceId: v.id("workspaceConfigs"),
     path: v.string(),
     filename: v.string(),
+    kind: workspaceDownloadTokensFields.kind,
     tokenHash: v.string(),
     expiresAt: v.number(),
     now: v.number(),
@@ -166,6 +179,7 @@ export const createDownloadToken = internalMutation({
       workspaceId: args.workspaceId,
       path: args.path,
       filename: args.filename,
+      ...(args.kind ? { kind: args.kind } : {}),
       tokenHash: args.tokenHash,
       expiresAt: args.expiresAt,
       createdAt: args.now,
@@ -409,6 +423,7 @@ export const resolveByHash = internalQuery({
       workspaceId: record.workspaceId,
       path: record.path,
       filename: record.filename,
+      ...(record.kind ? { kind: record.kind } : {}),
       expiresAt: record.expiresAt,
     };
   },
@@ -445,7 +460,12 @@ export const resolveRuntimeWorkspaceInternal = internalQuery({
     );
     if (!workspaceId) return null;
     const workspace = await ctx.db.get(workspaceId);
-    if (!workspace || workspace.projectId !== args.projectId) return null;
+    if (
+      !workspace ||
+      workspace.projectId !== args.projectId ||
+      workspace.deletedAt !== undefined
+    )
+      return null;
     // Only a change passes requiredRole, and a disabled account may not make one.
     if (args.requiredRole) await requireActiveAccount(ctx, workspace.accountId);
 

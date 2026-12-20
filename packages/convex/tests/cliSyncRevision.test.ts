@@ -234,7 +234,7 @@ describe("manifest revision", () => {
           config: {
             model: { provider: "custom", modelId: "Qwen3.6-27B" },
             agent: { system: "Triage requests." },
-            workspaces: [{ name: "repo", workspaceId: "repo" }],
+            workspaces: [{ name: "repo", workspaceId: "repo", sandbox: null }],
             sandboxes: ["runner"],
             policies: ["tools"],
           },

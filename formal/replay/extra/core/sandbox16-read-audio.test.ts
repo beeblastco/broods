@@ -44,7 +44,7 @@ describe("spokenContents", (): void => {
       spyOn(filesystemUtils, "workspaceMediaBytes").mockRejectedValue(
         new Error("missing"),
       ),
-      spyOn(filesystemUtils, "s3ReadNumbered").mockResolvedValue("1\tplain"),
+      spyOn(filesystemUtils, "diskReadNumbered").mockResolvedValue("1\tplain"),
     );
 
     expect(await readAudio()).toBe("1\tplain");
@@ -55,7 +55,7 @@ describe("spokenContents", (): void => {
       spyOn(filesystemUtils, "workspaceMediaBytes").mockResolvedValue(
         undefined as unknown as Uint8Array,
       ),
-      spyOn(filesystemUtils, "s3ReadNumbered").mockResolvedValue("1\tplain"),
+      spyOn(filesystemUtils, "diskReadNumbered").mockResolvedValue("1\tplain"),
     );
 
     expect(await readAudio()).toBe("1\tplain");

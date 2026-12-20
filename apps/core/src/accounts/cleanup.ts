@@ -1,21 +1,24 @@
-import { ClientError } from "@broods/convex/model/clientError";
 import {
-  resolveS3ReadTarget,
-  workspaceReadContext,
-} from "../harness/sandbox/s3-mount.ts";
+  destroyByeolWorkspace,
+  revokeByeolWorkspaces,
+} from "@broods/convex/model/byeol";
+import { ClientError } from "@broods/convex/model/clientError";
 import type { ReservedSandbox } from "../harness/sandbox/types.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";
-import type { WorkspaceStorageConfig } from "../shared/domain/workspace-config.ts";
 import { optionalEnv, requireEnv } from "../shared/env.ts";
 import { attachmentStorePrefix } from "../shared/media-ticket.ts";
 import { deleteS3Prefix } from "../shared/s3.ts";
 import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
 import { skillsBucketName } from "../shared/skills.ts";
+import { toErrorMessage } from "../shared/errors.ts";
+import { logWarn } from "../shared/log.ts";
 import { getStorage } from "../shared/storage.ts";
 import { workspaceNamespace } from "../shared/workspaces.ts";
 
 const ACCOUNT_RUNTIME_DELETE_MAX_BATCHES = 100;
+const REVOKE_ATTEMPTS = 3;
+const REVOKE_RETRY_MS = 500;
 
 export interface AccountCleanupSummary {
   conversationsDeleted: number;
@@ -90,6 +93,38 @@ export async function deleteAccountRuntimeData(
   };
 }
 
+// Best effort, after the disable: a mount token sits in a sandbox for up to 24 h; this ends it
+// and its live mount now. Never throws, so a Byeol outage cannot stop the account's delete.
+export async function revokeAccountWorkspaceTokens(
+  accountId: string,
+  before: number,
+): Promise<void> {
+  for (let attempt = 1; attempt <= REVOKE_ATTEMPTS; attempt++) {
+    try {
+      const workspaces = await getStorage().workspaceConfigs.list(accountId);
+      if (workspaces.length === 0) return;
+      await revokeByeolWorkspaces(
+        workspaces.map((workspace): string =>
+          workspaceNamespace(accountId, workspace.workspaceId),
+        ),
+        before,
+      );
+
+      return;
+    } catch (error) {
+      logWarn("Workspace token revoke failed", {
+        accountId: accountId,
+        attempt: attempt,
+        error: toErrorMessage(error),
+      });
+      if (attempt < REVOKE_ATTEMPTS)
+        await new Promise((resolve): void => {
+          setTimeout(resolve, REVOKE_RETRY_MS * attempt);
+        });
+    }
+  }
+}
+
 export async function deleteAccountSkills(accountId: string): Promise<number> {
   return deleteS3Prefix(skillsBucketName(), `${accountId}/`);
 }
@@ -131,32 +166,15 @@ async function deleteConvexRuntimeRows(
   );
 }
 
-async function deleteWorkspaceFilesystem(
-  accountId: string,
-  workspaceId: string,
-  storage: WorkspaceStorageConfig | undefined,
-): Promise<number> {
-  if (!storage?.bucket && !optionalEnv("FILESYSTEM_BUCKET_NAME")) return 0;
-  const target = await resolveS3ReadTarget(
-    workspaceReadContext(storage, workspaceNamespace(accountId, workspaceId)),
-  );
-
-  return deleteS3Prefix(target.bucket, target.prefix, target.access);
-}
-
 async function deleteWorkspaceFilesystems(
   accountId: string,
-  workspaces: Array<{
-    workspaceId: string;
-    config: { storage?: WorkspaceStorageConfig };
-  }>,
+  workspaces: Array<{ workspaceId: string }>,
 ): Promise<number> {
+  // Byeol forgets an own bucket's disk; its files stay the customer's, as on a workspace delete.
   let deleted = 0;
   for (const workspace of workspaces)
-    deleted += await deleteWorkspaceFilesystem(
-      accountId,
-      workspace.workspaceId,
-      workspace.config.storage,
+    deleted += await destroyByeolWorkspace(
+      workspaceNamespace(accountId, workspace.workspaceId),
     );
 
   return deleted;

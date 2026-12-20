@@ -1106,7 +1106,15 @@ export default $config({
             stage,
             region,
             "worker",
-            ["apps/cloudflare-sandbox/src/bearer.ts", "bun.lock"],
+            [
+              "apps/cloudflare-sandbox/src/bearer.ts",
+              "bun.lock",
+              "packages/convex/model/accountSecrets.ts",
+              "packages/convex/model/apiError.ts",
+              "packages/convex/model/byeol.ts",
+              "packages/convex/model/clientError.ts",
+              "packages/convex/model/httpJson.ts",
+            ],
           ),
         }
       : undefined;
