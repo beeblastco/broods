@@ -177,7 +177,7 @@ describe("agent policy enforce mode", () => {
     };
     const approval = await createPolicyToolApproval(
       agentConfig(),
-      { accountId: "acct_1", agentId: "agent_1", principal: principal },
+      () => ({ accountId: "acct_1", agentId: "agent_1", principal: principal }),
       [],
     );
     expect(approval).toBeDefined();
@@ -213,7 +213,7 @@ describe("agent policy enforce mode", () => {
     try {
       const approval = await createPolicyToolApproval(
         agentConfig(),
-        { accountId: "acct_1", agentId: "agent_1" },
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
         [],
       );
       expect(decisionType(await approval!(toolCallEvent))).toBe("denied");
@@ -246,7 +246,7 @@ describe("agent policy enforce mode", () => {
     try {
       const approval = await createPolicyToolApproval(
         agentConfig(),
-        { accountId: "acct_1", agentId: "agent_1" },
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
         [],
       );
       expect(approval).toBeDefined();
@@ -263,7 +263,7 @@ describe("agent policy enforce mode", () => {
     await withUnreachableOpa(async () => {
       const approval = await createPolicyToolApproval(
         agentConfig(),
-        { accountId: "acct_1", agentId: "agent_1" },
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
         [],
       );
       expect(approval).toBeDefined();
@@ -278,7 +278,7 @@ describe("agent policy enforce mode", () => {
       await withUnreachableOpa(async () => {
         const approval = await createPolicyToolApproval(
           agentConfig(),
-          { accountId: "acct_1", agentId: "agent_1" },
+          () => ({ accountId: "acct_1", agentId: "agent_1" }),
           [],
         );
         expect(approval).toBeDefined();
@@ -292,7 +292,7 @@ describe("agent policy enforce mode", () => {
   it("keeps a hidden tool's input out of the decision log", async () => {
     const approval = await createPolicyToolApproval(
       agentConfig(),
-      { accountId: "acct_1", agentId: "agent_1" },
+      () => ({ accountId: "acct_1", agentId: "agent_1" }),
       [],
       { hidesInput: (toolName): boolean => toolName === "bash" },
     );
@@ -335,7 +335,7 @@ describe("agent policy enforce mode", () => {
   it("carries the channel place and person onto the policy input", async () => {
     const approval = await createPolicyToolApproval(
       agentConfig(),
-      {
+      () => ({
         accountId: "acct_1",
         agentId: "agent_1",
         channel: "slack",
@@ -346,7 +346,7 @@ describe("agent policy enforce mode", () => {
           userId: "U777",
           userName: "Ana",
         }),
-      },
+      }),
       [],
     );
     await approval!(toolCallEvent);
@@ -360,6 +360,23 @@ describe("agent policy enforce mode", () => {
         userName: "Ana",
       }),
     );
+  });
+
+  it("reads who asked on every call, so a steer mid-run takes effect", async () => {
+    let userId: string | undefined = "user_01";
+    const approval = await createPolicyToolApproval(
+      agentConfig(),
+      () => ({
+        accountId: "acct_1",
+        agentId: "agent_1",
+        ...(userId ? { channel: "mcp", userId: userId } : {}),
+      }),
+      [],
+    );
+    userId = undefined;
+    await approval!(toolCallEvent);
+
+    expect(seenPolicyInputs.at(-1)).not.toHaveProperty("userId");
   });
 
   it("omits channel identity fields that the provider did not supply", () => {

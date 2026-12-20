@@ -175,9 +175,10 @@ export function compatibilityApprovalStatus(
   return undefined;
 }
 
+/** Builds the tool approval; `readInput` runs per call, so a steer mid-run is seen. */
 export async function createPolicyToolApproval(
   agentConfig: AgentConfig,
-  baseInput: Omit<PolicyDecisionInput, "action">,
+  readInput: () => Omit<PolicyDecisionInput, "action">,
   workspaces: ResolvedWorkspace[],
   options: {
     mcpIdsByName?: ReadonlyMap<string, string>;
@@ -186,6 +187,7 @@ export async function createPolicyToolApproval(
     hidesInput?: (toolName: string) => boolean;
   } = {},
 ): Promise<RuntimeToolApproval | undefined> {
+  const baseInput = readInput();
   if (!isPolicyEnabled(agentConfig) || !baseInput.accountId) return undefined;
   const accountId = baseInput.accountId;
   const documents = await loadPolicyDocuments(
@@ -200,7 +202,7 @@ export async function createPolicyToolApproval(
       client: client,
       path: POLICY_DECISION_PATH,
       toInput: ({ toolCall }) => ({
-        ...baseInput,
+        ...readInput(),
         ...policyInputForTool(
           toolCall.toolName,
           toolCall.input,
@@ -216,6 +218,7 @@ export async function createPolicyToolApproval(
       onDecision: (event) => {
         const reason =
           "reason" in event.decision ? event.decision.reason : undefined;
+        const { userId } = readInput();
         const policyInput = policyInputForTool(
           event.toolCall.toolName,
           event.toolCall.input,
@@ -253,7 +256,7 @@ export async function createPolicyToolApproval(
           skillPath: policyInput.skillPath,
           subagentId: policyInput.subagentId,
           channelId: baseInput.channelId,
-          userId: baseInput.userId,
+          userId: userId,
           userRoles: baseInput.userRoles,
         };
         if (event.decision.type === "approved") {
@@ -282,7 +285,7 @@ export async function createPolicyToolApproval(
                 skillPath: policyInput.skillPath,
                 subagentId: policyInput.subagentId,
                 channelId: baseInput.channelId,
-                userId: baseInput.userId,
+                userId: userId,
               },
             }),
           );

@@ -54,23 +54,18 @@ describe("principal chain", () => {
 
   it("names a direct run's signed-in starter to policies, and nobody once someone else steers", () => {
     const api = { kind: "api", keyKind: "account" } as const;
-    const policyUser = (
-      chain: PrincipalLink[],
-    ): PolicyDecisionInput["userId"] => {
-      const session = new Session({
+    const sessionFor = (chain: PrincipalLink[]): Session =>
+      new Session({
         eventId: "event-3",
         conversationKey: "acct:acct_1:agent:agent_1:direct:d1",
         principal: runPrincipal(RUN, chain),
       });
-
-      return session.policyContext().userId;
-    };
+    const policyUser = (
+      chain: PrincipalLink[],
+    ): PolicyDecisionInput["userId"] =>
+      sessionFor(chain).policyContext().userId;
     const mcp = [{ kind: "user", id: "user_01", channel: "mcp" } as const, api];
-    const session = new Session({
-      eventId: "event-3",
-      conversationKey: "acct:acct_1:agent:agent_1:direct:d1",
-      principal: runPrincipal(RUN, mcp),
-    });
+    const session = sessionFor(mcp);
     expect(session.policyContext()).toMatchObject({
       trigger: "direct",
       channel: "mcp",
