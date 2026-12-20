@@ -124,9 +124,13 @@ private def refundIfNoRun (event plan admission : Json) : Prog Unit := do
       (field admission "outcome") then
     let _ ← Prog.effect "refundRun" [plan, field event "accountId"]
 
-/-- The `acceptIngress` argument both request kinds build. -/
-private def ingressRequest (event delivery : Json) : Json :=
-  obj ([("accountId", field event "accountId"),
+/-- The `acceptIngress` argument both request kinds build, `senderFields` spread last. -/
+private def ingressRequest (event delivery : Json) : Prog Json := do
+  let sender ← Prog.effect "senderFields" [event]
+  let senderEntries := match sender with
+    | .obj kvs => (kvs.toList.filter (·.1 != "$keys"))
+    | _ => []
+  return obj ([("accountId", field event "accountId"),
         ("agentId", field event "agentId"),
         ("eventId", field event "eventId"),
         ("runId", field event "runId"),
@@ -136,7 +140,7 @@ private def ingressRequest (event delivery : Json) : Json :=
         ("idempotencyKey", field event "idempotencyKey"),
         ("delivery", delivery),
         ("configRef", field event "configRef")] ++
-       whenTruthy "ephemeralSystem" (field event "ephemeralSystem"))
+       whenTruthy "ephemeralSystem" (field event "ephemeralSystem") ++ senderEntries)
 
 private def publicIds (event : Json) : List (String × Json) :=
   [("publicEventId", field event "publicEventId"),
@@ -166,7 +170,7 @@ def handleDirectRequest (call : Json) : Prog Json := do
       [("kind", .str "http")] ++ publicIds event
   let delivery := obj (head ++ statusEntry ++
     whenTruthy "publicDeploymentIngress" (field event "publicDeploymentIngress"))
-  let admission ← Prog.effect "acceptIngress" [ingressRequest event delivery]
+  let admission ← Prog.effect "acceptIngress" [← ingressRequest event delivery]
   let _ ← Prog.effect "dispatchRecoveredIngress" [event, admission]
   refundIfNoRun event plan admission
   if text (field admission "outcome") != "owner" then
@@ -199,7 +203,7 @@ def handleAsyncRequest (call : Json) : Prog Json := do
   let delivery := obj ([("kind", .str "async")] ++ publicIds event ++
     [("statusUrl", field event "statusUrl")] ++
     whenTruthy "publicDeploymentIngress" (field event "publicDeploymentIngress"))
-  let admission ← Prog.effect "acceptIngress" [ingressRequest event delivery]
+  let admission ← Prog.effect "acceptIngress" [← ingressRequest event delivery]
   let _ ← Prog.effect "dispatchRecoveredIngress" [event, admission]
   refundIfNoRun event plan admission
   if text (field admission "outcome") != "owner" then
@@ -693,10 +697,14 @@ private def queuedSession (event next config : Json) : Prog Json := do
   let identity := if isChannel then field delivery "identity" else Twin.undefinedJson
   if !undef (field event "channelFactory") then
     Prog.unsupported "no recording has a channel factory"
-  let chain ← Prog.effect "channelPrincipalChain" [identity, field event "channelName"]
+  let queuedChain := field next "principalChain"
+  let chain ← if nullish queuedChain then
+      Prog.effect "channelPrincipalChain" [identity, field event "channelName"]
+    else pure queuedChain
   let principal ← Prog.effect "runPrincipal" [event, chain]
-  Prog.effect "new Session"
-    [obj [("eventId", field next "eventId"),
+  let unknown := truthy (field next "startedByUnknown") || !truthy queuedChain
+  let session ← Prog.effect "new Session"
+    [obj ([("eventId", field next "eventId"),
           ("conversationKey", field event "conversationKey"),
           ("accountId", field event "accountId"),
           ("agentId", field event "agentId"),
@@ -708,7 +716,11 @@ private def queuedSession (event next config : Json) : Prog Json := do
           ("stageSlug", field event "stageSlug"),
           ("ownerGeneration", field next "ownerGeneration"),
           ("channelActions", field event "channel"),
-          ("principal", principal)]]
+          ("principal", principal)] ++
+          (if unknown then [("startedByUnknown", .bool true)] else []))]
+  let _ ← Prog.effect "hooks.setStartedBy"
+    [if unknown then Twin.undefinedJson else field principal "chain"]
+  return session
 
 /-- One `for (;;)` pass. `finally` releases the lease of whichever session the pass ran on. -/
 private def channelTurns (event scope hooks context dependencies : Json) :
@@ -747,10 +759,12 @@ def runChannelTurns (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let supplied := field event "agentConfig"
   let config := if nullish supplied then Json.mkObj [] else supplied
-  let hooks ← Prog.effect "createAgentHookDispatcher" [field event "accountId", config]
+  let owned := Twin.callArg call 2
+  let hooks ← Prog.effect "createAgentHookDispatcher"
+    [field event "accountId", config, Twin.sessionStartedBy owned]
   channelTurns event (Twin.callArg call 1) hooks (Twin.callArg call 4)
     (Twin.moduleValue call "CONTINUATION_DEPENDENCIES") 16
-    { session := Twin.callArg call 2
+    { session := owned
       incoming := Twin.callArg call 3
       ephemeral := .arr #[]
       config := config }

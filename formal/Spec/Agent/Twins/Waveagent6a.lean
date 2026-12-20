@@ -105,6 +105,7 @@ structure Ctx where
   options : Json
   secrets : Json
   parentContext : Json
+  hooks : Json
   /-- `session.holdsSensitiveContent` at entry. -/
   holds : Bool
   /-- The held mark is `true`: content is hashed and its text kept until a span seals it. -/
@@ -114,7 +115,8 @@ private def handleCallback (c : Ctx) (occupied : Bool) (label : String) (args : 
     Prog Bool := do
   match label with
   | "applySteering" =>
-    let _ ← Prog.effect "applyHarnessSteeringBeforeTurn" [c.session, c.turnContext, c.agentConfig]
+    let _ ← Prog.effect "applyHarnessSteeringBeforeTurn"
+      [c.session, c.turnContext, c.agentConfig, c.hooks]
     pure occupied
   | "onOccupied" => pure true
   | "release" =>
@@ -562,6 +564,31 @@ private def setupStep (c : Ctx) (startedAt : Json) (label : String) (args : List
   | .threw error _ => failSetup c startedAt error
   | other => outcomeValue other
 
+/-- `Session.policyContext`: who and what a policy decision is about, from the session. -/
+def policyContext (call : Json) : Prog Json := do
+  let session := Twin.self call
+  let schedule := sessionField session "schedule"
+  let policyDelivery := sessionField session "policyDelivery"
+  let policyKind := get policyDelivery "kind"
+  let policyChannel := policyKind == toJson "channel"
+  let identity ←
+    if policyChannel then
+      Prog.effect "channelPolicyIdentity" [get policyDelivery "identity"]
+    else pure undef
+  let trigger := sessionField session "trigger"
+  return obj
+    ([("accountId", sessionField session "accountId"),
+      ("project", sessionField session "projectSlug"),
+      ("stage", sessionField session "stageSlug"), ("endpointId", sessionField session "endpointId"),
+      ("agentId", sessionField session "agentId"), ("principal", sessionField session "principal"),
+      ("conversationKey", sessionField session "conversationKey"),
+      ("trigger", if nullish trigger then toJson (if policyChannel then "channel" else "direct")
+        else trigger),
+      ("cronName", get schedule "name"), ("cronManagedBy", get schedule "managedBy"),
+      ("delivery", if nullish policyKind then toJson "direct" else policyKind),
+      ("channel", if policyChannel then get policyDelivery "channelName" else undef)] ++
+     entries identity)
+
 /-- `runAgentLoop`, from entry to its second `publishSpan`. A revealable run seals the root's hashed
 content beside it, in both publishes, from the text `contentAttribute` kept. -/
 def runAgentLoop (call : Json) : Prog Json := do
@@ -587,7 +614,8 @@ def runAgentLoop (call : Json) : Prog Json := do
   let suppliedHooks := get options "hooks"
   let hooks ←
     if nullish suppliedHooks then
-      Prog.effect "createAgentHookDispatcher" [accountId, agentConfig]
+      Prog.effect "createAgentHookDispatcher"
+        [accountId, agentConfig, Twin.sessionStartedBy session]
     else pure suppliedHooks
   let taskTotals ← Prog.effect "createTaskTotals"
   let sandboxCpu ← Prog.effect "createSandboxCpuLedger"
@@ -618,6 +646,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let c : Ctx :=
     { session := session, turnContext := turnContext, agentConfig := agentConfig, reply := reply,
       options := options, secrets := secrets, parentContext := Twin.observabilityContext call,
+      hooks := hooks,
       holds := truthy (sessionField session "holdsSensitiveContent"),
       revealable := sessionField session "holdsSensitiveContent" == toJson true }
   let usesHarness := !isUndefined (get agentConfig "harness")
@@ -750,24 +779,12 @@ def runAgentLoop (call : Json) : Prog Json := do
      (if truthy (get options "dispatchSubagents") then
         [("dispatchSubagents", fn "dispatchSubagents")] else []))
   let built ← setupStep c startedAt "createTools" [toolArgs, agentConfig]
-  let hooked ← Prog.effect "wrapToolsWithHooks" [obj (entries built), hooks, emptyMap]
+  let hooked ← Prog.effect "wrapToolsWithHooks"
+    [obj (entries built), hooks, emptyMap, get (get agentConfig "runTools") "requireHook"]
   let fenced ← Prog.effect "wrapToolsWithOwnerFence" [hooked, session]
   let serialized ← Prog.effect "serializeToolCalls" [fenced, obj [("$set", toJson [computerToolName])]]
   let tools := get serialized "tools"
-  let policyDelivery := sessionField session "policyDelivery"
-  let policyKind := get policyDelivery "kind"
-  let policyChannel := policyKind.compress == (toJson "channel").compress
-  let identity ←
-    if policyChannel then
-      Prog.effect "channelPolicyIdentity" [get policyDelivery "identity"]
-    else pure undef
-  let policyTarget := obj
-    ([("accountId", accountId), ("project", sessionField session "projectSlug"),
-      ("stage", sessionField session "stageSlug"), ("endpointId", endpointId),
-      ("agentId", agentId), ("principal", principal), ("conversationKey", conversationKey),
-      ("delivery", if nullish policyKind then toJson "direct" else policyKind),
-      ("channel", if policyChannel then get policyDelivery "channelName" else undef)] ++
-     entries identity)
+  let policyTarget ← Prog.effect "session.policyContext"
   let policyApproval ← setupStep c startedAt "createPolicyToolApproval"
     [agentConfig, policyTarget, workspaces,
      obj [("mcpIdsByName", emptyMap), ("sandboxes", sandboxes), ("hidesInput", fn "hidesInput")]]
@@ -819,7 +836,6 @@ def runAgentLoop (call : Json) : Prog Json := do
     if truthy policyApproval then
       return ← failStart run false (Prog.errorJson "Error"
         "config.policy is not supported with config.harness because the upstream harness accepts only static host-tool approvals") false
-    let harnessType := get (get agentConfig "harness") "type"
     let occupied ← drainCallbacks c 2 false
     let outcome ← Prog.attempt "prepareHarnessTurn"
       [obj
@@ -835,25 +851,8 @@ def runAgentLoop (call : Json) : Prog Json := do
     match outcome with
     | .threw error _ => return ← failStart run occupied error false
     | .pending => return ← Prog.unsupported "prepareHarnessTurn never finished"
-    | .ok turn =>
-      let tracedHarness ← trace c (get turn "environment")
-      let _ ← Prog.effect "otelRootSpan.setAttributes"
-        [Json.mkObj (entries runningWithTools ++ [("agent.environment", tracedHarness)])]
-      let harnessStripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [messages]
-      let textFirst ← Prog.effect "harnessTextBeforeImages" [harnessType]
-      let prompt ← Prog.effect "harnessPromptMessages"
-        [harnessStripped, get turn "environment", textFirst]
-      let steers ← Prog.effect "harnessSteersMidTurn" [harnessType]
-      let streamed ← Prog.attempt "harnessTurn.runtime.agent.stream"
-        [obj
-          [("messages", prompt), ("session", get turn "nativeSession"),
-           ("abortSignal", runSignal),
-           ("onStepStart", if truthy steers then fn "" else fn "onStepStart"),
-           ("onStepEnd", fn "onStepEnd"), ("onToolExecutionStart", fn "onToolExecutionStart"),
-           ("onToolExecutionEnd", fn "onToolExecutionEnd")]]
-      match streamed with
-      | .threw error _ => return ← failStart run occupied error true
-      | _ => return ← Prog.unsupported "a harness stream that starts"
+    -- Every prepared turn ran `applySteering`, which may push a steer onto `turnContext.messages`.
+    | .ok _ => return ← Prog.unsupported "a steer before the harness turn adds messages no recording shows"
   let deployment := Twin.env call "DEPLOYMENT_ENVIRONMENT"
   let streamArgs := obj
     ([("maxOutputTokens", toJson (16000 : Nat))] ++ entries modelSettings ++
@@ -1050,6 +1049,7 @@ def recordCompactionTask (call : Json) : Prog Json := do
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/harness.ts#runAgentLoop" runAgentLoop,
+   Twin.traced "apps/core/src/harness/session.ts#Session.policyContext" policyContext,
    Twin.traced "apps/core/src/harness/harness.ts#errorMessage" errorMessage,
    Twin.traced "apps/core/src/harness/harness.ts#recordFailedTurn" recordFailedTurn,
    Twin.traced "apps/core/src/harness/harness.ts#scheduleAttributes" scheduleAttributes,

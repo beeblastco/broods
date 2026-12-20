@@ -303,7 +303,11 @@ def handleDirectAnswers (call : Json) : Prog Json := do
   for row in settled do
     if !truthy row then continue
     last := row
-    let next ← Prog.effect "continueAfterAsyncToolSettlement" [row]
+    let sender ← Prog.effect "senderFields" [event]
+    let chain := if truthy (field sender "startedByUnknown") then Twin.undefinedJson
+      else field sender "principalChain"
+    let next ← Prog.effect "continueAfterAsyncToolSettlement" [row,
+      Json.mkObj (if chain == Twin.undefinedJson then [] else [("chain", chain)])]
     let started := field next "kind" == toJson "ready" &&
       !(["duplicate", "rejected", "capacity", "conflict"].any (field next "admission" == toJson ·))
     if started || !resumed then outcome := next

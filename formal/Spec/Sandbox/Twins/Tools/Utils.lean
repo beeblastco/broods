@@ -283,6 +283,7 @@ private def mergedList (config parent : Json) (key : String) : List (String × J
 def subagentConfig (config parent : Json) : Json :=
   spread config (Json.mkObj (
     mergedList config parent "policies" ++ mergedList config parent "denyTools" ++
+    (if truthy (field parent "runTools") then [("runTools", field parent "runTools")] else []) ++
     [("subagent", spread (field config "subagent") (Json.mkObj [("enabled", Json.bool false)]))]))
 
 /-- `applyRunOverrides(parent, { model: parent.subagent?.model })`, agent-config.ts:606. -/
