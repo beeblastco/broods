@@ -255,9 +255,6 @@ function fakeStorage(): Storage {
     workspaceConfigs: {
       getById: none,
       list: empty,
-      mintR2Credentials: async () => {
-        throw new Error("the bench has no R2 workspace");
-      },
       mintBucketCredentials: async () => {
         throw new Error("the bench has no own-bucket workspace");
       },
