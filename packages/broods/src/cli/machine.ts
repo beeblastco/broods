@@ -272,13 +272,16 @@ class OutputBuffer {
   }
 }
 
-function bashOffResult(frame: MachineExecFrame): MachineResultFrame {
+function failedResult(
+  frame: MachineExecFrame,
+  message: string,
+): MachineResultFrame {
   return {
     type: "result",
     id: frame.id,
     exitCode: null,
     stdout: "",
-    stderr: "bash is turned off on this computer\n",
+    stderr: `${message}\n`,
     durationMs: 0,
     timedOut: false,
     truncated: false,
@@ -517,14 +520,21 @@ function serveOnce(
       options.log(`$ ${oneLine(frame.code)}`);
       if (options.bash === false) {
         audit({ kind: "exec", detail: frame.code, exitCode: null });
-        send(bashOffResult(frame));
+        send(failedResult(frame, "bash is turned off on this computer"));
 
         return;
       }
       // Recorded before it runs, so a command that kills the daemon is still on file.
       audit({ kind: "exec", detail: frame.code });
-      void runExec(frame, options.cwd, lifetime.signal, options.shell).then(
-        (result): void => {
+      // A command spawn refuses, like an env value with a null byte, still gets an answer.
+      void runExec(frame, options.cwd, lifetime.signal, options.shell)
+        .catch((error: unknown): MachineResultFrame =>
+          failedResult(
+            frame,
+            error instanceof Error ? error.message : String(error),
+          ),
+        )
+        .then((result): void => {
           options.log(
             `  exit ${result.exitCode ?? "none"} in ${result.durationMs}ms${result.timedOut ? " (timed out)" : ""}`,
           );
@@ -535,8 +545,7 @@ function serveOnce(
             exitCode: result.exitCode,
           });
           send(result);
-        },
-      );
+        });
     };
     // Node fires only `error`, never `close`, for a connection that fails.
     socket.onerror = (): void => finish(1006, "connection failed");

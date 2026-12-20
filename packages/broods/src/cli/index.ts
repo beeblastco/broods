@@ -374,6 +374,7 @@ service: run setup again to change what it serves.
   status                Show whether the service is connected and how it is set up
   start                 Run the service after stop, or resume it after a menu-bar pause
   stop                  Stop the service until start or the next setup
+  no-sleep on|off       macOS: keep it awake on battery too, like No sleep in the menu
   uninstall [--revoke]  Remove the service; --revoke also revokes the registration and key
 
   setup options:
@@ -387,6 +388,7 @@ service: run setup again to change what it serves.
   --allow-apps <ids>    Bundle ids removed from the default sensitive-app blocklist (* clears all)
   --lid-closed          macOS: also stay awake with the lid closed, on power only.
                         Asks for your password once to install the sleep rule
+  --no-sleep            macOS: never idle-sleep, also on battery when agents are idle
   --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
   --no-sandbox          Run bash outside the lock that hides ~/.broods from agents
   --no-menu             Do not show the menu-bar icon
@@ -3163,6 +3165,9 @@ async function machineService(args: string[]): Promise<boolean> {
       break;
     case "agents":
       await service.machineAgents(rest);
+      break;
+    case "no-sleep":
+      service.machineNoSleep(rest);
       break;
     default:
       return false;
