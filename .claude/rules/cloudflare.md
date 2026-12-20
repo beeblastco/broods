@@ -11,7 +11,7 @@ Three Workers that core calls over bearer-authenticated HTTP. Route shapes: `app
 
 ## All three
 
-- Keep them dumb. Reservations, ids, env merging, the working directory and output limits come from core; a rule added in a Worker is one core and its tests cannot see.
+- Keep policy in core: reservations, ids, env merging, the working directory and output limits come from core, because a rule added in a Worker is one core and its tests cannot see.
 - `sst deploy` ships one Worker per stage (`deployCloudflareWorker` in `apps/core/sst.config.ts`) only when the deploy has `CLOUDFLARE_API_TOKEN`. It redeploys only when files in that Worker (or listed beside it there), a var it gets, or `bun.lock` for the MCP and V8 Workers change; a new runtime import from another workspace must be added to that list. Never deploy a Worker from a branch or an agent session.
 - The infra repo generates each shared API key and writes it to the Worker and core: `MCP_API_KEY` = core's `CLOUDFLARE_MCP_API_KEY`, `SANDBOX_API_KEY` = `CLOUDFLARE_SANDBOX_API_KEY`, `WORKER_API_KEY` = `CLOUDFLARE_WORKER_API_KEY`. A Worker without its key refuses every call.
 - `check` types `src/` against `@cloudflare/workers-types` and `tests/` against Bun, two tsconfigs because the global sets clash. `apps/cloudflare-sandbox/src/bearer.ts` is the shared bearer check.
@@ -20,7 +20,7 @@ Three Workers that core calls over bearer-authenticated HTTP. Route shapes: `app
 
 - Same request body and NDJSON frames as the Lambda runner (`McpHostPayload`, `apps/core/src/harness/frames.ts`). Change one side, change core and `apps/lambda` with it.
 - The tenant isolate gets `env: {}`, no compatibility flags and `globalOutbound: TenantOutbound`. Never hand it a binding, a secret, `nodejs_compat` or the `BUNDLES` R2 binding: anything in its env is readable by account code.
-- The loader id is `tenantId:sha256`, safe only because the bundle bytes are re-hashed against `expectedSha256` before running. Keep both.
+- The loader id is `tenantId:sha256`, safe only because the bundle bytes are re-hashed against `expectedSha256` before running; never drop that check.
 - The bundle loads before any request is answered. A load failure answers 422 or 504 with `x-broods-nothing-ran: 1`, the only answer core reruns on Lambda; set it only where no request can have run, and keep every non-200 return above the `streamFrames` start, or a retry can run a tool twice.
 - A tenant bundle may do no I/O at module scope; a reload after the load check fails as error frames and is never retried.
 - Stream each request's frames as it settles, so one hung call never holds back the rest of the batch.
@@ -29,7 +29,7 @@ Three Workers that core calls over bearer-authenticated HTTP. Route shapes: `app
 ## cloudflare-sandbox (Container bridge)
 
 - Sandbox SDK 1.0: our own Durable Object drives `ctx.container`; the 0.x `Sandbox` class and `getSandbox` are gone.
-- Never abort a `container.exec` that already exited: workerd throws it uncaught. A sleeping Container loses its disk. `#ensureRunning` reapplies `setInactivityTimeout` once per Durable Object instance, because a restarted one forgets it.
+- Never abort a `container.exec` that already exited: workerd throws it uncaught. An idle Container stops and loses its disk, and nothing persists it. `#ensureRunning` reapplies `setInactivityTimeout` once per Durable Object instance, because a restarted one forgets it.
 - `scheduling_policy: "durable_object"` takes no `max_instances` or `instance_type` in `wrangler.jsonc`; the type rides `start()`. `npx wrangler types <out>` validates the config without deploying.
 - No test runs a real Container: `bun test` fakes `ctx.container`, and core's executor tests mock this bridge.
 - A terminal ticket carries an HMAC token for one sandbox id (`terminal-token.ts`), never the API key; the gateway must not hold it.

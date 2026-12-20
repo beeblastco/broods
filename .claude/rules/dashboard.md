@@ -5,7 +5,7 @@ paths:
 
 # apps/dashboard
 
-This Next.js version has breaking changes from what you may remember. Read the guide in `apps/dashboard/node_modules/next/dist/docs/` before writing Next code, and heed deprecation notices. Test suites, probe user and perf baseline rules: the `verify` skill, `references/dashboard.md`.
+This Next.js version breaks APIs you may remember, so read the guide in `apps/dashboard/node_modules/next/dist/docs/` before writing Next code, and heed deprecation notices. Test suites, probe user and perf baseline rules: the `verify` skill, `references/dashboard.md`.
 
 People keep this open all day and feel every dropped frame and every wait. If a rule here fights the task, say so and get the user's yes before breaking it.
 
@@ -21,7 +21,7 @@ People keep this open all day and feel every dropped frame and every wait. If a 
 
 ## Type scale
 
-Every text picks a role. `ui` primitives already carry theirs; set no size on them. No `uppercase`, no `tracking-*`. Body is 14px and nothing is below 12px, except canvas cards, whose saved layout fixes `text-2xs` and `text-3xs`.
+Give every text a role from the table below. `ui` primitives already carry theirs; set no size on them. No `uppercase`, no `tracking-*`. Body is 14px and nothing is below 12px, except canvas cards, whose saved layout fixes `text-2xs` and `text-3xs`.
 
 Exceptions: Input and Textarea are `text-base` below `md` so mobile browsers do not zoom, and the CLI device code uses `tracking-widest`.
 
@@ -47,7 +47,7 @@ Exceptions: Input and Textarea are `text-base` below `md` so mobile browsers do 
 ## Interaction and performance
 
 - A project's pages are one route (`app/(main)/[projectId]/[[...section]]/page.tsx`). A new project page goes in `sections.ts`, not its own `page.tsx`. Navigate with `navigate` or `handlers` from `useRouteIntent`, which preloads on intent and navigates on press; a bare `router.push` or `<Link>` waits on the server.
-- A mutation the user watches land carries `.withOptimisticUpdate`. One field is edited inline (`InlineEdit`); a dialog is for a choice with consequences. What a pointer does, a key does too (`useShortcut`).
+- A mutation whose result the user watches carries `.withOptimisticUpdate`, so the change shows before the server answers. One field is edited inline (`InlineEdit`); a dialog is for a choice with consequences. What a pointer does, a key does too (`useShortcut`).
 - Effects only sync with something outside React. Derive in render, act in handlers.
 - A cold page waits only on its own tab. A tab rendered once its data lands loads through `lazyComponent` on a `chunk` loader, not `next/dynamic`; top-level pages keep `next/dynamic`.
 - Stream updates commit at most once per 50 ms (`STREAM_COMMIT_INTERVAL_MS`). A list past about 200 rows pages, virtualizes or sets `content-visibility: auto`.

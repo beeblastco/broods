@@ -1,6 +1,6 @@
 # Broods
 
-Broods runs AI agents: you describe an agent in TypeScript and `broods deploy` puts it in the cloud. It is to agents what Convex and Railway are to backends and deploys, and what eve (Vercel's agent framework) is to agent code.
+Broods runs AI agents: you describe an agent in TypeScript and `broods deploy` puts it in the cloud.
 
 This file holds the rules for the whole repo. Rules for one area live in `.claude/rules/` (table at the end). Read the area's file before you plan or answer anything about that area, not only before editing: it holds the traps the code does not show, and Claude Code loads it on its own only once you touch a file there.
 
@@ -54,7 +54,7 @@ They are one product. Traefik is the door, the gateway owns sockets, core owns r
 
 ## Code style
 
-- Write no new function unless its behavior really differs from code that exists. Less code that stays maintainable wins.
+- Write no new function unless its behavior really differs from code that exists, because less code is less to maintain.
 - Comments default to none: only a constraint, an external quirk or an invariant the code cannot show, one line where you can, four at most, 100 columns. Never record history or explain the fix (git and the PR carry that), and never move an explanation into a string, a doc or a long line to dodge the cap. A needed long comment means the code is wrong, so rename, split, or put the invariant in a type. `broods/no-low-value-comments` and `bun run comments:check` enforce the limits; a comment-only cleanup runs `bun run comments:verify` (`--base <ref>`; `--allow <file>` for an intended code change), which fails on any other code change.
 - A file header only when the path and exports do not show the file's role: three lines at most, never a function list.
 - Lint is oxlint and format is oxfmt, each with one root config. No eslint or prettier. Never run raw `tsc` or `bunx tsc --noEmit`: it picks the wrong config. `oxlint` and `oxlint-tsgolint` are pinned exact; bump both together. `import/no-cycle` is on.

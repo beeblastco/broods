@@ -10,7 +10,7 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 
 ## Where things are not
 
-- Route by path only. The gateway strips Host.
+- Route by path only, because Traefik does not pass the Host header (`passHostHeader: false` in `apps/edge/src/traefik.ts`).
 - Most CRUD is not in core. Account, agent, skills, MCP, workspace files, cron, workspace, sandbox config, policy and channel record CRUD live in the Convex config plane (`packages/convex/config/http.ts`), and Traefik sends those paths there (`apps/edge/src/routes.ts`). Core keeps the runtime side: invocation, skill and MCP bundle loads, workspace mounts, sandbox lifecycle verbs, `/v1/cron-runs`, account-delete cleanup.
 - `src/shared/` is only for code both handlers use; harness-only code stays in `src/harness/`.
 - Never compile or import user code in core. `/v1/apply-runs` runs `bun install` and `broods deploy` in the `APPLY_SANDBOX` sandbox instead.
@@ -49,7 +49,7 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 ## Channels and records
 
 - Webhook URLs never name an agent: `/v1/webhooks/{acct}/{channel}` (production) and `/v1/webhooks/{acct}/dev/{endpointId}/{channel}` (one stage). The verifying agent config parses and replies; the `channelRecords` row then picks who runs. A stage URL with no agent is a 404, never a fall back to the account scan. A `routesEachEntry` adapter (WhatsApp, Messenger, Instagram) drops entries it does not own instead of returning 401.
-- A channel record narrows and adds, never grants. `applyChannelRecord` is the one seam. Instructions and policies may be added; a workspace the agent does not already attach is dropped, because attaching one creates file tools.
+- A channel record narrows and adds, never grants. Only `applyChannelRecord` (`shared/domain/channel-record.ts`) applies one, so every channel gets the same checks. Instructions and policies may be added; a workspace the agent does not already attach is dropped, because attaching one creates file tools.
 - `replyIn` is reply placement, not policy: it rewrites the message `source` once, right after the record resolves. Only Slack implements `applyReplyIn`.
 - A new channel: `src/shared/<channel>-channel.ts` implementing `ChannelAdapter`, wired into `integrations.ts`; replies stay in its `ChannelActions`. A bot command is an entry in `src/shared/commands.ts` and never imports a channel module.
 - Format replies with the channel SDK's formatter; hand-roll only when the provider ships no SDK.
@@ -57,8 +57,7 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 ## Models and stored state
 
 - A new model provider: add it to `packages/convex/model/modelProviders.ts` (the source of truth), then the `@ai-sdk/*` dependency and one line in `modelProviderFactories()` (`harness/provider.ts`); the return type fails the build on drift. Write no per-provider settings validation.
-- On a `STORED_ITEM_PROVIDERS` provider (OpenAI, Azure) an assistant message replays as a reference to the provider's stored item, so reasoning must be persisted and pruned all or nothing, and every tool call kept. Reasoning and item ids replay only to the same model. A call with no result is dropped with its reasoning (`withoutUnresolvedToolCalls`).
-
+- On a `STORED_ITEM_PROVIDERS` provider (OpenAI, Azure) an assistant message replays as a reference to the provider's stored item, so reasoning must be persisted and pruned all or nothing, and every tool call kept. Reasoning and item ids replay only to the same model.
 - A tool call with no result is dropped with its reasoning and item ids on every provider (`withoutUnresolvedToolCalls`), not only stored-item ones.
 
 ## Identity and secrets
