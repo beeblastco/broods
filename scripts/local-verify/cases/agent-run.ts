@@ -37,6 +37,25 @@ export async function agentRun(context: VerifyContext): Promise<void> {
         },
       }),
   );
+  const limited = await fetch(context.edgeUrl + "/v1/runs", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + context.accountSecret,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      agentId: agentId,
+      eventId: key + "-override",
+      conversationKey: key + "-override",
+      events: [{ role: "user", content: "Say OK." }],
+      tools: { activeTools: [] },
+    }),
+  });
+  assertStep(
+    "an account key limits tools on an agent with no policy",
+    limited.status === 200,
+    await limited.text(),
+  );
   const turns = [
     { eventId: key, step: "cold run", text: "Say OK." },
     { eventId: `${key}-warm`, step: "warm run", text: "Say OK again." },

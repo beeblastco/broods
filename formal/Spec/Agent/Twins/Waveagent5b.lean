@@ -160,9 +160,7 @@ def runTurns (call : Json) : Prog Json := do
           | .threw error _ => failed error
           | .pending => Prog.unsupported "unfinished row"
       let next ← Prog.effect "this.takeFollowUp" [current, completion]
-      let payer := field current "payer"
-      let _ ← Prog.effect "this.completeTask"
-        [completion, if isUndef payer then Twin.self call else payer]
+      let _ ← Prog.effect "this.completeTask" [completion, current]
       if isStr (field completion "status") "failed" && !isUndef publisher then
         return ← Prog.unsupported "emittedError is set by the publisher during the turn"
       if truthy next then loop fuel next false
@@ -316,8 +314,13 @@ private def noteUnanswered (call completion : Json) : Prog Unit := do
 the task, which the comparison checks. -/
 def completeTask (call : Json) : Prog Json := do
   let completion := Twin.callArg call 0
-  let payer := Twin.param call 1
+  let turn := Twin.callArg call 1
   let self := Twin.self call
+  let turnPayer := field turn "payer"
+  let payer := if isUndef turn || !truthy turnPayer then self else turnPayer
+  let startedBy ←
+    if isUndef turn then pure (Twin.sessionStartedBy (parentSession call))
+    else Prog.effect "this.turnStartedBy" [turn]
   let taskId := field completion "taskId"
   let eventId := field completion "eventId"
   let status := field completion "status"
@@ -344,7 +347,8 @@ def completeTask (call : Json) : Prog Json := do
   if !shouldInject then return undef
   let results ← allOk
     [("this.getHooks", []),
-     ("parentVisibleCompletion", [finished, thisField call "parentAgentConfig", promiseValue])]
+     ("parentVisibleCompletion",
+       [finished, thisField call "parentAgentConfig", promiseValue, startedBy])]
   let visible := results.getD 1 undef
   let question := isStr (field visible "status") "awaiting_input"
   let runs : List Json := [self, payer]
@@ -355,11 +359,11 @@ def completeTask (call : Json) : Prog Json := do
   if truthy visible then
     match live with
     | some _ =>
-      let _ ← Prog.effect "live.enqueue" [visible]
+      let _ ← Prog.effect "live.enqueue" [visible, startedBy]
       let _ ← Prog.effect "live.notifyCompletion"
     | none =>
       let message ← Prog.effect "completionToParentMessage" [visible]
-      let _ ← Prog.effect "payer.resumeParentWith" [message, visible]
+      let _ ← Prog.effect "payer.resumeParentWith" [message, visible, startedBy]
   else
     let _ ← Prog.effect "markAsyncAgentHandback" [eventId, toJson "stored"]
   let _ ← Prog.effect "this.notifyCompletion"
@@ -413,14 +417,17 @@ def resumeLostSubagentResult (call : Json) : Prog Json := do
         (["status", "response", "error", "question"].filterMap fun key =>
           if isUndef (field outcome key) then none else some (key, field outcome key))
       let results ← allOk
-        [("createAgentHookDispatcher", [accountId, field target "agentConfig"]),
-         ("parentVisibleCompletion", [completion, field target "agentConfig", promiseValue])]
+        [("createAgentHookDispatcher",
+           [accountId, field target "agentConfig", field task "parentPrincipalChain"]),
+         ("parentVisibleCompletion",
+           [completion, field target "agentConfig", promiseValue, field task "parentPrincipalChain"])]
       let visible := results.getD 1 undef
       if truthy visible then Prog.effect "completionToParentMessage" [visible] else pure undef
   if !truthy message then return ← giveUp "hidden from the parent"
   let parent := obj
     [("accountId", accountId), ("agentId", agentId), ("eventId", parentEventId),
-     ("conversationKey", parentKey), ("delivery", field task "parentDelivery")]
+     ("conversationKey", parentKey), ("delivery", field task "parentDelivery"),
+     ("startedBy", field task "parentPrincipalChain")]
   let mark := field row "sensitive"
   let sent := if truthy mark then setKey message "sensitive" mark else message
   match ← Prog.attempt "resumeParent" [parent, taskId, sent, eventId, target] with

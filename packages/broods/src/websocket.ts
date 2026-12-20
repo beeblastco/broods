@@ -203,6 +203,7 @@ export class BroodsWebSocketClient {
             : {}),
           ...(input.system !== undefined ? { system: input.system } : {}),
           ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.tools !== undefined ? { tools: input.tools } : {}),
         }),
       );
     };

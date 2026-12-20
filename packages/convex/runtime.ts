@@ -19,6 +19,7 @@ import {
   sandboxSnapshotScopeValidator,
   subagentTaskValidator,
 } from "./schema";
+import { principalLinkValidator } from "./model/principal";
 import {
   accountIdFromKey,
   requireActiveAccount,
@@ -793,6 +794,7 @@ export const createAsyncToolResult = internalMutation({
     toolCallId: v.string(),
     input: v.any(),
     delivery: v.optional(asyncToolDeliveryValidator),
+    principalChain: v.optional(v.array(principalLinkValidator)),
     completionToken: v.optional(v.string()),
   },
   returns: v.boolean(),

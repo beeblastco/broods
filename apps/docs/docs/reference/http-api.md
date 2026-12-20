@@ -192,7 +192,7 @@ Branch on `code`, never on `message`. Each response also carries an `X-Request-I
 | ------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | 401    | `unauthorized`            | Missing or wrong credential, or a key for another scope                                                                                     |
 | 403    | `public_access_disabled`  | The agent does not set `publicAccess: true`                                                                                                 |
-| 403    | `run_overrides_disabled`  | `system` or `model` sent without `allowRunOverrides: true`                                                                                  |
+| 403    | `run_overrides_disabled`  | `system`, `tools` or `model` sent without `allowRunOverrides: true`                                                                         |
 | 403    | `run_token_scope`         | A run token did anything but read its own agent's runs                                                                                      |
 | 403    | `status_access_denied`    | The run's status is not readable from this deployment, such as a subagent run started under another deployment, or another user's run       |
 | 403    | `user_token_required`     | The agent requires a user token with the runtime key and none was sent                                                                      |
@@ -250,12 +250,12 @@ The key opens a socket for its own stage only; another stage's path answers `403
 
 ### Client frames
 
-| Frame     | Purpose                                                                                                                          |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `execute` | Starts a run with `agentId`, `sessionId`, `eventId`, `events` or `answers`, optional `mode`, `idempotencyKey`, `system`, `model` |
-| `control` | Adds input to the live run with `requestId`, `eventId`, `events`, and `mode`, default `steer`                                    |
-| `attach`  | Reattaches to a run with `requestId`, `agentId`, `conversationKey`, `eventId`, `runId`, optional `afterCursor`                   |
-| `cancel`  | Stop reading now. The in-flight step's output is dropped                                                                         |
+| Frame     | Purpose                                                                                                                                   |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `execute` | Starts a run with `agentId`, `sessionId`, `eventId`, `events` or `answers`, optional `mode`, `idempotencyKey`, `system`, `model`, `tools` |
+| `control` | Adds input to the live run with `requestId`, `eventId`, `events`, and `mode`, default `steer`                                             |
+| `attach`  | Reattaches to a run with `requestId`, `agentId`, `conversationKey`, `eventId`, `runId`, optional `afterCursor`                            |
+| `cancel`  | Stop reading now. The in-flight step's output is dropped                                                                                  |
 
 ```json
 {

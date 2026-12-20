@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Config.Twins.Js
+import Spec.Access.Twins.Js
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign4/hosted4a.tsv`.
@@ -130,6 +131,19 @@ private def wake (self : Json) : Prog Unit := do
   for _ in items (Twin.field self "#waiters") do
     let _ ← Prog.effect "waiter"
 
+/-- The UTF-16 length of `JSON.stringify(value)`, which is what the recorder's size cap counts. -/
+private def jsJsonLength : Nat → Json → Nat
+  | 0, _ => 4
+  | fuel + 1, value =>
+    let text (s : String) := Spec.Access.Js.utf16Length (Spec.Access.Js.quoteJson s)
+    match value with
+    | .str s => text s
+    | .arr items => 2 + items.size - min items.size 1 +
+      items.foldl (fun total item => total + jsJsonLength fuel item) 0
+    | .obj kvs => 2 + kvs.size - min kvs.size 1 +
+      kvs.foldl (fun total key item => total + text key + 1 + jsJsonLength fuel item) 0
+    | other => other.compress.length
+
 private def framePush (call : Json) : Prog Json := do
   let self := Twin.self call
   if !isStr (Twin.field self "#buffer") then
@@ -140,9 +154,13 @@ private def framePush (call : Json) : Prog Json := do
   for line in lines.dropLast do
     let frame ← Prog.effect "parseRunnerFrame" [toJson line]
     if !nil frame then frames := frames ++ [frame]
-  if lines.getLast!.length > 524288 then
-    return ← Prog.unsupported "the new frame buffer is too big to record"
   let buffer := toJson (lines.getLast!)
+  -- The recorder writes `$big` for a value whose JSON text passes 524288 characters.
+  let after := Json.mkObj [("$opaque", toJson "FrameQueue"), ("$fields", Json.mkObj
+    [("#buffer", buffer), ("#frames", .arr frames.toArray), ("#waiters", .arr #[]),
+     ("#closed", Twin.field self "#closed")])]
+  if jsJsonLength 64 after > 524288 then
+    return ← Prog.unsupported "the queue after the push is too big to record"
   if buffer != Twin.field self "#buffer" then
     Prog.setState "self.#buffer" buffer
   if .arr frames.toArray != Twin.field self "#frames" then

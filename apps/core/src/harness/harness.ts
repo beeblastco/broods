@@ -122,7 +122,6 @@ import {
 } from "./lifecycle.ts";
 import type { PinnedFetchTransport } from "../shared/http.ts";
 import {
-  channelPolicyIdentity,
   createPolicyToolApproval,
   createRuntimeToolApproval,
 } from "./policy.ts";
@@ -356,7 +355,7 @@ export async function runAgentLoop(
     (await createAgentHookDispatcher(
       session.accountId,
       agentConfig,
-      session.principal?.chain,
+      session.startedBy,
     ));
   const taskTotals = createTaskTotals();
   const sandboxCpu = createSandboxCpuLedger();
@@ -762,30 +761,19 @@ export async function runAgentLoop(
   }
   const { tools, reserve: reserveComputerTurn } = serializeToolCalls(
     wrapToolsWithOwnerFence(
-      wrapToolsWithHooks(builtTools, hooks, sandboxStandIns),
+      wrapToolsWithHooks(
+        builtTools,
+        hooks,
+        sandboxStandIns,
+        agentConfig.runTools?.requireHook,
+      ),
       session,
     ),
     computerToolNames,
   );
   const policyToolApproval = await createPolicyToolApproval(
     agentConfig,
-    {
-      accountId: session.accountId,
-      project: session.projectSlug,
-      stage: session.stageSlug,
-      endpointId: session.endpointId,
-      agentId: session.agentId,
-      principal: session.principal,
-      conversationKey: session.conversationKey,
-      delivery: session.policyDelivery?.kind ?? "direct",
-      channel:
-        session.policyDelivery?.kind === "channel"
-          ? session.policyDelivery.channelName
-          : undefined,
-      ...(session.policyDelivery?.kind === "channel"
-        ? channelPolicyIdentity(session.policyDelivery.identity)
-        : {}),
-    },
+    session.policyContext(),
     resolvedWorkspaces,
     {
       mcpIdsByName: policyMcpIdsByName,
@@ -932,6 +920,8 @@ export async function runAgentLoop(
   });
   if (hooks.hasHooksFor("agent.started")) {
     const mutation = await hooks.runMutation("agent.started", {
+      cronName: session.schedule?.name,
+      cronManagedBy: session.schedule?.managedBy,
       system: turnContext.system.map((message) => message.content).join("\n\n"),
       messages: toLifecycleValue(turnContext.messages),
     });
@@ -1052,8 +1042,8 @@ export async function runAgentLoop(
       persistedResponseCount = responseMessages.length;
       let stepMessages = messages;
       if (steering) {
-        // Steers do not say who sent them, so the run no longer knows who drives it.
-        hooks.setStartedBy(undefined);
+        // Anyone but the run's requester steering it ends hooks' trust in who drives it.
+        hooks.setStartedBy(session.steeredBy(steering));
         const steeringEvents = steering.events as ConversationIngressEvent[];
         const steeringSystem =
           await session.appendIngressEvents(steeringEvents);
@@ -1076,6 +1066,8 @@ export async function runAgentLoop(
       const parentMessages =
         (await options.subagentWatch?.takeParentMessages()) ?? [];
       if (parentMessages.length > 0) {
+        // Read like steers: a parent its launcher would not trust ends the child's trust.
+        hooks.setStartedBy(session.startedBy);
         stepMessages = [
           ...stepMessages,
           ...stripEnvelopeFieldsFromMessages(parentMessages),
@@ -2119,8 +2111,8 @@ async function applyHarnessSteeringBeforeTurn(
     if (!steering) {
       break;
     }
-    // As at a step boundary: a steer does not say who sent it.
-    hooks.setStartedBy(undefined);
+    // Anyone but the run's requester steering it ends hooks' trust in who drives it.
+    hooks.setStartedBy(session.steeredBy(steering));
     const events = steering.events as ConversationIngressEvent[];
     const ephemeralSystem = await session.appendIngressEvents(events);
     turnContext.ephemeralSystem.push(...ephemeralSystem);

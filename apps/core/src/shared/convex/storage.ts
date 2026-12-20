@@ -103,6 +103,7 @@ async function agentFromConvex(
 }
 
 interface ConvexCronDoc {
+  managedBy?: "cli";
   _id: string;
   accountId: string;
   name: string;
@@ -110,6 +111,8 @@ interface ConvexCronDoc {
   agentId: string;
   events: ModelMessage[];
   conversationKey?: string;
+  model?: CronRecord["model"];
+  tools?: CronRecord["tools"];
   scheduleExpression: string;
   timezone?: string;
   status: "active" | "paused";
@@ -126,11 +129,14 @@ function cronFromConvex(doc: ConvexCronDoc | null): CronRecord | null {
   return {
     accountId: doc.accountId,
     cronId: doc._id,
+    ...(doc.managedBy ? { managedBy: doc.managedBy } : {}),
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
     agentId: doc.agentId,
     events: doc.events,
     ...(doc.conversationKey ? { conversationKey: doc.conversationKey } : {}),
+    ...(doc.model ? { model: doc.model } : {}),
+    ...(doc.tools ? { tools: doc.tools } : {}),
     scheduleExpression: doc.scheduleExpression,
     ...(doc.timezone ? { timezone: doc.timezone } : {}),
     status: doc.status,
@@ -504,7 +510,8 @@ function workspaceConfigFromConvex(
   doc: ConvexWorkspaceConfigDoc | null,
 ): WorkspaceConfigRecord | null {
   if (!doc) return null;
-  const config = doc.config ?? { storage: { provider: "s3" } };
+  const stored = doc.config ?? { storage: { provider: "s3" } };
+  const config = { ...stored, storage: stored.storage ?? { provider: "s3" } };
 
   return {
     accountId: doc.accountId,

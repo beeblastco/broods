@@ -1102,6 +1102,14 @@ export class BroodsAccountClient {
     return result?.deleted ?? false;
   }
 
+  /** Dispatch the stored job once without enabling its timer. */
+  async runCron(cronId: string): Promise<void> {
+    const path = `/v1/crons/${encodeURIComponent(cronId)}/runs`;
+    const result = await this.request<{ accepted: boolean }>("POST", path, {});
+    if (!result?.accepted)
+      throw new BroodsAccountApiError("POST", path, 404, "Cron job not found");
+  }
+
   /** Newest first. */
   async listCronRuns(
     cronId: string,

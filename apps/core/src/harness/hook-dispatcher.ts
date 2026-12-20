@@ -17,9 +17,11 @@ import { wrapToolExecute } from "./tool-execute.ts";
 
 export interface HookDispatcher {
   hasHooksFor(event: AgentHookEventName): boolean;
+  /** `asked` names who this one call runs for, without changing it for other fire-points. */
   runMutation(
     event: AgentHookEventName,
     payload: AgentLifecycleEventPayload,
+    asked?: { startedBy: PrincipalLink[] | undefined },
   ): Promise<Record<string, unknown> | undefined>;
   /** Who later hooks see started the run; undefined once input of unknown origin joins it. */
   setStartedBy(startedBy: PrincipalLink[] | undefined): void;
@@ -90,13 +92,14 @@ export function createHookDispatcher(
     runMutation: async function (
       event,
       payload,
+      asked,
     ): Promise<Record<string, unknown> | undefined> {
       const records = index.get(event);
       if (!records || records.length === 0) {
         return undefined;
       }
       // Read now: a queued hook keeps the requester it was asked under.
-      const askedBy = startedBy;
+      const askedBy = asked ? asked.startedBy : startedBy;
       const run = queue.then(async () => {
         let merged: Record<string, unknown> | undefined;
         for (const record of records) {
@@ -130,22 +133,34 @@ export function wrapToolsWithHooks(
   tools: ToolSet,
   hooks: HookDispatcher,
   standIns?: ReadonlyMap<string, SandboxStandIn>,
+  requireHook: readonly string[] = [],
 ): ToolSet {
   const wantsStart = hooks.hasHooksFor("tool.call.started");
   const wantsResult = hooks.hasHooksFor("tool.result");
-  if (!wantsStart && !wantsResult) {
+  if (!wantsStart && !wantsResult && !requireHook.length) {
     return tools;
   }
 
   return wrapToolExecute(tools, (name) => ({
     before: async (input: unknown) => {
-      if (!wantsStart) return input;
+      const required = [name, ...(standIns?.get(name)?.runsAs ?? [])].some(
+        (gate): boolean => requireHook.includes(gate),
+      );
+      if (!wantsStart && !required) return input;
       const runsAs = standIns?.get(name)?.toSandboxCall(input);
       const mutation = await hooks.runMutation("tool.call.started", {
         toolName: name,
         input: toLifecycleValue(input),
         ...(runsAs ? { runsAs: toLifecycleValue(runsAs) } : {}),
       });
+      if (
+        required &&
+        mutation?.decision !== "allow" &&
+        mutation?.decision !== "deny"
+      )
+        throw new Error(
+          `Tool "${name}" requires an explicit allow from onToolCall`,
+        );
       if (!mutation) return input;
       if (mutation.decision === "deny") {
         const reason =
@@ -159,9 +174,12 @@ export function wrapToolsWithHooks(
 
       return args ? hookArgs(tools[name]!, name, args) : input;
     },
-    after: async (output: unknown) => {
+    after: async (output: unknown, input: unknown) => {
       if (!wantsResult) return output;
+      const filePath =
+        name === "read" ? parseOr(configObject, input)?.file_path : undefined;
       const mutation = await hooks.runMutation("tool.result", {
+        ...(typeof filePath === "string" ? { filePath: filePath } : {}),
         toolName: name,
         output: toLifecycleValue(output as JSONValue),
       });
