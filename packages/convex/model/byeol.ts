@@ -188,6 +188,7 @@ interface ByeolDiskStatus {
   writers: number;
   plain?: {
     credentials: ByeolPlainKeysState;
+    exclude?: string[];
     pending: number;
     not_mirrored?: ByeolSkipped[];
     not_mirrored_count?: number;
@@ -573,6 +574,14 @@ export class ByeolDisk {
     create = true,
     label?: string,
   ): Promise<boolean> {
+    const base = workspaceDiskBase(this.id);
+    // Before the folder's own disk is made, and on every attach, so a failure in between never
+    // leaves the base disk showing it.
+    if (base && base !== this.id && label) {
+      const baseDisk = new ByeolDisk(this.#server, base);
+      const hidden = (await baseDisk.#status())?.plain?.exclude ?? [];
+      if (!hidden.includes(label)) await baseDisk.exclude({ add: [label] });
+    }
     const location = plainLocation(store);
     const credentials = store.credentials;
     // A public bucket has no keys to refresh; a PUT on the disk there would reset its exclude.
@@ -593,7 +602,6 @@ export class ByeolDisk {
     }
     await refreshed.body?.cancel();
     if (!create) return false;
-    const base = workspaceDiskBase(this.id);
     // A base disk made after its isolated disks starts out without their folders.
     const exclude =
       base === this.id ? await isolatedFolders(this.#server, base) : [];
@@ -613,8 +621,6 @@ export class ByeolDisk {
       }),
       "create plain disk",
     );
-    if (base && base !== this.id && label)
-      await new ByeolDisk(this.#server, base).exclude({ add: [label] });
 
     return true;
   }

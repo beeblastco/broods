@@ -549,11 +549,21 @@ private def orderedPairs (value : Json) : List (String × Json) :=
     | .error _ => none
 
 /-- `ByeolDisk.attachPlain`: fresh keys for a plain disk, named with the store they are for; a
-missing disk is made with its store only when `create` is not false, and answers false otherwise. -/
+missing disk is made with its store only when `create` is not false, and answers false otherwise.
+An isolated disk's folder leaves its base disk first, on every attach. -/
 def attachPlain (call : Json) : Prog Json := do
   let self := Twin.self call
   let store := Twin.callArg call 0
   let create := !same (Twin.callArg call 1) (.bool false)
+  let label := Twin.callArg call 2
+  let id := Twin.field self "id"
+  let server := Twin.field self "#server"
+  let base ← Prog.effect "workspaceDiskBase" [id]
+  if truthy base && base != id && truthy label then
+    let baseDisk ← Prog.effect "new ByeolDisk" [server, base]
+    let state ← diskStatus baseDisk
+    if !(items (field (field state "plain") "exclude")).any (same · label) then
+      let _ ← Prog.effect "baseDisk.exclude" [Json.mkObj [("add", Json.arr #[label])]]
   let location ← Prog.effect "plainLocation" [store]
   let credentials := field store "credentials"
   -- A public bucket has no keys: its status is read instead, so its exclude list stays.
@@ -568,10 +578,6 @@ def attachPlain (call : Json) : Prog Json := do
     return .bool true
   let _ ← Prog.effect "refreshed.body?.cancel"
   if !create then return .bool false
-  let label := Twin.callArg call 2
-  let id := Twin.field self "id"
-  let server := Twin.field self "#server"
-  let base ← Prog.effect "workspaceDiskBase" [id]
   let folders ← if base == id then Prog.effect "isolatedFolders" [server, base]
     else pure (toJson ([] : List Json))
   let exclude := if (items folders).isEmpty then [] else [("exclude", folders)]
@@ -584,10 +590,6 @@ def attachPlain (call : Json) : Prog Json := do
     (if truthy label then s!",\"label\":{label.compress}" else "") ++ "}"
   let created ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
   settledEffect created "create plain disk"
-  if truthy base && base != id && truthy label then
-    let _ ← Prog.effect "new ByeolDisk" [server, base]
-    let _ ← Prog.effect "new ByeolDisk(this.#server, base).exclude"
-      [Json.mkObj [("add", Json.arr #[label])]]
   return .bool true
 
 /-- `ByeolDisk.exclude`: a plain disk's excluded prefixes change; false for a missing or managed

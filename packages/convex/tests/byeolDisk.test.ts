@@ -171,6 +171,12 @@ test("an isolated own-bucket disk is made with its folder as label and leaves th
   };
 
   await new ByeolDisk(SERVER, isolated).attachPlain(store, true, folder);
+  const hiddenFirst = sent.findIndex((line) =>
+    line.startsWith(`POST /v1/disks/${base}/exclude`),
+  );
+  const isolatedMade = sent.findIndex((line) =>
+    line.startsWith(`PUT /v1/disks/${isolated} `),
+  );
   await new ByeolDisk(SERVER, base).attachPlain(store);
   await new ByeolDisk(SERVER, isolated).destroy();
 
@@ -183,6 +189,9 @@ test("an isolated own-bucket disk is made with its folder as label and leaves th
         .join(" "),
     ) as Record<string, unknown>;
   expect(made(isolated)).toMatchObject({ label: folder });
+  // The folder leaves the base disk before its own disk exists.
+  expect(hiddenFirst).toBeGreaterThanOrEqual(0);
+  expect(hiddenFirst).toBeLessThan(isolatedMade);
   expect((made(base).plain as { exclude: string[] }).exclude).toEqual([folder]);
   expect(sent).toContain(
     `POST /v1/disks/${base}/exclude ${JSON.stringify({ add: [folder] })}`,
@@ -215,4 +224,37 @@ test("the sweep picks workspace disks no live namespace owns, and nothing else",
       new Set([live]),
     ),
   ).toEqual([gone, isolated(gone)]);
+});
+
+test("attaching an existing isolated own-bucket disk hides its folder on a base disk that still shows it, and only then", async () => {
+  const base = `fs-${"a".repeat(40)}`;
+  const isolated = `${base}-${"b".repeat(20)}`;
+  const folder = `threads/fs-${"c".repeat(40)}/`;
+  let hidden: string[] = [];
+  const excludes: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === `/v1/disks/${base}` && (init?.method ?? "GET") === "GET")
+      return Response.json({
+        bytes: 0,
+        writers: 0,
+        plain: { exclude: hidden },
+      });
+    if (path === `/v1/disks/${base}/exclude`) {
+      excludes.push(typeof init?.body === "string" ? init.body : "");
+      hidden = [folder];
+    }
+
+    return Response.json({ exclude: hidden });
+  });
+  const store = {
+    bucket: "acme",
+    prefix: "agents/",
+    credentials: { accessKeyId: "id", secretAccessKey: "secret" },
+  };
+
+  await new ByeolDisk(SERVER, isolated).attachPlain(store, true, folder);
+  await new ByeolDisk(SERVER, isolated).attachPlain(store, true, folder);
+
+  expect(excludes).toEqual([JSON.stringify({ add: [folder] })]);
 });
