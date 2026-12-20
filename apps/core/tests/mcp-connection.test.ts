@@ -31,7 +31,9 @@ await mock.module("../src/shared/auth.ts", () => ({
   ): Promise<AuthContext | null> =>
     headers.authorization === "Bearer key"
       ? { kind: "account", account: ACCOUNT }
-      : null,
+      : headers.authorization?.startsWith("Bearer ticket")
+        ? stageTicket(headers.authorization.slice("Bearer ticket".length))
+        : null,
 }));
 await mock.module("../src/shared/http.ts", () => ({
   ...httpModule,
@@ -233,6 +235,20 @@ describe("MCP connections", () => {
     expect(response.status).toBe(401);
   });
 
+  it("lets an admin stage ticket sign its stage's server in, and any member's only read it", async () => {
+    const send = (method: string, token: string): Promise<Response> =>
+      handleMcpConnectionRequest(
+        request(method, "/v1/mcp-connections/server_1", "", token),
+      );
+
+    expect((await send("POST", "ticket-admin")).status).toBe(200);
+    expect((await send("POST", "ticket")).status).toBe(403);
+    expect((await send("DELETE", "ticket")).status).toBe(403);
+    expect((await send("GET", "ticket")).status).toBe(200);
+    expect((await send("POST", "ticket-read")).status).toBe(403);
+    expect((await send("GET", "ticket-read")).status).toBe(200);
+  });
+
   it("answers a malformed escape in the server id as not found", async () => {
     const response = await handleMcpConnectionRequest(
       request("GET", "/v1/mcp-connections/%E0"),
@@ -333,6 +349,25 @@ async function startedState(): Promise<string | null> {
   const { authorizeUrl } = (await started.json()) as { authorizeUrl: string };
 
   return new URL(authorizeUrl).searchParams.get("state");
+}
+
+// The suffix after `ticket` names the holder: `-admin`, `-read`, or none for a member.
+function stageTicket(holder: string): AuthContext {
+  return {
+    kind: "deployment",
+    account: ACCOUNT,
+    endpointId: "env_1",
+    projectSlug: "demo",
+    stageSlug: "dev",
+    stageTicket: {
+      projectId: "project_1",
+      stageId: "stage_1",
+      sandboxWrite: false,
+      readOnly: holder === "-read",
+      admin: holder === "-admin",
+      expiresAt: 1_900_000_000_000,
+    },
+  };
 }
 
 function record(): McpRecord {

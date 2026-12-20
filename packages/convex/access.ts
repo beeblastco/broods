@@ -458,7 +458,7 @@ export const addRule = mutation({
       ...policy.document,
       rules: [...policy.document.rules, rule],
     };
-    if (dashboardAction && rule.effect === "allow") {
+    if (rule.effect === "allow") {
       await assertPolicyWithinReach(ctx, caller, policy, document);
     }
     await ctx.db.patch(policy._id, {

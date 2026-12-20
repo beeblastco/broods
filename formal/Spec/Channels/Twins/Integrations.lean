@@ -1,5 +1,7 @@
 import Spec.Channels.Twins.Commands
 import Spec.Channels.Twins.Record
+import Spec.Config.Twins.AgentRules
+import Spec.Access.Twins.Js
 
 /-!
 Twins of the decisions in `apps/core/src/harness/integrations.ts`: request paths, direct-API payloads,
@@ -380,18 +382,58 @@ def parseSystemOverride (raw : Json) : Json :=
           s!"system must be a SystemModelMessage or array of SystemModelMessage: {issue}"
 
 private def reservedModelKeys : List String :=
-  ["provider", "modelId", "output", "apiKey"]
+  ["output", "apiKey"]
+
+/-- `RUN_TOOLS` in `cronRules.ts`, in its shape's key order. -/
+private def runToolKeys : List String :=
+  ["activeTools", "denyTools", "needsApproval", "requireHook"]
+
+/-- `cronText(120, true)`: 1 to 120 UTF-16 units once trimmed. -/
+private def runToolName (value : Json) : Bool :=
+  match value with
+  | .str text =>
+    let trimmed := jsTrim text
+    !trimmed.isEmpty && Spec.Access.Js.utf16Length trimmed <= 120
+  | _ => false
+
+/-- `provider` and `modelId` as `MODEL` types them: a known provider, a string id. -/
+private def modelIdentityOk (model : Json) : Bool :=
+  (match field? model "provider" with
+    | none => true
+    | some (.str name) => Spec.Config.providerNames.contains name
+    | some _ => false) &&
+  (match field? model "modelId" with
+    | none | some (.str _) => true
+    | some _ => false)
+
+/-- `RUN_TOOLS.parse`: the parsed lists, or `none` when zod would throw a message not modelled. -/
+private def runTools (raw : Json) : Option Json :=
+  match raw with
+  | .obj _ =>
+    let valid := (keys raw).all runToolKeys.contains && (keys raw).all fun key =>
+      match field raw key with
+      | .arr names => names.toList.all runToolName
+      | _ => false
+    if valid then
+      some (Json.mkObj (runToolKeys.filterMap fun key => (field? raw key).map (key, ·)))
+    else none
+  | _ => none
 
 /-- `parseRunOverrides`. Two reserved keys depend on an order this JSON does not keep. -/
 def parseRunOverrides (record : Json) : Json :=
   if (field? record "params").isSome then
     Spec.Twin.threw "Request body params is not supported; use top-level system and model"
   else
+    let tools := (field? record "tools").map runTools
+    if tools == some none then
+      Spec.Twin.unsupported "a tools value zod refuses, with a message not modelled"
+    else
+    let withTools := optEntry "tools" tools.join
     let system := (field? record "system").map parseSystemOverride
     match system with
     | some failure@(.obj _) => failure
     | _ =>
-      let withSystem := optEntry "system" system
+      let withSystem := withTools ++ optEntry "system" system
       match field? record "model" with
       | none => if withSystem.isEmpty then .null else Json.mkObj withSystem
       | some model@(.obj _) =>
@@ -399,6 +441,9 @@ def parseRunOverrides (record : Json) : Json :=
         | [key] => Spec.Twin.threw s!"model.{key} cannot be overridden per run"
         | _ :: _ :: _ => Spec.Twin.unsupported "several reserved keys, in an unknown order"
         | [] =>
+          if !modelIdentityOk model then
+            Spec.Twin.unsupported "a provider or modelId zod refuses, with a message not modelled"
+          else
           match checkModel "model" model with
           | .threw message => Spec.Twin.threw message
           | .outside reason => Spec.Twin.unsupported reason
@@ -577,6 +622,8 @@ private def authTwins : List Spec.Twin :=
         if !truthy auth then toJson false
         else if !deploymentScopeMatches auth (Spec.Twin.arg args 2) then
           Spec.Twin.threw "Agent not found"
+        else if fieldTruthy (field auth "stageTicket") "readOnly" then
+          Spec.Twin.threw "This stage session can only read: your role does not allow runs:write"
         else if fieldTruthy auth "stageTicket" then toJson false
         else if field (field agent "config") "publicAccess" != .bool true then
           let agentId := (str? (field agent "agentId")).getD "undefined"
@@ -593,7 +640,7 @@ private def authTwins : List Spec.Twin :=
             field (field agent "config") "allowRunOverrides" != .bool true &&
             (overrides != .null || systemEvent) then
           let agentId := (str? (field agent "agentId")).getD "undefined"
-          Spec.Twin.threw (s!"Agent {agentId} does not accept system messages or model overrides " ++
+          Spec.Twin.threw (s!"Agent {agentId} does not accept system messages, model or tool overrides " ++
             "from a runtime or scoped key. Set allowRunOverrides: true and redeploy to allow them.")
         else .null },
     { source := source ++ "#userTokenRequiredMessage"
@@ -643,8 +690,8 @@ private def assertShapeTwin : Spec.Twin where
     let answers := count "answerCount"
     if continuation && (events || answers) then
       Spec.Twin.threw "Request body cannot combine continue with events or answers"
-    else if continuation && fieldTruthy body "hasOverrides" then
-      Spec.Twin.threw "Request body cannot combine continue with system or model overrides"
+    else if (continuation || answers) && fieldTruthy body "hasOverrides" then
+      Spec.Twin.threw "Request body cannot combine continue or answers with system, model or tool overrides"
     else if !continuation && !events && !answers then
       Spec.Twin.threw "Request body must include a non-empty events or answers array"
     else if events && answers then

@@ -96,6 +96,7 @@ private def sandboxSection (context agentConfig sandboxContext : Json) (hasBackg
       [("background", obj
         ([("eventId", get session "eventId"), ("conversationKey", conversationKey)]
           ++ optional "delivery" (get session "delivery")
+          ++ [("startedBy", fn "startedBy")]
           ++ optional "onDetachedResult" (get context "onDetachedResult")))]
     else []
   let mut tools := obj []
@@ -250,9 +251,28 @@ def createTools (call : Json) : Prog Json := do
   if anyEnabled (get agentConfig "mcp") then
     return ← Prog.unsupported "registerMcpTools wrote to tools; a recording does not show what"
   let finished ← if hasBackground then asyncStatusSection context beforeMcp else pure beforeMcp
-  let denyTools := get agentConfig "denyTools"
+  let limits := get agentConfig "runTools"
+  let denyTools := toJson (items (get agentConfig "denyTools") ++ items (get limits "denyTools"))
   let _ ← Prog.effect "withholdTools" [finished, denyTools, standIns, sandboxTools]
-  return withheld finished denyTools
+  let kept := withheld finished denyTools
+  let active := get limits "activeTools"
+  let kept := if truthy active then
+      Json.mkObj ((entries kept).filter fun (name, _) => (items active).contains (toJson name))
+    else kept
+  let runsAs (name : String) : List Json :=
+    match (items (get standIns "$map")).find? (fun pair => (items pair).head? == some (toJson name)) with
+    | some pair => items (get ((items pair).getD 1 undef) "runsAs")
+    | none => []
+  let gated (listed : Json) : List String :=
+    (entries kept).filterMap fun (name, _) =>
+      if (toJson name :: runsAs name).any (items listed).contains then some name else none
+  let approved := gated (get limits "needsApproval")
+  for name in approved ++ gated (get limits "requireHook") do
+    if (get (get kept name) "execute").getObjVal? "$fn" |>.toOption |>.isNone then
+      Prog.throwError "Error" s!"runTools: {name} runs on the provider, no approval or hook can gate it"
+  if !approved.isEmpty && !isNullish (get context "approvalRequirements") then
+    return ← Prog.unsupported "approvalRequirements.set writes a Map no recording shows"
+  return kept
 
 /-- This wave's twins. -/
 def twins : List Twin :=

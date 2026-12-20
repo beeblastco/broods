@@ -111,6 +111,8 @@ export interface MachineSocketData {
   role?: RolePrincipal;
   claim?: ApiResource;
   stage?: { projectId: string; stageId: string };
+  /** A member's stage ticket: an account-level record would serve every other stage too. */
+  stageOnly?: true;
 }
 
 interface PendingReply {
@@ -390,6 +392,7 @@ export async function upgradeMachineSocket(
         projectId: auth.stageTicket.projectId,
         stageId: auth.stageTicket.stageId,
       },
+      ...(auth.stageTicket.admin ? {} : { stageOnly: true as const }),
     };
   }
 
@@ -425,16 +428,19 @@ async function claimSandbox(
       ? [entry]
       : [],
   );
-  // A ticket claims its own stage's record or an account-level one, never another stage's.
+  // A ticket claims its own stage's record or, for an owner or admin, an account-level one.
   const record = stage
     ? (named.find(
         (entry) =>
           entry.projectId === stage.projectId &&
           entry.stageId === stage.stageId,
       ) ??
-      named.find(
-        (entry) => entry.projectId === undefined && entry.stageId === undefined,
-      ))
+      (socket.data.stageOnly
+        ? undefined
+        : named.find(
+            (entry) =>
+              entry.projectId === undefined && entry.stageId === undefined,
+          )))
     : named[0];
   // A registered computer's record is its own: a login cannot stand in for it and skip its list.
   const registered =

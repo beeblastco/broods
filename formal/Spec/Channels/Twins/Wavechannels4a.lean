@@ -322,6 +322,9 @@ private def directRoute (request handlers context auth preloaded : Json) : Prog 
        (if kind == "role" then get auth "role" else undef), preloaded]
     let chain : List Json :=
       (if live user then [obj [("kind", .str "user"), ("id", get user "userId")]] else []) ++
+      (if kind == "account" && live (get auth "signedInUserId") then
+        [obj [("kind", .str "user"), ("id", get auth "signedInUserId"), ("channel", .str "mcp")]]
+       else []) ++
       [obj [("kind", .str "api"), ("keyKind", .str kind)]]
     let credential := get user "credential"
     let scope ←
@@ -630,7 +633,9 @@ private def ack (event : Json) (action label : String) : Prog Unit := do
     | some _ => Prog.spawn label
 
 private def runMutationFields (event : Json) : Prog (Option (Json × Json) × Bool) := do
-  let _ ← Prog.effect "createAgentHookDispatcher" [get event "accountId", get event "agentConfig"]
+  let chain ← Prog.effect "channelPrincipalChain" [get event "identity", get event "channelName"]
+  let _ ← Prog.effect "createAgentHookDispatcher"
+    [get event "accountId", get event "agentConfig", chain]
   let extracted ← Prog.effect "extractText" [get event "content"]
   let source ← Prog.effect "toLifecycleValue" [get event "source"]
   let mutation ← Prog.effect "hooks.runMutation"

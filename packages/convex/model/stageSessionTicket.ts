@@ -23,6 +23,10 @@ export interface StageSessionTicket {
   stageSlug: string;
   // Owner/admin only: a claimed machine gets every exec frame, env secrets included.
   sandboxWrite?: true;
+  // A member whose role reads runs but may not write them: core starts and stops nothing.
+  readOnly?: true;
+  // Owner/admin only: starts and removes MCP server sign-ins, which no member role grants.
+  admin?: true;
   viewer?: TicketViewer;
   expiresAt: number;
 }
@@ -132,6 +136,8 @@ function parseTicket(decoded: unknown): StageSessionTicket | null {
     stageId,
     stageSlug,
     sandboxWrite,
+    readOnly,
+    admin,
     viewer,
     expiresAt,
   } = record;
@@ -158,6 +164,8 @@ function parseTicket(decoded: unknown): StageSessionTicket | null {
     stageId: stageId,
     stageSlug: stageSlug,
     ...(sandboxWrite === true ? { sandboxWrite: true } : {}),
+    ...(readOnly === true ? { readOnly: true } : {}),
+    ...(admin === true ? { admin: true } : {}),
     ...((viewerKind === "dashboardUser" || viewerKind === "cli") &&
     typeof viewerAuthId === "string"
       ? { viewer: { kind: viewerKind, authId: viewerAuthId } }

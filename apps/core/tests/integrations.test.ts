@@ -3,6 +3,7 @@ import type { RolePrincipal } from "@broods/convex/model/apiAuthorization";
 import type { UserToken } from "@broods/convex/model/userToken";
 import {
   createIncomingEventRouter,
+  listRunnableAgents,
   type AsyncDirectInboundEvent,
   type ChannelInboundEvent,
   type DirectInboundEvent,
@@ -22,6 +23,8 @@ const STAGE_TICKET: StageTicketScope = {
   projectId: "proj_1",
   stageId: "stage_1",
   sandboxWrite: false,
+  readOnly: false,
+  admin: false,
   expiresAt: 1_900_000_000_000,
 };
 const CHILD_RUN_ID = `run_${"b".repeat(32)}`;
@@ -2061,6 +2064,85 @@ describe("direct API ingress", () => {
       error: { code: "public_access_disabled" },
     });
     expect(handledEvents).toEqual([]);
+  });
+
+  it("lets a read-only stage ticket read a run but start none and list no agent", async () => {
+    const handledEvents: DirectInboundEvent[] = [];
+    const readOnly: AuthContext = {
+      kind: "deployment",
+      account: TEST_ACCOUNT,
+      endpointId: "env-endpoint",
+      projectSlug: "demo",
+      stageSlug: "development",
+      stageTicket: { ...STAGE_TICKET, readOnly: true },
+    };
+    const handlers = createHandlers({
+      handleDirectRequest: async (event) => {
+        handledEvents.push(event);
+
+        return { statusCode: 202, body: "{}" };
+      },
+      handleStatusRequest: async () => ({ statusCode: 200, body: "{}" }),
+    });
+    const options: IntegrationRoutingOptions = {
+      authResolver: async (): Promise<AuthContext> => readOnly,
+      ingressStatusLoader: async () =>
+        ingressStatus(
+          scopedDirectEventId(
+            TEST_ACCOUNT.accountId,
+            TEST_AGENT_PRIVATE.agentId,
+            "one",
+          ),
+          "alpha",
+          TEST_AGENT_PRIVATE.agentId,
+        ),
+    };
+
+    const run = await routeIncomingEvent(
+      createEvent(
+        {
+          agentId: "agent_private",
+          eventId: "continue-1",
+          conversationKey: "acct:acct_test:agent:agent_private:tg:42",
+          continue: true,
+        },
+        { authorization: "Bearer bdts_test" },
+        {
+          rawPath: "/v1/projects/demo/stages/development/agents/env-endpoint",
+          addDefaultAgentId: false,
+        },
+      ),
+      handlers,
+      options,
+    );
+    expect(run.statusCode).toBe(403);
+    expect(responseJson(run)).toMatchObject({
+      error: { code: "read_only_session" },
+    });
+    expect(handledEvents).toEqual([]);
+
+    const status = await routeIncomingEvent(
+      createEvent(
+        undefined,
+        { authorization: "Bearer bdts_test" },
+        { method: "GET", rawPath: `/v1/runs/${TEST_RUN_ID}` },
+      ),
+      handlers,
+      options,
+    );
+    expect(status.statusCode).toBe(200);
+
+    setStorageForTests({
+      agents: { listForEndpoint: async () => [TEST_AGENT_PRIVATE] },
+    } as unknown as Storage);
+    try {
+      expect(await listRunnableAgents(readOnly)).toEqual([]);
+      expect(
+        await listRunnableAgents({ ...readOnly, stageTicket: STAGE_TICKET }),
+      ).toEqual([TEST_AGENT_PRIVATE]);
+    } finally {
+      setStorageForTests(null);
+    }
   });
 
   it("lets a stage ticket read back a run on a private agent of its stage", async () => {

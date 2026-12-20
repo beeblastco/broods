@@ -80,7 +80,9 @@ theorem mcp_tenant (c : Credential) (r : Request) (a : Auth) (h : mcpResolve c r
     | inl hn =>
       cases b <;> simp_all [authAccount]
     | inr hs => simp_all
-  · split at h <;> simp_all [authAccount] <;> subst a <;> rfl
+  · split at h
+    · cases hm : c.member <;> simp_all [authAccount] <;> subst a <;> rfl
+    · contradiction
 
 theorem context_injective (p q : Purpose) (h : ticketContext p = ticketContext q) : p = q := by
   cases p <;> cases q <;> first | rfl | (simp [ticketContext] at h)

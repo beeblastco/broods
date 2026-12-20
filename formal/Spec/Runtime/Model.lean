@@ -261,7 +261,8 @@ token), a stage credential, or a scoped key or role session pinned to the agent'
 single agents is not modelled, so the model admits a superset of the code. A scoped URL takes only a
 stage credential of that stage. A stage credential reaches only
 agents of its own stage, and the embeddable key (`bsk_`) only public ones, with a user token where the
-agent requires one; a member's stage ticket (`bdts_`) also reaches private ones. On `/mcp` an
+agent requires one; a member's stage ticket (`bdts_`) also reaches private ones, unless it is
+read-only (its role lacks `runs:write`), which starts none. On `/mcp` an
 embeddable key whose user token lists its conversations runs no agent (`listRunnableAgents`: a task
 always opens a fresh conversation). -/
 def mayStart (credential : Access.Credential) (auth : Access.Auth) (route : DirectRoute)
@@ -271,6 +272,7 @@ def mayStart (credential : Access.Credential) (auth : Access.Auth) (route : Dire
     | .account _ _ => route.urlStage.isNone
     | .deployment _ =>
       route.urlStage.all (· == credential.stage) && entry.stage == credential.stage &&
+        !(credential.kind == .stage && credential.readOnly) &&
         (!route.mcp || credential.kind == .stage || !credential.userConversations) &&
         (credential.kind == .stage ||
           (entry.publicAccess && (!entry.requireUserToken || credential.userPresent)))
