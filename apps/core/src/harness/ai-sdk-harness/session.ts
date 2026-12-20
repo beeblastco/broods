@@ -323,8 +323,8 @@ export async function steerHarnessTurn(
   if (!steering) {
     return;
   }
-  // A steer does not say who sent it, so later hooks no longer trust who started the run.
-  hooks.setStartedBy(undefined);
+  // Anyone but the run's requester steering it ends hooks' trust in who drives it.
+  hooks.setStartedBy(session.steeredBy(steering));
   const events = steering.events as ConversationIngressEvent[];
   const text = events
     .flatMap((event): string[] =>

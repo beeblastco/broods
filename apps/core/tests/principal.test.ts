@@ -6,11 +6,50 @@ import {
   principalChainLabel,
   runPrincipal,
 } from "../src/shared/domain/principal.ts";
+import { Session } from "../src/harness/session.ts";
 import { openRunToken, sealRunToken } from "../src/shared/run-token.ts";
 
 const RUN = { accountId: "acct_1", agentId: "agent_1" };
 
 describe("principal chain", () => {
+  it("keeps trusting the requester through their own steers, and stops for good at anyone else's", () => {
+    const ann = [
+      { kind: "user" as const, id: "U1", name: "Ann", channel: "slack" },
+    ];
+    const session = new Session({
+      eventId: "event-1",
+      conversationKey: "acct:acct_1:agent:agent_1:slack:c1",
+      principal: runPrincipal(RUN, ann),
+    });
+
+    // A new display name is still the same person.
+    expect(
+      session.steeredBy({
+        principalChain: [
+          { kind: "user", id: "U1", name: "Annie", channel: "slack" },
+        ],
+      }),
+    ).toEqual(ann);
+    expect(
+      session.steeredBy({
+        principalChain: [{ kind: "user", id: "U1", channel: "telegram" }],
+      }),
+    ).toBeUndefined();
+    expect(session.steeredBy({ principalChain: ann })).toBeUndefined();
+    expect(session.startedBy).toBeUndefined();
+    expect(session.principal?.chain).toEqual(ann);
+
+    // A steer naming nobody, or marked unknown even with the same person, ends trust too.
+    for (const steer of [{}, { principalChain: ann, startedByUnknown: true }]) {
+      const fresh = new Session({
+        eventId: "event-2",
+        conversationKey: "acct:acct_1:agent:agent_1:slack:c1",
+        principal: runPrincipal(RUN, ann),
+      });
+      expect(fresh.steeredBy(steer)).toBeUndefined();
+    }
+  });
+
   it("names the channel sender on a channel turn, and no chain when the adapter gave none", () => {
     expect(
       channelPrincipalChain(

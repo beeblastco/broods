@@ -591,8 +591,8 @@ export interface HookContext {
   state: Record<string, unknown>;
   /**
    * Who started the run, requester first, then each agent that delegated it. Trust `id` only
-   * with `channel`, never `name`. Absent when Broods does not know, such as a steered run or a
-   * resumed direct run: treat that as untrusted.
+   * with `channel`, never `name`. Kept through the queue, the requester's own steers and resumes.
+   * Absent when Broods does not know or once anyone else steers the run: treat that as untrusted.
    */
   startedBy?: readonly AuditPrincipalLink[];
 }

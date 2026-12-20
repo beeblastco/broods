@@ -3063,6 +3063,131 @@ describe("runtime ingress", () => {
     });
   });
 
+  test("hands a queued turn and a steer the chain of whoever sent them", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    const alice = [{ kind: "user" as const, id: "U1", channel: "slack" }];
+    const owner = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "owner",
+        mode: "reject",
+      }),
+    );
+    await t.mutation(internal.runtimeIngress.accept, {
+      ...admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "steer",
+        mode: "steer",
+      }),
+      principalChain: alice,
+    });
+    const steering = await t.mutation(internal.runtimeIngress.applySteering, {
+      conversationKey: conversationKey,
+      ownerEventId: "owner",
+      ownerGeneration: owner.ownerGeneration!,
+      leaseTtlMs: 60_000,
+    });
+    expect(steering?.principalChain).toEqual(alice);
+
+    await t.mutation(internal.runtimeIngress.accept, {
+      ...admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "queued",
+        mode: "followup",
+      }),
+      principalChain: alice,
+      startedByUnknown: true,
+    });
+    const next = await t.mutation(internal.runtimeIngress.takeNext, {
+      conversationKey: conversationKey,
+      ownerEventId: "owner",
+      ownerGeneration: owner.ownerGeneration!,
+      leaseTtlMs: 60_000,
+    });
+    expect(next).toMatchObject({
+      eventId: "queued",
+      principalChain: alice,
+      startedByUnknown: true,
+    });
+  });
+
+  test("names no sender for a batch whose messages came from different people", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    const owner = await t.mutation(
+      internal.runtimeIngress.accept,
+      admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "owner",
+        mode: "reject",
+      }),
+    );
+    for (const [eventId, id] of [
+      ["first", "U1"],
+      ["second", "U2"],
+    ] as const) {
+      await t.mutation(internal.runtimeIngress.accept, {
+        ...admission({
+          accountId: accountId,
+          conversationKey: conversationKey,
+          eventId: eventId,
+          mode: "collect",
+        }),
+        principalChain: [{ kind: "user", id: id, channel: "mcp" }],
+      });
+    }
+
+    const next = await t.mutation(internal.runtimeIngress.takeNext, {
+      conversationKey: conversationKey,
+      ownerEventId: "owner",
+      ownerGeneration: owner.ownerGeneration!,
+      leaseTtlMs: 60_000,
+    });
+    expect(next?.contributingEventIds).toEqual(["first", "second"]);
+    expect(next).not.toHaveProperty("principalChain");
+  });
+
+  test("drops who sent a message once its turn settles", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    const owner = await t.mutation(internal.runtimeIngress.accept, {
+      ...admission({
+        accountId: accountId,
+        conversationKey: conversationKey,
+        eventId: "owner",
+        mode: "reject",
+      }),
+      principalChain: [
+        { kind: "user", id: "U1", name: "Ann", channel: "slack" },
+      ],
+    });
+    await t.mutation(internal.runtimeIngress.settle, {
+      conversationKey: conversationKey,
+      ownerEventId: "owner",
+      ownerGeneration: owner.ownerGeneration!,
+      status: "completed",
+    });
+
+    const row = await t.run(
+      async (ctx) =>
+        await ctx.db
+          .query("runtimeIngressEnvelopes")
+          .withIndex("by_eventId", (q) => q.eq("eventId", "owner"))
+          .unique(),
+    );
+    expect(row?.status).toBe("completed");
+    expect(row).not.toHaveProperty("principalChain");
+  });
+
   test("settles the owner and more than one drain batch of steering contributors", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);
