@@ -23,7 +23,7 @@ The admin key wins over the WorkOS login. `E2E_PROJECT_ID` pins a project; home 
 
 Needs `E2E_EMAIL` and `E2E_PASSWORD` for the probe user `cloud-agent@beeblast.co`, saved in the main checkout's `apps/dashboard/.env.local`. A worktree has none: copy it from the main checkout, then `bun --env-file=.env.local x playwright test --project=setup`. Cloud sessions get only the staging login and must not sign in to prod.
 
-Rotate the staging password with `bun run probe:rotate`, then rerun `scripts/cloud-setup.sh`. Never reset a probe password by hand without `gh secret set DASHBOARD_E2E_PASSWORD --env <development|production>`: CI signs in as the same user and every PR's `app-surfaces` fails until the secret matches. `scripts/setup-dashboard-e2e.sh` walks through creating the probe user and every CI secret.
+CI signs in as the same probe user, so never change its password from a test run. Rotating it is an operator task: "Probe user" in `apps/docs/docs/internals/ci-cd.md`.
 
 ## Perf baseline (`e2e/perf/baseline.json`)
 
