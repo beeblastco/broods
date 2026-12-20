@@ -119,11 +119,6 @@ private def accountOf (session : Json) : Json :=
   let plain := field session "accountId"
   if isUndef plain then Twin.field session "accountId" else plain
 
-/-- `session.principal?.chain`, read like `accountOf`. -/
-private def principalChain (session : Json) : Json :=
-  let plain := field session "principal"
-  field (if isUndef plain then Twin.field session "principal" else plain) "chain"
-
 /-- `SubagentCoordinator.getHooks`: builds the dispatcher once, then every call reads that promise. -/
 private def getHooks (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -135,7 +130,7 @@ private def getHooks (call : Json) : Prog Json := do
     return settled
   let session := Twin.field self "parentSession"
   let hooks ← Prog.effect "createAgentHookDispatcher"
-    [accountOf session, Twin.field self "parentAgentConfig", principalChain session]
+    [accountOf session, Twin.field self "parentAgentConfig", Twin.sessionStartedBy session]
   Prog.setState "self.hooksPromise"
     (Json.mkObj [("$opaque", toJson "Promise"), ("$fields", Json.mkObj [("$resolved", hooks)])])
   return hooks
@@ -185,10 +180,13 @@ private def noteFromChild (call : Json) : Prog Json := do
     return noteRefusal message
       "Agents in this run already started 40 turns by messaging each other. Finish with what you have."
   let nonce ← Prog.effect "noteNonce" [taskId, field message "text"]
+  let asked := Twin.callArg call 3
   let send : Prog Json := do
+    let parent ← Prog.effect "this.parentFor"
+      [if isUndef asked then Twin.sessionStartedBy session else field asked "startedBy"]
     let id ← Prog.effect "createSubagentTaskId" [field session "eventId", nonce]
     let body ← Prog.effect "noteToParentMessage" [metadata, message, nonce]
-    Prog.effect "this.resumeParent" [session, id, body, undef]
+    Prog.effect "this.resumeParent" [parent, id, body, undef]
   let outcome : Json ←
     if Twin.abortedRead call 1 then pure (toJson "closed")
     else

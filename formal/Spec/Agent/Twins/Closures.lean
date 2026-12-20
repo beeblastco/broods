@@ -700,8 +700,10 @@ private def prepareStep (call : Json) : Prog Json := do
   let mut ephemeral := array (field turnContext "ephemeralSystem")
   let mut stepMessages := messages
   let mut changed := false
+  let mut startedBy := Twin.sessionStartedBy session
   if !nullish steering then
-    let _ ← Prog.effect "hooks.setStartedBy" [Twin.undefinedJson]
+    startedBy ← Prog.effect "session.steeredBy" [steering]
+    let _ ← Prog.effect "hooks.setStartedBy" [startedBy]
     let events := field steering "events"
     let steeringSystem ← Prog.effect "session.appendIngressEvents" [events]
     ephemeral := ephemeral ++ array steeringSystem
@@ -717,6 +719,7 @@ private def prepareStep (call : Json) : Prog Json := do
       let taken ← Prog.effect "options.subagentWatch?.takeParentMessages"
       pure (if nullish taken then [] else array taken)
   if parentMessages.length > 0 then
+    let _ ← Prog.effect "hooks.setStartedBy" [startedBy]
     let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [Json.arr parentMessages.toArray]
     stepMessages := stepMessages ++ array stripped
     changed := true

@@ -777,14 +777,13 @@ private def loadAppliedIngressConfig (call : Json) : Prog Json := do
   if truthy (field ref "channel") then
     let loaded ← Prog.effect "loadChannelSessionConfig"
       [obj [("accountId", account), ("agentId", agentId), ("target", field ref "channel")]]
-    return field loaded "agentConfig"
+    return ← Prog.effect "applyRunOverrides" [field loaded "agentConfig", ref]
   let _ ← Prog.effect "getStorage"
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then
     return ← Prog.throwError "Error" ("Agent not found: " ++ text agentId)
   let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
-  Prog.effect "applyRunOverrides" [config,
-    if truthy (field ref "model") then obj [("model", field ref "model")] else Twin.undefinedJson]
+  Prog.effect "applyRunOverrides" [config, ref]
 
 private def sweepPages (resume updatedAfter handback status : Json) :
     Nat → Json → Prog Unit
@@ -855,7 +854,8 @@ private def pushReplyToChannel (call : Json) : Prog Json := do
   | _ => pure ()
   let _ ← Prog.attempt "sendChannelReply" [obj [("config", field event "agentConfig"),
     ("accountId", field event "accountId"), ("channelName", field target "channelName"),
-    ("source", field target "source"), ("text", Twin.callArg call 2)]]
+    ("source", field target "source"), ("text", Twin.callArg call 2),
+    ("startedBy", Twin.sessionStartedBy (Twin.callArg call 0))]]
   return Twin.undefinedJson
 
 private def handleStatusRequest (call : Json) : Prog Json := do
@@ -962,7 +962,11 @@ private def directSession (call : Json) : Prog Json := do
     [("channelActions", if actions == .null then Twin.undefinedJson else actions),
      ("trigger", if truthy (field event "cronRun") then .str "cron" else Twin.undefinedJson),
      ("schedule", field event "schedule"),
-     ("principal", principal), ("userCredential", field event "userCredential")])]
+     ("principal", principal)] ++
+    (if truthy (field event "startedByUnknown") ||
+        (!truthy (field event "principalChain") && !truthy (field event "cronRun"))
+      then [("startedByUnknown", .bool true)] else []) ++
+    [("userCredential", field event "userCredential")])]
 
 private def settleFailedIngressAndDrain (call : Json) : Prog Json := do
   let asyncResult := Twin.callArg call 3
@@ -1011,7 +1015,8 @@ private def settleChannelQuestion (call : Json) : Prog Json := do
   if !truthy settled then
     let _ ← Prog.effect "refundRun" [plan, accountId]
     return .bool false
-  let outcome ← Prog.effect "continueAfterAsyncToolSettlement" [settled]
+  let chain ← Prog.effect "channelPrincipalChain" [field event "identity", field event "channelName"]
+  let outcome ← Prog.effect "continueAfterAsyncToolSettlement" [settled, obj [("chain", chain)]]
   if field outcome "kind" == .str "skip" ||
       ["duplicate", "rejected", "capacity", "conflict"].any (field outcome "admission" == .str ·) then
     let _ ← Prog.effect "refundRun" [plan, accountId]
@@ -1031,8 +1036,36 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   if !truthy agent then
     return ← Prog.throwError "Error" ("Agent not found: " ++ text agentId)
   let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
-  let target ← Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
+  let resolved ← Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
     ("publicConversationKey", publicKey), ("agentConfig", config)]]
+  let model := field job "model"
+  let tools := field job "tools"
+  let replyTarget := field resolved "replyTarget"
+  let decision ← Prog.effect "evaluateChannelInvoke" [field resolved "agentConfig", obj [
+    ("accountId", account), ("agentId", agentId), ("project", field resolved "projectSlug"),
+    ("stage", field resolved "stageSlug"), ("endpointId", field resolved "endpointId"),
+    ("conversationKey", field resolved "conversationKey"), ("trigger", .str "cron"),
+    ("cronName", field job "name"), ("cronManagedBy", field job "managedBy"),
+    ("delivery", .str (if truthy replyTarget then "channel" else "direct")),
+    ("channel", field replyTarget "channelName"),
+    ("override", obj [("model", model), ("tools", tools), ("hasModel", .bool (truthy model)),
+      ("hasTools", .bool (truthy tools)),
+      ("hasSystem", .bool ((items (field job "events")).any (field · "role" == .str "system")))])]]
+  if truthy (← Prog.effect "refusesInvocation" [decision, .bool (truthy model || truthy tools)]) then
+    let error ← Prog.effect "new CronInvocationDeniedError"
+      [.str "Scheduled invocation was refused by an agent policy"]
+    Prog.fail error
+  let overrides := obj [("model", model), ("tools", tools)]
+  let applied ← match ← Prog.attempt "applyRunOverrides" [field resolved "agentConfig", overrides] with
+    | .ok value => pure value
+    | .pending => Prog.unsupported "applyRunOverrides never finished"
+    | .threw error _ => do
+      let message := field (field error "$error") "message"
+      let rejected ← Prog.effect "new CronOverridesRejectedError"
+        [message]
+      Prog.fail rejected
+  let target := spread resolved [("agentConfig", applied),
+    ("configRef", spread (field resolved "configRef") (Access.Js.entries overrides))]
   let runId ← Prog.effect "createRunId"
   let eventId ← Prog.effect "scopedDirectEventId" [account, agentId, publicEventId]
   let events ← Prog.effect "withScheduledRunContext" [job, firedAt]
@@ -1040,6 +1073,7 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
     ("publicEventId", publicEventId), ("publicConversationKey", publicKey), ("events", events),
     ("requestedMode", .str "reject"), ("idempotencyKey", publicEventId),
     ("schedule", obj ([("name", field job "name"), ("expression", field job "scheduleExpression")] ++
+      (if truthy (field job "managedBy") then [("managedBy", field job "managedBy")] else []) ++
       if truthy (field job "timezone") then [("timezone", field job "timezone")] else []))])
     (Access.Js.entries target)
 
@@ -1120,15 +1154,29 @@ private def failOwnedIngress (call : Json) : Prog Json := do
   let _ ← Prog.effect "settleFailedIngressAndDrain" [session, Twin.callArg call 1, obj [("$fn", .str "")], Twin.callArg call 2]
   return Twin.undefinedJson
 
+/-- `senderFields`: who sent a direct event, as its envelope stores it. -/
+private def senderFields (call : Json) : Prog Json := do
+  let event := Twin.callArg call 0
+  let chain ← Prog.effect "directPrincipalChain"
+    [obj [("principalChain", field event "principalChain"), ("cronRun", field event "cronRun")]]
+  return obj ((if truthy chain then [("principalChain", chain)] else []) ++
+    (if truthy (field event "startedByUnknown") then [("startedByUnknown", .bool true)] else []))
+
+/-- The entries `senderFields` adds to an ingress candidate. -/
+private def senderEntries (event : Json) : Prog (List (String × Json)) := do
+  return (Access.Js.entries (← Prog.effect "senderFields" [event])).filter (·.1 != "$keys")
+
 private def admitInternalContinuation (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let fence := Twin.callArg call 2
   let base := if undef fence then obj [] else fence
+  let sender ← senderEntries event
   let admission ← Prog.effect "acceptIngress" [spread base (
     (["accountId", "agentId", "eventId", "runId", "conversationKey", "events", "requestedMode",
       "idempotencyKey"].map fun k => (k, field event k)) ++
     [("delivery", Twin.callArg call 1), ("configRef", field event "configRef")] ++
-    (if truthy (field event "ephemeralSystem") then [("ephemeralSystem", field event "ephemeralSystem")] else []))]
+    (if truthy (field event "ephemeralSystem") then [("ephemeralSystem", field event "ephemeralSystem")] else []) ++
+    sender)]
   let _ ← Prog.effect "dispatchRecoveredIngress" [event, admission]
   if field admission "outcome" != .str "owner" then
     return obj [("admission", admission), ("owned", .null)]
@@ -1243,6 +1291,9 @@ private def continueAfterAsyncToolSettlement (call : Json) : Prog Json := do
     return obj [("kind", .str "skip")]
   let publicEventId := Json.str ("async-tools-" ++ text (field settled "resultId"))
   let question := field settled "toolName" == .str "ask_questions"
+  let answerer := Twin.callArg call 1
+  let startedBy := if truthy answerer then field answerer "chain"
+    else if question then Twin.undefinedJson else field settled "principalChain"
   let delivery := field settled "delivery"
   let kind := field delivery "kind"
   let asking ← if kind == .str "channel" then pure .null else do
@@ -1261,7 +1312,8 @@ private def continueAfterAsyncToolSettlement (call : Json) : Prog Json := do
      ("delivery", if question && kind == .str "nats" then spread delivery [("publicEventId", publicEventId)]
        else delivery)] ++
     (if kind == .str "async" then [("asyncResultEventId", field settled "parentEventId")] else []) ++
-    [("message", message), ("requestedMode", .str (if question then "steer" else "followup"))])]
+    [("message", message), ("requestedMode", .str (if question then "steer" else "followup")),
+     ("startedBy", startedBy)])]
 
 private def resumeAfterSubagentResult (call : Json) : Prog Json := do
   let parent := Twin.callArg call 0
@@ -1277,7 +1329,8 @@ private def resumeAfterSubagentResult (call : Json) : Prog Json := do
     ("conversationKey", field parent "conversationKey"), ("delivery", field parent "delivery"),
     ("message", Twin.callArg call 2),
     ("requestedMode", .str (if undef resultEventId then "steer" else "followup")),
-    ("resultEventId", resultEventId), ("target", Twin.callArg call 4)]]
+    ("resultEventId", resultEventId), ("target", Twin.callArg call 4),
+    ("startedBy", field parent "startedBy")]]
   return if field outcome "kind" == .str "skip" then .str "skip" else field outcome "admission"
 
 private def channelSessionKeyFormat : String :=
@@ -1348,6 +1401,8 @@ private def dispatchAppliedIngress (call : Json) : Prog Json := do
      ("requestedMode", field next "requestedMode"), ("idempotencyKey", field next "eventId"),
      ("ownerGeneration", field next "ownerGeneration")] ++
     (if truthy (field next "ephemeralSystem") then [("ephemeralSystem", field next "ephemeralSystem")] else []) ++
+    (if truthy (field next "principalChain") then [("principalChain", field next "principalChain")] else []) ++
+    (if truthy (field next "startedByUnknown") then [("startedByUnknown", .bool true)] else []) ++
     (if kind == .str "websocket" then [("connectionId", field delivery "connectionId")] else []) ++
     (if channel then [("replyTarget", obj (
       [("channelName", field delivery "channel"),
@@ -1416,7 +1471,9 @@ private def resumeConversation (call : Json) : Prog Json := do
       if truthy (field delivery "identity") then [("identity", field delivery "identity")] else []))] else []) ++
     [("publicEventId", field o "publicEventId"), ("conversationKey", key),
      ("publicConversationKey", publicKey), ("events", toJson [field o "message"]),
-     ("requestedMode", field o "requestedMode"), ("idempotencyKey", field o "eventId")])
+     ("requestedMode", field o "requestedMode"), ("idempotencyKey", field o "eventId")] ++
+    (if truthy (field o "startedBy") then [("principalChain", field o "startedBy")]
+     else [("startedByUnknown", .bool true)]))
   let socket ← Prog.effect "onSocket" [event, delivery]
   let routed ← Prog.effect "continuationDelivery" [socket]
   let fence := obj (
@@ -1487,7 +1544,17 @@ private def handleCronHttpRequest (call : Json) : Prog Json := do
     let valid ← Prog.effect "isCronInvocation" [payload]
     if !truthy valid then
       return ← Prog.effect "errorResponse" [toJson (400 : Nat), .str "Invalid cron invocation"]
-    let refusal ← Prog.effect "handleScheduledCron" [payload]
+    let refusal ← match ← Prog.attempt "handleScheduledCron" [payload] with
+      | .ok value => pure value
+      | .pending => Prog.unsupported "handleScheduledCron never finished"
+      | .threw error _ => do
+        let cls := field (field error "$error") "$class"
+        let message := field (field error "$error") "message"
+        if cls == .str "CronOverridesRejectedError" then
+          return ← Prog.effect "errorResponse" [toJson (400 : Nat), message]
+        if cls != .str "CronInvocationDeniedError" then Prog.fail error
+        return ← Prog.effect "errorResponse"
+          [toJson (403 : Nat), message, Json.mkObj [("code", .str "invocation_denied")]]
     if truthy refusal then return ← Prog.effect "planRefusalResponse" [refusal]
     return obj [("$response", obj [("status", toJson (204 : Nat)), ("headers", toJson ([] : List Json))])]
 
@@ -1548,6 +1615,7 @@ def twins : List Twin := [
   traced "harness/handler" "startScheduledAgentRun" startScheduledAgentRun,
   traced "harness/handler" "failOwnedIngress" failOwnedIngress,
   traced "harness/handler" "admitInternalContinuation" admitInternalContinuation,
+  traced "harness/handler" "senderFields" senderFields,
   traced "harness/handler" "dispatchNextIngress" dispatchNextIngress,
   traced "harness/handler" "dispatchRecoveredIngress" dispatchRecoveredIngress,
   traced "harness/handler" "invokeHarnessWorker" invokeHarnessWorker,

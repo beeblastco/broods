@@ -160,12 +160,19 @@ def routeCoreRequest (call : Json) : Prog Json := do
   | .threw error _ => Prog.fail error
   | .pending => Prog.unsupported "route never finished"
 
-/-- `handleScheduledCron`. A missing or paused job ends with no run. -/
+/-- `handleScheduledCron`. A missing job, a one-time job run by hand, or a paused job the
+schedule fired ends with no run. -/
 def handleScheduledCron (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
+  let manual := field event "manual" == .bool true
   let _ ← Prog.effect "getStorage"
   let job ← Prog.effect "crons.getById" [field event "accountId", field event "cronId"]
-  if !truthy job || field job "status" != .str "active" then
+  if !truthy job then
+    return Json.null
+  if manual then
+    if truthy (← Prog.effect "isOneTimeSchedule" [field job "scheduleExpression"]) then
+      return Json.null
+  if field job "status" != .str "active" && !manual then
     return Json.null
   let firedAt ← Prog.effect "scheduledFireTime" [field event "scheduledTime"]
   let accountId := field job "accountId"
@@ -354,6 +361,7 @@ def admitChannelMessage (call : Json) : Prog Json := do
           ("conversationKey", conversationKey),
           ("eventId", eventId)]]
   let runId ← Prog.effect "createRunId"
+  let principalChain ← Prog.effect "channelPrincipalChain" [identity, channelName]
   let admission ← Prog.effect "acceptIngress"
     [obj [("accountId", accountId),
           ("agentId", agentId),
@@ -367,7 +375,8 @@ def admitChannelMessage (call : Json) : Prog Json := do
             whenTruthy "identity" identity ++ [("source", source)])),
           ("configRef", Json.mkObj
             [("channel", spread channelTarget [("channelName", channelName)])]),
-          ("channelTarget", channelTarget)]]
+          ("channelTarget", channelTarget),
+          ("principalChain", principalChain)]]
   let publicKey ← Prog.effect "publicConversationKeyFromScoped" [conversationKey, accountId, agentId]
   let scope := obj
     [("accountId", accountId),

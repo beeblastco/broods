@@ -340,7 +340,7 @@ private def applySteering : Nat → Json → Json → Json → Nat → Prog Json
         ("systemContextSnapshot", field context "systemContextSnapshot"),
         ("ephemeralSystem", field context "ephemeralSystem")]]
       return Twin.undefinedJson
-    let _ ← Prog.effect "hooks.setStartedBy" [Twin.undefinedJson]
+    let _ ← Prog.effect "hooks.setStartedBy" [← Prog.effect "session.steeredBy" [steering]]
     let events := field steering "events"
     let ephemeral ← Prog.effect "session.appendIngressEvents" [events]
     let _ ← Prog.effect "steeringModelMessages" [events, config, member session "accountId"]
@@ -462,7 +462,8 @@ private def liveMap (entries : List (Json × Json)) : Json :=
 
 private def reserveLive (call : Json) : Prog Json := do
   let admission ← Prog.effect "pendingAdmission"
-  let live := obj ([("taskId", field (Twin.callArg call 1) "taskId"), ("inbox", .arr #[])] ++ props admission)
+  let live := obj ([("taskId", field (Twin.callArg call 1) "taskId"), ("inbox", .arr #[]),
+    ("senders", .arr #[])] ++ props admission)
   let key := Twin.callArg call 0
   let entries := liveEntries (Twin.moduleValue call "liveChildren")
   let updated := if entries.any (·.1 == key) then
@@ -501,7 +502,8 @@ private def parentVisibleCompletion (call : Json) : Prog Json := do
       let response := field completion "response"
       let result ← if undef response then pure Json.null else Prog.effect "toLifecycleValue" [response]
       let mutation ← Prog.effect "( await hooks ).runMutation" [toJson "subagent.task.finished",
-        obj [("taskId", field completion "taskId"), ("agentId", field completion "agentId"), ("result", result)]]
+        obj [("taskId", field completion "taskId"), ("agentId", field completion "agentId"), ("result", result)],
+        obj [("startedBy", Twin.callArg call 3)]]
       Prog.effect "toLifecycleValue" [field mutation "visibleResult"])
     (fun error => do
       let _ ← Prog.effect "toErrorMessage" [error]
@@ -1020,11 +1022,12 @@ private def moreTwins : List Twin :=
      if (items before).length ≥ 18 then return ← Prog.unsupported "the outbox outgrew the recorder's budget"
      -- The recorder keeps the message's content parts as one marker each.
      let recorded := Json.mkObj
-       [("message", Json.mkObj
+       ([("message", Json.mkObj
          [("role", field message "role"), ("dedupeKey", field message "dedupeKey"),
           ("content", Json.arr ((items (field message "content")).map fun _ =>
             Json.mkObj [("$opaque", toJson "too-deep")]).toArray)]),
-        ("completion", Twin.callArg call 0)]
+        ("completion", Twin.callArg call 0)] ++
+        (if undef (Twin.callArg call 1) then [] else [("startedBy", Twin.callArg call 1)]))
      Prog.setChanged "self.outbox" before (Json.arr ((items before).toArray.push recorded))
      return Twin.undefinedJson),
    traced sub "SubagentCoordinator.emitTaskFinished" emitTaskFinished,

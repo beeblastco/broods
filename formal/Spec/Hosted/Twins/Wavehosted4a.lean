@@ -140,9 +140,13 @@ private def framePush (call : Json) : Prog Json := do
   for line in lines.dropLast do
     let frame ← Prog.effect "parseRunnerFrame" [toJson line]
     if !nil frame then frames := frames ++ [frame]
-  if lines.getLast!.length > 524288 then
-    return ← Prog.unsupported "the new frame buffer is too big to record"
   let buffer := toJson (lines.getLast!)
+  -- The recorder writes `$big` for a value whose JSON text passes 524288 characters.
+  let after := Json.mkObj [("$opaque", toJson "FrameQueue"), ("$fields", Json.mkObj
+    [("#buffer", buffer), ("#frames", .arr frames.toArray), ("#waiters", .arr #[]),
+     ("#closed", Twin.field self "#closed")])]
+  if after.compress.length > 524288 then
+    return ← Prog.unsupported "the queue after the push is too big to record"
   if buffer != Twin.field self "#buffer" then
     Prog.setState "self.#buffer" buffer
   if .arr frames.toArray != Twin.field self "#frames" then

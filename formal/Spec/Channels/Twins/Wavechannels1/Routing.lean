@@ -184,7 +184,8 @@ private def refuseInvoke (call : Json) : Prog Json := do
   let decision ← Prog.effect "evaluateChannelInvoke"
     [Twin.callArg call 0,
      spread (Json.mkObj [("accountId", get (Twin.callArg call 1) "accountId"),
-       ("agentId", Twin.callArg call 2), ("channel", Twin.callArg call 3)]) policy]
+       ("agentId", Twin.callArg call 2), ("channel", Twin.callArg call 3),
+       ("trigger", .str "channel")]) policy]
   if !jsTruthy decision || jsTruthy (get decision "allowed") then return .null
   return get decision "reason"
 
@@ -195,7 +196,8 @@ private def sendReply (call : Json) : Prog Json := do
   let adapter := (items (get registry "webhookChannels")).find? fun channel => get channel "name" == name
   if adapter.isNone then
     return ← Prog.throwError "Error" s!"Channel {text name} is not configured for this agent"
-  let hooks ← Prog.effect "createAgentHookDispatcher" [get options "accountId", get options "config"]
+  let hooks ← Prog.effect "createAgentHookDispatcher"
+    [get options "accountId", get options "config", get options "startedBy"]
   let reply ← Prog.effect "applyMessageSendingHook" [hooks, name, get options "text"]
   if reply == .null then return undef
   let _ ← Prog.effect "adapter.actions" [Json.mkObj
@@ -271,6 +273,10 @@ private def isString (value : Json) : Bool := (str? value).isSome
 
 private def nonBlank (value : Json) : Bool := isString value && jsTrim (text value) != ""
 
+/-- An object literal: the recorder drops keys whose value is `undefined`. -/
+private def defined (entries : List (String × Json)) : Json :=
+  Json.mkObj (entries.filter fun entry => !missing entry.2)
+
 /-- The final object once every check has passed. -/
 private def directResult (account agent conversation events answers overrides config : Json)
     (eventId rawEventId runId background continuation mode idempotency connection : Json) : Json :=
@@ -280,7 +286,7 @@ private def directResult (account agent conversation events answers overrides co
     (Json.mkObj
       ([("accountId", get account "accountId"), ("agentId", get agent "agentId"),
         ("agentConfig", config),
-        ("configRef", Json.mkObj (if missing model then [] else [("model", model)])),
+        ("configRef", defined [("model", model), ("tools", get overrides "tools")]),
         ("eventId", eventId), ("publicEventId", rawEventId), ("runId", runId)]))
     (spread conversation (Json.mkObj
       ([("events", events), ("background", background), ("continuation", continuation),
@@ -309,8 +315,40 @@ private def loadAgent (context accountId agentId deploymentAuth role : Json) :
     return (agent, deployment, if jsTruthy role then rest.headD (.bool false) else .bool true)
   | [] => Prog.unsupported "unexpected loader outcomes"
 
-private def finishDirect (record headers account agent : Json) (embeddable : Bool)
-    (rawEventId conversation background continuation : Json) : Prog Json := do
+/-- The invocation policy check: a refused run throws `invocation_denied`. -/
+private def checkInvocation (account agent deployment conversation events overrides runtime : Json) :
+    Prog Unit := do
+  let accountId := get account "accountId"
+  let agentId := get agent "agentId"
+  let scope ←
+    if !nullish deployment then pure deployment
+    else do
+      if jsTruthy (← Prog.effect "isPolicyEnabled" [runtime]) then
+        Prog.effect "context.deploymentLoader" [accountId, agentId]
+      else pure .null
+  let model := get overrides "model"
+  let tools := get overrides "tools"
+  let systemEvent := (items events).any fun event => get event "role" == .str "system"
+  let decision ← Prog.effect "evaluateChannelInvoke"
+    [runtime, defined
+      [("accountId", accountId), ("agentId", agentId), ("project", get scope "projectSlug"),
+       ("stage", get scope "stageSlug"), ("endpointId", get scope "endpointId"),
+       ("trigger", .str "direct"), ("delivery", .str "direct"),
+       ("conversationKey", get conversation "conversationKey"),
+       ("override", defined
+         [("model", model), ("tools", tools), ("hasModel", .bool (jsTruthy model)),
+          ("hasTools", .bool (jsTruthy tools)),
+          ("hasSystem", .bool (jsTruthy (get overrides "system") || systemEvent))])]]
+  let pinned := jsTruthy (get model "provider") || jsTruthy (get model "modelId") || jsTruthy tools
+  if jsTruthy (← Prog.effect "refusesInvocation" [decision, .bool pinned]) then
+    let error ← Prog.effect "new DirectForbiddenError"
+      [.str "Invocation was refused by an agent policy",
+       Json.mkObj [("code", .str "invocation_denied")]]
+    Prog.fail error
+
+private def finishDirect (record headers account agent deployment : Json)
+    (embeddable : Bool) (rawEventId conversation background continuation : Json) :
+    Prog Json := do
   let events ← Prog.effect "parseDirectIngressEvents" [record]
   let answers ← Prog.effect "parseDirectQuestionAnswers" [get record "answers"]
   if !missing (get record "webhookUrl") || !missing (get headers "x-webhook-secret") then
@@ -318,6 +356,8 @@ private def finishDirect (record headers account agent : Json) (embeddable : Boo
       "Per-request webhook callbacks are no longer supported; configure config.hooks.webhook on the agent"
   let overrides ← Prog.effect "parseRunOverrides" [record]
   let _ ← Prog.effect "assertRunOverridesAllowed" [.bool embeddable, agent, overrides, events]
+  let runtime ← Prog.effect "toRuntimeAgentConfig" [get agent "config"]
+  checkInvocation account agent deployment conversation events overrides runtime
   let _ ← Prog.effect "assertOneDirectPayloadShape" [continuation, Json.mkObj
     [("eventCount", num (items events).length), ("answerCount", num (items answers).length),
      ("hasOverrides", .bool (!missing overrides))]]
@@ -331,7 +371,6 @@ private def finishDirect (record headers account agent : Json) (embeddable : Boo
   let idempotency ←
     if missing rawKey then pure rawEventId
     else Prog.effect "normalizeDirectIdentifier" [.str "idempotencyKey", rawKey]
-  let runtime ← Prog.effect "toRuntimeAgentConfig" [get agent "config"]
   let config ← Prog.effect "applyRunOverrides" [runtime, overrides]
   let eventId ← Prog.effect "scopedDirectEventId"
     [get account "accountId", get agent "agentId", rawEventId]
@@ -383,8 +422,8 @@ private def parseDirectPayload (call : Json) : Prog Json := do
       else .null
     let conversation ← Prog.effect "directConversationKeys"
       [get record "conversationKey", continuation, get account "accountId", get agent "agentId", scope]
-    finishDirect record headers account agent (isEmbeddable || hasRole) rawEventId conversation
-      background continuation
+    finishDirect record headers account agent deployment (isEmbeddable || hasRole)
+      rawEventId conversation background continuation
 
 /-- This file's twins. -/
 def twins : List Twin :=

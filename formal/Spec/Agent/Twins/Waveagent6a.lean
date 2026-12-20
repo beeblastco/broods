@@ -564,6 +564,31 @@ private def setupStep (c : Ctx) (startedAt : Json) (label : String) (args : List
   | .threw error _ => failSetup c startedAt error
   | other => outcomeValue other
 
+/-- `Session.policyContext`: who and what a policy decision is about, from the session. -/
+def policyContext (call : Json) : Prog Json := do
+  let session := Twin.self call
+  let schedule := sessionField session "schedule"
+  let policyDelivery := sessionField session "policyDelivery"
+  let policyKind := get policyDelivery "kind"
+  let policyChannel := policyKind == toJson "channel"
+  let identity ←
+    if policyChannel then
+      Prog.effect "channelPolicyIdentity" [get policyDelivery "identity"]
+    else pure undef
+  let trigger := sessionField session "trigger"
+  return obj
+    ([("accountId", sessionField session "accountId"),
+      ("project", sessionField session "projectSlug"),
+      ("stage", sessionField session "stageSlug"), ("endpointId", sessionField session "endpointId"),
+      ("agentId", sessionField session "agentId"), ("principal", sessionField session "principal"),
+      ("conversationKey", sessionField session "conversationKey"),
+      ("trigger", if nullish trigger then toJson (if policyChannel then "channel" else "direct")
+        else trigger),
+      ("cronName", get schedule "name"), ("cronManagedBy", get schedule "managedBy"),
+      ("delivery", if nullish policyKind then toJson "direct" else policyKind),
+      ("channel", if policyChannel then get policyDelivery "channelName" else undef)] ++
+     entries identity)
+
 /-- `runAgentLoop`, from entry to its second `publishSpan`. A revealable run seals the root's hashed
 content beside it, in both publishes, from the text `contentAttribute` kept. -/
 def runAgentLoop (call : Json) : Prog Json := do
@@ -590,7 +615,7 @@ def runAgentLoop (call : Json) : Prog Json := do
   let hooks ←
     if nullish suppliedHooks then
       Prog.effect "createAgentHookDispatcher"
-        [accountId, agentConfig, get (sessionField session "principal") "chain"]
+        [accountId, agentConfig, Twin.sessionStartedBy session]
     else pure suppliedHooks
   let taskTotals ← Prog.effect "createTaskTotals"
   let sandboxCpu ← Prog.effect "createSandboxCpuLedger"
@@ -754,24 +779,12 @@ def runAgentLoop (call : Json) : Prog Json := do
      (if truthy (get options "dispatchSubagents") then
         [("dispatchSubagents", fn "dispatchSubagents")] else []))
   let built ← setupStep c startedAt "createTools" [toolArgs, agentConfig]
-  let hooked ← Prog.effect "wrapToolsWithHooks" [obj (entries built), hooks, emptyMap]
+  let hooked ← Prog.effect "wrapToolsWithHooks"
+    [obj (entries built), hooks, emptyMap, get (get agentConfig "runTools") "requireHook"]
   let fenced ← Prog.effect "wrapToolsWithOwnerFence" [hooked, session]
   let serialized ← Prog.effect "serializeToolCalls" [fenced, obj [("$set", toJson [computerToolName])]]
   let tools := get serialized "tools"
-  let policyDelivery := sessionField session "policyDelivery"
-  let policyKind := get policyDelivery "kind"
-  let policyChannel := policyKind.compress == (toJson "channel").compress
-  let identity ←
-    if policyChannel then
-      Prog.effect "channelPolicyIdentity" [get policyDelivery "identity"]
-    else pure undef
-  let policyTarget := obj
-    ([("accountId", accountId), ("project", sessionField session "projectSlug"),
-      ("stage", sessionField session "stageSlug"), ("endpointId", endpointId),
-      ("agentId", agentId), ("principal", principal), ("conversationKey", conversationKey),
-      ("delivery", if nullish policyKind then toJson "direct" else policyKind),
-      ("channel", if policyChannel then get policyDelivery "channelName" else undef)] ++
-     entries identity)
+  let policyTarget ← Prog.effect "session.policyContext"
   let policyApproval ← setupStep c startedAt "createPolicyToolApproval"
     [agentConfig, policyTarget, workspaces,
      obj [("mcpIdsByName", emptyMap), ("sandboxes", sandboxes), ("hidesInput", fn "hidesInput")]]
@@ -1036,6 +1049,7 @@ def recordCompactionTask (call : Json) : Prog Json := do
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/harness.ts#runAgentLoop" runAgentLoop,
+   Twin.traced "apps/core/src/harness/session.ts#Session.policyContext" policyContext,
    Twin.traced "apps/core/src/harness/harness.ts#errorMessage" errorMessage,
    Twin.traced "apps/core/src/harness/harness.ts#recordFailedTurn" recordFailedTurn,
    Twin.traced "apps/core/src/harness/harness.ts#scheduleAttributes" scheduleAttributes,

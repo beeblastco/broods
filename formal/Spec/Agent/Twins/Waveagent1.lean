@@ -32,9 +32,11 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   let name := str (Twin.callArg call 0)
   let input := Twin.callArg call 1
   let opts := Twin.callArg call 2
+  let approval := toJson "user-approval"
+  let configured := arr (field (field opts "configuredApprovals") "$map")
+  if configured.any (fun p => Twin.arg p 0 == toJson name) then return approval
   let workspace := match field input "workspace" with | .str s => toJson s | _ => Twin.undefinedJson
   let target ← Prog.effect "bashSandboxTarget" [field input "sandbox"]
-  let approval := toJson "user-approval"
   if name == "bash" then
     if !undef (field input "sandbox") && undef target then return approval
     let needed ← Prog.effect "bashNeedsApproval"
@@ -54,8 +56,7 @@ private def compatibilityApprovalStatus (call : Json) : Prog Json := do
   if ["write", "edit", "memory_save", "memory_delete"].contains name then
     let needed ← Prog.effect "editNeedsApproval" [field opts "workspaces", workspace]
     return if truth needed then approval else Twin.undefinedJson
-  let configured := arr (field (field opts "configuredApprovals") "$map")
-  return if configured.any (fun p => Twin.arg p 0 == toJson name) then approval else Twin.undefinedJson
+  return Twin.undefinedJson
 
 /-- A twin of a `keys.ts` function. A lone surrogate reaches Lean as U+FFFD, so such a call is
 outside the model, as is a list of names when `ordered` says the result has one. -/
@@ -390,8 +391,14 @@ private def timePhase (call : Json) : Prog Json := do
   pure value
 
 private def applyRunOverrides (args : Json) : Json :=
-  let config := Twin.arg args 0
+  let given := Twin.arg args 0
   let overrides := Twin.arg args 1
+  let tools := field overrides "tools"
+  let gated := !(arr (field tools "requireHook")).isEmpty || !(arr (field tools "needsApproval")).isEmpty
+  if truth (field given "harness") && gated then
+    Twin.threw "tools.requireHook and tools.needsApproval are not supported with config.harness"
+  else
+  let config := if truth tools then merge given (obj [("runTools", tools)]) else given
   let model := field overrides "model"
   if !truth overrides || !truth model || (fields model).isEmpty then config
   else if truth (field config "harness") && !undef (field model "providerOptions") then
@@ -529,6 +536,11 @@ private def hook (label : String) (call : Json) : Prog Json := do
   if truth (Twin.callArg call 0) then Prog.effect label [Twin.callArg call 1]
   else pure (Twin.callArg call 1)
 
+/-- `runAfter`: the `after` hook also sees the input the tool ran with. -/
+private def runAfter (call : Json) : Prog Json := do
+  if truth (Twin.callArg call 0) then Prog.effect "after" [Twin.callArg call 1, Twin.callArg call 2]
+  else pure (Twin.callArg call 1)
+
 private def formatMemorySystemPrompt (args : Json) : Json :=
   let files := arr (Twin.arg args 0)
   let normalized := fun file =>
@@ -570,7 +582,7 @@ private def extraTwins : List Twin :=
        field (field (field (Twin.arg args 0) "harness") "memory") "enabled" != toJson false)),
    Twin.traced "packages/convex/model/harnessSessionEntries.ts#harnessEntryBytes" (fun c => Prog.effect "getConvexSize" [Twin.callArg c 0]),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runBefore" (hook "before"),
-   Twin.traced "apps/core/src/harness/tool-execute.ts#runAfter" (hook "after"),
+   Twin.traced "apps/core/src/harness/tool-execute.ts#runAfter" runAfter,
    Twin.traced "apps/core/src/shared/skills.ts#contentTypeForSkillPath" (fun c => do
      let ext ← extensionEffect c
      pure (toJson (if ext == ".json" then "application/json" else "text/plain; charset=utf-8"))),
@@ -775,7 +787,7 @@ private def toRuntimeAgentConfig (call : Json) : Prog Json := do
 private def steerHarnessTurn (call : Json) : Prog Json := do
   let steering ← Prog.effect "session.applySteeringIngress" [obj [("textOnly", toJson true)]]
   if !truth steering then return Twin.undefinedJson
-  let _ ← Prog.effect "hooks.setStartedBy" [Twin.undefinedJson]
+  let _ ← Prog.effect "hooks.setStartedBy" [← Prog.effect "session.steeredBy" [steering]]
   let events := field steering "events"
   let mut texts : List String := []
   for event in arr events do
@@ -1613,19 +1625,106 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
     else
       fresh
 
-private def evaluateChannelInvoke (call : Json) : Prog Json := do
+/-- `POLICY_EVALUATION_FAILED` in `policy.ts`. -/
+private def policyEvaluationFailed : String := "Policy evaluation failed"
+
+/-- `refusesInvocation`: an enforced refusal counts when a rule matched, evaluation failed, or the
+run overrides its model or tools. -/
+private def refusesInvocation (call : Json) : Prog Json := do
+  let decision := Twin.callArg call 0
+  if field decision "mode" != toJson "enforce" || truth (field decision "allowed") then
+    return toJson false
+  return toJson (truth (Twin.callArg call 1) || !(arr (field decision "matchedRuleIds")).isEmpty ||
+    field decision "reason" == toJson policyEvaluationFailed)
+
+/-- `sameLink`: a user by id and channel, an API key by kind, an agent by id. -/
+private def sameLink (call : Json) : Prog Json := do
+  let a := Twin.callArg call 0
+  let b := Twin.callArg call 1
+  let same (keys : List String) : Json :=
+    toJson (field b "kind" == field a "kind" && keys.all fun k => field a k == field b k)
+  match str (field a "kind") with
+  | "user" => return same ["id", "channel"]
+  | "api" => return same ["keyKind"]
+  | "agent" => return same ["agentId"]
+  | _ => return Twin.undefinedJson
+
+/-- `sameChain`: two missing chains match; otherwise link by link, stopping at the first miss. -/
+private def sameChain (call : Json) : Prog Json := do
+  let a := Twin.callArg call 0
+  let b := Twin.callArg call 1
+  if !truth a || !truth b then
+    if truth a || truth b then return toJson false
+    if a == b then return toJson true
+    return ← Prog.unsupported "two missing chains of different kinds"
+  if (arr a).length != (arr b).length then return toJson false
+  for (x, y) in (arr a).zip (arr b) do
+    if !truth (← Prog.effect "sameLink" [x, y]) then return toJson false
+  return toJson true
+
+/-- `Session.steeredBy`: a steer from anyone but the run's requester ends trust in who drives it. -/
+private def steeredBy (call : Json) : Prog Json := do
+  let session := Twin.self call
+  let steer := Twin.callArg call 0
+  let chain := field (Twin.field session "principal") "chain"
+  let foreign ← if truth (field steer "startedByUnknown") then pure true
+    else do pure (!truth (← Prog.effect "sameChain" [field steer "principalChain", chain]))
+  let unknown := foreign || Twin.field session "#startedByUnknown" == toJson true
+  if unknown && Twin.field session "#startedByUnknown" != toJson true then
+    Prog.setState "self.#startedByUnknown" (toJson true)
+  return if unknown then Twin.undefinedJson else chain
+
+/-- `COMPUTER_READ_ACTIONS` in `machine-socket.ts`. -/
+private def computerReadActions : List String :=
+  ["cursor_position", "inspect_ui", "list_windows", "screenshot", "wait", "wait_for_change", "zoom"]
+
+/-- `isComputerReadOnly`: no safety checks, and every action, or every batched one, only reads. -/
+private def isComputerReadOnly (call : Json) : Prog Json := do
+  let input := Twin.callArg call 0
+  if !(arr (field input "safetyChecks")).isEmpty then return toJson false
+  let reads (action : Json) : Option Bool := match action with
+    | .str name => some (computerReadActions.contains name)
+    | _ => none
+  if field input "action" == toJson "batch" then
+    let steps := arr (field input "actions")
+    if steps.isEmpty then return toJson false
+    let verdicts := steps.map fun step => match step with
+      | .obj _ => if undef (field step "action") then some false else reads (field step "action")
+      | _ => some false
+    match verdicts.find? (· != some true) with
+    | none => return toJson true
+    | some (some _) => return toJson false
+    | some none => return ← Prog.unsupported "a non-string action goes through String()"
+  match reads (field input "action") with
+  | some ok => return toJson ok
+  | none =>
+    if undef (field input "action") then return toJson false
+    Prog.unsupported "a non-string action goes through String()"
+
+/-- `evaluateChannelInvoke`: the `agent.invoke` action. -/
+private def evaluateChannelInvoke (call : Json) : Prog Json :=
+  Prog.effect "evaluateAction"
+    [Twin.callArg call 0, merge (Twin.callArg call 1) (obj [("action", toJson "agent.invoke")])]
+
+/-- `evaluateAction`: OPA's decision on one action, or a refusal when the evaluation fails. -/
+private def evaluateAction (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let input := Twin.callArg call 1
+  let loaded := Twin.callArg call 2
   let enabled ← Prog.effect "isPolicyEnabled" [config]
   if !truth enabled || !truth (field input "accountId") then return Twin.undefinedJson
   let failure (mode : Json) : Json :=
     obj [("allowed", toJson (mode == toJson "audit")),
       ("mode", if undef mode then toJson "enforce" else mode),
-      ("reason", toJson "Policy evaluation failed"),
+      ("reason", toJson policyEvaluationFailed),
       ("matchedRuleIds", .arr #[]), ("auditedRuleIds", .arr #[])]
   let configured := field config "policies"
-  match ← Prog.attempt "loadPolicyDocuments"
-      [field input "accountId", if nullish configured then .arr #[] else configured] with
+  let documents : Prog Outcome :=
+    if nullish loaded then
+      Prog.attempt "loadPolicyDocuments"
+        [field input "accountId", if nullish configured then .arr #[] else configured]
+    else pure (.ok loaded)
+  match ← documents with
   | .threw _ _ => pure (failure Twin.undefinedJson)
   | .pending => Prog.unsupported "policy load never settled"
   | .ok policies =>
@@ -1637,7 +1736,7 @@ private def evaluateChannelInvoke (call : Json) : Prog Json := do
         (do
           let _ ← Prog.effect "policyClient"
           let decision ← Prog.effect "policyClient().evaluate" [toJson "broods/authz/decision",
-            merge input (Json.mkObj [("action", toJson "agent.invoke"), ("policies", policies)])]
+            merge input (Json.mkObj [("policies", policies)])]
           let reason := field decision "reason"
           let matched := field decision "matchedRuleIds"
           let audited := field decision "auditedRuleIds"
@@ -1645,7 +1744,8 @@ private def evaluateChannelInvoke (call : Json) : Prog Json := do
             ("allowed", toJson (if truth decision then field decision "allowed" == toJson true
               else mode == toJson "audit")),
             ("mode", mode),
-            ("reason", if nullish reason then toJson "No allow policy rule matched" else reason),
+            ("reason", if !truth decision then toJson policyEvaluationFailed
+              else if nullish reason then toJson "No allow policy rule matched" else reason),
             ("matchedRuleIds", if nullish matched then .arr #[] else matched),
             ("auditedRuleIds", if nullish audited then .arr #[] else audited)]))
         (fun _ => pure (failure mode))
@@ -1730,6 +1830,12 @@ private def batch3Twins : List Twin :=
   [Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#openCodeVariant" openCodeVariant,
    Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#openAiSdkHarnessSession" openAiSdkHarnessSession,
    Twin.traced "apps/core/src/harness/policy.ts#evaluateChannelInvoke" evaluateChannelInvoke,
+   Twin.traced "apps/core/src/harness/policy.ts#evaluateAction" evaluateAction,
+   Twin.traced "apps/core/src/harness/policy.ts#refusesInvocation" refusesInvocation,
+   Twin.traced "apps/core/src/shared/domain/principal.ts#sameLink" sameLink,
+   Twin.traced "apps/core/src/shared/domain/principal.ts#sameChain" sameChain,
+   Twin.traced "apps/core/src/harness/session.ts#Session.steeredBy" steeredBy,
+   Twin.traced "apps/core/src/shared/machine-socket.ts#isComputerReadOnly" isComputerReadOnly,
    Twin.traced "apps/core/src/shared/skills.ts#parseSkillMarkdown" parseSkillMarkdown,
    Twin.traced "apps/core/src/harness/session.ts#Session.appendStoredEvents" appendStoredEvents,
    Twin.traced "apps/core/src/harness/session.ts#Session.settleIngress" settleIngress]
