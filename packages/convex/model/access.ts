@@ -8,6 +8,7 @@ import { apiActionForRequest, type ApiResourceType } from "./apiAuthorization";
 import { ClientError } from "./clientError";
 import { getOrgMembership, orgIdOf, type OrgRole } from "./ownership/org";
 import {
+  API_POLICY_ACTIONS,
   DASHBOARD_POLICY_ACTIONS,
   type rolePrincipalValidator,
   type DashboardPolicyAction,
@@ -188,10 +189,10 @@ export async function assertGrantsWithinReach(
     ...access.policies,
   ])) {
     const held = new Set([
-      ...dashboardPermissions(access, scope),
-      ...dashboardPermissions({ tier: "member", policies: before }, scope),
+      ...grantableHeld(access, scope),
+      ...grantableHeld({ tier: "member", policies: before }, scope),
     ]);
-    const beyond = dashboardPermissions(
+    const beyond = grantableHeld(
       { tier: "member", policies: policies },
       scope,
     ).filter((permission) => !held.has(permission));
@@ -362,6 +363,18 @@ function denyReaches(
     resource.id === undefined ||
     ids.includes(resource.id)
   );
+}
+
+// The CLI and /mcp honor a member's API actions: granting one needs it held, as a dashboard one.
+function grantableHeld(access: MemberAccess, scope: DashboardScope): string[] {
+  return [
+    ...dashboardPermissions(access, scope),
+    ...API_POLICY_ACTIONS.filter(
+      (action) =>
+        access.tier !== "member" ||
+        policiesAllow(access.policies, action, scope),
+    ),
+  ];
 }
 
 function isScopeCondition(condition: PolicyCondition): boolean {
