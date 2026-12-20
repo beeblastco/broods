@@ -17,5 +17,6 @@
 ^\.github/workflows/
 ^\.github/(CODEOWNERS|high-risk-paths)$
 ^(REVIEW\.md|scripts/check-changed\.ts|scripts/local-verify/perf-baseline\.json)$
+(^|/)(AGENTS|CLAUDE)\.md$
 ^apps/core/tests/agent-context-budget\.json$
 (^|/)\.claude/
