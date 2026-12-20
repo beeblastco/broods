@@ -1228,6 +1228,7 @@ export class SubagentCoordinator {
       stageSlug: this.parentSession.stageSlug,
       ownerGeneration: admitted?.ownerGeneration,
       trigger: this.parentSession.trigger,
+      schedule: this.parentSession.schedule,
       persist: task.persistent,
       policyDelivery: this.parentSession.policyDelivery,
       userConversationKey: this.parentSession.userConversationKey,

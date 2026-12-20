@@ -55,7 +55,7 @@ to `gateway.broods.app`), so this swaps only the base URL. See
 
 - `basic-stream`: stream an agent over SSE.
 - `basic-async`: start a run with `background: true`, then poll by the returned run id.
-- `cron`: create a scheduled agent run with the SDK cron helper.
+- `cron`: create a scheduled agent run with the SDK cron helper. To restrict a run, add `tools: { activeTools: [] }` and an enforcing `agent.invoke` rule matching `trigger` equal to `cron` and the project's `cronName`.
 - `websocket`: stream a deployed endpoint and steer its active run with a correlated control message.
 - `structure-output`: stream a run whose answer is parsed as structured output.
 - `structure-output-async`: the same structured answer from a background run, polled by run id.
@@ -107,3 +107,5 @@ console.log(page.logs, page.nextTo, page.incomplete);
 ```
 
 Keep the original `from` and use `nextTo` as `to` for the next page. Retry the same range after `incomplete`. The [SDK history reference](../../apps/docs/docs/reference/sdk.md#log-and-run-history-pages) covers run pages and filters.
+
+An external event can call `await account.runCron(cronId)` for a recurring job with its timer paused. The stored agent, input and policy still apply.

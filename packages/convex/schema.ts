@@ -1097,6 +1097,14 @@ export const runtimeConversationCoordinatorsFields = {
   updatedAt: v.number(),
 };
 export const ingressConfigRefValidator = v.object({
+  tools: v.optional(
+    v.object({
+      activeTools: v.optional(v.array(v.string())),
+      denyTools: v.optional(v.array(v.string())),
+      needsApproval: v.optional(v.array(v.string())),
+      requireHook: v.optional(v.array(v.string())),
+    }),
+  ),
   model: v.optional(v.record(v.string(), v.any())),
   channel: v.optional(
     v.object({ channelName: v.string(), ...channelTargetRefsFields }),
@@ -1312,6 +1320,15 @@ export const cronsFields = {
   agentId: v.id("agents"),
   events: v.array(v.any()),
   conversationKey: v.optional(v.string()),
+  tools: v.optional(
+    v.object({
+      activeTools: v.optional(v.array(v.string())),
+      denyTools: v.optional(v.array(v.string())),
+      needsApproval: v.optional(v.array(v.string())),
+      requireHook: v.optional(v.array(v.string())),
+    }),
+  ),
+  model: v.optional(v.record(v.string(), v.any())),
   scheduleExpression: v.string(),
   timezone: v.optional(v.string()),
   status: v.union(v.literal("active"), v.literal("paused")),

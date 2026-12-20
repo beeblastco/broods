@@ -242,6 +242,7 @@ async function runHarnessTurn(
         conversationKey: "direct:conversation",
         eventId: "direct-event",
         filesystemNamespace: () => "fs-test",
+        policyContext: () => ({}),
         resolvedWorkspaces: () => [],
         sandboxes: () => [{ sandbox: { provider: "lambda" } }],
         environmentText: () => "<environment>",

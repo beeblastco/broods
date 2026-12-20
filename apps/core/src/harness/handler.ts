@@ -1,3 +1,5 @@
+import { applyRunOverrides } from "../shared/domain/agent-config.ts";
+import { evaluateChannelInvoke, refusesInvocation } from "./policy.ts";
 import { APPLY_RUN_PATH, handleApplyRunRequest } from "./apply-runs.ts";
 import type {
   JSONValue,
@@ -254,6 +256,9 @@ const CONTINUATION_DEPENDENCIES: ContinuationDependencies = {
   subagents: { resumeParent: resumeAfterSubagentResult },
 };
 
+class CronInvocationDeniedError extends Error {}
+class CronOverridesRejectedError extends Error {}
+
 interface AsyncWorkerInvocation {
   kind: "direct-api-async-worker";
   event: DirectInboundEvent;
@@ -269,6 +274,7 @@ interface CronInvocation {
   accountId: string;
   cronId: string;
   scheduledTime?: string;
+  manual?: boolean;
 }
 
 interface DirectTurn {
@@ -476,7 +482,16 @@ async function handleCronHttpRequest(request: CoreRequest): Promise<Response> {
     return errorResponse(400, "Invalid cron invocation");
   }
 
-  const refusal = await handleScheduledCron(payload);
+  let refusal: PlanRefusal | null;
+  try {
+    refusal = await handleScheduledCron(payload);
+  } catch (err) {
+    if (err instanceof CronOverridesRejectedError)
+      return errorResponse(400, err.message);
+    if (!(err instanceof CronInvocationDeniedError)) throw err;
+
+    return errorResponse(403, err.message, { code: "invocation_denied" });
+  }
 
   return refusal
     ? planRefusalResponse(refusal)
@@ -496,7 +511,15 @@ async function handleScheduledCron(
 
     return null;
   }
-  if (job.status !== "active") {
+  if (event.manual === true && isOneTimeSchedule(job.scheduleExpression)) {
+    logInfo("Cron job skipped because a one-time job cannot run on demand", {
+      accountId: event.accountId,
+      cronId: event.cronId,
+    });
+
+    return null;
+  }
+  if (job.status !== "active" && event.manual !== true) {
     logInfo("Cron job skipped because it is paused", {
       accountId: event.accountId,
       cronId: event.cronId,
@@ -2943,6 +2966,40 @@ async function createCronDirectEvent(
     agentConfig: toRuntimeAgentConfig(agent.config),
   });
 
+  const decision = await evaluateChannelInvoke(target.agentConfig, {
+    accountId: job.accountId,
+    agentId: job.agentId,
+    project: target.projectSlug,
+    stage: target.stageSlug,
+    endpointId: target.endpointId,
+    conversationKey: target.conversationKey,
+    trigger: "cron",
+    cronName: job.name,
+    cronManagedBy: job.managedBy,
+    delivery: target.replyTarget ? "channel" : "direct",
+    channel: target.replyTarget?.channelName,
+    override: {
+      model: job.model,
+      tools: job.tools,
+      hasModel: !!job.model,
+      hasTools: !!job.tools,
+      hasSystem: job.events.some((event): boolean => event.role === "system"),
+    },
+  });
+  if (refusesInvocation(decision, !!(job.model || job.tools)))
+    throw new CronInvocationDeniedError(
+      "Scheduled invocation was refused by an agent policy",
+    );
+  const overrides = { model: job.model, tools: job.tools };
+  try {
+    target.agentConfig = applyRunOverrides(target.agentConfig, overrides);
+  } catch (err) {
+    throw new CronOverridesRejectedError(
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  target.configRef = { ...target.configRef, ...overrides };
+
   return {
     accountId: job.accountId,
     agentId: job.agentId,
@@ -2959,6 +3016,7 @@ async function createCronDirectEvent(
     schedule: {
       name: job.name,
       expression: job.scheduleExpression,
+      ...(job.managedBy ? { managedBy: job.managedBy } : {}),
       ...(job.timezone ? { timezone: job.timezone } : {}),
     },
     ...target,

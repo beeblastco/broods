@@ -148,6 +148,14 @@ describe("createConfiguredHarnessAgent", () => {
     expect((await built("openCodeExplicit")).activeTools).toEqual(["bash"]);
   });
 
+  it("narrows harness builtins to a run's tool limits and refuses gates it cannot apply", async () => {
+    expect((await built("openCodeRunLimited")).activeTools).toEqual(["read"]);
+    expect((await built("openCodeRunInactive")).activeTools).toEqual(["read"]);
+    expect(await refused("openCodeRunHooked")).toBe(
+      "A harness agent cannot take requireHook or needsApproval run limits",
+    );
+  });
+
   // OpenCode maps a custom endpoint label to Anthropic, so an OpenAI-compatible key never lands.
   it.each([
     ["opencode", "the anthropic, openai, or vercel model provider"],
