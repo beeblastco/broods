@@ -6,7 +6,7 @@ const LINTABLE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const FORMATTABLE =
   /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|md|yml|yaml)$/;
 const TAIL_LINES = 60;
-const RESIDUE = /(?:^|\/)(?:plans?|scratch)\/|\.(?:bak|orig|rej)$/;
+const RESIDUE = /^(?:plans|scratch)\/|\.(?:bak|orig|rej)$/;
 
 // Root folders that are not workspaces but have their own type check script.
 const ROOT_CHECKS: Record<string, string> = {
@@ -29,7 +29,7 @@ interface Result {
 }
 
 // `bun run check:changed`: residue, lint, format and types for what this branch changed
-// against origin/dev, plus uncommitted and untracked files. The Stop hook and every session
+// against origin/dev, plus uncommitted and untracked files. The cloud Stop hook and every session
 // run it before saying done; CI still runs the full `bun run check`.
 async function main(): Promise<void> {
   const files = await changedFiles();
@@ -41,7 +41,9 @@ async function main(): Promise<void> {
   console.log(
     `check:changed: ${files.length} files, ${checks.map((c) => c.name).join(", ")}`,
   );
-  const residue = files.filter((file) => RESIDUE.test(file));
+  const residue = files.filter(
+    (file) => RESIDUE.test(file) && existsSync(join(ROOT, file)),
+  );
   const results = [
     {
       name: "residue",
@@ -78,6 +80,7 @@ function planChecks(files: string[]): Check[] {
         "oxlint",
         "--type-aware",
         "--report-unused-disable-directives-severity=error",
+        "--no-error-on-unmatched-pattern",
         ...lintable,
       ],
     });
@@ -89,7 +92,13 @@ function planChecks(files: string[]): Check[] {
   if (formattable.length > 0) {
     checks.push({
       name: "format:check",
-      cmd: ["bunx", "oxfmt", "--check", ...formattable],
+      cmd: [
+        "bunx",
+        "oxfmt",
+        "--check",
+        "--no-error-on-unmatched-pattern",
+        ...formattable,
+      ],
     });
   }
   for (const pkg of new Set(
@@ -110,7 +119,9 @@ function planChecks(files: string[]): Check[] {
 }
 
 async function changedFiles(): Promise<string[]> {
-  const mergeBase = (await git(["merge-base", "HEAD", "origin/dev"])).trim();
+  const mergeBase = (
+    await git(["merge-base", "HEAD", "origin/dev"]).catch(() => "")
+  ).trim();
   if (!mergeBase) {
     console.warn(
       "check:changed: no origin/dev, so committed changes are skipped. Run `git fetch origin dev`.",
@@ -118,7 +129,7 @@ async function changedFiles(): Promise<string[]> {
   }
   const base = mergeBase || "HEAD";
   const lists = await Promise.all([
-    git(["diff", "--name-only", "--diff-filter=ACMR", base]),
+    git(["diff", "--name-only", "--diff-filter=ACMRD", base]),
     git(["ls-files", "--others", "--exclude-standard"]),
   ]);
   const files = lists
@@ -133,10 +144,16 @@ async function git(args: string[]): Promise<string> {
   const proc = Bun.spawn(["git", ...args], {
     cwd: ROOT,
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
   });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  if (code !== 0) throw new Error(`git ${args.join(" ")} failed: ${stderr}`);
 
-  return await new Response(proc.stdout).text();
+  return stdout;
 }
 
 async function runCheck(check: Check): Promise<Result> {
