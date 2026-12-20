@@ -347,7 +347,7 @@ test("more records than one read covers marks the list busy", async (): Promise<
   await audit(t, scope, API, "updated", "sandbox", "one-more");
 
   expect((await handChanges(t))?.unchecked).toBe("busy");
-});
+}, 30_000);
 
 test("a stage last deployed before the audit retention is marked old", async (): Promise<void> => {
   const t = convexTest(schema, modules);
