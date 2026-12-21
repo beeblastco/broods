@@ -17,7 +17,10 @@ const nextConfig: NextConfig = {
   crossOrigin: "anonymous",
   // esbuild ships platform binaries: bundling it into /api/mcp/bundle crashes Turbopack.
   serverExternalPackages: ["esbuild"],
+  // Agent rules live in the root AGENTS.md; otherwise `next dev` writes one here.
+  agentRules: false,
   experimental: {
+    agentUpgrade: false,
     optimizePackageImports: ["@base-ui/react", "@xyflow/react", "lucide-react"],
   },
   headers: async function () {
