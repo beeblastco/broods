@@ -34,7 +34,7 @@ Each subshell stops its stack on any exit and keeps the failing command's exit c
 
 ```bash
 git worktree remove ../broods-base 2>/dev/null   # refuses one with uncommitted work: then stop
-git worktree add ../broods-base origin/dev
+git worktree add ../broods-base origin/dev &&
 (cd ../broods-base && bun install --frozen-lockfile &&
   (trap 'bun run local:down' EXIT; bun run local:up && bun run local:verify) &&
   (trap 'bun run local:down' EXIT; bun run local:up -- --perf && bun run local:perf) &&

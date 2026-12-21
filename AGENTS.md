@@ -30,7 +30,7 @@ They are one product. Traefik is the door, the gateway owns sockets, core owns r
 
 ## Things that hurt
 
-- Deploying from a session. A PR merged to `dev` is deployed by CI. `main` moves only by the "Promote dev to main" workflow, which deploys prod. A Worker deploy is denied in `.claude/settings.json`; `sst deploy`, Convex deploys and pushes to `dev` or `main` ask first. Deploy only when the user asks.
+- Deploying from a session. A PR merged to `dev` is deployed by CI. `main` moves only by the "Promote dev to main" workflow, which deploys prod. A Worker deploy is denied in `.claude/settings.json`; `sst deploy`, Convex deploys and pushes to `dev` or `main` ask first. Those rules match common command forms only, so a command that runs without a prompt is not permission. Deploy only when the user asks.
 - Touching live data. Never delete live data. A breaking storage or backend cutover gets no compat shim for dead record formats or old ids unless the user asks: reset and recreate the account or resource instead.
 - Building one app's need into the platform. A change that comes from one app built on Broods lands here only if another Broods user would want it. Never name such an app, a client or a team in code, docs, demos, tests or example ids (a supported provider or channel like Slack is fine). If an app's need looks like a big platform piece, tell the user its size in files and lines and who else would use it, and wait for an explicit yes.
 - Spending money by accident. Real model calls cost money per call: add the `real-model` PR label only when the change touches the model path, and do not rerun it for nothing.
