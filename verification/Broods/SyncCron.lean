@@ -5,9 +5,9 @@ Model of how a manifest sync treats crons. `desiredCrons`
 (`packages/convex/cli/httpRoutes.ts`) keys each cron by its resource name, whatever
 `config.name` says. The main sync prunes undeclared agents and deletes their crons with
 them (`deleteAgentRow` in `packages/convex/model/agentSync.ts`). `syncCrons` then lets
-each job claim the stage cron under its own name, a declared agent's first and else one
-an agent the stage still records holds (a job moved off a dropped agent is retargeted, not
-copied), patches it as `managedBy: "cli"` (adopting one an agent made under that name),
+each job claim the stage cron under its own name, a declared agent's first and else a
+CLI-managed one an agent the stage still records holds (a job moved off a dropped agent is retargeted, not
+copied), patches it as `managedBy: "cli"` (adopting one a declared agent made under that name),
 creates the rest, and with prune drops
 the stage agents' unclaimed CLI-managed crons by id, an undeclared agent a prune list
 kept included. A cron an agent scheduled at runtime or the dashboard made survives the prune.
@@ -59,11 +59,12 @@ def byName (stageAgents : List Nat) (cs : List Cron) (n : Nat) : Option Cron :=
   cs.find? fun c => stageAgents.contains c.agent && c.name == n
 
 /-- The `syncCrons` loop's claims, in job order: the cron each job holds by its own name,
-a declared agent's before one any recorded stage agent holds. -/
+a declared agent's before a CLI-managed one any recorded stage agent holds. -/
 def claims (declared stageAgents : List Nat) (existing : List Cron) (ds : List DesiredCron) :
     List (DesiredCron × Option Nat) :=
   ds.map fun d =>
-    (d, ((byName declared existing d.name).or (byName stageAgents existing d.name)).map (·.id))
+    (d, ((byName declared existing d.name).or (byName stageAgents (existing.filter (·.cli)) d.name)).map
+      (·.id))
 
 /-- A cron after the loop: patched and marked CLI-managed by the job that claimed
 it, or else untouched. -/
@@ -210,8 +211,12 @@ example : syncCrons [2] [2] [⟨1, 2⟩] true 0 ⟨[2], [⟨1, 2, 5, false⟩, �
 
 /-- A job moved from recorded agent 1 to declared agent 2 retargets agent 1's cron in place:
 one cron, never a second copy beside it. -/
-example : syncCrons [2] [1, 2] [⟨1, 2⟩] false 0 ⟨[1, 2], [⟨1, 1, 5, false⟩]⟩ =
+example : syncCrons [2] [1, 2] [⟨1, 2⟩] false 0 ⟨[1, 2], [⟨1, 1, 5, true⟩]⟩ =
     ⟨[1, 2], [⟨1, 2, 5, true⟩]⟩ := by decide
+
+/-- A cron undeclared agent 1 made at runtime keeps its owner beside a declared namesake. -/
+example : syncCrons [2] [1, 2] [⟨1, 2⟩] false 0 ⟨[1, 2], [⟨1, 1, 5, false⟩]⟩ =
+    ⟨[1, 2], [⟨1, 1, 5, false⟩, ⟨1, 2, 0, true⟩]⟩ := by decide
 
 /-- Pruning agent 2 takes its cron along, an agent's own included, instead of leaving
 it to fire at nothing. -/

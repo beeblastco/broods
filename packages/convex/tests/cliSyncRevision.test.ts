@@ -353,6 +353,39 @@ describe("manifest revision", () => {
     ]);
   });
 
+  test("a schedule an undeclared agent made at runtime is not taken over by a declared namesake", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    await putCron(tt, ["intake", "tracy"], "intake");
+    const runtime = await tt.run(async (ctx) => {
+      const row = (await ctx.db.query("crons").first())!;
+      await ctx.db.patch(row._id, { managedBy: undefined });
+
+      return await ctx.db.get(row._id);
+    });
+
+    expect((await putCron(tt, ["tracy"], "tracy")).status).toBe(200);
+    const rows = await tt.run(
+      async (ctx) => await ctx.db.query("crons").collect(),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row._id === runtime!._id)).toEqual(runtime);
+  });
+
+  test("a moved one-time job is refused, not fired, when its new timezone puts it in the past", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString().slice(0, 19);
+    const at = { scheduleExpression: `at(${hourAgo})` };
+    const first = await putCron(tt, ["intake", "tracy"], "intake", {
+      ...at,
+      timezone: "Pacific/Honolulu",
+    });
+    expect(first.status).toBe(200);
+
+    expect((await putCron(tt, ["tracy"], "tracy", at)).status).toBe(400);
+  });
+
   test("a sync without a revision applies after the previous sync finishes", async (): Promise<void> => {
     const tt = t();
     await seedAccount(tt);
@@ -441,7 +474,11 @@ async function putCron(
   tt: T,
   agents: string[],
   owner: string,
-  routing: { timezone?: string; conversationKey?: string } = {},
+  overrides: {
+    timezone?: string;
+    conversationKey?: string;
+    scheduleExpression?: string;
+  } = {},
 ): Promise<Response> {
   return await tt.fetch(
     `/v1/account/projects/${PROJECT}/stages/${STAGE}/manifest`,
@@ -475,7 +512,7 @@ async function putCron(
                   { role: "user", content: [{ type: "text", text: "Mail." }] },
                 ],
                 scheduleExpression: "rate(1 hour)",
-                ...routing,
+                ...overrides,
               },
             },
           ],

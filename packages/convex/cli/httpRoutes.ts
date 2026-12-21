@@ -1171,13 +1171,14 @@ async function syncCrons(
   const recordedAgentIds = new Set<string>(
     Object.values(current?.ids.agents ?? {}),
   );
+  const declaredBefore = existing.filter((job) => job.managedBy === "cli");
   const cronIds: Record<string, string> = {};
   const kept = new Set<string>();
   for (const job of desired) {
     // A job moved off an agent the code dropped is retargeted, never left running beside a copy.
     const existingJob =
       stageCronByName(existing, stageAgentIds, job.name) ??
-      stageCronByName(existing, recordedAgentIds, job.name);
+      stageCronByName(declaredBefore, recordedAgentIds, job.name);
     if (existingJob) kept.add(existingJob._id);
     cronIds[job.name] = await upsertDeclaredCron(
       ctx,
