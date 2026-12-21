@@ -69,6 +69,7 @@ import {
 } from "../shared/otel.ts";
 import {
   accountAgentScopedKey,
+  CRON_CONVERSATION_PREFIX,
   createRunId,
   publicConversationKeyFromScoped,
   publicEventIdForScope,
@@ -112,6 +113,7 @@ import {
 } from "./hook-dispatcher.ts";
 import { cancelIdleCompaction } from "./idle-compaction.ts";
 import {
+  conversationAgentConfig,
   acceptIngress,
   getConversationDispatchTarget,
   getIngressStatusByEventId,
@@ -772,15 +774,17 @@ export async function loadReentryTarget(
     return null;
   }
 
+  const publicConversationKey = publicConversationKeyFromScoped(
+    conversationKey,
+    accountId,
+    agentId,
+  );
+
   return await resolveReentryTarget({
     accountId: accountId,
     agentId: agentId,
-    publicConversationKey: publicConversationKeyFromScoped(
-      conversationKey,
-      accountId,
-      agentId,
-    ),
-    agentConfig: toRuntimeAgentConfig(agent.config),
+    publicConversationKey: publicConversationKey,
+    agentConfig: conversationAgentConfig(agent.config, publicConversationKey),
   });
 }
 
@@ -2126,6 +2130,7 @@ async function runChannelTurns(
           activeConfig = await loadAppliedIngressConfig({
             accountId: scope.accountId,
             agentId: scope.agentId,
+            conversationKey: event.conversationKey,
             configRef: next.configRef,
           });
           break;
@@ -2633,6 +2638,7 @@ export async function dispatchAppliedIngress(
     event.agentConfig = await loadAppliedIngressConfig({
       accountId: base.accountId,
       agentId: base.agentId,
+      conversationKey: event.conversationKey,
       configRef: next.configRef,
     });
     if (delivery.kind === "websocket") {
@@ -2742,6 +2748,9 @@ async function dispatchSessionMessage(
     eventId: candidate.eventId,
     publicEventId: publicEventId,
     conversationKey: candidate.conversationKey,
+    endpointId: session.endpointId,
+    projectSlug: session.projectSlug,
+    stageSlug: session.stageSlug,
     publicConversationKey: publicConversationKey,
     events: candidate.events,
     requestedMode: candidate.requestedMode,
@@ -3029,7 +3038,8 @@ async function createCronDirectEvent(
   firedAt: Date,
 ): Promise<DirectInboundEvent> {
   const publicEventId = `${job.cronId}-${crypto.randomUUID()}`;
-  const publicConversationKey = job.conversationKey ?? `cron:${job.cronId}`;
+  const publicConversationKey =
+    job.conversationKey ?? `${CRON_CONVERSATION_PREFIX}${job.cronId}`;
   const agent = await getStorage().agents.getById(job.accountId, job.agentId);
   if (!agent) {
     throw new Error(`Agent not found: ${job.agentId}`);
@@ -3038,7 +3048,10 @@ async function createCronDirectEvent(
     accountId: job.accountId,
     agentId: job.agentId,
     publicConversationKey: publicConversationKey,
-    agentConfig: toRuntimeAgentConfig(agent.config),
+    // Only a job the owner set up without a key runs in a conversation no one else wrote.
+    agentConfig: job.conversationKey
+      ? toRuntimeAgentConfig(agent.config)
+      : conversationAgentConfig(agent.config, publicConversationKey),
   });
 
   const decision = await evaluateChannelInvoke(target.agentConfig, {

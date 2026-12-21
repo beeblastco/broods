@@ -59,6 +59,7 @@ The runtime key is the one key meant to sit in a frontend, so it is limited:
 - It only reaches agents with `publicAccess: true` in its own stage. Another stage's agent answers `404`.
 - It cannot send `system` messages or `model` overrides unless the agent sets `allowRunOverrides: true`.
 - `continue` with it only reopens conversations the direct API started, never a channel conversation.
+- It cannot use a `cron:` conversation key, because a scheduled job without its own `conversationKey` runs there.
 - It cannot open logs, traces or the machine socket.
 - An agent that requires a user token refuses it without one. See below.
 

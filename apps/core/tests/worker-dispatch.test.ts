@@ -24,8 +24,12 @@ import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import { getStorage, resetStorageForTests } from "../src/shared/storage.ts";
 import { coreRequest } from "./helpers/http.ts";
 
-const { continueAfterAsyncToolSettlement, handleChannelRequest, handler } =
-  await import("../src/harness/handler.ts");
+const {
+  continueAfterAsyncToolSettlement,
+  handleChannelRequest,
+  handler,
+  loadReentryTarget,
+} = await import("../src/harness/handler.ts");
 const { dispatchInProcessWorker, drainInProcessWorkers, workerQueueFull } =
   await import("../src/harness/worker-queue.ts");
 const QUEUED_LEASE_RENEW_INTERVAL_MS = 5 * 60 * 1000;
@@ -387,6 +391,26 @@ describe("streamed runs", (): void => {
     }
   }
 
+  function stubSessionMessage(): void {
+    spyOn(ingress, "prepareSessionMessage").mockResolvedValue({
+      candidate: {
+        accountId: "acct_1",
+        agentId: "agent_1",
+        eventId: "acct:acct_1:agent:agent_1:message-1",
+        runId: "run_message_1",
+        conversationKey: "acct:acct_1:agent:agent_1:slack:C2",
+        events: [{ role: "user", content: "from the other run" }],
+        requestedMode: "followup",
+        idempotencyKey: "message-1",
+        configRef: { channel: { channelName: "slack" } },
+        delivery: { kind: "channel", channel: "slack" },
+      },
+      agentConfig: {},
+      publicEventId: "message-1",
+      publicConversationKey: "C2",
+    });
+  }
+
   async function drainWorkerQueue(): Promise<void> {
     for (const release of releases.splice(0)) release();
     await drainInProcessWorkers();
@@ -502,28 +526,34 @@ describe("streamed runs", (): void => {
     expect(session.startedBy).toBeUndefined();
   });
 
+  it("starts a session message's run in the sending run's project and stage", async (): Promise<void> => {
+    const response = await streamedRun(1);
+    await drainWorkerQueue();
+    await response.text();
+    const [session, , , , options] = agentLoop.mock.calls[0]!;
+    const scope = {
+      endpointId: "stage-1",
+      projectSlug: "shop",
+      stageSlug: "development",
+    };
+    Object.assign(session, scope);
+    stubSessionMessage();
+
+    await options?.dispatchSessionMessage?.({
+      conversationKey: "C2",
+      message: "hi",
+    });
+    await drainWorkerQueue();
+
+    expect(agentLoop.mock.calls[1]?.[0]).toMatchObject(scope);
+  });
+
   it("tells a session message's run not to trust its sender once someone else steered the sending run", async (): Promise<void> => {
     const response = await streamedRun(1);
     await drainWorkerQueue();
     await response.text();
     const [session, , , , options] = agentLoop.mock.calls[0]!;
-    spyOn(ingress, "prepareSessionMessage").mockResolvedValue({
-      candidate: {
-        accountId: "acct_1",
-        agentId: "agent_1",
-        eventId: "acct:acct_1:agent:agent_1:message-1",
-        runId: "run_message_1",
-        conversationKey: "acct:acct_1:agent:agent_1:slack:C2",
-        events: [{ role: "user", content: "from the other run" }],
-        requestedMode: "followup",
-        idempotencyKey: "message-1",
-        configRef: { channel: { channelName: "slack" } },
-        delivery: { kind: "channel", channel: "slack" },
-      },
-      agentConfig: {},
-      publicEventId: "message-1",
-      publicConversationKey: "C2",
-    });
+    stubSessionMessage();
     const admit = spyOn(ingress, "acceptIngress").mockResolvedValue({
       outcome: "queued",
     });
@@ -856,6 +886,82 @@ describe("streamed runs", (): void => {
     } finally {
       delete process.env.PUBLIC_BASE_URL;
     }
+  });
+
+  it("names the agent's channels only to a job with no conversation of its own", async (): Promise<void> => {
+    const storage = getStorage();
+    spyOn(storage.agents, "getById").mockResolvedValue({
+      accountId: "acct_1",
+      agentId: "agent_1",
+      name: "agent",
+      config: { channels: { slack: { botToken: "secret" } } },
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    spyOn(storage.agentDeployments, "getByAgentId").mockResolvedValue(null);
+    spyOn(storage.crons, "createRun").mockResolvedValue({
+      accountId: "acct_1",
+      cronId: "cron_1",
+      runId: "run_1",
+      eventId: "evt_1",
+      conversationKey: "cron:cron_1",
+      status: "started",
+      startedAt: "2026-10-01T09:00:00.000Z",
+    });
+    spyOn(storage.crons, "failRun").mockResolvedValue();
+    const getCron = spyOn(storage.crons, "getById");
+    const channelsOf = async (
+      start: () => Promise<Response>,
+    ): Promise<unknown> => {
+      agentLoop.mockClear();
+      const response = await start();
+      await drainWorkerQueue();
+      await response.text();
+
+      return agentLoop.mock.calls[0]![2].channels;
+    };
+    const fire = (conversationKey?: string): Promise<unknown> => {
+      getCron.mockResolvedValue({
+        accountId: "acct_1",
+        cronId: "cron_1",
+        name: "nightly",
+        agentId: "agent_1",
+        events: [{ role: "user", content: "run" }],
+        scheduleExpression: "cron(0 9 * * ? *)",
+        status: "active",
+        createdAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-10-01T00:00:00.000Z",
+        ...(conversationKey ? { conversationKey: conversationKey } : {}),
+      });
+
+      return channelsOf((): Promise<Response> =>
+        handler(
+          coreRequest(
+            "POST",
+            "/v1/cron-runs",
+            { authorization: "Bearer service-secret" },
+            { kind: "cron", accountId: "acct_1", cronId: "cron_1" },
+          ),
+        ),
+      );
+    };
+
+    expect(await fire()).toEqual({ slack: {} });
+    expect(await fire("visitor-1")).toBeUndefined();
+    expect(await fire("cron:other")).toBeUndefined();
+    const resumed = async (key: string): Promise<unknown> =>
+      (
+        await loadReentryTarget(
+          "acct_1",
+          "agent_1",
+          `acct:acct_1:agent:agent_1:api:${key}`,
+        )
+      )?.agentConfig.channels;
+    expect(await resumed("cron:cron_1")).toEqual({ slack: {} });
+    expect(await resumed("visitor-1")).toBeUndefined();
+    expect(
+      await channelsOf((): Promise<Response> => streamedRun(1)),
+    ).toBeUndefined();
   });
 
   it("gives back the per-minute run count of a cron fire that failed to start", async (): Promise<void> => {

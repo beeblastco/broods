@@ -767,6 +767,14 @@ private def loadChannelSessionConfig (call : Json) : Prog Json := do
     (if truthy credential then [("credentialAgentId", credential)] else []) ++
     (if truthy recordId then [("channelRecordId", recordId)] else [])))])]
 
+private def conversationAgentConfig (call : Json) : Prog Json := do
+  let config := Twin.callArg call 0
+  let runtime ← Prog.effect "toRuntimeAgentConfig" [config]
+  if !truthy (field config "channels") || !(text (Twin.callArg call 1)).startsWith "cron:" then
+    return runtime
+  return spread runtime
+    [("channels", obj ((Access.Js.entries (field config "channels")).map fun (name, _) => (name, obj [])))]
+
 private def loadAppliedIngressConfig (call : Json) : Prog Json := do
   let o := Twin.callArg call 0
   let account := field o "accountId"
@@ -782,7 +790,8 @@ private def loadAppliedIngressConfig (call : Json) : Prog Json := do
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then
     return ← Prog.throwError "Error" ("Agent not found: " ++ text agentId)
-  let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+  let publicKey ← Prog.effect "publicConversationKeyFromScoped" [field o "conversationKey", account, agentId]
+  let config ← Prog.effect "conversationAgentConfig" [field agent "config", publicKey]
   Prog.effect "applyRunOverrides" [config, ref]
 
 private def sweepPages (resume updatedAfter handback status : Json) :
@@ -931,7 +940,7 @@ private def loadReentryTarget (call : Json) : Prog Json := do
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then return .null
   let key ← Prog.effect "publicConversationKeyFromScoped" [Twin.callArg call 2, account, agentId]
-  let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+  let config ← Prog.effect "conversationAgentConfig" [field agent "config", key]
   Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
     ("publicConversationKey", key), ("agentConfig", config)]]
 
@@ -1035,7 +1044,9 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then
     return ← Prog.throwError "Error" ("Agent not found: " ++ text agentId)
-  let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+  let config ← if truthy (field job "conversationKey") then
+      Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+    else Prog.effect "conversationAgentConfig" [field agent "config", publicKey]
   let resolved ← Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
     ("publicConversationKey", publicKey), ("agentConfig", config)]]
   let model := field job "model"
@@ -1427,7 +1438,8 @@ private def dispatchAppliedIngress (call : Json) : Prog Json := do
       let _ ← Prog.effect "failOwnedIngress" [current, failure, result]
     (throw error : Prog Json)
   match ← Prog.attempt "loadAppliedIngressConfig" [obj [("accountId", field base "accountId"),
-      ("agentId", field base "agentId"), ("configRef", field next "configRef")]] with
+      ("agentId", field base "agentId"), ("conversationKey", field event "conversationKey"),
+      ("configRef", field next "configRef")]] with
   | .pending => Prog.unsupported "config load is unfinished"
   | .threw error _ => fail event error false
   | .ok config =>
@@ -1558,7 +1570,7 @@ private def handleCronHttpRequest (call : Json) : Prog Json := do
     | .ok refusal =>
       if truthy refusal then Prog.effect "planRefusalResponse" [refusal]
       else pure (obj [("$response", obj [("status", toJson (204 : Nat)),
-        ("headers", toJson ([] : List Json))])])
+        ("headers", toJson ([] : List Json)), ("body", .null)])])
 
 private def startScheduledAgentRun (call : Json) : Prog Json := do
   let job := Twin.callArg call 0
@@ -1638,6 +1650,7 @@ def twins : List Twin := [
   traced "harness/handler" "handleStatusRequest" handleStatusRequest,
   traced "harness/handler" "resolveReentryTarget" resolveReentryTarget,
   traced "harness/handler" "loadReentryTarget" loadReentryTarget,
+  traced "harness/ingress" "conversationAgentConfig" conversationAgentConfig,
   traced "harness/handler" "directSession" directSession,
   traced "harness/handler" "settleFailedIngressAndDrain" settleFailedIngressAndDrain,
   traced "harness/handler" "settleChannelQuestion" settleChannelQuestion,

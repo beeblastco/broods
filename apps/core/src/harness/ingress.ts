@@ -18,6 +18,7 @@ import { runtime } from "../shared/convex/runtime.ts";
 import {
   accountAgentScopedKey,
   createRunId,
+  CRON_CONVERSATION_PREFIX,
   parseAccountAgentScopedKey,
   publicConversationKeyFromScoped,
   SLACK_INTEGRATION_PREFIX,
@@ -475,12 +476,35 @@ export async function loadChannelSessionConfig(options: {
   };
 }
 
+/** The config of a run with no channel; one in a scheduled job's own conversation can send. */
+export function conversationAgentConfig(
+  config: AgentConfig,
+  publicConversationKey: string,
+): AgentConfig {
+  const agentConfig = toRuntimeAgentConfig(config);
+  // Channel names offer `send-message`. No public key can write to a job's conversation.
+  if (
+    !config.channels ||
+    !publicConversationKey.startsWith(CRON_CONVERSATION_PREFIX)
+  ) {
+    return agentConfig;
+  }
+
+  return {
+    ...agentConfig,
+    channels: Object.fromEntries(
+      Object.keys(config.channels).map((name): [string, object] => [name, {}]),
+    ),
+  };
+}
+
 export async function loadAppliedIngressConfig(options: {
   accountId: string;
   agentId: string;
+  conversationKey: string;
   configRef: IngressConfigRef | undefined;
 }): Promise<AgentConfig> {
-  const { accountId, agentId, configRef } = options;
+  const { accountId, agentId, conversationKey, configRef } = options;
   if (!configRef) {
     throw new Error("Queued turn was admitted before config refs; retry");
   }
@@ -498,7 +522,16 @@ export async function loadAppliedIngressConfig(options: {
     throw new Error(`Agent not found: ${agentId}`);
   }
 
-  return applyRunOverrides(toRuntimeAgentConfig(agent.config), configRef);
+  const publicConversationKey = publicConversationKeyFromScoped(
+    conversationKey,
+    accountId,
+    agentId,
+  );
+
+  return applyRunOverrides(
+    conversationAgentConfig(agent.config, publicConversationKey),
+    configRef,
+  );
 }
 
 export async function prepareSessionMessage(options: {

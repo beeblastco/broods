@@ -1882,6 +1882,7 @@ describe("applied ingress config", (): void => {
     const config = await loadAppliedIngressConfig({
       accountId: "acct_test",
       agentId: "agent_test",
+      conversationKey: "acct:acct_test:agent:agent_test:api:chat_1",
       configRef: {
         model: { temperature: 0.7 },
         tools: { activeTools: ["read"] },
@@ -1913,12 +1914,31 @@ describe("applied ingress config", (): void => {
     const config = await loadAppliedIngressConfig({
       accountId: "acct_test",
       agentId: "agent_test",
+      conversationKey: "acct:acct_test:agent:agent_test:api:chat_1",
       configRef: {
         channel: { channelName: "telegram", channelRecordId: "rec_1" },
       },
     });
 
     expect(config.channels).toEqual({ telegram: { botToken: "rotated" } });
+  });
+
+  it("names the agent's channels to a turn queued in a scheduled job's conversation", async (): Promise<void> => {
+    setStorageForTests({
+      agents: {
+        getById: async (): Promise<AgentRecord> =>
+          agentRecord({ channels: { telegram: { botToken: "secret" } } }),
+      },
+    } as never);
+
+    const config = await loadAppliedIngressConfig({
+      accountId: "acct_test",
+      agentId: "agent_test",
+      conversationKey: "acct:acct_test:agent:agent_test:api:cron:cron_1",
+      configRef: {},
+    });
+
+    expect(config.channels).toEqual({ telegram: {} });
   });
 
   it("fails clearly when the agent was deleted while the envelope waited", async (): Promise<void> => {
@@ -1930,6 +1950,7 @@ describe("applied ingress config", (): void => {
       loadAppliedIngressConfig({
         accountId: "acct_test",
         agentId: "agent_test",
+        conversationKey: "acct:acct_test:agent:agent_test:api:chat_1",
         configRef: {},
       }),
     ).rejects.toThrow("Agent not found: agent_test");
@@ -1940,6 +1961,7 @@ describe("applied ingress config", (): void => {
       loadAppliedIngressConfig({
         accountId: "acct_test",
         agentId: "agent_test",
+        conversationKey: "acct:acct_test:agent:agent_test:api:chat_1",
         configRef: undefined,
       }),
     ).rejects.toThrow("Queued turn was admitted before config refs; retry");

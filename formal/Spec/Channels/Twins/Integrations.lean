@@ -116,7 +116,8 @@ def directConversationKeys (requested : String) (continuation : Bool) (accountId
     | some (account, agent, key) =>
       if account != accountId || agent != agentId ||
           (truthy embeddable &&
-            (!key.startsWith "api:" || !embeddableKeyReaches user publicKey)) then
+            (!key.startsWith "api:" || publicKey.startsWith "cron:" ||
+              !embeddableKeyReaches user publicKey)) then
         notFound
       else
         .ok (Json.mkObj
@@ -134,6 +135,8 @@ def directConversationKeys (requested : String) (continuation : Bool) (accountId
         else publicKey
       let checked ← validPublicConversationKey bare
       if checked != bare then .error "conversationKey must not start or end with whitespace"
+      else if truthy embeddable && publicKey.startsWith "cron:" then
+        .error "conversationKey belongs to a scheduled job"
       else
         .ok (Json.mkObj
           [("conversationKey", toJson s!"acct:{accountId}:agent:{agentId}:api:{publicKey}"),

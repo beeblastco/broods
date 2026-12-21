@@ -3013,6 +3013,40 @@ describe("run token (auth kind agent)", () => {
     ]);
   });
 
+  it("names the agent's channels to an account key only in a scheduled job's conversation", async () => {
+    const channelsIn = async (conversationKey: string): Promise<unknown> => {
+      const handled: DirectInboundEvent[] = [];
+      await routeIncomingEvent(
+        createEvent(
+          { ...USER_TURN, conversationKey: conversationKey },
+          { authorization: "Bearer token" },
+        ),
+        createHandlers({
+          handleDirectRequest: async (event) => {
+            handled.push(event);
+
+            return { statusCode: 200, body: "ok" };
+          },
+        }),
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: { channels: { slack: { botToken: "secret" } } },
+          }),
+          authResolver: async (): Promise<AuthContext> => ({
+            kind: "account",
+            account: TEST_ACCOUNT,
+          }),
+        },
+      );
+
+      return handled[0]!.agentConfig.channels;
+    };
+
+    expect(await channelsIn("cron:cron_1")).toEqual({ slack: {} });
+    expect(await channelsIn("chat_1")).toBeUndefined();
+  });
+
   it("reads its own agent's runs and nothing else", async () => {
     const own = await routeIncomingEvent(
       createEvent(
@@ -3233,6 +3267,34 @@ describe("runtime key with a user token", () => {
     expect(responseJson(other)).toMatchObject({
       error: { code: "user_token_conversation", param: "conversationKey" },
     });
+  });
+
+  it("keeps a runtime key out of a scheduled job's own conversation", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const run = await userTurn(
+      { ...USER_TURN, conversationKey: "cron:cron_1" },
+      undefined,
+      TEST_AGENT,
+      handled,
+    );
+    const continued = await userTurn(
+      {
+        eventId: "c-1",
+        conversationKey: scopedDirectConversationKey(
+          TEST_ACCOUNT.accountId,
+          TEST_AGENT.agentId,
+          "cron:cron_1",
+        ),
+        continue: true,
+      },
+      undefined,
+      TEST_AGENT,
+      handled,
+    );
+
+    expect(run.statusCode).toBe(400);
+    expect(continued.statusCode).toBe(404);
+    expect(handled).toHaveLength(0);
   });
 
   it("keeps a legacy agent answering without a token, outside every user's namespace", async () => {

@@ -698,6 +698,7 @@ private def nextLoadable (event scope : Json) : Nat → Json → Prog (Json × J
     match ← Prog.attempt "loadAppliedIngressConfig"
         [obj [("accountId", field scope "accountId"),
               ("agentId", field scope "agentId"),
+              ("conversationKey", field event "conversationKey"),
               ("configRef", field next "configRef")]] with
     | .ok config => return (next, config)
     | .pending => Prog.unsupported "config load never finished"

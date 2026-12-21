@@ -113,6 +113,7 @@ import {
   assertValidPublicEventId,
   channelScopeKeyFromConversation,
   createRunId,
+  CRON_CONVERSATION_PREFIX,
   DIRECT_API_CONVERSATION_PREFIX,
   isRunId,
   normalizeDirectIdentifier,
@@ -152,6 +153,7 @@ import {
   type AsyncAgentResultRecord,
 } from "./async-agent-result.ts";
 import {
+  conversationAgentConfig,
   getIngressStatus,
   getIngressStatusByEventId,
   INGRESS_RETRY_HEADERS,
@@ -2385,7 +2387,10 @@ async function parseDirectPayload(
     overrides,
     events,
   );
-  const runtimeConfig = toRuntimeAgentConfig(agent.config);
+  const runtimeConfig = conversationAgentConfig(
+    agent.config,
+    conversation.publicConversationKey,
+  );
   const scope =
     deployment ??
     (isPolicyEnabled(runtimeConfig)
@@ -2482,13 +2487,14 @@ function directConversationKeys(
       accountId,
       agentId,
     );
-    // The embeddable key continues only its own user's direct-API conversations.
+    // The embeddable key continues only its own user's direct-API conversations, never a job's.
     if (
       !scope ||
       scope.accountId !== accountId ||
       scope.agentId !== agentId ||
       (embeddable &&
         (!scope.key.startsWith(DIRECT_API_CONVERSATION_PREFIX) ||
+          publicKey.startsWith(CRON_CONVERSATION_PREFIX) ||
           !embeddableKeyReaches(embeddable.user, publicKey)))
     ) {
       throw new DirectNotFoundError("Conversation not found");
@@ -2512,6 +2518,9 @@ function directConversationKeys(
     : publicKey;
   if (assertValidPublicConversationKey(bare) !== bare) {
     throw new Error("conversationKey must not start or end with whitespace");
+  }
+  if (embeddable && publicKey.startsWith(CRON_CONVERSATION_PREFIX)) {
+    throw new Error("conversationKey belongs to a scheduled job");
   }
 
   return {
