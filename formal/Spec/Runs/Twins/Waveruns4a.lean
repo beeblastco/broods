@@ -717,8 +717,9 @@ private def queuedSession (event next config : Json) : Prog Json := do
   let queuedSource := field delivery "source"
   let source := if isChannel && !nullish queuedSource then queuedSource else field event "source"
   let identity := if isChannel then field delivery "identity" else Twin.undefinedJson
-  if !undef (field event "channelFactory") then
-    Prog.unsupported "no recording has a channel factory"
+  let built ← if undef (field event "channelFactory") then pure Twin.undefinedJson
+    else Prog.effect "event.channelFactory" [source]
+  let actions := if nullish built then field event "channel" else built
   let queuedChain := field next "principalChain"
   let chain ← if nullish queuedChain then
       Prog.effect "channelPrincipalChain" [identity, field event "channelName"]
@@ -737,7 +738,7 @@ private def queuedSession (event next config : Json) : Prog Json := do
           ("projectSlug", field event "projectSlug"),
           ("stageSlug", field event "stageSlug"),
           ("ownerGeneration", field next "ownerGeneration"),
-          ("channelActions", field event "channel"),
+          ("channelActions", actions),
           ("principal", principal)] ++
           (if unknown then [("startedByUnknown", .bool true)] else []))]
   return session
@@ -775,7 +776,7 @@ private def channelTurns (event scope context dependencies : Json) :
 
 /-- `runChannelTurns`: settle the turn, take the next queued one, repeat until the queue is empty.
 Only `onFinalText` and `onApprovalRequired` replies are modelled: error replies, question prompts,
-streaming, a channel factory, a failed loop with no failure text, and long queues opt out. -/
+streaming, a failed loop with no failure text, and long queues opt out. -/
 def runChannelTurns (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let supplied := field event "agentConfig"
