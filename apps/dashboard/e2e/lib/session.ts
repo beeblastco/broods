@@ -30,7 +30,7 @@ export const probeAccount = {
 };
 
 const AUTH_TIMEOUT_MS = 60_000;
-// The one probe user (AGENTS.md); scripts/cloud-setup.sh pins the same address.
+// The one probe user; scripts/cloud-setup.sh pins the same address.
 export const PROBE_EMAIL = "cloud-agent@beeblast.co";
 const BOT_CHECK =
   "AuthKit showed the probe its bot check: allow the probe email under Radar > Restrictions in this WorkOS environment";

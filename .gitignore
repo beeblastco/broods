@@ -31,6 +31,8 @@ wrangler.deploy.json
 .claude/*
 !.claude/settings.json
 !.claude/skills
+!.claude/rules
+!.claude/hooks
 .agents/*
 !.agents/skills
 

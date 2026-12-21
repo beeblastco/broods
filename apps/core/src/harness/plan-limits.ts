@@ -56,7 +56,7 @@ interface ScheduledFlush {
   settle: (flush: Promise<void>) => void;
 }
 
-// Exact only while core is a single replica (apps/core AGENTS.md); two would double the burst.
+// Exact only while core is a single replica (.claude/rules/core.md); two would double the burst.
 const windows = new Map<string, AccountWindow>();
 const budgets = new Map<string, CachedBudget>();
 // Per account, then per source.

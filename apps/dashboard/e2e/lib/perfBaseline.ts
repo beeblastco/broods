@@ -1,6 +1,6 @@
 /**
  * Grades the perf specs' numbers against `e2e/perf/baseline.json` and writes the job summary.
- * Policy and the re-baseline rules: apps/dashboard/AGENTS.md, Perf baseline.
+ * Policy and the re-baseline rules: .claude/skills/verify/references/dashboard.md, Perf baseline.
  */
 import { expect, test } from "@playwright/test";
 import {
