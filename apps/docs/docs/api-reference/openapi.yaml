@@ -5253,7 +5253,8 @@ components:
             an email, `ticket-42`), so send a user token: the key then lives
             under that user (`bsu:<userId>:<key>`, and the response names it
             so), and another user's token or no token cannot reach it. Keys
-            starting with `bsu:` are reserved for that namespace.
+            starting with `bsu:` are reserved for that namespace. The runtime
+            key cannot use a `cron:` key: scheduled jobs run there.
         background:
           type: boolean
           default: false
