@@ -4,7 +4,7 @@ Run these from `apps/dashboard`; start the local stack from the repo root.
 
 - `bun run test`: unit suite for pure helpers.
 - `bun run test:ui`: Playwright against the `/ui-gallery` fixture on a local `next dev`, no Convex or WorkOS. For a layout bug, add the state to the fixture, write the failing spec under `e2e/ui`, then fix.
-- `bun run test:app` (behaviour) and `bun run perf` (time, size, renders): signed-in suites.
+- `bun run test:app` (behaviour) and `bun run perf` (time, size, renders): signed-in suites. Run them outside the Bash sandbox: the Read denies in `.claude/settings.json` cover `e2e/.auth`, so a sandboxed run saves its session and then cannot read it back.
 
 ## Signed-in suites on the local stack (preferred: no WorkOS, no internet)
 
@@ -21,7 +21,7 @@ The admin key wins over the WorkOS login. `E2E_PROJECT_ID` pins a project; home 
 
 ## Against WorkOS
 
-Needs `E2E_EMAIL` and `E2E_PASSWORD` for the probe user `cloud-agent@beeblast.co`, saved in the main checkout's `apps/dashboard/.env.local`. A worktree has none: copy it from the main checkout, then `bun --env-file=.env.local x playwright test --project=setup`. Cloud sessions get only the staging login and must not sign in to prod.
+Needs `E2E_EMAIL` and `E2E_PASSWORD` for the probe user `cloud-agent@beeblast.co`, then `bun x playwright test --project=setup`, also outside the sandbox. Cloud sessions have both in the environment, for staging only, and must not sign in to prod; they set `E2E_BASE_URL=https://dashboard.dev.broods.app`, which tests what `dev` deployed, not your branch. To test a branch, Playwright's own `next dev` also needs the WorkOS and Convex variables. All of them are in the main checkout's `apps/dashboard/.env.local`, which agents cannot read, so ask the user to run the suite from this worktree with that file loaded and a free `PORT`, because Playwright reuses any server already on its port. Run in the main checkout, it would test that checkout's code.
 
 CI signs in as the same probe user, so never change its password from a test run. Rotating it is an operator task: "Probe user" in `apps/docs/docs/internals/ci-cd.md`.
 
