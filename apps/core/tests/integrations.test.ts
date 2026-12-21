@@ -3013,6 +3013,40 @@ describe("run token (auth kind agent)", () => {
     ]);
   });
 
+  it("names the agent's channels to an account key only in a scheduled job's conversation", async () => {
+    const channelsIn = async (conversationKey: string): Promise<unknown> => {
+      const handled: DirectInboundEvent[] = [];
+      await routeIncomingEvent(
+        createEvent(
+          { ...USER_TURN, conversationKey: conversationKey },
+          { authorization: "Bearer token" },
+        ),
+        createHandlers({
+          handleDirectRequest: async (event) => {
+            handled.push(event);
+
+            return { statusCode: 200, body: "ok" };
+          },
+        }),
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: { channels: { slack: { botToken: "secret" } } },
+          }),
+          authResolver: async (): Promise<AuthContext> => ({
+            kind: "account",
+            account: TEST_ACCOUNT,
+          }),
+        },
+      );
+
+      return handled[0]!.agentConfig.channels;
+    };
+
+    expect(await channelsIn("cron:cron_1")).toEqual({ slack: {} });
+    expect(await channelsIn("chat_1")).toBeUndefined();
+  });
+
   it("reads its own agent's runs and nothing else", async () => {
     const own = await routeIncomingEvent(
       createEvent(

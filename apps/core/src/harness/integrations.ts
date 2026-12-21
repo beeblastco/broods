@@ -153,6 +153,7 @@ import {
   type AsyncAgentResultRecord,
 } from "./async-agent-result.ts";
 import {
+  conversationAgentConfig,
   getIngressStatus,
   getIngressStatusByEventId,
   INGRESS_RETRY_HEADERS,
@@ -2386,7 +2387,10 @@ async function parseDirectPayload(
     overrides,
     events,
   );
-  const runtimeConfig = toRuntimeAgentConfig(agent.config);
+  const runtimeConfig = conversationAgentConfig(
+    agent.config,
+    conversation.publicConversationKey,
+  );
   const scope =
     deployment ??
     (isPolicyEnabled(runtimeConfig)

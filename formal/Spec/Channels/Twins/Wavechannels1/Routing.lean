@@ -357,7 +357,8 @@ private def finishDirect (record headers account agent deployment : Json)
       "Per-request webhook callbacks are no longer supported; configure config.hooks.webhook on the agent"
   let overrides ← Prog.effect "parseRunOverrides" [record]
   let _ ← Prog.effect "assertRunOverridesAllowed" [.bool embeddable, agent, overrides, events]
-  let runtime ← Prog.effect "toRuntimeAgentConfig" [get agent "config"]
+  let runtime ← Prog.effect "conversationAgentConfig"
+    [get agent "config", get conversation "publicConversationKey"]
   checkInvocation account agent deployment conversation events overrides runtime
   let _ ← Prog.effect "assertOneDirectPayloadShape" [continuation, Json.mkObj
     [("eventCount", num (items events).length), ("answerCount", num (items answers).length),

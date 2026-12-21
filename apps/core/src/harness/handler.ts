@@ -113,6 +113,7 @@ import {
 } from "./hook-dispatcher.ts";
 import { cancelIdleCompaction } from "./idle-compaction.ts";
 import {
+  conversationAgentConfig,
   acceptIngress,
   getConversationDispatchTarget,
   getIngressStatusByEventId,
@@ -783,7 +784,7 @@ export async function loadReentryTarget(
     accountId: accountId,
     agentId: agentId,
     publicConversationKey: publicConversationKey,
-    agentConfig: reentryAgentConfig(agent.config, publicConversationKey),
+    agentConfig: conversationAgentConfig(agent.config, publicConversationKey),
   });
 }
 
@@ -2129,6 +2130,7 @@ async function runChannelTurns(
           activeConfig = await loadAppliedIngressConfig({
             accountId: scope.accountId,
             agentId: scope.agentId,
+            conversationKey: event.conversationKey,
             configRef: next.configRef,
           });
           break;
@@ -2636,6 +2638,7 @@ export async function dispatchAppliedIngress(
     event.agentConfig = await loadAppliedIngressConfig({
       accountId: base.accountId,
       agentId: base.agentId,
+      conversationKey: event.conversationKey,
       configRef: next.configRef,
     });
     if (delivery.kind === "websocket") {
@@ -3045,7 +3048,7 @@ async function createCronDirectEvent(
     accountId: job.accountId,
     agentId: job.agentId,
     publicConversationKey: publicConversationKey,
-    agentConfig: reentryAgentConfig(agent.config, publicConversationKey),
+    agentConfig: conversationAgentConfig(agent.config, publicConversationKey),
   });
 
   const decision = await evaluateChannelInvoke(target.agentConfig, {
@@ -3102,28 +3105,6 @@ async function createCronDirectEvent(
       ...(job.timezone ? { timezone: job.timezone } : {}),
     },
     ...target,
-  };
-}
-
-/** The config of a run started without a request; a job's own conversation gets `send-message`. */
-function reentryAgentConfig(
-  config: AgentConfig,
-  publicConversationKey: string,
-): AgentConfig {
-  const agentConfig = toRuntimeAgentConfig(config);
-  // Channel names offer the tool. No public key can write to a job's conversation.
-  if (
-    !config.channels ||
-    !publicConversationKey.startsWith(CRON_CONVERSATION_PREFIX)
-  ) {
-    return agentConfig;
-  }
-
-  return {
-    ...agentConfig,
-    channels: Object.fromEntries(
-      Object.keys(config.channels).map((name): [string, object] => [name, {}]),
-    ),
   };
 }
 
