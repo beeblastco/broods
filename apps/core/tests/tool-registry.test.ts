@@ -23,6 +23,7 @@ import {
   setStorageForTests,
   type Storage,
 } from "../src/shared/storage.ts";
+import { toRuntimeAgentConfig } from "../src/shared/domain/agent-config.ts";
 import type { McpRecord } from "../src/shared/domain/mcp.ts";
 import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import {
@@ -338,7 +339,7 @@ describe("createTools", () => {
         ...createToolContext(),
         dispatchSessionMessage: dispatchSessionMessage,
       },
-      { channels: { slack: {} } },
+      toRuntimeAgentConfig({ channels: { slack: { botToken: "xoxb" } } }),
     );
 
     expect(Object.keys(tools)).toEqual(["send-message"]);

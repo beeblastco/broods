@@ -18,6 +18,15 @@ describe("agent config runtime", () => {
     expect(runtime.browser).toEqual({ enabled: true });
   });
 
+  it("keeps the channel names and drops their credentials", () => {
+    const runtime = toRuntimeAgentConfig({
+      channels: { telegram: { botToken: "secret", webhookSecret: "secret" } },
+    });
+
+    expect(runtime.channels).toEqual({ telegram: {} });
+    expect(toRuntimeAgentConfig({}).channels).toBeUndefined();
+  });
+
   it("refuses a stored config that still carries the removed sandbox key", () => {
     // Dropping the key would quietly make sb_b the default.
     const stored = { sandbox: "sb_a", sandboxes: ["sb_b"] };
