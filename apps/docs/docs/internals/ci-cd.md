@@ -168,7 +168,7 @@ Runtime secrets for the containers are not GitHub secrets. They live in k8s secr
 
 Signed-in dashboard tests and cloud sessions all sign in as one WorkOS user, the probe, whose address `apps/dashboard/e2e/lib/session.ts` and `scripts/cloud-setup.sh` pin. Staging and production give it separate passwords, kept in the `DASHBOARD_E2E_PASSWORD` secret of the `development` and `production` environments.
 
-- Rotate the staging password with `bun run --filter @broods/dashboard probe:rotate`. It needs the Staging `WORKOS_API_KEY` (`sk_test_`) in `apps/dashboard/.env.local`, sets a new password in WorkOS, writes it to that `.env.local` and updates the `development` secrets. Then run `unset E2E_PASSWORD` and rerun `scripts/cloud-setup.sh` so cloud sessions get it: the script prefers an exported value over `.env.local`.
+- Rotate the staging password with `bun run --filter @broods/dashboard probe:rotate`. It needs the Staging `WORKOS_API_KEY` (`sk_test_`) in `apps/dashboard/.env.local`, sets a new password in WorkOS, writes it to that `.env.local` and updates the `development` secrets. For cloud sessions, run `unset E2E_PASSWORD` (the script prefers an exported value over `.env.local`), rerun `scripts/cloud-setup.sh`, then paste the new `env.txt` into the cloud environment variables.
 - Never reset the password by hand without `gh secret set DASHBOARD_E2E_PASSWORD --env <development|production>`: CI signs in as the same user, so every PR's `app-surfaces` fails until the secret matches.
 - `scripts/setup-dashboard-e2e.sh` creates the probe user and every CI secret.
 
