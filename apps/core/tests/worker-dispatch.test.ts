@@ -387,6 +387,26 @@ describe("streamed runs", (): void => {
     }
   }
 
+  function stubSessionMessage(): void {
+    spyOn(ingress, "prepareSessionMessage").mockResolvedValue({
+      candidate: {
+        accountId: "acct_1",
+        agentId: "agent_1",
+        eventId: "acct:acct_1:agent:agent_1:message-1",
+        runId: "run_message_1",
+        conversationKey: "acct:acct_1:agent:agent_1:slack:C2",
+        events: [{ role: "user", content: "from the other run" }],
+        requestedMode: "followup",
+        idempotencyKey: "message-1",
+        configRef: { channel: { channelName: "slack" } },
+        delivery: { kind: "channel", channel: "slack" },
+      },
+      agentConfig: {},
+      publicEventId: "message-1",
+      publicConversationKey: "C2",
+    });
+  }
+
   async function drainWorkerQueue(): Promise<void> {
     for (const release of releases.splice(0)) release();
     await drainInProcessWorkers();
@@ -502,28 +522,34 @@ describe("streamed runs", (): void => {
     expect(session.startedBy).toBeUndefined();
   });
 
+  it("starts a session message's run in the sending run's project and stage", async (): Promise<void> => {
+    const response = await streamedRun(1);
+    await drainWorkerQueue();
+    await response.text();
+    const [session, , , , options] = agentLoop.mock.calls[0]!;
+    const scope = {
+      endpointId: "stage-1",
+      projectSlug: "shop",
+      stageSlug: "development",
+    };
+    Object.assign(session, scope);
+    stubSessionMessage();
+
+    await options?.dispatchSessionMessage?.({
+      conversationKey: "C2",
+      message: "hi",
+    });
+    await drainWorkerQueue();
+
+    expect(agentLoop.mock.calls[1]?.[0]).toMatchObject(scope);
+  });
+
   it("tells a session message's run not to trust its sender once someone else steered the sending run", async (): Promise<void> => {
     const response = await streamedRun(1);
     await drainWorkerQueue();
     await response.text();
     const [session, , , , options] = agentLoop.mock.calls[0]!;
-    spyOn(ingress, "prepareSessionMessage").mockResolvedValue({
-      candidate: {
-        accountId: "acct_1",
-        agentId: "agent_1",
-        eventId: "acct:acct_1:agent:agent_1:message-1",
-        runId: "run_message_1",
-        conversationKey: "acct:acct_1:agent:agent_1:slack:C2",
-        events: [{ role: "user", content: "from the other run" }],
-        requestedMode: "followup",
-        idempotencyKey: "message-1",
-        configRef: { channel: { channelName: "slack" } },
-        delivery: { kind: "channel", channel: "slack" },
-      },
-      agentConfig: {},
-      publicEventId: "message-1",
-      publicConversationKey: "C2",
-    });
+    stubSessionMessage();
     const admit = spyOn(ingress, "acceptIngress").mockResolvedValue({
       outcome: "queued",
     });
