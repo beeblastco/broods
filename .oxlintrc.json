@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "promise"],
-  "jsPlugins": ["./oxlint-plugin-broods/index.ts"],
+  "jsPlugins": ["./oxlint-rules/index.ts"],
   "categories": {
     "correctness": "error",
     "perf": "error"
