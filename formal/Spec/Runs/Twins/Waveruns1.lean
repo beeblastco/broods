@@ -1044,7 +1044,9 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then
     return ← Prog.throwError "Error" ("Agent not found: " ++ text agentId)
-  let config ← Prog.effect "conversationAgentConfig" [field agent "config", publicKey]
+  let config ← if truthy (field job "conversationKey") then
+      Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+    else Prog.effect "conversationAgentConfig" [field agent "config", publicKey]
   let resolved ← Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
     ("publicConversationKey", publicKey), ("agentConfig", config)]]
   let model := field job "model"

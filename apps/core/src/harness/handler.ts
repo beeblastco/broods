@@ -3048,7 +3048,10 @@ async function createCronDirectEvent(
     accountId: job.accountId,
     agentId: job.agentId,
     publicConversationKey: publicConversationKey,
-    agentConfig: conversationAgentConfig(agent.config, publicConversationKey),
+    // Only a job the owner set up without a key runs in a conversation no one else wrote.
+    agentConfig: job.conversationKey
+      ? toRuntimeAgentConfig(agent.config)
+      : conversationAgentConfig(agent.config, publicConversationKey),
   });
 
   const decision = await evaluateChannelInvoke(target.agentConfig, {

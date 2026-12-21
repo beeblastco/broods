@@ -948,6 +948,7 @@ describe("streamed runs", (): void => {
 
     expect(await fire()).toEqual({ slack: {} });
     expect(await fire("visitor-1")).toBeUndefined();
+    expect(await fire("cron:other")).toBeUndefined();
     const resumed = async (key: string): Promise<unknown> =>
       (
         await loadReentryTarget(
