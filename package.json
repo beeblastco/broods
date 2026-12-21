@@ -47,17 +47,17 @@
     "docs:build": "bun run --filter @broods/docs build"
   },
   "devDependencies": {
-    "@noble/hashes": "2.5.0",
+    "@noble/hashes": "2.5.1",
     "@oxlint/plugins": "1.98.0",
     "@shadcn/lint": "^0.2.5",
     "@types/bun": "^1.4.5",
-    "fast-check": "4.11.0",
+    "fast-check": "5.0.1",
     "oxc-parser": "0.163.0",
     "oxfmt": "^0.83.0",
     "oxlint": "1.98.0",
-    "oxlint-tsgolint": "7.0.2009",
+    "oxlint-tsgolint": "7.1.2000",
     "tweetnacl": "1.0.3",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {
