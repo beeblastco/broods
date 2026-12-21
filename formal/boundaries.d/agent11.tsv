@@ -13,3 +13,4 @@ external	^options\.abortSignal\?\.removeEventListener$	The platform AbortSignal 
 opaque	DefaultStepResult	The AI SDK's step result object, handed in by the SDK and only read for its listed fields.
 opaque	MockLanguageModelV4	The AI SDK's test language model, passed through in the step callback arguments and never inspected.
 external	^options\.hidesInput$	The caller-supplied hook says whether a tool call's input stays out of the decision log; the twin checks the tool name and drops the preview on its answer.
+external	^readInput$	The caller-supplied port that reads who and what the run is about, on every call; the twin takes the account and the user from its answer

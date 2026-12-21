@@ -108,6 +108,7 @@ import {
 import {
   applyMessageSendingHook,
   createAgentHookDispatcher,
+  type HookDispatcher,
 } from "./hook-dispatcher.ts";
 import { cancelIdleCompaction } from "./idle-compaction.ts";
 import {
@@ -1942,11 +1943,8 @@ async function runChannelTurns(
   let activeConfig = event.agentConfig ?? {};
   let released = false;
   let approvalRetries = 0;
-  let hooks = await createAgentHookDispatcher(
-    event.accountId,
-    activeConfig,
-    owned.startedBy,
-  );
+  // One per turn: a queued turn is its own run, so its hooks start with an empty ctx.state.
+  let turnHooks: HookDispatcher | undefined;
 
   try {
     for (;;) {
@@ -1965,6 +1963,26 @@ async function runChannelTurns(
               recordFailedTurn(session, turnStartedAt, err);
               throw err;
             });
+          const hooks = (turnHooks ??= await createAgentHookDispatcher(
+            event.accountId,
+            activeConfig,
+            session.startedBy,
+          ).catch(async (err: unknown): Promise<never> => {
+            recordFailedTurn(session, turnStartedAt, err);
+            await session
+              .assertCurrentOwner()
+              .then((): Promise<void> =>
+                sendChannelFailure(
+                  session.channelActions ?? event.channel,
+                  formatChannelErrorText(
+                    toErrorMessage(err),
+                    event.channelName,
+                  ),
+                ),
+              )
+              .catch((): void => {});
+            throw err;
+          }));
           if (!isRunnableModelInput(turnContext.messages.at(-1))) {
             settlement = {
               status: "failed",
@@ -2110,22 +2128,14 @@ async function runChannelTurns(
             agentId: scope.agentId,
             configRef: next.configRef,
           });
-          // Each queued turn is its own run: its hooks start with an empty ctx.state.
-          hooks = await createAgentHookDispatcher(
-            event.accountId,
-            activeConfig,
-          );
           break;
         } catch (err) {
           const error = toErrorMessage(err);
-          logWarn(
-            "Queued channel turn failed: its config or hooks did not load",
-            {
-              eventId: next.eventId,
-              conversationKey: event.conversationKey,
-              error: error,
-            },
-          );
+          logWarn("Queued channel turn failed: its config did not load", {
+            eventId: next.eventId,
+            conversationKey: event.conversationKey,
+            error: error,
+          });
           next = await takeNextIngress(
             {
               conversationKey: event.conversationKey,
@@ -2176,7 +2186,7 @@ async function runChannelTurns(
           ? { startedByUnknown: true }
           : {}),
       });
-      hooks.setStartedBy(session.startedBy);
+      turnHooks = undefined;
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
     }

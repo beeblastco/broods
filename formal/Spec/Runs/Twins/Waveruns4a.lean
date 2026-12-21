@@ -557,6 +557,8 @@ private structure ChannelTurn where
   incoming : Json
   ephemeral : Json
   config : Json
+  /-- `turnHooks`: loaded once per turn and kept by its re-runs, so no turn sees another's `ctx.state`. -/
+  hooks : Option Json := none
   /-- `approvalRetries`: re-runs after an approval denial, reset when the next turn is taken. -/
   retries : Nat := 0
 
@@ -609,16 +611,35 @@ private def maxChannelApprovalRetries : Nat := 2
 private def channelApprovalLimitError : String :=
   "Stopped: the agent kept choosing tools that need approval, which a channel cannot give."
 
-/-- The `try` around one turn: gives the settlement (`undefined` when there is none) and whether the
-turn was cut short by pending approvals, which restarts it with no new input. -/
-private def channelSettlement (event hooks context dependencies : Json) (turn : ChannelTurn) :
-    Prog (Json × Bool) :=
+/-- `turnHooks ??= createAgentHookDispatcher(...)`: a load that fails fails the turn, and
+tells its sender while this worker still owns the conversation. -/
+private def loadTurnHooks (event startedAt : Json) (turn : ChannelTurn) : Prog Json := do
+  if let some hooks := turn.hooks then
+    return hooks
+  match ← Prog.attempt "createAgentHookDispatcher"
+      [field event "accountId", turn.config, Twin.sessionStartedBy turn.session] with
+  | .ok hooks => return hooks
+  | .pending => Prog.unsupported "hook load never finished"
+  | .threw thrown _ =>
+    let _ ← Prog.effect "recordFailedTurn" [turn.session, startedAt, thrown]
+    if let .ok _ ← Prog.attempt "session .assertCurrentOwner" then
+      let message ← Prog.effect "toErrorMessage" [thrown]
+      let shown ← Prog.effect "formatChannelErrorText" [message, field event "channelName"]
+      let own := field (field turn.session "$fields") "channelActions"
+      let _ ← Prog.attempt "sendChannelFailure"
+        [if nullish own then field event "channel" else own, shown]
+    throw thrown
+
+/-- The `try` around one turn: gives the settlement (`undefined` when there is none) and, when pending
+approvals cut the turn short, the hooks it restarts with and no new input. -/
+private def channelSettlement (event context dependencies : Json) (turn : ChannelTurn) :
+    Prog (Json × Option Json) :=
   Prog.catchFail
     (do
       let command ← Prog.effect "queuedCommand" [turn.incoming, field event "channelName"]
       if truthy command then
         let outcome ← Prog.effect "commandOutcome" [turn.session, command]
-        return (← Prog.effect "outcomeSettlement" [outcome], false)
+        return (← Prog.effect "outcomeSettlement" [outcome], none)
       let startedAt ← Prog.effect "Date.now"
       let turnContext ←
         match ← Prog.attempt "session .createTurnContext" [turn.ephemeral, turn.incoming] with
@@ -627,9 +648,10 @@ private def channelSettlement (event hooks context dependencies : Json) (turn : 
           let _ ← Prog.effect "recordFailedTurn" [turn.session, startedAt, error]
           throw error
         | .pending => Prog.unsupported "turn context never finished"
+      let hooks ← loadTurnHooks event startedAt turn
       let runnable ← Prog.effect "isRunnableModelInput" [lastOf (field turnContext "messages")]
       if !truthy runnable then
-        return (failed "Request did not produce pending model input", false)
+        return (failed "Request did not produce pending model input", none)
       let streaming :=
         if undef (field (field event "channel") "stream") then []
         else [("streamMessage", named "streamMessage")]
@@ -646,26 +668,26 @@ private def channelSettlement (event hooks context dependencies : Json) (turn : 
       | .pending => Prog.unsupported "the agent loop never finished"
       | .ok result =>
         if state.approvalRequired && turn.retries < maxChannelApprovalRetries then
-          return (Twin.undefinedJson, true)
+          return (Twin.undefinedJson, some hooks)
         if state.approvalRequired then
           let _ ← Prog.effect "session.assertCurrentOwner"
           let sending ← Prog.effect "applyMessageSendingHook"
             [hooks, field event "channelName", .str channelApprovalLimitError]
           if sending != Json.null then
             let _ ← Prog.effect "event.channel.sendText" [sending]
-          return (failed channelApprovalLimitError, false)
+          return (failed channelApprovalLimitError, none)
         let terminal := if truthy (field result "didFail") then "failed" else state.terminal
         if terminal == "failed" then
           let failure := field result "failureText"
           if nullish failure then Prog.unsupported "no recording has a failed loop without text"
-          else return (failed (text failure), false)
+          else return (failed (text failure), none)
         else if terminal == "completed" then
           return (obj ([("status", .str "completed")] ++
-            (if undef state.finalResult then [] else [("result", state.finalResult)])), false)
-        else return (Twin.undefinedJson, false))
+            (if undef state.finalResult then [] else [("result", state.finalResult)])), none)
+        else return (Twin.undefinedJson, none))
     (fun error =>
       if (error.getObjVal? "$unsupported").isOk then throw error
-      else return (failed (errorMessageOr error "Channel turn failed"), false))
+      else return (failed (errorMessageOr error "Channel turn failed"), none))
 
 /-- The `while (next)` loop: a queued turn whose config will not load is failed and skipped. -/
 private def nextLoadable (event scope : Json) : Nat → Json → Prog (Json × Json)
@@ -695,8 +717,9 @@ private def queuedSession (event next config : Json) : Prog Json := do
   let queuedSource := field delivery "source"
   let source := if isChannel && !nullish queuedSource then queuedSource else field event "source"
   let identity := if isChannel then field delivery "identity" else Twin.undefinedJson
-  if !undef (field event "channelFactory") then
-    Prog.unsupported "no recording has a channel factory"
+  let built ← if undef (field event "channelFactory") then pure Twin.undefinedJson
+    else Prog.effect "event.channelFactory" [source]
+  let actions := if nullish built then field event "channel" else built
   let queuedChain := field next "principalChain"
   let chain ← if nullish queuedChain then
       Prog.effect "channelPrincipalChain" [identity, field event "channelName"]
@@ -715,23 +738,22 @@ private def queuedSession (event next config : Json) : Prog Json := do
           ("projectSlug", field event "projectSlug"),
           ("stageSlug", field event "stageSlug"),
           ("ownerGeneration", field next "ownerGeneration"),
-          ("channelActions", field event "channel"),
+          ("channelActions", actions),
           ("principal", principal)] ++
           (if unknown then [("startedByUnknown", .bool true)] else []))]
-  let _ ← Prog.effect "hooks.setStartedBy"
-    [if unknown then Twin.undefinedJson else field principal "chain"]
   return session
 
 /-- One `for (;;)` pass. `finally` releases the lease of whichever session the pass ran on. -/
-private def channelTurns (event scope hooks context dependencies : Json) :
+private def channelTurns (event scope context dependencies : Json) :
     Nat → ChannelTurn → Prog Json
   | 0, _ => Prog.unsupported "more queued turns than the model allows"
   | fuel + 1, turn => do
     let step : Prog (Option ChannelTurn) := do
-      let (settlement, again) ← channelSettlement event hooks context dependencies turn
-      if again then
+      let (settlement, again) ← channelSettlement event context dependencies turn
+      if again.isSome then
         return some
-          { turn with incoming := .arr #[], ephemeral := .arr #[], retries := turn.retries + 1 }
+          { turn with
+            incoming := .arr #[], ephemeral := .arr #[], hooks := again, retries := turn.retries + 1 }
       let first ← Prog.effect "session.takeNextIngress" [settlement]
       let (next, config) ← nextLoadable event scope 16 first
       if !truthy next then
@@ -750,19 +772,17 @@ private def channelTurns (event scope hooks context dependencies : Json) :
       throw error
     match outcome with
     | none => return Twin.undefinedJson
-    | some following => channelTurns event scope hooks context dependencies fuel following
+    | some following => channelTurns event scope context dependencies fuel following
 
 /-- `runChannelTurns`: settle the turn, take the next queued one, repeat until the queue is empty.
 Only `onFinalText` and `onApprovalRequired` replies are modelled: error replies, question prompts,
-streaming, a channel factory, a failed loop with no failure text, and long queues opt out. -/
+streaming, a failed loop with no failure text, and long queues opt out. -/
 def runChannelTurns (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let supplied := field event "agentConfig"
   let config := if nullish supplied then Json.mkObj [] else supplied
   let owned := Twin.callArg call 2
-  let hooks ← Prog.effect "createAgentHookDispatcher"
-    [field event "accountId", config, Twin.sessionStartedBy owned]
-  channelTurns event (Twin.callArg call 1) hooks (Twin.callArg call 4)
+  channelTurns event (Twin.callArg call 1) (Twin.callArg call 4)
     (Twin.moduleValue call "CONTINUATION_DEPENDENCIES") 16
     { session := owned
       incoming := Twin.callArg call 3

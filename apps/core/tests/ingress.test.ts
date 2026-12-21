@@ -1054,13 +1054,19 @@ describe("channel senders", (): void => {
       name === "listPendingAsyncToolResults" ? [] : null) as never;
     // Ends each turn before the model runs; only the session's sender matters.
     spyOn(Session.prototype, "createTurnContext").mockImplementation(
-      async function (this: Session): Promise<never> {
+      async function (this: Session): ReturnType<Session["createTurnContext"]> {
         senders.push(
           this.delivery?.kind === "channel"
             ? this.delivery.identity
             : undefined,
         );
-        throw new Error("stop before the model");
+
+        return {
+          messages: [],
+          system: [],
+          ephemeralSystem: [],
+          systemContextSnapshot: { cursor: null, messages: [] },
+        };
       },
     );
   });
@@ -1115,15 +1121,12 @@ describe("channel senders", (): void => {
         _config,
         chain,
       ): Promise<hookDispatcher.HookDispatcher> => {
-        // A queued turn's dispatcher is built before its session and told the sender after.
-        if (chain) startedBy.push(chain);
+        startedBy.push(chain);
 
         return {
           hasHooksFor: (): boolean => false,
           runMutation: async (): Promise<undefined> => undefined,
-          setStartedBy: (next): void => {
-            startedBy.push(next);
-          },
+          setStartedBy: (): void => {},
         };
       },
     );
@@ -1199,19 +1202,9 @@ describe("channel senders", (): void => {
     expect(seen).toEqual([{}, {}]);
   });
 
-  it("settles a queued turn as failed when its hooks do not load, and runs nothing", async (): Promise<void> => {
-    let built = 0;
-    spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(
-      async (): Promise<hookDispatcher.HookDispatcher> => {
-        built += 1;
-        if (built > 1) throw new Error("hook store down");
-
-        return {
-          hasHooksFor: (): boolean => false,
-          runMutation: async (): Promise<undefined> => undefined,
-          setStartedBy: (): void => {},
-        };
-      },
+  it("fails every turn whose hooks do not load, and tells each sender in their own thread", async (): Promise<void> => {
+    spyOn(hookDispatcher, "createAgentHookDispatcher").mockRejectedValue(
+      new Error("hook store down"),
     );
     const settled: unknown[] = [];
     runtime.mutate = (async (
@@ -1226,13 +1219,26 @@ describe("channel senders", (): void => {
 
       return settled.length === 1 ? queued : null;
     }) as never;
+    runtime.query = (async (name: string): Promise<[] | true> =>
+      name === "listPendingAsyncToolResults" ? [] : true) as never;
+    const told: string[] = [];
+    const message = aliceMessage();
+    const { channel } = message;
+    const channelFor = (name: string): typeof channel => ({
+      ...channel,
+      sendText: async (): Promise<void> => {
+        told.push(name);
+      },
+    });
+    message.channel = channelFor("alice");
+    message.channelFactory = (): typeof channel => channelFor("bob");
 
-    await handleChannelRequest(aliceMessage());
+    await handleChannelRequest(message);
     await drainInProcessWorkers();
 
-    expect(senders).toEqual([{ userId: "U1", userRoles: ["admin"] }]);
-    expect(settled[1]).toMatchObject({ status: "failed" });
-    expect(built).toBe(2);
+    const failed = { status: "failed", error: "hook store down" };
+    expect(settled).toEqual([failed, failed]);
+    expect(told).toEqual(["alice", "bob"]);
   });
 
   it("stores a channel message's sender on its envelope", async (): Promise<void> => {
