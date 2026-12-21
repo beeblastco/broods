@@ -17,4 +17,4 @@ paths:
 
 - `BROODS_AUTH_PROVIDER` picks the sign-in: `workos` on dev and prod, `self-host` on a local stack, where `auth.config.ts` trusts only the dashboard's admin-key session (`model/selfHostAuth.ts`).
 - The deploy evaluates `auth.config.ts` and refuses it when it reads any unset variable, so each branch reads only its own variables. A new variable there goes into `tests/authConfig.test.ts`'s env set too.
-- Every authenticated public function calls `authKit.getAuthUser(ctx)` and throws when it returns no user.
+- Every authenticated public function calls `authKit.getAuthUser(ctx)` and throws when it returns no user. `user.ensureSynced` checks `ctx.auth.getUserIdentity()` instead, because it creates that user at first sign-in.
