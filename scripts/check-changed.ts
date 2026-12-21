@@ -84,6 +84,8 @@ function planChecks(files: string[]): Check[] {
         ...lintable,
       ],
     });
+  }
+  if (files.some((file) => LINTABLE.test(file))) {
     checks.push({
       name: "comments:check",
       cmd: ["bun", "run", "comments:check"],
