@@ -611,8 +611,9 @@ private def maxChannelApprovalRetries : Nat := 2
 private def channelApprovalLimitError : String :=
   "Stopped: the agent kept choosing tools that need approval, which a channel cannot give."
 
-/-- `turnHooks ??= createAgentHookDispatcher(...)`: a load that fails tells the sender, then fails the turn. -/
-private def loadTurnHooks (event : Json) (turn : ChannelTurn) : Prog Json := do
+/-- `turnHooks ??= createAgentHookDispatcher(...)`: a load that fails fails the turn, and
+tells its sender while this worker still owns the conversation. -/
+private def loadTurnHooks (event startedAt : Json) (turn : ChannelTurn) : Prog Json := do
   if let some hooks := turn.hooks then
     return hooks
   match ← Prog.attempt "createAgentHookDispatcher"
@@ -620,9 +621,13 @@ private def loadTurnHooks (event : Json) (turn : ChannelTurn) : Prog Json := do
   | .ok hooks => return hooks
   | .pending => Prog.unsupported "hook load never finished"
   | .threw thrown _ =>
-    let message ← Prog.effect "toErrorMessage" [thrown]
-    let shown ← Prog.effect "formatChannelErrorText" [message, field event "channelName"]
-    let _ ← Prog.attempt "sendChannelFailure" [field event "channel", shown]
+    let _ ← Prog.effect "recordFailedTurn" [turn.session, startedAt, thrown]
+    if let .ok _ ← Prog.attempt "session .assertCurrentOwner" then
+      let message ← Prog.effect "toErrorMessage" [thrown]
+      let shown ← Prog.effect "formatChannelErrorText" [message, field event "channelName"]
+      let own := field (field turn.session "$fields") "channelActions"
+      let _ ← Prog.attempt "sendChannelFailure"
+        [if nullish own then field event "channel" else own, shown]
     throw thrown
 
 /-- The `try` around one turn: gives the settlement (`undefined` when there is none) and, when pending
@@ -635,7 +640,6 @@ private def channelSettlement (event context dependencies : Json) (turn : Channe
       if truthy command then
         let outcome ← Prog.effect "commandOutcome" [turn.session, command]
         return (← Prog.effect "outcomeSettlement" [outcome], none)
-      let hooks ← loadTurnHooks event turn
       let startedAt ← Prog.effect "Date.now"
       let turnContext ←
         match ← Prog.attempt "session .createTurnContext" [turn.ephemeral, turn.incoming] with
@@ -644,6 +648,7 @@ private def channelSettlement (event context dependencies : Json) (turn : Channe
           let _ ← Prog.effect "recordFailedTurn" [turn.session, startedAt, error]
           throw error
         | .pending => Prog.unsupported "turn context never finished"
+      let hooks ← loadTurnHooks event startedAt turn
       let runnable ← Prog.effect "isRunnableModelInput" [lastOf (field turnContext "messages")]
       if !truthy runnable then
         return (failed "Request did not produce pending model input", none)

@@ -1956,17 +1956,6 @@ async function runChannelTurns(
             await commandOutcome(session, command),
           );
         } else {
-          const hooks = (turnHooks ??= await createAgentHookDispatcher(
-            event.accountId,
-            activeConfig,
-            session.startedBy,
-          ).catch(async (err: unknown): Promise<never> => {
-            await sendChannelFailure(
-              event.channel,
-              formatChannelErrorText(toErrorMessage(err), event.channelName),
-            ).catch((): void => {});
-            throw err;
-          }));
           const turnStartedAt = Date.now();
           const turnContext = await session
             .createTurnContext(incomingEphemeral, incoming)
@@ -1974,6 +1963,26 @@ async function runChannelTurns(
               recordFailedTurn(session, turnStartedAt, err);
               throw err;
             });
+          const hooks = (turnHooks ??= await createAgentHookDispatcher(
+            event.accountId,
+            activeConfig,
+            session.startedBy,
+          ).catch(async (err: unknown): Promise<never> => {
+            recordFailedTurn(session, turnStartedAt, err);
+            await session
+              .assertCurrentOwner()
+              .then((): Promise<void> =>
+                sendChannelFailure(
+                  session.channelActions ?? event.channel,
+                  formatChannelErrorText(
+                    toErrorMessage(err),
+                    event.channelName,
+                  ),
+                ),
+              )
+              .catch((): void => {});
+            throw err;
+          }));
           if (!isRunnableModelInput(turnContext.messages.at(-1))) {
             settlement = {
               status: "failed",

@@ -1054,13 +1054,19 @@ describe("channel senders", (): void => {
       name === "listPendingAsyncToolResults" ? [] : null) as never;
     // Ends each turn before the model runs; only the session's sender matters.
     spyOn(Session.prototype, "createTurnContext").mockImplementation(
-      async function (this: Session): Promise<never> {
+      async function (this: Session): ReturnType<Session["createTurnContext"]> {
         senders.push(
           this.delivery?.kind === "channel"
             ? this.delivery.identity
             : undefined,
         );
-        throw new Error("stop before the model");
+
+        return {
+          messages: [],
+          system: [],
+          ephemeralSystem: [],
+          systemContextSnapshot: { cursor: null, messages: [] },
+        };
       },
     );
   });
@@ -1196,7 +1202,7 @@ describe("channel senders", (): void => {
     expect(seen).toEqual([{}, {}]);
   });
 
-  it("fails every turn whose hooks do not load, tells its sender and runs nothing", async (): Promise<void> => {
+  it("fails every turn whose hooks do not load, and tells each sender in their own thread", async (): Promise<void> => {
     spyOn(hookDispatcher, "createAgentHookDispatcher").mockRejectedValue(
       new Error("hook store down"),
     );
@@ -1213,19 +1219,26 @@ describe("channel senders", (): void => {
 
       return settled.length === 1 ? queued : null;
     }) as never;
-    const sent: string[] = [];
+    runtime.query = (async (name: string): Promise<[] | true> =>
+      name === "listPendingAsyncToolResults" ? [] : true) as never;
+    const told: string[] = [];
     const message = aliceMessage();
-    message.channel.sendText = async (text): Promise<void> => {
-      sent.push(text);
-    };
+    const { channel } = message;
+    const channelFor = (name: string): typeof channel => ({
+      ...channel,
+      sendText: async (): Promise<void> => {
+        told.push(name);
+      },
+    });
+    message.channel = channelFor("alice");
+    message.channelFactory = (): typeof channel => channelFor("bob");
 
     await handleChannelRequest(message);
     await drainInProcessWorkers();
 
     const failed = { status: "failed", error: "hook store down" };
     expect(settled).toEqual([failed, failed]);
-    expect(sent).toHaveLength(2);
-    expect(senders).toEqual([]);
+    expect(told).toEqual(["alice", "bob"]);
   });
 
   it("stores a channel message's sender on its envelope", async (): Promise<void> => {
