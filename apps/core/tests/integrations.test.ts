@@ -3235,6 +3235,34 @@ describe("runtime key with a user token", () => {
     });
   });
 
+  it("keeps a runtime key out of a scheduled job's own conversation", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const run = await userTurn(
+      { ...USER_TURN, conversationKey: "cron:cron_1" },
+      undefined,
+      TEST_AGENT,
+      handled,
+    );
+    const continued = await userTurn(
+      {
+        eventId: "c-1",
+        conversationKey: scopedDirectConversationKey(
+          TEST_ACCOUNT.accountId,
+          TEST_AGENT.agentId,
+          "cron:cron_1",
+        ),
+        continue: true,
+      },
+      undefined,
+      TEST_AGENT,
+      handled,
+    );
+
+    expect(run.statusCode).toBe(400);
+    expect(continued.statusCode).toBe(404);
+    expect(handled).toHaveLength(0);
+  });
+
   it("keeps a legacy agent answering without a token, outside every user's namespace", async () => {
     const handled: DirectInboundEvent[] = [];
     const legacy = await userTurn(USER_TURN, undefined, TEST_AGENT, handled);

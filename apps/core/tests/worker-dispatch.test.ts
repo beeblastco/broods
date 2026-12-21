@@ -24,8 +24,12 @@ import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import { getStorage, resetStorageForTests } from "../src/shared/storage.ts";
 import { coreRequest } from "./helpers/http.ts";
 
-const { continueAfterAsyncToolSettlement, handleChannelRequest, handler } =
-  await import("../src/harness/handler.ts");
+const {
+  continueAfterAsyncToolSettlement,
+  handleChannelRequest,
+  handler,
+  loadReentryTarget,
+} = await import("../src/harness/handler.ts");
 const { dispatchInProcessWorker, drainInProcessWorkers, workerQueueFull } =
   await import("../src/harness/worker-queue.ts");
 const QUEUED_LEASE_RENEW_INTERVAL_MS = 5 * 60 * 1000;
@@ -944,6 +948,16 @@ describe("streamed runs", (): void => {
 
     expect(await fire()).toEqual({ slack: {} });
     expect(await fire("visitor-1")).toBeUndefined();
+    const resumed = async (key: string): Promise<unknown> =>
+      (
+        await loadReentryTarget(
+          "acct_1",
+          "agent_1",
+          `acct:acct_1:agent:agent_1:api:${key}`,
+        )
+      )?.agentConfig.channels;
+    expect(await resumed("cron:cron_1")).toEqual({ slack: {} });
+    expect(await resumed("visitor-1")).toBeUndefined();
     expect(
       await channelsOf((): Promise<Response> => streamedRun(1)),
     ).toBeUndefined();

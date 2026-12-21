@@ -924,6 +924,14 @@ private def resolveReentryTarget (call : Json) : Prog Json := do
     (if truthy deployment then ["endpointId", "projectSlug", "stageSlug"].map fun k => (k, field deployment k)
       else []))
 
+private def reentryAgentConfig (call : Json) : Prog Json := do
+  let config := Twin.callArg call 0
+  let runtime ← Prog.effect "toRuntimeAgentConfig" [config]
+  if !truthy (field config "channels") || !(text (Twin.callArg call 1)).startsWith "cron:" then
+    return runtime
+  return spread runtime
+    [("channels", obj ((Access.Js.entries (field config "channels")).map fun (name, _) => (name, obj [])))]
+
 private def loadReentryTarget (call : Json) : Prog Json := do
   let account := Twin.callArg call 0
   let agentId := Twin.callArg call 1
@@ -931,7 +939,7 @@ private def loadReentryTarget (call : Json) : Prog Json := do
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then return .null
   let key ← Prog.effect "publicConversationKeyFromScoped" [Twin.callArg call 2, account, agentId]
-  let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+  let config ← Prog.effect "reentryAgentConfig" [field agent "config", key]
   Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
     ("publicConversationKey", key), ("agentConfig", config)]]
 
@@ -1035,7 +1043,7 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then
     return ← Prog.throwError "Error" ("Agent not found: " ++ text agentId)
-  let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+  let config ← Prog.effect "reentryAgentConfig" [field agent "config", publicKey]
   let resolved ← Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
     ("publicConversationKey", publicKey), ("agentConfig", config)]]
   let model := field job "model"
@@ -1558,7 +1566,7 @@ private def handleCronHttpRequest (call : Json) : Prog Json := do
     | .ok refusal =>
       if truthy refusal then Prog.effect "planRefusalResponse" [refusal]
       else pure (obj [("$response", obj [("status", toJson (204 : Nat)),
-        ("headers", toJson ([] : List Json))])])
+        ("headers", toJson ([] : List Json)), ("body", .null)])])
 
 private def startScheduledAgentRun (call : Json) : Prog Json := do
   let job := Twin.callArg call 0
@@ -1638,6 +1646,7 @@ def twins : List Twin := [
   traced "harness/handler" "handleStatusRequest" handleStatusRequest,
   traced "harness/handler" "resolveReentryTarget" resolveReentryTarget,
   traced "harness/handler" "loadReentryTarget" loadReentryTarget,
+  traced "harness/handler" "reentryAgentConfig" reentryAgentConfig,
   traced "harness/handler" "directSession" directSession,
   traced "harness/handler" "settleFailedIngressAndDrain" settleFailedIngressAndDrain,
   traced "harness/handler" "settleChannelQuestion" settleChannelQuestion,

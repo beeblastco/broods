@@ -69,6 +69,7 @@ import {
 } from "../shared/otel.ts";
 import {
   accountAgentScopedKey,
+  CRON_CONVERSATION_PREFIX,
   createRunId,
   publicConversationKeyFromScoped,
   publicEventIdForScope,
@@ -772,15 +773,17 @@ export async function loadReentryTarget(
     return null;
   }
 
+  const publicConversationKey = publicConversationKeyFromScoped(
+    conversationKey,
+    accountId,
+    agentId,
+  );
+
   return await resolveReentryTarget({
     accountId: accountId,
     agentId: agentId,
-    publicConversationKey: publicConversationKeyFromScoped(
-      conversationKey,
-      accountId,
-      agentId,
-    ),
-    agentConfig: toRuntimeAgentConfig(agent.config),
+    publicConversationKey: publicConversationKey,
+    agentConfig: reentryAgentConfig(agent.config, publicConversationKey),
   });
 }
 
@@ -3032,27 +3035,17 @@ async function createCronDirectEvent(
   firedAt: Date,
 ): Promise<DirectInboundEvent> {
   const publicEventId = `${job.cronId}-${crypto.randomUUID()}`;
-  const publicConversationKey = job.conversationKey ?? `cron:${job.cronId}`;
+  const publicConversationKey =
+    job.conversationKey ?? `${CRON_CONVERSATION_PREFIX}${job.cronId}`;
   const agent = await getStorage().agents.getById(job.accountId, job.agentId);
   if (!agent) {
     throw new Error(`Agent not found: ${job.agentId}`);
-  }
-  const agentConfig = toRuntimeAgentConfig(agent.config);
-  // Offers `send-message`; names only, no credentials. A schedule the agent made for itself always
-  // names a conversation, and an untrusted caller may be behind it.
-  if (!job.conversationKey && agent.config.channels) {
-    agentConfig.channels = Object.fromEntries(
-      Object.keys(agent.config.channels).map((name): [string, object] => [
-        name,
-        {},
-      ]),
-    );
   }
   const target = await resolveReentryTarget({
     accountId: job.accountId,
     agentId: job.agentId,
     publicConversationKey: publicConversationKey,
-    agentConfig: agentConfig,
+    agentConfig: reentryAgentConfig(agent.config, publicConversationKey),
   });
 
   const decision = await evaluateChannelInvoke(target.agentConfig, {
@@ -3109,6 +3102,28 @@ async function createCronDirectEvent(
       ...(job.timezone ? { timezone: job.timezone } : {}),
     },
     ...target,
+  };
+}
+
+/** The config of a run started without a request; a job's own conversation gets `send-message`. */
+function reentryAgentConfig(
+  config: AgentConfig,
+  publicConversationKey: string,
+): AgentConfig {
+  const agentConfig = toRuntimeAgentConfig(config);
+  // Channel names offer the tool. No public key can write to a job's conversation.
+  if (
+    !config.channels ||
+    !publicConversationKey.startsWith(CRON_CONVERSATION_PREFIX)
+  ) {
+    return agentConfig;
+  }
+
+  return {
+    ...agentConfig,
+    channels: Object.fromEntries(
+      Object.keys(config.channels).map((name): [string, object] => [name, {}]),
+    ),
   };
 }
 

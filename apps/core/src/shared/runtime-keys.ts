@@ -17,6 +17,7 @@ const RUN_ID = new RegExp(`^${RUN_ID_PREFIX}[0-9a-f]{32}$`);
 export const INTERNAL_EVENT_ID_PREFIX = "conversation-lease:";
 export const DIRECT_API_EVENT_ID_PREFIX = "api:";
 export const DIRECT_API_CONVERSATION_PREFIX = "api:";
+export const CRON_CONVERSATION_PREFIX = "cron:";
 export const ACCOUNT_NAMESPACE_PREFIX = "acct:";
 export const GCHAT_INTEGRATION_PREFIX = "gchat:";
 export const GITHUB_INTEGRATION_PREFIX = "gh:";
