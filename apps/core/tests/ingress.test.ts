@@ -1199,6 +1199,52 @@ describe("channel senders", (): void => {
     expect(seen).toEqual([{}, {}]);
   });
 
+  it("settles the first turn as failed when its hooks do not load, tells its sender and runs the next", async (): Promise<void> => {
+    let built = 0;
+    spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(
+      async (): Promise<hookDispatcher.HookDispatcher> => {
+        built += 1;
+        if (built === 1) throw new Error("hook store down");
+
+        return {
+          hasHooksFor: (): boolean => false,
+          runMutation: async (): Promise<undefined> => undefined,
+          setStartedBy: (): void => {},
+        };
+      },
+    );
+    const settled: unknown[] = [];
+    let taken = false;
+    runtime.mutate = (async (
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<unknown> => {
+      if (name === "acceptIngress") {
+        return { outcome: "owner", ownerGeneration: 1 };
+      }
+      if (name === "settleIngress") settled.push(args);
+      if (name !== "takeNextIngress" || taken) return null;
+      taken = true;
+
+      return queued;
+    }) as never;
+    const sent: string[] = [];
+    const message = aliceMessage();
+    message.channel.sendText = async (text): Promise<void> => {
+      sent.push(text);
+    };
+
+    await handleChannelRequest(message);
+    await drainInProcessWorkers();
+
+    expect(settled[0]).toMatchObject({
+      status: "failed",
+      error: "hook store down",
+    });
+    expect(sent).toHaveLength(1);
+    expect(senders).toEqual([bob]);
+  });
+
   it("settles a queued turn as failed when its hooks do not load, and runs nothing", async (): Promise<void> => {
     let built = 0;
     spyOn(hookDispatcher, "createAgentHookDispatcher").mockImplementation(

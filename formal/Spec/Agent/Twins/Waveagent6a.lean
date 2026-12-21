@@ -574,7 +574,7 @@ def policyContext (call : Json) : Prog Json := do
   let identity ←
     if policyChannel then
       Prog.effect "channelPolicyIdentity" [get policyDelivery "identity"]
-    else pure undef
+    else Prog.effect "directPolicyIdentity" [Twin.sessionStartedBy session]
   let trigger := sessionField session "trigger"
   return obj
     ([("accountId", sessionField session "accountId"),
@@ -784,9 +784,9 @@ def runAgentLoop (call : Json) : Prog Json := do
   let fenced ← Prog.effect "wrapToolsWithOwnerFence" [hooked, session]
   let serialized ← Prog.effect "serializeToolCalls" [fenced, obj [("$set", toJson [computerToolName])]]
   let tools := get serialized "tools"
-  let policyTarget ← Prog.effect "session.policyContext"
+  Prog.drain (fun _ _ => do let _ ← Prog.effect "session.policyContext") maxCallbacks
   let policyApproval ← setupStep c startedAt "createPolicyToolApproval"
-    [agentConfig, policyTarget, workspaces,
+    [agentConfig, fn "", workspaces,
      obj [("mcpIdsByName", emptyMap), ("sandboxes", sandboxes), ("hidesInput", fn "hidesInput")]]
   let runtimeApproval ← Prog.effect "createRuntimeToolApproval"
     [obj

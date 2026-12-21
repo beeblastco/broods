@@ -391,7 +391,7 @@ def listSkillMetadataForConfig (call : Json) : Prog Json := do
 /-- `createPolicyToolApproval`: its logic past this point lives in the closures it hands over. -/
 def createPolicyToolApproval (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
-  let accountId := field (Twin.callArg call 1) "accountId"
+  let accountId := field (← Prog.effect "readInput") "accountId"
   let enabled ← Prog.effect "isPolicyEnabled" [config]
   if !truthy enabled || !truthy accountId then
     return undef

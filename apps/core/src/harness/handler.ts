@@ -1946,7 +1946,14 @@ async function runChannelTurns(
     event.accountId,
     activeConfig,
     owned.startedBy,
-  );
+  ).catch(async (err: unknown): Promise<never> => {
+    await settleFailedIngressAndDrain(
+      owned,
+      toErrorMessage(err),
+      (): Promise<boolean> => dispatchNextIngress(owned, scope),
+    );
+    throw err;
+  });
 
   try {
     for (;;) {

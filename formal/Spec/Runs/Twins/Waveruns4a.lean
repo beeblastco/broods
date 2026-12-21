@@ -557,6 +557,8 @@ private structure ChannelTurn where
   incoming : Json
   ephemeral : Json
   config : Json
+  /-- This turn's own hook dispatcher: no queued turn sees another's `ctx.state`. -/
+  hooks : Json
   /-- `approvalRetries`: re-runs after an approval denial, reset when the next turn is taken. -/
   retries : Nat := 0
 
@@ -667,19 +669,28 @@ private def channelSettlement (event hooks context dependencies : Json) (turn : 
       if (error.getObjVal? "$unsupported").isOk then throw error
       else return (failed (errorMessageOr error "Channel turn failed"), false))
 
-/-- The `while (next)` loop: a queued turn whose config will not load is failed and skipped. -/
-private def nextLoadable (event scope : Json) : Nat → Json → Prog (Json × Json)
+/-- The `while (next)` loop: a queued turn whose config or hooks will not load is failed
+and skipped. Answers the turn, its config and its hooks. -/
+private def nextLoadable (event scope : Json) : Nat → Json → Prog (Json × Json × Json)
   | 0, _ => Prog.unsupported "more unloadable turns than the model allows"
   | fuel + 1, next => do
     if !truthy next then
-      return (next, Twin.undefinedJson)
-    match ← Prog.attempt "loadAppliedIngressConfig"
-        [obj [("accountId", field scope "accountId"),
-              ("agentId", field scope "agentId"),
-              ("configRef", field next "configRef")]] with
-    | .ok config => return (next, config)
-    | .pending => Prog.unsupported "config load never finished"
-    | .threw thrown _ =>
+      return (next, Twin.undefinedJson, Twin.undefinedJson)
+    let loaded : Except Json (Json × Json) ←
+      match ← Prog.attempt "loadAppliedIngressConfig"
+          [obj [("accountId", field scope "accountId"),
+                ("agentId", field scope "agentId"),
+                ("configRef", field next "configRef")]] with
+      | .pending => Prog.unsupported "config load never finished"
+      | .threw thrown _ => pure (.error thrown)
+      | .ok config =>
+        match ← Prog.attempt "createAgentHookDispatcher" [field event "accountId", config] with
+        | .pending => Prog.unsupported "hook load never finished"
+        | .threw thrown _ => pure (.error thrown)
+        | .ok hooks => pure (.ok (config, hooks))
+    match loaded with
+    | .ok (config, hooks) => return (next, config, hooks)
+    | .error thrown =>
       let error ← Prog.effect "toErrorMessage" [thrown]
       let taken ← Prog.effect "takeNextIngress"
         [obj [("conversationKey", field event "conversationKey"),
@@ -723,17 +734,17 @@ private def queuedSession (event next config : Json) : Prog Json := do
   return session
 
 /-- One `for (;;)` pass. `finally` releases the lease of whichever session the pass ran on. -/
-private def channelTurns (event scope hooks context dependencies : Json) :
+private def channelTurns (event scope context dependencies : Json) :
     Nat → ChannelTurn → Prog Json
   | 0, _ => Prog.unsupported "more queued turns than the model allows"
   | fuel + 1, turn => do
     let step : Prog (Option ChannelTurn) := do
-      let (settlement, again) ← channelSettlement event hooks context dependencies turn
+      let (settlement, again) ← channelSettlement event turn.hooks context dependencies turn
       if again then
         return some
           { turn with incoming := .arr #[], ephemeral := .arr #[], retries := turn.retries + 1 }
       let first ← Prog.effect "session.takeNextIngress" [settlement]
-      let (next, config) ← nextLoadable event scope 16 first
+      let (next, config, hooks) ← nextLoadable event scope 16 first
       if !truthy next then
         let _ ← Prog.effect "session.releaseConversationLease"
         return none
@@ -743,14 +754,15 @@ private def channelTurns (event scope hooks context dependencies : Json) :
         { session := session
           incoming := field next "events"
           ephemeral := if nullish ephemeral then .arr #[] else ephemeral
-          config := config }
+          config := config
+          hooks := hooks }
     let outcome ← Prog.catchFail step fun error => do
       if (error.getObjVal? "$unsupported").isOk then throw error
       let _ ← Prog.attempt "session.releaseConversationLease"
       throw error
     match outcome with
     | none => return Twin.undefinedJson
-    | some following => channelTurns event scope hooks context dependencies fuel following
+    | some following => channelTurns event scope context dependencies fuel following
 
 /-- `runChannelTurns`: settle the turn, take the next queued one, repeat until the queue is empty.
 Only `onFinalText` and `onApprovalRequired` replies are modelled: error replies, question prompts,
@@ -760,14 +772,24 @@ def runChannelTurns (call : Json) : Prog Json := do
   let supplied := field event "agentConfig"
   let config := if nullish supplied then Json.mkObj [] else supplied
   let owned := Twin.callArg call 2
-  let hooks ← Prog.effect "createAgentHookDispatcher"
-    [field event "accountId", config, Twin.sessionStartedBy owned]
-  channelTurns event (Twin.callArg call 1) hooks (Twin.callArg call 4)
+  let scope := Twin.callArg call 1
+  let hooks ← match ← Prog.attempt "createAgentHookDispatcher"
+      [field event "accountId", config, Twin.sessionStartedBy owned] with
+    | .ok hooks => pure hooks
+    | .pending => Prog.unsupported "hook load never finished"
+    | .threw thrown _ =>
+      let error ← Prog.effect "toErrorMessage" [thrown]
+      drainOne "arg2" fun _ => do
+        let _ ← Prog.effect "dispatchNextIngress" [owned, scope]
+      let _ ← Prog.effect "settleFailedIngressAndDrain" [owned, error, anon]
+      throw thrown
+  channelTurns event scope (Twin.callArg call 4)
     (Twin.moduleValue call "CONTINUATION_DEPENDENCIES") 16
     { session := owned
       incoming := Twin.callArg call 3
       ephemeral := .arr #[]
-      config := config }
+      config := config
+      hooks := hooks }
 
 /-- `ownerCheckForStream` only builds its closure; the closure body is not compared. -/
 def ownerCheckForStream (_call : Json) : Prog Json := pure anon

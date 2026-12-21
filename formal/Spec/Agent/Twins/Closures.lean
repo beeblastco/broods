@@ -367,6 +367,7 @@ private def policyOnDecision (call : Json) : Prog Json := do
   let baseInput := Twin.moduleValue call "baseInput"
   let mode := Twin.moduleValue call "mode"
   let reason := field decision "reason"
+  let userId := field (← Prog.effect "readInput") "userId"
   let policyInput ← Prog.effect "policyInputForTool"
     [field toolCall "toolName", field toolCall "input", Twin.moduleValue call "workspaces",
      Twin.moduleValue call "options"]
@@ -396,7 +397,7 @@ private def policyOnDecision (call : Json) : Prog Json := do
           ("mcpId", field policyInput "mcpId"), ("workspaceId", field policyInput "workspaceId"),
           ("filePath", field policyInput "filePath"), ("skillPath", field policyInput "skillPath"),
           ("subagentId", field policyInput "subagentId"),
-          ("channelId", field baseInput "channelId"), ("userId", field baseInput "userId")])]
+          ("channelId", field baseInput "channelId"), ("userId", userId)])]
     Prog.spawn "getStorage().auditLedger.append" [entry]
     let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", toJson "Promise")]]
   return Twin.undefinedJson

@@ -284,6 +284,15 @@ def channelPolicyIdentity (identity : Json) : Json :=
         | .null => Json.arr #[]
         | roles => roles)]))
 
+/-- `directPolicyIdentity`: only a signed-in user link, the one with a channel, names a person. -/
+def directPolicyIdentity (startedBy : Json) : Json :=
+  let first := match startedBy with
+    | .arr links => links[0]?.getD .null
+    | _ => .null
+  let channel := copiedIfTruthy first "channel"
+  if get first "kind" != toJson "user" || channel.isEmpty then Json.mkObj []
+  else Json.mkObj (channel ++ [("userId", get first "id")])
+
 /-- The policy twins. -/
 def policyTwinList : List Spec.Twin := [
   { source := "apps/core/src/harness/policy.ts#policyInputForTool"
@@ -335,6 +344,8 @@ def policyTwinList : List Spec.Twin := [
     run := fun args => toJson (policyDecisionLog (Twin.arg args 0)) },
   { source := "apps/core/src/harness/policy.ts#channelPolicyIdentity"
     run := fun args => channelPolicyIdentity (Twin.arg args 0) },
+  { source := "apps/core/src/harness/policy.ts#directPolicyIdentity"
+    run := fun args => directPolicyIdentity (Twin.arg args 0) },
   { source := "apps/core/src/harness/policy.ts#enforcingMode"
     run := fun args =>
       toJson (if (items (Twin.arg args 0)).any fun document => get document "mode" == .str "enforce"
