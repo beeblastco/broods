@@ -1313,7 +1313,6 @@ describe("direct API ingress", () => {
     expect(directEvent.accountId).toBe("acct_test");
     expect(directEvent.agentId).toBe("agent_test");
     expect(directEvent.agentConfig).toEqual({
-      channels: { slack: {} },
       model: {
         provider: "google",
         modelId: "gemini-test",

@@ -123,7 +123,7 @@ An account out of budget hears its plan refusal instead, full queue or not.
 
 ## Channel tools
 
-On a channel turn the agent gets these tools automatically. Do not add them to `config.tools`. Hide any of them per room with `denyTools` on a [channel record](channel-records.md).
+On a channel turn the agent gets these tools automatically. Do not add them to `config.tools`. Hide any of them per room with `denyTools` on a [channel record](channel-records.md). A [scheduled job](../guides/scheduling.md) that has no `conversationKey` also gets `send-message`; refuse it there with a [policy](../guides/policies.md).
 
 | Tool             | Use                                                         |
 | ---------------- | ----------------------------------------------------------- |

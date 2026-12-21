@@ -3037,11 +3037,22 @@ async function createCronDirectEvent(
   if (!agent) {
     throw new Error(`Agent not found: ${job.agentId}`);
   }
+  const agentConfig = toRuntimeAgentConfig(agent.config);
+  // Offers `send-message`; names only, no credentials. A schedule the agent made for itself always
+  // names a conversation, and an untrusted caller may be behind it.
+  if (!job.conversationKey && agent.config.channels) {
+    agentConfig.channels = Object.fromEntries(
+      Object.keys(agent.config.channels).map((name): [string, object] => [
+        name,
+        {},
+      ]),
+    );
+  }
   const target = await resolveReentryTarget({
     accountId: job.accountId,
     agentId: job.agentId,
     publicConversationKey: publicConversationKey,
-    agentConfig: toRuntimeAgentConfig(agent.config),
+    agentConfig: agentConfig,
   });
 
   const decision = await evaluateChannelInvoke(target.agentConfig, {

@@ -884,6 +884,71 @@ describe("streamed runs", (): void => {
     }
   });
 
+  it("names the agent's channels only to a job with no conversation of its own", async (): Promise<void> => {
+    const storage = getStorage();
+    spyOn(storage.agents, "getById").mockResolvedValue({
+      accountId: "acct_1",
+      agentId: "agent_1",
+      name: "agent",
+      config: { channels: { slack: { botToken: "secret" } } },
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    spyOn(storage.agentDeployments, "getByAgentId").mockResolvedValue(null);
+    spyOn(storage.crons, "createRun").mockResolvedValue({
+      accountId: "acct_1",
+      cronId: "cron_1",
+      runId: "run_1",
+      eventId: "evt_1",
+      conversationKey: "cron:cron_1",
+      status: "started",
+      startedAt: "2026-10-01T09:00:00.000Z",
+    });
+    spyOn(storage.crons, "failRun").mockResolvedValue();
+    const getCron = spyOn(storage.crons, "getById");
+    const channelsOf = async (
+      start: () => Promise<Response>,
+    ): Promise<unknown> => {
+      agentLoop.mockClear();
+      const response = await start();
+      await drainWorkerQueue();
+      await response.text();
+
+      return agentLoop.mock.calls[0]![2].channels;
+    };
+    const fire = (conversationKey?: string): Promise<unknown> => {
+      getCron.mockResolvedValue({
+        accountId: "acct_1",
+        cronId: "cron_1",
+        name: "nightly",
+        agentId: "agent_1",
+        events: [{ role: "user", content: "run" }],
+        scheduleExpression: "cron(0 9 * * ? *)",
+        status: "active",
+        createdAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-10-01T00:00:00.000Z",
+        ...(conversationKey ? { conversationKey: conversationKey } : {}),
+      });
+
+      return channelsOf((): Promise<Response> =>
+        handler(
+          coreRequest(
+            "POST",
+            "/v1/cron-runs",
+            { authorization: "Bearer service-secret" },
+            { kind: "cron", accountId: "acct_1", cronId: "cron_1" },
+          ),
+        ),
+      );
+    };
+
+    expect(await fire()).toEqual({ slack: {} });
+    expect(await fire("visitor-1")).toBeUndefined();
+    expect(
+      await channelsOf((): Promise<Response> => streamedRun(1)),
+    ).toBeUndefined();
+  });
+
   it("gives back the per-minute run count of a cron fire that failed to start", async (): Promise<void> => {
     const storage = getStorage();
     spyOn(storage.budgets, "get").mockResolvedValue({

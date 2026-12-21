@@ -680,18 +680,9 @@ export function toChannelRuntimeAgentConfig(
 
 // Re-checked so a row written before a rule tightened fails by name.
 export function toRuntimeAgentConfig(config: AgentConfig): AgentConfig {
-  const runtimeConfig = normalizeAgentConfig(
+  return normalizeAgentConfig(
     runtimeConfigBranches(config),
     {},
     COMPILED_AGENT_CONFIG,
   ) as AgentConfig;
-  if (!config.channels) return runtimeConfig;
-
-  // Names only: a run outside a channel turn learns which channels exist, never their credentials.
-  return {
-    ...runtimeConfig,
-    channels: Object.fromEntries(
-      Object.keys(config.channels).map((name): [string, object] => [name, {}]),
-    ),
-  };
 }
