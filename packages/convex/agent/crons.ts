@@ -634,7 +634,8 @@ export const update = internalMutation({
       await unregisterSchedule(ctx, existing);
       updated.scheduledRunId = await registerSchedule(ctx, updated, {
         onPastAt:
-          updated.scheduleExpression !== existing.scheduleExpression
+          updated.scheduleExpression !== existing.scheduleExpression ||
+          updated.timezone !== existing.timezone
             ? "throw"
             : "run",
       });

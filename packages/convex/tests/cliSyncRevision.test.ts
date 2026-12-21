@@ -308,6 +308,84 @@ describe("manifest revision", () => {
     await expectRevision(await put(tt, ["support"], 1), 2);
   });
 
+  test("a cron moved to another agent is retargeted, not duplicated, when its old agent is dropped", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const cronRows = async (): Promise<
+      Array<{
+        id: string;
+        agent: string | undefined;
+        timezone: string | undefined;
+        conversationKey: string | undefined;
+      }>
+    > =>
+      await tt.run(async (ctx) => {
+        const agents = await ctx.db.query("agents").collect();
+
+        return (await ctx.db.query("crons").collect()).map((row) => ({
+          id: row._id,
+          agent: agents.find((agent) => agent._id === row.agentId)?.name,
+          timezone: row.timezone,
+          conversationKey: row.conversationKey,
+        }));
+      });
+
+    const first = await putCron(tt, ["intake", "tracy"], "intake", {
+      timezone: "Europe/Amsterdam",
+      conversationKey: "tg:1",
+    });
+    expect(first.status).toBe(200);
+    const [before] = await cronRows();
+    expect(before).toMatchObject({
+      agent: "intake",
+      timezone: "Europe/Amsterdam",
+      conversationKey: "tg:1",
+    });
+
+    expect((await putCron(tt, ["tracy"], "tracy")).status).toBe(200);
+    expect(await cronRows()).toEqual([
+      {
+        id: before!.id,
+        agent: "tracy",
+        timezone: undefined,
+        conversationKey: undefined,
+      },
+    ]);
+  });
+
+  test("a schedule an undeclared agent made at runtime is not taken over by a declared namesake", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    await putCron(tt, ["intake", "tracy"], "intake");
+    const runtime = await tt.run(async (ctx) => {
+      const row = (await ctx.db.query("crons").first())!;
+      await ctx.db.patch(row._id, { managedBy: undefined });
+
+      return await ctx.db.get(row._id);
+    });
+
+    expect((await putCron(tt, ["tracy"], "tracy")).status).toBe(200);
+    const rows = await tt.run(
+      async (ctx) => await ctx.db.query("crons").collect(),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row._id === runtime!._id)).toEqual(runtime);
+  });
+
+  test("a moved one-time job is refused, not fired, when its new timezone puts it in the past", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString().slice(0, 19);
+    const at = { scheduleExpression: `at(${hourAgo})` };
+    const first = await putCron(tt, ["intake", "tracy"], "intake", {
+      ...at,
+      timezone: "Pacific/Honolulu",
+    });
+    expect(first.status).toBe(200);
+
+    expect((await putCron(tt, ["tracy"], "tracy", at)).status).toBe(400);
+  });
+
   test("a sync without a revision applies after the previous sync finishes", async (): Promise<void> => {
     const tt = t();
     await seedAccount(tt);
@@ -387,6 +465,59 @@ async function put(
         },
         prune: false,
         ...(revision !== undefined ? { revision: revision } : {}),
+      }),
+    },
+  );
+}
+
+async function putCron(
+  tt: T,
+  agents: string[],
+  owner: string,
+  overrides: {
+    timezone?: string;
+    conversationKey?: string;
+    scheduleExpression?: string;
+  } = {},
+): Promise<Response> {
+  return await tt.fetch(
+    `/v1/account/projects/${PROJECT}/stages/${STAGE}/manifest`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${SECRET}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        manifest: {
+          version: 1,
+          project: PROJECT,
+          stage: STAGE,
+          resources: [
+            ...agents.map((name) => ({
+              kind: "agent",
+              name: name,
+              config: {
+                model: { provider: "custom", modelId: "Qwen3.6-27B" },
+                agent: { system: `You are ${name}.` },
+              },
+            })),
+            {
+              kind: "cron",
+              name: "mail",
+              config: {
+                name: "mail",
+                agentId: owner,
+                events: [
+                  { role: "user", content: [{ type: "text", text: "Mail." }] },
+                ],
+                scheduleExpression: "rate(1 hour)",
+                ...overrides,
+              },
+            },
+          ],
+        },
+        prune: false,
       }),
     },
   );
