@@ -21,7 +21,7 @@ The admin key wins over the WorkOS login. `E2E_PROJECT_ID` pins a project; home 
 
 ## Against WorkOS
 
-Needs `E2E_EMAIL` and `E2E_PASSWORD` for the probe user `cloud-agent@beeblast.co`, then `bun x playwright test --project=setup`, also outside the sandbox. Cloud sessions have both in the environment, for staging only, and must not sign in to prod; they set `E2E_BASE_URL=https://dashboard.dev.broods.app`, which tests what `dev` deployed, not your branch. To test a branch, Playwright's own `next dev` also needs the WorkOS and Convex variables. All of them are in the main checkout's `apps/dashboard/.env.local`, which agents cannot read, so ask the user to run the suite from this worktree with that file loaded. Run in the main checkout, it would test that checkout's code.
+Needs `E2E_EMAIL` and `E2E_PASSWORD` for the probe user `cloud-agent@beeblast.co`, then `bun x playwright test --project=setup`, also outside the sandbox. Cloud sessions have both in the environment, for staging only, and must not sign in to prod; they set `E2E_BASE_URL=https://dashboard.dev.broods.app`, which tests what `dev` deployed, not your branch. To test a branch, Playwright's own `next dev` also needs the WorkOS and Convex variables. All of them are in the main checkout's `apps/dashboard/.env.local`, which agents cannot read, so ask the user to run the suite from this worktree with that file loaded and a free `PORT`, because Playwright reuses any server already on its port. Run in the main checkout, it would test that checkout's code.
 
 CI signs in as the same probe user, so never change its password from a test run. Rotating it is an operator task: "Probe user" in `apps/docs/docs/internals/ci-cd.md`.
 
