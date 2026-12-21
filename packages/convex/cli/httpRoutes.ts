@@ -2,7 +2,7 @@ import type { FunctionArgs } from "convex/server";
 import { z } from "zod/mini";
 import { type ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import {
   DEPLOYMENT_REGIONS,
   type CliManifest,
@@ -1163,48 +1163,37 @@ async function syncCrons(
     accountId: accountId,
   });
   const stageAgentIds = new Set<string>(Object.values(ids.agents ?? {}));
+  // Also the undeclared agents this stage still records: their declared crons are still ours.
+  const current = await ctx.runQuery(
+    internal.cli.sync.getManifestBySecretHash,
+    stage,
+  );
+  const recordedAgentIds = new Set<string>(
+    Object.values(current?.ids.agents ?? {}),
+  );
+  const declaredBefore = existing.filter((job) => job.managedBy === "cli");
   const cronIds: Record<string, string> = {};
   const kept = new Set<string>();
   for (const job of desired) {
-    const existingJob = stageCronByName(existing, stageAgentIds, job.name);
-    if (existingJob) {
-      kept.add(existingJob._id);
-      await ctx.runMutation(internal.agent.crons.update, {
-        accountId: accountId,
-        cronId: existingJob._id,
-        patch: {
-          ...job,
-          model: job.model ?? null,
-          tools: job.tools ?? null,
-          ...(job.model || job.tools
-            ? { conversationKey: job.conversationKey ?? null }
-            : {}),
-        },
-        managedBy: "cli",
-      });
-      cronIds[job.name] = existingJob._id;
-    } else {
-      const created = (await ctx.runMutation(internal.agent.crons.create, {
-        accountId: accountId,
-        input: job,
-        managedBy: "cli",
-      })) as { cronId: string };
-      cronIds[job.name] = created.cronId;
-    }
+    // A job moved off an agent the code dropped is retargeted, never left running beside a copy.
+    const existingJob =
+      stageCronByName(existing, stageAgentIds, job.name) ??
+      stageCronByName(declaredBefore, recordedAgentIds, job.name);
+    if (existingJob) kept.add(existingJob._id);
+    cronIds[job.name] = await upsertDeclaredCron(
+      ctx,
+      accountId,
+      job,
+      existingJob,
+    );
   }
 
   // Only jobs code declared: an agent's own schedules survive the prune.
   if (prune === true) {
-    // Also the undeclared agents a prune list kept: their declared crons are still ours.
-    const current = await ctx.runQuery(
-      internal.cli.sync.getManifestBySecretHash,
-      stage,
-    );
-    const prunable = new Set<string>(Object.values(current?.ids.agents ?? {}));
     for (const job of existing) {
       if (job.managedBy !== "cli") continue;
       if (
-        !prunable.has(job.agentId) ||
+        !recordedAgentIds.has(job.agentId) ||
         kept.has(job._id) ||
         !prunes(pruneOnly, "cron", job.name)
       )
@@ -1217,6 +1206,41 @@ async function syncCrons(
   }
 
   return cronIds;
+}
+
+async function upsertDeclaredCron(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  job: DesiredCron,
+  existingJob: Pick<Doc<"crons">, "_id" | "agentId"> | null,
+): Promise<string> {
+  if (existingJob) {
+    // The previous agent's timezone and conversation do not follow the job to its new agent.
+    const moved = existingJob.agentId !== job.agentId;
+    const updated = await ctx.runMutation(internal.agent.crons.update, {
+      accountId: accountId,
+      cronId: existingJob._id,
+      patch: {
+        ...job,
+        model: job.model ?? null,
+        tools: job.tools ?? null,
+        ...(moved ? { timezone: job.timezone ?? null } : {}),
+        ...(moved || job.model || job.tools
+          ? { conversationKey: job.conversationKey ?? null }
+          : {}),
+      },
+      managedBy: "cli",
+    });
+    // Null when the row was deleted after it was listed.
+    if (updated) return updated.cronId;
+  }
+  const created = (await ctx.runMutation(internal.agent.crons.create, {
+    accountId: accountId,
+    input: job,
+    managedBy: "cli",
+  })) as { cronId: string };
+
+  return created.cronId;
 }
 
 async function syncExternalResources(
