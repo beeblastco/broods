@@ -2,7 +2,7 @@ import type { FunctionArgs } from "convex/server";
 import { z } from "zod/mini";
 import { type ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import {
   DEPLOYMENT_REGIONS,
   type CliManifest,
@@ -1183,7 +1183,7 @@ async function syncCrons(
       ctx,
       accountId,
       job,
-      existingJob?._id,
+      existingJob,
     );
   }
 
@@ -1211,32 +1211,35 @@ async function upsertDeclaredCron(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   job: DesiredCron,
-  cronId: string | undefined,
+  existingJob: Pick<Doc<"crons">, "_id" | "agentId"> | null,
 ): Promise<string> {
-  if (!cronId) {
-    const created = (await ctx.runMutation(internal.agent.crons.create, {
+  if (existingJob) {
+    // The previous agent's timezone and conversation do not follow the job to its new agent.
+    const moved = existingJob.agentId !== job.agentId;
+    const updated = await ctx.runMutation(internal.agent.crons.update, {
       accountId: accountId,
-      input: job,
+      cronId: existingJob._id,
+      patch: {
+        ...job,
+        model: job.model ?? null,
+        tools: job.tools ?? null,
+        ...(moved ? { timezone: job.timezone ?? null } : {}),
+        ...(moved || job.model || job.tools
+          ? { conversationKey: job.conversationKey ?? null }
+          : {}),
+      },
       managedBy: "cli",
-    })) as { cronId: string };
-
-    return created.cronId;
+    });
+    // Null when the row was deleted after it was listed.
+    if (updated) return updated.cronId;
   }
-  await ctx.runMutation(internal.agent.crons.update, {
+  const created = (await ctx.runMutation(internal.agent.crons.create, {
     accountId: accountId,
-    cronId: cronId,
-    patch: {
-      ...job,
-      model: job.model ?? null,
-      tools: job.tools ?? null,
-      ...(job.model || job.tools
-        ? { conversationKey: job.conversationKey ?? null }
-        : {}),
-    },
+    input: job,
     managedBy: "cli",
-  });
+  })) as { cronId: string };
 
-  return cronId;
+  return created.cronId;
 }
 
 async function syncExternalResources(

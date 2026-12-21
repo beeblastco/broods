@@ -128,7 +128,8 @@
   "SyncCron": {
     "packages/convex/cli/httpRoutes.ts": {
       "desiredCrons": "10a5428bb78ae063",
-      "syncCrons": "adaa54fa4fb13acd"
+      "syncCrons": "867a9314438585f6",
+      "upsertDeclaredCron": "5e2559ef7bc1457c"
     },
     "packages/convex/model/agentSync.ts": {
       "deleteAgentRow": "6067f5e49d72d132"

@@ -312,7 +312,12 @@ describe("manifest revision", () => {
     const tt = t();
     await seedAccount(tt);
     const cronRows = async (): Promise<
-      Array<{ id: string; agent: string | undefined }>
+      Array<{
+        id: string;
+        agent: string | undefined;
+        timezone: string | undefined;
+        conversationKey: string | undefined;
+      }>
     > =>
       await tt.run(async (ctx) => {
         const agents = await ctx.db.query("agents").collect();
@@ -320,15 +325,32 @@ describe("manifest revision", () => {
         return (await ctx.db.query("crons").collect()).map((row) => ({
           id: row._id,
           agent: agents.find((agent) => agent._id === row.agentId)?.name,
+          timezone: row.timezone,
+          conversationKey: row.conversationKey,
         }));
       });
 
-    expect((await putCron(tt, ["intake", "tracy"], "intake")).status).toBe(200);
+    const first = await putCron(tt, ["intake", "tracy"], "intake", {
+      timezone: "Europe/Amsterdam",
+      conversationKey: "tg:1",
+    });
+    expect(first.status).toBe(200);
     const [before] = await cronRows();
-    expect(before?.agent).toBe("intake");
+    expect(before).toMatchObject({
+      agent: "intake",
+      timezone: "Europe/Amsterdam",
+      conversationKey: "tg:1",
+    });
 
     expect((await putCron(tt, ["tracy"], "tracy")).status).toBe(200);
-    expect(await cronRows()).toEqual([{ id: before!.id, agent: "tracy" }]);
+    expect(await cronRows()).toEqual([
+      {
+        id: before!.id,
+        agent: "tracy",
+        timezone: undefined,
+        conversationKey: undefined,
+      },
+    ]);
   });
 
   test("a sync without a revision applies after the previous sync finishes", async (): Promise<void> => {
@@ -419,6 +441,7 @@ async function putCron(
   tt: T,
   agents: string[],
   owner: string,
+  routing: { timezone?: string; conversationKey?: string } = {},
 ): Promise<Response> {
   return await tt.fetch(
     `/v1/account/projects/${PROJECT}/stages/${STAGE}/manifest`,
@@ -452,6 +475,7 @@ async function putCron(
                   { role: "user", content: [{ type: "text", text: "Mail." }] },
                 ],
                 scheduleExpression: "rate(1 hour)",
+                ...routing,
               },
             },
           ],
