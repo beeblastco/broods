@@ -51,7 +51,8 @@ export async function checkpointWorkspace(
   };
 }
 
-// Before a turn's first pass, for each workspace that opts in, keeping the newest turn ones only.
+// Before a turn's first pass, for each workspace that opts in and the run can write, keeping the
+// newest turn ones only.
 // A failed one is logged and the turn goes on: the checkpoint is a safety net, not a gate.
 export async function takeTurnCheckpoints(
   workspaces: readonly ResolvedWorkspace[],
@@ -59,7 +60,8 @@ export async function takeTurnCheckpoints(
 ): Promise<TakenCheckpoint[]> {
   const taken: TakenCheckpoint[] = [];
   for (const workspace of workspaces) {
-    if (!workspaceCheckpointsEachTurn(workspace.config)) continue;
+    if (!workspace.sandbox || !workspaceCheckpointsEachTurn(workspace.config))
+      continue;
     try {
       taken.push(
         await checkpointWorkspace(workspace, checkpointNameAt("turn", now)),

@@ -495,6 +495,18 @@ describe("createTools", () => {
     };
     const tools = await createTools(context, {});
     const plain = await createTools(base, {});
+    // Attached read-only: nothing the run may write, so nothing to checkpoint.
+    const readOnly = await createTools(
+      {
+        ...context,
+        workspaces: (context.workspaces ?? []).map((workspace) =>
+          workspace.name === "notes"
+            ? { ...workspace, sandbox: undefined }
+            : workspace,
+        ),
+      },
+      {},
+    );
     const schema = JSON.stringify(
       (tools.workspace_checkpoint as { inputSchema: { jsonSchema: unknown } })
         .inputSchema.jsonSchema,
@@ -502,6 +514,8 @@ describe("createTools", () => {
 
     expect(Object.keys(tools)).toContain("workspace_checkpoint");
     expect(Object.keys(plain)).not.toContain("workspace_checkpoint");
+    expect(Object.keys(readOnly)).toContain("write");
+    expect(Object.keys(readOnly)).not.toContain("workspace_checkpoint");
     expect(schema).not.toContain("scratch");
     await expect(
       approvalStatus("workspace_checkpoint", {}, context),

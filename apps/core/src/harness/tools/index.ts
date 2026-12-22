@@ -236,9 +236,16 @@ export async function createTools(
         memoryDeleteTool(fsContext),
       );
     }
+    if (
+      sandboxWorkspaces.some((workspace) =>
+        workspaceCheckpointTool(workspace.config),
+      )
+    )
+      Object.assign(
+        sandboxTools,
+        workspaceCheckpointToolSet(sandboxWorkspaces),
+      );
   }
-  if (workspaces.some((workspace) => workspaceCheckpointTool(workspace.config)))
-    Object.assign(sandboxTools, workspaceCheckpointToolSet(workspaces));
   Object.assign(tools, sandboxTools);
 
   if (context.channel) {
