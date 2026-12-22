@@ -48,6 +48,7 @@ const CHANGE_MARK: Record<
   added: { letter: "A", tone: "text-success" },
   changed: { letter: "M", tone: "text-warning" },
   removed: { letter: "D", tone: "text-destructive" },
+  renamed: { letter: "R", tone: "text-muted-foreground" },
 };
 
 /** The History tab of a workspace: its checkpoints, what changed since each, restore and delete. */
@@ -460,7 +461,7 @@ function CheckpointRow({
   onOpenFile: (path: string) => void;
 }): React.JSX.Element {
   const { name } = checkpoint;
-  const files = changes?.changes.filter((entry) => entry.kind !== "dir");
+  const files = changes?.changes.filter(isShownChange);
 
   return (
     <>
@@ -568,7 +569,12 @@ function ChangeNote({
   );
 }
 
-// A removed path is not in live, so there is nothing to open.
+// A renamed folder is one entry for all it holds; any other folder's files have their own.
+function isShownChange(entry: WorkspaceChange): boolean {
+  return entry.kind !== "dir" || entry.change === "renamed";
+}
+
+// A removed path is not in live, and a folder, pipe or socket has no preview: nothing to open.
 function ChangeRow({
   change,
   onOpenFile,
@@ -577,25 +583,29 @@ function ChangeRow({
   onOpenFile: (path: string) => void;
 }): React.JSX.Element {
   const removed = change.change === "removed";
+  const opens =
+    !removed && (change.kind === "file" || change.kind === "symlink");
   const mark = CHANGE_MARK[change.change];
+  const label =
+    change.from === undefined ? change.path : `${change.from} → ${change.path}`;
 
   return (
     <div
       role="treeitem"
-      tabIndex={removed ? -1 : 0}
+      tabIndex={opens ? 0 : -1}
       aria-level={2}
       aria-selected={false}
-      aria-disabled={removed || undefined}
-      className={cn(treeRowClassName(false), removed && "cursor-default")}
+      aria-disabled={!opens || undefined}
+      className={cn(treeRowClassName(false), !opens && "cursor-default")}
       style={{ "--indent": "20px" }}
       title={
         removed
           ? `${change.path} is not in live. Restore brings it back.`
-          : change.path
+          : label
       }
-      onClick={removed ? undefined : () => onOpenFile(change.path)}
+      onClick={opens ? () => onOpenFile(change.path) : undefined}
       onKeyDown={(e) => {
-        if (removed || (e.key !== "Enter" && e.key !== " ")) return;
+        if (!opens || (e.key !== "Enter" && e.key !== " ")) return;
         e.preventDefault();
         onOpenFile(change.path);
       }}
@@ -608,7 +618,7 @@ function ChangeRow({
           removed && "text-muted-foreground",
         )}
       >
-        {change.path}
+        {label}
       </span>
       <span
         className={cn(
@@ -628,10 +638,10 @@ function restoreDescription(
 ): string {
   const saved = "Live is saved as a checkpoint first";
   if (!diff) return `${saved}, then the changes since ${name} are undone.`;
-  const files = diff.changes.filter((entry) => entry.kind !== "dir");
+  const files = diff.changes.filter(isShownChange);
   if (files.length === 0) return `${saved}. Nothing changed since ${name}.`;
   const count = (change: WorkspaceChange["change"]): number =>
     files.filter((entry) => entry.change === change).length;
 
-  return `${saved}, then ${files.length} changes since ${name} are undone: ${count("added")} added, ${count("changed")} modified, ${count("removed")} deleted.`;
+  return `${saved}, then ${files.length} changes since ${name} are undone: ${count("added")} added, ${count("changed")} modified, ${count("removed")} deleted, ${count("renamed")} renamed.`;
 }

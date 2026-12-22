@@ -46,6 +46,8 @@ export type FileRecord = {
   path: string;
   name: string;
   isFolder: boolean;
+  /** A disk of its own: its files load once the folder is open. */
+  isolated?: boolean;
   storageId?: Id<"_storage">;
   mimeType?: string;
   sizeBytes?: number;
@@ -120,6 +122,8 @@ export function WorkspaceFilesTab({
   const [uploading, setUploading] = useState<Set<string>>(new Set());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The isolated folders open now: only their files are listed, each being a disk of its own.
+  const openIsolatedRef = useRef<Set<string>>(new Set());
   const refreshRequestRef = useRef(0);
   const refreshPromiseRef = useRef<Promise<FileRecord[]> | undefined>(
     undefined,
@@ -129,6 +133,16 @@ export function WorkspaceFilesTab({
     setSyncedWorkspaceId(workspaceId);
     setRuntimeFiles(readRuntimeFileCache(cacheKey)?.files);
   }
+
+  const listFiles = useCallback(
+    (project: Id<"projects">, workspace: string): Promise<FileRecord[]> =>
+      listRuntimeFiles({
+        projectId: project,
+        workspaceId: workspace,
+        isolated: [...openIsolatedRef.current],
+      }),
+    [listRuntimeFiles],
+  );
 
   const applyRuntimeFiles = useCallback(
     (next: FileRecord[]) => {
@@ -144,10 +158,7 @@ export function WorkspaceFilesTab({
       if (refreshPromiseRef.current && !force) return refreshPromiseRef.current;
       const request = ++refreshRequestRef.current;
       if (showIndicator) setIsRefreshing(true);
-      const pending = listRuntimeFiles({
-        projectId: projectId,
-        workspaceId: workspaceId,
-      });
+      const pending = listFiles(projectId, workspaceId);
       refreshPromiseRef.current = pending;
       try {
         const next = await pending;
@@ -160,7 +171,26 @@ export function WorkspaceFilesTab({
         if (showIndicator) setIsRefreshing(false);
       }
     },
-    [applyRuntimeFiles, listRuntimeFiles, projectId, workspaceId],
+    [applyRuntimeFiles, listFiles, projectId, workspaceId],
+  );
+
+  const handleToggleFolder = useCallback(
+    (path: string, open: boolean): void => {
+      const isolated = runtimeFiles?.some(
+        (file) => file.path === path && file.isolated,
+      );
+      if (!isolated) return;
+      if (!open) {
+        openIsolatedRef.current.delete(path);
+
+        return;
+      }
+      openIsolatedRef.current.add(path);
+      void refreshRuntimeFiles(false, true).catch((err) => {
+        setError(toErrorMessage(err));
+      });
+    },
+    [refreshRuntimeFiles, runtimeFiles],
   );
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- loads the list from core via Convex
@@ -174,10 +204,7 @@ export function WorkspaceFilesTab({
       });
     }
     const request = ++refreshRequestRef.current;
-    const pending = listRuntimeFiles({
-      projectId: projectId,
-      workspaceId: workspaceId,
-    });
+    const pending = listFiles(projectId, workspaceId);
     refreshPromiseRef.current = pending;
     void pending
       .then((next) => {
@@ -198,7 +225,7 @@ export function WorkspaceFilesTab({
     return () => {
       cancelled = true;
     };
-  }, [applyRuntimeFiles, cacheKey, listRuntimeFiles, projectId, workspaceId]);
+  }, [applyRuntimeFiles, cacheKey, listFiles, projectId, workspaceId]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- a poll timer and focus listeners
   useEffect(() => {
@@ -496,6 +523,7 @@ export function WorkspaceFilesTab({
           : undefined
       }
       onDismissError={() => setError(null)}
+      onToggleFolder={handleToggleFolder}
       onUpload={uploadFiles}
       onDelete={handleDelete}
       onRename={handleRename}
@@ -516,6 +544,7 @@ export function WorkspaceFilesView({
   isRefreshing = false,
   onRefresh,
   onDismissError,
+  onToggleFolder,
   onUpload,
   onDelete,
   onRename,
@@ -531,6 +560,7 @@ export function WorkspaceFilesView({
   isRefreshing?: boolean;
   onRefresh?: () => void;
   onDismissError: () => void;
+  onToggleFolder?: (path: string, open: boolean) => void;
   onUpload: (entries: UploadEntry[], folders: string[]) => Promise<void>;
   onDelete: (node: FileRecord) => Promise<void>;
   onRename: (node: FileRecord, newName: string) => Promise<boolean>;
@@ -610,18 +640,13 @@ export function WorkspaceFilesView({
     row.focus();
   });
 
-  const toggleFolder = useCallback((path: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
-        next.add(path);
-      }
-
-      return next;
-    });
-  }, []);
+  const toggleFolder = (path: string): void => {
+    const next = new Set(expanded);
+    const open = !next.delete(path);
+    if (open) next.add(path);
+    setExpanded(next);
+    onToggleFolder?.(path, open);
+  };
 
   const upload = async (
     entries: UploadEntry[],
