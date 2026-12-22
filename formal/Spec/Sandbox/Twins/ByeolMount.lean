@@ -538,7 +538,7 @@ def drainBeforeDelete (call : Json) : Prog Json := do
   let kept ← if within then Prog.effect "new WorkspaceUnsavedError" [reason, since] else pure undef
   let accountId := orElse (field request "accountId") (if within then undef else Twin.callArg call 4)
   if truthy accountId then
-    let why := if lost then "they were gone before the release"
+    let why := if lost then "they were gone before the release, or lay outside the workspace and are deleted with the sandbox"
       else if canShip then "saving them failed for an hour"
       else "the workspace's disk or the sandbox's access to it is gone"
     let message := if within then field (field kept "$error") "message"
@@ -549,7 +549,7 @@ def drainBeforeDelete (call : Json) : Prog Json := do
        ("actor", Json.mkObj [("source", .str "service")]), ("errorMessage", message)]]
   if within then Prog.fail kept
   let _ ← Prog.effect "oweNotice" [orElse (field request "namespace") key,
-    .str s!"its sandbox was deleted before everything was saved: {str reason}"]
+    .str s!"its sandbox was deleted before everything was saved, and files moved aside are deleted with it: {str reason}"]
   return undef
 
 /-- `releaseTarget`: the machine a release names or the reservation's, and what is known of its mounts:
