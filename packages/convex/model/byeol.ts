@@ -986,7 +986,9 @@ export function importLegacyFilesWith(keys: LegacyKeys): void {
 }
 
 /** The old bucket's static keys, which a self-hosted deployment gives instead of a role. */
-export function staticPlatformKeys(): ByeolPlainCredentials | undefined {
+export function staticPlatformKeys():
+  | Extract<ByeolPlainCredentials, { accessKeyId: string }>
+  | undefined {
   const accessKeyId = process.env.LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID;
   const secretAccessKey = process.env.LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY;
 

@@ -6,8 +6,10 @@ import { ClientError } from "@broods/convex/model/clientError";
 import type { ReservedSandbox } from "../harness/sandbox/types.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";
+import type { WorkspaceConfigRecord } from "../shared/domain/workspace-config.ts";
 import { optionalEnv, requireEnv } from "../shared/env.ts";
 import { attachmentStorePrefix } from "../shared/media-ticket.ts";
+import { deleteLegacyFiles } from "../shared/legacy-import.ts";
 import { deleteS3Prefix } from "../shared/s3.ts";
 import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
 import { skillsBucketName } from "../shared/skills.ts";
@@ -168,7 +170,7 @@ async function deleteConvexRuntimeRows(
 
 async function deleteWorkspaceFilesystems(
   accountId: string,
-  workspaces: Array<{ workspaceId: string }>,
+  workspaces: WorkspaceConfigRecord[],
 ): Promise<number> {
   // Byeol forgets an own bucket's disk; its files stay the customer's, as on a workspace delete.
   let deleted = 0;
@@ -176,6 +178,16 @@ async function deleteWorkspaceFilesystems(
     deleted += await destroyByeolWorkspace(
       workspaceNamespace(accountId, workspace.workspaceId),
     );
+  // Those in the trash too: their disks are in Byeol's already, their old objects are not.
+  if (optionalEnv("LEGACY_WORKSPACE_BUCKET"))
+    for (const workspace of [
+      ...workspaces,
+      ...(await getStorage().workspaceConfigs.list(accountId, true)),
+    ])
+      if (!workspace.config.storage?.bucket)
+        deleted += await deleteLegacyFiles(
+          workspaceNamespace(accountId, workspace.workspaceId),
+        );
 
   return deleted;
 }

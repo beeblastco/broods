@@ -123,6 +123,7 @@ import {
   scopedDirectConversationKey,
   scopedDirectEventId,
 } from "../shared/runtime-keys.ts";
+import { deleteLegacyFiles } from "../shared/legacy-import.ts";
 import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
 import { createMessengerChannel } from "../shared/messenger-channel.ts";
 import { createSlackChannel } from "../shared/slack-channel.ts";
@@ -1815,6 +1816,8 @@ async function cleanupChannelPartitions(options: {
       for (const entry of await disk.entries())
         deleted += await disk.remove(entry.path);
     await disk.destroy({ purge: true });
+    if (!record.config.storage?.bucket)
+      deleted += await deleteLegacyFiles(namespace);
   }
 
   logInfo("Channel workspace scoped cleanup completed", {

@@ -649,9 +649,10 @@ const workspaceConfigs: Storage["workspaceConfigs"] = {
 
     return workspaceConfigFromConvex(doc);
   },
-  list: async function (accountId) {
+  list: async function (accountId, deleted) {
     const docs = await adminQuery(internal.workspace.configs.list, {
       accountId: accountId,
+      deleted: deleted,
     });
 
     return docs.map((d) => workspaceConfigFromConvex(d)!).filter(Boolean);

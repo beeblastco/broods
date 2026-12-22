@@ -219,7 +219,8 @@ interface WorkspaceConfigStore {
     accountId: string,
     workspaceId: string,
   ): Promise<WorkspaceConfigRecord | null>;
-  list(accountId: string): Promise<WorkspaceConfigRecord[]>;
+  /** The live ones, or with `deleted` those in the trash. */
+  list(accountId: string, deleted?: boolean): Promise<WorkspaceConfigRecord[]>;
   storageExternalId(accountId: string): Promise<string>;
   /** An own bucket's keys for `prefix`: R2's minted, the other kinds as the account stored them. */
   mintBucketCredentials(
