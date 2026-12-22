@@ -60,7 +60,10 @@ export interface CoreRouteHandlers {
   handleByeolFilesRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
-  handleMountTokensRequest: (request: Request) => Promise<Response>;
+  handleMountTokensRequest: (
+    request: Request,
+    body: string,
+  ) => Promise<Response>;
   harnessHandler: (
     request: CoreRequest,
     ctx: RequestContext,
@@ -109,12 +112,6 @@ export function createRoute(
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
-    if (handlers.routesToMountTokens(url.pathname)) {
-      return withRequestId(
-        await handlers.handleMountTokensRequest(request),
-        resolveRequestId(request.headers.get("x-request-id")),
-      );
-    }
     if (handlers.routesToWorkspaceFiles(url.pathname)) {
       return withRequestId(
         await handlers.handleWorkspaceFilesRequest(request),
@@ -146,6 +143,8 @@ export function createRoute(
       let response: Response;
       if (handlers.routesToMedia(request.method, url.pathname)) {
         response = await handlers.handleMediaRequest(coreRequest);
+      } else if (handlers.routesToMountTokens(url.pathname)) {
+        response = await handlers.handleMountTokensRequest(request, body.text);
       } else if (routesToAccountManage(request.method, url.pathname)) {
         response = await handlers.accountHandler(coreRequest);
       } else {

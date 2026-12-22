@@ -125,7 +125,7 @@ function send(method: string, path: string): Promise<Response> {
     new Request(`https://core.test/v1/workspaces/ws_1/mount-tokens${path}`, {
       method: method,
       headers: { Authorization: "Bearer bcli_login" },
-      ...(method === "POST" ? { body: "{}" } : {}),
     }),
+    method === "POST" ? "{}" : "",
   );
 }

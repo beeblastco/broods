@@ -263,6 +263,30 @@ describe("createRoute", () => {
     expect(large.status).toBe(413);
   });
 
+  it("reads a mount-token body under the same cap as every buffered one", async () => {
+    const bodies: string[] = [];
+    const { route } = routeWith({
+      routesToMountTokens: () => true,
+      handleMountTokensRequest: async (_request, body): Promise<Response> => {
+        bodies.push(body);
+
+        return new Response("mount-tokens");
+      },
+    });
+    const post = (body: Uint8Array | string): Promise<Response> =>
+      route(
+        new Request("http://core/v1/workspaces/w/mount-tokens", {
+          method: "POST",
+          body: body,
+        }),
+        undefined,
+      );
+
+    expect((await post("{}")).status).toBe(200);
+    expect((await post(new Uint8Array(10 * 1024 * 1024 + 1))).status).toBe(413);
+    expect(bodies).toEqual(["{}"]);
+  });
+
   it("sends a media path to the media handler", async () => {
     const { route, calls } = routeWith({ routesToMedia: () => true });
 

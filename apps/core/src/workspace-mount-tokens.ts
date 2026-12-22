@@ -16,6 +16,7 @@ import {
   errorResponse,
   jsonResponse,
   methodNotAllowed,
+  parseJsonBody,
 } from "./shared/http.ts";
 import { getStorage } from "./shared/storage.ts";
 import { workspaceNamespace } from "./shared/workspaces.ts";
@@ -42,6 +43,7 @@ export function routesToMountTokens(pathname: string): boolean {
 /** Mints (POST), lists (GET) and revokes (DELETE `/{tokenId}`) a workspace's mount tokens. */
 export async function handleMountTokensRequest(
   request: Request,
+  body: string,
 ): Promise<Response> {
   const [, rawWorkspaceId, rawTokenId] =
     ROUTE.exec(new URL(request.url).pathname) ?? [];
@@ -77,7 +79,7 @@ export async function handleMountTokensRequest(
       return await revoke(auth, decodeURIComponent(rawTokenId), keys);
     }
 
-    return await mint(auth, workspace.config.storage, keys, request);
+    return await mint(auth, workspace.config.storage, keys, body);
   } catch (err) {
     return clientErrorResponse(err) ?? errorResponse(502, "Mount token failed");
   }
@@ -87,7 +89,7 @@ async function mint(
   auth: TokenAuth,
   storage: Parameters<typeof workspaceDisk>[0],
   keys: { accountId: string; workspaceId: string; now: number },
-  request: Request,
+  body: string,
 ): Promise<Response> {
   const address = optionalEnv("BYEOL_PUBLIC_MOUNT_ADDRESS");
   const secret = optionalEnv("BYEOL_TOKEN_SECRET");
@@ -96,11 +98,7 @@ async function mint(
       409,
       "This deployment does not let workspaces mount from outside it: its operator sets BYEOL_PUBLIC_MOUNT_ADDRESS",
     );
-  const input = parseInput(
-    CREATE_INPUT,
-    await request.json().catch((): null => null),
-    "",
-  );
+  const input = parseInput(CREATE_INPUT, parseJsonBody({ body: body }), "");
   const ttlSeconds = Math.min(
     Math.max(1, Math.floor(input.ttlSeconds ?? MAX_TTL_SECONDS)),
     MAX_TTL_SECONDS,
