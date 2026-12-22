@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 22577,
+    "statements": 22573,
     "excluded": 747,
-    "verifiable": 21830,
-    "verified": 10715,
-    "byTwin": 9889,
-    "byReplay": 826,
-    "arms": 16612,
-    "armsVerified": 7778
+    "verifiable": 21826,
+    "verified": 10709,
+    "byTwin": 9891,
+    "byReplay": 818,
+    "arms": 16598,
+    "armsVerified": 7769
   },
-  "twins": 1963,
+  "twins": 1964,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -178,6 +178,7 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
+    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -539,6 +540,7 @@
     "apps/core/src/harness/sandbox/byeol-mount.ts#tokenPrefix",
     "apps/core/src/harness/sandbox/byeol-mount.ts#verifyByeolToken",
     "apps/core/src/harness/sandbox/byeol-session.ts#inWorkspace",
+    "apps/core/src/harness/sandbox/byeol-session.ts#nothingWithoutByeol",
     "apps/core/src/harness/sandbox/byeol-session.ts#sessionText",
     "apps/core/src/harness/sandbox/byeol-session.ts#withOwed",
     "apps/core/src/harness/sandbox/byeol-session.ts#workspacePoint",
@@ -624,7 +626,6 @@
     "apps/core/src/harness/sandbox/microvm-executor.ts#delay",
     "apps/core/src/harness/sandbox/microvm-executor.ts#guestWorkspace",
     "apps/core/src/harness/sandbox/microvm-executor.ts#homeEnv",
-    "apps/core/src/harness/sandbox/microvm-executor.ts#isMicrovmGone",
     "apps/core/src/harness/sandbox/microvm-executor.ts#isTerminalMicrovmState",
     "apps/core/src/harness/sandbox/microvm-executor.ts#localNamespace",
     "apps/core/src/harness/sandbox/microvm-executor.ts#managedIngressConnectorArn",
@@ -1998,11 +1999,11 @@
     ["agent", "4743", "272", "4471", "44.0%", "1832", "136", "1443/3335"],
     ["channels", "3831", "2", "3829", "67.8%", "2422", "175", "1943/3221"],
     ["config", "631", "0", "631", "85.6%", "484", "56", "374/523"],
-    ["hosted", "2362", "320", "2042", "44.4%", "751", "156", "593/1382"],
+    ["hosted", "2362", "320", "2042", "44.4%", "760", "147", "595/1382"],
     ["runs", "1940", "8", "1932", "35.7%", "627", "62", "478/1388"],
-    ["sandbox", "6363", "0", "6363", "42.2%", "2492", "194", "1999/4867"],
+    ["sandbox", "6359", "0", "6359", "42.1%", "2485", "195", "1988/4853"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "22577", "747", "21830", "49.1%", "9889", "826", "7778/16612"]
+    ["all", "22573", "747", "21826", "49.1%", "9891", "818", "7769/16598"]
   ],
   "largestUnverified": [
     {
@@ -2154,10 +2155,6 @@
       "count": 34
     },
     {
-      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.#acquireSandbox",
-      "count": 34
-    },
-    {
       "source": "apps/core/src/accounts/handler.ts#handleSandboxLifecycle",
       "count": 33
     },
@@ -2175,6 +2172,10 @@
     },
     {
       "source": "apps/core/src/harness/handler.ts#handleDirectAnswers",
+      "count": 33
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.#acquireSandbox",
       "count": 33
     },
     {
@@ -2506,6 +2507,10 @@
       "count": 21
     },
     {
+      "source": "apps/core/src/harness/sandbox/release-drain.ts#drain",
+      "count": 21
+    },
+    {
       "source": "apps/core/src/harness/tools/read.tool.ts#readTool",
       "count": 21
     },
@@ -2571,10 +2576,6 @@
     },
     {
       "source": "apps/core/src/shared/convex/usage.ts#drainAccountBatch",
-      "count": 20
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/release-drain.ts#drain",
       "count": 20
     },
     {

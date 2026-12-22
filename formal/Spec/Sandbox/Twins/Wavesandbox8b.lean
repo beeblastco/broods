@@ -173,25 +173,26 @@ private def vercelForget (config key name : Json) : Prog Unit :=
 /-- Reattaches to a stored sandbox, or says the caller must create a new one: it is gone, or past
 its lifetime. -/
 private def vercelReattach (self config request key storedName configured : Json) :
-    Prog (Option Json) :=
-  catching (do
-    let auth ← Prog.effect "vercelAuthOptions" [config]
-    let sandbox ← Prog.effect "Sandbox.get" [merged (Json.mkObj [("name", storedName)]) (spread auth)]
-    let outlived ← Prog.effect "outlivedMaxLifetime"
-      [Twin.field self "#lifecycle", field (field sandbox "createdAt") "$date"]
-    if !truthy outlived then
-      let networkId ← Prog.effect "configString" [field (field config "options") "networkId"]
-      if field sandbox "networkId" != networkId then
-        let target := if isUndef networkId then Json.null else networkId
-        let _ ← Prog.effect "sandbox.update" [Json.mkObj [("networkId", target)]]
-      ignoring "saveSandboxInstance"
-        [provider, key, storedName, field (field config "controlPlane") "accountId",
-          Twin.undefinedJson, configured]
-      vercelUpsert config sandbox request key storedName
-      return some sandbox
-    return none) fun error => do
-    if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
-    return none
+    Prog (Option Json) := do
+  let auth ← Prog.effect "vercelAuthOptions" [config]
+  let stored ← catching
+    (some <$> Prog.effect "Sandbox.get" [merged (Json.mkObj [("name", storedName)]) (spread auth)])
+    fun error => do
+      if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+      return none
+  let some sandbox := stored | return none
+  let outlived ← Prog.effect "outlivedMaxLifetime"
+    [Twin.field self "#lifecycle", field (field sandbox "createdAt") "$date"]
+  if truthy outlived then return none
+  let networkId ← Prog.effect "configString" [field (field config "options") "networkId"]
+  if field sandbox "networkId" != networkId then
+    let target := if isUndef networkId then Json.null else networkId
+    let _ ← Prog.effect "sandbox.update" [Json.mkObj [("networkId", target)]]
+  ignoring "saveSandboxInstance"
+    [provider, key, storedName, field (field config "controlPlane") "accountId",
+      Twin.undefinedJson, configured]
+  vercelUpsert config sandbox request key storedName
+  return some sandbox
 
 /-- Creates a fresh named sandbox and settles the claim race for its reservation. -/
 private def vercelCreateClaimed (config request key configured : Json) : Prog (Json × Json) := do

@@ -427,7 +427,7 @@ private def terminate (id : Json) : M Bool := do
   let command ← effect "new TerminateMicrovmCommand" [commandInput id]
   match ← outcomeOf "this.#client .send" [command] with
   | .ok _ => return true
-  | .threw error _ => return truthy (← effect "isMicrovmGone" [error])
+  | .threw error _ => return truthy (← effect "isSandboxGoneError" [error])
   | .pending => unsupported "terminate never settled"
 
 private def delayMs (ms : Int) : M Unit := do
@@ -465,7 +465,8 @@ private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs :
     if status == 409 && (str text).contains "\"workspace_unmounted\"" then
       let answer ← effect "parseExecResponse" [text, toJson "MicroVM exec"]
       let error ← effect "new WorkspaceUnmountedError"
-        [toJson s!"the MicroVM's workspace is not mounted: {str (field answer "stderr")}"]
+        [toJson s!"the MicroVM's workspace could not be mounted, so nothing was run: {str (field answer "stderr")}",
+         id]
       return ← raise error
     if status < 200 || status > 299 then
       if str text == "" then return ← unsupported "an error answer with an empty body"
@@ -544,14 +545,15 @@ private def shell (cfg id endpoint : Json) (script : String) (timeoutSeconds : I
 
 /-- `deleteSaved(..., open, remove)`: each callback is entered once the caller has its turn, and
 `deleteSaved` decides what its throw means. -/
-private def deleteSaved (cfg request id : Json) (open_ remove : M Unit) : M Json := do
+private def deleteSaved (cfg request id : Json) (open_ remove : M Unit) (rest : List Json := []) :
+    M Json := do
   for _ in List.range 3 do
     match ← liftP (Prog.input Prog.done) with
     | none => break
     | some (label, _) =>
       if let .error error ← attemptM (if label == "arg4" then open_ else remove) then
         if !isUndef (field error "$unsupported") then raise error
-  effect "deleteSaved" [request, provider, id, accountOf cfg, fnRef, fnRef]
+  effect "deleteSaved" ([request, provider, id, accountOf cfg, fnRef, fnRef] ++ rest)
 
 /-- `#runningSessions`: the VM is read again, and only a running one has mounts to end. -/
 private def runningSessions (cfg id mounts : Json) : M Unit := do
@@ -562,7 +564,7 @@ private def runningSessions (cfg id mounts : Json) : M Unit := do
       if !truthy (← mountRootOf cfg mounts) then
         let _ ← workspaceRoot cfg
   | .threw error _ =>
-    if !truthy (← effect "isMicrovmGone" [error]) then raise error
+    if !truthy (← effect "isSandboxGoneError" [error]) then raise error
   | .pending => unsupported "a VM read that never settled"
 
 /-- What a row or a target says of a VM's mounts, unset ones left out. -/
@@ -571,16 +573,18 @@ private def mountsOf (row : Json) : List (String × Json) :=
     let value := field row name
     if isUndef value then none else some (name, value)
 
-/-- `#replaced`: ends a VM on another image. One that could still save its writes serves on. -/
+/-- `#replaced`: ends a VM on another image once its command ended. One that could still save its writes,
+or whose command goes on, serves on. -/
 private def replaced (cfg row key : Json) : M Bool := do
   let id := field row "externalId"
   let now ← effect "Date.now"
   match ← attemptM (deleteSaved cfg
       (Json.mkObj (mountsOf row ++ [("reservationKey", key), ("unsavedSince", now)])) id
-      (runningSessions cfg id row) (do let _ ← terminate id)) with
+      (runningSessions cfg id row) (do let _ ← terminate id) [toJson true]) with
   | .ok _ => return true
   | .error error =>
-    if errorClass error != "WorkspaceUnsavedError" then return ← raise error
+    if !["ClientError", "WorkspaceUnsavedError"].contains (errorClass error) then
+      return ← raise error
     return false
 
 /-- `#reconnect`: a VM's endpoint, resuming a suspended one and dropping one on another image. -/
@@ -794,7 +798,7 @@ private def acquire (call cfg request : Json) : M Acquired := do
     | .ok (id, endpoint, root) =>
       return { id := id, endpoint := endpoint, first := false, mountRoot := root, mountSub := reservedSub }
     | .error error =>
-      if !truthy (← effect "isMicrovmGone" [error]) then return ← raise error
+      if !truthy (← effect "isSandboxGoneError" [error]) then return ← raise error
       let _ ← outcomeOf "deleteSandboxInstance" [provider, keyJson, accountOf cfg, existing]
       if truthy reservedSub then
         rawSpawn "revokeSandboxTokens" [orElse (field request "namespace") keyJson, reservedSub]
@@ -948,10 +952,10 @@ def inside(path):
 
 
 def is_skipped(path):
-    """Return whether a snapshot never carries the path: a skipped root, or Byeol's token and cache."""
+    """Return whether a snapshot never carries the path: a skipped root, or what Byeol keeps beside a mount."""
     rel = inside(path)
     base = os.path.basename(path)
-    if base.startswith(".") and base.endswith(".byeol"):
+    if base.startswith(".") and base.endswith((".byeol", ".byeol-gone")):
         return True
     return any(rel == root or rel.startswith(root + "/") for root in skipped)
 

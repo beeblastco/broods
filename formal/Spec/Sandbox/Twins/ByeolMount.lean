@@ -157,14 +157,22 @@ def clearSessions (call : Json) : Prog Json := do
   Prog.fail (← Prog.effect "new ClientError"
     [.str s!"Nothing was captured: {str (field ended "output")}", .str "conflict"])
 
-/-- `sessionEnd`: a command over every mount under the root. Without byeol there is none, unless the
-sandbox was made for a workspace. -/
+/-- `nothingWithoutByeol`: an image without byeol has no mounts, unless one left its folder at a depth
+core mounts at. -/
+def nothingWithoutByeol (call : Json) : Prog Json := do
+  let folders ← ["", "/*", "/*/*", "/*/*/*"].mapM fun depth => do
+    let root ← Prog.effect "shellQuote" [Twin.callArg call 0]
+    pure s!"{str root}{depth}/.*.byeol"
+  return .str ("if ! command -v byeol >/dev/null; then for d in " ++ " ".intercalate folders ++
+    "; do [ -e \"$d\" ] && break; done; [ -e \"$d\" ] || { echo '{\"mounts\":[]}'; exit 0; }; fi; ")
+
+/-- `sessionEnd`: a command over every mount under the root. -/
 def sessionEnd (call : Json) : Prog Json := do
   let sessions := Twin.callArg call 0
+  let unlessNothing ← Prog.effect "nothingWithoutByeol" [field sessions "root"]
   let root ← Prog.effect "shellQuote" [field sessions "root"]
   let ended ← Prog.effect "session" [field sessions "shell",
-    .str s!"{if truthy (field sessions "holdsWorkspace") then "" else
-      "command -v byeol >/dev/null || { echo '{\"mounts\":[]}'; exit 0; }; "}exec byeol session {str (Twin.callArg call 1)} --json --all {str root}",
+    .str s!"{str unlessNothing}exec byeol session {str (Twin.callArg call 1)} --json --all {str root}",
     toJson mountsMax]
   let text ← Prog.effect "sessionText" [field ended "mounts"]
   return Json.mkObj [("exitCode", field ended "exitCode"), ("output", text)]
@@ -488,7 +496,8 @@ def markSandboxUnsaved (call : Json) : Prog Json :=
 /-- `drain`: what a sandbox's mounts hold ships before its delete. A failed drain stops
 the delete while the disk and the session live, for an hour; after that, or once nothing can ship or the
 writes are already lost, it
-goes on and an audit event says the writes are lost. -/
+goes on and an audit event says the writes are lost. A sandbox without a workspace that does not answer has
+nothing to wait for. -/
 def drainBeforeDelete (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let key := Twin.callArg call 1
@@ -499,8 +508,9 @@ def drainBeforeDelete (call : Json) : Prog Json := do
       if same (field value "exitCode") (toJson (0 : Nat)) then return undef
       pure (field value "output", same (field value "exitCode") (toJson writesLostExit))
     | .threw error _ => do
-      if truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
-      pure (← Prog.effect "toErrorMessage" [error], false)
+      let reason ← Prog.effect "toErrorMessage" [error]
+      if isUndef (field request "mountRoot") && isUndef (field request "mountSub") then return undef
+      pure (reason, false)
     | .pending => Prog.unsupported "a drain that never settled"
   let orElse (value fallback : Json) : Json :=
     if isUndef value || value == .null then fallback else value
@@ -592,6 +602,7 @@ def twins : List Spec.Twin :=
    Twin.traced (sessionSource "flushSessions") flushSessions,
    Twin.traced (sessionSource "endSessions") endSessions,
    Twin.traced (sessionSource "clearSessions") clearSessions,
+   Twin.traced (sessionSource "nothingWithoutByeol") nothingWithoutByeol,
    Twin.traced (sessionSource "sessionEnd") sessionEnd,
    Twin.traced (source "byeolHostCidr") byeolHostCidr,
    Twin.traced (source "mintByeolToken") mintByeolToken,

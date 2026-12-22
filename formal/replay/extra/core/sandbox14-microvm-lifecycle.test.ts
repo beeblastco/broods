@@ -197,7 +197,9 @@ describe("MicroVM reservation lifecycle", () => {
       state: "unknown",
       errorMessage: "boom",
     });
-    getOutcome = new Error("microvm does not exist");
+    getOutcome = Object.assign(new Error("microvm does not exist"), {
+      name: "ResourceNotFoundException",
+    });
     expect(
       await executor().getInstanceInfo({ reservationKey: "rk-14n" }),
     ).toBeNull();

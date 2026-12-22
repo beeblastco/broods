@@ -1124,7 +1124,8 @@ private def execSandbox (call : Json) : Prog Json := do
   let truncated := Json.bool (field result "truncated" == .bool true)
   auditThen context (if truth (field result "ok") then "ok" else "error")
     [("status", .str "running"), ("exitCode", field result "exitCode"), ("durationMs", field result "durationMs"), ("truncated", truncated)]
-  let notice ← Prog.effect "tellNotice" [result]
+  let owed ← Prog.effect "withOwed" [field context "reservationKey", result]
+  let notice ← Prog.effect "tellNotice" [owed]
   Prog.effect "jsonResponse" [toJson (200 : Nat), defined
     [("ok", field result "ok"), ("runtime", field result "runtime"), ("exitCode", field result "exitCode"),
      ("stdout", field result "stdout"), ("stderr", .str (text notice ++ text (field result "stderr"))), ("durationMs", field result "durationMs"),

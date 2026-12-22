@@ -343,37 +343,21 @@ def resolveS3MountIdentity (call : Json) : Prog Json := do
     (if truthy region then [("region", region)] else []) ++
     (if truthy endpoint then [("endpoint", endpoint)] else []))
 
-/-- `isMicrovmGone`. Non-`Error` values are not modelled. -/
-def isMicrovmGone (call : Json) : Prog Json := do
-  let error := field (Twin.callArg call 0) "$error"
-  if isUndef error then return ← Prog.unsupported "not an Error"
-  if field error "$class" == toJson "MicrovmGoneError" then return toJson true
-  let message := (str (field error "message")).toLower
-  return toJson (field error "name" == toJson "ResourceNotFoundException" ||
-    contains message "not found" || contains message "not exist")
-
-/-- `isSandboxGoneError`. -/
+/-- `isSandboxGoneError`: the class, status or name of a provider's own error, never its text. -/
 def isSandboxGoneError (call : Json) : Prog Json := do
   let error := Twin.callArg call 0
   let errorClass := field (field error "$error") "$class"
   if errorClass == toJson "SandboxGoneError" || errorClass == toJson "MicrovmGoneError" then
     return toJson true
-  if errorClass == toJson "WorkspaceUnsavedError" then return toJson false
-  let fields ← Prog.effect "parseOr"
-    [Json.mkObj [("$opaque", toJson "ZodMiniObject")], error]
-  if !truthy fields then
-    return match error with
-      | .str text =>
-        let lower := text.toLower
-        toJson (contains lower "not found" || contains lower "notfound" ||
-          contains lower "does not exist" || contains lower "no such")
-      | _ => toJson false
-  let status := orElse (orElse (field fields "statusCode") (field fields "status")) (field fields "code")
-  if status == toJson (404 : Nat) || status == toJson (410 : Nat) then return toJson true
-  let lower := (match field fields "message" with | .str text => text | _ => "").toLower
-  return toJson (contains lower "not found" || contains lower "notfound" ||
-    contains lower "does not exist" || contains lower "no such" ||
-    contains lower "already deleted" || contains lower "already destroyed")
+  let schema := Json.mkObj [("$opaque", toJson "ZodMiniObject")]
+  let fields ← Prog.effect "parseOr" [schema, error]
+  if !truthy fields then return toJson false
+  let own := orElse (field fields "statusCode") (field fields "status")
+  let status ← if !isNullish own then pure own else do
+    pure (field (← Prog.effect "parseOr" [schema, field fields "response"]) "status")
+  let name := field fields "name"
+  return toJson (status == toJson (404 : Nat) || status == toJson (410 : Nat) ||
+    name == toJson "ResourceNotFoundException" || name == toJson "SandboxNotFoundError")
 
 private def vercelAuth (config : Json) : Prog (List (String × Json)) := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
@@ -614,7 +598,7 @@ def microvmInstanceInfo (call : Json) : Prog Json := do
     let state ← Prog.effect "mapMicrovmState" [field info "state"]
     return Json.mkObj [("externalId", microvmId), ("state", state)]
   Prog.catchFail body (rethrowingUnsupported fun error => do
-    let gone ← Prog.effect "isMicrovmGone" [error]
+    let gone ← Prog.effect "isSandboxGoneError" [error]
     if truthy gone then return Json.null
     let message ← Prog.effect "toErrorMessage" [error]
     return Json.mkObj
@@ -1293,7 +1277,6 @@ def twins : List Spec.Twin :=
    Twin.traced (rules ++ "assertCustomerRole") assertCustomerRole,
    Twin.traced (rules ++ "assertProviderFields") assertProviderFields,
    Twin.traced (sandboxDir ++ "s3-mount.ts#resolveS3MountIdentity") resolveS3MountIdentity,
-   Twin.traced (microvm ++ "isMicrovmGone") isMicrovmGone,
    Twin.traced (sandboxDir ++ "utils.ts#isSandboxGoneError") isSandboxGoneError,
    Twin.traced (vercel ++ "release") vercelRelease,
    Twin.traced (vercel ++ "snapshot") vercelSnapshot,
