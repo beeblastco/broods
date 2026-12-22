@@ -110,12 +110,14 @@ private def e2bSnapshot (call : Json) : Prog Json := do
 
 private def workdirState (sandbox : Json) : Json := field (Twin.field sandbox "data") "state"
 
+/-- `#workspaceRoot`. -/
+private def workspaceRoot (cfg : Json) : Prog Json := do
+  let root ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
+  Prog.effect "stripTrailingSlashes" [if nullish root then jsStr "/mnt/workspaces" else root]
+
 /-- `#workDir`. -/
 private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
-  let root ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
-  let chosen := if nullish root then jsStr "/mnt/workspaces" else root
-  let stripped ← Prog.effect "stripTrailingSlashes" [chosen]
-  return str stripped ++ "/" ++ str namespace_
+  return str (← workspaceRoot cfg) ++ "/" ++ str namespace_
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg : Json) (dir : String) : Prog Unit := do
@@ -170,7 +172,7 @@ private def workdirRelease (call : Json) : Prog Json :=
     -- A running sandbox's mounts ship what they hold first; a failed drain stops the delete.
     if mapped == jsStr "running" then
       Wavesandbox4a.drainCallback [Twin.callArg call 0, jsStr "sandbox", externalId, accountOf cfg] do
-        let script ← Prog.effect "byeolDrainAllScript"
+        let script ← Prog.effect "byeolDrainAllScript" [Wavesandbox4a.workspaceRoot cfg]
         let _ ← Prog.effect "sandbox.exec" [script]
     if mapped != jsStr "terminating" then
       let _ ← Prog.effect "sandbox.delete"
@@ -366,7 +368,7 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let found ← Prog.effect "connectedMachine" [cfg]
   -- Its own exec: a token in the command's env stays readable in /proc after `unset`.
-  let (mount, connection) : Option Json × Json ← if truthy (field request "namespace") then do
+  let (code, connection) : Json × Json ← if truthy (field request "namespace") then do
       let attribution ← Prog.effect "mountAttribution" [cfg, request]
       let sub ← Prog.effect "mountSub" [found, field request "namespace"]
       Prog.drain (fun label _ =>
@@ -386,8 +388,9 @@ private def machineExecutorRun (call : Json) : Prog Json := do
         let detail := if field mounted "type" == jsStr "result" then str (field mounted "stderr")
           else str (field mounted "type")
         Prog.throwError "Error" s!"machine workspace mount failed\n{detail}"
-      pure (some mount, connection)
-    else pure (none, found)
+      let code ← Prog.effect "afterRemount" [field mounted "stderr", field request "code"]
+      pure (jsStr s!"cd {str (field mount "path")} || exit 1\n{str code}", connection)
+    else pure (field request "code", found)
   let id ← Prog.effect "crypto.randomUUID"
   let cwd ← Prog.effect "configString" [field (field cfg "options") "cwd"]
   let env ← Prog.effect "mergeSandboxEnv"
@@ -396,9 +399,7 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   let some whole := wholeNumber seconds | Prog.unsupported "a fractional timeout"
   let frame := obj
     [("type", jsStr "exec"), ("id", id),
-     ("code", match mount with
-       | some m => jsStr s!"cd {str (field m "path")} || exit 1\n{str (field request "code")}"
-       | none => field request "code"),
+     ("code", code),
      ("cwd", cwd), ("env", env),
      ("timeoutSeconds", seconds), ("outputLimitBytes", field request "outputLimitBytes")]
   let reply ← Prog.effect "sendFrame" [connection, frame, toJson (whole * 1000 + 5000)]

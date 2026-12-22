@@ -1,3 +1,4 @@
+import Spec.Sandbox.Twins.Wavesandbox4a
 import Spec.Twin
 
 /-!
@@ -234,10 +235,18 @@ private def reserved (request : Json) : Prog (Option Json) := do
   let some id ← reservedId request | return none
   return some (← Prog.effect "this.#client.sandboxes.get" [id])
 
-/-- `WorkdirSandboxExecutor.suspend`. -/
-private def workdirToggle (label : String) (call : Json) : Prog Json := do
-  if let some _ ← reserved (Twin.callArg call 0) then
-    let _ ← Prog.effect label
+/-- `WorkdirSandboxExecutor.suspend`: a running sandbox's mounts ship what they hold first, and writes
+that could still be saved stop the pause. -/
+private def workdirSuspend (call : Json) : Prog Json := do
+  let some sandbox ← reserved (Twin.callArg call 0) | return undef
+  if (← Prog.effect "mapWorkdirState" [sandboxState sandbox]) == toJson "running" then
+    let flush ← Prog.effect "byeolFlushAllScript"
+    let flushed ← Prog.effect "sandbox.exec" [flush]
+    let code := field flushed "exit_code"
+    if code != toJson (0 : Nat) && code != toJson (3 : Nat) then
+      let said := if truthy (field flushed "stderr") then field flushed "stderr" else field flushed "stdout"
+      return ← Prog.throwError "Error" (if truthy said then str said else "workdir workspace flush failed")
+  let _ ← Prog.effect "sandbox.pause"
   return undef
 
 /-- `WorkdirSandboxExecutor.resume`. -/
@@ -251,21 +260,8 @@ private def workdirSnapshot (call : Json) : Prog Json := do
   let some _ ← reserved (Twin.callArg call 0)
     | Prog.fail (← Prog.effect "new ClientError"
         [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
-  let flush ← Prog.effect "byeolFlushAllScript"
-  let flushed ← Prog.effect "sandbox.exec" [flush]
-  if field flushed "exit_code" != toJson (0 : Nat) then
-    let said := if truthy (field flushed "stderr") then field flushed "stderr" else field flushed "stdout"
-    return ← Prog.throwError "Error" (if truthy said then str said else "workdir workspace drain failed")
-  let data ← Prog.effect "sandbox.snapshot"
-  let configString (key : String) : Prog Json := Prog.effect "configString" [field data key]
-  let first ← configString "id"
-  let snapshotId ← if isNullish first then configString "snapshot_id" else pure first
-  if !truthy snapshotId then Prog.throwError "Error" "workdir snapshot did not return an id"
-  let image ← configString "image_id"
-  let externalImageId ← if isNullish image then configString "image" else pure image
-  return obj
-    ([("snapshotId", snapshotId)] ++
-      if truthy externalImageId then [("externalImageId", externalImageId)] else [])
+  -- `#drain` decides inside it whether the capture runs, and the recording does not show that.
+  Prog.unsupported "the capture runs inside withoutMounts"
 
 /-- `WorkdirSandboxExecutor.getInstanceInfo`. -/
 private def workdirInstanceInfo (call : Json) : Prog Json := do
@@ -744,7 +740,7 @@ def twins : List Spec.Twin :=
      refreshBuildingSnapshots,
    Twin.traced (core ++ "shared/sandbox-sizes.ts#resolveSandboxSpecs") resolveSandboxSpecs,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.snapshot") workdirSnapshot,
-   Twin.traced (workdir ++ "WorkdirSandboxExecutor.suspend") (workdirToggle "sandbox.pause"),
+   Twin.traced (workdir ++ "WorkdirSandboxExecutor.suspend") workdirSuspend,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.resume") workdirResume,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.getInstanceInfo") workdirInstanceInfo,
    Twin.traced (workdir ++ "workdirRecordError") workdirRecordError,

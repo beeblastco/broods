@@ -1119,7 +1119,7 @@ private def vercelNetworkPolicy (call : Json) : Prog Json := do
   let byeol ← if truthy mounts then some <$> Prog.effect "byeolMountHost" [] else pure none
   if mode == toJson "deny-all" && byeol.isNone then return toJson "deny-all"
   let listed := if mode == toJson "deny-all" then obj [] else network
-  let (names, cidrs) := Tools.byeolAllow byeol
+  let (names, cidrs) ← Tools.byeolAllow byeol
   let allow := items (field listed "allowDomains") ++ names
   let subnets := items (field listed "allowCidrs") ++ cidrs
   return obj ((if allow.isEmpty then [] else [("allow", toJson allow)]) ++

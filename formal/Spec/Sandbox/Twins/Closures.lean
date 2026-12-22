@@ -497,6 +497,9 @@ private def positiveOr (value : Json) (fallback : Int) : Prog Int :=
   | _ => pure fallback
 
 /-- `readTool/execute`: numbered lines of one file, from storage or through the sandbox. -/
+private def withNotice (result : Json) (stdout : String) : Prog Json := do
+  return toJson (textOr (← Prog.effect "remountNotice" [get result "stderr"]) ++ stdout)
+
 private def readExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -521,7 +524,7 @@ private def readExecute (call : Json) : Prog Json := do
     let result ← runWithMetadata runner context ws code
     if !truthy (get result "ok") then
       return ← toolError (failureText result "Error: read failed")
-    pure (get result "stdout"))
+    withNotice result (render (get result "stdout")))
 
 /-- `searchCommand`'s count filter: drops lines that are `0` or end in `:0`. -/
 private def dropZeroCounts (output : String) : String :=
@@ -578,7 +581,7 @@ private def writeExecute (call : Json) : Prog Json := do
       [sandbox, get ws "namespace", toJson code, runOptions context metadata]
     if !truthy (get result "ok") then
       return ← toolError (failureText result "Error: write failed")
-    pure (toJson (trimText (textOr (get result "stdout")))))
+    withNotice result (trimText (textOr (get result "stdout"))))
 
 /-- `writeScript`: the content lands in a temp file beside the target, is checked whole and synced,
 keeps an existing file's mode, and is renamed over the target, or
@@ -626,7 +629,7 @@ private def editExecute (call : Json) : Prog Json := do
       [sandbox, get ws "namespace", code, runOptions context metadata]
     if !truthy (get result "ok") then
       return ← toolError (failureText result "Error: edit failed")
-    pure (toJson (trimText (textOr (get result "stdout")))))
+    withNotice result (trimText (textOr (get result "stdout"))))
 
 /-! ## computer.tool.ts -/
 

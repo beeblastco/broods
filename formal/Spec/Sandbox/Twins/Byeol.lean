@@ -85,7 +85,8 @@ private def send (self : Json) (method route : String) (headers : List (String �
   let options := [("method", Json.str method),
     ("headers", Json.mkObj (headers ++ [("Authorization", .str s!"Bearer {str (field server "bearer")}")]))] ++
     (match body with | some value => [("body", value)] | none => [])
-  Prog.effect "fetch" [.str url, Json.mkObj options]
+  let slow := ["/files", "/import/", "/relist"].any fun (slow : String) => route.startsWith slow
+  Prog.effect "reach" [.str url, Json.mkObj options, .bool slow]
 
 /-- Whether the recorded disk says it has no `reattach`; a snapshot may leave the field out. -/
 private def noReattach (self : Json) : Bool :=
@@ -156,6 +157,29 @@ def byeolDisk (call : Json) : Prog Json := do
   Prog.effect "new ByeolDisk"
     [server, id, reattach, if truthy reattach then undef else Twin.callArg call 0, Twin.callArg call 2]
 
+/-- `ANSWER_SECONDS` and `SLOW_SECONDS`. -/
+def answerSeconds : Nat := 90
+def slowSeconds : Nat := 600
+
+/-- `reach`: a fetch whose answer has a deadline, ten minutes for a slow route. The recording holds no
+call that ran past it. -/
+def reach (call : Json) : Prog Json := do
+  let init := Twin.callArg call 1
+  let seconds := if truthy (Twin.callArg call 2) then slowSeconds else answerSeconds
+  match ← (.input .done : Prog (Option (String × Json))) with
+  | some ("arg0", _) => pure ()
+  | _ => return ← Prog.unsupported "the promise executor did not run first"
+  let timer ← Prog.effect "setTimeout" [Json.mkObj [("$fn", .str "")], toJson (seconds * 1000)]
+  let more := if same (field init "method") (.str "GET") then slowSeconds else 1
+  let signal ← Prog.effect "AbortSignal.timeout" [toJson ((seconds + more) * 1000)]
+  let given := match init with | .obj kvs => kvs.toList | _ => []
+  let answer ← Prog.attempt "fetch" [Twin.callArg call 0, Json.mkObj (given ++ [("signal", signal)])]
+  let _ ← Prog.effect "clearTimeout" [timer]
+  match answer with
+  | .ok response => return response
+  | .threw error _ => Prog.fail error
+  | .pending => Prog.unsupported "an answer that never came"
+
 /-- `settled`: a 2xx passes; a conflict with a message, a busy disk and a file over the API's cap
 are client errors; anything else names the action and status. -/
 def settled (call : Json) : Prog Json := do
@@ -169,6 +193,8 @@ def settled (call : Json) : Prog Json := do
     | .pending => Prog.unsupported "a body that never arrived"
   let message := field body "error"
   if code == 412 then return ← Prog.fail (← Prog.effect "new ByeolChangedError" [])
+  if code == 507 && ((str message).splitOn "--max-snapshots").length > 1 then
+    return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "conflict"])
   if code == 507 then
     return ← Prog.fail (← Prog.effect "new ClientError"
       [.str "The workspace is full: delete files, or raise its storage limit, to write more", .str "conflict"])
@@ -471,7 +497,7 @@ def listByeolDisks (call : Json) : Prog Json := do
   let byPrefix ← if truthy prefix_ then do pure [s!"prefix={← encode prefix_}"] else pure []
   let query := "&".intercalate
     (byPrefix ++ if truthy (Twin.callArg call 2) then ["usage=1"] else [])
-  let response ← Prog.effect "fetch"
+  let response ← Prog.effect "reach"
     [.str s!"{str (field server "url")}/v1/disks{if query.isEmpty then "" else "?" ++ query}",
      Json.mkObj [("headers", Json.mkObj [("Authorization", .str s!"Bearer {str (field server "bearer")}")])]]
   settledEffect response "list disks"
@@ -846,6 +872,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "byeolServer") byeolServer,
    Twin.traced (model "byeolDiskId") byeolDiskId,
    Twin.traced (model "byeolDisk") byeolDisk,
+   Twin.traced (model "reach") reach,
    Twin.traced (model "settled") settled,
    Twin.traced (model "ByeolDisk.destroy") destroy,
    Twin.traced (model "ByeolDisk.entries") entries,

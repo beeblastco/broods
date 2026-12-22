@@ -567,24 +567,25 @@ private def shell (cfg id endpoint : Json) (script : String) (timeoutSeconds : I
   let code := field response "exit_code"
   return (field response "stdout", field response "stderr", if isUndef code then Json.null else code)
 
-/-- `#drain`: why the VM's mounts could not ship what they hold, or nothing once they did. -/
-private def drainMounts (cfg id endpoint : Json) : M (Option Json) := do
+/-- `#drain`: how the VM's mounts shipped what they hold, as the exit code. -/
+private def drainMounts (cfg id endpoint : Json) : M Json := do
   let drained ← attemptM do
     let script ← effect "byeolDrainAllScript"
     shell cfg id endpoint (str script) drainTimeoutSeconds
   match drained with
   | .error error =>
-    if isUndef (field error "$unsupported") then return some (← effect "toErrorMessage" [error])
+    if isUndef (field error "$unsupported") then 
+      let _ ← effect "toErrorMessage" [error]
+      return undef
     raise error
-  | .ok (stdout, stderr, code) =>
-    if code == toJson (0 : Nat) then return none
-    return some (if truthy stderr then stderr else if truthy stdout then stdout
-      else toJson "the drain failed")
+  | .ok (_, _, code) => return code
 
-/-- `#savedForReplace`: whether a VM on another image may go now. One that cannot save serves on. -/
+/-- `#savedForReplace`: whether a VM on another image may go now. One that could still save serves on;
+one whose writes are already lost goes. -/
 private def savedForReplace (cfg info id : Json) : M Bool := do
   if str (field info "state") != "RUNNING" || !truthy (field info "endpoint") then return true
-  return (← drainMounts cfg id (field info "endpoint")).isNone
+  let code ← drainMounts cfg id (field info "endpoint")
+  return code == toJson (0 : Nat) || code == toJson (3 : Nat)
 
 /-- `#reconnect`: a VM's endpoint, resuming a suspended one and dropping one on another image. -/
 private def reconnect (cfg id : Json) : M (Json × Json) := do

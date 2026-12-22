@@ -125,9 +125,9 @@ private def vercelWorkspaceRoot (config : Json) : Prog String := do
   let root ← Prog.effect "configString" [field options "workspaceRoot"]
   return stripTrailingSlashes (if isUndef root || root == .null then "/mnt/workspaces" else string root)
 
-/-- `#shell`: a failed setup command throws what `commandError` renders. -/
-private def vercelShell (config _sandbox : Json) (code : String)
-    (cwd : Option String) (env : List (String × Json)) : Prog Json := do
+/-- `#setup`: a failed setup command throws what `commandError` renders. -/
+private def vercelSetup (config _sandbox : Json) (code : String)
+    (cwd : Option String) (env : List (String × Json)) : Prog Unit := do
   let base ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
   let result ← Prog.effect "sandbox.runCommand" [Json.mkObj
     ([("cmd", toJson "bash"), ("args", toJson [toJson "-lc", toJson code])] ++
@@ -135,7 +135,12 @@ private def vercelShell (config _sandbox : Json) (code : String)
       [("env", merged base env)])]
   if field result "exitCode" != toJson (0 : Nat) then
     let message ← Prog.effect "commandError" [result, toJson "vercel sandbox setup command failed"]
-    return ← Prog.throwError "Error" (string message)
+    Prog.throwError "Error" (string message)
+
+/-- `#shell`: a setup command's stdout. -/
+private def vercelShell (config sandbox : Json) (code : String)
+    (cwd : Option String) (env : List (String × Json)) : Prog Json := do
+  vercelSetup config sandbox code cwd env
   Prog.effect "result.stdout"
 
 /-- `#keepAlive`: the session is extended only when it would end inside the call's window. -/
@@ -176,7 +181,7 @@ private def vercelLifecycle (config sandbox : Json) (key : String) : Prog Unit :
   let _ ← vercelShell config sandbox script (some "/") []
 
 /-- `#ensureMount`: a resumed session loses its FUSE mount; the token rides only this setup's env.
-Answers the mount's drain script. -/
+Answers what the mount said on stderr. -/
 private def vercelEnsureMount (self config sandbox request : Json) : Prog (Option Json) := do
   let ns := field request "namespace"
   if !truthy ns then return none
@@ -184,23 +189,18 @@ private def vercelEnsureMount (self config sandbox request : Json) : Prog (Optio
     | .str given => pure (stripTrailingSlashes given)
     | _ => vercelWorkspaceRoot config
   let path := toJson s!"{root}/{string ns}"
-  let mountPath ← Prog.effect "shellQuote" [path]
-  let dir ← Prog.effect "posix.dirname" [path]
-  let parent ← Prog.effect "shellQuote" [dir]
   let attribution ← Prog.effect "mountAttribution" [config, request]
-  Prog.drain (fun label _ =>
-    if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
+  Prog.drain (fun label _ => do
+    if label != "arg2" then Prog.unsupported s!"callback {label}"
+    let _ ← Prog.effect "shellQuote" [path]) 1
   let mount ← Prog.effect "byeolMount"
     [field config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, field sandbox "name"]
   if ← vercelPersistent config request then
     vercelKeepAlive self sandbox (intOf (field request "timeoutSeconds"))
-  let quoted := string mountPath
-  let _ ← vercelShell config sandbox
-    (s!"mountpoint -q {quoted} || \{ fusermount3 -uz {quoted} 2>/dev/null; " ++
-      s!"sudo mkdir -p {string parent} {quoted} && sudo chown \"$(id -u)\":\"$(id -g)\" {string parent} {quoted}; }\n" ++
-      string (field mount "script"))
+  let point ← Prog.effect "byeolMountPointScript" [path]
+  vercelSetup config sandbox (string point ++ "\n" ++ string (field mount "script"))
     (some "/") (spread (field mount "env"))
-  return some (field mount "drain")
+  return some (← Prog.effect "result.stderr")
 
 private def vercelUpsert (config sandbox request key name : Json) : Prog Unit := do
   let specs ← Prog.effect "vercelSpecs" [sandbox]
@@ -363,7 +363,7 @@ private def vercelRunBackground (call : Json) : Prog Json := do
     Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
   let sandbox ← vercelAcquire self config request
   let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ ns
-  let _ ← vercelEnsureMount self config sandbox request
+  let said ← vercelEnsureMount self config sandbox request
   let quoted ← Prog.effect "shellQuote" [toJson workDir]
   let _ ← vercelShell config sandbox ("mkdir -p " ++ string quoted) (some "/") []
   let jobId := field request "jobId"
@@ -372,8 +372,9 @@ private def vercelRunBackground (call : Json) : Prog Json := do
   vercelKeepAlive self sandbox seconds
   let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ ns
   let callback := field request "callback"
+  let code ← Prog.effect "afterRemount" [said.getD (toJson ""), field request "code"]
   let script ← Prog.effect "launchScript"
-    [toJson jobsDir, jobId, toJson workDir, field request "code", Json.mkObj
+    [toJson jobsDir, jobId, toJson workDir, code, Json.mkObj
       ([("maxConcurrentJobs", toJson maxConcurrentBackgroundJobs)] ++
         (if truthy callback then [("callback", callback)] else []))]
   let base ← Prog.effect "mergeSandboxEnv" [field config "envVars"]

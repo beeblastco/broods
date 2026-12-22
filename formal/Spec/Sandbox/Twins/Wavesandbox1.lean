@@ -77,7 +77,7 @@ private def workdirNetwork (call : Json) : Prog Json := do
   let listed := if mode == "deny-all" then Json.mkObj [] else n
   let byeol ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "byeolMountHost" []
     else pure none
-  let (names, cidrs) := Tools.byeolAllow byeol
+  let (names, cidrs) ← Tools.byeolAllow byeol
   let allow := (items (get listed "allowDomains") ++ names).map (fun v =>
     Json.mkObj [("type", toJson "domain"), ("value", v)]) ++ items (get listed "allowCidrs") ++ cidrs
   return if allow.isEmpty then Json.mkObj [("egress", toJson "none")]
@@ -1559,21 +1559,19 @@ private def mountWorkspace (call : Json) : Prog Json := do
   if !truthy ns then return voidJson
   let root := Rt.dropTrailingSlashes (text (fallback (get request "workspaceRoot") (toJson "/mnt/workspaces")))
   let path := toJson s!"{root}/{text ns}"
-  let mountPath := text (← Prog.effect "shellQuote" [path])
-  let parent := text (← Prog.effect "shellQuote" [← Prog.effect "posix.dirname" [path]])
   let attribution ← Prog.effect "mountAttribution" [config, request]
-  Prog.drain (fun label _ =>
-    if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
+  Prog.drain (fun label _ => do
+    if label != "arg2" then Prog.unsupported s!"callback {label}"
+    let _ ← Prog.effect "shellQuote" [path]) 1
   let mount ← Prog.effect "byeolMount"
     [get config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, get sandbox "id"]
   let _ ← Prog.effect "executeDaytonaSetupCommand"
-    [sandbox, toJson (s!"mountpoint -q {mountPath} || \{ fusermount3 -uz {mountPath} 2>/dev/null; " ++
-      s!"sudo mkdir -p {parent} {mountPath} && sudo chown \"$(id -u)\":\"$(id -g)\" {parent} {mountPath}; }")]
+    [sandbox, ← Prog.effect "byeolMountPointScript" [path]]
   let response ← Prog.effect "sandbox.process.run"
     [get mount "script", Json.mkObj [("env", get mount "env")]]
   if !truthy (← Prog.effect "exitedCleanly" [response]) then
     return ← Prog.throwError "Error" s!"Daytona workspace mount failed\n{text (get response "output")}"
-  return get mount "drain"
+  return Json.mkObj [("drain", get mount "drain"), ("stderr", get response "stderr")]
 
 private def workdirClient (call : Json) : Prog Json := do
   let connection ← Prog.effect "workdirConnection" [Twin.callArg call 0]

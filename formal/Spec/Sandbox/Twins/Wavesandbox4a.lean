@@ -155,6 +155,9 @@ def positiveIntegerEnv (call : Json) : Prog Json := do
 /-- `assertStorageEndpoint`. -/
 def assertStorageEndpoint (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
+  if (str value).toList.any "?#@\\".toList.contains then
+    return ← clientError
+      s!"{str (Twin.callArg call 1)} must be a host with an optional port and path: no user, query or fragment"
   if Twin.env call "ALLOW_PRIVATE_STORAGE_ENDPOINTS" == toJson "true" then
     let cluster ← Prog.effect "isClusterEndpoint" [value]
     if truthy cluster then return undef
@@ -386,6 +389,18 @@ def drainCallback (args : List Json) (body : Prog Unit) : Prog Unit := do
   | .threw error _ => Prog.fail error
   | .pending => Prog.unsupported "a drain that never settled"
 
+/-- `withoutMounts`, which runs `body` as its capture and hands on how that ended. -/
+def captureWithoutMounts (sandboxId : Json) (body : Prog Unit) : Prog Json := do
+  Prog.drain (fun _ _ => Prog.catchFail body fun error =>
+    if isUndef (field error "$unsupported") then pure () else Prog.fail error) 1
+  Prog.effect "withoutMounts" [sandboxId, Json.mkObj [("$fn", toJson "")]]
+
+/-- An executor's `#workspaceRoot`, as a callback reads it: the recording shows no reads of its own. -/
+def workspaceRoot (config : Json) : Json :=
+  let configured := (str (field (field config "options") "workspaceRoot")).trimAscii.toString
+  let text := if configured.isEmpty then "/mnt/workspaces" else configured
+  toJson (String.ofList (text.toList.reverse.dropWhile (· == '/')).reverse)
+
 /-- `VercelSandboxExecutor.release`. -/
 def vercelRelease (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
@@ -406,7 +421,7 @@ def vercelRelease (call : Json) : Prog Json := do
     -- A running sandbox's mounts ship what they hold first; a failed drain stops the delete.
     if field sandbox "status" == toJson "running" then
       drainCallback [request, toJson "vercel", name, field (field config "controlPlane") "accountId"] do
-        let script ← Prog.effect "byeolDrainAllScript"
+        let script ← Prog.effect "byeolDrainAllScript" [workspaceRoot config]
         let drained ← Prog.effect "sandbox.runCommand"
           [Json.mkObj [("cmd", toJson "bash"), ("args", .arr #[toJson "-lc", script]), ("cwd", toJson "/")]]
         if field drained "exitCode" != toJson (0 : Nat) then
@@ -441,19 +456,8 @@ def vercelSnapshot (call : Json) : Prog Json := do
     if !isUndef (field sandbox "expiresAt") then
       return ← Prog.unsupported "keep-alive path has no recording"
     let _ ← Prog.effect "configString" [field (field config "options") "workspaceRoot"]
-    let flush ← Prog.effect "byeolFlushAllScript"
-    let base ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
-    let flushed ← Prog.effect "sandbox.runCommand" [Json.mkObj
-      [("cmd", toJson "bash"), ("args", toJson [toJson "-lc", flush]), ("cwd", toJson "/"), ("env", base)]]
-    if field flushed "exitCode" != toJson (0 : Nat) then
-      let message ← Prog.effect "commandError" [flushed, toJson "vercel sandbox setup command failed"]
-      return ← Prog.throwError "Error" (str message)
-    let _ ← Prog.effect "result.stdout"
-    let snapshot ← Prog.effect "sandbox.snapshot" [Json.mkObj [("expiration", toJson (0 : Nat))]]
-    if field snapshot "status" != toJson "created" then
-      return ← Prog.throwError "Error"
-        s!"Vercel snapshot {str (field snapshot "snapshotId")} ended {str (field snapshot "status")}"
-    return Json.mkObj [("snapshotId", field snapshot "snapshotId")]
+    -- `#shell` decides inside it whether the capture runs, and the recording does not show that.
+    Prog.unsupported "the capture runs inside withoutMounts"
   Prog.catchFail body (rethrowingUnsupported fun error => do
     let classified ← Prog.effect "classifyVercelError" [error]
     Prog.fail classified)
@@ -710,6 +714,16 @@ private def trimmedOrUndef (value : Json) : Json :=
   let text := jsTrim (str value)
   if text.isEmpty then undef else toJson text
 
+/-- `UNSAFE_PREFIX`: URL syntax, a policy wildcard, or a path that normalizes to another one. -/
+def unsafePrefix (text : String) : Bool :=
+  let hex (c : Char) : Bool := c.isDigit || ('a' ≤ c.toLower && c.toLower ≤ 'f')
+  let rec encoded : List Char → Bool
+    | '%' :: a :: b :: rest => (hex a && hex b) || encoded (a :: b :: rest)
+    | _ :: rest => encoded rest
+    | [] => false
+  text.toList.any (fun c => "*?#\\".toList.contains c || c.toNat < 32 || (127 ≤ c.toNat && c.toNat < 160)) ||
+    encoded text.toList || (text.splitOn "/").any fun part => part == "." || part == ".."
+
 /-- `normalizeWorkspaceStorage`. -/
 def normalizeWorkspaceStorage (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
@@ -729,6 +743,9 @@ def normalizeWorkspaceStorage (call : Json) : Prog Json := do
   if truthy bucket && (isUndef keyPrefix || (stripSlashes (str keyPrefix)).isEmpty) then
     return ← clientError
       "config.storage.prefix is required when config.storage.bucket is set; the sandbox mount is scoped to that prefix"
+  if truthy keyPrefix && unsafePrefix (str keyPrefix) then
+    return ← clientError
+      "config.storage.prefix must not hold *, ?, #, \\, control characters, percent-encoding or . and .. segments"
   let auth ← Prog.effect "normalizeWorkspaceStorageAuth" [field value "auth"]
   let literals : List (String × Json) :=
     [("config.storage.bucket", bucket), ("config.storage.account", account),

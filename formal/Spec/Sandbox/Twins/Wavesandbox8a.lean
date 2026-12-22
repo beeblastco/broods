@@ -289,7 +289,7 @@ private def floorSeconds (now : Json) : Prog Int :=
   | none => Prog.unsupported "a clock that is not an integer"
 
 /-- `#ensureMount`: mounts the workspace in its own exec, so the token never reaches the command.
-Answers the mount's drain script. -/
+Answers what the mount said on stderr. -/
 private def ensureMount (call sandbox request : Json) : Prog (Option Json) := do
   if !truthy (field request "namespace") then return none
   let attribution ← Prog.effect "mountAttribution" [config call, request]
@@ -314,7 +314,8 @@ private def ensureMount (call sandbox request : Json) : Prog (Option Json) := do
     Prog.throwError "Error"
       (if truthy stderr then str stderr else if truthy stdout then str stdout
        else "workdir workspace mount failed")
-  return some (field mount "drain")
+  let said := field result "stderr"
+  return some (if isUndef said || said == .null then toJson "" else said)
 
 /-- Handles the metering callback, which reads the configured specs. -/
 private def meterCallback (call : Json) (label : String) (_args : Json) : Prog Unit :=
@@ -351,14 +352,15 @@ def workdirRunBackground (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let key ← requirePersistent call request
   let (sandbox, _) ← acquireWithState call request
-  let _ ← ensureMount call sandbox request
+  let said ← ensureMount call sandbox request
   runLifecycle call (← workDir call key)
   let jobId := field request "jobId"
   let jobsDir := s!"{str (← workspaceRoot call)}/.fp-jobs/{str key}"
   let dir ← workDir call key
   let callback := field request "callback"
+  let code ← Prog.effect "afterRemount" [said.getD (toJson ""), field request "code"]
   let script ← Prog.effect "launchScript"
-    [toJson jobsDir, jobId, toJson dir, field request "code",
+    [toJson jobsDir, jobId, toJson dir, code,
      objWhen [("maxConcurrentJobs", toJson (10 : Nat), true),
               ("callback", callback, truthy callback)]]
   let merged ← Prog.effect "mergeSandboxEnv" [field (config call) "envVars"]

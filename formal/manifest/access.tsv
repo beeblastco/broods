@@ -28,6 +28,7 @@ apps/gateway/src/terminal.ts	decision	open			Read ticket spend and relay; single
 apps/gateway/src/upstream.ts	adapter	contract	Spec.Access.upgrade		Core scope lookup: POST own socket-specific endpoint with via-gateway marker; 401/403 invalid, other failures unavailable; successful scope trusted under A3.
 apps/gateway/src/utils.ts	decision	open			Upgrade uses real origin/token helpers; independent helper models for origins, token precedence, headers, IPs, concurrency and env parsing remain.
 packages/convex/model/accountSecrets.ts	adapter	contract	Spec.Access.classify		Trusted crypto random bytes and SHA-256; emitted prefixes are bask_, bcli_, bpdk_, bsk_; formatting/hints are glue.
+packages/convex/model/auditEvents.ts	adapter	open			Audit row shape, details JSON and hash chain. Core uses only auditDetailsJson; not modelled yet.
 packages/convex/model/apiAuthorization.ts	decision	open	Spec.Access.authorize; withinPin; ruleMatches	formal/replay/access.test.ts	Allow/deny, project pin and id selector replay; complete decision reasons/matched-rule order, roleDenial, rolePrincipal and action projection remain.
 packages/convex/model/observabilityTicket.ts	protocol	open			Signed ticket for read-only agent logs. Not modelled yet.
 packages/convex/model/principal.ts	glue	excluded			Types, constants or environment/CLI wiring; no subsystem state transition claimed.

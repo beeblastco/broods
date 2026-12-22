@@ -411,14 +411,16 @@ private def runBackground (call : Json) : Prog Json := do
     return ← fail "background jobs require a persistent daytona sandbox reservation key"
   let ns := str (← Prog.effect "sandboxReservationKey" [request])
   let sandbox ← acquire cfg request
-  let _ ← Prog.effect "mountWorkspace" [sandbox, request, cfg]
+  let mount ← Prog.effect "mountWorkspace" [sandbox, request, cfg]
   runLifecycle cfg sandbox (← workDir cfg ns)
   let jobId := field request "jobId"
   let jobs ← jobsDir cfg ns
   let work ← workDir cfg ns
   let callback := field request "callback"
+  let said := field mount "stderr"
+  let code ← Prog.effect "afterRemount" [if nullish said then jsStr "" else said, field request "code"]
   let script ← Prog.effect "launchScript"
-    [jsStr jobs, jobId, jsStr work, field request "code",
+    [jsStr jobs, jobId, jsStr work, code,
      Json.mkObj ([("maxConcurrentJobs", toJson maxConcurrentJobs)] ++
        (if truthy callback then [("callback", callback)] else []))]
   let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
@@ -500,9 +502,8 @@ private def release (call : Json) : Prog Json := do
         let sandbox ← Prog.effect "client.get" [externalId]
         if field sandbox "state" == jsStr "started" then
           Wavesandbox4a.drainCallback [request, daytona, externalId, accountOf cfg] do
-            let script ← Prog.effect "byeolDrainAllScript"
-            let drained ← Prog.effect "sandbox.process.run" [script]
-            let _ ← Prog.effect "exitedCleanly" [drained]
+            let script ← Prog.effect "byeolDrainAllScript" [Wavesandbox4a.workspaceRoot cfg]
+            let _ ← Prog.effect "sandbox.process.run" [script]
         let _ := client
         let _ ← Prog.effect "client.delete" [externalId])
       fun error => do
@@ -516,17 +517,12 @@ private def release (call : Json) : Prog Json := do
 /-- `SNAPSHOT_TIMEOUT_SECONDS`. -/
 private def snapshotTimeoutSeconds : Nat := 300
 
-/-- `snapshot`: captures the reserved sandbox as a named image and waits until it is ready. A capture
-that ends not ready, or whose readiness read fails, is deleted before the failure is thrown. -/
-private def snapshot (call : Json) : Prog Json := do
-  let cfg := config call
-  let uuid ← Prog.effect "randomUUID"
-  let name := jsStr ("broods-" ++ str uuid)
-  let _ ← reserved cfg (Twin.callArg call 0)
-  let flush ← Prog.effect "byeolFlushAllScript"
-  let flushed ← Prog.effect "sandbox.process.run" [flush]
-  if !truthy (← Prog.effect "exitedCleanly" [flushed]) then
-    return ← fail s!"Daytona snapshot stopped\n{str (field flushed "output")}"
+/-- `snapshot`'s capture: every mount is drained and cleared from the disk, then the image is taken. -/
+private def capture (cfg name : Json) : Prog Unit := do
+  let unmount ← Prog.effect "byeolUnmountAllScript" [Wavesandbox4a.workspaceRoot cfg]
+  let unmounted ← Prog.effect "sandbox.process.run" [unmount]
+  if !truthy (← Prog.effect "exitedCleanly" [unmounted]) then
+    fail s!"Daytona snapshot stopped\n{str (field unmounted "output")}"
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
   let _ ← Prog.effect "daytonaClient" [cfg]
   let read ← Prog.attempt "client.images .get"
@@ -544,7 +540,16 @@ private def snapshot (call : Json) : Prog Json := do
     | .pending => Prog.unsupported "the readiness read never settled"
   if truthy failure then
     ignoring "client.images.delete" [field image "id"]
-    return ← Prog.fail failure
+    Prog.fail failure
+
+/-- `snapshot`: captures the reserved sandbox as a named image and waits until it is ready. A capture
+that ends not ready, or whose readiness read fails, is deleted before the failure is thrown. -/
+private def snapshot (call : Json) : Prog Json := do
+  let cfg := config call
+  let uuid ← Prog.effect "randomUUID"
+  let name := jsStr ("broods-" ++ str uuid)
+  let (sandbox, _) ← reserved cfg (Twin.callArg call 0)
+  let _ ← Wavesandbox4a.captureWithoutMounts (field sandbox "id") (capture cfg name)
   return Json.mkObj [("snapshotId", name)]
 
 /-- `#workspaceRoot` of the workdir executor. -/
