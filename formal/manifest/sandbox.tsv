@@ -28,6 +28,7 @@ apps/core/src/harness/sandbox/microvm-harness-driver.ts	adapter	open			Whole-fil
 apps/core/src/harness/sandbox/microvm-snapshot.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/microvm-websocket-proxy.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/platform-worker.ts	decision	open	Spec.Sandbox.instanceStep	formal/replay/sandbox.test.ts	Cached physical-id release race proved and replayed (G401); full reserve/claim/transport model open.
+apps/core/src/harness/sandbox/release-drain.ts	decision	open			Whether a sandbox whose mounts cannot save may be deleted; no model yet, its functions have twins.
 apps/core/src/harness/sandbox/s3-mount.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/types.ts	glue	excluded			Executor and request/result types only; external provider isolation is A5.
 apps/core/src/harness/sandbox/utils.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.

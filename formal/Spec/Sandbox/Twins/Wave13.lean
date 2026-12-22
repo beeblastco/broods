@@ -315,6 +315,7 @@ private def mountAssertBudgetMs : Int := 30000
 private def mountAssertMinDelayMs : Int := 250
 private def mountAssertMaxDelayMs : Int := 2000
 private def maxMicrovmSeconds : Int := 28800
+private def drainTimeoutSeconds : Int := 70
 private def releaseGraceSeconds : Int := 604800
 private def snapshotPrefix : String := "broods-snapshot-"
 private def provider : Json := toJson "lambda"
@@ -407,7 +408,7 @@ private def cacheTarget (cfg : Json) (key : String) (id endpoint mountSub : Json
       ("expiresAt", toJson (now + endpointTtlMs))] ++
       (if truthy mountSub then [("mountSub", mountSub)] else [])))
 
-/-! ## Auth token, terminate, reconnect -/
+/-! ## Auth token, terminate -/
 
 /-- `#authToken`. -/
 private def authToken (id : Json) (port : Nat) : M Json := do
@@ -451,41 +452,6 @@ private def terminateDetached (id : Json) : M Unit := do
 
 private def delayMs (ms : Int) : M Unit := do
   let _ ← effect "delay" [toJson ms]
-
-/-- `#reconnect`: a VM's endpoint, resuming a suspended one and dropping one on another image. -/
-private def reconnect (cfg id : Json) : M (Json × Json) := do
-  let command ← effect "new GetMicrovmCommand" [commandInput id]
-  let mut info ← effect "this.#client.send" [command]
-  let terminalFirst ← effect "isTerminalMicrovmState" [field info "state"]
-  if !truthy terminalFirst && truthy (field info "imageArn") then
-    let running ← effect "microvmImageName" [field info "imageArn"]
-    if running != (← imageName cfg) then
-      let _ ← terminate id
-      let error ← effect "new MicrovmGoneError"
-        [toJson s!"MicroVM {jsText id} runs {jsText (field info "imageArn")}, not the sandbox's image"]
-      return ← raise error
-  let state := str (field info "state")
-  if state == "SUSPENDED" || state == "SUSPENDING" then
-    let resume ← effect "new ResumeMicrovmCommand" [commandInput id]
-    let _ ← effect "this.#client.send" [resume]
-    let start ← nowMs
-    let deadline := start + warmupBudgetMs
-    let mut wait := retryMinDelayMs
-    for _ in List.range 64 do
-      if truthy (field info "endpoint") then break
-      if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then break
-      if (← nowMs) ≥ deadline then break
-      delayMs wait
-      wait := minInt (wait * 2) retryMaxDelayMs
-      let again ← effect "new GetMicrovmCommand" [commandInput id]
-      info ← effect "this.#client.send" [again]
-  if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then
-    let error ← effect "new MicrovmGoneError"
-      [toJson s!"MicroVM {jsText id} is {jsText (field info "state")}"]
-    return ← raise error
-  if !truthy (field info "endpoint") then
-    return ← fail s!"MicroVM {jsText id} has no endpoint"
-  return (id, field info "endpoint")
 
 /-! ## Guest calls -/
 
@@ -600,6 +566,60 @@ private def shell (cfg id endpoint : Json) (script : String) (timeoutSeconds : I
   let response ← exec cfg id endpoint payload budgetMs
   let code := field response "exit_code"
   return (field response "stdout", field response "stderr", if isUndef code then Json.null else code)
+
+/-- `#drain`: why the VM's mounts could not ship what they hold, or nothing once they did. -/
+private def drainMounts (cfg id endpoint : Json) : M (Option Json) := do
+  let drained ← attemptM do
+    let script ← effect "byeolDrainAllScript"
+    shell cfg id endpoint (str script) drainTimeoutSeconds
+  match drained with
+  | .error error =>
+    if isUndef (field error "$unsupported") then return some (← effect "toErrorMessage" [error])
+    raise error
+  | .ok (stdout, stderr, code) =>
+    if code == toJson (0 : Nat) then return none
+    return some (if truthy stderr then stderr else if truthy stdout then stdout
+      else toJson "the drain failed")
+
+/-- `#savedForReplace`: whether a VM on another image may go now. One that cannot save serves on. -/
+private def savedForReplace (cfg info id : Json) : M Bool := do
+  if str (field info "state") != "RUNNING" || !truthy (field info "endpoint") then return true
+  return (← drainMounts cfg id (field info "endpoint")).isNone
+
+/-- `#reconnect`: a VM's endpoint, resuming a suspended one and dropping one on another image. -/
+private def reconnect (cfg id : Json) : M (Json × Json) := do
+  let command ← effect "new GetMicrovmCommand" [commandInput id]
+  let mut info ← effect "this.#client.send" [command]
+  let terminalFirst ← effect "isTerminalMicrovmState" [field info "state"]
+  if !truthy terminalFirst && truthy (field info "imageArn") then
+    let running ← effect "microvmImageName" [field info "imageArn"]
+    if running != (← imageName cfg) then if ← savedForReplace cfg info id then
+      let _ ← terminate id
+      let error ← effect "new MicrovmGoneError"
+        [toJson s!"MicroVM {jsText id} runs {jsText (field info "imageArn")}, not the sandbox's image"]
+      return ← raise error
+  let state := str (field info "state")
+  if state == "SUSPENDED" || state == "SUSPENDING" then
+    let resume ← effect "new ResumeMicrovmCommand" [commandInput id]
+    let _ ← effect "this.#client.send" [resume]
+    let start ← nowMs
+    let deadline := start + warmupBudgetMs
+    let mut wait := retryMinDelayMs
+    for _ in List.range 64 do
+      if truthy (field info "endpoint") then break
+      if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then break
+      if (← nowMs) ≥ deadline then break
+      delayMs wait
+      wait := minInt (wait * 2) retryMaxDelayMs
+      let again ← effect "new GetMicrovmCommand" [commandInput id]
+      info ← effect "this.#client.send" [again]
+  if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then
+    let error ← effect "new MicrovmGoneError"
+      [toJson s!"MicroVM {jsText id} is {jsText (field info "state")}"]
+    return ← raise error
+  if !truthy (field info "endpoint") then
+    return ← fail s!"MicroVM {jsText id} has no endpoint"
+  return (id, field info "endpoint")
 
 /-! ## Workspace mounts and lifecycle -/
 
@@ -1400,6 +1420,49 @@ def runBackground (call : Json) : Prog Json :=
         else toJson "failed to launch background job"))
     return Json.mkObj [("jobId", jobId), ("externalId", acquired.id)]))
 
+/-- `release`: a running VM drains first, which stops the release while its writes could still be saved,
+then it is terminated, and its session is revoked last. -/
+def release (call : Json) : Prog Json :=
+  execute call (do
+    let cfg := cfgOf call
+    let request := Twin.callArg call 0
+    let key ← effect "sandboxReservationKey" [request]
+    if !truthy key then return undef
+    let reserved ← effect "getSandboxReservationRecord" [provider, key]
+    let id := orElse (field request "expectedExternalId") (field reserved "externalId")
+    let kept := if (field reserved "externalId").compress == id.compress
+      then field reserved "mountSub" else undef
+    let mountSub := orElse (field request "mountSub") kept
+    cacheDelete .reserved (· != str key)
+    let refresh ← cacheEntries .refresh
+    if refresh.any (·.1 == str key) then
+      cacheDelete .refresh (· != str key)
+      liftP (Prog.setState "module.mountTokenRefreshes" (mapJson (← cacheEntries .refresh)))
+    if !truthy id then return undef
+    let get ← effect "new GetMicrovmCommand" [commandInput id]
+    let info ← match ← outcomeOf "this.#client.send" [get] with
+      | .ok info => pure info
+      | .threw error _ => do
+        if !truthy (← effect "isMicrovmGone" [error]) then raise error
+        pure undef
+      | .pending => unsupported "a VM read that never settled"
+    if str (field info "state") == "RUNNING" && truthy (field info "endpoint") &&
+        !truthy (field request "discard") then
+      let _ ← drainMounts cfg id (field info "endpoint")
+      let passed := (entriesOf request).filter (·.1 != "mountSub")
+      -- The drain's outcome, handed over by a callback that does nothing else.
+      let _ ← liftP (Prog.input Prog.done)
+      let drained ← liftP (Prog.attempt "drainBeforeRelease"
+        [Json.mkObj (passed ++ if isUndef mountSub then [] else [("mountSub", mountSub)]),
+         provider, id, accountOf cfg, fnRef])
+      if let .threw error _ := drained then raise error
+    if !(← terminate id) then
+      return ← fail s!"failed to terminate MicroVM {jsText id}"
+    if truthy mountSub then
+      let _ ← effect "revokeSandboxTokens" [orElse (field request "namespace") key, mountSub]
+    let _ ← outcomeOf "deleteSandboxInstance" [provider, key, accountOf cfg, id]
+    return undef)
+
 /-- `jobStatus`. -/
 def jobStatus (call : Json) : Prog Json :=
   execute call (do
@@ -1457,6 +1520,7 @@ def twins : List Spec.Twin :=
    Twin.traced (microvm "resumeHarnessReservation") resumeHarnessReservation,
    Twin.traced (microvm "runHarnessCommand") runHarnessCommand,
    Twin.traced (microvm "runBackground") runBackground,
+   Twin.traced (microvm "release") release,
    Twin.traced (microvm "jobStatus") jobStatus,
    Twin.traced (microvm "jobLogs") jobLogs,
    Twin.traced (microvm "stopJob") stopJob,

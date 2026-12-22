@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 22319,
+    "statements": 22402,
     "excluded": 747,
-    "verifiable": 21572,
-    "verified": 10794,
-    "byTwin": 9978,
-    "byReplay": 816,
-    "arms": 16422,
-    "armsVerified": 7814
+    "verifiable": 21655,
+    "verified": 10811,
+    "byTwin": 9985,
+    "byReplay": 826,
+    "arms": 16501,
+    "armsVerified": 7820
   },
-  "twins": 1970,
+  "twins": 1971,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -179,7 +179,6 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
-    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -660,6 +659,7 @@
     "apps/core/src/harness/sandbox/platform-worker.ts#platformWorkerConnection",
     "apps/core/src/harness/sandbox/platform-worker.ts#releasePlatformSandbox",
     "apps/core/src/harness/sandbox/platform-worker.ts#reservePlatformSandbox",
+    "apps/core/src/harness/sandbox/release-drain.ts#markSandboxUnsaved",
     "apps/core/src/harness/sandbox/s3-mount.ts#joinPrefix",
     "apps/core/src/harness/sandbox/s3-mount.ts#mountAttribution",
     "apps/core/src/harness/sandbox/s3-mount.ts#mountExternalId",
@@ -1782,6 +1782,7 @@
     "packages/convex/model/byeol.ts#byeolDisk",
     "packages/convex/model/byeol.ts#byeolDiskId",
     "packages/convex/model/byeol.ts#byeolServer",
+    "packages/convex/model/byeol.ts#disksAround",
     "packages/convex/model/byeol.ts#encode",
     "packages/convex/model/byeol.ts#isolatedFolder",
     "packages/convex/model/byeol.ts#listedFile",
@@ -2001,15 +2002,15 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "2571", "145", "2426", "52.2%", "1246", "21", "941/1831"],
+    ["access", "2574", "145", "2429", "52.2%", "1246", "21", "941/1835"],
     ["agent", "4743", "272", "4471", "44.0%", "1832", "136", "1443/3335"],
-    ["channels", "3829", "2", "3827", "67.9%", "2422", "175", "1943/3219"],
+    ["channels", "3831", "2", "3829", "67.8%", "2422", "175", "1943/3221"],
     ["config", "631", "0", "631", "85.6%", "484", "56", "374/523"],
-    ["hosted", "2362", "320", "2042", "44.4%", "760", "147", "595/1382"],
+    ["hosted", "2362", "320", "2042", "44.4%", "751", "156", "593/1382"],
     ["runs", "1940", "8", "1932", "35.7%", "627", "62", "478/1388"],
-    ["sandbox", "6151", "0", "6151", "44.6%", "2552", "193", "2022/4712"],
+    ["sandbox", "6229", "0", "6229", "44.3%", "2568", "194", "2030/4785"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "22319", "747", "21572", "50.0%", "9978", "816", "7814/16422"]
+    ["all", "22402", "747", "21655", "49.9%", "9985", "826", "7820/16501"]
   ],
   "largestUnverified": [
     {
@@ -2381,6 +2382,10 @@
       "count": 25
     },
     {
+      "source": "packages/convex/model/byeol.ts#ByeolDisk.attachPlain",
+      "count": 25
+    },
+    {
       "source": "apps/gateway/src/agent.ts#handleAgentMessage",
       "count": 24
     },
@@ -2477,6 +2482,10 @@
       "count": 22
     },
     {
+      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.release",
+      "count": 22
+    },
+    {
       "source": "apps/core/src/harness/tools/edit.tool.ts#editOnDisk",
       "count": 22
     },
@@ -2501,11 +2510,11 @@
       "count": 21
     },
     {
-      "source": "apps/core/src/harness/tools/read.tool.ts#readTool",
+      "source": "apps/core/src/harness/sandbox/byeol-mount.ts#attachKeys",
       "count": 21
     },
     {
-      "source": "packages/convex/model/byeol.ts#ByeolDisk.attachPlain",
+      "source": "apps/core/src/harness/tools/read.tool.ts#readTool",
       "count": 21
     },
     {
@@ -2526,6 +2535,10 @@
     },
     {
       "source": "apps/core/src/harness/provider.ts#retryingMiddleware",
+      "count": 20
+    },
+    {
+      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
       "count": 20
     },
     {
@@ -2565,6 +2578,10 @@
       "count": 20
     },
     {
+      "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.release",
+      "count": 20
+    },
+    {
       "source": "apps/gateway/src/terminal.ts#natsSpentTickets",
       "count": 19
     },
@@ -2601,11 +2618,23 @@
       "count": 19
     },
     {
-      "source": "apps/core/src/harness/sandbox/byeol-mount.ts#attachKeys",
+      "source": "apps/core/src/harness/sandbox/release-drain.ts#drainBeforeRelease",
+      "count": 19
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.release",
       "count": 19
     },
     {
       "source": "apps/core/src/harness/tools/write.tool.ts#writeTool",
+      "count": 19
+    },
+    {
+      "source": "apps/core/src/shared/sandbox-cleanup.ts#releaseOnProvider",
+      "count": 19
+    },
+    {
+      "source": "packages/convex/model/byeol.ts#ByeolDisk.destroy",
       "count": 19
     },
     {
@@ -2629,10 +2658,6 @@
       "count": 18
     },
     {
-      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
-      "count": 18
-    },
-    {
       "source": "packages/convex/agent/crons.ts#deadRunOutcome",
       "count": 18
     },
@@ -2645,7 +2670,7 @@
       "count": 18
     },
     {
-      "source": "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.release",
+      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.release",
       "count": 18
     },
     {
@@ -2659,14 +2684,6 @@
     {
       "source": "apps/core/src/shared/sandbox-snapshot-builds.ts#refreshBuildingSnapshots",
       "count": 18
-    },
-    {
-      "source": "packages/convex/model/byeol.ts#ByeolDisk.destroy",
-      "count": 18
-    },
-    {
-      "source": "apps/core/src/workspace-mount-tokens.ts#mint",
-      "count": 17
     },
     {
       "source": "apps/core/src/harness/harness.ts#applyHarnessSteeringBeforeTurn",
@@ -2697,15 +2714,7 @@
       "count": 17
     },
     {
-      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.release",
-      "count": 17
-    },
-    {
       "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.#reconnect",
-      "count": 17
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.release",
       "count": 17
     },
     {
@@ -2733,8 +2742,8 @@
       "count": 17
     },
     {
-      "source": "apps/core/src/shared/sandbox-cleanup.ts#releaseOnProvider",
-      "count": 17
+      "source": "apps/core/src/workspace-mount-tokens.ts#mint",
+      "count": 16
     },
     {
       "source": "apps/core/src/harness/harness.ts#recordCompactionTask",
@@ -2802,14 +2811,6 @@
     },
     {
       "source": "apps/core/src/harness/harness.ts#readAgentFullStream",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/idle-compaction.ts#armTimer",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/policy.ts#allowedWorkspaces",
       "count": 15
     }
   ]

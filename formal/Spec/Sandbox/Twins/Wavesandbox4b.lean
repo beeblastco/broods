@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
+import Spec.Sandbox.Twins.Wavesandbox4a
 import Spec.Sandbox.Twins.Wavesandbox8a
 
 /-!
@@ -166,21 +167,11 @@ private def workdirRelease (call : Json) : Prog Json :=
   releaseWith "sandbox" cfg (Twin.callArg call 0) fun externalId => do
     let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
     let mapped ← Prog.effect "mapWorkdirState" [workdirState sandbox]
-    -- A running sandbox's mounts ship what they hold first; a failed drain only logs.
+    -- A running sandbox's mounts ship what they hold first; a failed drain stops the delete.
     if mapped == jsStr "running" then
-      let script ← Prog.effect "byeolDrainAllScript"
-      let failed : Option Json ← match ← Prog.attempt "sandbox.exec" [script] with
-        | .ok result =>
-          if (field result "exit_code").getInt?.toOption == some 0 then pure none
-          else
-            let text (name : String) : String := (field result name).getStr?.toOption.getD ""
-            let message := if text "stderr" != "" then text "stderr"
-              else if text "stdout" != "" then text "stdout" else "workdir workspace drain failed"
-            pure (some (Prog.errorJson "Error" message))
-        | .threw error _ => pure (some error)
-        | .pending => Prog.unsupported "a drain that never settled"
-      if let some error := failed then
-        let _ ← Prog.effect "toErrorMessage" [error]
+      Wavesandbox4a.drainCallback [Twin.callArg call 0, jsStr "sandbox", externalId, accountOf cfg] do
+        let script ← Prog.effect "byeolDrainAllScript"
+        let _ ← Prog.effect "sandbox.exec" [script]
     if mapped != jsStr "terminating" then
       let _ ← Prog.effect "sandbox.delete"
 

@@ -407,9 +407,12 @@ def plainDiskKey (call : Json) : Prog Json := do
   let identity ← Prog.effect "workspaceStoreIdentity" [Twin.callArg call 1]
   return .str s!"{str (Twin.callArg call 0)} {str identity}"
 
+/-- `STATIC_KEYS_REREAD_MS`: static keys are read again this often. -/
+def staticKeysRereadMs : Nat := 60 * 60 * 1000
+
 /-- `attachKeys`: an AWS role's keys are assumed, any other own bucket's are minted or read by Convex,
-a public bucket has none; the plain disk takes them. Answers when they expire, or never, and null when
-`create` is off and the disk is gone. -/
+a public bucket has none; the plain disk takes them. Answers when they expire, for static ones when
+they are due to be read again, for none never, and null when `create` is off and the disk is gone. -/
 def attachKeys (call : Json) : Prog Json := do
   let storage := Twin.callArg call 1
   let attribution := Twin.callArg call 3
@@ -443,14 +446,19 @@ def attachKeys (call : Json) : Prog Json := do
   let label ← Prog.effect "isolatedFolder" [Twin.callArg call 2]
   let attached ← Prog.effect "disk.attachPlain" [store, Twin.callArg call 4, label]
   if !truthy attached then return .null
-  let expiration := if truthy keys then field keys "expiration" else undef
-  if !truthy expiration then return Json.mkObj [("$number", .str "Infinity")]
+  if !truthy keys then return Json.mkObj [("$number", .str "Infinity")]
+  let expiration := field keys "expiration"
+  if !truthy expiration then
+    let some now := (← Prog.effect "Date.now").getInt?.toOption
+      | Prog.unsupported "a clock that is not an integer"
+    return toJson (now + staticKeysRereadMs + keysRefreshMarginMs)
   match Wave11.isoMillis (str expiration) with
   | some ms => return toJson ms
   | none => Prog.unsupported "an expiry Date.parse would read differently"
 
-/-- `revokeSandboxTokens`: ends the tokens a sandbox was given on its workspace's disk. Best effort:
-a failure is logged, and a key that names no workspace has nothing to revoke. -/
+/-- `revokeSandboxTokens`: ends the tokens a sandbox was given on its workspace's disk. Convex
+tries again what Byeol did not answer, a failure of that is logged, and a key that names no workspace
+has nothing to revoke. -/
 def revokeSandboxTokens (call : Json) : Prog Json := do
   let ns := Twin.callArg call 0
   if !truthy ns then return undef
@@ -459,11 +467,116 @@ def revokeSandboxTokens (call : Json) : Prog Json := do
       let disk ← Prog.effect "byeolDisk" [ns]
       let base ← Prog.effect "workspaceDiskBase" [Twin.field disk "id"]
       if !truthy base then return undef
-      let _ ← Prog.effect "disk.revokeSub" [Twin.callArg call 1]
-      return undef)
+      Prog.catchFail (do
+          let _ ← Prog.effect "disk.revokeSub" [Twin.callArg call 1]
+          return undef)
+        fun _ => do
+          let _ ← Prog.effect "adminMutation"
+            [Json.mkObj [("$convexFunction", .str "sandbox/machineMounts:revokeLater")],
+             Json.mkObj [("sub", Twin.callArg call 1), ("namespace", ns)]]
+          return undef)
     fun error => do
       let _ ← Prog.effect "toErrorMessage" [error]
       return undef
+
+/-- `mountCanShip`: a mount can still save while its disk is there and does not refuse its session. A
+key that names no workspace says nothing about the disk. -/
+def mountCanShip (call : Json) : Prog Json := do
+  let disk ← Prog.effect "byeolDisk" [Twin.callArg call 0]
+  let base ← Prog.effect "workspaceDiskBase" [Twin.field disk "id"]
+  if !truthy base then return .bool true
+  let revocation ← Prog.effect "disk.revocation"
+  if revocation == .null then return .bool false
+  return .bool (!(items (field revocation "subs")).any (same · (Twin.callArg call 1)))
+
+private def drainSource (name : String) : String :=
+  "apps/core/src/harness/sandbox/release-drain.ts#" ++ name
+
+/-- `UNSAVED_GIVE_UP_MS`: a sandbox that cannot save its writes for this long is deleted. -/
+def unsavedGiveUpMs : Int := 60 * 60 * 1000
+
+/-- `markSandboxUnsaved`: when a release first kept this machine, now when Convex cannot say. -/
+def markSandboxUnsaved (call : Json) : Prog Json :=
+  Prog.catchFail
+    (Prog.effect "runtime.mutate" [.str "markSandboxUnsaved",
+      Json.mkObj [("provider", Twin.callArg call 0), ("reservationKey", Twin.callArg call 1),
+        ("externalId", Twin.callArg call 2)]])
+    fun _ => Prog.effect "Date.now"
+
+/-- `drainBeforeRelease`: what a sandbox's mounts hold ships before its delete. A failed drain stops
+the delete while the disk and the session live, for an hour; after that, or once nothing can ship, it
+goes on and an audit event says the writes are lost. -/
+def drainBeforeRelease (call : Json) : Prog Json := do
+  let request := Twin.callArg call 0
+  let provider := Twin.callArg call 1
+  let externalId := Twin.callArg call 2
+  let key ← Prog.effect "sandboxReservationKey" [request]
+  if truthy (field request "discard") || !truthy key then return undef
+  let reason ← match ← Prog.attempt "drain" with
+    | .ok value => pure value
+    | .threw error _ => do
+      if truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+      Prog.effect "toErrorMessage" [error]
+    | .pending => Prog.unsupported "a drain that never settled"
+  if isUndef reason then return undef
+  let orElse (value fallback : Json) : Json :=
+    if isUndef value || value == .null then fallback else value
+  let since := field request "unsavedSince"
+  let asked := [("mountCanShip", [orElse (field request "namespace") key,
+      orElse (field request "mountSub") externalId])] ++
+    (if isUndef since then [("markSandboxUnsaved", [provider, key, externalId])] else [])
+  let (canShip, since) ← match ← Prog.all asked with
+    | [ship] => pure (ship, since)
+    | [ship, .ok marked] => pure (ship, marked)
+    | _ => Prog.unsupported "a first failure that was not read"
+  let canShip ← match canShip with
+    | .ok value => pure (truthy value)
+    | .threw _ _ => pure true
+    | .pending => Prog.unsupported "a disk that never answered"
+  let within ← if canShip then do
+      let some now := (← Prog.effect "Date.now").getInt?.toOption
+        | Prog.unsupported "a clock that is not an integer"
+      pure (decide (now - (since.getInt?.toOption.getD 0) < unsavedGiveUpMs))
+    else pure false
+  let kept ← if within then Prog.effect "new WorkspaceUnsavedError" [reason, since] else pure undef
+  let accountId := orElse (field request "accountId") (if within then undef else Twin.callArg call 3)
+  if truthy accountId then
+    let why := if canShip then "saving them failed for an hour"
+      else "the workspace's disk or the sandbox's access to it is gone"
+    let message := if within then field (field kept "$error") "message"
+      else .str s!"Deleted with workspace writes that were not saved, which are lost ({why}): {str reason}"
+    let _ ← Prog.effect "recordSandboxAuditEvent" [Json.mkObj
+      [("accountId", accountId), ("reservationKey", key), ("provider", provider),
+       ("action", .str "terminate"), ("result", .str "error"),
+       ("actor", Json.mkObj [("source", .str "service")]), ("errorMessage", message)]]
+  if within then Prog.fail kept
+  return undef
+
+/-- `LEGACY_NAMESPACE`: a workspace's own namespace, or an isolated one's. -/
+def legacyNamespace (name : String) : Bool :=
+  let hashed (part : String) : Bool := part.startsWith "fs-" && part.length == 43 &&
+    (part.drop 3).toString.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+  let folder (alias hash : String) : Bool :=
+    alias != "" && alias != "." && alias != ".." && hashed hash
+  match name.splitOn "/" with
+  | [base] => hashed base
+  | [base, one, hash] => hashed base && folder one hash
+  | [base, one, hash, two, last] => hashed base && folder one hash && folder two last
+  | _ => false
+
+/-- `deleteLegacyFiles`: the old objects under one purged namespace, and under nothing else. -/
+def deleteLegacyFiles (call : Json) : Prog Json := do
+  if !truthy (← Prog.effect "optionalEnv" [.str "LEGACY_WORKSPACE_BUCKET"]) then
+    return toJson (0 : Nat)
+  let ns := Twin.callArg call 0
+  if !legacyNamespace (str ns) then
+    return ← Prog.throwError "Error" s!"not a workspace namespace: {ns.compress}"
+  let store ← Prog.effect "legacyStore" [ns]
+  let keys ← Prog.effect "platformBucketKeys" [field store "prefix"]
+  let kept (name : String) : List (String × Json) :=
+    if truthy (field store name) then [(name, field store name)] else []
+  Prog.effect "deleteS3Prefix" [field store "bucket", field store "prefix",
+    Json.mkObj ([("credentials", keys)] ++ kept "region" ++ kept "endpoint")]
 
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
@@ -483,6 +596,10 @@ def twins : List Spec.Twin :=
    Twin.traced (source "workspaceDisk") workspaceDisk,
    Twin.traced (source "plainDiskKey") plainDiskKey,
    Twin.traced (source "attachKeys") attachKeys,
-   Twin.traced (source "revokeSandboxTokens") revokeSandboxTokens]
+   Twin.traced (source "revokeSandboxTokens") revokeSandboxTokens,
+   Twin.traced (source "mountCanShip") mountCanShip,
+   Twin.traced (drainSource "markSandboxUnsaved") markSandboxUnsaved,
+   Twin.traced (drainSource "drainBeforeRelease") drainBeforeRelease,
+   Twin.traced "apps/core/src/shared/legacy-import.ts#deleteLegacyFiles" deleteLegacyFiles]
 
 end Spec.Sandbox.ByeolMount

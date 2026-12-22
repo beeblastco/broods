@@ -1297,28 +1297,39 @@ private def isoMillis (text : String) : Option Int := do
 private def releaseOnProvider (call : Json) : Prog Json := do
   let provider := Twin.callArg call 1
   let namespace_ := Twin.callArg call 3
+  let request := Twin.callArg call 4
   let target ← Prog.catchFail (Prog.effect "getSandboxReleaseTarget"
-    [Twin.callArg call 0, provider, namespace_, Twin.callArg call 4])
+    [Twin.callArg call 0, provider, namespace_, field request "expectedExternalId"])
     (fun error => do
       let _ ← Prog.effect "toErrorMessage" [error]
       pure Json.null)
   if !truthy target then return Json.null
   if !truthy (field target "externalId") then return Twin.undefinedJson
   let configs ← Prog.effect "releaseCandidates" [provider, Twin.callArg call 2, field target "instance"]
-  let given := Twin.callArg call 5
+  let given := field request "mountSub"
   let mountSub := if undef given || given == Json.null then field target "mountSub" else given
   let session := if truthy mountSub then [("mountSub", mountSub)] else []
   for config in items configs do
-    let done ← Prog.catchFail (do
+    let failed ← Prog.catchFail (do
       let executor ← Prog.effect "providerExecutor" [config]
       let _ := executor
-      let _ ← Prog.effect "executor.release" [obj ([("namespace", namespace_),
-        ("expectedExternalId", field target "externalId")] ++ session)]
-      pure true)
+      let passed := ["discard", "unsavedSince"].filterMap fun name =>
+        let value := field request name
+        if undef value then none else some (name, value)
+      let _ ← Prog.effect "executor.release" [obj (passed ++ [("accountId", Twin.callArg call 0),
+        ("namespace", namespace_), ("expectedExternalId", field target "externalId")] ++ session)]
+      pure Json.null)
       (fun error => do
+        -- Kept for unsaved writes: another credential would only drain the same mounts again.
+        let since := field (field (field error "$error") "fields") "since"
+        if (field (field error "$error") "$class") == toJson "WorkspaceUnsavedError" then
+          return obj [("externalId", field target "externalId"), ("released", toJson false),
+            ("unsavedSince", since)]
         let _ ← Prog.effect "toErrorMessage" [error]
-        pure false)
-    if done then return obj [("externalId", field target "externalId"), ("released", toJson true)]
+        pure (toJson false))
+    if failed == Json.null then
+      return obj [("externalId", field target "externalId"), ("released", toJson true)]
+    if failed != toJson false then return failed
   return obj ([("externalId", field target "externalId"), ("released", toJson false)] ++ session)
 
 private def obscuraCommand (call : Json) : Prog Json := do

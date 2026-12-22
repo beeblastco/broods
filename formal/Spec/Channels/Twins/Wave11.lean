@@ -28,7 +28,7 @@ private def number (value : Json) : Nat :=
 
 /-- `cleanupChannelPartitions`: a conversation-partitioned channel drops each conversation-isolated
 workspace's reserved sandboxes, its files when they are objects in the customer's own bucket, then
-the disk itself for good. -/
+the disk itself for good, with what a managed one had in the platform bucket before Byeol. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let accountId := member options "accountId"
@@ -59,6 +59,8 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
         let removed ← Prog.effect "disk.remove" [member entry "path"]
         deleted := deleted + number removed
     let _ ← Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true)]]
+    if !(member (member config "storage") "bucket").getStr?.toOption.any (!·.isEmpty) then
+      deleted := deleted + number (← Prog.effect "deleteLegacyFiles" [isolated])
   return Twin.undefinedJson
 
 /-- `setLogService`: later log lines carry this service name. -/

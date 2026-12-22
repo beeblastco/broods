@@ -42,8 +42,8 @@ private def headerValue (request : Json) (name : String) : Json :=
     | none => Json.null
   | _ => Json.null
 
-/-- `createRoute`'s returned handler: health, readiness, Byeol files, mount tokens, workspace files,
-the body read, then media, account and harness routes. -/
+/-- `createRoute`'s returned handler: health, readiness, Byeol files, workspace files,
+the body read, then media, mount token, account and harness routes. -/
 def createRouteReturn (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let method := field (field request "$request") "method"
@@ -68,10 +68,6 @@ def createRouteReturn (call : Json) : Prog Json := do
         let _ ← Prog.effect "toErrorMessage" [error]
         Prog.effect "errorResponse" [toJson 502, toJson "Byeol file call failed"]
       | .pending => Prog.unsupported "a Byeol file call that never settled"
-    let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-    return ← Prog.effect "withRequestId" [response, id]
-  if (← Prog.effect "handlers.routesToMountTokens" [toJson path]) == toJson true then
-    let response ← Prog.effect "handlers.handleMountTokensRequest" [request]
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [response, id]
   if (← Prog.effect "handlers.routesToWorkspaceFiles" [toJson path]) == toJson true then
@@ -103,7 +99,11 @@ def createRouteReturn (call : Json) : Prog Json := do
       let toMedia ← Prog.effect "handlers.routesToMedia" [method, toJson path]
       let response ← if toMedia == toJson true then
           Prog.effect "handlers.handleMediaRequest" [coreRequest]
-        else
+        else do
+          let toTokens ← Prog.effect "handlers.routesToMountTokens" [toJson path]
+          if toTokens == toJson true then
+            return ← Prog.effect "withRequestId"
+              [← Prog.effect "handlers.handleMountTokensRequest" [request, field body "text"], requestId]
           let toAccount ← Prog.effect "routesToAccountManage" [method, toJson path]
           if toAccount == toJson true then Prog.effect "handlers.accountHandler" [coreRequest]
           else Prog.effect "handlers.harnessHandler" [coreRequest, context]

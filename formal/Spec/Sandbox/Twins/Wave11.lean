@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
+import Spec.Sandbox.Twins.Wavesandbox4a
 import Spec.Sandbox.Twins.Wavesandbox8a
 
 /-!
@@ -475,7 +476,8 @@ private def run (call : Json) : Prog Json := do
   Prog.unsupported "the command runs inside withDrain"
 
 /-- `release`: a sandbox on a removed `apiUrl` is forgotten without asking Daytona; otherwise its
-mounts are drained, best effort, and only a gone sandbox is forgotten. The row goes either way. -/
+mounts are drained, which stops the release while their writes could still be saved, and only a gone
+sandbox is forgotten. -/
 private def release (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
@@ -495,9 +497,14 @@ private def release (call : Json) : Prog Json := do
     catching
       (do
         let client ← Prog.effect "daytonaClient" [cfg]
-        let _ ← Prog.effect "drainBeforeRelease" [client, externalId]
-        let _ ← Prog.effect "daytonaClient" [cfg]
-        let _ ← Prog.effect "daytonaClient(this.#config).delete" [externalId])
+        let sandbox ← Prog.effect "client.get" [externalId]
+        if field sandbox "state" == jsStr "started" then
+          Wavesandbox4a.drainCallback [request, daytona, externalId, accountOf cfg] do
+            let script ← Prog.effect "byeolDrainAllScript"
+            let drained ← Prog.effect "sandbox.process.run" [script]
+            let _ ← Prog.effect "exitedCleanly" [drained]
+        let _ := client
+        let _ ← Prog.effect "client.delete" [externalId])
       fun error => do
         let gone ← Prog.effect "isSandboxGoneError" [error]
         if truthy gone then return

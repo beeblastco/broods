@@ -191,7 +191,7 @@ def settled (call : Json) : Prog Json := do
   Prog.throwError "Error" s!"Byeol {action} failed ({code}): {reason}"
 
 /-- `ByeolDisk.destroy`: its tokens are revoked first, best effort; a disk already gone is not an
-error. Only a purge gives an isolated plain disk's folder back to its base disk. -/
+error. Only a purge gives an isolated plain disk's folder back to the disks around it. -/
 def destroy (call : Json) : Prog Json := do
   let some now := (← Prog.effect "Date.now").getInt?.toOption
     | Prog.unsupported "a clock that is not an integer"
@@ -212,9 +212,10 @@ def destroy (call : Json) : Prog Json := do
     if responseOk response && truthy (field diskState "plain") && truthy label && truthy base then
       -- A 204 has no body to cancel.
       if status response != 204 then let _ ← Prog.effect "response.body?.cancel"
-      let _ ← Prog.effect "new ByeolDisk" [Twin.field (Twin.self call) "#server", base]
-      let _ ← Prog.effect "new ByeolDisk(this.#server, base).exclude"
-        [Json.mkObj [("remove", Json.arr #[label])]]
+      for around in items (← Prog.effect "disksAround" [base, label]) do
+        let _ ← Prog.effect "new ByeolDisk" [Twin.field (Twin.self call) "#server", Twin.arg around 0]
+        let _ ← Prog.effect "new ByeolDisk(this.#server, id).exclude"
+          [Json.mkObj [("remove", Json.arr #[Twin.arg around 1])]]
       return undef
     let expired ← if status response != 409 then pure true else do
       let some now := (← Prog.effect "Date.now").getInt?.toOption
@@ -588,10 +589,24 @@ private def hide (disk : Json) (folders : List Json) : Prog Unit := do
   if !shown.isEmpty then
     let _ ← Prog.effect "this.exclude" [Json.mkObj [("add", Json.arr shown.toArray)]]
 
+/-- `disksAround`: the disks whose folder holds the isolated folder `label`, each with that folder's
+path there: the base disk, and one for every pair of path segments above the last. -/
+def disksAround (call : Json) : Prog Json := do
+  let base := Twin.callArg call 0
+  let label := str (Twin.callArg call 1)
+  let parts := label.splitOn "/"
+  let mut around : List Json := [Json.arr #[base, .str label]]
+  for step in List.range (parts.length / 2) do
+    let depth := 2 * step + 2
+    if depth < parts.length - 1 then
+      let id ← Prog.effect "byeolDiskId" [.str s!"{str base}/{"/".intercalate (parts.take depth)}"]
+      around := around ++ [Json.arr #[id, .str ("/".intercalate (parts.drop depth))]]
+  return Json.arr around.toArray
+
 /-- `ByeolDisk.attachPlain`: fresh keys for a plain disk, named with the store they are for; a
 missing disk is made with its store only when `create` is not false, and answers false otherwise.
-An isolated disk's folder leaves its base disk first, on every attach, and a disk just made looks
-at the other once more, as both may be made at once. -/
+An isolated disk's folder leaves the disks around it first, on every attach, and a disk just made
+looks at the others once more, as two may be made at once. -/
 def attachPlain (call : Json) : Prog Json := do
   let self := Twin.self call
   let store := Twin.callArg call 0
@@ -600,10 +615,18 @@ def attachPlain (call : Json) : Prog Json := do
   let id := Twin.field self "id"
   let server := Twin.field self "#server"
   let base ← Prog.effect "workspaceDiskBase" [id]
-  let hideFromBase : Prog Unit := do
-    if truthy base && base != id && truthy label then
-      hide (← Prog.effect "new ByeolDisk" [server, base]) [label]
-  hideFromBase
+  let hideFromAround : Prog Unit := do
+    if truthy base && truthy label then
+      for around in items (← Prog.effect "disksAround" [base, label]) do
+        hide (← Prog.effect "new ByeolDisk" [server, Twin.arg around 0]) [Twin.arg around 1]
+  let own := if isUndef label then "" else str label
+  -- The folders of the isolated disks inside this one's, as this one names them.
+  let inside : Prog (List Json) := do
+    if !truthy base then return []
+    let folders := (items (← Prog.effect "isolatedFolders" [server, base])).map str
+    return (folders.filter fun it => it != own && it.startsWith own).map fun it =>
+      .str (it.drop own.length).toString
+  hideFromAround
   let location ← Prog.effect "plainLocation" [store]
   let credentials := field store "credentials"
   -- A public bucket has no keys: its status is read instead, so its exclude list stays.
@@ -618,9 +641,8 @@ def attachPlain (call : Json) : Prog Json := do
     return .bool true
   let _ ← Prog.effect "refreshed.body?.cancel"
   if !create then return .bool false
-  let folders ← if base == id then Prog.effect "isolatedFolders" [server, base]
-    else pure (toJson ([] : List Json))
-  let exclude := if (items folders).isEmpty then [] else [("exclude", folders)]
+  let folders ← inside
+  let exclude := if folders.isEmpty then [] else [("exclude", Json.arr folders.toArray)]
   let access ← if truthy credentials then do
       let again ← Prog.effect "plainCredentials" [credentials]
       pure [("credentials", again)]
@@ -630,8 +652,8 @@ def attachPlain (call : Json) : Prog Json := do
     (if truthy label then s!",\"label\":{label.compress}" else "") ++ "}"
   let created ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
   settledEffect created "create plain disk"
-  if base == id then hide self (items (← Prog.effect "isolatedFolders" [server, base]))
-  else hideFromBase
+  hide self (← inside)
+  hideFromAround
   return .bool true
 
 /-- `ByeolDisk.exclude`: a plain disk's excluded prefixes change; false for a missing or managed
@@ -846,6 +868,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "ByeolDisk.plainKeys") plainKeys,
    Twin.traced (model "plainCredentials") plainCredentials,
    Twin.traced (model "plainLocation") plainLocation,
+   Twin.traced (model "disksAround") disksAround,
    Twin.traced (model "ByeolDisk.attachPlain") attachPlain,
    Twin.traced (model "ByeolDisk.revoke") revoke,
    Twin.traced (model "ByeolDisk.revokeSub") revokeSub,
