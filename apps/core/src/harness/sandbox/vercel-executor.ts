@@ -304,7 +304,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     }
     await this.#shell(
       sandbox,
-      `sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}\n${mount.script}`,
+      `mountpoint -q ${mountPath} || { fusermount3 -uz ${mountPath} 2>/dev/null; sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}; }\n${mount.script}`,
       { cwd: "/", env: mount.env },
     );
 

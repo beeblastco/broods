@@ -792,7 +792,7 @@ async function mountWorkspace(
   );
   await executeDaytonaSetupCommand(
     sandbox,
-    `sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}`,
+    `mountpoint -q ${mountPath} || { fusermount3 -uz ${mountPath} 2>/dev/null; sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}; }`,
   );
   const response = await sandbox.process.run(mount.script, { env: mount.env });
   if (!exitedCleanly(response)) {

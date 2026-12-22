@@ -3251,9 +3251,20 @@ describe("createSandboxExecutor", () => {
       }),
     );
     const mountPath = `'/mnt/workspaces/${NS}/agent/fs-agent'`;
-    expect(daytonaRunMock).toHaveBeenCalledWith(
+    const prepare = daytonaRunMock.mock.calls
+      .map(([code]) => String(code))
+      .find((code) => code.includes("sudo mkdir"));
+    expect(prepare).toContain(
       `sudo mkdir -p '/mnt/workspaces/${NS}/agent' ${mountPath} && sudo chown "$(id -u)":"$(id -g)" '/mnt/workspaces/${NS}/agent' ${mountPath}`,
     );
+    // Root is refused on the user's live FUSE mount, so the next command must not go there.
+    const prepared = (mounted: boolean): number =>
+      Bun.spawnSync([
+        "sh",
+        "-c",
+        `mountpoint() { ${mounted}; }; fusermount3() { :; }; sudo() { return 13; }\n${prepare}`,
+      ]).exitCode;
+    expect([prepared(true), prepared(false)]).toEqual([0, 13]);
     const mount = daytonaRunMock.mock.calls.find(([code]) =>
       String(code).startsWith(`m=${mountPath}`),
     );
