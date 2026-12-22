@@ -279,6 +279,8 @@ export interface DirectInboundEvent {
   };
   cronRun?: { cronId: string; runId: string };
   schedule?: RunSchedule;
+  // Set for an inherited job only, never from a request: it reads another conversation.
+  historyFrom?: string;
   // Stored on its envelope, so a queued or resumed run keeps it; nothing is guessed.
   principalChain?: PrincipalLink[];
   // Hooks must not trust the chain, as when someone else steered the run that sent it.

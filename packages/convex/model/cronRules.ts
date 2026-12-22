@@ -44,6 +44,9 @@ const TIMEZONE = cronText(64, true).check(
 const CRON_STATUS = z.enum(["active", "paused"], {
   error: "must be active or paused",
 });
+const CRON_CONTEXT = z.enum(["new", "inherited"], {
+  error: "must be new or inherited",
+});
 export const RUN_TOOLS = z.strictObject({
   activeTools: z.optional(z.array(NAME)),
   denyTools: z.optional(z.array(NAME)),
@@ -79,6 +82,7 @@ const CREATE_CRON_INPUT = z.looseObject(
     scheduleExpression: SCHEDULE_EXPRESSION,
     description: z.optional(DESCRIPTION),
     conversationKey: z.optional(CONVERSATION_KEY),
+    context: z.optional(CRON_CONTEXT),
     timezone: z.optional(TIMEZONE),
     status: z.optional(CRON_STATUS),
   },
@@ -91,6 +95,7 @@ const UPDATE_CRON_INPUT = z.looseObject(
     agentId: z.optional(NAME),
     ...CRON_RUN,
     conversationKey: z.optional(z.nullable(CONVERSATION_KEY)),
+    context: z.optional(z.nullable(CRON_CONTEXT)),
     scheduleExpression: z.optional(SCHEDULE_EXPRESSION),
     timezone: z.optional(z.nullable(TIMEZONE)),
     status: z.optional(CRON_STATUS),
@@ -98,6 +103,7 @@ const UPDATE_CRON_INPUT = z.looseObject(
   { error: "Request body must be an object" },
 );
 
+export type CronContext = z.infer<typeof CRON_CONTEXT>;
 export type CronStatus = "active" | "paused";
 
 export type ComponentCronSchedule = CronInfo["schedule"];
@@ -112,6 +118,7 @@ export interface NormalizedCronCreate extends CronOverrides {
   agentId: string;
   events: unknown[];
   conversationKey?: string;
+  context?: CronContext;
   scheduleExpression: string;
   timezone?: string;
   status?: CronStatus;
@@ -125,9 +132,20 @@ export interface NormalizedCronUpdate {
   agentId?: string;
   events?: unknown[];
   conversationKey?: string | null;
+  context?: CronContext | null;
   scheduleExpression?: string;
   timezone?: string | null;
   status?: CronStatus;
+}
+
+/** Checks a whole job, as an update sees only the fields it changes. */
+export function assertCronContext(cron: {
+  context?: CronContext;
+  conversationKey?: string;
+}): void {
+  if (cron.context === "inherited" && !cron.conversationKey) {
+    throw new ClientError('context "inherited" needs a conversationKey');
+  }
 }
 
 export function normalizeCreateCronInput(input: unknown): NormalizedCronCreate {
@@ -146,6 +164,7 @@ export function normalizeCreateCronInput(input: unknown): NormalizedCronCreate {
     ...(cron.conversationKey !== undefined
       ? { conversationKey: cron.conversationKey.trim() }
       : {}),
+    ...(cron.context !== undefined ? { context: cron.context } : {}),
     ...(cron.timezone !== undefined ? { timezone: cron.timezone.trim() } : {}),
     ...(cron.status !== undefined ? { status: cron.status } : {}),
   };
@@ -181,6 +200,7 @@ export function normalizeUpdateCronInput(input: unknown): NormalizedCronUpdate {
               : cron.conversationKey.trim() || undefined,
         }
       : {}),
+    ...(cron.context !== undefined ? { context: cron.context } : {}),
     ...(cron.scheduleExpression !== undefined
       ? { scheduleExpression: cron.scheduleExpression.trim() }
       : {}),

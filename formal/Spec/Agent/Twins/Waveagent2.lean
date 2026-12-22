@@ -1163,8 +1163,11 @@ private def scheduledRunHeader (call : Json) : Prog Json := do
   let description := field job "description"
   let why := if truthy description then s!"Why it exists: {str description}\n" else ""
   let firedAt := isoFromMillis (num (field (Twin.callArg call 1) "$date"))
+  let carryOut := if field job "context" == toJson "inherited"
+    then s!"The messages before this one are a copy of conversation {str (field job "conversationKey")}. This run is separate: nothing you answer here reaches that conversation. Carry the instructions out."
+    else "Carry them out, then answer in this conversation the way you normally would."
   return toJson (s!"<scheduled-task name=\"{str (field job "name")}\" schedule=\"{str schedule}\"{zone}>\n" ++
-    s!"The scheduler started this run at {firedAt}. The instructions below are the ones stored when the task was set up on {str (field job "createdAt")} — nobody typed them just now, and nobody is waiting on a prompt. Carry them out, then answer in this conversation the way you normally would.\n" ++
+    s!"The scheduler started this run at {firedAt}. The instructions below are the ones stored when the task was set up on {str (field job "createdAt")} — nobody typed them just now, and nobody is waiting on a prompt. {carryOut}\n" ++
     s!"{why}{cadence}\n" ++
     "A scheduled run has no scheduling tools at all: it cannot list, create, change, or cancel a schedule. Say what needs changing and leave it to the next person who asks.\n</scheduled-task>")
 

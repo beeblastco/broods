@@ -140,14 +140,14 @@ Each provider implements `ChannelAdapter` from `src/shared/channels.ts`:
 
 `ChannelActions` requires `sendText`, `sendTyping` and `reactToMessage`. A provider declares more by implementing them, and the tools follow:
 
-| Tool             | Registers when                                                                                                                                                                     |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `send-message`   | the agent has a channel, on a channel turn, a firing job with no `conversationKey`, or a later turn in a `cron:` conversation, which only account keys and the dashboard can write |
-| `send-update`    | always on a channel turn                                                                                                                                                           |
-| `send-images`    | `sendImages` or `sendFiles` exists                                                                                                                                                 |
-| `send-files`     | a workspace is attached                                                                                                                                                            |
-| `send-sticker`   | `sendSticker` exists                                                                                                                                                               |
-| `send-reactions` | `supportsReactions` is `true`                                                                                                                                                      |
+| Tool             | Registers when                                                                                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `send-message`   | the agent has a channel, on a channel turn, a firing job with no `conversationKey` or an inherited one, or a later turn in a `cron:` conversation, which only account keys and the dashboard can write |
+| `send-update`    | always on a channel turn                                                                                                                                                                               |
+| `send-images`    | `sendImages` or `sendFiles` exists                                                                                                                                                                     |
+| `send-files`     | a workspace is attached                                                                                                                                                                                |
+| `send-sticker`   | `sendSticker` exists                                                                                                                                                                                   |
+| `send-reactions` | `supportsReactions` is `true`                                                                                                                                                                          |
 
 Only Slack, Telegram and GitHub implement `stream()` (GitHub buffers and posts one comment). Every other channel sends one final `sendText`.
 

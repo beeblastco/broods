@@ -1328,6 +1328,7 @@ export const cronsFields = {
   agentId: v.id("agents"),
   events: v.array(v.any()),
   conversationKey: v.optional(v.string()),
+  context: v.optional(v.union(v.literal("new"), v.literal("inherited"))),
   tools: v.optional(
     v.object({
       activeTools: v.optional(v.array(v.string())),

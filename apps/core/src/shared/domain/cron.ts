@@ -1,5 +1,6 @@
 import {
   isOneTimeSchedule,
+  type CronContext,
   normalizeUpdateCronInput as normalizeUpdateCronInputRule,
 } from "@broods/convex/model/cronRules";
 import type { RunOverrides } from "./agent-config.ts";
@@ -19,6 +20,8 @@ export interface CronRecord {
   agentId: string;
   events: ModelMessage[];
   conversationKey?: string;
+  // "inherited" runs apart from `conversationKey`, starting from a copy of its history.
+  context?: CronContext;
   model?: RunOverrides["model"];
   tools?: RunOverrides["tools"];
   scheduleExpression: string;
@@ -55,6 +58,8 @@ export type CreateCronInput = {
   description?: string;
   agentId: string;
   conversationKey?: string;
+  // "inherited" runs apart from `conversationKey`, starting from a copy of its history.
+  context?: CronContext;
   model?: RunOverrides["model"];
   tools?: RunOverrides["tools"];
   scheduleExpression: string;
@@ -67,6 +72,7 @@ export type UpdateCronInput = {
   description?: string | null;
   agentId?: string;
   conversationKey?: string | null;
+  context?: CronContext | null;
   model?: RunOverrides["model"] | null;
   tools?: RunOverrides["tools"] | null;
   scheduleExpression?: string;
@@ -83,6 +89,7 @@ export interface NormalizedCronUpdate {
   agentId?: string;
   events?: ModelMessage[];
   conversationKey?: string | null;
+  context?: CronContext | null;
   model?: RunOverrides["model"] | null;
   tools?: RunOverrides["tools"] | null;
   scheduleExpression?: string;
@@ -129,8 +136,13 @@ function scheduledRunHeader(job: CronRecord, firedAt: Date): string {
     ? "This was a one-time task: it is spent now and will not fire again."
     : "It keeps firing on this schedule until someone cancels it.";
 
+  const closing =
+    job.context === "inherited"
+      ? `The messages before this one are a copy of conversation ${job.conversationKey}. This run is separate: nothing you answer here reaches that conversation. Carry the instructions out.`
+      : "Carry them out, then answer in this conversation the way you normally would.";
+
   return `<scheduled-task ${attributes}>
-The scheduler started this run at ${firedAt.toISOString()}. The instructions below are the ones stored when the task was set up on ${job.createdAt} — nobody typed them just now, and nobody is waiting on a prompt. Carry them out, then answer in this conversation the way you normally would.
+The scheduler started this run at ${firedAt.toISOString()}. The instructions below are the ones stored when the task was set up on ${job.createdAt} — nobody typed them just now, and nobody is waiting on a prompt. ${closing}
 ${job.description ? `Why it exists: ${job.description}\n` : ""}${cadence}
 A scheduled run has no scheduling tools at all: it cannot list, create, change, or cancel a schedule. Say what needs changing and leave it to the next person who asks.
 </scheduled-task>`;

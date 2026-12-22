@@ -104,6 +104,7 @@ type CronResponse = {
   agentId: string;
   events: unknown[];
   conversationKey?: string;
+  context?: unknown;
   model?: unknown;
   tools?: unknown;
   scheduleExpression: string;
@@ -608,6 +609,7 @@ function desiredCrons(
         agentId: agentId,
         events: cronEvents(config, `cron:${resource.name}`),
         conversationKey: optionalStringField(config.conversationKey),
+        context: config.context,
         model: config.model,
         tools: config.tools,
         scheduleExpression: stringField(
@@ -1222,6 +1224,7 @@ async function upsertDeclaredCron(
       cronId: existingJob._id,
       patch: {
         ...job,
+        context: job.context ?? null,
         model: job.model ?? null,
         tools: job.tools ?? null,
         ...(moved ? { timezone: job.timezone ?? null } : {}),

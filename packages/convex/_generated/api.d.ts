@@ -833,6 +833,7 @@ export declare const api: {
           _id: Id<"crons">;
           accountId: Id<"accounts">;
           agentId: Id<"agents">;
+          context?: "new" | "inherited";
           conversationKey?: string;
           createdAt: number;
           createdBy?: Id<"users">;
@@ -4759,6 +4760,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           agentId: Id<"agents">;
+          context?: "new" | "inherited";
           conversationKey?: string;
           createdAt: string;
           cronId: Id<"crons">;
@@ -4821,6 +4823,7 @@ export declare const internal: {
           _id: Id<"crons">;
           accountId: Id<"accounts">;
           agentId: Id<"agents">;
+          context?: "new" | "inherited";
           conversationKey?: string;
           createdAt: number;
           createdBy?: Id<"users">;
@@ -4861,6 +4864,7 @@ export declare const internal: {
           _id: Id<"crons">;
           accountId: Id<"accounts">;
           agentId: Id<"agents">;
+          context?: "new" | "inherited";
           conversationKey?: string;
           createdAt: number;
           createdBy?: Id<"users">;
@@ -4908,6 +4912,7 @@ export declare const internal: {
             _id: Id<"crons">;
             accountId: Id<"accounts">;
             agentId: Id<"agents">;
+            context?: "new" | "inherited";
             conversationKey?: string;
             createdAt: number;
             createdBy?: Id<"users">;
@@ -5054,6 +5059,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           agentId: Id<"agents">;
+          context?: "new" | "inherited";
           conversationKey?: string;
           createdAt: string;
           cronId: Id<"crons">;

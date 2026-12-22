@@ -1538,6 +1538,71 @@ describe("context prepare", () => {
     }
   });
 
+  it("starts an inherited conversation from the chat, and again when it resumes", async (): Promise<void> => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const { createStoredEventFromModelMessage } =
+      await import("../src/harness/session.ts");
+    const originalQuery = runtime.query.bind(runtime);
+    const originalMutate = runtime.mutate.bind(runtime);
+    const chat = [
+      { ...userRows(1)[0]!, cursor: "2026-01-01T00:00:00.000Z#chat#0000" },
+      { ...userRows(1)[0]!, cursor: "9999-01-01T00:00:00.000Z#late#0000" },
+    ];
+    let own: StoredConversationEventPage["page"] = [];
+    runtime.query = (async (
+      name: string,
+      args: ConversationReadArgs & { conversationKey: string },
+    ) =>
+      name === "listConversationEvents"
+        ? backwardPage(args.conversationKey === "chat" ? chat : own, args)
+        : null) as typeof runtime.query;
+    runtime.mutate = (async (
+      name: string,
+      args: { events: StoredConversationEventPage["page"] },
+    ) => {
+      if (name === "appendConversationEvent") own = [...own, ...args.events];
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const { Session } = await import("../src/harness/session.ts");
+      const session = new Session({
+        eventId: "event",
+        conversationKey: "job",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: { skills: { enabled: false } },
+        hasHistory: false,
+        historyFrom: "chat",
+      });
+      const first = await session.createTurnContext(
+        [],
+        [{ role: "user", content: "the job" }],
+      );
+      const resumed = await (
+        await newSession({ skills: { enabled: false } }, "job")
+      ).createTurnContext();
+
+      for (const turn of [first, resumed]) {
+        expect(turn.messages.map((message) => message.content)).toEqual([
+          "message 0",
+          "the job",
+        ]);
+      }
+      expect(own).toHaveLength(1);
+      // A message that names a conversation itself never sets the pointer.
+      expect(
+        createStoredEventFromModelMessage(
+          { role: "user", content: "hi", historyFrom: "chat" } as ModelMessage,
+          "event",
+        ),
+      ).not.toHaveProperty("historyFrom");
+    } finally {
+      runtime.query = originalQuery;
+      runtime.mutate = originalMutate;
+    }
+  });
+
   it("asks for history from the latest compaction summary on", async () => {
     const history = await stubHistory([
       {

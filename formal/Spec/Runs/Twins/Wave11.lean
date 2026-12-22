@@ -77,6 +77,7 @@ def cronFromConvex (call : Json) : Prog Json :=
     whenTruthy d "description" "description" ++
     [("agentId", field d "agentId"), ("events", field d "events")] ++
     whenTruthy d "conversationKey" "conversationKey" ++
+    whenTruthy d "context" "context" ++
     [("scheduleExpression", field d "scheduleExpression")] ++
     whenTruthy d "timezone" "timezone" ++
     [("status", field d "status"), ("createdAt", iso d "createdAt"),

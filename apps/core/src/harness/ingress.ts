@@ -21,6 +21,7 @@ import {
   CRON_CONVERSATION_PREFIX,
   parseAccountAgentScopedKey,
   publicConversationKeyFromScoped,
+  scopedDirectConversationKey,
   SLACK_INTEGRATION_PREFIX,
   TELEGRAM_INTEGRATION_PREFIX,
 } from "../shared/runtime-keys.ts";
@@ -371,6 +372,41 @@ export function getConversationDispatchTarget(options: {
   conversationKey: string;
 }): Promise<ConversationDispatchTarget | null> {
   return runtime.query("getConversationTarget", options);
+}
+
+/** The scoped key a public one names: a channel conversation first, else an API one with rows. */
+export async function getStoredConversationKey(options: {
+  accountId: string;
+  agentId: string;
+  publicConversationKey: string;
+}): Promise<string> {
+  const { accountId, agentId, publicConversationKey } = options;
+  const channelKey = accountAgentScopedKey(
+    accountId,
+    agentId,
+    publicConversationKey,
+  );
+  const target = await getConversationDispatchTarget({
+    accountId: accountId,
+    agentId: agentId,
+    conversationKey: channelKey,
+  });
+  if (target) return channelKey;
+  const directKey = scopedDirectConversationKey(
+    accountId,
+    agentId,
+    publicConversationKey,
+  );
+  const { page } = await runtime.query("listConversationEvents", {
+    conversationKey: directKey,
+    fromSystemPrefix: "",
+    stopAtRole: "user",
+  });
+  if (page.length === 0) {
+    throw new Error(`Conversation not found: ${publicConversationKey}`);
+  }
+
+  return directKey;
 }
 
 export async function getIngressStatus(options: {

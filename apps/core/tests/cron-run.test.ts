@@ -318,6 +318,75 @@ describe("handleScheduledCron", () => {
     expect(delivery.statusUrl).toBe(`/v1/runs/${String(candidate?.runId)}`);
   });
 
+  it("runs an inherited job apart from the chat it copies", async (): Promise<void> => {
+    runtime.query = async function (
+      name: string,
+      args: { conversationKey: string },
+    ) {
+      return name === "getConversationTarget" &&
+        args.conversationKey.endsWith("slack:T1:C1")
+        ? CHANNEL_TARGET
+        : null;
+    } as never;
+    conversationKey = "slack:T1:C1";
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      context: "inherited",
+    });
+
+    for (let run = 0; run < 2; run += 1) {
+      await expect(invokeCron()).rejects.toThrow(
+        "Cron conversation is already processing another turn",
+      );
+    }
+
+    const keys = admitted.map(
+      (candidate): unknown => candidate.conversationKey,
+    );
+    expect(keys[0]).toMatch(/^acct:acct_1:agent:agent_1:api:cron:cron_1-/);
+    expect(new Set(keys).size).toBe(2);
+    expect(admitted[0]?.delivery).toMatchObject({ kind: "async" });
+    expect(JSON.stringify(admitted[0]?.events)).toContain(
+      "copy of conversation slack:T1:C1",
+    );
+  });
+
+  it.each([
+    ["the chat does not exist", {}, "Conversation not found: slack:T1:C1"],
+    [
+      "the agent runs on a harness",
+      {
+        harness: {
+          type: "codex" as const,
+          permissionMode: "allow-all" as const,
+        },
+      },
+      "does not work on a harness agent",
+    ],
+  ])(
+    "fails an inherited run when %s",
+    async (_when, config, message): Promise<void> => {
+      conversationKey = "slack:T1:C1";
+      const query = runtime.query.bind(runtime);
+      runtime.query = async function (name: string, args: unknown) {
+        return name === "listConversationEvents"
+          ? { page: [], isDone: true, continueCursor: null }
+          : query(name as never, args as never);
+      } as never;
+      getStorage().agents.getById = async (): Promise<AgentRecord> => ({
+        ...AGENT,
+        config: { ...AGENT.config, ...config },
+      });
+      getStorage().crons.getById = async (): Promise<CronRecord> => ({
+        ...cron(),
+        context: "inherited",
+      });
+
+      await expect(invokeCron()).rejects.toThrow(message);
+      expect(admitted).toHaveLength(0);
+    },
+  );
+
   it("keeps a cron with no live session on its own direct conversation", async () => {
     conversationKey = "nightly-maintenance";
 

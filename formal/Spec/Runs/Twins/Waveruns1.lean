@@ -972,6 +972,7 @@ private def directSession (call : Json) : Prog Json := do
      ("trigger", if truthy (field event "cronRun") then .str "cron" else Twin.undefinedJson),
      ("schedule", field event "schedule"),
      ("principal", principal)] ++
+    (if truthy (field event "historyFrom") then [("historyFrom", field event "historyFrom")] else []) ++
     (if truthy (field event "startedByUnknown") ||
         (!truthy (field event "principalChain") && !truthy (field event "cronRun"))
       then [("startedByUnknown", .bool true)] else []) ++
@@ -1038,13 +1039,22 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   let agentId := field job "agentId"
   let uuid ← Prog.effect "crypto.randomUUID"
   let publicEventId := Json.str (text (field job "cronId") ++ "-" ++ text uuid)
-  let publicKey := if truthy (field job "conversationKey") || field job "conversationKey" == .str "" then
-    field job "conversationKey" else .str ("cron:" ++ text (field job "cronId"))
   let _ ← Prog.effect "getStorage"
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then
     return ← Prog.throwError "Error" ("Agent not found: " ++ text agentId)
-  let config ← if truthy (field job "conversationKey") then
+  let jobKey := field job "conversationKey"
+  let inherits := field job "context" == .str "inherited"
+  if inherits && truthy (field (field agent "config") "harness") then
+    return ← Prog.throwError "Error" "context \"inherited\" does not work on a harness agent"
+  let historyFrom ← if inherits then
+      Prog.effect "getStoredConversationKey" [obj [("accountId", account), ("agentId", agentId),
+        ("publicConversationKey", if undef jobKey then .str "" else jobKey)]]
+    else pure Twin.undefinedJson
+  let ownKey := if truthy historyFrom then Twin.undefinedJson else jobKey
+  let publicKey := if truthy ownKey || ownKey == .str "" then ownKey
+    else .str ("cron:" ++ if truthy historyFrom then text publicEventId else text (field job "cronId"))
+  let config ← if truthy ownKey then
       Prog.effect "toRuntimeAgentConfig" [field agent "config"]
     else Prog.effect "conversationAgentConfig" [field agent "config", publicKey]
   let resolved ← Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
@@ -1083,6 +1093,7 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   return spread (obj [("accountId", account), ("agentId", agentId), ("runId", runId), ("eventId", eventId),
     ("publicEventId", publicEventId), ("publicConversationKey", publicKey), ("events", events),
     ("requestedMode", .str "reject"), ("idempotencyKey", publicEventId),
+    ("historyFrom", if truthy historyFrom then historyFrom else Twin.undefinedJson),
     ("schedule", obj ([("name", field job "name"), ("expression", field job "scheduleExpression")] ++
       (if truthy (field job "managedBy") then [("managedBy", field job "managedBy")] else []) ++
       if truthy (field job "timezone") then [("timezone", field job "timezone")] else []))])
