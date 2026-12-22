@@ -55,11 +55,15 @@ export async function workspaceCheckpoints(
       )
     ).changes
       .filter((entry): boolean => entry.kind !== "dir")
-      .map((entry): string => `${entry.change} ${entry.path}`);
+      .map(
+        (entry): string =>
+          `${entry.change} ${entry.from ? `${entry.from} > ` : ""}${entry.path}`,
+      );
 
   await upload("notes/kept.txt", KEPT);
   await upload("notes/edit.txt", BEFORE);
   await upload("notes/drop.txt", DROPPED);
+  await upload("notes/move.txt", KEPT);
   const created = await context.measure("create a checkpoint", () =>
     account.createWorkspaceCheckpoint(workspaceId, "before-change"),
   );
@@ -79,6 +83,11 @@ export async function workspaceCheckpoints(
     const mount = mountDisk(context.byeol, disk, mountPath);
     await upload("notes/new.txt", "added through the api\n");
     await account.deleteWorkspaceFile(workspaceId, "notes/drop.txt");
+    await account.renameWorkspaceFile(
+      workspaceId,
+      "notes/move.txt",
+      "moved/here.txt",
+    );
     writeFileSync(join(mountPath, "notes/edit.txt"), AFTER);
     writeFileSync(join(mountPath, "from-mount.txt"), "added on the mount\n");
     const sharedMs = await seenIn(
@@ -88,12 +97,13 @@ export async function workspaceCheckpoints(
       changeLines("before-change"),
     );
     assertStep(
-      `changes since the checkpoint list API and mount writes as added, changed and removed (mount write shared in ${sharedMs} ms)`,
+      `changes since the checkpoint list API and mount writes as added, changed, removed and renamed (mount write shared in ${sharedMs} ms)`,
       mount.ok &&
         sharedMs >= 0 &&
         changes.join("|") ===
           [
             "added from-mount.txt",
+            "renamed notes/move.txt > moved/here.txt",
             "removed notes/drop.txt",
             "changed notes/edit.txt",
             "added notes/new.txt",
@@ -178,7 +188,7 @@ export async function workspaceCheckpoints(
     const left = await account.listWorkspaceCheckpoints(workspaceId);
     assertStep(
       "two checkpoints compare through the API, and a deleted checkpoint is gone",
-      undone.length === 4 && deleted && !again && left.checkpoints.length === 0,
+      undone.length === 5 && deleted && !again && left.checkpoints.length === 0,
       JSON.stringify({ undone: undone, left: left }),
     );
   } finally {

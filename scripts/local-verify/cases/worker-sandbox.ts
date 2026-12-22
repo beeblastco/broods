@@ -29,6 +29,7 @@ import {
 } from "./workspace-sharing.ts";
 
 const SEEDED = "seeded by a just-bash command\n";
+const EDGE_CALLS = 400;
 const FROM_MOUNT = "written on a byeol mount\n";
 
 // CLOUDFLARE_WORKER_URL on core: a deployed Worker, or `wrangler dev` in apps/cloudflare-worker
@@ -74,6 +75,7 @@ export async function workerSandbox(context: VerifyContext): Promise<void> {
   );
 
   await appendsThroughCore(context);
+  await fileCallsPassTheEdgeLimits(context);
   if (!process.env.CLOUDFLARE_WORKER_URL) {
     console.log(
       "  skip a V8 Worker's workspace (set CLOUDFLARE_WORKER_URL and CLOUDFLARE_WORKER_API_KEY)",
@@ -93,6 +95,66 @@ export async function workerSandbox(context: VerifyContext): Promise<void> {
     path: "/workspace/marker",
     sandboxId: sandbox.sandboxId,
   });
+}
+
+// A cluster's edge allows an address 20 calls a second in a burst of 200, and every Worker comes
+// from the same few: one command reading a folder of files must still get all of them.
+async function fileCallsPassTheEdgeLimits(
+  context: VerifyContext,
+): Promise<void> {
+  const id = `verify-limits-${context.runId}`;
+  const admin = new ByeolDisk(
+    { url: context.byeol.url, bearer: context.byeol.adminSecret },
+    id,
+  );
+  await admin.create();
+  const edge = await context.startLimitedEdge();
+  try {
+    await admin.write("a.txt", "a\n");
+    const { accountId } = await context.account.getAccount();
+    const now = Math.floor(Date.now() / 1000);
+    const files = new ByeolDisk(
+      {
+        url: `${edge.url}/v1/byeol`,
+        bearer: mintByeolToken(context.byeol.tokenSecret, {
+          disk: id,
+          iat: now,
+          exp: now + 60,
+          write: true,
+          aud: "files",
+          account: accountId,
+        }),
+      },
+      id,
+    );
+    const statuses = await Promise.all(
+      Array.from({ length: EDGE_CALLS }, () =>
+        fetch(`${edge.url}/v1/account`, {
+          headers: { Authorization: `Bearer ${context.accountSecret}` },
+        }).then((response) => response.status),
+      ),
+    );
+    const reads = await Promise.all(
+      Array.from({ length: EDGE_CALLS }, () =>
+        files.read("a.txt").then(
+          (bytes): string => new TextDecoder().decode(bytes ?? undefined),
+          (error: unknown): string => String(error),
+        ),
+      ),
+    );
+    const failed = reads.filter((read) => read !== "a\n");
+    assertStep(
+      `${EDGE_CALLS} file calls at once pass an edge that refuses as many calls to another route`,
+      statuses.includes(429) && failed.length === 0,
+      JSON.stringify({
+        limited: statuses.filter((status) => status === 429).length,
+        failed: failed.slice(0, 3),
+      }),
+    );
+  } finally {
+    edge.stop();
+    await admin.destroy({ purge: true });
+  }
 }
 
 // The conversation files route runs its shell in the worker sandbox, so it drives just-bash on

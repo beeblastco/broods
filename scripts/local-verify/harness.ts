@@ -7,6 +7,7 @@ import { runMachineDaemon } from "../../packages/broods/src/cli/machine.ts";
 import type { BroodsClient } from "../../packages/broods/src/client.ts";
 import type { AsyncStatus } from "../../packages/broods/src/types.ts";
 import type { internal } from "../../packages/convex/_generated/api.js";
+import type { LimitedEdge } from "./limited-edge.ts";
 import {
   SELF_HOST_ADMIN,
   SELF_HOST_ISSUER,
@@ -116,6 +117,8 @@ export interface VerifyContext {
   runId: string;
   // Valid only on requests that skip the edge.
   serviceSecret: string;
+  /** The edge with the per-address limits a cluster has; the case stops it. */
+  startLimitedEdge: () => Promise<LimitedEdge>;
   stageTicketSecret: string;
 }
 

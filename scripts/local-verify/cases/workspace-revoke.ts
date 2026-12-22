@@ -84,8 +84,11 @@ export async function workspaceFull(context: VerifyContext): Promise<void> {
   const admin = new ByeolDisk(
     { url: context.byeol.url, bearer: context.byeol.adminSecret },
     `verify-full-${context.runId}`,
+    undefined,
+    undefined,
+    async () => ({ bytes: 64 * 1024 }),
   );
-  await admin.create(undefined, { bytes: 64 * 1024 });
+  await admin.create();
   try {
     await admin.write("small.txt", "fits\n");
     const refused = await admin

@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Doc } from "../packages/convex/_generated/dataModel.ts";
 
+import type { Upstream } from "../apps/edge/src/routes.ts";
 import { renderFileConfig } from "../apps/edge/src/traefik.ts";
 import { createAccountSecret } from "../packages/convex/model/accountSecrets.ts";
 import {
@@ -37,6 +38,7 @@ import {
 } from "./local-verify/crash-recovery.ts";
 import { runPerf } from "./local-verify/perf.ts";
 import { ensureBucket } from "./local-verify/s3.ts";
+import { startLimitedEdge } from "./local-verify/limited-edge.ts";
 import { modelTimeReport } from "./local-verify/model-time.ts";
 import {
   LOCAL_GITHUB_APP,
@@ -748,19 +750,9 @@ function ensureTraefikContainer(state: InstanceState): void {
   const logDir = join(dir, "logs");
   mkdirSync(edgeDir, { recursive: true });
   mkdirSync(logDir, { recursive: true });
-  const upstream = (port: number): string =>
-    `http://host.docker.internal:${port}`;
   writeFileSync(
     join(edgeDir, "routes.yaml"),
-    Bun.YAML.stringify(
-      renderFileConfig({
-        config: upstream(ports(state).convexSite),
-        core: upstream(ports(state).core),
-        gateway: upstream(ports(state).gateway),
-      }),
-      null,
-      2,
-    ),
+    Bun.YAML.stringify(renderFileConfig(edgeUpstreams(state)), null, 2),
   );
 
   const name = traefikContainerName(state.instanceId);
@@ -795,6 +787,17 @@ function ensureTraefikContainer(state: InstanceState): void {
     "--accesslog.filepath=/logs/traefik-access.log",
     "--log.filepath=/logs/traefik.log",
   ]);
+}
+
+function edgeUpstreams(state: InstanceState): Record<Upstream, string> {
+  const upstream = (port: number): string =>
+    `http://host.docker.internal:${port}`;
+
+  return {
+    config: upstream(ports(state).convexSite),
+    core: upstream(ports(state).core),
+    gateway: upstream(ports(state).gateway),
+  };
 }
 
 function generateConvexAdminKey(state: InstanceState): string {
@@ -1269,6 +1272,8 @@ function verifyContext(
     },
     s3: minioStore(state),
     serviceSecret: state.secrets.serviceAuth,
+    startLimitedEdge: () =>
+      startLimitedEdge(TRAEFIK_IMAGE, edgeUpstreams(state)),
     stageTicketSecret: state.secrets.stageTicket,
   };
 }
