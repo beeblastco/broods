@@ -24,6 +24,7 @@ import {
   connectMachine,
   pollUntil,
   runToTerminal,
+  sandboxByeolEnv,
   unmountWorkspace,
   type VerifyContext,
 } from "../harness.ts";
@@ -558,7 +559,7 @@ export function hostSessions(
         const child = spawn("bash", ["-c", script], {
           env: {
             ...process.env,
-            PATH: `${dirname(byeol.bin)}:${process.env.PATH}`,
+            ...sandboxByeolEnv(byeol.bin),
             ...extraEnv,
             ...env,
           },

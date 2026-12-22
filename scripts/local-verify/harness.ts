@@ -54,6 +54,17 @@ export interface MachineConnection {
   stop: () => Promise<void>;
 }
 
+/** The `byeol` a stand-in for a sandbox runs: its `--all` stays under the root it names. */
+export function sandboxByeolEnv(byeolBin: string): {
+  BYEOL_REAL: string;
+  PATH: string;
+} {
+  return {
+    BYEOL_REAL: byeolBin,
+    PATH: `${join(import.meta.dir, "bin")}:${process.env.PATH}`,
+  };
+}
+
 export type VerifyCase = (context: VerifyContext) => Promise<void>;
 
 /** What a Convex function reference returns, read off the generated API. */

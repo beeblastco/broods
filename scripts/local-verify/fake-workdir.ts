@@ -3,9 +3,9 @@
 
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
-import { unmountWorkspace } from "./harness.ts";
+import { sandboxByeolEnv, unmountWorkspace } from "./harness.ts";
 
 export interface FakeWorkdir {
   /** Each sandbox by id. A deleted one stays. */
@@ -41,7 +41,7 @@ export function startFakeWorkdir(
         if (sandbox.state !== "running") return refusal(409, "not_running");
         if (verb === "snapshot") return Response.json({ id: `snap-${id}` });
         const body = (await request.json()) as ExecBody;
-        const result = await exec(sandbox.dir, dirname(byeolBin), body);
+        const result = await exec(sandbox.dir, byeolBin, body);
         fake.ran.push({ cmd: body.cmd, ...result });
 
         return Response.json(result);
@@ -84,12 +84,12 @@ function create(fake: Omit<FakeWorkdir, "stop">): {
 
 async function exec(
   dir: string,
-  bin: string,
+  byeolBin: string,
   { cmd, env }: ExecBody,
 ): Promise<{ exit_code: number; stdout: string; stderr: string }> {
   const child = Bun.spawn(["bash", "-c", cmd], {
     cwd: dir,
-    env: { ...env, HOME: dir, PATH: `${bin}:/usr/local/bin:/usr/bin:/bin` },
+    env: { ...env, HOME: dir, ...sandboxByeolEnv(byeolBin) },
     stdout: "pipe",
     stderr: "pipe",
   });
