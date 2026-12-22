@@ -397,7 +397,7 @@ test("a revoke Byeol does not answer is handed to Convex, which tries it again",
   globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
     if (!String(url).startsWith("https://convex.test"))
       return await answer(String(url), init);
-    const { path, args } = JSON.parse(String(init?.body));
+    const { path, args } = JSON.parse(init?.body as string);
     mutations.push([path, args[0]]);
 
     return Response.json({ status: "success", value: null });

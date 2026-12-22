@@ -1,4 +1,10 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
+import {
+  ByeolDisk,
+  byeolDiskId,
+  type ByeolPlainStore,
+} from "../../../packages/convex/model/byeol.ts";
+import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import { assertStep, pollUntil, type VerifyContext } from "../harness.ts";
 import { ensureBucket, listKeys, s3Request } from "../s3.ts";
 
@@ -72,6 +78,8 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
       JSON.stringify({ files: files, status: relisted.status }),
     );
 
+    await nestedFolders(context, keys.workspaceId, bucket);
+
     // A control character cannot be an object key: the file stays on the disk alone.
     await account.uploadWorkspaceFile(keys.workspaceId, {
       path: "notes/bad\u0001name.txt",
@@ -144,5 +152,65 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
     "deleting the workspace leaves its files in the bucket",
     left.includes("agents/from-bucket.txt"),
     JSON.stringify(left),
+  );
+}
+
+// Isolation "agent" with a user's conversation: the user's disk lies inside the agent's prefix.
+async function nestedFolders(
+  context: VerifyContext,
+  workspaceId: string,
+  bucket: string,
+): Promise<void> {
+  const { accountId } = await context.account.getAccount();
+  const base = await workspaceNamespace(accountId, workspaceId);
+  const agentFolder = `agent/fs-${"a".repeat(40)}`;
+  const userFolder = `${agentFolder}/users/fs-${"b".repeat(40)}`;
+  const attach = async (folder: string): Promise<ByeolDisk> => {
+    const store: ByeolPlainStore = {
+      bucket: bucket,
+      prefix: `agents/${folder}/`,
+      endpoint: context.s3.endpoint,
+      credentials: {
+        accessKeyId: context.s3.accessKeyId,
+        secretAccessKey: context.s3.secretAccessKey,
+      },
+    };
+    const disk = new ByeolDisk(
+      { url: context.byeol.url, bearer: context.byeol.adminSecret },
+      await byeolDiskId(`${base}/${folder}`),
+    );
+    await disk.attachPlain(store, true, `${folder}/`);
+
+    return disk;
+  };
+  const agent = await attach(agentFolder);
+  const user = await attach(userFolder);
+  await user.write("private.txt", "the user's");
+  const key = `agents/${userFolder}/private.txt`;
+  await pollUntil(
+    { initialIntervalMs: 500, maxIntervalMs: 2_000, timeoutMs: 60_000 },
+    async () => (await listKeys(context.s3, bucket, key)).includes(key) || null,
+  );
+  await agent.relist();
+  const seen = (await agent.list()).map((file) => file.path);
+  const written = await agent
+    .write(`users/fs-${"b".repeat(40)}/private.txt`, "the agent's")
+    .then(
+      (): string => "written",
+      (error: unknown): string => String(error),
+    );
+  assertStep(
+    "an agent's own-bucket disk neither lists nor writes the files of a user's folder inside it",
+    !seen.some((path) => path.endsWith("private.txt")) &&
+      written.includes("Permission denied"),
+    JSON.stringify({ seen: seen, written: written }),
+  );
+  await user.destroy({ purge: true });
+  await agent.relist();
+  const back = (await agent.list()).map((file) => file.path);
+  assertStep(
+    "a purge of the user's disk gives its folder back to the agent's",
+    back.some((path) => path.endsWith("private.txt")),
+    JSON.stringify(back),
   );
 }
