@@ -341,7 +341,7 @@ def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
   let stderr := text (field result "stderr")
   let notice := field result "notice"
   let told := if truthy notice
-    then s!"Before this command, writes to this workspace were lost: {text (field notice "text")}\n" else ""
+    then s!"About this workspace, from before this command: {text (field notice "text")}\n" else ""
   let output := told ++ stdout ++ stderr
   let separator := if output == "" || isSuffix output "\n" then "" else "\n"
   if truthy (field result "timedOut") then
@@ -353,7 +353,7 @@ def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
   if !ok then
     let trimmed := jsTrim (stderr ++ stdout)
     let error := if trimmed != "" then trimmed else "sandbox command failed"
-    if isFatalSandboxSetupError error then jsThrow error
+    if isFatalSandboxSetupError error then jsThrow (told ++ error)
   let status := if exitCode == Json.null then "command failed" else s!"exit code {text exitCode}"
   let full := if contains (String.ofList (output.toList.map asciiLower)) "disk quota exceeded"
     then "; the workspace is full, delete files to write more" else ""

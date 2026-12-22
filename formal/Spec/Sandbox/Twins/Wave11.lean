@@ -278,70 +278,22 @@ private def reconnect (cfg externalId : Json) (dir : String) : Prog Json := do
   idleAfterJobs cfg sandbox dir
   return sandbox
 
-private def specsUpsert (cfg request sandbox ns id : Json) : Prog Unit := do
-  let specs ← Prog.effect "daytonaSpecs" [sandbox]
-  Prog.spawn "queueMirrorUpsert"
-    [Tools.mirrorUpsert (field cfg "controlPlane") daytona ns id (field request "metadata")
-      (some [("specs", specs)])]
-
-/-- `#acquire`: reconnects to the stored sandbox, or creates one and settles the claim race. -/
-private def acquire (cfg request : Json) : Prog Json := do
-  let client ← Prog.effect "daytonaClient" [cfg]
-  if !(← persistent cfg request) then
-    let options ← Prog.effect "daytonaCreateOptions" [cfg, request, toJson false]
-    return ← create client options
-  let ns ← Prog.effect "sandboxReservationKey" [request]
-  let externalId ← Prog.effect "getSandboxExternalId" [daytona, ns]
-  let account := accountOf cfg
-  let reused : Option Json ←
-    if truthy externalId then
-      catching
-        (do
-          let sandbox ← reconnect cfg externalId (← jobsDir cfg (str ns))
-          ignoring "saveSandboxInstance" [daytona, ns, externalId, account]
-          specsUpsert cfg request sandbox ns externalId
-          pure (some sandbox))
-        fun error => do
-          let gone ← Prog.effect "isSandboxGoneError" [error]
-          if !truthy gone then return ← Prog.fail error
-          let _ ← Prog.effect "revokeSandboxTokens" [orElse (field request "namespace") ns, externalId]
-          ignoring "deleteSandboxInstance" [daytona, ns, account, externalId]
-          pure none
-    else pure none
-  if let some sandbox := reused then return sandbox
-  let options ← Prog.effect "daytonaCreateOptions" [cfg, request, toJson true]
-  let sandbox ← create client options
-  let id := field sandbox "id"
-  let claimed ← catching
-    (do
-      let won ← Prog.effect "claimSandboxInstance" [daytona, ns, id, account]
-      if truthy won then specsUpsert cfg request sandbox ns id
-      pure (truthy won))
-    fun error => do
-      let _ ← Prog.all [("sandbox.delete", []),
-        ("deleteSandboxInstance", [daytona, ns, account, id])]
-      Prog.fail error
-  if claimed then return sandbox
-  let winner ← Prog.effect "getSandboxExternalId" [daytona, ns]
-  ignoring "sandbox.delete" []
-  if !truthy winner then
-    return ← fail "failed to reserve daytona sandbox (lost create race)"
-  reconnect cfg winner (← jobsDir cfg (str ns))
-
-/-- `#reserved`: the reservation's sandbox, reconnected, and its jobs directory. -/
-private def reserved (cfg request : Json) : Prog (Json × String) := do
+/-- `#reserved`: the reservation's sandbox, reconnected, its jobs directory and where its workspace is. -/
+private def reserved (cfg request : Json) : Prog (Json × String × Json) := do
   let key ← Prog.effect "sandboxReservationKey" [request]
   if !truthy key then
     return ← Prog.fail (← Prog.effect "new ClientError"
       [jsStr "a persistent sandbox reservation key is required"])
-  let externalId ← Prog.effect "getSandboxExternalId" [daytona, key]
-  if !truthy externalId then
+  let row ← Prog.effect "getSandboxReservationRecord" [daytona, key]
+  if !truthy row then
     return ← Prog.fail (← Prog.effect "new ClientError"
       [jsStr "no reserved daytona sandbox for this reservation", jsStr "not_found"])
-  let dir ← jobsDir cfg (str key)
+  let mountRoot := field row "mountRoot"
+  let dir ← if undef mountRoot then jobsDir cfg (str key)
+    else pure s!"{str mountRoot}/.fp-jobs/{str key}"
   let _ ← Prog.effect "daytonaClient" [cfg]
-  let sandbox ← reconnect cfg externalId dir
-  return (sandbox, dir)
+  let sandbox ← reconnect cfg (field row "externalId") dir
+  return (sandbox, dir, mountRoot)
 
 /-- `stopJob`'s status, after which a job no longer running hands the sandbox back to the idle stop. -/
 private def settledStatus (cfg sandbox request : Json) (dir : String) (stdout : Json) : Prog Json := do
@@ -352,7 +304,7 @@ private def settledStatus (cfg sandbox request : Json) (dir : String) (stdout : 
 private def jobStatus (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let (_, dir) ← reserved cfg request
+  let (_, dir, _) ← reserved cfg request
   let script ← Prog.effect "statusScript" [jsStr dir, field request "jobId"]
   let stdout ← shell script
   Prog.effect "parseJobStatus" [field request "jobId", stdout]
@@ -366,7 +318,7 @@ private def jobLogs (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
   let bytes := orElse (field request "outputLimitBytes") (toJson (65536 : Nat))
-  let (_, dir) ← reserved cfg request
+  let (_, dir, _) ← reserved cfg request
   let script ← Prog.effect "logsScript" [jsStr dir, field request "jobId", bytes]
   let stdout ← shell script
   let logs ← Prog.effect "truncateText" [stdout, bytes]
@@ -377,7 +329,7 @@ private def jobLogs (call : Json) : Prog Json := do
 private def stopJob (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let (sandbox, dir) ← reserved cfg request
+  let (sandbox, dir, _) ← reserved cfg request
   let stop ← Prog.effect "stopScript" [jsStr dir, field request "jobId"]
   let _ ← shell stop
   let script ← Prog.effect "statusScript" [jsStr dir, field request "jobId"]
@@ -392,10 +344,9 @@ private def release (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let key ← Prog.effect "sandboxReservationKey" [request]
   if !truthy key then return nothing
-  let expected := field request "expectedExternalId"
-  let externalId ← if nullish expected then Prog.effect "getSandboxExternalId" [daytona, key]
-    else pure expected
-  if !truthy externalId then return nothing
+  let target ← Prog.effect "releaseTarget" [daytona, key, request]
+  if !truthy target then return nothing
+  let externalId := field target "externalId"
   let options := field cfg "options"
   let removedApiUrl := truthy options && (options.getObjVal? "apiUrl").isOk
   -- A v2 id on such a config is a Daytona Cloud sandbox of another config; the sweep tries the next.
@@ -408,11 +359,16 @@ private def release (call : Json) : Prog Json := do
         let client ← Prog.effect "daytonaClient" [cfg]
         let sandbox ← Prog.effect "client.get" [externalId]
         let _ := client
-        let sessions ← if field sandbox "state" == jsStr "started" then
-            Prog.effect "daytonaSessions" [sandbox, ← Wavesandbox4a.workspaceRoot cfg]
-          else pure nothing
-        let _ ← Wavesandbox4a.runsLast "deleteSaved"
-          [request, daytona, externalId, accountOf cfg, sessions] do
+        let _ ← Wavesandbox4a.deletesSaved
+          [Wavesandbox4a.withMountRoot request (field target "mountRoot"), daytona, externalId,
+            accountOf cfg] sandbox
+          (do
+            let now ← Prog.effect "client.get" [externalId]
+            if field now "state" == jsStr "started" then
+              let _ ← Prog.effect "daytonaSessions"
+                [now, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
+            return now)
+          fun _ => do
             let _ ← Prog.effect "client.delete" [externalId])
       fun error => do
         let gone ← Prog.effect "isSandboxGoneError" [error]
@@ -426,8 +382,9 @@ private def release (call : Json) : Prog Json := do
 private def snapshotTimeoutSeconds : Nat := 300
 
 /-- `snapshot`'s capture: every mount is saved and cleared from the disk, then the image is taken. -/
-private def capture (cfg sandbox name : Json) : Prog Unit := do
-  let sessions ← Prog.effect "daytonaSessions" [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg)]
+private def capture (cfg sandbox mountRoot name : Json) : Prog Unit := do
+  let sessions ← Prog.effect "daytonaSessions"
+    [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg), mountRoot]
   let _ ← Prog.effect "clearSessions" [sessions]
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
   let _ ← Prog.effect "daytonaClient" [cfg]
@@ -454,25 +411,20 @@ private def snapshot (call : Json) : Prog Json := do
   let cfg := config call
   let uuid ← Prog.effect "randomUUID"
   let name := jsStr ("broods-" ++ str uuid)
-  let (sandbox, _) ← reserved cfg (Twin.callArg call 0)
-  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field sandbox "id"] (capture cfg sandbox name)
+  let (sandbox, _, mountRoot) ← reserved cfg (Twin.callArg call 0)
+  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field sandbox "id"] (capture cfg sandbox mountRoot name)
   return Json.mkObj [("snapshotId", name)]
-
-/-- `#workspaceRoot` of the workdir executor. -/
-private def wdRoot (cfg : Json) : Prog String := do
-  let options := orElse (field cfg "options") (Json.mkObj [])
-  let configured ← Prog.effect "configString" [field options "workspaceRoot"]
-  return str (← Prog.effect "stripTrailingSlashes" [orElse configured (jsStr "/mnt/workspaces")])
 
 /-- `#jobContext`. -/
 private def wdJobContext (call request : Json) : Prog (Json × String) := do
   let key ← Prog.effect "sandboxReservationKey" [request]
   if !truthy key then
     return ← fail "job operations require a persistent sandbox reservation key"
-  let externalId ← Prog.effect "getSandboxExternalId" [jsStr "sandbox", key]
-  if !truthy externalId then return ← fail "no reserved workdir sandbox for this workspace"
-  let sandbox ← Wavesandbox8a.reconnect call externalId
-  return (sandbox, (← wdRoot (config call)) ++ "/.fp-jobs/" ++ str key)
+  let _ ← Prog.effect "sandboxReservationKey" [request]
+  let row ← Prog.effect "getSandboxReservationRecord" [jsStr "sandbox", key]
+  if !truthy row then return ← fail "no reserved workdir sandbox for this workspace"
+  let sandbox ← Wavesandbox8a.reconnect call (field row "externalId")
+  return (sandbox, (← Wavesandbox8a.rootOf call (field row "mountRoot")) ++ "/.fp-jobs/" ++ str key)
 
 /-- `#shell` of the workdir executor. -/
 private def wdShell (cmd : Json) : Prog Json := do

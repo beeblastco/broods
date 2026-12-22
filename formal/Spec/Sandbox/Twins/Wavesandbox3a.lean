@@ -223,26 +223,24 @@ private def resolveSandboxSpecs (call : Json) : Prog Json := do
 private def sandboxState (sandbox : Json) : Json :=
   field (Twin.field sandbox "data") "state"
 
-/-- `sandboxReservationKey` then `getSandboxExternalId`, as `#reservedId` does. -/
-private def reservedId (request : Json) : Prog (Option Json) := do
+/-- `#reservedRecord`. -/
+private def reserved (request : Json) : Prog (Option Json) := do
   let key ← Prog.effect "sandboxReservationKey" [request]
   if !truthy key then return none
-  let id ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
-  return if truthy id then some id else none
-
-/-- `#reserved`. -/
-private def reserved (request : Json) : Prog (Option Json) := do
-  let some id ← reservedId request | return none
-  return some (← Prog.effect "this.#client.sandboxes.get" [id])
+  let row ← Prog.effect "getSandboxReservationRecord" [toJson "sandbox", key]
+  return if truthy row then some row else none
 
 /-- `WorkdirSandboxExecutor.suspend`: a running sandbox's mounts ship what they hold first, and writes
 that could still be saved stop the pause. -/
 private def workdirSuspend (call : Json) : Prog Json := do
-  let some sandbox ← reserved (Twin.callArg call 0) | return undef
-  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field (Twin.field sandbox "data") "id"] do
+  let some row ← reserved (Twin.callArg call 0) | return undef
+  let mountRoot := field row "mountRoot"
+  let root := Wavesandbox4a.rootInCallback (Twin.field (Twin.self call) "#config")
+  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field row "externalId"] do
+    let sandbox ← Prog.effect "this.#client.sandboxes.get" [field row "externalId"]
     if (← Prog.effect "mapWorkdirState" [sandboxState sandbox]) == toJson "running" then
       let flushed ← Prog.effect "flushSessions" [← Prog.effect "workdirSessions"
-        [sandbox, toJson (Wavesandbox4a.rootInCallback (Twin.field (Twin.self call) "#config"))]]
+        [sandbox, toJson root, mountRoot]]
       let code := field flushed "exitCode"
       if code != toJson (0 : Nat) && code != toJson (3 : Nat) then
         let _ ← Prog.throwError (α := Json) "Error" (str (field flushed "output"))
@@ -251,7 +249,8 @@ private def workdirSuspend (call : Json) : Prog Json := do
 
 /-- `WorkdirSandboxExecutor.resume`. -/
 private def workdirResume (call : Json) : Prog Json := do
-  if let some sandbox ← reserved (Twin.callArg call 0) then
+  if let some row ← reserved (Twin.callArg call 0) then
+    let sandbox ← Prog.effect "this.#client.sandboxes.get" [field row "externalId"]
     let _ ← Prog.effect "resumeWithClock" [sandbox]
   return undef
 
@@ -265,7 +264,8 @@ private def workdirSnapshot (call : Json) : Prog Json := do
 
 /-- `WorkdirSandboxExecutor.getInstanceInfo`. -/
 private def workdirInstanceInfo (call : Json) : Prog Json := do
-  let some id ← reservedId (Twin.callArg call 0) | return Json.null
+  let some row ← reserved (Twin.callArg call 0) | return Json.null
+  let id := field row "externalId"
   Prog.catchFail
     (do
       let sandbox ← Prog.effect "this.#client.sandboxes.get" [id]
@@ -713,13 +713,16 @@ private def reservationRow (call : Json) : Json :=
 private def claimSandboxInstance (call : Json) : Prog Json := do
   if !truthy (Twin.callArg call 3) then return toJson false
   Prog.effect "runtime.mutate" [toJson "claimSandboxReservation",
-    if isUndef (Twin.callArg call 5) then reservationRow call
-    else (reservationRow call).setObjVal! "mountSub" (Twin.callArg call 5)]
+    ["mountRoot", "mountSub", "unsavedSince"].foldl (init := reservationRow call) fun row name =>
+      let value := field (Twin.callArg call 5) name
+      if isUndef value then row else row.setObjVal! name value]
 
 /-- `saveSandboxInstance`. -/
 private def saveSandboxInstance (call : Json) : Prog Json := do
   if !truthy (Twin.callArg call 3) then return undef
-  let _ ← Prog.effect "runtime.mutate" [toJson "saveSandboxReservation", reservationRow call]
+  let _ ← Prog.effect "runtime.mutate" [toJson "saveSandboxReservation",
+    if isUndef (Twin.callArg call 5) then reservationRow call
+    else (reservationRow call).setObjVal! "mountRoot" (Twin.callArg call 5)]
   return undef
 
 private def core : String := "apps/core/src/"

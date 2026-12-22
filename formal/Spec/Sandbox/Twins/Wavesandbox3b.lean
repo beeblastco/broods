@@ -500,10 +500,11 @@ private def runSandboxBackground (call : Json) : Prog Json := do
     let optional (name : String) : List (String × Json) :=
       let value := field options name
       if nullish value || value == toJson false then [] else [(name, value)]
-    Prog.effect "executor.runBackground" [Json.mkObj
+    let handle ← Prog.effect "executor.runBackground" [Json.mkObj
       ([("code", Twin.callArg call 2), ("namespace", Twin.callArg call 1),
         ("jobId", field options "jobId")] ++ optional "callback" ++ optional "metadata" ++
        [("workspaceRoot", root), ("timeoutSeconds", timeout), ("outputLimitBytes", output)])]
+    Prog.effect "withOwed" [Twin.callArg call 1, handle]
 
 /-- `startSandboxSweeper`. -/
 private def startSandboxSweeper (call : Json) : Prog Json := do

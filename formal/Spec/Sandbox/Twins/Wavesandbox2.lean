@@ -1307,9 +1307,9 @@ private def releaseOnProvider (call : Json) : Prog Json := do
   if !truthy target then return Json.null
   if !truthy (field target "externalId") then return Twin.undefinedJson
   let configs ← Prog.effect "releaseCandidates" [provider, Twin.callArg call 2, field target "instance"]
-  let given := field request "mountSub"
-  let mountSub := if undef given || given == Json.null then field target "mountSub" else given
-  let session := if truthy mountSub then [("mountSub", mountSub)] else []
+  let mounts := ["mountRoot", "mountSub"].filterMap fun name =>
+    let value := nullish (field request name) (field target name)
+    if undef value then none else some (name, value)
   for config in items configs do
     let failed ← Prog.catchFail (do
       let executor ← Prog.effect "providerExecutor" [config]
@@ -1318,20 +1318,22 @@ private def releaseOnProvider (call : Json) : Prog Json := do
         let value := field request name
         if undef value then none else some (name, value)
       let _ ← Prog.effect "executor.release" [obj (passed ++ [("accountId", Twin.callArg call 0),
-        ("namespace", namespace_), ("expectedExternalId", field target "externalId")] ++ session)]
+        ("namespace", namespace_), ("expectedExternalId", field target "externalId")] ++ mounts)]
       pure Json.null)
       (fun error => do
         -- Kept for unsaved writes: another credential would only drain the same mounts again.
         let since := field (field (field error "$error") "fields") "since"
         if (field (field error "$error") "$class") == toJson "WorkspaceUnsavedError" then
           return obj [("externalId", field target "externalId"), ("released", toJson false),
-            ("unsavedSince", since)]
+            ("mounts", obj (mounts ++ [("unsavedSince", since)]))]
         let _ ← Prog.effect "toErrorMessage" [error]
         pure (toJson false))
     if failed == Json.null then
-      return obj [("externalId", field target "externalId"), ("released", toJson true)]
+      return obj [("externalId", field target "externalId"), ("mounts", obj mounts),
+        ("released", toJson true)]
     if failed != toJson false then return failed
-  return obj ([("externalId", field target "externalId"), ("released", toJson false)] ++ session)
+  return obj [("externalId", field target "externalId"), ("mounts", obj mounts),
+    ("released", toJson false)]
 
 private def obscuraCommand (call : Json) : Prog Json := do
   let request := Twin.callArg call 1

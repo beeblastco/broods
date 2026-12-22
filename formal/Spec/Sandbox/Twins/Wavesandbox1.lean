@@ -1700,8 +1700,11 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
      toJson (["TERMINATED", "TERMINATING"].contains (text (Twin.arg a 0)))),
    plain (sandbox "microvm-executor" "microvmImageName") (fun a =>
      toJson (String.intercalate ":" (((text (Twin.arg a 0)).splitOn ":").take 7))),
-   plain (sandbox "microvm-executor" "microvmLocalNamespace") (fun a =>
-     toJson (((text (Twin.arg a 0)).splitOn "/").headD "")),
+   Twin.traced (sandbox "microvm-executor" "localNamespace") (fun c => do
+     let namespace_ := get (Twin.callArg c 0) "namespace"
+     let key ← if nullish namespace_ then Prog.effect "sandboxReservationKey" [Twin.callArg c 0]
+       else pure namespace_
+     return toJson (((text key).splitOn "/").headD "")),
    plain (sandbox "microvm-executor" "mapMicrovmState") (fun a =>
      toJson (match text (Twin.arg a 0) with
      | "RUNNING" | "PENDING" => "running"

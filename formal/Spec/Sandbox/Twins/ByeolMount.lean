@@ -105,15 +105,28 @@ def inWorkspace (call : Json) : Prog Json := do
   let quoted ← Prog.effect "shellQuote" [Twin.callArg call 1]
   return .str s!"exec byeol session exec {str path} -- bash -c {str quoted}"
 
-/-- `workspacePoint`: a command's own mount, else the workspace its sandbox is reserved for. -/
+/-- `workspacePoint`: the workspace a sandbox was made for, whatever its key looks like. -/
 def workspacePoint (call : Json) : Prog Json := do
-  let mount := Twin.callArg call 0
-  let dir := Twin.callArg call 1
-  if truthy mount then return field mount "path"
-  if !truthy dir then return undef
-  let base ← Prog.effect "posix.basename" [dir]
-  if !truthy (← Prog.effect "workspaceDiskBase" [base]) then return undef
-  Prog.effect "shellQuote" [dir]
+  let root := Twin.callArg call 0
+  let request := Twin.callArg call 1
+  if isUndef root then return undef
+  let ns := field request "namespace"
+  let key ← if isUndef ns || ns == .null then Prog.effect "sandboxReservationKey" [request] else pure ns
+  Prog.effect "shellQuote" [.str s!"{str root}/{str key}"]
+
+/-- `withOwed`: a result with what its workspace is still owed from a deleted sandbox. -/
+def withOwed (call : Json) : Prog Json := do
+  let workspace := Twin.callArg call 0
+  let result := Twin.callArg call 1
+  let owed := (items (field (Twin.moduleValue call "owed") "$map")).find? fun pair =>
+    same (Twin.arg pair 0) workspace
+  let lost := (owed.map (Twin.arg · 1)).getD undef
+  if !truthy workspace || !truthy lost then return result
+  let own := field result "notice"
+  let part (name : String) (fallback : Json) : Json := if truthy own then field own name else fallback
+  let text := (str lost ++ "\n" ++ str (part "text" (.str ""))).trimAscii.toString
+  return result.setObjVal! "notice" (Json.mkObj [("mount", part "mount" (.str "")),
+    ("id", part "id" (toJson (0 : Nat))), ("workspace", workspace), ("text", .str text)])
 
 /-- `sessionText`: each mount's error and its loss, one a line. -/
 def sessionText (call : Json) : Prog Json :=
@@ -121,12 +134,21 @@ def sessionText (call : Json) : Prog Json :=
     ([field mount "error", field (field mount "notice") "text"].filter truthy).map fun text =>
       s!"{str (field mount "mount")}: {str text}"))
 
-/-- `flushSessions`, `endSessions` and `clearSessions` differ in the command they send. -/
+/-- `MOUNTS_MAX`: what the deadline of a command for every mount allows for. -/
+def mountsMax : Nat := 4
+
+/-- `flushSessions` and `clearSessions` differ in the command they send. -/
 def flushSessions (call : Json) : Prog Json :=
   Prog.effect "sessionEnd" [Twin.callArg call 0, .str "flush"]
 
-def endSessions (call : Json) : Prog Json :=
-  Prog.effect "sessionEnd" [Twin.callArg call 0, .str "down --stop-users 10"]
+/-- `endSessions`: a MicroVM ends its mounts itself, as it runs one command at a time. -/
+def endSessions (call : Json) : Prog Json := do
+  let sessions := Twin.callArg call 0
+  if !truthy (field sessions "end") then
+    return ← Prog.effect "sessionEnd" [sessions, .str "down --stop-users 10"]
+  let ended ← Prog.effect "session" [field sessions "end", .str "", toJson mountsMax]
+  let text ← Prog.effect "sessionText" [field ended "mounts"]
+  return Json.mkObj [("exitCode", field ended "exitCode"), ("output", text)]
 
 /-- `clearSessions`: anything but a clean end stops the capture, a loss too. -/
 def clearSessions (call : Json) : Prog Json := do
@@ -135,12 +157,15 @@ def clearSessions (call : Json) : Prog Json := do
   Prog.fail (← Prog.effect "new ClientError"
     [.str s!"Nothing was captured: {str (field ended "output")}", .str "conflict"])
 
-/-- `sessionEnd`: a command over every mount under the root, none on a sandbox without byeol. -/
+/-- `sessionEnd`: a command over every mount under the root. Without byeol there is none, unless the
+sandbox was made for a workspace. -/
 def sessionEnd (call : Json) : Prog Json := do
   let sessions := Twin.callArg call 0
   let root ← Prog.effect "shellQuote" [field sessions "root"]
   let ended ← Prog.effect "session" [field sessions "shell",
-    .str s!"command -v byeol >/dev/null || \{ echo '\{\"mounts\":[]}'; exit 0; }; exec byeol session {str (Twin.callArg call 1)} --json --all {str root}"]
+    .str s!"{if truthy (field sessions "holdsWorkspace") then "" else
+      "command -v byeol >/dev/null || { echo '{\"mounts\":[]}'; exit 0; }; "}exec byeol session {str (Twin.callArg call 1)} --json --all {str root}",
+    toJson mountsMax]
   let text ← Prog.effect "sessionText" [field ended "mounts"]
   return Json.mkObj [("exitCode", field ended "exitCode"), ("output", text)]
 
@@ -480,13 +505,17 @@ def drainBeforeDelete (call : Json) : Prog Json := do
   let orElse (value fallback : Json) : Json :=
     if isUndef value || value == .null then fallback else value
   let since := field request "unsavedSince"
-  let asked := [("mountCanShip", [orElse (field request "namespace") key,
-      orElse (field request "mountSub") externalId])] ++
+  -- Without a known mount the key says nothing about a disk.
+  let knowsMount := !isUndef (field request "mountRoot")
+  let asked := (if knowsMount then [("mountCanShip", [orElse (field request "namespace") key,
+      orElse (field request "mountSub") externalId])] else []) ++
     (if isUndef since then [("markSandboxUnsaved", [provider, key, externalId])] else [])
-  let (canShip, since) ← match ← Prog.all asked with
-    | [ship] => pure (ship, since)
-    | [ship, .ok marked] => pure (ship, marked)
-    | _ => Prog.unsupported "a first failure that was not read"
+  let (canShip, since) ← match knowsMount, ← Prog.all asked with
+    | true, [ship] => pure (ship, since)
+    | true, [ship, .ok marked] => pure (ship, marked)
+    | false, [] => pure (.ok (.bool true), since)
+    | false, [.ok marked] => pure (.ok (.bool true), marked)
+    | _, _ => Prog.unsupported "a first failure that was not read"
   let canShip ← match canShip with
     | .ok value => pure (truthy value)
     | .threw _ _ => pure true
@@ -509,7 +538,23 @@ def drainBeforeDelete (call : Json) : Prog Json := do
        ("action", .str "terminate"), ("result", .str "error"),
        ("actor", Json.mkObj [("source", .str "service")]), ("errorMessage", message)]]
   if within then Prog.fail kept
+  let _ ← Prog.effect "oweNotice" [orElse (field request "namespace") key,
+    .str s!"its sandbox was deleted before everything was saved: {str reason}"]
   return undef
+
+/-- `releaseTarget`: the machine a release names or the reservation's, and what is known of its mounts:
+the row only speaks for the machine it names. -/
+def releaseTarget (call : Json) : Prog Json := do
+  let request := Twin.callArg call 2
+  let row ← Prog.effect "getSandboxReservationRecord" [Twin.callArg call 0, Twin.callArg call 1]
+  let orElse (value fallback : Json) : Json :=
+    if isUndef value || value == .null then fallback else value
+  let externalId := orElse (field request "expectedExternalId") (field row "externalId")
+  if !truthy externalId then return .null
+  let known (name : String) : Json := orElse (field request name)
+    (if same (field row "externalId") externalId then field row name else undef)
+  return Json.mkObj ([("externalId", externalId), ("mountRoot", known "mountRoot"),
+    ("mountSub", known "mountSub")].filter (!isUndef ·.2))
 
 /-- `LEGACY_NAMESPACE`: a workspace's own namespace, or an isolated one's. -/
 def legacyNamespace (name : String) : Bool :=
@@ -560,6 +605,8 @@ def twins : List Spec.Twin :=
    Twin.traced (source "attachKeys") attachKeys,
    Twin.traced (source "revokeSandboxTokens") revokeSandboxTokens,
    Twin.traced (source "mountCanShip") mountCanShip,
+   Twin.traced (sessionSource "withOwed") withOwed,
+   Twin.traced (drainSource "releaseTarget") releaseTarget,
    Twin.traced (drainSource "markSandboxUnsaved") markSandboxUnsaved,
    Twin.traced (drainSource "drain") drainBeforeDelete,
    Twin.traced "apps/core/src/shared/legacy-import.ts#deleteLegacyFiles" deleteLegacyFiles]

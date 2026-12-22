@@ -68,18 +68,6 @@ private def releaseTarget (provider : String) (request key : Json) : Prog Json :
   if nullish expected then Prog.effect "getSandboxExternalId" [jsStr provider, key]
   else pure expected
 
-private def releaseWith (provider : String) (cfg request : Json) (kill : Json → Prog Unit) :
-    Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
-  if !truthy key then return nothing
-  let externalId ← releaseTarget provider request key
-  if !truthy externalId then return nothing
-  goneOr (kill externalId)
-  let ns := field request "namespace"
-  let _ ← Prog.effect "revokeSandboxTokens" [if nullish ns then key else ns, externalId]
-  ignoring "deleteSandboxInstance" [jsStr provider, key, accountOf cfg, externalId]
-  return nothing
-
 private def e2bRelease (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
@@ -110,27 +98,6 @@ private def e2bSnapshot (call : Json) : Prog Json := do
 
 private def workdirState (sandbox : Json) : Json := field (Twin.field sandbox "data") "state"
 
-/-- `#workspaceRoot`. -/
-private def workspaceRoot (cfg : Json) : Prog Json := do
-  let root ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
-  Prog.effect "stripTrailingSlashes" [if nullish root then jsStr "/mnt/workspaces" else root]
-
-/-- `#workDir`. -/
-private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
-  return str (← workspaceRoot cfg) ++ "/" ++ str namespace_
-
-/-- `#runLifecycle`. -/
-private def runLifecycle (cfg : Json) (dir : String) : Prog Unit := do
-  let script ← Prog.effect "lifecycleScript" [jsStr dir, field cfg "onCreate", field cfg "onResume"]
-  if !truthy script then return
-  let result ← Prog.effect "sandbox.exec" [← Prog.effect "inWorkspace" [nothing, script]]
-  if field result "exit_code" != toJson (0 : Nat) then
-    let stderr := field result "stderr"
-    let stdout := field result "stdout"
-    let message := if truthy stderr then str stderr else if truthy stdout then str stdout
-      else "workdir lifecycle hook failed"
-    let _ ← fail message
-
 private def harnessGuard (request : Json) : Prog Unit := do
   abortCheck "request.abortSignal?.throwIfAborted" (field request "abortSignal")
 
@@ -149,13 +116,14 @@ private def workdirResume (call : Json) : Prog Json := do
   harnessGuard request
   if !(← persistent cfg request) then return ← fail notPersistent
   let key := field request "reservationKey"
-  let externalId ← Prog.effect "getSandboxExternalId" [jsStr "sandbox", key]
-  if !truthy externalId then
+  let row ← Prog.effect "getSandboxReservationRecord" [jsStr "sandbox", key]
+  if !truthy row then
     let error ← Prog.effect "new SandboxGoneError"
       [jsStr "no reserved workdir sandbox for this Harness session"]
     return ← Prog.fail error
+  let externalId := field row "externalId"
   let sandbox ← Wavesandbox8a.reconnect call externalId
-  runLifecycle cfg (← workDir cfg key)
+  Wavesandbox8a.runLifecycle call key (field row "mountRoot")
   let plane := field cfg "controlPlane"
   ignoring "saveSandboxInstance"
     [jsStr "sandbox", key, externalId, accountOf cfg, field plane "releaseAfterIdleSeconds"]
@@ -164,25 +132,34 @@ private def workdirResume (call : Json) : Prog Json := do
   harnessGuard request
   return sandbox
 
-/-- `#workspaceRoot` of the workdir executor. -/
-private def workdirRoot (cfg : Json) : Prog Json := do
-  let configured ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
-  Prog.effect "stripTrailingSlashes"
-    [if nullish configured then jsStr "/mnt/workspaces" else configured]
-
-private def workdirRelease (call : Json) : Prog Json :=
+/-- `WorkdirSandboxExecutor.release`: the state is read again once no command can start the sandbox, and
+a running one's mounts are saved before the delete. -/
+private def workdirRelease (call : Json) : Prog Json := do
   let cfg := config call
-  releaseWith "sandbox" cfg (Twin.callArg call 0) fun externalId => do
+  let request := Twin.callArg call 0
+  let key ← Prog.effect "sandboxReservationKey" [request]
+  if !truthy key then return nothing
+  let target ← Prog.effect "releaseTarget" [jsStr "sandbox", key, request]
+  if !truthy target then return nothing
+  let externalId := field target "externalId"
+  goneOr do
     let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
-    let mapped ← Prog.effect "mapWorkdirState" [workdirState sandbox]
-    -- A running sandbox's mounts are saved first; what could still be saved stops the delete.
-    let sessions ← if mapped == jsStr "running" then
-        Prog.effect "workdirSessions" [sandbox, ← workdirRoot cfg]
-      else pure nothing
-    let _ ← Wavesandbox4a.runsLast "deleteSaved"
-      [Twin.callArg call 0, jsStr "sandbox", externalId, accountOf cfg, sessions] do
-        if mapped != jsStr "terminating" then
+    let _ ← Wavesandbox4a.deletesSaved
+      [Wavesandbox4a.withMountRoot request (field target "mountRoot"), jsStr "sandbox", externalId,
+        accountOf cfg] sandbox
+      (do
+        let fresh ← Prog.effect "sandbox.refresh"
+        if (← Prog.effect "mapWorkdirState" [workdirState fresh]) == jsStr "running" then
+          let _ ← Prog.effect "workdirSessions"
+            [fresh, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
+        return fresh)
+      fun last => do
+        if (← Prog.effect "mapWorkdirState" [workdirState last]) != jsStr "terminating" then
           let _ ← Prog.effect "sandbox.delete"
+  let ns := field request "namespace"
+  let _ ← Prog.effect "revokeSandboxTokens" [if nullish ns then key else ns, externalId]
+  ignoring "deleteSandboxInstance" [jsStr "sandbox", key, accountOf cfg, externalId]
+  return nothing
 
 private def sessionField (call : Json) (name : String) : Json :=
   Twin.field (Twin.self call) ("#" ++ name)

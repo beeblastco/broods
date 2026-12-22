@@ -81,8 +81,9 @@ private def workspaceRoot (call : Json) : Prog Json := do
   let configured ← Prog.effect "configString" [field (options call) "workspaceRoot"]
   Prog.effect "stripTrailingSlashes" [orElse configured (toJson "/mnt/workspaces")]
 
-private def workDir (call : Json) (key : Json) : Prog String := do
-  return s!"{str (← workspaceRoot call)}/{str key}"
+/-- `#workDir` and `#jobsDir` read the config's root only without a `mountRoot`. -/
+def rootOf (call mountRoot : Json) : Prog String := do
+  return str (← if isUndef mountRoot then workspaceRoot call else pure mountRoot)
 
 /-- `#createOptions`. Each conditional spread reads its value twice, and the recording shows both. -/
 private def createOptions (call request : Json) (isPersistent : Bool) : Prog Json := do
@@ -199,24 +200,25 @@ def reconnect (call externalId : Json) : Prog Json := do
 
 private def metadataOf (request : Json) : Json := field request "metadata"
 
-private def releaseRequest (key externalId : Json) : Json :=
-  Json.mkObj [("reservationKey", key), ("expectedExternalId", externalId)]
+private def releaseRequest (request key externalId : Json) : Json :=
+  present [("namespace", field request "namespace"), ("reservationKey", key),
+    ("expectedExternalId", externalId)]
 
 /-- The reservation left behind when a claim is lost or rejected. -/
-private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
+private def createAndClaim (call request key configured : Json) : Prog (Json × Bool × Json) := do
   let opts ← createOptions call request true
   let created ← create call opts
   let accountId := controlPlaneField call "accountId"
   let idle := controlPlaneField call "releaseAfterIdleSeconds"
-  let claim : Prog (Option (Json × Bool)) := do
+  let claim : Prog (Option (Json × Bool × Json)) := do
     let claimed ← Prog.effect "claimSandboxInstance"
-      [toJson "sandbox", key, sandboxId created, accountId, idle]
+      [toJson "sandbox", key, sandboxId created, accountId, idle, present [("mountRoot", configured)]]
     if !truthy claimed then return none
     let specs ← Prog.effect "configuredSandboxSpecs" [config call]
     Prog.spawn "queueMirrorUpsert"
       [Tools.mirrorUpsert (field (config call) "controlPlane") (toJson "sandbox") key
         (sandboxId created) (metadataOf request) (some [("specs", specs)])]
-    return some (created, true)
+    return some (created, true, configured)
   let claimed ← tryCatch claim fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     let _ ← Prog.all
@@ -224,55 +226,61 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
        ("deleteSandboxInstance", [toJson "sandbox", key, accountId, sandboxId created])]
     Prog.fail error
   if let some reservation := claimed then return reservation
-  let winner ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
+  let winner ← Prog.effect "getSandboxReservationRecord" [toJson "sandbox", key]
   match ← Prog.attempt "created.delete" with
   | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
   | _ => pure ()
   if !truthy winner then
     Prog.throwError "Error" "failed to reserve workdir sandbox (lost create race)"
-  return (← reconnect call winner, false)
+  return (← reconnect call (field winner "externalId"), false,
+    orElse (field winner "mountRoot") configured)
 
 /-- Uses a stored sandbox, and falls through to a new one when it is gone for good. -/
-private def reuseReserved (call request key externalId : Json) : Prog (Option (Json × Bool)) := do
-  let attempt : Prog (Option (Json × Bool)) := do
+private def reuseReserved (call request key reserved configured : Json) :
+    Prog (Option (Json × Bool × Json)) := do
+  let externalId := field reserved "externalId"
+  let attempt : Prog (Option (Json × Bool × Json)) := do
     let sandbox ← reconnect call externalId
     Prog.spawn "saveSandboxInstance"
       [toJson "sandbox", key, externalId, controlPlaneField call "accountId",
-       controlPlaneField call "releaseAfterIdleSeconds"]
+       controlPlaneField call "releaseAfterIdleSeconds", configured]
     Prog.spawn "queueMirrorUpsert"
       [Tools.mirrorUpsert (field (config call) "controlPlane") (toJson "sandbox") key externalId
         (metadataOf request) none]
-    return some (sandbox, false)
+    return some (sandbox, false, orElse (field reserved "mountRoot") configured)
   tryCatch attempt fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
-    let _ ← Prog.effect "this.release" [releaseRequest key externalId]
+    let _ ← Prog.effect "this.release" [releaseRequest request key externalId]
     return none
 
 /-- `#acquireWithState`. -/
-def acquireWithState (call request : Json) : Prog (Json × Bool) := do
+def acquireWithState (call request : Json) : Prog (Json × Bool × Json) := do
+  let configured ← if truthy (field request "namespace") then workspaceRoot call else pure undef
   if !(← persistent call request) then
     let opts ← createOptions call request false
-    return (← create call opts, true)
+    return (← create call opts, true, configured)
   let key ← Prog.effect "sandboxReservationKey" [request]
   let reserved ← Prog.effect "getSandboxReservationRecord" [toJson "sandbox", key]
   let expired ← if same reserved Json.null then pure false else do
     let lifecycle ← Prog.effect "resolveSandboxLifecycle" [field (config call) "lifecycle"]
     pure (truthy (← Prog.effect "outlivedMaxLifetime" [lifecycle, field reserved "claimedAt"]))
   if expired then
-    let _ ← Prog.effect "this.release" [releaseRequest key (field reserved "externalId")]
+    let _ ← Prog.effect "this.release" [releaseRequest request key (field reserved "externalId")]
   let externalId := if expired || same reserved Json.null then Json.null else field reserved "externalId"
   if truthy externalId then
-    if let some reservation ← reuseReserved call request key externalId then
+    if let some reservation ← reuseReserved call request key reserved configured then
       return reservation
-  createAndClaim call request key
+  createAndClaim call request key configured
 
 /-- `#runLifecycle`. -/
-private def runLifecycle (call : Json) (dir : String) : Prog Unit := do
+def runLifecycle (call key mountRoot : Json) : Prog Unit := do
+  let dir := s!"{← rootOf call mountRoot}/{str key}"
   let script ← Prog.effect "lifecycleScript"
     [toJson dir, field (config call) "onCreate", field (config call) "onResume"]
   if !truthy script then return ()
-  let result ← Prog.effect "sandbox.exec" [← Prog.effect "inWorkspace" [Twin.undefinedJson, script]]
+  let point ← Prog.effect "workspacePoint" [mountRoot, Json.mkObj [("reservationKey", key)]]
+  let result ← Prog.effect "sandbox.exec" [← Prog.effect "inWorkspace" [point, script]]
   if !same (field result "exit_code") (toJson (0 : Nat)) then
     let stderr := field result "stderr"
     let stdout := field result "stdout"
@@ -280,9 +288,7 @@ private def runLifecycle (call : Json) (dir : String) : Prog Unit := do
       (if truthy stderr then str stderr else if truthy stdout then str stdout
        else "workdir lifecycle hook failed")
 
-private def mounted (call sandbox request : Json) : Prog Json := do
-  let sessions ← Prog.effect "workdirSessions"
-    [sandbox, toJson (Wavesandbox4a.rootInCallback (config call))]
+private def mounted (call sandbox request sessions : Json) : Prog Json :=
   Prog.effect "mountWorkspace" [sessions, config call, request, sandboxId sandbox]
 
 /-- Handles the metering callback, which reads the configured specs. -/
@@ -299,23 +305,21 @@ def workdirRun (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let _ ← Prog.effect "Date.now"
   let isPersistent ← persistent call request
-  let (sandbox, _) ← acquireWithState call request
+  let (sandbox, _, mountRoot) ← acquireWithState call request
+  let sessions ← Prog.effect "workdirSessions" [sandbox, ← workspaceRoot call, mountRoot]
   if !same (sandboxState sandbox) (toJson "running") then
     Prog.unsupported "a resume that changes the SDK's sandbox in place"
   let endMeter ← if isPersistent then pure Twin.undefinedJson else do
     Prog.drain (meterCallback call) 2
     Prog.effect "meterEphemeralSandbox"
       [field (config call) "controlPlane", toJson "sandbox", sandboxId sandbox, metadataOf request, fnRef]
-  let throwaway ← if !isPersistent && truthy (field request "namespace") then
-      Prog.effect "workdirSessions" [sandbox, ← workspaceRoot call]
-    else pure Twin.undefinedJson
+  let throwaway := if !isPersistent && truthy (field request "namespace") then sessions
+    else Twin.undefinedJson
   let command : Prog Unit := do
-    let dir ← if isPersistent then do
-        let key ← Prog.effect "sandboxReservationKey" [request]
-        pure (toJson s!"{Wavesandbox4a.rootInCallback (config call)}/{str key}")
-      else pure Twin.undefinedJson
-    let mount ← mounted call sandbox request
-    let point ← Prog.effect "workspacePoint" [mount, dir]
+    let _ ← mounted call sandbox request sessions
+    let point ← Prog.effect "workspacePoint" [mountRoot, request]
+    if isPersistent then
+      let _ ← Prog.effect "sandboxReservationKey" [request]
     let _ ← Prog.effect "Date.now"
     let guarded ← Prog.effect "inWorkspace" [point, field request "code"]
     let quoted ← Prog.effect "shellQuote" [guarded]
@@ -353,12 +357,14 @@ private def requirePersistent (call request : Json) : Prog Json := do
 def workdirRunBackground (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let key ← requirePersistent call request
-  let (sandbox, _) ← acquireWithState call request
+  let (sandbox, _, mountRoot) ← acquireWithState call request
   Wavesandbox4a.runsLast "inSandbox" [sandboxId sandbox] do
-    let mount ← mounted call sandbox request
-    let root := Wavesandbox4a.rootInCallback (config call)
+    let configured := Wavesandbox4a.rootInCallback (config call)
+    let root := if isUndef mountRoot then configured else str mountRoot
+    let _ ← mounted call sandbox request
+      (← Prog.effect "workdirSessions" [sandbox, toJson configured, mountRoot])
     let dir := s!"{root}/{str key}"
-    let point ← Prog.effect "workspacePoint" [mount, toJson dir]
+    let point ← Prog.effect "workspacePoint" [mountRoot, request]
     let jobsDir := s!"{root}/.fp-jobs/{str key}"
     let callback := field request "callback"
     let script ← Prog.effect "launchScript"
@@ -382,14 +388,14 @@ def workdirAcquireHarness (call : Json) : Prog Json := do
   if !isUndef (field request "abortSignal") then Prog.unsupported "an abort signal"
   if !(← persistent call request) then
     Prog.throwError "Error" "Harness sessions require a persistent workdir sandbox reservation key"
-  let (sandbox, isFirstCreate) ← acquireWithState call request
-  let setup : Prog Unit := do runLifecycle call (← workDir call (field request "reservationKey"))
+  let (sandbox, isFirstCreate, mountRoot) ← acquireWithState call request
+  let setup := runLifecycle call (field request "reservationKey") mountRoot
   tryCatch setup fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     if isFirstCreate && !isTrue (field request "shared") then
       let _ ← Prog.attempt "this.release" [request]
     Prog.fail error
-  return Json.mkObj [("sandbox", sandbox), ("isFirstCreate", toJson isFirstCreate)]
+  return present [("sandbox", sandbox), ("isFirstCreate", toJson isFirstCreate), ("mountRoot", mountRoot)]
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=

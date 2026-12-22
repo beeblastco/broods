@@ -387,6 +387,30 @@ def runsLast (name : String) (args : List Json) (body : Prog Unit) (rest : List 
     if isUndef (field error "$unsupported") then pure () else Prog.fail error) 1
   Prog.effect name (args ++ [Json.mkObj [("$fn", toJson "")]] ++ rest)
 
+/-- What a `deleteSaved` runs: `open_` reads the sandbox again, `remove` deletes what it read. -/
+private def savedThenRemoved (open_ : Prog Json) (remove : Json → Prog Unit) : Nat → Json → Prog Unit
+  | 0, _ => pure ()
+  | limit + 1, seen => .input fun
+    | none => pure ()
+    | some (label, _) => do
+      let read ← Prog.catchFail
+        (if label == "arg4" then open_ else do remove seen; return seen) fun error =>
+          if isUndef (field error "$unsupported") then pure seen else Prog.fail error
+      savedThenRemoved open_ remove limit read
+
+/-- `deleteSaved(...args, open, remove)`. `open_` runs once the caller has its turn; `remove` is given
+what it answered, or `seen` when it never ran. -/
+def deletesSaved (args : List Json) (seen : Json) (open_ : Prog Json) (remove : Json → Prog Unit) :
+    Prog Json := do
+  savedThenRemoved open_ remove 3 seen
+  let fn := Json.mkObj [("$fn", toJson "")]
+  Prog.effect "deleteSaved" (args ++ [fn, fn])
+
+/-- `{ ...request, mountRoot: mountRoot }`. -/
+def withMountRoot (request mountRoot : Json) : Json :=
+  Json.mkObj ((spread request).filter (·.1 != "mountRoot") ++
+    (if isUndef mountRoot then [] else [("mountRoot", mountRoot)]))
+
 /-- An executor's `#workspaceRoot` as a callback reads it: no trace shows a private method there. -/
 def rootInCallback (config : Json) : String :=
   let configured := (str (field (field config "options") "workspaceRoot")).trimAscii.toString
@@ -404,23 +428,27 @@ def vercelRelease (call : Json) : Prog Json := do
   let config := Twin.field (Twin.self call) "#config"
   let key ← Prog.effect "sandboxReservationKey" [request]
   if !truthy key then return undef
-  let expected := field request "expectedExternalId"
-  let name ←
-    if isNullish expected then Prog.effect "getSandboxExternalId" [toJson "vercel", key]
-    else pure expected
-  if !truthy name then return undef
+  let target ← Prog.effect "releaseTarget" [toJson "vercel", key, request]
+  if !truthy target then return undef
+  let name := field target "externalId"
   let body : Prog Json := do
     if isUndef (Twin.field (Twin.self call) "#sandboxClass") then
       Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
-    let auth ← vercelAuth config
-    let sandbox ← Prog.effect "Sandbox.get"
-      [Json.mkObj ([("name", name), ("resume", toJson false)] ++ auth)]
+    let mountRoot := field target "mountRoot"
+    let stored : Prog Json := do
+      let auth ← vercelAuth config
+      Prog.effect "Sandbox.get" [Json.mkObj ([("name", name), ("resume", toJson false)] ++ auth)]
+    let sandbox ← stored
     -- A running sandbox's mounts are saved first; what could still be saved stops the delete.
-    let running ← if field sandbox "status" == toJson "running" then
-        Prog.effect "vercelSessions" [sandbox, ← workspaceRoot config]
-      else pure undef
-    let _ ← runsLast "deleteSaved"
-      [request, toJson "vercel", name, field (field config "controlPlane") "accountId", running] do
+    let _ ← deletesSaved
+      [withMountRoot request mountRoot, toJson "vercel", name,
+        field (field config "controlPlane") "accountId"] sandbox
+      (do
+        let now ← stored
+        if field now "status" == toJson "running" then
+          let _ ← Prog.effect "vercelSessions" [now, toJson (rootInCallback config), mountRoot]
+        return now)
+      fun _ => do
         let _ ← Prog.effect "sandbox.delete"
     return undef
   let _ ← Prog.catchFail body (rethrowingUnsupported fun error => do
@@ -440,19 +468,22 @@ def vercelSnapshot (call : Json) : Prog Json := do
     let key ← Prog.effect "sandboxReservationKey" [request]
     if !truthy key then
       return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
-    let name ← Prog.effect "getSandboxExternalId" [toJson "vercel", key]
-    if !truthy name then
+    let reserved ← Prog.effect "getSandboxReservationRecord" [toJson "vercel", key]
+    if !truthy reserved then
       return ← Prog.fail (← Prog.effect "new ClientError"
       [toJson "no reserved vercel sandbox for this reservation", toJson "not_found"])
     if isUndef (Twin.field (Twin.self call) "#sandboxClass") then
       Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
     let auth ← vercelAuth config
-    let sandbox ← Prog.effect "Sandbox.get" [Json.mkObj ([("name", name)] ++ auth)]
+    let sandbox ← Prog.effect "Sandbox.get"
+      [Json.mkObj ([("name", field reserved "externalId")] ++ auth)]
     if !isUndef (field sandbox "expiresAt") then
       return ← Prog.unsupported "keep-alive path has no recording"
-    let _ ← Prog.effect "configString" [field (field config "options") "workspaceRoot"]
+    let mountRoot := field reserved "mountRoot"
+    if isUndef mountRoot then
+      let _ ← workspaceRoot config
     let snapshot ← runsLast "closeSandbox" [field sandbox "name"] do
-      let sessions ← Prog.effect "vercelSessions" [sandbox, toJson (rootInCallback config)]
+      let sessions ← Prog.effect "vercelSessions" [sandbox, toJson (rootInCallback config), mountRoot]
       let _ ← Prog.effect "clearSessions" [sessions]
       let _ ← Prog.effect "sandbox.snapshot" [Json.mkObj [("expiration", toJson (0 : Nat))]]
     if field snapshot "status" != toJson "created" then
@@ -1094,7 +1125,7 @@ def runSandbox (call : Json) : Prog Json := do
       let _ ← Prog.effect "options?.onSandboxCpu"
         [Json.mkObj [("type", field result "provider"), ("role", toJson "agent"), ("cpuUsec", cpu)]]
   | none => pure ()
-  return result
+  Prog.effect "withOwed" [ns, result]
 
 private def isHttpUrl (url : String) : Bool :=
   let lower := url.toLower
@@ -1158,7 +1189,7 @@ def releaseExpiredSandboxes (call : Json) : Prog Json := do
         pure false
       | .pending => Prog.unsupported "take never settled"
     if taken then
-      let given := ["mountSub", "unsavedSince"].filterMap fun name =>
+      let given := ["mountRoot", "mountSub", "unsavedSince"].filterMap fun name =>
         let value := field reservation name
         if isUndef value then none else some (name, value)
       let outcome ← Prog.effect "releaseOnProvider" [accountId, provider, configs, key,
@@ -1167,16 +1198,17 @@ def releaseExpiredSandboxes (call : Json) : Prog Json := do
         released := released ++ [reservation]
         let _ ← Prog.effect "queueMirrorRemove" [accountId, key, externalId]
       else
+        let mounts := Json.mkObj ([("mountRoot", field reservation "mountRoot"),
+          ("mountSub", field reservation "mountSub"),
+          ("unsavedSince", field (field outcome "mounts") "unsavedSince")].filter (!isUndef ·.2))
         let handedBack ← Prog.attempt "claimSandboxInstance"
-          [provider, key, externalId, accountId, field reservation "ttlSeconds",
-           field reservation "mountSub", field outcome "unsavedSince"]
+          [provider, key, externalId, accountId, field reservation "ttlSeconds", mounts]
         let kept ← match handedBack with
           | .ok value => pure (truthy value)
           | .threw _ _ => pure false
           | .pending => Prog.unsupported "hand-back never settled"
         if !kept then
-          let _ ← Prog.effect "keepForSweep" [accountId, provider, key, externalId,
-            field reservation "mountSub", field outcome "unsavedSince"]
+          let _ ← Prog.effect "keepForSweep" [accountId, provider, key, externalId, mounts]
   return .arr released.toArray
 
 /-- `TEARDOWN_RETRY_SECONDS` (`sandbox-cleanup.ts:33`). -/
@@ -1192,12 +1224,12 @@ def keepForSweep (call : Json) : Prog Json := do
   Prog.catchFail (do
     let current ← Prog.effect "getSandboxExternalId" [provider, key]
     if current == externalId then return Twin.undefinedJson
-    let mountSub := Twin.callArg call 4
-    let unsaved := Twin.callArg call 5
+    let mounts := Twin.callArg call 4
+    let mountSub := field mounts "mountSub"
     let _ ← Prog.effect "claimSandboxInstance"
       [provider, toJson ("teardown:" ++ str externalId), externalId, Twin.callArg call 0,
-       toJson teardownRetrySeconds, if truthy unsaved then mountSub else undef, unsaved]
-    if truthy unsaved then return Twin.undefinedJson
+       toJson teardownRetrySeconds, mounts]
+    if truthy (field mounts "unsavedSince") then return Twin.undefinedJson
     let _ ← Prog.effect "revokeSandboxTokens" [key, if isNullish mountSub then externalId else mountSub]
     return Twin.undefinedJson)
     (fun error => do
@@ -1235,7 +1267,7 @@ def releaseReservedSandboxes (call : Json) : Prog Json := do
         | .pending => Prog.unsupported "reservation delete never settled"
       if dropped && truthy outcome && !released_ then
         let _ ← Prog.effect "keepForSweep" [accountId, toJson provider, ns, field outcome "externalId",
-          field outcome "mountSub"]
+          field outcome "mounts"]
     released := released + machines.length
     let fences := if !machines.isEmpty || unreleased then machines else [undef]
     let _ ← Prog.all (fences.map fun machine => ("queueMirrorRemove", [accountId, ns, machine]))
