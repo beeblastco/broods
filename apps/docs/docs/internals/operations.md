@@ -244,6 +244,16 @@ stateDiagram-v2
 - A RESUME spends no IDENTIFY and only dials a host under `.discord.gg`, so the bot token cannot be sent elsewhere.
 - Events go out as `GATEWAY_MESSAGE_CREATE` with a credential derived from the bot token (`discordForwarderToken` in `apps/core/src/shared/discord-wire.ts`) in `x-discord-gateway-token`, plus `thread` for a message in a thread. The bot token itself never crosses the edge, and core refuses it there.
 
+## Upgrading Byeol
+
+The Byeol server, the sandbox images that carry `byeol` and core speak one version, so they change together:
+
+1. Release every reserved sandbox, also a MicroVM on the old image: `broods sandbox terminate <sandbox> --key <key>`, or terminate on the dashboard's Instances. Wait for background jobs to end. An old client cannot talk to a new server, and an old image does not know how core ends a workspace, so what such a sandbox still holds could not be saved afterwards.
+2. Deploy the Byeol server, publish the images (MicroVM, workdir and any `config.snapshot` or `options.image` of your own), then deploy core with `MICROVM_IMAGE_IDENTIFIER` on the new image.
+3. Take new snapshots: one from before boots the old `byeol`.
+
+A server does not read the store of a Byeol from before `byeol session`: start it with an empty data dir and store.
+
 ## Runbooks
 
 | Symptom                                                        | Fix                                                                                             |
