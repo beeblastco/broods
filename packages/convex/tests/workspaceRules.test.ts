@@ -265,6 +265,27 @@ describe("workspace config", () => {
 
     for (const region of ["x@127.0.0.1:7071/v1/disks?", "EU", "a".repeat(33)])
       expect(() => own({ region: region }), region).toThrow("storage.region");
+    for (const prefix of [
+      "team*",
+      "a?b",
+      "a#b",
+      "a\\b",
+      "a\nb",
+      "a/../b",
+      "./a",
+      "a/%2e%2e/b",
+    ])
+      expect(() => own({ prefix: prefix }), prefix).toThrow("storage.prefix");
+    for (const prefix of ["team/..a/b.c", "100%/x y", "/a/b/"])
+      expect(() => own({ prefix: prefix }), prefix).not.toThrow();
+    for (const endpoint of [
+      "https://user:pw@s3.example.com",
+      "https://s3.example.com/?x=1",
+      "https://s3.example.com/#x",
+    ])
+      expect(() => own({ endpoint: endpoint }), endpoint).toThrow(
+        "no user, query or fragment",
+      );
     for (const storage of [
       { bucket: "platform-files/sub" },
       { bucket: "acme?x" },

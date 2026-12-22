@@ -48,6 +48,9 @@ const BUCKET_PATTERNS = {
   azure: /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/,
 };
 const REGION_PATTERN = /^[a-z0-9-]{1,32}$/;
+// A prefix is a path in that URL and a resource in the AWS policy: no URL syntax, no path that
+// normalizes to another one, no policy wildcard.
+const UNSAFE_PREFIX = /[*?#\\\p{Cc}]|%[0-9a-f]{2}|(?:^|\/)\.{1,2}(?:\/|$)/iu;
 const AZURE_ACCOUNT_PATTERN = /^[a-z0-9]{3,24}$/;
 // A tenant is part of the token URL Byeol calls: an id or a domain name, never a path.
 const AZURE_TENANT_PATTERN = /^(?!.*\.\.)[A-Za-z0-9.-]{1,128}$/;
@@ -292,6 +295,10 @@ export function platformAwsAccountId(): string | undefined {
 }
 
 export function assertStorageEndpoint(value: string, label: string): void {
+  if (/[?#@\\]/.test(value))
+    throw new ClientError(
+      `${label} must be a host with an optional port and path: no user, query or fragment`,
+    );
   if (
     process.env.ALLOW_PRIVATE_STORAGE_ENDPOINTS === "true" &&
     isClusterEndpoint(value)
@@ -632,6 +639,10 @@ function normalizeWorkspaceStorage(
       "config.storage.prefix is required when config.storage.bucket is set; the sandbox mount is scoped to that prefix",
     );
   }
+  if (prefix && UNSAFE_PREFIX.test(prefix))
+    throw new ClientError(
+      "config.storage.prefix must not hold *, ?, #, \\, control characters, percent-encoding or . and .. segments",
+    );
   const auth = normalizeWorkspaceStorageAuth(value.auth);
   const literals = {
     "config.storage.bucket": bucket,
