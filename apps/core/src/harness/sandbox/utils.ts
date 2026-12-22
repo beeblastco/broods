@@ -95,31 +95,16 @@ export class WorkspaceUnsavedError extends ClientError {
 // The server answers `timed_out` itself; this only catches a server that never answers.
 export const EXEC_GRACE_MS = 15_000;
 
-/** How stderr starts when a workspace's mount was replaced: the agent's writes may be gone. */
-export const REMOUNTED = "The workspace was mounted again before this command";
-
-/** The lines of a command's stderr that say so, for a tool that answers its stdout alone. */
-export function remountNotice(stderr: string): string {
-  return stderr
-    .split("\n")
-    .filter((line): boolean => line.startsWith(REMOUNTED))
-    .map((line): string => `${line}\n`)
-    .join("");
-}
-
 export function execRunResult(
   request: SandboxRunRequest,
   response: SandboxExecResponse,
   provider: SandboxProvider,
   startedAt: number,
+  /** The sandbox a notice is about. */
+  sandboxId?: string,
 ): SandboxRunResult {
   const stdout = truncateText(response.stdout, request.outputLimitBytes);
-  const stderr = truncateText(
-    response.remounted
-      ? `${REMOUNTED} (${response.remounted}): what an earlier command wrote just before that may be lost.\n${response.stderr}`
-      : response.stderr,
-    request.outputLimitBytes,
-  );
+  const stderr = truncateText(response.stderr, request.outputLimitBytes);
 
   return {
     ok: response.ok,
@@ -134,6 +119,9 @@ export function execRunResult(
     provider: provider,
     ...(typeof response.cpu_usec === "number" && response.cpu_usec > 0
       ? { cpuUsec: response.cpu_usec }
+      : {}),
+    ...(response.notice && sandboxId
+      ? { notice: { ...response.notice, mount: sandboxId } }
       : {}),
   };
 }
@@ -340,11 +328,10 @@ export function workspacePath(
 
 function isExecResponse(value: object): value is SandboxExecResponse {
   const fields: Record<
-    Exclude<keyof SandboxExecResponse, "burst">,
+    Exclude<keyof SandboxExecResponse, "burst" | "notice">,
     [type: string, required: boolean]
   > = {
     ok: ["boolean", true],
-    remounted: ["string", false],
     runtime: ["string", false],
     exit_code: ["number", false],
     timed_out: ["boolean", true],

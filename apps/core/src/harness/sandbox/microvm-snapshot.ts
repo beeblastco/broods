@@ -13,8 +13,6 @@ const SKIPPED_ROOTS = [
   "/var/run",
   "/mnt",
   "/lost+found",
-  // The image's Byeol mount state: each mount's token, log and cached workspace data.
-  "/var/lib/byeol",
 ];
 export const MAX_SNAPSHOT_BYTES = 4 * 1024 ** 3;
 // The most S3 takes in one presigned PUT.

@@ -7,6 +7,7 @@ import {
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
+import { tellNotice } from "../sandbox/byeol-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
@@ -52,13 +53,18 @@ Usage notes:
           });
           // rg and grep: exit 1 is no match, not an error; its stderr can explain the miss.
           if (result.exitCode === 1) {
-            return ["No matches found", result.stderr.trim()]
+            return [
+              tellNotice(result).trim(),
+              "No matches found",
+              result.stderr.trim(),
+            ]
               .filter(Boolean)
               .join("\n");
           }
           if (!result.ok) {
             return toolError(
-              `${result.stderr}${result.stdout}`.trim() || "Error: grep failed",
+              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
+                "Error: grep failed",
             );
           }
           // grep -c also lists every file with zero matches; rg -c does not.
@@ -70,7 +76,7 @@ Usage notes:
                   .join("\n")
               : result.stdout;
 
-          return output.trim() || "No matches found";
+          return `${tellNotice(result)}${output.trim() || "No matches found"}`;
         } catch (cause) {
           // toolError throws; rethrow as is so a fatal setup error is not prefixed twice.
           throw cause instanceof Error ? cause : new Error(String(cause));

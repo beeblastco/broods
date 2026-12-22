@@ -3,7 +3,14 @@
 import { recordSandboxAuditEvent } from "../../shared/convex/sandbox-audit-events.ts";
 import { runtime } from "../../shared/convex/runtime.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { mountCanShip, WRITES_LOST_EXIT } from "./byeol-mount.ts";
+import { mountCanShip } from "./byeol-mount.ts";
+import {
+  closeSandbox,
+  endSessions,
+  WRITES_LOST_EXIT,
+  type SandboxSessions,
+  type SessionEnd,
+} from "./byeol-session.ts";
 import type { SandboxProvider, SandboxReleaseRequest } from "./types.ts";
 import {
   isSandboxGoneError,
@@ -14,29 +21,44 @@ import {
 // Past it a sandbox that cannot save is deleted, so nobody pays for one that never goes.
 const UNSAVED_GIVE_UP_MS = 60 * 60 * 1000;
 
-/** How `byeolDrainAllScript` ended; a command that was killed has no exit code. */
-export interface DrainResult {
-  exitCode?: number | null;
-  output: string;
-}
-
 /**
- * Drains a running sandbox before its delete. Throws `WorkspaceUnsavedError`, which must stop that
- * delete, while a retry could still save the writes; lost ones only leave an audit event.
+ * Deletes a sandbox once what its mounts hold is saved; `sessions` is missing when it does not run.
+ * Throws `WorkspaceUnsavedError` and deletes nothing while a retry could still save the writes;
+ * lost ones only leave an audit event.
  */
-export async function drainBeforeRelease(
+export async function deleteSaved(
   request: SandboxReleaseRequest,
   provider: SandboxProvider,
   externalId: string,
   ownerId: string | undefined,
-  drain: () => Promise<DrainResult>,
+  sessions: SandboxSessions | undefined,
+  remove: () => Promise<void>,
 ): Promise<void> {
   const key = sandboxReservationKey(request);
-  if (request.discard || !key) return;
+  if (request.discard || !key || !sessions) return await remove();
+  const end = (): Promise<SessionEnd> => endSessions(sessions);
+  await closeSandbox(
+    externalId,
+    async (): Promise<void> => {
+      await drain(request, key, provider, externalId, ownerId, end);
+      await remove();
+    },
+    end,
+  );
+}
+
+async function drain(
+  request: SandboxReleaseRequest,
+  key: string,
+  provider: SandboxProvider,
+  externalId: string,
+  ownerId: string | undefined,
+  end: () => Promise<SessionEnd>,
+): Promise<void> {
   let reason: string;
   let lost = false;
   try {
-    const { exitCode, output } = await drain();
+    const { exitCode, output } = await end();
     if (exitCode === 0) return;
     lost = exitCode === WRITES_LOST_EXIT;
     reason = output;

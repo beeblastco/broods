@@ -26,7 +26,7 @@ describe.skipIf(!python)("snapshotCapture", () => {
     write("tmp/scratch", "scratch space");
     write("mnt/workspaces/ns/file", "lives in S3");
     write("proc/fake", "kernel tree");
-    write("var/lib/byeol/fs-a.token", "v1.mount-token");
+    write("mnt/workspaces/.fs-a.byeol/token", "v1.mount-token");
 
     const source = join(work, "source.zip");
     runPython(
@@ -70,8 +70,8 @@ describe.skipIf(!python)("snapshotCapture", () => {
 
     expect(run.stderr).toBe("");
     expect(run.exitCode).toBe(0);
-    // Entries count the new parent folders too: var and var/lib above the skipped mount state.
-    expect(JSON.parse(run.stdout)).toMatchObject({ files: 8 });
+    // Entries count the new parent folders too.
+    expect(JSON.parse(run.stdout)).toMatchObject({ files: 6 });
     const image = join(work, "image.zip");
     writeFileSync(image, uploaded ?? new Uint8Array());
     const listing = runPython(

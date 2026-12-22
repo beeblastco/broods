@@ -26,6 +26,7 @@ import type {
   ResolvedWorkspace,
 } from "../../shared/workspaces.ts";
 import type { AsyncToolDelivery } from "../async-tool-result.ts";
+import { tellNotice } from "../sandbox/byeol-session.ts";
 import { createSandboxExecutor } from "../sandbox/index.ts";
 import { isMachineConnected } from "../sandbox/machine-executor.ts";
 import { configString, SandboxCapacityError } from "../sandbox/utils.ts";
@@ -594,7 +595,7 @@ export function formatRunText(
   result: SandboxRunResult,
   timeoutSeconds: number,
 ): string {
-  const output = `${result.stdout}${result.stderr}`;
+  const output = `${tellNotice(result)}${result.stdout}${result.stderr}`;
   const separator = output === "" || output.endsWith("\n") ? "" : "\n";
   if (result.timedOut) {
     throw new Error(

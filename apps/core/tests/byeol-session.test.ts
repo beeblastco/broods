@@ -1,0 +1,215 @@
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  clearSessions,
+  closeSandbox,
+  endSessions,
+  inSandbox,
+  inWorkspace,
+  mountWorkspace,
+  type SandboxShell,
+  type ShellResult,
+  workspacePoint,
+} from "../src/harness/sandbox/byeol-session.ts";
+import { shellQuote } from "../src/harness/sandbox/utils.ts";
+import {
+  sessionStdout,
+  startFakeByeol,
+  type FakeByeol,
+} from "./helpers/byeol.ts";
+
+const NS = "fs-0123456789abcdef0123456789abcdef01234567";
+
+function answered(exitCode: number | null, stdout = "", stderr = "") {
+  return async (): Promise<ShellResult> => ({
+    exitCode: exitCode,
+    stdout: stdout,
+    stderr: stderr,
+  });
+}
+
+describe("mounting", () => {
+  let byeol: FakeByeol;
+  const mount = (shell: SandboxShell): ReturnType<typeof mountWorkspace> =>
+    mountWorkspace({ shell: shell, root: "/ws" }, {}, { namespace: NS }, "s");
+
+  beforeEach(() => {
+    byeol = startFakeByeol();
+  });
+  afterEach(() => {
+    byeol.stop();
+  });
+
+  test("has root make only the listed folders, then mounts again", async () => {
+    const scripts: string[] = [];
+    const mounted = await mount(async (script) => {
+      scripts.push(script);
+      const refused = scripts.length === 1;
+
+      return {
+        exitCode: refused ? 6 : 0,
+        stdout: sessionStdout(
+          script,
+          refused ? { needs_root: [`/ws/${NS}`, "/ws"] } : {},
+        ),
+        stderr: "",
+      };
+    });
+
+    const up = `exec byeol session up --json --server '127.0.0.1:7001' '/ws/${NS}'`;
+    expect(scripts).toEqual([
+      up,
+      `sudo mkdir -p '/ws/${NS}' '/ws' && sudo chown "$(id -u):$(id -g)" '/ws/${NS}' '/ws'`,
+      up,
+    ]);
+    expect(mounted).toEqual({ path: `'/ws/${NS}'` });
+  });
+
+  const up = "exec byeol session up x";
+  test.each([
+    ["no byeol", answered(127, "", "byeol: not found"), "put a current byeol"],
+    ["an old byeol", answered(1, "", "usage: byeol"), 'knows "byeol session"'],
+    ["a byeol that says nothing", answered(0, "ok"), "could not be mounted"],
+    ["a killed exec", answered(null), "did not answer in time"],
+    ["a bad call", answered(7, "", "byeol: bad --ack"), "byeol: bad --ack"],
+    [
+      "a cut off mount",
+      answered(5, sessionStdout(up, { error: "no answer" })),
+      "nothing was run: /ws: no answer",
+    ],
+  ])("says why on %s", async (_name, shell, message) => {
+    await expect(mount(shell)).rejects.toThrow(message);
+  });
+});
+
+test("nothing is cleared for a snapshot while a mount is in use", async () => {
+  const script = "exec byeol session down x";
+  await expect(
+    clearSessions({
+      shell: answered(4, sessionStdout(script, { error: "in use by node" })),
+      root: "/ws",
+    }),
+  ).rejects.toThrow("Nothing was captured: /ws: in use by node");
+});
+
+test("a sandbox without byeol has nothing to end, and a command runs only through byeol", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "byeol-session-"));
+  const shell: SandboxShell = async (script) => {
+    const ran = Bun.spawnSync(["/bin/bash", "-c", script], {
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: "/home/me" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    return {
+      exitCode: ran.exitCode,
+      stdout: ran.stdout.toString(),
+      stderr: ran.stderr.toString(),
+    };
+  };
+  try {
+    expect(await endSessions({ shell: shell, root: "/ws" })).toEqual({
+      exitCode: 0,
+      output: "",
+    });
+
+    writeFileSync(
+      join(bin, "byeol"),
+      '#!/bin/bash\necho "$1 $2 in $3"; shift 4; exec "$@"\n',
+      { mode: 0o755 },
+    );
+    const code = `echo "it's $((1 + 1))"`;
+    expect((await shell(inWorkspace('"$HOME/w"', code))).stdout).toBe(
+      "session exec in /home/me/w\nit's 2\n",
+    );
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("a command of a sandbox reserved for a workspace needs that workspace", () => {
+  expect(workspacePoint(undefined, `/ws/${NS}`)).toBe(shellQuote(`/ws/${NS}`));
+  expect(workspacePoint(undefined, "/ws/acct:agent:key")).toBeUndefined();
+  expect(workspacePoint({ path: "'/own'" }, `/ws/${NS}`)).toBe("'/own'");
+});
+
+describe("commands and a capture of one sandbox", () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test("wait for each other, also after a capture that failed", async () => {
+    const order: string[] = [];
+    const step = async (name: string): Promise<void> => {
+      order.push(`${name} starts`);
+      await Bun.sleep(5);
+      order.push(`${name} ends`);
+    };
+    const running = inSandbox("sbx-order", () => step("command"));
+    const captured = closeSandbox("sbx-order", async () => {
+      await step("capture");
+      throw new Error("the capture failed");
+    });
+    const second = closeSandbox("sbx-order", () => step("second capture"));
+    const late = inSandbox("sbx-order", () => step("late command"));
+    await inSandbox("sbx-other", () => step("other"));
+    await expect(captured).rejects.toThrow("the capture failed");
+    await Promise.all([running, second, late]);
+
+    const mine = order.filter((entry) => !entry.startsWith("other"));
+    expect(mine.map((entry) => entry.replace(/ (starts|ends)$/, ""))).toEqual(
+      mine.flatMap((entry, index) =>
+        index % 2 === 0
+          ? Array(2).fill(entry.replace(/ (starts|ends)$/, ""))
+          : [],
+      ),
+    );
+    expect(mine.slice(0, 4)).toEqual([
+      "command starts",
+      "command ends",
+      "capture starts",
+      "capture ends",
+    ]);
+  });
+
+  test("a snapshot the command itself asked for is refused, and the command goes on", async () => {
+    jest.useFakeTimers();
+    let nested = "";
+    const command = inSandbox("sbx-nested", async () => {
+      const snapshot = closeSandbox("sbx-nested", async () => "copied").catch(
+        (error: Error) => error.message,
+      );
+      jest.advanceTimersByTime(30_000);
+      nested = await snapshot;
+
+      return "done";
+    });
+
+    expect(await command).toBe("done");
+    expect(nested).toContain("A command still runs in this sandbox");
+    expect(await closeSandbox("sbx-nested", async () => "copied")).toBe(
+      "copied",
+    );
+  });
+
+  test("a release stops what runs, then deletes", async () => {
+    const stopped = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const command = inSandbox("sbx-release", async () => {
+      await stopped.promise;
+      order.push("command ended");
+    });
+    await closeSandbox(
+      "sbx-release",
+      async () => {
+        order.push("deleted");
+      },
+      async () => stopped.resolve(),
+    );
+    await command;
+
+    expect(order).toEqual(["command ended", "deleted"]);
+  });
+});

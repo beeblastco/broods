@@ -4,6 +4,7 @@ import { z } from "zod";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { MAX_IMAGE_BYTES } from "../../shared/media-types.ts";
 import type { SandboxExecutorConfig } from "../sandbox/types.ts";
+import { tellNotice } from "../sandbox/byeol-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import {
   agentOwnWorkspace,
@@ -91,9 +92,12 @@ export default function browseTool(context: SandboxToolContext): ToolSet {
           );
         }
         if (mode !== "screenshot" || !workspace) {
-          return { type: "text", value: result.stdout.trim() || "(empty)" };
+          return {
+            type: "text",
+            value: `${tellNotice(result)}${result.stdout.trim() || "(empty)"}`,
+          };
         }
-        const saved = `Screenshot of ${url}, saved to ${path} in workspace ${workspace.name}`;
+        const saved = `${tellNotice(result)}Screenshot of ${url}, saved to ${path} in workspace ${workspace.name}`;
         const image = await workspaceMediaBytes(
           workspace,
           path,

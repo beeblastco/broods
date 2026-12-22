@@ -10,7 +10,8 @@ import {
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { remountNotice, shellQuote } from "../sandbox/utils.ts";
+import { tellNotice } from "../sandbox/byeol-session.ts";
+import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
 interface WriteInput {
@@ -58,12 +59,12 @@ Usage notes:
           });
           if (!result.ok) {
             return toolError(
-              `${result.stderr}${result.stdout}`.trim() ||
+              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
                 "Error: write failed",
             );
           }
 
-          return `${remountNotice(result.stderr)}${result.stdout.trim()}`;
+          return `${tellNotice(result)}${result.stdout.trim()}`;
         } catch (cause) {
           // toolError already threw; re-wrapping would prefix a setup error twice.
           throw cause instanceof Error ? cause : new Error(String(cause));

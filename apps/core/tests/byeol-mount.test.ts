@@ -9,23 +9,8 @@ import {
 } from "bun:test";
 import { createHmac } from "node:crypto";
 import {
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import {
-  byeolDrainAllScript,
-  byeolDrainScript,
-  byeolMount,
   byeolMountCidrs,
   byeolMountHost,
-  byeolMountScript,
-  WRITES_LOST_EXIT,
-  withoutMounts,
   byeolMountTarget,
   mintByeolToken,
   refreshPlainDisks,
@@ -33,7 +18,6 @@ import {
   verifyByeolToken,
   workspaceDisk,
 } from "../src/harness/sandbox/byeol-mount.ts";
-import { REMOUNTED, shellQuote } from "../src/harness/sandbox/utils.ts";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
 
@@ -151,51 +135,16 @@ describe("byeol mount", () => {
       expect(verifyByeolToken(SECRET, signed(encoded))).toBeNull();
   });
 
-  test("dials TLS only for a tls:// address, mounts at the given path and never prints the token", () => {
-    const plain = byeolMountScript("'/mnt/workspaces/fs-a'", "127.0.0.1:7001");
-    const tls = byeolMountScript('"$HOME/w"', "tls://byeol.example:7443");
-    expect(plain).toStartWith("m='/mnt/workspaces/fs-a'\n");
-    expect(tls).toStartWith('m="$HOME/w"\n');
-    expect(plain).toContain(`sh "$m" '127.0.0.1:7001' '' <`);
-    expect(plain).toContain(`--token-file "$1.token"`);
-    expect(tls).toContain(`sh "$m" 'byeol.example:7443' --tls <`);
-    expect(plain).toEndWith('unset BYEOL_TOKEN\ncd "$m" || exit 1');
-    expect(plain).not.toContain("v2.");
-  });
-
-  test("makes a managed disk on every mount, so one destroyed since comes back, and hands the mount a token for it", async () => {
-    const first = await byeolMount(
-      undefined,
-      "fs-managed",
-      (disk): string => `"$HOME/.broods/workspaces/${disk}"`,
-    );
-    await byeolMount(undefined, "fs-managed", (): string => "'/w'");
-
-    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
-      "PUT /v1/disks/fs-managed?mode=511",
-      "PUT /v1/disks/fs-managed?mode=511",
-    ]);
-    expect(first.script).toStartWith('m="$HOME/.broods/workspaces/fs-managed"');
-    const claims = JSON.parse(
-      Buffer.from(first.env.BYEOL_TOKEN.split(".")[2]!, "base64url").toString(),
-    ) as { disk: string; write: boolean; aud: string };
-    expect(claims).toMatchObject({
-      disk: "fs-managed",
-      write: true,
-      aud: "mount",
-    });
-  });
-
   test("caps a managed disk at the operator's limits when no plan prices the account", async () => {
     process.env.WORKSPACE_MAX_BYTES = "1000000";
     process.env.WORKSPACE_MAX_INODES = "500";
     try {
-      await byeolMount(undefined, "fs-capped", (): string => "'/w'");
+      await byeolMountTarget(undefined, "fs-capped");
     } finally {
       delete process.env.WORKSPACE_MAX_BYTES;
       delete process.env.WORKSPACE_MAX_INODES;
     }
-    await byeolMount(undefined, "fs-open", (): string => "'/w'");
+    await byeolMountTarget(undefined, "fs-open");
 
     expect(calls.map((call) => call.body)).toEqual([
       JSON.stringify({ limits: { bytes: 1000000, inodes: 500 } }),
@@ -206,7 +155,13 @@ describe("byeol mount", () => {
   test("hands a sandbox that mounts by itself the server, TLS and a token for the disk", async () => {
     process.env.BYEOL_MOUNT_ADDRESS = "tls://byeol.example:7443";
     const target = await byeolMountTarget(undefined, "fs-target");
+    // Asked for on every mount, so a disk destroyed since comes back.
+    await byeolMountTarget(undefined, "fs-target");
 
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      "PUT /v1/disks/fs-target?mode=511",
+      "PUT /v1/disks/fs-target?mode=511",
+    ]);
     expect(target).toMatchObject({
       server: "byeol.example:7443",
       tls: true,
@@ -235,9 +190,9 @@ describe("byeol mount", () => {
 
   test("refuses to mount on a deployment without a mount address", async () => {
     delete process.env.BYEOL_MOUNT_ADDRESS;
-    await expect(
-      byeolMount(undefined, "fs-managed", (): string => "'/w'"),
-    ).rejects.toThrow("set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET");
+    await expect(byeolMountTarget(undefined, "fs-managed")).rejects.toThrow(
+      "set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET",
+    );
   });
 
   test("names the host a sandbox allow-list needs", async () => {
@@ -502,192 +457,3 @@ describe("plain disk keys Byeol lost", () => {
     );
   });
 });
-
-test("a command waits to mount while its sandbox's disk is copied", async () => {
-  const order: string[] = [];
-  const mount = (): Promise<unknown> =>
-    byeolMount(undefined, "fs-held", () => "'/w'", undefined, "sbx-held").then(
-      () => order.push("mount"),
-    );
-  const failed = withoutMounts("sbx-held", async () => {
-    void mount();
-    await Bun.sleep(20);
-    order.push("captured");
-    throw new Error("the capture failed");
-  });
-  await expect(failed).rejects.toThrow("the capture failed");
-  await mount();
-
-  expect(order).toEqual(["captured", "mount", "mount"]);
-});
-
-test("a drain of several mounts answers lost only when no other one could still be saved", () => {
-  const drains = (exits: number[]): number | null => {
-    const root = mkdtempSync(join(tmpdir(), "byeol-each-"));
-    try {
-      for (const exit of exits)
-        writeFileSync(join(root, `m${exit}.token-sub`), "");
-      // Each mount's own drain is swapped for an exit with the code its name holds.
-      const script = byeolDrainAllScript(root)
-        .replace("/proc/mounts", "/dev/null")
-        .replace(/\( m=[\s\S]*?; \} \); c=\$\?/, '( exit "${p##*m}" ); c=$?');
-
-      return Bun.spawnSync(["sh", "-c", script]).exitCode;
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  };
-
-  expect(drains([])).toBe(0);
-  expect(drains([0, 3])).toBe(WRITES_LOST_EXIT);
-  expect(drains([1, 3])).toBe(1);
-  expect(drains([137, 3])).toBe(1);
-});
-
-// Runs the real script in sh, which is dash on CI as in most images.
-// skip: flock and setsid come from util-linux, so macOS has none; CI runs this on Linux.
-test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
-  "mounts once on a 0600 token file and gives a running mount every command's token before it touches it",
-  (): void => {
-    const root = mkdtempSync(join(tmpdir(), "byeol-mount-"));
-    const mark = join(root, "mounted");
-    const mountPath = join(root, "fs-a", "agents", "b");
-    // The real binary refuses BYEOL_TOKEN next to --token-file, and a mountpoint that is no folder.
-    const stubs = {
-      byeol: `[ "$1" = mount ] || exit 1; for last; do :; done; [ -z "$BYEOL_TOKEN" ] && [ -d "$last" ] || exit 1; echo "$@" > '${root}/args'; touch '${mark}'; while :; do sleep 0.05; done`,
-      fusermount3: "exit 0",
-      mountpoint: `cat '${mountPath}.token' >> '${root}/seen' 2>/dev/null; [ -e '${mark}' ]`,
-    };
-    for (const [name, body] of Object.entries(stubs)) {
-      writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    }
-    const run = (
-      token: string,
-      sub = "sandbox-a",
-    ): Bun.SyncSubprocess<"pipe", "pipe"> =>
-      Bun.spawnSync(
-        [
-          "timeout",
-          "5",
-          "sh",
-          "-c",
-          `${byeolMountScript(shellQuote(mountPath), "127.0.0.1:7001", sub)}\npwd; echo "[$BYEOL_TOKEN]"`,
-        ],
-        {
-          env: { PATH: `${root}:${process.env.PATH}`, BYEOL_TOKEN: token },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-    const tokenFile = `${mountPath}.token`;
-    const pid = (): string => readFileSync(`${mountPath}.pid`, "utf8");
-    try {
-      const first = run("token-1");
-      expect(first.stderr.toString()).toBe("");
-      expect(first.exitCode).toBe(0);
-      expect(first.stdout.toString()).toBe(`${mountPath}\n[]\n`);
-      expect(readFileSync(`${root}/args`, "utf8")).toBe(
-        `mount --server 127.0.0.1:7001 --no-writeback-cache --token-file ${tokenFile} --cache-dir ${mountPath}.cache ${mountPath}\n`,
-      );
-      expect(readFileSync(tokenFile, "utf8")).toBe("token-1\n");
-      expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
-      const daemon = pid();
-
-      rmSync(join(root, "seen"));
-      expect(run("token-2").exitCode).toBe(0);
-      expect(readFileSync(tokenFile, "utf8")).toBe("token-2\n");
-      expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
-      expect(pid()).toBe(daemon);
-      // A mount whose token was revoked answers nothing until it reads a newer one.
-      expect(readFileSync(join(root, "seen"), "utf8")).toBe("token-2\n");
-
-      // A fork carries its parent's running mount: that one stops and its own takes over.
-      expect(run("token-4", "sandbox-b").exitCode).toBe(0);
-      expect(readFileSync(tokenFile, "utf8")).toBe("token-4\n");
-      expect(Bun.spawnSync(["kill", "-0", daemon.trim()]).exitCode).not.toBe(0);
-      expect(pid()).not.toBe(daemon);
-      // A restart ends the mount: it starts again on a new token. Cut off before, it says so once.
-      const restart = (log: string): void => {
-        Bun.spawnSync(["kill", "-9", pid().trim()]);
-        rmSync(mark);
-        writeFileSync(`${mountPath}.log`, log);
-      };
-      restart("byeol: mounted fs-a\n");
-      const restarted = run("token-5", "sandbox-b");
-      expect([restarted.exitCode, restarted.stderr.toString()]).toEqual([
-        0,
-        "",
-      ]);
-      expect(readFileSync(tokenFile, "utf8")).toBe("token-5\n");
-      restart("byeol: connection to byeol:7001 lost, retrying: refused\n");
-      expect(run("token-6", "sandbox-b").stderr.toString()).toStartWith(
-        REMOUNTED,
-      );
-      expect(run("token-7", "sandbox-b").stderr.toString()).toBe("");
-    } finally {
-      Bun.spawnSync([
-        "sh",
-        "-c",
-        `kill "$(cat '${mountPath}.pid')" 2>/dev/null`,
-      ]);
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);
-
-// skip: flock and setsid come from util-linux, so macOS has none; CI runs this on Linux.
-test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
-  "the drain flushes the mount, stops it, waits for it and fails when it lost writes",
-  (): void => {
-    const root = mkdtempSync(join(tmpdir(), "byeol-drain-"));
-    const mark = join(root, "mounted");
-    const mountPath = join(root, "fs-a");
-    const stubs = {
-      // Ships on SIGTERM as the real client does, and says so in its log when it cannot.
-      byeol: `[ "$1" = mount ] || exit 1; trap 'rm -f "${mark}"; [ -e "${root}/lose" ] && { echo "NOT SHIPPED: 5 bytes" >&2; exit 1; }; echo unmounted >&2; exit 0' TERM; touch '${mark}'; while :; do sleep 0.05; done`,
-      fusermount3: "exit 0",
-      mountpoint: `[ -e '${mark}' ]`,
-      sync: `echo "$@" >> '${root}/synced'`,
-    };
-    for (const [name, body] of Object.entries(stubs)) {
-      writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    }
-    const sh = (script: string): Bun.SyncSubprocess<"pipe", "pipe"> =>
-      Bun.spawnSync(["timeout", "10", "sh", "-c", script], {
-        env: { PATH: `${root}:${process.env.PATH}`, BYEOL_TOKEN: "token" },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-    const mount = byeolMountScript(shellQuote(mountPath), "127.0.0.1:7001");
-    const drain = byeolDrainScript(shellQuote(mountPath));
-    try {
-      expect(sh(mount).exitCode).toBe(0);
-      const daemon = readFileSync(`${mountPath}.pid`, "utf8").trim();
-      const drained = sh(drain);
-      expect(drained.stderr.toString()).toBe("");
-      expect(drained.exitCode).toBe(0);
-      expect(readFileSync(`${root}/synced`, "utf8")).toBe(
-        `-f ${mountPath}\n${mountPath}\n`,
-      );
-      expect(sh(`kill -0 ${daemon}`).exitCode).not.toBe(0);
-      expect(readFileSync(`${mountPath}.log`, "utf8")).toContain("unmounted");
-      // Nothing mounted and no daemon: there is nothing to drain.
-      expect(sh(drain).exitCode).toBe(0);
-
-      writeFileSync(join(root, "lose"), "");
-      expect(sh(mount).exitCode).toBe(0);
-      const lost = sh(drain);
-      expect(lost.exitCode).toBe(WRITES_LOST_EXIT);
-      expect(lost.stderr.toString()).toContain(
-        "stopped with changes that were not saved: NOT SHIPPED: 5 bytes",
-      );
-    } finally {
-      Bun.spawnSync([
-        "sh",
-        "-c",
-        `kill "$(cat '${mountPath}.pid')" 2>/dev/null`,
-      ]);
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);

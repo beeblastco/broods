@@ -29,8 +29,11 @@ import {
   type MachineResultFrame,
 } from "../../shared/machine-socket.ts";
 import { getStorage, type MachineDaemonRef } from "../../shared/storage.ts";
-import { afterRemount, byeolMount } from "./byeol-mount.ts";
-import { mountAttribution } from "./s3-mount.ts";
+import {
+  inWorkspace,
+  mountWorkspace,
+  SESSION_WAIT_SECONDS,
+} from "./byeol-session.ts";
 import type {
   SandboxExecutor,
   SandboxExecutorConfig,
@@ -68,8 +71,8 @@ const REFUSED_CLOSES: ReadonlySet<number> = new Set([
 ]);
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
-// The mount script waits up to 15 s for the disk.
-const MOUNT_TIMEOUT_SECONDS = 30;
+const MOUNT_OUTPUT_BYTES = 64 * 1024;
+const MOUNT_TIMEOUT_SECONDS = SESSION_WAIT_SECONDS + 10;
 const REPLY_GRACE_MS = 5_000;
 const UNAUTHORIZED_GRACE_MS = 5_000;
 // Live daemon sockets exist only here; Convex just mirrors them for the dashboard.
@@ -141,55 +144,51 @@ export class MachineSandboxExecutor implements SandboxExecutor {
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const connection = connectedMachine(this.#config);
-    const mount = request.namespace
-      ? await byeolMount(
-          this.#config.storage,
-          request.namespace,
-          (disk): string => `"$HOME/.broods/workspaces/${disk}"`,
-          mountAttribution(this.#config, request),
-          await mountSub(connection, request.namespace),
-        )
-      : undefined;
-    let code = request.code;
-    // Its own exec: a token in the command's env stays readable in /proc after `unset`.
-    if (mount) {
-      const mounted = await sendFrame(
+    const exec = async (
+      command: Omit<MachineExecFrame, "type" | "id">,
+    ): Promise<MachineResultFrame> => {
+      const reply = await sendFrame(
         connection,
         {
+          ...command,
           type: "exec",
           id: crypto.randomUUID(),
-          code: mount.script,
-          env: mount.env,
-          timeoutSeconds: MOUNT_TIMEOUT_SECONDS,
-          outputLimitBytes: request.outputLimitBytes,
         },
-        MOUNT_TIMEOUT_SECONDS * 1000 + REPLY_GRACE_MS,
+        command.timeoutSeconds * 1000 + REPLY_GRACE_MS,
       );
-      if (mounted.type !== "result" || mounted.exitCode !== 0)
-        throw new Error(
-          `machine workspace mount failed\n${mounted.type === "result" ? mounted.stderr : mounted.type}`,
-        );
-      code = `cd ${mount.path} || exit 1\n${afterRemount(mounted.stderr, code)}`;
-    }
-    const frame: MachineExecFrame = {
-      type: "exec",
-      id: crypto.randomUUID(),
-      code: code,
+      if (reply.type !== "result")
+        throw new Error(`machine sandbox answered an exec with ${reply.type}`);
+
+      return reply;
+    };
+    // Its own exec: a token in the command's env stays readable in /proc after `unset`.
+    const mount = request.namespace
+      ? await mountWorkspace(
+          {
+            shell: (script, env) =>
+              exec({
+                code: script,
+                env: env ?? {},
+                timeoutSeconds: MOUNT_TIMEOUT_SECONDS,
+                outputLimitBytes: MOUNT_OUTPUT_BYTES,
+              }),
+            root: "",
+          },
+          this.#config,
+          request,
+          await mountSub(connection, request.namespace),
+          (disk): string => `"$HOME/.broods/workspaces/${disk}"`,
+        )
+      : undefined;
+    const reply = await exec({
+      code: inWorkspace(mount?.path, request.code),
       cwd: configString(this.#config.options?.cwd),
       env: mergeSandboxEnv(this.#config.envVars, {
         principal: request.principal,
       }),
       timeoutSeconds: request.timeoutSeconds,
       outputLimitBytes: request.outputLimitBytes,
-    };
-    const reply = await sendFrame(
-      connection,
-      frame,
-      frame.timeoutSeconds * 1000 + REPLY_GRACE_MS,
-    );
-    if (reply.type !== "result") {
-      throw new Error(`machine sandbox answered an exec with ${reply.type}`);
-    }
+    });
     const stdout = truncateText(reply.stdout, request.outputLimitBytes);
     const stderr = truncateText(reply.stderr, request.outputLimitBytes);
 
@@ -203,6 +202,7 @@ export class MachineSandboxExecutor implements SandboxExecutor {
       timedOut: reply.timedOut,
       truncated: reply.truncated || stdout.truncated || stderr.truncated,
       provider: "machine",
+      ...(mount?.notice ? { notice: mount.notice } : {}),
     };
   }
 }

@@ -24,7 +24,6 @@ import {
   createRuntimeToolApproval,
 } from "../src/harness/policy.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
-import { REMOUNTED } from "../src/harness/sandbox/utils.ts";
 import {
   MachineSandboxExecutor,
   isMachineUpgrade,
@@ -33,6 +32,7 @@ import {
   runMachineComputerAction,
   type MachineSocketData,
 } from "../src/harness/sandbox/machine-executor.ts";
+import type { SandboxRunResult } from "../src/harness/sandbox/types.ts";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createTools } from "../src/harness/tools/index.ts";
@@ -87,7 +87,7 @@ import {
   type MachineConnectionWrite,
   type MachineKeyGrant,
 } from "./helpers/machine.ts";
-import { startFakeByeol } from "./helpers/byeol.ts";
+import { sessionStdout, startFakeByeol } from "./helpers/byeol.ts";
 
 const PNG_1X1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -151,20 +151,19 @@ test("a run round-trips through the daemon socket that claimed the record", asyn
   });
 });
 
-test("a workspace mounts in an exec of its own, so the command's env never holds the token, and the command says what the mount lost", async () => {
+test("a workspace mounts in an exec of its own, so the command's env never holds the token, and the result carries what the mount lost", async () => {
   const byeol = startFakeByeol();
   const frames: MachineExecFrame[] = [];
-  const said = `${REMOUNTED} (killed): lost.`;
+  const lost = { id: 7, text: "killed" };
   await connectDaemon(core(), "my-mac", (frame, socket) => {
     frames.push(frame);
-    const stderr = frame.env?.BYEOL_TOKEN ? `${said}\n` : "";
-    socket.send(
-      JSON.stringify(result(frame.id, { stdout: "ok", stderr: stderr })),
-    );
+    const answer = sessionStdout(frame.code, { notice: lost });
+    socket.send(JSON.stringify(result(frame.id, { stdout: answer || "ok" })));
   });
 
+  let ran: SandboxRunResult;
   try {
-    await new MachineSandboxExecutor(machineExecutorConfig()).run({
+    ran = await new MachineSandboxExecutor(machineExecutorConfig()).run({
       code: "echo hi",
       namespace: "fs-machine",
       timeoutSeconds: 5,
@@ -176,17 +175,21 @@ test("a workspace mounts in an exec of its own, so the command's env never holds
 
   const [mount, command] = frames;
   expect(frames).toHaveLength(2);
-  expect(mount?.code).toContain("byeol mount --server");
+  const path = `"$HOME/.broods/workspaces/fs-machine"`;
+  expect(mount?.code).toBe(
+    `exec byeol session up --json --server '127.0.0.1:7001' ${path}`,
+  );
+  expect(ran.notice).toMatchObject(lost);
   expect(Object.keys(mount?.env ?? {})).toEqual(["BYEOL_TOKEN"]);
   expect(command?.code).toBe(
-    `cd "$HOME/.broods/workspaces/fs-machine" || exit 1\necho '${said}' >&2\necho hi`,
+    `exec byeol session exec ${path} -- bash -c 'echo hi'`,
   );
   expect(JSON.stringify(command?.env ?? {})).not.toContain("BYEOL_TOKEN");
 });
 
 describe("mount tokens on a computer", () => {
   const minted = (): (string | undefined)[] =>
-    mount.mock.calls.map((call) => call[4]);
+    mount.mock.calls.map((call) => call[3]);
   const run = (): Promise<unknown> =>
     new MachineSandboxExecutor(machineExecutorConfig()).run({
       code: "echo hi",
@@ -195,20 +198,24 @@ describe("mount tokens on a computer", () => {
       outputLimitBytes: 1024,
     });
   const answer = (frame: MachineExecFrame, socket: WebSocket): void =>
-    socket.send(JSON.stringify(result(frame.id, { stdout: "ok" })));
+    socket.send(
+      JSON.stringify(
+        result(frame.id, { stdout: sessionStdout(frame.code) || "ok" }),
+      ),
+    );
   const of = (kind: MachineConnectionWrite["kind"]): MachineConnectionWrite[] =>
     writes.filter((write) => write.kind === kind);
-  let mount: ReturnType<typeof spyOn<typeof byeolMounts, "byeolMount">>;
+  let mount: ReturnType<typeof spyOn<typeof byeolMounts, "byeolMountTarget">>;
   let writes: MachineConnectionWrite[];
 
   beforeEach(() => {
     writes = [];
     setStorageForTests(machineStorage(writes));
-    mount = spyOn(byeolMounts, "byeolMount").mockResolvedValue({
-      env: { BYEOL_TOKEN: "token" },
-      script: "mount",
-      path: "/m",
-      drain: "drain",
+    mount = spyOn(byeolMounts, "byeolMountTarget").mockResolvedValue({
+      server: "127.0.0.1:7001",
+      tls: false,
+      disk: "fs-machine",
+      token: "token",
     });
   });
 

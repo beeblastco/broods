@@ -18,13 +18,20 @@ import { parseLogStream } from "../../lambda/sandbox-log-forwarder.mjs";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { SandboxExecResponse } from "../src/shared/domain/sandbox-config.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
-import { WRITES_LOST_EXIT } from "../src/harness/sandbox/byeol-mount.ts";
-import { REMOUNTED } from "../src/harness/sandbox/utils.ts";
+import {
+  tellNotice,
+  WRITES_LOST_EXIT,
+} from "../src/harness/sandbox/byeol-session.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
 import * as sandboxAuditEvents from "../src/shared/convex/sandbox-audit-events.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
 import * as s3 from "../src/shared/s3.ts";
-import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
+import {
+  inMount,
+  sessionStdout,
+  startFakeByeol,
+  type FakeByeol,
+} from "./helpers/byeol.ts";
 import { settleOnFakeClock } from "./helpers/fake-clock.ts";
 import { requestBodyText, requestUrl } from "./helpers/http.ts";
 import type { SandboxExecRequest } from "../src/shared/domain/sandbox-config.ts";
@@ -82,10 +89,10 @@ const e2bCreateMock = mock(async (_options: Record<string, unknown>) => ({
 }));
 
 const daytonaRunMock = mock(
-  async (_command: string, _options?: Record<string, unknown>) => ({
+  async (command: string, _options?: Record<string, unknown>) => ({
     reason: "exited",
     exitCode: 0,
-    stdout: "ok\n",
+    stdout: sessionStdout(command) || "ok\n",
     stderr: "",
     output: "ok\n",
   }),
@@ -121,9 +128,10 @@ const daytonaCreateMock = mock(
     delete: daytonaDeleteMock,
   }),
 );
-const vercelRunCommandMock = mock(async (_params: Record<string, unknown>) => ({
+const vercelRunCommandMock = mock(async (params: Record<string, unknown>) => ({
   exitCode: 0,
-  stdout: async () => "vercel ok\n",
+  stdout: async () =>
+    sessionStdout((params.args as string[])[1] ?? "") || "vercel ok\n",
   stderr: async () => "",
 }));
 const vercelStopMock = mock(async () => {});
@@ -323,7 +331,7 @@ const microvmSendMock = mock(
 const originalFetch = globalThis.fetch;
 let byeol: FakeByeol & { url: string };
 let microvmMountLive = true;
-let microvmDrainExit = 1;
+let microvmDrainExit = 0;
 // Mount checks that answer "not mounted" first, as from a VM still running its `/run` hook.
 let microvmMountPendingChecks = 0;
 const microvmFetchMock = mock(
@@ -338,15 +346,27 @@ const microvmFetchMock = mock(
       live = false;
     }
 
+    const session =
+      typeof body === "string" && /byeol session (down|flush) /.test(body);
+    const answer = (exitCode: number, stdout: string): object => ({
+      ...microvmExecPayload,
+      ok: exitCode === 0,
+      exit_code: exitCode,
+      stdout: stdout,
+    });
+
     return new Response(
       JSON.stringify(
-        mounted
-          ? {
-              ...microvmExecPayload,
-              ok: live,
-              exit_code: live ? 0 : microvmDrainExit,
-            }
-          : microvmExecPayload,
+        session
+          ? answer(
+              microvmDrainExit,
+              sessionStdout((JSON.parse(body) as { code: string }).code, {
+                error: microvmExecPayload.stderr,
+              }),
+            )
+          : mounted
+            ? answer(live ? 0 : 1, "")
+            : microvmExecPayload,
       ),
       { status: 200, headers: { "content-type": "application/json" } },
     );
@@ -601,7 +621,7 @@ beforeEach(() => {
   microvmImageState = {};
   microvmBootedImage = process.env.MICROVM_IMAGE_IDENTIFIER ?? "";
   microvmMountLive = true;
-  microvmDrainExit = 1;
+  microvmDrainExit = 0;
   microvmMountPendingChecks = 0;
   microvmExecPayload = {
     ok: true,
@@ -762,7 +782,7 @@ describe("createSandboxExecutor", () => {
     // Before the VM is terminated, the mount's writes reach Byeol, or the run fails.
     expect(
       JSON.parse((calls.at(-1)![1] as { body: string }).body).code,
-    ).toStartWith(`m='/mnt/workspaces/${NS}'\nlive() {`);
+    ).toContain("exec byeol session down --stop-users 10 ");
     // The boot token names a fresh session, revoked once the VM is gone.
     const sub = mountTargetSpy.mock.calls[0]?.[3];
     expect(sub).toMatch(/^[0-9a-f-]{36}$/);
@@ -792,10 +812,9 @@ describe("createSandboxExecutor", () => {
     expect(result).toMatchObject({ ok: true, provider: "lambda" });
     expect(microvmMountPendingChecks).toBe(0);
     const bodies = execBodies();
-    // Four checks before the command; the fifth is the flush after it.
     expect(
       bodies.filter((code) => code.includes("mountpoint -q ")),
-    ).toHaveLength(5);
+    ).toHaveLength(4);
     expect(bodies.at(-2)).toBe("echo persisted");
   });
 
@@ -2906,29 +2925,45 @@ describe("createSandboxExecutor", () => {
     },
   );
 
-  it("says so when the guest mounted the workspace again before the command", async () => {
+  it("carries what the guest says was lost, and acknowledges it once a reader got it", async () => {
     microvmExecPayload = {
       ...microvmExecPayload,
-      remounted: "killed by signal 9",
+      notice: { id: 9, text: "killed" },
     };
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
 
-    const result = await createSandboxExecutor({
+    const executor = createSandboxExecutor({
       provider: "lambda",
       persistent: true,
-    }).run({
-      code: "echo ok",
-      namespace: microvmNamespace(),
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
     });
+    const namespace = microvmNamespace();
+    storedSandboxExternalId = "microvm-notice";
+    const acks = async (): Promise<unknown> => {
+      const result = await executor.run({
+        code: "echo ok",
+        namespace: namespace,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      const { body } = microvmFetchMock.mock.calls.at(-1)![1] as {
+        body: string;
+      };
+      if (told) expect(tellNotice(result)).toContain("were lost: killed");
+      told = true;
 
-    expect(result.stderr).toStartWith(
-      "The workspace was mounted again before this command (killed by signal 9)",
-    );
+      return (JSON.parse(body) as { ack?: number }).ack;
+    };
+    let told = false;
+
+    // The first result reaches nobody, the second does.
+    expect([await acks(), await acks(), await acks()]).toEqual([
+      undefined,
+      undefined,
+      9,
+    ]);
   });
 
   it("launches a detached background job in the persistent MicroVM and returns a jobId", async () => {
@@ -3254,36 +3289,24 @@ describe("createSandboxExecutor", () => {
       }),
     );
     const mountPath = `'/mnt/workspaces/${NS}/agent/fs-agent'`;
-    const prepare = daytonaRunMock.mock.calls
-      .map(([code]) => String(code))
-      .find((code) => code.includes("sudo mkdir"));
-    expect(prepare).toContain(
-      `sudo mkdir -p '/mnt/workspaces/${NS}/agent' ${mountPath} && sudo chown "$(id -u)":"$(id -g)" '/mnt/workspaces/${NS}/agent' ${mountPath}`,
+    const mount = daytonaRunMock.mock.calls[0];
+    expect(mount?.[0]).toBe(
+      `exec byeol session up --json --server '127.0.0.1:7001' ${mountPath}`,
     );
-    // Root is refused on the user's live FUSE mount, so the next command must not go there.
-    const prepared = (mounted: boolean): number =>
-      Bun.spawnSync([
-        "sh",
-        "-c",
-        `mountpoint() { ${mounted}; }; fusermount3() { :; }; sudo() { return 13; }\n${prepare}`,
-      ]).exitCode;
-    expect([prepared(true), prepared(false)]).toEqual([0, 13]);
-    const mount = daytonaRunMock.mock.calls.find(([code]) =>
-      String(code).startsWith(`m=${mountPath}`),
-    );
-    expect(String(mount?.[0])).toContain("byeol mount --server");
     expect(Object.keys((mount?.[1] as { env: object }).env)).toEqual([
       "BYEOL_TOKEN",
     ]);
     // The env reaches the command too: reconnect builds no create options to carry an edit.
-    expect(daytonaRunMock).toHaveBeenCalledWith("echo hi && ls", {
-      cwd: `/mnt/workspaces/${NS}/agent/fs-agent`,
-      env: { MY_API_BASE: "https://api.example.com" },
-      executionTimeoutSeconds: 45,
-    });
+    expect(daytonaRunMock).toHaveBeenCalledWith(
+      inMount(`/mnt/workspaces/${NS}/agent/fs-agent`, "echo hi && ls"),
+      {
+        env: { MY_API_BASE: "https://api.example.com" },
+        executionTimeoutSeconds: 45,
+      },
+    );
     // The mount ships and stops after the command, before the sandbox is deleted.
-    expect(String(daytonaRunMock.mock.calls.at(-1)?.[0])).toStartWith(
-      `m=${mountPath}\nlive() {`,
+    expect(String(daytonaRunMock.mock.calls.at(-1)?.[0])).toContain(
+      "exec byeol session down --stop-users 10 ",
     );
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
     // The deleted sandbox's tokens are revoked off the call's clock.
@@ -3295,15 +3318,15 @@ describe("createSandboxExecutor", () => {
     } = require("../src/harness/sandbox/index.ts");
     const runDefault = daytonaRunMock.getMockImplementation()!;
     daytonaRunMock.mockImplementation(async (command: string) => {
-      if (command === "echo boom") throw new Error("daytona exec lost");
-      const drain = command.startsWith("m=") && !command.includes("setsid");
+      if (command.includes("echo boom")) throw new Error("daytona exec lost");
+      const drain = command.includes("byeol session down ");
 
       return {
         reason: "exited",
-        exitCode: drain ? 1 : 0,
-        stdout: "",
+        exitCode: drain ? 5 : 0,
+        stdout: sessionStdout(command, drain ? { error: "NOT SHIPPED" } : {}),
         stderr: "",
-        output: drain ? "workspace changes were not saved: NOT SHIPPED" : "",
+        output: "",
       };
     });
 
@@ -3323,10 +3346,36 @@ describe("createSandboxExecutor", () => {
 
     expect(String(error)).toContain("daytona exec lost");
     expect(String(error)).toContain(
-      "the workspace's last writes may not be saved: Daytona workspace drain failed",
+      "the workspace's last writes may not be saved: /ws: NOT SHIPPED",
     );
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
     await drainInFlight();
+  });
+
+  it("mounts, ends and clears Daytona workspaces under the one configured root", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    storedSandboxExternalId = "daytona-1";
+    const executor = createSandboxExecutor({
+      provider: "daytona",
+      persistent: true,
+      options: { workspaceRoot: "/data/ws/" },
+    });
+    await executor.run({
+      code: "echo hi",
+      namespace: NS,
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    await executor.snapshot({ namespace: NS });
+    await executor.release({ namespace: NS });
+
+    const scripts = daytonaRunMock.mock.calls
+      .map(([script]) => String(script))
+      .filter((script) => script.includes("byeol"));
+    expect(scripts.length).toBeGreaterThanOrEqual(3);
+    for (const script of scripts) expect(script).toContain("'/data/ws");
   });
 
   it("drains every Byeol mount of a started Daytona sandbox before release deletes it", async () => {
@@ -3343,7 +3392,7 @@ describe("createSandboxExecutor", () => {
     });
 
     const drain = daytonaRunMock.mock.calls.findIndex(([code]) =>
-      String(code).includes('$3 == "fuse.byeol"'),
+      String(code).includes("byeol session down "),
     );
     expect(drain).toBeGreaterThanOrEqual(0);
     expect(daytonaRunMock.mock.invocationCallOrder[drain]!).toBeLessThan(
@@ -3690,15 +3739,14 @@ describe("createSandboxExecutor", () => {
     expect(vercelRunCommandMock).toHaveBeenCalledWith(
       expect.objectContaining({
         cmd: "bash",
-        args: ["-lc", "echo hi"],
-        cwd: `/mnt/workspaces/${NS}`,
+        args: ["-lc", inMount(`/mnt/workspaces/${NS}`, "echo hi")],
         timeoutMs: 30000,
       }),
     );
     // The mount ships and stops after the command, before the session is stopped.
     expect(vercelRunCommandMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        args: ["-lc", expect.stringContaining(`kill -TERM "$pid"`)],
+        args: ["-lc", expect.stringContaining("byeol session down ")],
       }),
     );
     expect(vercelStopMock).toHaveBeenCalledTimes(1);
@@ -3710,10 +3758,14 @@ describe("createSandboxExecutor", () => {
     } = require("../src/harness/sandbox/index.ts");
     const runDefault = vercelRunCommandMock.getMockImplementation()!;
     vercelRunCommandMock.mockImplementation(async (params) => {
-      if ((params.args as string[])[1] === "echo boom")
-        throw new Error("vercel exec lost");
+      const script = (params.args as string[])[1]!;
+      if (script.includes("echo boom")) throw new Error("vercel exec lost");
 
-      return { exitCode: 0, stdout: async () => "", stderr: async () => "" };
+      return {
+        exitCode: 0,
+        stdout: async () => sessionStdout(script),
+        stderr: async () => "",
+      };
     });
 
     await expect(
@@ -3730,61 +3782,47 @@ describe("createSandboxExecutor", () => {
         })
         .finally(() => vercelRunCommandMock.mockImplementation(runDefault)),
     ).rejects.toThrow("vercel exec lost");
-    expect(vercelCommandIncludes('kill -TERM "$pid"')).toBe(true);
+    expect(vercelCommandIncludes("byeol session down ")).toBe(true);
     expect(vercelStopMock).toHaveBeenCalledTimes(1);
   });
 
   it.each(["daytona", "vercel"])(
-    "a %s command says first what its mount script said was lost",
+    "a %s result carries what was lost before its command",
     async (provider) => {
       const {
         createSandboxExecutor,
       } = require("../src/harness/sandbox/index.ts");
-      const said = `${REMOUNTED} (killed): lost.`;
-      const answer = (script: string): string =>
-        script.includes("byeol mount --server")
-          ? `profile noise\n${said}\n`
-          : "";
-      const runVercel = vercelRunCommandMock.getMockImplementation()!;
-      const runDaytona = daytonaRunMock.getMockImplementation()!;
-      vercelRunCommandMock.mockImplementation(async (params) => ({
-        exitCode: 0,
-        stdout: async () => "",
-        stderr: async () => answer((params.args as string[])[1]!),
-      }));
-      daytonaRunMock.mockImplementation(async (code) => ({
-        reason: "exited",
-        exitCode: 0,
-        stdout: "",
-        stderr: answer(code),
-        output: "",
-      }));
-      await createSandboxExecutor({
+      const lost = { id: 7, text: "killed" };
+      if (provider === "daytona")
+        daytonaRunMock.mockImplementationOnce(async (script) => ({
+          reason: "exited",
+          exitCode: 0,
+          stdout: sessionStdout(script, { notice: lost }),
+          stderr: "",
+          output: "",
+        }));
+      else
+        vercelRunCommandMock.mockImplementationOnce(async (params) => ({
+          exitCode: 0,
+          stdout: async () =>
+            sessionStdout((params.args as string[])[1]!, { notice: lost }),
+          stderr: async () => "",
+        }));
+      const result = await createSandboxExecutor({
         provider: provider,
         options:
           provider === "vercel"
             ? { token: "tok", teamId: "team_1", projectId: "prj_1" }
             : {},
-      })
-        .run({
-          code: "echo hi",
-          namespace: NS,
-          workspaceRoot: "/mnt/workspaces",
-          timeoutSeconds: 30,
-          outputLimitBytes: 4096,
-        })
-        .finally(() => {
-          vercelRunCommandMock.mockImplementation(runVercel);
-          daytonaRunMock.mockImplementation(runDaytona);
-        });
+      }).run({
+        code: "echo hi",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
 
-      const sent = [
-        ...daytonaRunMock.mock.calls.map(([code]) => code),
-        ...vercelRunCommandMock.mock.calls.map(
-          ([params]) => (params.args as string[])[1],
-        ),
-      ];
-      expect(sent).toContain(`echo '${said}' >&2\necho hi`);
+      expect(result.notice).toMatchObject(lost);
     },
   );
 
@@ -3800,7 +3838,7 @@ describe("createSandboxExecutor", () => {
       options: { token: "tok", teamId: "team_1", projectId: "prj_1" },
     }).release({ reservationKey: "reservation-1", expectedExternalId: "kept" });
 
-    expect(vercelCommandIncludes('$3 == "fuse.byeol"')).toBe(true);
+    expect(vercelCommandIncludes("byeol session down ")).toBe(true);
     expect(vercelRunCommandMock.mock.invocationCallOrder[0]!).toBeLessThan(
       vercelDeleteMock.mock.invocationCallOrder[0]!,
     );
@@ -3822,8 +3860,8 @@ describe("createSandboxExecutor", () => {
     });
 
     const envs = vercelRunCommandMock.mock.calls
-      .map((call): unknown => call[0].env)
-      .filter((env): boolean => env !== undefined);
+      .map((call): object | undefined => call[0].env as object | undefined)
+      .filter((env): boolean => env !== undefined && !("BYEOL_TOKEN" in env));
     expect(envs.length).toBeGreaterThanOrEqual(2);
     for (const env of envs) {
       expect(env).toMatchObject({ FOO: "bar" });
@@ -3847,7 +3885,7 @@ describe("createSandboxExecutor", () => {
     return vercelRunCommandMock.mock.calls
       .map((call): Record<string, unknown> => call[0])
       .find((params): boolean =>
-        JSON.stringify(params.args).includes("byeol mount"),
+        JSON.stringify(params.args).includes("byeol session up "),
       );
   }
 
@@ -3855,6 +3893,11 @@ describe("createSandboxExecutor", () => {
     const { VercelSandboxExecutor } =
       await import("../src/harness/sandbox/vercel-executor.ts");
     process.env.BYEOL_MOUNT_ADDRESS = "tls://byeol.example.com:7443";
+    mountTargetSpy.mockResolvedValueOnce({
+      ...MOUNT_TARGET,
+      server: "byeol.example.com:7443",
+      tls: true,
+    });
     const executor = new VercelSandboxExecutor(vercelMountConfig());
 
     await executor.run({
@@ -3872,16 +3915,9 @@ describe("createSandboxExecutor", () => {
     const mount = vercelMountCommand();
     expect(mount).toHaveProperty(
       ["args", 1],
-      expect.stringContaining(`m='/mnt/workspaces/${NS}'`),
+      `exec byeol session up --json --server 'byeol.example.com:7443' --tls '/mnt/workspaces/${NS}'`,
     );
-    expect(mount).toHaveProperty(
-      ["args", 1],
-      expect.stringContaining("'byeol.example.com:7443' --tls"),
-    );
-    expect(mount).toHaveProperty(
-      "env",
-      expect.objectContaining({ BYEOL_TOKEN: expect.stringMatching(/^v2\./) }),
-    );
+    expect(mount).toHaveProperty("env", { BYEOL_TOKEN: MOUNT_TARGET.token });
     expect(vercelRunCommandMock.mock.calls.at(-1)?.[0]).not.toHaveProperty(
       "env.BYEOL_TOKEN",
     );
@@ -4359,7 +4395,9 @@ describe("createSandboxExecutor", () => {
     };
     const order: string[] = [];
     vercelRunCommandMock.mockImplementationOnce(async (params) => {
-      order.push(JSON.stringify(params).includes("kill -TERM") ? "drain" : "?");
+      order.push(
+        JSON.stringify(params).includes("session down") ? "drain" : "?",
+      );
 
       return { exitCode: 0, stdout: async () => "", stderr: async () => "" };
     });
@@ -4923,25 +4961,25 @@ describe("a release whose workspace cannot be saved", () => {
     controlPlane: { accountId: "acct_1" } as never,
     ...(provider === "vercel" ? {} : { options: {} }),
   });
-  const failDrain = (provider: string, exitCode = 1): void => {
-    const reason = "sync: No such file or directory";
-    microvmMountLive = false;
+  const failDrain = (provider: string, exitCode = 5): void => {
+    const reason = "the server does not answer the mount";
     microvmDrainExit = exitCode;
     microvmExecPayload = { ...microvmExecPayload, stderr: reason };
     vercelSession = { ...vercelSession, status: "running" };
     if (provider === "daytona")
-      daytonaRunMock.mockImplementationOnce(async () => ({
+      daytonaRunMock.mockImplementationOnce(async (script) => ({
         reason: "exited",
         exitCode: exitCode,
-        stdout: "",
-        stderr: reason,
-        output: reason,
+        stdout: sessionStdout(script, { error: reason }),
+        stderr: "",
+        output: "",
       }));
     if (provider === "vercel")
-      vercelRunCommandMock.mockImplementationOnce(async () => ({
+      vercelRunCommandMock.mockImplementationOnce(async (params) => ({
         exitCode: exitCode,
-        stdout: async () => "",
-        stderr: async () => reason,
+        stdout: async () =>
+          sessionStdout((params.args as string[])[1]!, { error: reason }),
+        stderr: async () => "",
       }));
   };
   const terminated = (): number =>
@@ -4987,7 +5025,7 @@ describe("a release whose workspace cannot be saved", () => {
       failDrain(provider);
 
       await expect(release(provider)).rejects.toThrow(
-        "its workspace's last writes could not be saved: sync: No such file",
+        "its workspace's last writes could not be saved: /ws: the server does not answer",
       );
       expect(deletes()).toBe(0);
       expect(revokeSpy).not.toHaveBeenCalled();
@@ -5077,7 +5115,7 @@ describe("a release whose workspace cannot be saved", () => {
       return await send(command);
     });
     microvmFetchMock.mockImplementation(async (url, init) => {
-      if (init?.body?.includes("fuse.byeol")) order.push("drain");
+      if (init?.body?.includes("byeol session down")) order.push("drain");
 
       return await answer(url, init);
     });

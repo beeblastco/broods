@@ -13,6 +13,7 @@ import type {
   SandboxExecutorConfig,
   SandboxJobCallback,
 } from "../sandbox/types.ts";
+import { tellNotice } from "../sandbox/byeol-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import {
   bashSandboxTarget,
@@ -247,6 +248,7 @@ async function dispatchBackground(
   });
   context.background.onDetachedResult?.(resultId);
 
+  let notice: string;
   try {
     const handle = await runSandboxBackground(
       ws.sandbox,
@@ -258,6 +260,7 @@ async function dispatchBackground(
         ...(callback ? { callback: callback } : {}),
       },
     );
+    notice = tellNotice(handle);
     // Only the launch knows the machine; a job that reports before this settles unfenced.
     void bindAsyncToolResultSandbox(resultId, {
       provider: ws.sandbox.provider,
@@ -292,7 +295,7 @@ async function dispatchBackground(
     : `You can use async_status with this statusId to read the completed result after delivery; this sandbox does not support live log tailing or stop controls.`;
 
   return (
-    `Started background job ${jobId} (statusId: ${resultId}). ${delivery} ` +
+    `${notice}Started background job ${jobId} (statusId: ${resultId}). ${delivery} ` +
     controls
   );
 }

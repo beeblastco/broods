@@ -79,7 +79,7 @@ const fetchMock = mock(
     }
     if (method === "POST" && path === "/v1/sandboxes/sbx_handler/exec") {
       return fetchResponse({
-        exit_code: String(body?.cmd).includes("fuse.byeol") ? 0 : 7,
+        exit_code: String(body?.cmd).includes("byeol session down") ? 0 : 7,
         stdout: "stdout text",
         stderr: "stderr text",
       });
@@ -473,7 +473,8 @@ describe("account-manage sandbox endpoints", () => {
       fetchCalls.find((call) => call.path === "/v1/sandboxes/sbx_handler/exec")
         ?.body,
     ).toMatchObject({
-      cmd: "timeout -k 5 30 bash -c 'exit 7'",
+      // Reserved for a workspace, so nothing runs beside it.
+      cmd: expect.stringMatching(/byeol session exec .*exit 7/),
     });
   });
 

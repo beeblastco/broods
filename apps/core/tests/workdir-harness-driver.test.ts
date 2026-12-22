@@ -261,6 +261,7 @@ describe("WorkdirHarnessDriver", () => {
       abortSignal: controller.signal,
     });
     await launched.promise;
+    await Bun.sleep(0);
     controller.abort(failure);
 
     await expect(command).rejects.toBe(failure);

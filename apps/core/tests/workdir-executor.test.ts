@@ -12,8 +12,11 @@ import {
 } from "bun:test";
 import { requestBodyText } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
-import { WRITES_LOST_EXIT } from "../src/harness/sandbox/byeol-mount.ts";
-import { REMOUNTED } from "../src/harness/sandbox/utils.ts";
+import {
+  tellNotice,
+  WRITES_LOST_EXIT,
+} from "../src/harness/sandbox/byeol-session.ts";
+import { inMount, sessionStdout } from "./helpers/byeol.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
 import type { SandboxSnapshotRecord } from "../src/shared/convex/sandbox-snapshots.ts";
 import type { SandboxRunResult } from "../src/harness/sandbox/types.ts";
@@ -33,12 +36,15 @@ const BYEOL_URL = "http://byeol.test:7002";
 let reconnectState = "running";
 let execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
 let createRefusal: number | null = null;
+// Runs while the host holds an exec's answer back.
+let duringExec: ((cmd: string) => Promise<void>) | null = null;
 let execRefusal: number | null = null;
 // Refuses the agent's command only, after its mount came up.
 let commandRefusal: number | null = null;
 let mountExitCode = 0;
-let mountStderr = "";
-let drainResult = { exit_code: 0, stdout: "", stderr: "" };
+let mountAnswer: Parameters<typeof sessionStdout>[1] = {};
+let drainExitCode = 0;
+let drainError = "";
 let pendingDelete: Promise<void> | null = null;
 let execElapsedMs = 0;
 let resumeInFlight = false;
@@ -137,20 +143,26 @@ const fetchMock = mock(
       );
     }
     if (method === "POST" && path.endsWith("/exec")) {
+      await duringExec?.(String(body?.cmd));
       if (execRefusal !== null) {
         return jsonResponse(
           { error: { code: "busy", message: "proxy" } },
           execRefusal,
         );
       }
-      if (String(body?.cmd).includes("byeol mount"))
+      const script = String(body?.cmd);
+      if (script.includes("byeol session up "))
         return jsonResponse({
           exit_code: mountExitCode,
-          stdout: "",
-          stderr: mountStderr,
+          stdout: sessionStdout(script, mountAnswer),
+          stderr: "",
         });
-      if (String(body?.cmd).includes("kill -TERM"))
-        return jsonResponse(drainResult);
+      if (/byeol session (down|flush) /.test(script))
+        return jsonResponse({
+          exit_code: drainExitCode,
+          stdout: sessionStdout(script, { error: drainError }),
+          stderr: "",
+        });
       if (commandRefusal !== null)
         return jsonResponse(
           { error: { code: "internal", message: "exec lost" } },
@@ -307,10 +319,12 @@ beforeEach(() => {
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
   createRefusal = null;
   execRefusal = null;
+  duringExec = null;
   commandRefusal = null;
   mountExitCode = 0;
-  drainResult = { exit_code: 0, stdout: "", stderr: "" };
-  mountStderr = "";
+  drainExitCode = 0;
+  drainError = "";
+  mountAnswer = {};
   byeolCalls = [];
   process.env.BYEOL_URL = BYEOL_URL;
   process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
@@ -403,13 +417,10 @@ describe("WorkdirSandboxExecutor.run", () => {
       fetchCalls.find((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
     ).toBeTruthy();
     const [, command, drain] = execCalls();
-    expect(command!.body).toMatchObject({
-      cmd: "timeout -k 5 30 bash -c 'echo hi && ls'",
-      cwd: `/mnt/workspaces/${NS}`,
-    });
+    expect(String(command!.body?.cmd)).toContain("byeol session exec ");
     // The mount ships and stops before the sandbox is deleted.
-    expect(String(drain!.body?.cmd)).toStartWith(
-      `m='/mnt/workspaces/${NS}'\nlive() {`,
+    expect(String(drain!.body?.cmd)).toEndWith(
+      "exec byeol session down --stop-users 10 --json --all '/mnt/workspaces'",
     );
     const deleted = fetchCalls.findIndex((c) => c.method === "DELETE");
     expect(deleted).toBeGreaterThan(fetchCalls.indexOf(drain!));
@@ -422,11 +433,8 @@ describe("WorkdirSandboxExecutor.run", () => {
       provider: "sandbox",
       options: { workdirUrl: BASE },
     });
-    drainResult = {
-      exit_code: 1,
-      stdout: "",
-      stderr: "workspace changes were not saved: NOT SHIPPED",
-    };
+    drainExitCode = 5;
+    drainError = "workspace changes were not saved: NOT SHIPPED";
 
     await expect(
       executor.run({
@@ -447,11 +455,8 @@ describe("WorkdirSandboxExecutor.run", () => {
       options: { workdirUrl: BASE },
     });
     commandRefusal = 500;
-    drainResult = {
-      exit_code: 1,
-      stdout: "",
-      stderr: "workspace changes were not saved: NOT SHIPPED",
-    };
+    drainExitCode = 5;
+    drainError = "workspace changes were not saved: NOT SHIPPED";
 
     const error = await executor
       .run({
@@ -465,9 +470,9 @@ describe("WorkdirSandboxExecutor.run", () => {
 
     expect(String(error)).toContain("exec lost");
     expect(String(error)).toContain(
-      "the workspace's last writes may not be saved: workspace changes were not saved",
+      "the workspace's last writes may not be saved: /ws: workspace changes were not saved",
     );
-    expect(execCommands().some((cmd) => cmd.includes("kill -TERM"))).toBe(true);
+    expect(execCommands().at(-1)).toContain("byeol session down ");
     await tick();
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
   });
@@ -925,14 +930,14 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(createBody().mounts).toBeUndefined();
     expect(byeolCalls).toEqual(["PUT /v1/disks/fs-mounted?mode=511"]);
     const [mount, command] = execCalls();
-    expect(String(mount?.body?.cmd)).toStartWith(
-      "m='/mnt/workspaces/fs-mounted'",
+    expect(mount?.body?.cmd).toBe(
+      "exec byeol session up --json --server 'byeol.test:7001' '/mnt/workspaces/fs-mounted'",
     );
-    expect(String(mount?.body?.cmd)).toContain("byeol mount --server");
-    expect(String(mount?.body?.cmd)).toContain("'byeol.test:7001'");
     expect(Object.keys(mount?.body?.env as object)).toEqual(["BYEOL_TOKEN"]);
-    expect(command?.body?.cmd).toBe("timeout -k 5 30 bash -c 'ls'");
-    expect(command?.body?.cwd).toBe("/mnt/workspaces/fs-mounted");
+    const inWorkspace = inMount("/mnt/workspaces/fs-mounted", "ls");
+    expect(command?.body?.cmd).toBe(
+      `timeout -k 5 30 bash -c '${inWorkspace.replaceAll("'", "'\\''")}'`,
+    );
     expect(JSON.stringify(command?.body?.env ?? {})).not.toContain(
       "BYEOL_TOKEN",
     );
@@ -955,8 +960,8 @@ describe("WorkdirSandboxExecutor.run", () => {
   });
 
   it("fails the run with the mount's own error, and still deletes an ephemeral sandbox", async (): Promise<void> => {
-    mountExitCode = 1;
-    execResult = { exit_code: 1, stdout: "", stderr: "byeol mount failed" };
+    mountExitCode = 5;
+    mountAnswer = { error: "the server does not answer the mount" };
     const executor = await newExecutor({
       provider: "sandbox",
       options: { workdirUrl: BASE },
@@ -970,7 +975,9 @@ describe("WorkdirSandboxExecutor.run", () => {
         timeoutSeconds: 30,
         outputLimitBytes: 4096,
       }),
-    ).rejects.toThrow("workdir workspace mount failed");
+    ).rejects.toThrow(
+      "nothing was run: /ws: the server does not answer the mount",
+    );
     await drainInFlight();
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
   });
@@ -1033,8 +1040,8 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(commands).toHaveLength(3);
     const epoch = Number(/^date -u -s @(\d+) /.exec(commands[0] ?? "")?.[1]);
     expect(Math.abs(epoch - Date.now() / 1000)).toBeLessThan(5);
-    expect(commands[1]).toContain("byeol mount");
-    expect(commands[2]).toBe("timeout -k 5 30 bash -c 'ls'");
+    expect(commands[1]).toContain("byeol session up ");
+    expect(commands[2]).toContain("byeol session exec ");
   });
 
   it("gives up on a host that does not resume the reservation within a minute", async (): Promise<void> => {
@@ -1251,10 +1258,11 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
     storedSandboxExternalId = "sbx_stored";
     storedReservedAt = Date.now() - 901_000;
-    drainResult = { exit_code: 1, stdout: "", stderr: "the server is away" };
+    drainExitCode = 5;
+    drainError = "the server is away";
 
     await expect(executor.release({ namespace: NS })).rejects.toThrow(
-      "its workspace's last writes could not be saved: the server is away",
+      "its workspace's last writes could not be saved: /ws: the server is away",
     );
     expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
     expect(byeolCalls).not.toContain(`POST /v1/disks/${NS}/revoke`);
@@ -1402,7 +1410,10 @@ describe("WorkdirSandboxExecutor background jobs", () => {
 
     const commands = execCommands();
     expect(commands).toHaveLength(2);
-    expect(commands[0]).toStartWith(`m='/mnt/workspaces/${NS}'`);
+    expect(commands[0]).toContain("byeol session up ");
+    expect(commands[1]).toStartWith(
+      `exec byeol session exec '/mnt/workspaces/${NS}' -- bash -c `,
+    );
     expect(commands[1]).toContain("setsid bash -c");
   });
 
@@ -1595,13 +1606,14 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
 
   it.each([
     [0, true],
-    [1, false],
+    [5, false],
     [WRITES_LOST_EXIT, true],
   ])(
     "a pause after a flush that exits %i goes on: %p",
     async (exitCode, paused) => {
       storedSandboxExternalId = "sbx_stored";
-      execResult = { exit_code: exitCode, stdout: "", stderr: "not saved" };
+      drainExitCode = exitCode;
+      drainError = "not saved";
       const executor = await newExecutor({
         provider: "sandbox",
         persistent: true,
@@ -1616,35 +1628,77 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
           .map((call) => call.path.split("/").pop())
           .filter((verb) => verb === "exec" || verb === "pause"),
       ).toEqual(paused ? ["exec", "pause"] : ["exec"]);
-      expect(String(execCalls()[0]?.body?.cmd)).toContain('sync -f "$m"');
+      expect(execCommands()[0]).toContain("byeol session flush ");
     },
   );
 
-  it("says before the command what its mount script said was lost", async () => {
-    const said = `${REMOUNTED} (killed): lost.`;
-    mountStderr = `${said}\n`;
+  it("carries what was lost with every result until a reader got it", async () => {
+    mountAnswer = { notice: { id: 7, text: "killed" } };
+    storedSandboxExternalId = "sbx_stored";
     const executor = await newExecutor({
       provider: "sandbox",
+      persistent: true,
       options: { workdirUrl: BASE },
     });
+    const run = (): Promise<SandboxRunResult> =>
+      executor.run({
+        code: "echo hi",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+
+    await run();
+    const second = await run();
+    expect(tellNotice(second)).toContain("were lost: killed");
+    await run();
+
+    const mounts = execCommands().filter((cmd) => cmd.includes("session up"));
+    expect(mounts.map((cmd) => cmd.includes(" --ack 7 "))).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it("copies the disk only once a command that is mounting has run", async () => {
+    storedSandboxExternalId = "sbx_stored";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    let snapshot: Promise<unknown> | undefined;
+    duringExec = async (): Promise<void> => {
+      if (snapshot) return;
+      snapshot = executor.snapshot({ namespace: NS });
+      await Bun.sleep(30);
+    };
 
     await executor.run({
-      code: "echo hi",
+      code: "echo the-command",
       namespace: NS,
       workspaceRoot: "/mnt/workspaces",
       timeoutSeconds: 30,
       outputLimitBytes: 4096,
     });
-    expect(String(execCalls()[1]?.body?.cmd)).toContain(said);
+    await snapshot;
+
+    const command = fetchCalls.findIndex((call) =>
+      String(call.body?.cmd).includes("the-command"),
+    );
+    const copied = fetchCalls.findIndex((call) =>
+      call.path.endsWith("/snapshot"),
+    );
+    expect(command).toBeGreaterThan(0);
+    expect(copied).toBeGreaterThan(command);
   });
 
   it("takes no snapshot while a workspace mount cannot save what it holds", async () => {
     storedSandboxExternalId = "sbx_stored";
-    drainResult = {
-      exit_code: 1,
-      stdout: "",
-      stderr: "the workspace at /m could not be saved to its disk",
-    };
+    drainExitCode = 4;
+    drainError = "in use by node (pid 41)";
     const executor = await newExecutor({
       provider: "sandbox",
       persistent: true,
@@ -1652,7 +1706,7 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     });
 
     await expect(executor.snapshot({ namespace: NS })).rejects.toThrow(
-      "could not be saved to its disk",
+      "Nothing was captured: /ws: in use by node (pid 41)",
     );
     expect(fetchCalls.some((call) => call.path.endsWith("/snapshot"))).toBe(
       false,
@@ -1675,7 +1729,7 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     const drained = fetchCalls.findIndex(
       (c) =>
         c.path.endsWith("/exec") &&
-        String(c.body?.cmd).includes('$3 == "fuse.byeol"'),
+        String(c.body?.cmd).includes("byeol session down --stop-users 10"),
     );
     expect(drained).toBeGreaterThanOrEqual(0);
     expect(deleted).toBeGreaterThan(drained);

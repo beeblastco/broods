@@ -9,6 +9,7 @@ import {
   BudgetExhaustedError,
   planRefusalResponse,
 } from "../harness/plan-limits.ts";
+import { inSandbox, tellNotice } from "../harness/sandbox/byeol-session.ts";
 import { cloudflareConnection } from "../harness/sandbox/cloudflare-executor.ts";
 import { signTerminalToken } from "../../../cloudflare-sandbox/src/terminal-token.ts";
 import { createSandboxExecutor } from "../harness/sandbox/index.ts";
@@ -465,7 +466,7 @@ async function execSandbox(
     runtime: result.runtime,
     exitCode: result.exitCode,
     stdout: result.stdout,
-    stderr: result.stderr,
+    stderr: `${tellNotice(result)}${result.stderr}`,
     durationMs: result.durationMs,
     truncated: result.truncated === true,
     provider: result.provider,
@@ -563,7 +564,9 @@ async function openSandboxTerminal(
       );
     }
     target = await auditedSandboxCall(context, () =>
-      workdirTerminalTarget(context.config, externalId),
+      inSandbox(externalId, () =>
+        workdirTerminalTarget(context.config, externalId),
+      ),
     );
   }
   const expiresAt = bearerExpiresAt ?? Date.now() + TERMINAL_TICKET_TTL_MS;

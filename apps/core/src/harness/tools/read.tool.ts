@@ -15,7 +15,8 @@ import { contentTypeForPath } from "../../shared/media-types.ts";
 import { acceptsNativeMedia } from "../channel-media.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
 import type { AgentConfig } from "../../shared/domain/agent-config.ts";
-import { remountNotice, shellQuote } from "../sandbox/utils.ts";
+import { tellNotice } from "../sandbox/byeol-session.ts";
+import { shellQuote } from "../sandbox/utils.ts";
 import {
   transcribeAudio,
   TRANSCRIPTION_RETRIES,
@@ -74,11 +75,12 @@ Usage notes:
           });
           if (!result.ok) {
             return toolError(
-              `${result.stderr}${result.stdout}`.trim() || "Error: read failed",
+              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
+                "Error: read failed",
             );
           }
 
-          return `${remountNotice(result.stderr)}${result.stdout}`;
+          return `${tellNotice(result)}${result.stdout}`;
         } catch (cause) {
           // toolError already threw; re-wrapping would prefix a setup error twice.
           throw cause instanceof Error ? cause : new Error(String(cause));

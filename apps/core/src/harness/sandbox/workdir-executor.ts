@@ -37,20 +37,22 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  afterRemount,
-  byeolDrainAllScript,
-  byeolFlushAllScript,
   byeolHostCidr,
-  byeolMount,
   byeolMountHost,
-  byeolUnmountAllScript,
   revokeSandboxTokens,
-  withDrain,
-  withoutMounts,
-  WRITES_LOST_EXIT,
 } from "./byeol-mount.ts";
-import { drainBeforeRelease, type DrainResult } from "./release-drain.ts";
-import { mountAttribution } from "./s3-mount.ts";
+import {
+  clearSessions,
+  closeSandbox,
+  flushSessions,
+  inSandbox,
+  inWorkspace,
+  mountWorkspace,
+  type SandboxSessions,
+  workspacePoint,
+  WRITES_LOST_EXIT,
+} from "./byeol-session.ts";
+import { deleteSaved } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -80,7 +82,6 @@ import {
   sandboxReservationKey,
   shellQuote,
   truncateText,
-  workspacePath,
 } from "./utils.ts";
 
 const DEFAULT_WORKSPACE_ROOT = "/mnt/workspaces";
@@ -200,58 +201,61 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         );
 
     try {
-      return await withDrain(async (drainWith) => {
-        const mount = await this.#ensureMount(sandbox, request);
-        // The sandbox is deleted next, so what the mount holds must reach Byeol first.
-        if (!persistent && mount)
-          drainWith(() => this.#drain(sandbox, mount.drain));
-        if (persistent)
-          await this.#runLifecycle(
-            sandbox,
-            this.#workDir(sandboxReservationKey(request)!),
+      return await inSandbox(
+        sandbox.id,
+        async () => {
+          const workDir = persistent
+            ? this.#workDir(sandboxReservationKey(request)!)
+            : undefined;
+          const mount = await mountWorkspace(
+            this.#sessions(sandbox),
+            this.#config,
+            request,
+            sandbox.id,
           );
-        const cwd = request.namespace
-          ? workspacePath(request, this.#workspaceRoot())
-          : undefined;
-        // The workdir API has no exec timeout, so the command carries its own.
-        const execStartedAt = Date.now();
-        const result = await sandbox.exec(
-          `timeout -k 5 ${request.timeoutSeconds} bash -c ${shellQuote(afterRemount(mount?.stderr ?? "", request.code))}`,
-          {
-            ...(cwd ? { cwd: cwd } : {}),
-            env: mergeSandboxEnv(this.#config.envVars, {
-              principal: request.principal,
-            }),
-          },
-        );
-        const stdout = truncateText(
-          result.stdout ?? "",
-          request.outputLimitBytes,
-        );
-        const stderr = truncateText(
-          result.stderr ?? "",
-          request.outputLimitBytes,
-        );
+          const point = workspacePoint(mount, workDir);
+          if (workDir) await this.#runLifecycle(sandbox, workDir, point);
+          // The workdir API has no exec timeout, so the command carries its own.
+          const execStartedAt = Date.now();
+          const result = await sandbox.exec(
+            `timeout -k 5 ${request.timeoutSeconds} bash -c ${shellQuote(inWorkspace(point, request.code))}`,
+            {
+              env: mergeSandboxEnv(this.#config.envVars, {
+                principal: request.principal,
+              }),
+            },
+          );
+          const stdout = truncateText(
+            result.stdout ?? "",
+            request.outputLimitBytes,
+          );
+          const stderr = truncateText(
+            result.stderr ?? "",
+            request.outputLimitBytes,
+          );
 
-        // 124/137 are timeout's TERM/KILL; before the deadline, the command's own exit or an OOM.
-        const pastDeadline =
-          Date.now() - execStartedAt >= request.timeoutSeconds * 1000;
-        const timedOut =
-          pastDeadline &&
-          (result.exit_code === 124 || result.exit_code === 137);
+          // 124/137 are timeout's TERM/KILL; before the deadline, the command's own exit or an OOM.
+          const pastDeadline =
+            Date.now() - execStartedAt >= request.timeoutSeconds * 1000;
+          const timedOut =
+            pastDeadline &&
+            (result.exit_code === 124 || result.exit_code === 137);
 
-        return {
-          ok: result.exit_code === 0,
-          runtime: "bash",
-          exitCode: timedOut ? null : result.exit_code,
-          stdout: stdout.value,
-          stderr: stderr.value,
-          durationMs: Date.now() - startedAt,
-          truncated: stdout.truncated || stderr.truncated,
-          timedOut: timedOut,
-          provider: "sandbox",
-        };
-      });
+          return {
+            ok: result.exit_code === 0,
+            runtime: "bash",
+            exitCode: timedOut ? null : result.exit_code,
+            stdout: stdout.value,
+            stderr: stderr.value,
+            durationMs: Date.now() - startedAt,
+            truncated: stdout.truncated || stderr.truncated,
+            timedOut: timedOut,
+            provider: "sandbox",
+            ...(mount?.notice ? { notice: mount.notice } : {}),
+          };
+        },
+        !persistent && request.namespace ? this.#sessions(sandbox) : undefined,
+      );
     } finally {
       // Off the tool clock, but shutdown drains it: workdir has no TTL to reap a stranded VM.
       if (!persistent) {
@@ -276,32 +280,45 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
     const { sandbox } = await this.#acquireWithState(request);
-    const mount = await this.#ensureMount(sandbox, request);
-    await this.#runLifecycle(sandbox, this.#workDir(ns));
-    const jobId = request.jobId;
-    const script = launchScript(
-      this.#jobsDir(ns),
-      jobId,
-      this.#workDir(ns),
-      afterRemount(mount?.stderr ?? "", request.code),
-      {
-        maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
-        ...(request.callback ? { callback: request.callback } : {}),
-      },
-    );
-    const result = await sandbox.exec(script, {
-      env: {
-        ...mergeSandboxEnv(this.#config.envVars),
-        ...callbackEnv(request.callback),
-      },
-    });
-    if (result.exit_code !== 0) {
-      throw new Error(
-        result.stderr || result.stdout || "failed to launch background job",
-      );
-    }
 
-    return { jobId: jobId, externalId: sandbox.id };
+    return await inSandbox(sandbox.id, async () => {
+      const mount = await mountWorkspace(
+        this.#sessions(sandbox),
+        this.#config,
+        request,
+        sandbox.id,
+      );
+      const point = workspacePoint(mount, this.#workDir(ns));
+      await this.#runLifecycle(sandbox, this.#workDir(ns), point);
+      const jobId = request.jobId;
+      const script = launchScript(
+        this.#jobsDir(ns),
+        jobId,
+        this.#workDir(ns),
+        request.code,
+        {
+          maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
+          ...(request.callback ? { callback: request.callback } : {}),
+        },
+      );
+      const result = await sandbox.exec(inWorkspace(point, script), {
+        env: {
+          ...mergeSandboxEnv(this.#config.envVars),
+          ...callbackEnv(request.callback),
+        },
+      });
+      if (result.exit_code !== 0) {
+        throw new Error(
+          result.stderr || result.stdout || "failed to launch background job",
+        );
+      }
+
+      return {
+        jobId: jobId,
+        externalId: sandbox.id,
+        ...(mount?.notice ? { notice: mount.notice } : {}),
+      };
+    });
   }
 
   async jobStatus(request: SandboxJobRequest): Promise<SandboxJobStatus> {
@@ -343,14 +360,14 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     if (!sandbox) return;
     // Paused, a mount answers no other writer and loses its unsent writes. The next command says
     // what is already lost, so only what could still be saved stops the pause.
-    if (mapWorkdirState(sandbox.state) === "running") {
-      const flushed = await sandbox.exec(byeolFlushAllScript());
-      if (flushed.exit_code !== 0 && flushed.exit_code !== WRITES_LOST_EXIT)
-        throw new Error(
-          flushed.stderr || flushed.stdout || "workdir workspace flush failed",
-        );
-    }
-    await sandbox.pause();
+    await closeSandbox(sandbox.id, async (): Promise<void> => {
+      if (mapWorkdirState(sandbox.state) === "running") {
+        const flushed = await flushSessions(this.#sessions(sandbox));
+        if (flushed.exitCode !== 0 && flushed.exitCode !== WRITES_LOST_EXIT)
+          throw new Error(flushed.output);
+      }
+      await sandbox.pause();
+    });
   }
 
   async resume(request: SandboxReservationRef): Promise<void> {
@@ -367,8 +384,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "no reserved workdir sandbox to snapshot for this workspace",
         "not_found",
       );
-    const data = await withoutMounts(sandbox.id, async () => {
-      await this.#drain(sandbox, byeolUnmountAllScript(this.#workspaceRoot()));
+    const data = await closeSandbox(sandbox.id, async () => {
+      await clearSessions(this.#sessions(sandbox));
 
       return (await sandbox.snapshot()) as Record<string, unknown>;
     });
@@ -415,25 +432,17 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     try {
       const sandbox = await this.#client.sandboxes.get(externalId);
       const state = mapWorkdirState(sandbox.state);
-      if (state === "running")
-        await drainBeforeRelease(
-          request,
-          "sandbox",
-          externalId,
-          this.#config.controlPlane?.accountId,
-          async (): Promise<DrainResult> => {
-            const drained = await sandbox.exec(
-              byeolDrainAllScript(this.#workspaceRoot()),
-            );
-
-            return {
-              exitCode: drained.exit_code,
-              output: drained.stderr || drained.stdout || "",
-            };
-          },
-        );
-      // workdir keeps the record of a deleted sandbox and refuses a second delete.
-      if (state !== "terminating") await sandbox.delete();
+      await deleteSaved(
+        request,
+        "sandbox",
+        externalId,
+        this.#config.controlPlane?.accountId,
+        state === "running" ? this.#sessions(sandbox) : undefined,
+        async (): Promise<void> => {
+          // workdir keeps the record of a deleted sandbox and refuses a second delete.
+          if (state !== "terminating") await sandbox.delete();
+        },
+      );
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
@@ -482,15 +491,6 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
   #jobsDir(reservationKey: string): string {
     return `${this.#workspaceRoot()}/.fp-jobs/${reservationKey}`;
-  }
-
-  #mountPath(request: { namespace?: string; workspaceRoot?: string }): string {
-    const root = (request.workspaceRoot ?? this.#workspaceRoot()).replace(
-      /\/+$/,
-      "",
-    );
-
-    return `${root}/${request.namespace}`;
   }
 
   #createOptions(
@@ -730,14 +730,18 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     return (await sandbox.exec(cmd)).stdout ?? "";
   }
 
-  async #runLifecycle(sandbox: Sandbox, workDir: string): Promise<void> {
+  async #runLifecycle(
+    sandbox: Sandbox,
+    workDir: string,
+    point = workspacePoint(undefined, workDir),
+  ): Promise<void> {
     const script = lifecycleScript(
       workDir,
       this.#config.onCreate,
       this.#config.onResume,
     );
     if (!script) return;
-    const result = await sandbox.exec(script);
+    const result = await sandbox.exec(inWorkspace(point, script));
     if (result.exit_code !== 0) {
       throw new Error(
         result.stderr || result.stdout || "workdir lifecycle hook failed",
@@ -745,39 +749,19 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  async #drain(sandbox: Sandbox, drain: string): Promise<void> {
-    const result = await sandbox.exec(drain);
-    if (result.exit_code !== 0)
-      throw new Error(
-        result.stderr || result.stdout || "workdir workspace drain failed",
-      );
-  }
+  #sessions(sandbox: Sandbox): SandboxSessions {
+    return {
+      shell: async (script, env) => {
+        const result = await sandbox.exec(script, env ? { env: env } : {});
 
-  // Its own exec, so the mount token never reaches the command's env. Answers the drain script and
-  // what the mount said.
-  async #ensureMount(
-    sandbox: Sandbox,
-    request: Pick<
-      SandboxRunRequest,
-      "namespace" | "workspaceRoot" | "metadata"
-    >,
-  ): Promise<{ drain: string; stderr: string } | undefined> {
-    if (!request.namespace) return undefined;
-    const mount = await byeolMount(
-      this.#config.storage,
-      request.namespace,
-      (): string => shellQuote(this.#mountPath(request)),
-      mountAttribution(this.#config, request),
-      sandbox.id,
-    );
-    const result = await sandbox.exec(mount.script, { env: mount.env });
-    if (result.exit_code !== 0) {
-      throw new Error(
-        result.stderr || result.stdout || "workdir workspace mount failed",
-      );
-    }
-
-    return { drain: mount.drain, stderr: result.stderr ?? "" };
+        return {
+          exitCode: result.exit_code,
+          stdout: result.stdout ?? "",
+          stderr: result.stderr ?? "",
+        };
+      },
+      root: this.#workspaceRoot(),
+    };
   }
 }
 

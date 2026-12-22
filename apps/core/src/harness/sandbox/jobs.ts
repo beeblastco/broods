@@ -62,8 +62,7 @@ export function launchScript(
   const f = (ext: string): string => q(`${jobsDir}/${jobId}.${ext}`);
   const wrapper = [
     `echo $$ > ${f("pid")}`,
-    `cd ${q(workDir)}`,
-    `{\n${code}\n} > ${f("log")} 2>&1`,
+    `{ cd ${q(workDir)} && {\n${code}\n}\n} > ${f("log")} 2>&1`,
     `__rc=$?`,
     `echo $__rc > ${f("exit")}`,
     ...(options.callback
@@ -74,7 +73,7 @@ export function launchScript(
   const wrapperB64 = Buffer.from(wrapper, "utf8").toString("base64");
 
   return [
-    `mkdir -p ${q(jobsDir)}`,
+    `mkdir -p ${q(jobsDir)} ${q(workDir)}`,
     `__running=$(ls ${q(jobsDir)}/*.running 2>/dev/null | wc -l)`,
     `if [ "$__running" -ge ${options.maxConcurrentJobs} ]; then echo "background job limit reached (${options.maxConcurrentJobs} concurrent)" >&2; exit 1; fi`,
     `cat ${q(BOOT_ID_FILE)} > ${f("running")} 2>/dev/null || : > ${f("running")}`,

@@ -30,19 +30,22 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  afterRemount,
-  byeolDrainAllScript,
   byeolHostCidr,
-  byeolMount,
   byeolMountHost,
-  byeolMountPointScript,
-  byeolUnmountAllScript,
   revokeSandboxTokens,
-  withDrain,
-  withoutMounts,
 } from "./byeol-mount.ts";
-import { drainBeforeRelease, type DrainResult } from "./release-drain.ts";
-import { mountAttribution } from "./s3-mount.ts";
+import {
+  clearSessions,
+  closeSandbox,
+  inSandbox,
+  inWorkspace,
+  mountWorkspace,
+  type SandboxSessions,
+  type SandboxShell,
+  workspacePoint,
+  type WorkspaceNotice,
+} from "./byeol-session.ts";
+import { deleteSaved } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -105,40 +108,51 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           request.metadata,
           () => vercelSpecs(sandbox),
         );
-    const cwd = persistent
-      ? this.#workDir(sandboxReservationKey(request)!)
-      : workspacePath(request);
 
     try {
-      return await withDrain(async (drainWith) => {
-        const mount = await this.#ensureMount(sandbox, request);
-        // The sandbox stops next, so what the mount holds must reach Byeol first.
-        if (!persistent && mount)
-          drainWith(async (): Promise<void> => {
-            await this.#shell(sandbox, mount.drain, { cwd: "/" });
+      return await inSandbox(
+        sandbox.name,
+        async () => {
+          const key = persistent ? sandboxReservationKey(request) : undefined;
+          if (key) await this.#keepAlive(sandbox, request.timeoutSeconds);
+          const mount = await mountWorkspace(
+            this.#sessions(sandbox),
+            this.#config,
+            request,
+            sandbox.name,
+          );
+          const point = workspacePoint(mount, key && this.#workDir(key));
+          const folder = key ? this.#workDir(key) : workspacePath(request);
+          const cwd = point ? undefined : folder;
+          if (cwd)
+            await this.#shell(sandbox, `mkdir -p ${shellQuote(cwd)}`, {
+              cwd: "/",
+            });
+          if (key) {
+            // Around the hooks: they cannot outlast the session, and the command keeps its window.
+            await this.#keepAlive(sandbox, request.timeoutSeconds);
+            await this.#runLifecycle(sandbox, key, point);
+            await this.#keepAlive(sandbox, request.timeoutSeconds);
+          }
+          const result = await sandbox.runCommand({
+            cmd: "bash",
+            args: ["-lc", inWorkspace(point, request.code)],
+            ...(cwd ? { cwd: cwd } : {}),
+            env: mergeSandboxEnv(this.#config.envVars, {
+              principal: request.principal,
+            }),
+            timeoutMs: request.timeoutSeconds * 1000,
           });
-        if (cwd) {
-          await this.#shell(sandbox, `mkdir -p ${shellQuote(cwd)}`, {
-            cwd: "/",
-          });
-        }
-        if (persistent && cwd) {
-          // Around the hooks: they cannot outlast the session, and the command keeps its window.
-          await this.#keepAlive(sandbox, request.timeoutSeconds);
-          await this.#runLifecycle(sandbox, sandboxReservationKey(request)!);
-          await this.#keepAlive(sandbox, request.timeoutSeconds);
-        }
-        const result = await sandbox.runCommand({
-          cmd: "bash",
-          args: ["-lc", afterRemount(mount?.stderr ?? "", request.code)],
-          ...(cwd ? { cwd: cwd } : {}),
-          env: mergeSandboxEnv(this.#config.envVars, {
-            principal: request.principal,
-          }),
-          timeoutMs: request.timeoutSeconds * 1000,
-        });
-        return await this.#adaptResult(result, request, startedAt);
-      });
+
+          return await this.#adaptResult(
+            result,
+            request,
+            startedAt,
+            mount?.notice,
+          );
+        },
+        !persistent && request.namespace ? this.#sessions(sandbox) : undefined,
+      );
     } finally {
       if (!persistent) {
         await sandbox.stop().then(
@@ -155,39 +169,52 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
     const sandbox = await this.#acquire(request);
-    const workDir = this.#workDir(ns);
-    const mount = await this.#ensureMount(sandbox, request);
-    await this.#shell(sandbox, `mkdir -p ${shellQuote(workDir)}`, { cwd: "/" });
-    const jobId = request.jobId;
-    await this.#keepAlive(sandbox, request.timeoutSeconds);
-    await this.#runLifecycle(sandbox, ns);
-    await this.#keepAlive(sandbox, request.timeoutSeconds);
-    const script = launchScript(
-      this.#jobsDir(ns),
-      jobId,
-      workDir,
-      afterRemount(mount?.stderr ?? "", request.code),
-      {
-        maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
-        ...(request.callback ? { callback: request.callback } : {}),
-      },
-    );
-    const result = await sandbox.runCommand({
-      cmd: "bash",
-      args: ["-lc", script],
-      env: {
-        ...mergeSandboxEnv(this.#config.envVars),
-        ...callbackEnv(request.callback),
-      },
-      timeoutMs: request.timeoutSeconds * 1000,
-    });
-    if (result.exitCode !== 0) {
-      throw new Error(
-        await commandError(result, "failed to launch background job"),
-      );
-    }
 
-    return { jobId: jobId, externalId: sandbox.name };
+    return await inSandbox(sandbox.name, async () => {
+      const workDir = this.#workDir(ns);
+      await this.#keepAlive(sandbox, request.timeoutSeconds);
+      const mount = await mountWorkspace(
+        this.#sessions(sandbox),
+        this.#config,
+        request,
+        sandbox.name,
+      );
+      const point = workspacePoint(mount, workDir);
+      const jobId = request.jobId;
+      await this.#keepAlive(sandbox, request.timeoutSeconds);
+      await this.#runLifecycle(sandbox, ns, point);
+      await this.#keepAlive(sandbox, request.timeoutSeconds);
+      const script = launchScript(
+        this.#jobsDir(ns),
+        jobId,
+        workDir,
+        request.code,
+        {
+          maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
+          ...(request.callback ? { callback: request.callback } : {}),
+        },
+      );
+      const result = await sandbox.runCommand({
+        cmd: "bash",
+        args: ["-lc", inWorkspace(point, script)],
+        env: {
+          ...mergeSandboxEnv(this.#config.envVars),
+          ...callbackEnv(request.callback),
+        },
+        timeoutMs: request.timeoutSeconds * 1000,
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(
+          await commandError(result, "failed to launch background job"),
+        );
+      }
+
+      return {
+        jobId: jobId,
+        externalId: sandbox.name,
+        ...(mount?.notice ? { notice: mount.notice } : {}),
+      };
+    });
   }
 
   async jobStatus(request: SandboxJobRequest): Promise<SandboxJobStatus> {
@@ -238,29 +265,16 @@ export class VercelSandboxExecutor implements SandboxExecutor {
         resume: false,
         ...vercelAuthOptions(this.#config),
       });
-      if (sandbox.status === "running")
-        await drainBeforeRelease(
-          request,
-          "vercel",
-          name,
-          this.#config.controlPlane?.accountId,
-          async (): Promise<DrainResult> => {
-            const drained = await sandbox.runCommand({
-              cmd: "bash",
-              args: ["-lc", byeolDrainAllScript(this.#workspaceRoot())],
-              cwd: "/",
-            });
-
-            return {
-              exitCode: drained.exitCode,
-              output:
-                drained.exitCode === 0
-                  ? ""
-                  : await commandError(drained, "the drain failed"),
-            };
-          },
-        );
-      await sandbox.delete();
+      await deleteSaved(
+        request,
+        "vercel",
+        name,
+        this.#config.controlPlane?.accountId,
+        sandbox.status === "running" ? this.#sessions(sandbox) : undefined,
+        async (): Promise<void> => {
+          await sandbox.delete();
+        },
+      );
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
@@ -278,12 +292,8 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxSnapshotResult> {
     try {
       const { sandbox } = await this.#reserved(request);
-      const snapshot = await withoutMounts(sandbox.name, async () => {
-        await this.#shell(
-          sandbox,
-          byeolUnmountAllScript(this.#workspaceRoot()),
-          { cwd: "/" },
-        );
+      const snapshot = await closeSandbox(sandbox.name, async () => {
+        await clearSessions(this.#sessions(sandbox));
 
         // Vercel expires a snapshot after 30 days by default; a pinned one must not.
         return await sandbox.snapshot({ expiration: 0 });
@@ -301,36 +311,23 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  // A resumed session loses its FUSE mount. The token rides only this setup command's env.
-  // Answers the drain script and what the mount said.
-  async #ensureMount(
-    sandbox: VercelSandbox,
-    request: SandboxRunRequest,
-  ): Promise<{ drain: string; stderr: string } | undefined> {
-    const namespace = request.namespace;
-    if (!namespace) return undefined;
-    const root = (request.workspaceRoot ?? this.#workspaceRoot()).replace(
-      /\/+$/,
-      "",
-    );
-    const path = `${root}/${namespace}`;
-    const mount = await byeolMount(
-      this.#config.storage,
-      namespace,
-      (): string => shellQuote(path),
-      mountAttribution(this.#config, request),
-      sandbox.name,
-    );
-    if (this.#persistent(request)) {
-      await this.#keepAlive(sandbox, request.timeoutSeconds);
-    }
-    const result = await this.#setup(
-      sandbox,
-      `${byeolMountPointScript(path)}\n${mount.script}`,
-      { cwd: "/", env: mount.env },
-    );
+  #sessions(sandbox: VercelSandbox): SandboxSessions {
+    const shell: SandboxShell = async (script, env) => {
+      const result = await sandbox.runCommand({
+        cmd: "bash",
+        args: ["-lc", script],
+        cwd: "/",
+        ...(env ? { env: env } : {}),
+      });
 
-    return { drain: mount.drain, stderr: await result.stderr() };
+      return {
+        exitCode: result.exitCode,
+        stdout: await result.stdout(),
+        stderr: await result.stderr(),
+      };
+    };
+
+    return { shell: shell, root: this.#workspaceRoot() };
   }
 
   // Vercel's timeout is a hard cap, not an idle timer; past the plan's cap a refusal only logs.
@@ -535,21 +532,11 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     code: string,
     opts: { cwd?: string } = {},
   ): Promise<string> {
-    const result = await this.#setup(sandbox, code, opts);
-
-    return await result.stdout();
-  }
-
-  async #setup(
-    sandbox: VercelSandbox,
-    code: string,
-    opts: { cwd?: string; env?: Record<string, string> },
-  ): Promise<CommandFinished> {
     const result = await sandbox.runCommand({
       cmd: "bash",
       args: ["-lc", code],
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
-      env: { ...mergeSandboxEnv(this.#config.envVars), ...opts.env },
+      env: mergeSandboxEnv(this.#config.envVars),
     });
     if (result.exitCode !== 0) {
       throw new Error(
@@ -557,10 +544,14 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return result;
+    return await result.stdout();
   }
 
-  async #runLifecycle(sandbox: VercelSandbox, key: string): Promise<void> {
+  async #runLifecycle(
+    sandbox: VercelSandbox,
+    key: string,
+    point: string | undefined,
+  ): Promise<void> {
     if (!this.#config.onCreate?.length && !this.#config.onResume?.length)
       return;
     const workDir = this.#workDir(key);
@@ -584,13 +575,14 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       "fi",
       "} 9>&-",
     ].join("\n");
-    await this.#shell(sandbox, script, { cwd: "/" });
+    await this.#shell(sandbox, inWorkspace(point, script), { cwd: "/" });
   }
 
   async #adaptResult(
     result: CommandFinished,
     request: SandboxRunRequest,
     startedAt: number,
+    notice: WorkspaceNotice | undefined,
   ): Promise<SandboxRunResult> {
     const [rawStdout, rawStderr] = await Promise.all([
       result.stdout(),
@@ -608,6 +600,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       durationMs: Date.now() - startedAt,
       truncated: stdout.truncated || stderr.truncated,
       provider: "vercel",
+      ...(notice ? { notice: notice } : {}),
     };
   }
 

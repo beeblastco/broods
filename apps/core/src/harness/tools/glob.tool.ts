@@ -1,3 +1,4 @@
+import { tellNotice } from "../sandbox/byeol-session.ts";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
   resolveWorkspace,
@@ -49,11 +50,12 @@ Usage notes:
           });
           if (!result.ok) {
             return toolError(
-              `${result.stderr}${result.stdout}`.trim() || "Error: glob failed",
+              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
+                "Error: glob failed",
             );
           }
 
-          return result.stdout;
+          return `${tellNotice(result)}${result.stdout}`;
         } catch (cause) {
           // toolError throws; rethrow as is so a fatal setup error is not prefixed twice.
           throw cause instanceof Error ? cause : new Error(String(cause));

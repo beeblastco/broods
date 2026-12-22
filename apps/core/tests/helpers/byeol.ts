@@ -22,3 +22,34 @@ export function startFakeByeol(): FakeByeol {
     },
   });
 }
+
+/** What `byeol session` prints for a script core sent; empty for any other script. */
+export function sessionStdout(
+  script: string,
+  answer: {
+    error?: string;
+    needs_root?: string[];
+    notice?: { id: number; text: string };
+  } = {},
+): string {
+  const command = /exec byeol session (down|flush|up) /.exec(script)?.[1];
+  if (!command) return "";
+  const mount = {
+    mount: "/ws",
+    state: "up",
+    saved: !answer.error,
+    lost: false,
+    notice: null,
+    in_use: [],
+    needs_root: [],
+    error: null,
+    ...answer,
+  };
+
+  return `profile noise\n${JSON.stringify(command === "up" ? mount : { mounts: [mount] })}\n`;
+}
+
+/** The script core sends to run `code` in the workspace mounted at `path`. */
+export function inMount(path: string, code: string): string {
+  return `exec byeol session exec '${path}' -- bash -c '${code.replaceAll("'", "'\\''")}'`;
+}

@@ -25,6 +25,7 @@ import {
   formatRunText,
   type SandboxToolContext,
 } from "../src/harness/tools/filesystem-utils.ts";
+import type { SandboxStandIn } from "../src/harness/tools/sandbox-stand-in.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
@@ -382,7 +383,7 @@ function sandboxExecPayloads(): SandboxExecPayload[] {
     .filter(
       (payload) =>
         typeof payload.code !== "string" ||
-        !payload.code.includes("mountpoint -q "),
+        !/mountpoint -q |byeol session down /.test(payload.code),
     );
 }
 
@@ -1108,9 +1109,7 @@ describe("sandbox tool set", () => {
     expect(payload.code).toContain("fs.fsyncSync");
   });
 
-  it("write, edit and read say that the mount was replaced before them", async () => {
-    const said =
-      "The workspace was mounted again before this command (killed): lost.";
+  it("every tool a model reads says what was lost before it", async () => {
     microvmFetchMock.mockImplementation(async () =>
       Response.json({
         ok: true,
@@ -1119,17 +1118,47 @@ describe("sandbox tool set", () => {
         timed_out: false,
         duration_ms: 1,
         stdout: "done",
-        stderr: `noise\n${said}\n`,
+        stderr: "",
+        notice: { id: 1, text: "killed" },
       }),
     );
+    const context: SandboxToolContext = workspaceCtx();
+    const { default: browseTool } =
+      await import("../src/harness/tools/browse.tool.ts");
+    const { browse } = browseTool({
+      ...context,
+      sandboxes: [{ name: "own", sandbox: context.workspaces[0]!.sandbox! }],
+    }) as unknown as Record<string, SandboxStandIn>;
+    const { sandboxStandIn } =
+      await import("../src/harness/tools/sandbox-stand-in.ts");
+    const patch = sandboxStandIn("openai.apply_patch", {
+      fileContext: context,
+      toolName: "patch",
+      sandboxTools: { edit: {}, write: {} },
+    } as never);
+    const options = {} as never;
     try {
+      const said: Record<string, unknown> = {
+        browse: await browse!.execute({ url: "https://example.com" }, options),
+        apply_patch: await patch.execute(
+          { operation: { type: "delete_file", path: "a.txt" } },
+          options,
+        ),
+      };
       for (const [name, input] of [
-        ["write", { file_path: "a.txt", content: "x" }],
+        ["bash", { command: "ls" }],
         ["edit", { file_path: "a.txt", old_string: "x", new_string: "y" }],
+        ["glob", { pattern: "*" }],
+        ["grep", { pattern: "x" }],
+        ["read", { file_path: "a.txt" }],
+        ["write", { file_path: "a.txt", content: "x" }],
       ] as const)
-        expect(await (await tool(name, workspaceCtx())).execute(input)).toBe(
-          `${said}\ndone`,
-        );
+        said[name] = await (await tool(name, context)).execute(input);
+
+      const silent = Object.keys(said).filter(
+        (name) => !JSON.stringify(said[name]).includes("killed"),
+      );
+      expect(silent).toEqual([]);
     } finally {
       microvmFetchMock.mockImplementation(microvmFetchResponse);
     }

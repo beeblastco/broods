@@ -10,6 +10,7 @@ import type {
   SandboxRunMetadata,
   SandboxSize,
 } from "../../shared/sandbox-sizes.ts";
+import type { WorkspaceNotice } from "./byeol-session.ts";
 
 export type {
   SandboxNetworkMode,
@@ -95,6 +96,8 @@ export interface SandboxRunResult {
   truncated?: boolean;
   provider: SandboxProvider;
   cpuUsec?: number;
+  /** Writes lost before this command: put `tellNotice` before what a reader gets. */
+  notice?: WorkspaceNotice;
 }
 
 // The hosted-MCP Lambda; metering it as "lambda" would bill it to the agent's sandbox.
@@ -113,6 +116,7 @@ export type SandboxJobState = "running" | "completed" | "failed" | "unknown";
 export interface SandboxJobHandle {
   jobId: string;
   externalId: string;
+  notice?: WorkspaceNotice;
 }
 
 export interface SandboxJobStatus {
