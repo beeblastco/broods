@@ -10938,6 +10938,7 @@ export declare const internal: {
           page: Array<{
             accountId: Id<"accounts">;
             managed: boolean;
+            trashed: boolean;
             workspaceId: Id<"workspaceConfigs">;
           }>;
         }
@@ -11027,7 +11028,11 @@ export declare const internal: {
       untrash: FunctionReference<
         "mutation",
         "internal",
-        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+        {
+          accountId: Id<"accounts">;
+          undo?: boolean;
+          workspaceId: Id<"workspaceConfigs">;
+        },
         null
       >;
       update: FunctionReference<
@@ -11083,6 +11088,7 @@ export declare const internal: {
         },
         {
           accountId: Id<"accounts">;
+          stageId?: Id<"stages">;
           storage: {
             account?: string;
             auth?:

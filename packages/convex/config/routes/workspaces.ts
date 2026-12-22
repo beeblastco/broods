@@ -304,7 +304,10 @@ async function putBack(
   purge: boolean,
 ): Promise<void> {
   try {
-    await ctx.runMutation(internal.workspace.configs.untrash, ref);
+    await ctx.runMutation(internal.workspace.configs.untrash, {
+      ...ref,
+      undo: true,
+    });
     if (!purge) await ctx.runAction(internal.aws.workspaceFiles.undelete, ref);
   } catch (error) {
     console.warn(`workspace ${ref.workspaceId} is not fully back`, error);

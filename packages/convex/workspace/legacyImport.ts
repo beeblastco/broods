@@ -87,7 +87,7 @@ export const start = internalAction({
     });
     const run = await eachDisk(
       result.page
-        .filter(({ managed }): boolean => managed)
+        .filter(({ managed, trashed }): boolean => managed && !trashed)
         .map(({ accountId, workspaceId }) => ({
           name: workspaceId,
           run: async (): Promise<boolean> => {

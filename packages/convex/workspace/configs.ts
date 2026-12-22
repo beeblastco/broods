@@ -26,6 +26,7 @@ import {
 } from "../model/workspaceRules";
 import { workspaceConfigsFields, paginationCursorFields } from "../schema";
 import { ClientError } from "../model/clientError";
+import { markMountTokensRevoked } from "./mountTokens";
 
 const workspaceConfigDoc = v.object({
   ...workspaceConfigsFields,
@@ -118,6 +119,7 @@ export const listIdsPage = internalQuery({
         accountId: v.id("accounts"),
         workspaceId: v.id("workspaceConfigs"),
         managed: v.boolean(),
+        trashed: v.boolean(),
       }),
     ),
     isDone: v.boolean(),
@@ -131,6 +133,7 @@ export const listIdsPage = internalQuery({
       accountId: Id<"accounts">;
       workspaceId: Id<"workspaceConfigs">;
       managed: boolean;
+      trashed: boolean;
     }[];
     isDone: boolean;
     continueCursor: string;
@@ -144,6 +147,7 @@ export const listIdsPage = internalQuery({
         accountId: doc.accountId,
         workspaceId: doc._id,
         managed: managedStorage(doc.config),
+        trashed: doc.deletedAt !== undefined,
       })),
       isDone: result.isDone,
       continueCursor: result.continueCursor,
@@ -366,6 +370,7 @@ export const trash = internalMutation({
       trashedDisks: args.disks,
       updatedAt: now,
     });
+    await markMountTokensRevoked(ctx, args, now);
     await ctx.scheduler.runAfter(
       PURGE_FIRST_RETRY_MS,
       internal.aws.workspaceFiles.purgeDeleted,
@@ -403,9 +408,14 @@ export const countTrashedDisks = internalMutation({
   },
 });
 
+// `undo` is for a delete that failed: Byeol may still take the mount tokens the trash marked.
 // Back from the trash, unless a live workspace in its stage took the name meanwhile.
 export const untrash = internalMutation({
-  args: { accountId: v.id("accounts"), workspaceId: v.id("workspaceConfigs") },
+  args: {
+    accountId: v.id("accounts"),
+    workspaceId: v.id("workspaceConfigs"),
+    undo: v.optional(v.boolean()),
+  },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const doc = await ctx.db.get(args.workspaceId);
@@ -422,6 +432,8 @@ export const untrash = internalMutation({
       trashedDisks: undefined,
       updatedAt: Date.now(),
     });
+    if (args.undo)
+      await markMountTokensRevoked(ctx, args, undefined, doc.deletedAt);
 
     return null;
   },

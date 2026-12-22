@@ -364,6 +364,15 @@ test("one disk the import cannot make does not stop the others, and is reported"
   vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "platform-files");
   vi.stubEnv("LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID", "key");
   vi.stubEnv("LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY", "secret");
+  const trashed = await t.mutation(internal.workspace.configs.create, {
+    accountId: seeded.accountId,
+    name: "trashed",
+    config: {},
+  });
+  await t.mutation(internal.workspace.configs.trash, {
+    accountId: seeded.accountId,
+    workspaceId: trashed,
+  });
   byeol.before = (method, path): Response | undefined =>
     method === "PUT" && path.startsWith(`/v1/disks/${seeded.disk}?`)
       ? Response.json({ error: "cannot list" }, { status: 500 })
@@ -381,6 +390,9 @@ test("one disk the import cannot make does not stop the others, and is reported"
   expect(
     byeol.disks.has(await workspaceNamespace(seeded.accountId, other)),
   ).toBe(true);
+  expect(
+    byeol.disks.has(await workspaceNamespace(seeded.accountId, trashed)),
+  ).toBe(false);
 });
 
 function bytes(text: string): Uint8Array {

@@ -3,6 +3,7 @@ import type { Doc } from "../_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
+  type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
 import { appendAuditEvent, auditDetailsJson } from "../model/auditEvents";
@@ -134,6 +135,19 @@ export const revoke = internalMutation({
     return view({ ...row, revokedAt: row.revokedAt ?? args.now }, args.now);
   },
 });
+
+/** Sets `revokedAt` on the workspace's tokens that have `from` there: its delete ends them all. */
+export async function markMountTokensRevoked(
+  ctx: MutationCtx,
+  workspace: Pick<Doc<"workspaceMountTokens">, "accountId" | "workspaceId">,
+  revokedAt: number | undefined,
+  from?: number,
+): Promise<void> {
+  const { accountId, workspaceId } = workspace;
+  for (const row of await tokenRows(ctx, accountId, workspaceId))
+    if (row.revokedAt === from)
+      await ctx.db.patch(row._id, { revokedAt: revokedAt });
+}
 
 async function ownToken(
   ctx: Pick<QueryCtx, "db">,
