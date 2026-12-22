@@ -8,6 +8,7 @@ import { runMachineDaemon } from "../../packages/broods/src/cli/machine.ts";
 import type { BroodsClient } from "../../packages/broods/src/client.ts";
 import type { AsyncStatus } from "../../packages/broods/src/types.ts";
 import type { internal } from "../../packages/convex/_generated/api.js";
+import { FAKE_MODEL_KEY } from "./fake-model.ts";
 import type { LimitedEdge } from "./limited-edge.ts";
 import {
   SELF_HOST_ADMIN,
@@ -112,6 +113,8 @@ export interface VerifyContext {
     privateKey: string;
     webhookSecret: string;
   };
+  /** The model a case scripts with `fakeModelAsks`, on every stack and for no money. */
+  fakeModel: SmokeModel;
   hasModelKey: boolean;
   measure: <T>(step: string, fn: () => Promise<T>) => Promise<T>;
   model: SmokeModel;
@@ -121,6 +124,8 @@ export interface VerifyContext {
   /** The edge with the per-address limits a cluster has; the case stops it. */
   startLimitedEdge: () => Promise<LimitedEdge>;
   stageTicketSecret: string;
+  /** Where core looks for its workdir host: a case serves the fake one there. */
+  workdirPort: number;
 }
 
 export class VerifyFailure extends Error {
@@ -334,19 +339,24 @@ export async function runToTerminal(
   });
 }
 
-export function smokeModel(): { hasModelKey: boolean; model: SmokeModel } {
+export function smokeModel(): Pick<
+  VerifyContext,
+  "fakeModel" | "hasModelKey" | "model"
+> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
+  const on = (key: string): SmokeModel => ({
+    model: {
+      provider: "anthropic",
+      modelId: ANTHROPIC_SMOKE_MODEL,
+      reasoning: "medium",
+    },
+    provider: { anthropic: { apiKey: key } },
+  });
 
   return {
+    fakeModel: on(FAKE_MODEL_KEY),
     hasModelKey: Boolean(apiKey),
-    model: {
-      model: {
-        provider: "anthropic",
-        modelId: ANTHROPIC_SMOKE_MODEL,
-        reasoning: "medium",
-      },
-      provider: { anthropic: { apiKey: apiKey || "none" } },
-    },
+    model: on(apiKey || "none"),
   };
 }
 
