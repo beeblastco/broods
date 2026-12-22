@@ -44,7 +44,7 @@ export const box = defineSandbox({
 
 - `options.docker: true` enables Docker inside the sandbox. It is accepted only on this provider.
 - `options.cpu`, `options.memoryMb` and `options.diskGb` override the size. vCPU is one of 0.5, 1, 2 or 4.
-- An attached workspace is mounted on every call. The image needs `byeol` and `fusermount3` on its `PATH`.
+- An attached workspace is mounted on every call. The image needs `byeol` and `fusermount3` on its `PATH`, plus `flock` (util-linux) and `node` for the `edit` tool.
 - `snapshot` names an image to boot.
 
 Self-hosting this provider has guest image requirements, covered in [Sandbox internals](../../internals/sandboxes.md).
@@ -91,7 +91,7 @@ export const box = defineSandbox({
 
 - Set your Daytona project API key in `options.apiKey` with `env("NAME")`, and `options.region` to pick a region. A self-hosted deployment can set fallbacks for every account, and `DAYTONA_V2_API_URL` to send every Daytona call to another v2 endpoint. See [Self-hosting](../../internals/self-hosting.md).
 - `options.apiUrl`, `organizationId` and `target` were removed with Daytona SDK 2.x, and a config that still sets them is refused. Sandboxes and snapshots made before the move are not reachable: Broods creates a new sandbox, and a snapshot has to be taken again.
-- An attached workspace is mounted on every call at `/mnt/workspaces/<namespace>`. The image needs `byeol` and `fusermount3` on its `PATH`, FUSE, and `sudo` to make the mount folder. `options.mountAwsS3Buckets` and `options.s3Endpoint` were removed and are refused.
+- An attached workspace is mounted on every call at `/mnt/workspaces/<namespace>`. The image needs `byeol` and `fusermount3` on its `PATH`, FUSE, `sudo` to make the mount folder, plus `flock` (util-linux) and `node` for the `edit` tool. `options.mountAwsS3Buckets` and `options.s3Endpoint` were removed and are refused.
 - `snapshot` names the Daytona image to boot, by name or `img_` id. `options.image` instead pulls a registry image when the sandbox is created. Set one or the other.
 - The Snapshot action captures a reserved sandbox's filesystem as a new Daytona image, see [Images](index.md#images).
 - `network.mode` maps to Daytona's network policy. `restricted` applies the CIDR allowlist only; domain lists are ignored with a warning. A workspace sandbox always reaches the deployment's file server: its addresses join the allowlist.

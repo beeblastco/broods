@@ -75,17 +75,17 @@ flowchart TD
 
 ### Capability matrix
 
-| Provider     | Executor                 | Workspace mount                             | Persistent                         | Suspend, resume | Snapshot | Background jobs                    |
-| ------------ | ------------------------ | ------------------------------------------- | ---------------------------------- | --------------- | -------- | ---------------------------------- |
-| `lambda`     | `microvm-executor.ts`    | rejected until the image runs `byeol mount` | idle suspend, 8 h max              | yes             | yes      | yes, logs and stop                 |
-| `sandbox`    | `workdir-executor.ts`    | `byeol mount`, a setup exec per run         | native pause, resume, standby      | yes             | yes      | yes, logs and stop                 |
-| `daytona`    | `daytona-executor.ts`    | `byeol mount`, a setup command per run      | native idle stop                   | no              | yes      | yes, logs and stop                 |
-| `e2b`        | `e2b-executor.ts`        | rejected                                    | native pause on timeout            | no              | yes      | launch and callback, no logs, stop |
-| `vercel`     | `vercel-executor.ts`     | `byeol mount`, a setup command per run      | named sandbox                      | no              | yes      | yes, logs and stop                 |
-| `cloudflare` | `cloudflare-executor.ts` | rejected                                    | same Container while warm, no disk | no              | no       | no                                 |
-| `worker`     | `worker-executor.ts`     | file API through core, per command          | files stored in R2 between calls   | no              | no       | no                                 |
-| `machine`    | `machine-executor.ts`    | `byeol mount`, a setup exec per command     | no                                 | no              | no       | no                                 |
-| `custom`     | `http-executor.ts`       | rejected                                    | no                                 | no              | no       | no                                 |
+| Provider     | Executor                 | Workspace mount                          | Persistent                         | Suspend, resume | Snapshot | Background jobs                    |
+| ------------ | ------------------------ | ---------------------------------------- | ---------------------------------- | --------------- | -------- | ---------------------------------- |
+| `lambda`     | `microvm-executor.ts`    | `byeol mount` in the image's `/run` hook | idle suspend, 8 h max              | yes             | yes      | yes, logs and stop                 |
+| `sandbox`    | `workdir-executor.ts`    | `byeol mount`, a setup exec per run      | native pause, resume, standby      | yes             | yes      | yes, logs and stop                 |
+| `daytona`    | `daytona-executor.ts`    | `byeol mount`, a setup command per run   | native idle stop                   | no              | yes      | yes, logs and stop                 |
+| `e2b`        | `e2b-executor.ts`        | rejected                                 | native pause on timeout            | no              | yes      | launch and callback, no logs, stop |
+| `vercel`     | `vercel-executor.ts`     | `byeol mount`, a setup command per run   | named sandbox                      | no              | yes      | yes, logs and stop                 |
+| `cloudflare` | `cloudflare-executor.ts` | rejected                                 | same Container while warm, no disk | no              | no       | no                                 |
+| `worker`     | `worker-executor.ts`     | file API through core, per command       | files stored in R2 between calls   | no              | no       | no                                 |
+| `machine`    | `machine-executor.ts`    | `byeol mount`, a setup exec per command  | no                                 | no              | no       | no                                 |
+| `custom`     | `http-executor.ts`       | rejected                                 | no                                 | no              | no       | no                                 |
 
 The detached workspace job needs a persistent workspace sandbox. E2B instead runs `background: true` natively on a persistent sandbox, with a completion callback but no logs or stop.
 
@@ -481,7 +481,7 @@ Credentials fall back to deployment env: `DAYTONA_API_KEY`, `DAYTONA_REGION`; `E
 | Snapshot verb     | `sandbox.captureImage`, `broods-<uuid>` name           | `Sandbox.createSnapshot`                  | `sandbox.snapshot({ expiration: 0 })`                               |
 | Network           | `networkPolicy`, domain lists ignored with a warning   | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
 
-- Daytona and Vercel mount a workspace in a setup command of their own: `sudo mkdir` and `chown` of the mount folder, then the `byeol mount` script with the token in that command's env only. Their images need `byeol` and `fusermount3` on the `PATH` and FUSE.
+- Daytona and Vercel mount a workspace in a setup command of their own: `sudo mkdir` and `chown` of the mount folder, then the `byeol mount` script with the token in that command's env only. Their images need `byeol` and `fusermount3` on the `PATH`, FUSE and util-linux. Before a snapshot, core has every workspace mount send what it holds, and takes none when one cannot.
 - An ephemeral `sandbox`, `daytona` or `vercel` sandbox runs `byeolDrainScript` after the command and before it is deleted, whenever its mount came up, also when the command or a hook failed (`withDrain` in `byeol-mount.ts`): `sync -f` then `sync` of the mount root (the directory fsync is what makes the client ship and wait for the server), then SIGTERM to the mount and a wait for it to exit, which ships the rest. A failure, or a mount log that says it lost writes, fails the run; after a failed command the command's error stays the error and names the drain's failure too. Releasing a persistent one first runs `byeolDrainAllScript` on every `fuse.byeol` mount in `/proc/mounts` when it is running; a failure there only logs, and the sandbox is deleted all the same. An ephemeral MicroVM runs the same script, which there only flushes: the image's `/terminate` hook stops its mount. Daytona's network policy gets the Byeol host's resolved addresses as `/32` CIDRs; Vercel's gets the host as a domain, or an IP as a subnet.
 - Each snapshot verb finishes before it answers, so the row is `active` at once.
 

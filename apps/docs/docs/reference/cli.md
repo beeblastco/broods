@@ -436,11 +436,11 @@ broods workspace mount <workspace> <dir> [--read-only] [--expires <n>h] [--byeol
 broods workspace token create <workspace> [--name <name>] [--read-only] [--expires <n>h]
 broods workspace token list <workspace>
 broods workspace token revoke <workspace> <token-id>
-broods workspace checkpoint list <workspace> [--json]
-broods workspace checkpoint create <workspace> [name] [--json]
-broods workspace checkpoint changes <workspace> <name> [--to <name>] [--json]
-broods workspace checkpoint restore <workspace> <name> [--yes] [--json]
-broods workspace checkpoint delete <workspace> <name> [--yes] [--json]
+broods workspace checkpoint list <workspace> [--folder <path>] [--json]
+broods workspace checkpoint create <workspace> [name] [--folder <path>] [--json]
+broods workspace checkpoint changes <workspace> <name> [--folder <path>] [--to <name>] [--json]
+broods workspace checkpoint restore <workspace> <name> [--folder <path>] [--yes] [--json]
+broods workspace checkpoint delete <workspace> <name> [--folder <path>] [--yes] [--json]
 broods workspace fork <workspace> <checkpoint> [name] [--json]
 ```
 
@@ -464,8 +464,9 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 | `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                |
 
 - `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
+- `mount` runs until Ctrl-C: it waits for `byeol` to send what the mount still holds, then removes the token file and revokes the token.
 - `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.
-- Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `fork` makes a new workspace with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
+- Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `--folder agent/fs-…` works on the checkpoints of an isolated agent's or user's folder instead of the shared files'. `changes` marks a renamed path `R <old> -> <new>`. `fork` makes a new workspace in the same project and stage with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
 
 ## sandbox
 

@@ -3339,6 +3339,7 @@ paths:
                   status:
                     type: object
                     nullable: true
+                    description: The disk now; null before anything wrote it, and left out while the file server does not answer
                     required: [bytes, inodes, writers, exclusiveWriter, inStore]
                     properties:
                       bytes: { type: integer }
@@ -3450,7 +3451,17 @@ paths:
           description: "`1` deletes the workspace and its files now instead of keeping them in the trash for 7 days"
           schema: { type: string, enum: ["1"] }
       responses:
-        "200": { description: Deleted }
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  oldFilesKept:
+                    type: boolean
+                    description: On a purge while the deployment still moves workspaces off its old storage; the files' old copies there were not deleted, which only its operator can do
         "404": { description: Not found, or in the trash without `purge=1` }
 
   /v1/workspaces/{workspaceId}/undelete:
@@ -3471,7 +3482,7 @@ paths:
         "404": { description: Not in the trash, or kept past its 7 days }
         "409":
           {
-            description: A live workspace in its stage has its name; rename that one first,
+            description: A live workspace in its stage has its name; rename that one first. Or its files are gone from the trash already,
           }
 
   /v1/workspaces/{workspaceId}/relist:
@@ -3547,6 +3558,9 @@ paths:
                             path: { type: string }
                             name: { type: string }
                             isFolder: { type: boolean }
+                            isolated:
+                              type: boolean
+                              description: An isolated agent's or user's folder, with checkpoints of its own (`folder`)
                             sizeBytes: { type: integer }
                             updatedAt: { type: string, format: date-time }
                       nextCursor: { type: string }
@@ -3836,6 +3850,13 @@ paths:
       security: [{ BearerAuth: [] }]
       parameters:
         - {
+            name: folder,
+            in: query,
+            required: false,
+            description: "An isolated agent's or user's folder as the files list names it, such as agent/fs-…, whose checkpoints are its own; unset for the shared files",
+            schema: { type: string },
+          }
+        - {
             name: workspaceId,
             in: path,
             required: true,
@@ -3865,6 +3886,13 @@ paths:
       description: Keeps the workspace's files as they are now under `name`. Without a name it is `checkpoint-<UTC time>`, like `checkpoint-20261212-143005`. A name is 1 to 64 of A-Z, a-z, 0-9, `.`, `_` and `-`, does not start with a dot, and is not `head`.
       security: [{ BearerAuth: [] }]
       parameters:
+        - {
+            name: folder,
+            in: query,
+            required: false,
+            description: "An isolated agent's or user's folder as the files list names it, such as agent/fs-…, whose checkpoints are its own; unset for the shared files",
+            schema: { type: string },
+          }
         - {
             name: workspaceId,
             in: path,
@@ -3903,6 +3931,13 @@ paths:
       security: [{ BearerAuth: [] }]
       parameters:
         - {
+            name: folder,
+            in: query,
+            required: false,
+            description: "An isolated agent's or user's folder as the files list names it, such as agent/fs-…, whose checkpoints are its own; unset for the shared files",
+            schema: { type: string },
+          }
+        - {
             name: workspaceId,
             in: path,
             required: true,
@@ -3930,6 +3965,13 @@ paths:
       description: Checkpoints the files as they are now as `before-restore-<UTC time>-<random>` and puts the workspace back as `name` holds it, in one step, so a restore can itself be undone and no write is lost between the two. Sandboxes that have the workspace mounted send their writes first and reload to the checkpoint. A mount that does not answer in time makes it answer 503 and nothing changes. A 503 whose message says the restore may have happened means the answer was lost; the checkpoint it names then holds the files as they were just before, if it exists.
       security: [{ BearerAuth: [] }]
       parameters:
+        - {
+            name: folder,
+            in: query,
+            required: false,
+            description: "An isolated agent's or user's folder as the files list names it, such as agent/fs-…, whose checkpoints are its own; unset for the shared files",
+            schema: { type: string },
+          }
         - {
             name: workspaceId,
             in: path,
@@ -3963,7 +4005,7 @@ paths:
     post:
       tags: [Workspaces]
       summary: Fork a workspace from a checkpoint
-      description: Makes a new workspace with the source's config whose files start as `name` holds them; the two change apart from then on. The fork shares the source's stored data, so the source's disk stays stored until its forks are deleted.
+      description: Makes a new workspace in the source's project and stage with its config, whose files start as `name` holds them; the two change apart from then on. A role needs `workspaces:write` both on the source and to create a workspace there, as for `POST /v1/workspaces`, so one limited to workspace ids or to another stage gets 403. Forks the shared files only; `folder` is refused. The fork shares the source's stored data, so the source's disk stays stored until its forks are deleted.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -4006,9 +4048,16 @@ paths:
     get:
       tags: [Workspaces]
       summary: List what changed since a workspace checkpoint
-      description: Every path added, changed or removed from checkpoint `name` to now, or to checkpoint `to`. Folders are listed too, as `kind` dir; a folder whose files changed counts as changed. The list stops at 100,000 paths with `truncated` true.
+      description: Every path added, changed, removed or renamed from checkpoint `name` to now, or to checkpoint `to`. Folders are listed too, as `kind` dir; a folder whose files changed counts as changed. The list stops at 100,000 paths with `truncated` true.
       security: [{ BearerAuth: [] }]
       parameters:
+        - {
+            name: folder,
+            in: query,
+            required: false,
+            description: "An isolated agent's or user's folder as the files list names it, such as agent/fs-…, whose checkpoints are its own; unset for the shared files",
+            schema: { type: string },
+          }
         - {
             name: workspaceId,
             in: path,
@@ -4032,8 +4081,20 @@ paths:
                       properties:
                         path: { type: string, example: docs/guide.md }
                         change:
-                          { type: string, enum: [added, changed, removed] }
-                        kind: { type: string, enum: [file, dir, symlink] }
+                          {
+                            type: string,
+                            enum: [added, changed, removed, renamed],
+                          }
+                        from:
+                          {
+                            type: string,
+                            description: Where a renamed path was before,
+                          }
+                        kind:
+                          {
+                            type: string,
+                            enum: [file, dir, symlink, fifo, socket, whiteout],
+                          }
                   truncated: { type: boolean }
         "404": { description: Checkpoint not found }
         "409":

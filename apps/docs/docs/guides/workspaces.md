@@ -338,7 +338,7 @@ curl -X POST "$BROODS_BASE_URL/v1/workspaces/$WORKSPACE_ID/download-links" \
   -d '{"path": "documents/report.docx", "expiresInSeconds": 86400}'
 ```
 
-It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to the base URL. It lasts as long as you asked, 24 hours by default and 30 days at most, and anyone holding it can download that one file, of any size, with `Range` for a part of it. Add `"inline": true` to have the browser show the file instead of saving it; it is served sandboxed, so it runs no script. Deleting the workspace or the account revokes it.
+It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to the base URL. It lasts as long as you asked, 24 hours by default and 30 days at most, and anyone holding it can download that one file, of any size, with `Range` for a part of it. Add `"inline": true` to have the browser show the file instead of saving it; images, audio and PDFs show, and text, code, HTML and SVG show as plain text; it is served sandboxed, so it runs no script. Deleting the workspace or the account revokes it.
 
 `POST /v1/workspaces/{id}/upload-links` mints the other way round: a `/v1/uploads/…` path anyone holding it can `PUT` one file's bytes to, up to 64 MiB, until it expires. Mounted sandboxes see the file at once.
 
@@ -401,7 +401,7 @@ broods workspace checkpoint restore docs before-refactor --yes
 broods workspace fork docs before-refactor docs-experiment
 ```
 
-`changes` prints each file added (A), changed (M) or deleted (D) since the checkpoint. `restore` checkpoints the files as they are now, as `before-restore-<UTC time>-<random>`, in the same step, so a restore can be undone too. If a restore fails without a clear answer, the error says it may have happened and names that checkpoint. `fork` makes a new workspace with the same config whose files start as the checkpoint holds them; the two then change apart. Without a name it is `<workspace>-<checkpoint>`.
+`changes` prints each file added (A), changed (M), deleted (D) or renamed (R, old path first) since the checkpoint. `restore` checkpoints the files as they are now, as `before-restore-<UTC time>-<random>`, in the same step, so a restore can be undone too. If a restore fails without a clear answer, the error says it may have happened and names that checkpoint. `fork` makes a new workspace in the same project and stage with the same config, whose files start as the checkpoint holds them; the two then change apart. A role or scoped key needs the right to create workspaces there, not only to write this one. Without a name it is `<workspace>-<checkpoint>`.
 
 | Where     | How                                                                                                                                                                   |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -422,18 +422,18 @@ export const docs = defineWorkspace({
 });
 ```
 
-- `tool` gives the agent a `workspace_checkpoint` tool that checkpoints the workspace now, under a name it picks or `agent-<UTC time>-<random>`. Restoring stays outside the run.
-- `eachTurn` checkpoints the workspace before each turn, as `turn-<UTC time>-<random>`, so every turn can be undone with a restore. A checkpoint that fails is logged and the turn goes on. Each workspace keeps its newest 20 automatic checkpoints (`turn-` and `before-restore-`), and older ones are deleted. A checkpoint you or an agent named is kept until you delete it.
+- `tool` gives the agent a `workspace_checkpoint` tool that checkpoints the files it writes now, under a name it picks or `agent-<UTC time>-<random>`. Restoring stays outside the run.
+- `eachTurn` checkpoints the files the agent writes before each turn, as `turn-<UTC time>-<random>`, so every turn can be undone with a restore. A checkpoint that fails is logged and the turn goes on. Each workspace keeps its newest 20 automatic checkpoints (`turn-` and `before-restore-`), and older ones are deleted. A checkpoint you or an agent named is kept until you delete it.
 
 A workspace in your own bucket refuses both (400).
 
 Gotchas:
 
 - A restore works while sandboxes have the workspace mounted: they send their writes first and see the restored files within about a second. The list shows how many write now (`writers`).
-- A checkpoint holds the workspace's shared files only. With `isolation` set, each agent's or conversation's own folder is a disk of its own, and no checkpoint covers it. The Files tab and the files API still list those folders at their paths.
+- With `isolation` set, each agent's, user's or conversation's own folder is a disk with checkpoints of its own, and a run's `tool` and `eachTurn` checkpoints are of the folder it writes. Name the folder to list, compare, restore or delete them: `--folder agent/fs-…` in the CLI, `folder` in the SDK, MCP tool and HTTP query, as the files list shows it. Without it you get the shared files' checkpoints, which is also what the dashboard's History tab shows and what a fork copies.
 - `changes` compares to now, or with `--to <name>` (`to` in the API) to another checkpoint.
 - A workspace in your own bucket has no checkpoints: its files are plain objects in that bucket, and every checkpoint call answers 409.
-- A fork shares the stored data of the workspace it came from, so that workspace's files stay stored until its forks are deleted too. A fork made over the API or CLI belongs to the account, not to a project's canvas.
+- A fork shares the stored data of the workspace it came from, so that workspace's files stay stored until its forks are deleted too. A fork stays out of the project's canvas until you add it to an agent there.
 
 ## Deleted workspaces
 
@@ -450,6 +450,7 @@ Gotchas:
 
 - A restore answers 409 when a live workspace in the same stage took the name meanwhile: rename that one first.
 - Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
+- A restore answers 409 when the files are gone from the trash already, and the workspace stays there.
 - A purge works on a workspace in the trash too. Files in your own bucket are never deleted: Broods forgets the disk, the objects stay yours.
 
 ## Freshness
