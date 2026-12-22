@@ -894,14 +894,26 @@ describe("own-bucket backends", () => {
       ...AZURE,
       auth: {
         type: "azure" as const,
-        tenantId: "tenant",
-        clientId: "client",
+        tenantId: "acme.onmicrosoft.com",
+        clientId: "0f9a4c1e-1111-4222-8333-abcdefabcdef",
         clientSecret: "${AZURE_SECRET}",
       },
     };
     expect(normalizeWorkspaceConfig({ storage: client }).storage).toEqual(
       client,
     );
+    for (const bad of [
+      { tenantId: "acme/../common" },
+      { tenantId: "acme..com" },
+      { tenantId: "x@127.0.0.1:7071" },
+      { clientId: "client" },
+      { clientId: `${client.auth.clientId}&scope=x` },
+    ])
+      expect(() =>
+        normalizeWorkspaceConfig({
+          storage: { ...client, auth: { ...client.auth, ...bad } },
+        }),
+      ).toThrow(`config.storage.auth.${Object.keys(bad)[0]} must be`);
     expect(() =>
       normalizeWorkspaceConfig({
         storage: { ...KEYS, auth: { ...KEYS.auth, secretAccessKey: "raw" } },
@@ -1045,7 +1057,7 @@ describe("own-bucket backends", () => {
           auth: {
             type: "azure",
             tenantId: "tenant",
-            clientId: "client",
+            clientId: "0f9a4c1e-1111-4222-8333-abcdefabcdef",
             clientSecret: "${AZURE_SECRET}",
           },
         },
@@ -1067,7 +1079,7 @@ describe("own-bucket backends", () => {
       }),
     ).toEqual({
       tenantId: "tenant",
-      clientId: "client",
+      clientId: "0f9a4c1e-1111-4222-8333-abcdefabcdef",
       clientSecret: "app-secret",
     });
     await expect(

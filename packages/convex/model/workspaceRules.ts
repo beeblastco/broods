@@ -49,6 +49,9 @@ const BUCKET_PATTERNS = {
 };
 const REGION_PATTERN = /^[a-z0-9-]{1,32}$/;
 const AZURE_ACCOUNT_PATTERN = /^[a-z0-9]{3,24}$/;
+// A tenant is part of the token URL Byeol calls: an id or a domain name, never a path.
+const AZURE_TENANT_PATTERN = /^(?!.*\.\.)[A-Za-z0-9.-]{1,128}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // The auth types each provider takes; `anonymous` reads a public bucket of any of them.
 const PROVIDER_AUTH_TYPES = {
   s3: ["assumeRole", "r2", "keys", "anonymous"],
@@ -572,6 +575,17 @@ function assertProviderFields(storage: WorkspaceStorageConfig): void {
       throw new ClientError(
         "config.storage.account must be the Azure storage account name, 3 to 24 lowercase letters and digits",
       );
+    const auth = storage.auth;
+    if (auth?.type === "azure" && "tenantId" in auth) {
+      if (!AZURE_TENANT_PATTERN.test(auth.tenantId))
+        throw new ClientError(
+          "config.storage.auth.tenantId must be a tenant id or its domain name",
+        );
+      if (!UUID_PATTERN.test(auth.clientId))
+        throw new ClientError(
+          "config.storage.auth.clientId must be the application's client id, a UUID",
+        );
+    }
   } else if (storage.account) {
     throw new ClientError(
       'config.storage.account is only for provider "azure"',
