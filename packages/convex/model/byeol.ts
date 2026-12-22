@@ -128,7 +128,7 @@ export interface ByeolDiskListing {
   labels: Record<string, string>;
   /** Disks in the trash, which `disks` leaves out, with when each was deleted (Unix seconds). */
   trash: Record<string, { deleted_at: number }>;
-  /** Disk id to the bytes it holds, trash included, when asked for; one never measured is not in. */
+  /** Disk id to the bytes it holds, when asked for; a disk never measured is not in it. */
   usage: Record<string, { bytes: number }>;
 }
 
