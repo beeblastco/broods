@@ -442,6 +442,7 @@ def withInheritedEntries (call : Json) : Prog Json := do
   let first := (items entries).headD undef
   let source := field (field first "event") "historyFrom"
   if !truthy source then return entries
+  Prog.setChanged "self.historyFrom" (thisField call "historyFrom") source
   let inherited ← Prog.effect "this.loadConversationEntries"
     [Json.mkObj [("conversationKey", source), ("beforeCreatedAt", field first "createdAt")]]
   return arr (items inherited ++ items entries)

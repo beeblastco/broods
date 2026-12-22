@@ -1434,7 +1434,7 @@ export class Session {
     }
   }
 
-  // Read, not stored: clearing the source conversation clears it here too.
+  // Read, not stored: clearing the source clears it here too, until this run compacts.
   private async withInheritedEntries(
     entries: StoredConversationEntry[],
   ): Promise<StoredConversationEntry[]> {

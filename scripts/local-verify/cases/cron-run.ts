@@ -129,7 +129,7 @@ export async function cronInheritedContext(
   assertStep(
     context.hasModelKey
       ? "the inherited run answers from the chat"
-      : `the inherited run reached the model (${MODEL_KEY_HINT})`,
+      : `the inherited run started and found the chat (${MODEL_KEY_HINT})`,
     context.hasModelKey
       ? status === "completed" && JSON.stringify(run?.result).includes(codeWord)
       : status === "failed" && !run?.error?.includes("not found"),
