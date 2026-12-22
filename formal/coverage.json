@@ -1,13 +1,13 @@
 {
   "totals": {
-    "statements": 22294,
+    "statements": 22303,
     "excluded": 747,
-    "verifiable": 21547,
-    "verified": 10813,
+    "verifiable": 21556,
+    "verified": 10822,
     "byTwin": 9997,
-    "byReplay": 816,
-    "arms": 16385,
-    "armsVerified": 7821
+    "byReplay": 825,
+    "arms": 16394,
+    "armsVerified": 7826
   },
   "twins": 1970,
   "creditedTwins": [
@@ -179,7 +179,6 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
-    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -250,6 +249,7 @@
     "apps/core/src/harness/ingress-recovery.ts#startIngressRecovery",
     "apps/core/src/harness/ingress-recovery.ts#stopIngressRecovery",
     "apps/core/src/harness/ingress.ts#applySteering",
+    "apps/core/src/harness/ingress.ts#conversationAgentConfig",
     "apps/core/src/harness/ingress.ts#forgetOwner",
     "apps/core/src/harness/ingress.ts#getConversationDispatchTarget",
     "apps/core/src/harness/ingress.ts#getIngressStatus",
@@ -2003,13 +2003,13 @@
     ],
     ["access", "2561", "145", "2416", "52.4%", "1246", "20", "941/1820"],
     ["agent", "4743", "272", "4471", "44.0%", "1832", "136", "1443/3335"],
-    ["channels", "3826", "2", "3824", "67.9%", "2420", "175", "1939/3213"],
+    ["channels", "3828", "2", "3826", "67.9%", "2422", "175", "1943/3217"],
     ["config", "631", "0", "631", "85.6%", "484", "56", "374/523"],
-    ["hosted", "2362", "320", "2042", "44.4%", "760", "147", "595/1382"],
-    ["runs", "1931", "8", "1923", "35.4%", "620", "61", "475/1383"],
+    ["hosted", "2362", "320", "2042", "44.4%", "751", "156", "593/1382"],
+    ["runs", "1938", "8", "1930", "35.6%", "627", "61", "478/1388"],
     ["sandbox", "6148", "0", "6148", "45.1%", "2580", "195", "2036/4697"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "22294", "747", "21547", "50.2%", "9997", "816", "7821/16385"]
+    ["all", "22303", "747", "21556", "50.2%", "9997", "825", "7826/16394"]
   ],
   "largestUnverified": [
     {
