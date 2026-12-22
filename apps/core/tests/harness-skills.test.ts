@@ -448,6 +448,9 @@ describe("loadConfiguredSkillPrompt", () => {
       DISK,
       new Map([
         [".claude/skills/refresh-skill/old.py", new Uint8Array(10)],
+        [".claude/skills/refresh-skill/SKILL.md", new Uint8Array(10)],
+        // A folder where the bundle now has a file.
+        [".agents/skills/refresh-skill/SKILL.md/old.txt", new Uint8Array(1)],
         ["keep.md", new Uint8Array(1)],
       ]),
     );
@@ -475,6 +478,12 @@ describe("loadConfiguredSkillPrompt", () => {
     const { loadConfiguredSkillPrompt } =
       await import("../src/harness/skills.ts");
 
+    // The skill is there at every step: a run may read it while it is staged again.
+    const missing: string[] = [];
+    byeol.before = (method, path): undefined => {
+      if (!byeol.disks.get(DISK)?.has(".claude/skills/refresh-skill/SKILL.md"))
+        missing.push(`${method} ${path}`);
+    };
     const result = await loadConfiguredSkillPrompt(
       "acct_test",
       ["acct_test/refresh-skill"],
@@ -483,6 +492,8 @@ describe("loadConfiguredSkillPrompt", () => {
       workspace({ provider: "s3" }),
     );
 
+    byeol.before = undefined;
+    expect(missing).toEqual([]);
     expect(result.stagedFiles).toEqual(["SKILL.md"]);
     expect([...(byeol.disks.get(DISK)?.keys() ?? [])].sort()).toEqual([
       ".agents/skills/refresh-skill/SKILL.md",

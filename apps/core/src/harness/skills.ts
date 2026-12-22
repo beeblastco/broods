@@ -354,7 +354,8 @@ function skillReadLimit(): <T>(call: () => Promise<T>) => Promise<T> {
 }
 
 // Staged on the workspace's disk, so its sandbox mount sees them. The skills bucket holds
-// the source of truth: each folder is replaced whole.
+// the source of truth. New files land before stale ones go, so a run reading the skill
+// meanwhile never finds it missing.
 async function stageSkillBundleForSandbox(
   skillPath: string,
   workspace: ResolvedWorkspace,
@@ -383,7 +384,14 @@ async function stageSkillBundleForSandbox(
   );
   for (const dir of [SKILL_CANONICAL_DIR, ...SKILL_MIRROR_DIRS]) {
     const folder = `${dir}/${parsed.skillName}`;
-    await disk.remove(folder);
+    const paths = files.map((file): string => `${folder}/${file.path}`);
+    const wanted = (path: string): boolean =>
+      paths.some((file) => file === path || file.startsWith(`${path}/`));
+    const staged = await disk.list(folder);
+    // A file where a folder goes now, or the other way round, has to go first.
+    for (const entry of staged)
+      if (wanted(entry.path) && entry.isFolder === paths.includes(entry.path))
+        await disk.remove(entry.path);
     await Promise.all(
       files.map((file): Promise<void> =>
         disk.write(`${folder}/${file.path}`, file.bytes, {
@@ -391,6 +399,8 @@ async function stageSkillBundleForSandbox(
         }),
       ),
     );
+    for (const entry of staged)
+      if (!wanted(entry.path)) await disk.remove(entry.path);
   }
 
   return {

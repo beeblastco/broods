@@ -60,6 +60,37 @@ afterAll(async (): Promise<void> => {
   await byeol.stop(true);
 });
 
+it("takes a token signed with the previous secret while an operator rotates it, and no longer", async (): Promise<void> => {
+  const old = token(DISK, false);
+  process.env.BYEOL_TOKEN_SECRET = "rotated-secret-0123456789abcdef01234567";
+
+  const rotated = await call("GET", `${DISK}/file?path=a.txt`, old);
+  process.env.BYEOL_TOKEN_SECRET_PREVIOUS = SECRET;
+  const during = await call("GET", `${DISK}/file?path=a.txt`, old);
+  delete process.env.BYEOL_TOKEN_SECRET_PREVIOUS;
+
+  expect(rotated.status).toBe(401);
+  expect(during.status).toBe(207);
+});
+
+it("forwards a listing's paging and a recursive delete, and nothing else", async (): Promise<void> => {
+  await call(
+    "GET",
+    `${DISK}/files?path=a&recursive=1&limit=10&cursor=c1&at=v1`,
+    token(DISK, false),
+  );
+  await call(
+    "DELETE",
+    `${DISK}/file?path=a&recursive=1&purge=1`,
+    token(DISK, true),
+  );
+
+  expect(seen.map((request) => request.url)).toEqual([
+    `/v1/disks/${DISK}/files?path=a&recursive=1&limit=10&cursor=c1`,
+    `/v1/disks/${DISK}/file?path=a&recursive=1`,
+  ]);
+});
+
 it("forwards a write on the token's disk with the admin secret and only path and mode", async (): Promise<void> => {
   const response = await call(
     "PUT",

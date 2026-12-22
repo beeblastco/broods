@@ -5,7 +5,10 @@ import {
   byeolServer,
   type ByeolRevocation,
 } from "@broods/convex/model/byeol";
-import { verifyByeolToken } from "./harness/sandbox/byeol-mount.ts";
+import {
+  verifyByeolToken,
+  type ByeolTokenClaims,
+} from "./harness/sandbox/byeol-mount.ts";
 import { optionalEnv } from "./shared/env.ts";
 import { errorResponse, methodNotAllowed } from "./shared/http.ts";
 import { getStorage } from "./shared/storage.ts";
@@ -56,9 +59,8 @@ export async function handleByeolFilesRequest(
   const methods = route ? METHODS[route] : undefined;
   if (!disk || !methods) return errorResponse(404, "Not found");
   if (!methods.includes(request.method)) return methodNotAllowed(methods);
-  const secret = optionalEnv("BYEOL_TOKEN_SECRET");
   const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "");
-  const claims = secret && bearer ? verifyByeolToken(secret, bearer) : null;
+  const claims = bearer ? mintedClaims(bearer) : null;
   const reads = request.method === "GET" || request.method === "HEAD";
   if (
     claims?.disk !== disk ||
@@ -117,6 +119,17 @@ export async function handleByeolFilesRequest(
     status: upstream.status,
     headers: headers,
   });
+}
+
+// While an operator rotates the secret, a running command's token is signed with the previous one.
+function mintedClaims(token: string): ByeolTokenClaims | null {
+  for (const name of ["BYEOL_TOKEN_SECRET", "BYEOL_TOKEN_SECRET_PREVIOUS"]) {
+    const secret = optionalEnv(name);
+    const claims = secret ? verifyByeolToken(secret, token) : null;
+    if (claims) return claims;
+  }
+
+  return null;
 }
 
 function accountActive(accountId: string): Promise<boolean> {

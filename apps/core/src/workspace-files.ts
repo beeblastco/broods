@@ -21,6 +21,7 @@ import { resolveCliLoginAuth } from "./shared/cli-login.ts";
 import { adminQuery, internal } from "./shared/convex/client.ts";
 import type { WorkspaceConfigRecord } from "./shared/domain/workspace-config.ts";
 import { errorResponse, methodNotAllowed } from "./shared/http.ts";
+import { inlineContentType } from "./shared/media-types.ts";
 import { getStorage } from "./shared/storage.ts";
 import { workspaceNamespace } from "./shared/workspaces.ts";
 
@@ -153,7 +154,13 @@ async function linkRequest(
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(LINK_HEADERS))
     headers.set(name, value);
-  headers.set("Content-Type", "application/octet-stream");
+  // By the name only: the bytes are a tenant's.
+  headers.set(
+    "Content-Type",
+    resolved.kind === "inline"
+      ? inlineContentType(resolved.filename)
+      : "application/octet-stream",
+  );
   headers.set(
     "Content-Disposition",
     `${resolved.kind === "inline" ? "inline" : "attachment"}; filename*=UTF-8''${filename}`,

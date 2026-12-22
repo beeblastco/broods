@@ -126,6 +126,7 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       linkBytes.length === 4 &&
       shown.ok &&
       (await shown.text()) === "first\nsecond\n" &&
+      shown.headers.get("content-type") === "text/plain; charset=utf-8" &&
       shown.headers.get("content-disposition")?.startsWith("inline") === true &&
       shown.headers.get("content-security-policy")?.includes("sandbox") ===
         true,
