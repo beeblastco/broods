@@ -1488,7 +1488,8 @@ async function ensureMinioContainer(state: InstanceState): Promise<void> {
       ]);
   }
   await waitForHttp(`${minioUrl(state)}/minio/health/ready`, "minio");
-  await ensureBucket(minioStore(state), SKILLS_BUCKET);
+  for (const bucket of [SKILLS_BUCKET, LEGACY_BUCKET])
+    await ensureBucket(minioStore(state), bucket);
 }
 
 function byeolUrl(state: InstanceState, host: string): string {
