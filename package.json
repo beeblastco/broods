@@ -75,12 +75,14 @@
     "@vercel/cli-config": {
       "zod": "4.6.7"
     },
+    "axios": "^1.22.0",
     "cheerio": {
       "parse5": "8.1.1",
       "parse5-htmlparser2-tree-adapter": "8.0.0"
     },
     "cross-spawn": "7.1.2",
     "dompurify": "^3.5.1",
+    "domutils": "^4.1.2",
     "e2b": {
       "minimatch": "11.0.10"
     },
