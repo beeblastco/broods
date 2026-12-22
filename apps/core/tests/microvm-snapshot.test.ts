@@ -27,7 +27,8 @@ describe.skipIf(!python)("snapshotCapture", () => {
     write("mnt/workspaces/ns/file", "lives in S3");
     write("proc/fake", "kernel tree");
     write("mnt/workspaces/.fs-a.byeol/token", "v1.mount-token");
-    // Under a root the config had before.
+    // Under a root the config had before, as what Byeol moved aside.
+    write("opt/ws/.fs-a.byeol-gone/half.txt", "written with no mount");
     write("opt/ws/.fs-a.byeol/token", "v1.mount-token");
 
     const source = join(work, "source.zip");

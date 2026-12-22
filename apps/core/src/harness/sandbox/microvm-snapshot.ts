@@ -40,10 +40,10 @@ def inside(path):
 
 
 def is_skipped(path):
-    """Return whether a snapshot never carries the path: a skipped root, or Byeol's token and cache."""
+    """Return whether a snapshot never carries the path: a skipped root, or what Byeol keeps beside a mount."""
     rel = inside(path)
     base = os.path.basename(path)
-    if base.startswith(".") and base.endswith(".byeol"):
+    if base.startswith(".") and base.endswith((".byeol", ".byeol-gone")):
         return True
     return any(rel == root or rel.startswith(root + "/") for root in skipped)
 
