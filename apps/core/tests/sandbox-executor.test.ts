@@ -3017,6 +3017,76 @@ describe("createSandboxExecutor", () => {
     },
   );
 
+  it.each([
+    ["cannot mount its workspace", WORKSPACE_MOUNTS],
+    ["was made without the workspace", {}],
+  ])(
+    "two commands that find a MicroVM which %s end it, never the one that replaced it",
+    async (_name, mounts) => {
+      const ns = microvmNamespace();
+      storedSandboxExternalId = "microvm-old";
+      storedMounts = mounts;
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const answer = microvmFetchMock.getMockImplementation()!;
+      const send = microvmSendMock.getMockImplementation()!;
+      const terminated: string[] = [];
+      const replaced = Promise.withResolvers<void>();
+      microvmSendMock.mockImplementation(async (command) => {
+        const id = (command.input as { microvmIdentifier?: string })
+          ?.microvmIdentifier;
+        if (command._type === "TerminateMicrovm") terminated.push(id ?? "");
+        const sent = await send(command);
+
+        return command._type === "GetMicrovm"
+          ? { ...sent, microvmId: id, endpoint: `${id}.test` }
+          : sent;
+      });
+      microvmFetchMock.mockImplementation(async (url, init) =>
+        url.includes("microvm-old.") && init?.body?.includes("echo")
+          ? Response.json(
+              {
+                ...microvmExecPayload,
+                ok: false,
+                error: "workspace_unmounted",
+              },
+              { status: 409 },
+            )
+          : await answer(url, init),
+      );
+      // The second command reads the old row, and goes on once the first has the new VM.
+      getSandboxReservationRecordMock.mockImplementationOnce(async () => {
+        await replaced.promise;
+
+        return {
+          externalId: "microvm-old",
+          claimedAt: Date.now(),
+          ...mounts,
+        };
+      });
+      const run = (): Promise<SandboxRunResult> =>
+        createSandboxExecutor({ provider: "lambda", persistent: true }).run({
+          code: "echo ok",
+          namespace: ns,
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        });
+      try {
+        const second = run();
+        const first = await run();
+        replaced.resolve();
+
+        expect([first.ok, (await second).ok]).toEqual([true, true]);
+      } finally {
+        microvmFetchMock.mockImplementation(answer);
+        microvmSendMock.mockImplementation(send);
+      }
+
+      expect(new Set(terminated)).toEqual(new Set(["microvm-old"]));
+    },
+  );
+
   it("keeps a reserved MicroVM whose mount may still save its writes, and runs nothing", async () => {
     const {
       createSandboxExecutor,

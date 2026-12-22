@@ -230,7 +230,14 @@ class MicrovmGoneError extends SandboxGoneError {}
 class MicrovmNotReadyError extends Error {}
 
 // The guest's 409: its workspace mount is down and would not come back, so it ran nothing.
-class WorkspaceUnmountedError extends Error {}
+class WorkspaceUnmountedError extends Error {
+  readonly microvmId: string;
+
+  constructor(message: string, microvmId: string) {
+    super(message);
+    this.microvmId = microvmId;
+  }
+}
 
 const defaultMicrovmClients = new Map<string, LambdaMicrovms>();
 
@@ -933,7 +940,10 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     const reserved = await getSandboxReservationRecord(PROVIDER, key);
     // A VM takes a workspace only at its start.
     if (reserved && request.namespace && !reserved.mountSub) {
-      await this.release({ reservationKey: key });
+      await this.release({
+        reservationKey: key,
+        expectedExternalId: reserved.externalId,
+      });
       oweNotice(
         request.namespace,
         "it had a sandbox without this workspace, which was deleted with the files made in it",
@@ -1466,7 +1476,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       const why = parseExecResponse(text, "MicroVM exec").stderr;
       const message = `the MicroVM's workspace could not be mounted, so nothing was run: ${why}`;
       throw text.includes('"workspace_unmounted"')
-        ? new WorkspaceUnmountedError(message)
+        ? new WorkspaceUnmountedError(message, target.microvmId)
         : new Error(message);
     }
     if (!res.ok) {
@@ -1653,7 +1663,11 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         namespace: request.namespace,
         error: error.message,
       });
-      if (this.#persistent(request)) await this.release(request);
+      if (this.#persistent(request))
+        await this.release({
+          ...request,
+          expectedExternalId: error.microvmId,
+        });
     }
 
     return await run();
