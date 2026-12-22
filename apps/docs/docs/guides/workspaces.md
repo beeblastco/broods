@@ -74,7 +74,7 @@ The refusal exists because the workspace is the only storage that outlives a san
 Every mount of a workspace, the dashboard and the files API read and write the same files at once. Two agents working in one workspace, or an agent and a person, see each other's changes within seconds, with no sync step and no last-write-wins copy.
 
 - An upload, rename or delete made while a sandbox has the workspace mounted shows up in the mount within seconds, and what the agent writes shows up in the dashboard the same way. If a mount does not share the files within 45 seconds, the change answers 503: retry it.
-- `mv`, `sed -i` and `>>` work on workspace files.
+- `mv`, `sed -i` and `>>` work on workspace files. A file a program opened for append cannot be mapped as shared memory (`mmap` with `MAP_SHARED`); one opened to read and write can.
 - A folder made through the dashboard or the API takes the owner and mode of the folder it is made in, so the agent can add and remove files there too.
 - A sandbox image needs the `byeol` binary and `fusermount3` on its `PATH`, and FUSE. On a `machine` that is your computer (Linux); see the [sandbox providers](sandboxes/providers.md) for the others.
 
