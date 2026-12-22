@@ -434,6 +434,7 @@ In production:
 - Run exactly one `byeol serve` per store prefix. Two servers on one prefix fence each other off.
 - A disk does not record which deployment made it, so the orphan sweep (`BYEOL_SWEEP_ORPHAN_DISKS`) cannot tell another deployment's disks from its own. Leave it off on a Byeol server two deployments share: each would trash the other's workspaces.
 - Nothing caps how many checkpoints a workspace holds, and each keeps its files' old data. Start the server with `--max-snapshots <n>` to cap them per disk (off by default); past it a checkpoint is refused until one is deleted. Leave room for the 20 automatic ones.
+- Leave `--trash-days` at 7 or more. Broods offers a restore for 7 days (`WORKSPACE_TRASH_MS`), and a shorter trash makes one fail with 409 because its disks are gone.
 - Put `--data-dir` on a persistent volume. It holds writes the store does not have yet.
 - Update by stopping the old server before the new one starts (`strategy: Recreate` on Kubernetes), never side by side.
 - Expose the mount port publicly only over TLS: start the server with `--tls-cert` and `--tls-key` and set `BYEOL_MOUNT_ADDRESS=tls://host:port`. Keep the admin port internal.

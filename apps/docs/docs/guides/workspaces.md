@@ -389,6 +389,7 @@ broods workspace token revoke notes <token-id>
 | MCP       | the `workspace-files` tool's `mount-token-create`, `mount-token-list`, `mount-token-revoke` |
 
 - A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
+- A token outlives the login or role that made it: removing that person, role or key does not end it. It works until it expires, you revoke it, or the workspace is deleted.
 - A read-only token mounts read-only: Byeol answers `EROFS` to a write.
 - Revoking ends its mounts within seconds and refuses it from then on; a token listed as revoked no longer works. A CLI login lent to an agent can list tokens but not make or revoke one. `broods workspace mount` revokes its own token when the mount stops.
 
@@ -455,6 +456,7 @@ Gotchas:
 - Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
 - A restore answers 409 when any of the files are gone from the trash already, says how many disks are missing, and the workspace stays there.
 - A delete that fails puts the workspace back. A run that was already working on it may write a little longer; what it still makes is deleted within two hours.
+- A delete answers 409 `workspace_unsaved` and changes nothing while one of its sandboxes holds writes it cannot save. Try again, or purge: a purge does not wait for them.
 - A purge works on a workspace in the trash too. Files in your own bucket are never deleted: Broods forgets the disk, the objects stay yours.
 
 ## Freshness
