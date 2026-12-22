@@ -1182,6 +1182,33 @@ fs.openSync = (path, ...rest) => {
 
   // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
   it.skipIf(!Bun.which("flock"))(
+    "edit keeps a change that lands right before it replaces the file, and says it did not apply",
+    async () => {
+      const workspace = mkdtempSync(join(tmpdir(), "edit-last-moment-"));
+      const file = join(workspace, "notes.txt");
+      writeFileSync(file, "one\ntwo\n");
+      runToolsIn(workspace, { RACE: `echo three >> '${file}'` });
+      const edit = await tool("edit", workspaceCtx());
+
+      try {
+        await expect(
+          edit.execute({
+            file_path: "notes.txt",
+            old_string: "two",
+            new_string: "2",
+          }),
+        ).rejects.toThrow("changed since it was read; read it again and retry");
+        expect(readFileSync(file, "utf8")).toBe("one\ntwo\nthree\n");
+        expect(readdirSync(workspace)).toEqual(["notes.txt"]);
+      } finally {
+        microvmFetchMock.mockImplementation(microvmFetchResponse);
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
+  it.skipIf(!Bun.which("flock"))(
     "edit waits for another tool's lock on the file, and reads what that tool renamed in",
     async () => {
       const workspace = mkdtempSync(join(tmpdir(), "edit-lock-"));
@@ -1215,28 +1242,22 @@ fs.openSync = (path, ...rest) => {
     },
   );
 
-  it("edit and write refuse a sandbox with no flock instead of writing unlocked", async () => {
-    const workspace = mkdtempSync(join(tmpdir(), "edit-no-flock-"));
-    const bin = mkdtempSync(join(tmpdir(), "edit-no-flock-bin-"));
+  it("edit refuses a sandbox with no byeol or no flock command and leaves the file alone", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "edit-no-command-"));
+    const bin = mkdtempSync(join(tmpdir(), "edit-no-command-bin-"));
     writeFileSync(join(workspace, "notes.txt"), "one\n");
-    // What the write runs before it locks, and no flock.
-    for (const name of ["base64", "dirname", "mkdir", "rm", "wc"])
-      symlinkSync(Bun.which(name)!, join(bin, name));
     runToolsIn(workspace, { PATH: bin });
     const edit = await tool("edit", workspaceCtx());
-    const write = await tool("write", workspaceCtx());
+    const input = {
+      file_path: "notes.txt",
+      old_string: "one",
+      new_string: "1",
+    };
 
     try {
-      await expect(
-        edit.execute({
-          file_path: "notes.txt",
-          old_string: "one",
-          new_string: "1",
-        }),
-      ).rejects.toThrow("no flock command");
-      await expect(
-        write.execute({ file_path: "notes.txt", content: "two\n" }),
-      ).rejects.toThrow("install util-linux");
+      await expect(edit.execute(input)).rejects.toThrow("no byeol command");
+      symlinkSync(join(byeolStubDir, "byeol"), join(bin, "byeol"));
+      await expect(edit.execute(input)).rejects.toThrow("no flock command");
       expect(readFileSync(join(workspace, "notes.txt"), "utf8")).toBe("one\n");
     } finally {
       microvmFetchMock.mockImplementation(microvmFetchResponse);
@@ -1868,6 +1889,18 @@ describe("toWorkspaceRelative", () => {
 });
 
 // The sandbox's shell is this machine's bash in `workspace`, so a tool's script runs for real.
+// `byeol file-version` and `replace` on a plain folder: inode and ctime name a version, and
+// RACE runs right before the replace compares it, where another writer hurts most.
+const BYEOL_STUB = `#!/bin/sh
+version() { stat -L -c %i-%z -- "$1"; }
+case "$1" in
+  file-version) version "$2" ;;
+  replace) eval "$RACE"; [ "$(version "$5")" = "$3" ] || exit 3; mv -f "$4" "$5" ;;
+esac
+`;
+const byeolStubDir = mkdtempSync(join(tmpdir(), "byeol-stub-"));
+writeFileSync(join(byeolStubDir, "byeol"), BYEOL_STUB, { mode: 0o755 });
+
 function runToolsIn(workspace: string, env?: Record<string, string>): void {
   microvmFetchMock.mockImplementation(
     async (url: string, init: { body: string }): Promise<Response> => {
@@ -1877,7 +1910,11 @@ function runToolsIn(workspace: string, env?: Record<string, string>): void {
       }
       const run = Bun.spawnSync(["/bin/bash", "-c", code], {
         cwd: workspace,
-        ...(env ? { env: { ...process.env, ...env } } : {}),
+        env: {
+          ...process.env,
+          PATH: `${byeolStubDir}:${process.env.PATH}`,
+          ...env,
+        },
       });
 
       return Response.json({

@@ -479,9 +479,9 @@ export async function diskReadNumbered(
 
 /**
  * Shell that holds an flock on the file at `path` (a shell word) until the script ends, so edit
- * and write tools on every mount of a Byeol disk take turns. Byeol shares the lock across mounts,
- * and refuses one on a file renamed away meanwhile: that is taken again on the file there now.
- * A missing file takes none; a sandbox without flock is refused, never written unlocked.
+ * tools on every mount of a Byeol disk take turns. Byeol shares the lock across mounts, and
+ * refuses one on a file renamed away meanwhile: that is taken again on the file there now.
+ * A missing file takes none; a sandbox without flock is refused.
  */
 export function fileLockScript(path: string): string {
   return [

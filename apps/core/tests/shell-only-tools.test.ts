@@ -115,6 +115,19 @@ describe("file tools on a worker workspace go to Byeol from core", () => {
     expect(byeol.read("race.txt")).toBe("one\n2\nthree\n");
   });
 
+  it("an edit keeps a file's byte order mark", async () => {
+    const edit = editTool(context).edit as unknown as Runnable;
+    byeol.write("bom.csv", "\uFEFFname,age\n");
+
+    await edit.execute({
+      file_path: "bom.csv",
+      old_string: "age",
+      new_string: "years",
+    });
+
+    expect(byeol.read("bom.csv")).toBe("\uFEFFname,years\n");
+  });
+
   it("a write keeps an existing file's mode and gives a new one the shared mode", async () => {
     const write = writeTool(context).write as unknown as Runnable;
     byeol.write("private.txt", "old\n", 0o600);

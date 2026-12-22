@@ -34,6 +34,7 @@ const FROM_MOUNT = "written through the mount\n";
 const MACHINE_MOUNTS = join(homedir(), ".broods", "workspaces");
 const SEEN_WITHIN_MS = 5_000;
 const RACING_EDITS = 6;
+const API_RACE_EDITS = 40;
 
 type Byeol = VerifyContext["byeol"];
 
@@ -251,6 +252,8 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     );
 
     await concurrentEditsKeepEveryWrite(machineMount, second);
+    await editsKeepApiWrites(byeol, userDisk, machineMount);
+    await appendsFromTwoMountsAllLand(byeol, userDisk, scratch, mounts);
 
     const drained = join(scratch, "drained");
     mounts.push(drained);
@@ -349,20 +352,13 @@ async function concurrentEditsKeepEveryWrite(
     oldString: string,
     newString: string,
   ): Promise<{ newString: string; ok: boolean; stderr: string }> =>
-    new Promise((resolve): void => {
-      const child = spawn(
-        "bash",
-        ["-c", editScript("race.txt", oldString, newString, false)],
-        { cwd: mount },
-      );
-      let stderr = "";
-      child.stderr.on("data", (chunk: Buffer): void => {
-        stderr += chunk.toString();
-      });
-      child.on("close", (code: number | null): void =>
-        resolve({ newString: newString, ok: code === 0, stderr: stderr }),
-      );
-    });
+    runIn(mount, editScript("race.txt", oldString, newString, false)).then(
+      ({ code, stderr }) => ({
+        newString: newString,
+        ok: code === 0,
+        stderr: stderr,
+      }),
+    );
   const results = await Promise.all([
     ...lines.map((line, i) =>
       edit(i % 2 === 0 ? first : second, line, `done-${i}`),
@@ -390,6 +386,114 @@ async function concurrentEditsKeepEveryWrite(
       ),
     JSON.stringify({ results: results, file: await content() }),
   );
+}
+
+// The edit tool against the files API appending to the same file: an answered append is never
+// written over, and an edit that says it applied is there.
+async function editsKeepApiWrites(
+  byeol: Byeol,
+  disk: string,
+  mount: string,
+): Promise<void> {
+  const url = `${byeol.url}/v1/disks/${disk}/file?path=api-race.txt`;
+  const headers = { Authorization: `Bearer ${byeol.adminSecret}` };
+  await fetch(url, { method: "PUT", headers: headers, body: "edit-0\n" });
+  await seenIn(async () => readText(join(mount, "api-race.txt")) !== null);
+  const appended: string[] = [];
+  let editing = true;
+  const appends = (async (): Promise<void> => {
+    for (let i = 0; editing; i++) {
+      const line = `api-${i}`;
+      const response = await fetch(`${url}&append=1`, {
+        method: "POST",
+        headers: headers,
+        body: `${line}\n`,
+      });
+      if (response.ok) appended.push(line);
+      await Bun.sleep(25);
+    }
+  })();
+  let applied = 0;
+  const refusals: string[] = [];
+  for (let i = 0; i < API_RACE_EDITS; i++) {
+    const script = editScript(
+      "api-race.txt",
+      `edit-${applied}\n`,
+      `edit-${applied + 1}\n`,
+      false,
+    );
+    const { code, stderr } = await runIn(mount, script);
+    if (code === 0) applied++;
+    else refusals.push(stderr);
+  }
+  editing = false;
+  await appends;
+  const text = (await adminClient(byeol).read(disk, "api-race.txt")) ?? "";
+  const lost = appended.filter((line) => !text.includes(`${line}\n`));
+  assertStep(
+    `${API_RACE_EDITS} edits against ${appended.length} files API appends lose neither: ${applied} applied, the rest say the file changed`,
+    lost.length === 0 &&
+      applied > 0 &&
+      text.includes(`edit-${applied}\n`) &&
+      refusals.every((line) => line.includes("changed since it was read")),
+    JSON.stringify({ lost: lost, refusals: refusals, file: text }),
+  );
+}
+
+// A mount that began as the only writer and one that joined later append to one file, no fsync.
+async function appendsFromTwoMountsAllLand(
+  byeol: Byeol,
+  disk: string,
+  scratch: string,
+  mounts: string[],
+): Promise<void> {
+  const appendDisk = `${disk.slice(0, 43)}-append`;
+  const headers = { Authorization: `Bearer ${byeol.adminSecret}` };
+  const diskUrl = `${byeol.url}/v1/disks/${appendDisk}`;
+  await fetch(`${diskUrl}?mode=511`, { method: "PUT", headers: headers });
+  const early = join(scratch, "early");
+  const late = join(scratch, "late");
+  mounts.push(early, late);
+  const first = mountDisk(byeol, appendDisk, early);
+  const lines = (tag: string, count: number, nap: string): string =>
+    `exec 7>>log.txt; for i in $(seq ${count}); do echo ${tag}-$i- >&7; ${nap}; done`;
+  const running = runIn(
+    early,
+    lines("early", 1200, "[ $((i % 50)) = 0 ] && sleep 0.02"),
+  );
+  await Bun.sleep(150);
+  const second = mountDisk(byeol, appendDisk, late);
+  await Promise.all([running, runIn(late, lines("late", 300, ":"))]);
+  for (const mount of [early, late])
+    await runIn(scratch, byeolDrainScript(shellQuote(mount)));
+  const text = (await adminClient(byeol).read(appendDisk, "log.txt")) ?? "";
+  const count = (tag: string): number => text.split(`${tag}-`).length - 1;
+  await fetch(`${diskUrl}?purge=1`, { method: "DELETE", headers: headers });
+  assertStep(
+    "appends of a mount that began alone and of one that joined later all land",
+    first.ok && second.ok && count("early") === 1200 && count("late") === 300,
+    JSON.stringify({
+      early: count("early"),
+      late: count("late"),
+      mounts: [first.detail, second.detail],
+    }),
+  );
+}
+
+function runIn(
+  cwd: string,
+  script: string,
+): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolve): void => {
+    const child = spawn("bash", ["-c", script], { cwd: cwd });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer): void => {
+      stderr += chunk.toString();
+    });
+    child.on("close", (code: number | null): void =>
+      resolve({ code: code, stderr: stderr }),
+    );
+  });
 }
 
 export function adminClient(byeol: Byeol): {

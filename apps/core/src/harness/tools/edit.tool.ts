@@ -17,6 +17,9 @@ import { workspaceDisk } from "../sandbox/byeol-mount.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
+// How `byeol replace` says the file no longer has the version it was given.
+const BYEOL_REPLACE_CHANGED = 3;
+
 interface EditInput {
   file_path: string;
   old_string: string;
@@ -104,7 +107,8 @@ async function editOnDisk(
   const disk = await workspaceDisk(ws.config.storage, ws.namespace);
   const read = await disk.readVersioned(rel, MAX_ATTACHMENT_BYTES);
   if (!read) return toolError(`Error: file not found: ${rel}`);
-  const data = new TextDecoder().decode(read.bytes);
+  // ignoreBOM keeps the byte order mark in the text, so the write puts it back.
+  const data = new TextDecoder("utf-8", { ignoreBOM: true }).decode(read.bytes);
   const count = data.split(oldString).length - 1;
   if (count === 0) toolError(`Error: old_string not found in ${rel}`);
   if (!replaceAll && count > 1)
@@ -125,9 +129,9 @@ async function editOnDisk(
   return `Edited ${rel} (${replacements} replacement${replacements === 1 ? "" : "s"})`;
 }
 
-// Run in the sandbox. A symlink is edited where it points. The file's lock keeps other edit and
-// write tools out from read to rename; a writer that takes none, like a shell redirect, is caught
-// by the check right before the rename, but can still land between that check and the rename.
+// Run in the sandbox. A symlink is edited where it points. Byeol checks the version read in the
+// commit that replaces the file, so no writer in between is ever overwritten, API calls included.
+// The lock only makes edit tools on one file wait for each other instead of refusing all but one.
 export function editScript(
   path: string,
   oldString: string,
@@ -140,50 +144,49 @@ export function editScript(
   const newB64 = toBase64(newString);
 
   return [
+    `command -v byeol >/dev/null 2>&1 || { printf 'Error: this sandbox has no byeol command, so %s cannot be checked for changes by other writers: install byeol in its image\\n' ${shellQuote(path)} >&2; exit 1; }`,
     fileLockScript(shellQuote(path)),
     "node <<'NODEEOF'",
     "const fs = require('node:fs');",
-    "const { createHash } = require('node:crypto');",
+    "const { spawnSync } = require('node:child_process');",
     `const path = Buffer.from("${pathB64}", "base64").toString("utf8");`,
     `const oldString = Buffer.from("${oldB64}", "base64").toString("utf8");`,
     `const newString = Buffer.from("${newB64}", "base64").toString("utf8");`,
     `const replaceAll = ${replaceAll ? "true" : "false"};`,
     "function fail(message) { process.stderr.write(message + '\\n'); process.exit(1); }",
-    "function digest(bytes) { return createHash('sha256').update(bytes).digest('hex'); }",
+    "function byeol(...args) { return spawnSync('byeol', args, { encoding: 'utf8' }); }",
+    "function reason(run) { return (run.error ? run.error.message : run.stderr).trim(); }",
     "if (oldString.length === 0) fail('Error: old_string must not be empty');",
     "if (oldString === newString) fail('Error: old_string and new_string are identical');",
-    "let real, bytes;",
+    "let real, bytes, version;",
     "try {",
     "  real = fs.realpathSync(path);",
+    // Before the read: what is read is then this version or a later one.
+    "  version = byeol('file-version', real);",
     "  bytes = fs.readFileSync(real);",
     "} catch (error) {",
     "  if (error && error.code === 'ENOENT') fail(`Error: file not found: ${path}`);",
     "  throw error;",
     "}",
-    "const before = fs.statSync(real);",
-    "const hash = digest(bytes);",
+    "if (version.status !== 0) fail(`Error: cannot tell the version of ${path}: ${reason(version)}`);",
     "const data = bytes.toString('utf8');",
     "const count = data.split(oldString).length - 1;",
     "if (count === 0) fail(`Error: old_string not found in ${path}`);",
     "if (!replaceAll && count > 1) fail(`Error: old_string is not unique (${count} matches); add context or set replace_all`);",
     "const updated = replaceAll ? data.split(oldString).join(newString) : data.replace(oldString, () => newString);",
-    // Beside the file, checked whole and synced, then renamed over it: a reader never sees half
-    // of it. The folder's fsync is what makes a Byeol mount ship the rename.
-    "const dir = require('node:path').dirname(real);",
-    `const temp = dir + '/.${tempName}.broods-edit';`,
+    // Beside the file, checked whole and synced, then put over it: a reader never sees half.
+    `const temp = require('node:path').dirname(real) + '/.${tempName}.broods-edit';`,
     "try {",
     "  const fd = fs.openSync(temp, 'w');",
-    "  try { fs.fchmodSync(fd, before.mode & 0o7777); fs.writeFileSync(fd, updated, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }",
+    "  try { fs.fchmodSync(fd, fs.statSync(real).mode & 0o7777); fs.writeFileSync(fd, updated, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }",
     "  if (fs.statSync(temp).size !== Buffer.byteLength(updated)) throw new Error(`Error: short write to ${path}`);",
-    "  const now = fs.statSync(real);",
-    `  if (now.size !== before.size || now.mtimeMs !== before.mtimeMs || digest(fs.readFileSync(real)) !== hash) throw new Error(\`${changedMessage("${path}")}\`);`,
-    "  fs.renameSync(temp, real);",
+    "  const replaced = byeol('replace', '--if-version', version.stdout.trim(), temp, real);",
+    `  if (replaced.status === ${BYEOL_REPLACE_CHANGED}) throw new Error(\`${changedMessage("${path}")}\`);`,
+    "  if (replaced.status !== 0) throw new Error(`Error: cannot replace ${path}: ${reason(replaced)}`);",
     "} catch (error) {",
     "  fs.rmSync(temp, { force: true });",
     "  fail(error instanceof Error ? error.message : String(error));",
     "}",
-    "const dirFd = fs.openSync(dir, 'r');",
-    "try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }",
     "const replacements = replaceAll ? count : 1;",
     "process.stdout.write(`Edited ${path} (${replacements} replacement${replacements === 1 ? '' : 's'})\\n`);",
     "NODEEOF",
