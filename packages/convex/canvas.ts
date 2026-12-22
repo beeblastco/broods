@@ -35,6 +35,7 @@ import {
 import { appendAuditEvent, auditDetailsJson } from "./model/auditEvents";
 import { resolveProjectStage } from "./model/projectScope";
 import { hasReservation } from "./model/cliSyncResources";
+import { endMachineMounts } from "./sandbox/machineMounts";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
 import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
@@ -1017,7 +1018,9 @@ export async function pruneReleasedDashboardSandbox(
   const referenced = layout.nodes.some(
     (node) => asRecord(node.data).resourceId === config._id,
   );
-  if (!referenced) await ctx.db.delete(config._id);
+  if (referenced) return;
+  await endMachineMounts(ctx, config._id);
+  await ctx.db.delete(config._id);
 }
 
 function resourceFieldsChanged(

@@ -191,60 +191,60 @@ describe("mount tokens on a computer", () => {
     });
   const answer = (frame: MachineExecFrame, socket: WebSocket): void =>
     socket.send(JSON.stringify(result(frame.id, { stdout: "ok" })));
+  const of = (kind: MachineConnectionWrite["kind"]): MachineConnectionWrite[] =>
+    writes.filter((write) => write.kind === kind);
   let mount: ReturnType<typeof spyOn<typeof byeolMounts, "byeolMount">>;
-  let revoke: ReturnType<
-    typeof spyOn<typeof byeolMounts, "revokeSandboxTokens">
-  >;
+  let writes: MachineConnectionWrite[];
 
   beforeEach(() => {
+    writes = [];
+    setStorageForTests(machineStorage(writes));
     mount = spyOn(byeolMounts, "byeolMount").mockResolvedValue({
       env: { BYEOL_TOKEN: "token" },
       script: "mount",
       path: "/m",
       drain: "drain",
     });
-    revoke = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
   });
 
   afterEach(() => {
     mount.mockRestore();
-    revoke.mockRestore();
   });
 
-  test("name one session the same daemon keeps across a reconnect, and another daemon ends", async () => {
+  test("name the session Convex keeps for the daemon, asked once a connection, and a plain disconnect ends none", async () => {
     const server = core();
     const daemon = { instance: "one" };
     const first = await connectDaemon(server, "my-mac", answer, daemon);
-    revoke.mockClear();
+    await run();
     await run();
     const closed = closeOf(first.socket);
     first.socket.close();
     await closed;
+    await waitFor(() => of("disconnected").length > 0);
     await connectDaemon(server, "my-mac", answer, daemon);
     await run();
 
-    const [session, again] = minted();
-    expect(session).toMatch(/^[0-9a-f-]{36}$/);
-    expect(again).toBe(session);
-    expect(revoke).not.toHaveBeenCalled();
-
-    await connectDaemon(server, "my-mac", answer, {
-      instance: "two",
-      force: true,
-    });
-    await run();
-    expect(revoke.mock.calls).toEqual([["fs-machine", session!]]);
-    expect(minted()[2]).not.toBe(session);
+    expect(minted()).toEqual(Array(3).fill("sub-of-one"));
+    expect(of("openMount")).toEqual(
+      Array(2).fill(
+        expect.objectContaining({
+          namespace: "fs-machine",
+          ref: expect.objectContaining({
+            sandboxConfigId: MACHINE_SANDBOX_ID,
+            instance: "one",
+          }),
+        }),
+      ),
+    );
+    expect(of("endMounts")).toEqual([]);
   });
 
-  test("are revoked at once when the sandbox config is deleted", async () => {
+  test("end when the daemon is refused, on its live socket or as it comes back to a restarted core", async () => {
     const daemon = await connectDaemon(core(), "my-mac", answer, {
       instance: "deleted",
     });
-    revoke.mockClear();
-    await run();
     const closed = closeOf(daemon.socket);
-    const storage = machineStorage();
+    const storage = machineStorage(writes);
     setStorageForTests({
       ...storage,
       sandboxConfigs: {
@@ -252,32 +252,22 @@ describe("mount tokens on a computer", () => {
         getById: async (): Promise<null> => null,
       },
     });
-
     await recheckMachine(MACHINE_ACCOUNT_ID, MACHINE_SANDBOX_ID);
-
     expect((await closed).code).toBe(MACHINE_CLOSE.unknownSandbox.code);
-    await waitFor(() => revoke.mock.calls.length > 0);
-    expect(revoke.mock.calls).toEqual([["fs-machine", minted()[0]!]]);
-  });
+    await waitFor(() => of("endMounts").length === 1);
+    expect(of("endMounts")[0]?.ref).toMatchObject({ instance: "deleted" });
 
-  test("are revoked once a daemon stayed away past its grace", async () => {
-    const daemon = await connectDaemon(core(), "my-mac", answer, {
-      instance: "gone",
-    });
-    revoke.mockClear();
-    await run();
-    const timers = spyOn(globalThis, "setTimeout");
-    const closed = closeOf(daemon.socket);
-    daemon.socket.close();
-    await closed;
-    try {
-      await waitFor(() => timers.mock.calls.some((call) => call[1] === 60_000));
-      expect(revoke).not.toHaveBeenCalled();
-      timers.mock.calls.find((call) => call[1] === 60_000)![0]();
-      expect(revoke.mock.calls).toEqual([["fs-machine", minted()[0]!]]);
-    } finally {
-      timers.mockRestore();
-    }
+    setStorageForTests(machineStorage(writes));
+    const refused = openSocket(core(), MACHINE_READ_ONLY_ROLE_TOKEN);
+    refused.onopen = (): void =>
+      refused.send(
+        JSON.stringify({ type: "hello", sandbox: "my-mac", instance: "back" }),
+      );
+    expect((await closeOf(refused)).code).toBe(
+      MACHINE_CLOSE.unknownSandbox.code,
+    );
+    await waitFor(() => of("endMounts").length === 2);
+    expect(of("endMounts")[1]?.ref).toMatchObject({ instance: "back" });
   });
 });
 

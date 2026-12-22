@@ -658,6 +658,16 @@ export const machineConnectionsFields = {
   disconnectedAt: v.optional(v.number()),
 };
 
+// One daemon's mounts: `instance` or `connectionId` says which daemon, `sub` is in their tokens.
+export const machineMountsFields = {
+  accountId: v.id("accounts"),
+  sandboxConfigId: v.id("sandboxConfigs"),
+  connectionId: v.string(),
+  instance: v.optional(v.string()),
+  sub: v.string(),
+  namespaces: v.array(v.string()),
+};
+
 // A snapshot holds its sandbox's disk: only the same scope boots it; an unscoped row boots nowhere.
 export const sandboxSnapshotScopeValidator = v.union(
   v.literal("account"),
@@ -746,8 +756,10 @@ export const workspaceConfigsFields = {
   managedBy: managedByValidator,
   // Set while the workspace is in the trash: its disks are in Byeol's and it reads as gone.
   deletedAt: v.optional(v.number()),
-  // How many disks went to Byeol's trash with it, so a restore knows when none came back.
+  // How many disks went to Byeol's trash with it, so a restore knows when some are gone.
   trashedDisks: v.optional(v.number()),
+  // A fork's source and that one's own: their disks hold data it reads, so no purge before it.
+  forkedFrom: v.optional(v.array(v.id("workspaceConfigs"))),
   createdAt: v.number(),
   updatedAt: v.number(),
 };
@@ -1769,6 +1781,9 @@ export default defineSchema({
       "projectId",
       "stageId",
     ])
+    .index("by_sandboxConfigId", ["sandboxConfigId"]),
+  machineMounts: defineTable(machineMountsFields)
+    .index("by_accountId", ["accountId"])
     .index("by_sandboxConfigId", ["sandboxConfigId"]),
   sandboxSnapshots: defineTable(sandboxSnapshotsFields)
     .index("by_accountId_and_name", ["accountId", "name"])

@@ -71,7 +71,12 @@ export interface MachineConnectionRef {
   sandboxConfigId: string;
 }
 
-export interface MachineConnectionRecord extends MachineConnectionRef {
+/** One daemon: `instance` stays the same over its reconnects, an old CLI sends none. */
+export interface MachineDaemonRef extends MachineConnectionRef {
+  instance?: string;
+}
+
+export interface MachineConnectionRecord extends MachineDaemonRef {
   computer: boolean;
   hostname?: string;
   mcp: string[];
@@ -193,6 +198,10 @@ interface CronStore {
 interface MachineConnectionStore {
   connected(connection: MachineConnectionRecord): Promise<void>;
   disconnected(ref: MachineConnectionRef): Promise<void>;
+  /** Revokes the mount tokens of a daemon that was refused. */
+  endMounts(daemon: MachineDaemonRef): Promise<void>;
+  /** Records a workspace the daemon is about to mount; answers the `sub` its token must name. */
+  openMount(daemon: MachineDaemonRef, namespace: string): Promise<string>;
   seen(ref: MachineConnectionRef): Promise<void>;
 }
 

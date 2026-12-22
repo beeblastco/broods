@@ -2,6 +2,7 @@ import type { GenericValidator } from "convex/values";
 import { validate, ValidationError } from "convex-helpers/validators";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { endMachineMounts } from "../sandbox/machineMounts";
 import { assertSnapshotInScope } from "../sandbox/snapshots";
 import { accountCipherForWrite } from "./accountKeys";
 import { normalizePolicyDocument } from "./policyRules";
@@ -108,6 +109,7 @@ export async function deleteSandboxResource(
     );
   }
   if (await hasReservation(ctx, sandbox._id)) return true;
+  await endMachineMounts(ctx, sandbox._id);
   await ctx.db.delete(sandbox._id);
 
   return false;
@@ -215,6 +217,7 @@ export async function pruneSandboxResources(
     if (await hasReservation(ctx, sandbox._id)) {
       kept.push(sandbox.name);
     } else {
+      await endMachineMounts(ctx, sandbox._id);
       await ctx.db.delete(sandbox._id);
     }
   }

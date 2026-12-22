@@ -932,6 +932,15 @@ const machineConnections: Storage["machineConnections"] = {
   disconnected: async function (ref) {
     await adminMutation(internal.sandbox.machines.disconnected, ref);
   },
+  endMounts: async function (daemon) {
+    await adminMutation(internal.sandbox.machineMounts.end, daemon);
+  },
+  openMount: async function (daemon, namespace) {
+    return await adminMutation(internal.sandbox.machineMounts.open, {
+      ...daemon,
+      namespace: namespace,
+    });
+  },
   seen: async function (ref) {
     await adminMutation(internal.sandbox.machines.seen, ref);
   },

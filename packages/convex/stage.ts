@@ -12,6 +12,7 @@ import {
   pushEncryptedConfigToAgentRow,
 } from "./model/agentSync";
 import { deleteMachineKeys } from "./account/machineKeys";
+import { endMachineMounts } from "./sandbox/machineMounts";
 import { NO_MCP_CONNECTION } from "./account/mcp";
 import { deleteAgentConfig } from "./model/agentRuntimeSecrets";
 import { accountIdForProject } from "./model/auditEvents";
@@ -397,6 +398,7 @@ export async function deleteStageContents(
         )
         .collect(),
     );
+    await endMachineMounts(ctx, sandbox._id);
     await ctx.db.delete(sandbox._id);
   }
 

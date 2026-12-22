@@ -5900,6 +5900,8 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
+          prefix?: string;
+          shallow?: boolean;
           storage?: {
             account?: string;
             auth?:
@@ -5977,6 +5979,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           attempt?: number;
+          purge?: boolean;
           workspaceId: Id<"workspaceConfigs">;
         },
         null
@@ -6140,7 +6143,7 @@ export declare const internal: {
           };
           workspaceId: Id<"workspaceConfigs">;
         },
-        number
+        null
       >;
       sweepOrphanDisks: FunctionReference<
         "action",
@@ -6153,6 +6156,7 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
+          expected?: number;
           storage?: {
             account?: string;
             auth?:
@@ -10079,6 +10083,7 @@ export declare const internal: {
         createdAt: number;
         deletedAt?: number;
         description?: string;
+        forkedFrom?: Array<Id<"workspaceConfigs">>;
         managedBy?: "cli" | "dashboard" | "api";
         name: string;
         projectId?: Id<"projects">;
@@ -10399,6 +10404,37 @@ export declare const internal: {
         boolean
       >;
     };
+    machineMounts: {
+      end: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          connectionId: string;
+          instance?: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        null
+      >;
+      open: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          connectionId: string;
+          instance?: string;
+          namespace: string;
+          sandboxConfigId: Id<"sandboxConfigs">;
+        },
+        string
+      >;
+      revoke: FunctionReference<
+        "action",
+        "internal",
+        { attempt?: number; namespaces: Array<string>; sub: string },
+        null
+      >;
+    };
     machines: {
       connected: FunctionReference<
         "mutation",
@@ -10408,6 +10444,7 @@ export declare const internal: {
           computer: boolean;
           connectionId: string;
           hostname?: string;
+          instance?: string;
           mcp: Array<string>;
           platform?: string;
           sandboxConfigId: Id<"sandboxConfigs">;
@@ -10421,6 +10458,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           connectionId: string;
+          instance?: string;
           sandboxConfigId: Id<"sandboxConfigs">;
         },
         null
@@ -10431,6 +10469,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           connectionId: string;
+          instance?: string;
           sandboxConfigId: Id<"sandboxConfigs">;
         },
         null
@@ -10758,6 +10797,16 @@ export declare const internal: {
         | { accountKey: string }
         | { clientId: string; clientSecret: string; tenantId: string }
       >;
+      countTrashedDisks: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          disks: number;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
       create: FunctionReference<
         "mutation",
         "internal",
@@ -10765,6 +10814,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           config: any;
           description?: string;
+          forkedFrom?: Array<Id<"workspaceConfigs">>;
           name: string;
           projectId?: Id<"projects">;
           stageId?: Id<"stages">;
@@ -10776,6 +10826,12 @@ export declare const internal: {
         "internal",
         { deletedAt: number; workspaceId: Id<"workspaceConfigs"> },
         null
+      >;
+      forks: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+        Array<string>
       >;
       getById: FunctionReference<
         "query",
@@ -10789,6 +10845,7 @@ export declare const internal: {
           createdAt: number;
           deletedAt?: number;
           description?: string;
+          forkedFrom?: Array<Id<"workspaceConfigs">>;
           managedBy?: "cli" | "dashboard" | "api";
           name: string;
           projectId?: Id<"projects">;
@@ -10811,6 +10868,7 @@ export declare const internal: {
           createdAt: number;
           deletedAt?: number;
           description?: string;
+          forkedFrom?: Array<Id<"workspaceConfigs">>;
           managedBy?: "cli" | "dashboard" | "api";
           name: string;
           projectId?: Id<"projects">;
@@ -10870,6 +10928,7 @@ export declare const internal: {
             createdAt: number;
             deletedAt?: number;
             description?: string;
+            forkedFrom?: Array<Id<"workspaceConfigs">>;
             managedBy?: "cli" | "dashboard" | "api";
             name: string;
             projectId?: Id<"projects">;
@@ -10919,7 +10978,8 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
-          disks: number;
+          disks?: number;
+          purge?: boolean;
           workspaceId: Id<"workspaceConfigs">;
         },
         null

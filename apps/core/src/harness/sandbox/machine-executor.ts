@@ -9,7 +9,6 @@ import { MACHINE_KEY_PREFIX } from "@broods/convex/model/accountSecrets";
 import { extractBearerToken, resolveBearerAuth } from "../../shared/auth.ts";
 import type { McpRecord } from "../../shared/domain/mcp.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { waitUntil } from "../../shared/in-flight.ts";
 import { logInfo, logWarn } from "../../shared/log.ts";
 import {
   MACHINE_CLOSE,
@@ -29,8 +28,8 @@ import {
   type MachineReadyFrame,
   type MachineResultFrame,
 } from "../../shared/machine-socket.ts";
-import { getStorage, type MachineConnectionRef } from "../../shared/storage.ts";
-import { byeolMount, revokeSandboxTokens } from "./byeol-mount.ts";
+import { getStorage, type MachineDaemonRef } from "../../shared/storage.ts";
+import { byeolMount } from "./byeol-mount.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxExecutor,
@@ -62,8 +61,11 @@ const LEGACY_COMPUTER_ACTIONS: readonly string[] = [
   "zoom",
 ];
 const MACHINE_PROOF_WINDOW_MS = 60_000;
-// A daemon back within this keeps its mounts; past it, or once refused, their tokens are revoked.
-const MOUNT_SESSION_GRACE_MS = 60_000;
+const REFUSED_CLOSES: ReadonlySet<number> = new Set([
+  MACHINE_CLOSE.registered.code,
+  MACHINE_CLOSE.unauthorized.code,
+  MACHINE_CLOSE.unknownSandbox.code,
+]);
 // Codex's per-tool default; a local server slower than that is hung.
 const MCP_REPLY_MS = 60_000;
 // The mount script waits up to 15 s for the disk.
@@ -72,8 +74,6 @@ const REPLY_GRACE_MS = 5_000;
 const UNAUTHORIZED_GRACE_MS = 5_000;
 // Live daemon sockets exist only here; Convex just mirrors them for the dashboard.
 const connections = new Map<string, MachineConnection>();
-// By registry key, and past the socket: the mounts on the computer outlive a dropped connection.
-const mountSessions = new Map<string, MountSession>();
 // Proofs already spent, by expiry: one captured in transit opens nothing.
 const usedProofs = new Map<string, number>();
 let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -98,10 +98,11 @@ interface MachineConnection {
   hostname?: string;
   instance?: string;
   mcp: ReadonlySet<string>;
-  mounts: MountSession;
+  /** Each workspace this connection recorded a mount of, to the `sub` its tokens name. */
+  mounts: Map<string, Promise<string>>;
   name: string;
   pending: Map<string, PendingReply>;
-  ref: MachineConnectionRef;
+  ref: MachineDaemonRef;
   socket: Bun.ServerWebSocket<MachineSocketData>;
   stageId?: string;
 }
@@ -125,14 +126,6 @@ export interface MachineSocketData {
   stageOnly?: true;
 }
 
-// One daemon's mount tokens: the `sub` they all name and the workspaces it mounted with them.
-interface MountSession {
-  sub: string;
-  instance?: string;
-  namespaces: Set<string>;
-  expiry?: ReturnType<typeof setTimeout>;
-}
-
 interface PendingReply {
   reject: (error: Error) => void;
   resolve: (reply: MachineReply) => void;
@@ -148,15 +141,13 @@ export class MachineSandboxExecutor implements SandboxExecutor {
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const connection = connectedMachine(this.#config);
-    // Before the token exists, so a session that ends meanwhile revokes this one too.
-    if (request.namespace) connection.mounts.namespaces.add(request.namespace);
     const mount = request.namespace
       ? await byeolMount(
           this.#config.storage,
           request.namespace,
           (disk): string => `"$HOME/.broods/workspaces/${disk}"`,
           mountAttribution(this.#config, request),
-          connection.mounts.sub,
+          await mountSub(connection, request.namespace),
         )
       : undefined;
     // Its own exec: a token in the command's env stays readable in /proc after `unset`.
@@ -292,15 +283,8 @@ export const machineWebSocketHandler: Bun.WebSocketHandler<MachineSocketData> =
       // A replaced socket must not tear down its successor's registration.
       if (!key || !connection || connection.socket !== socket) return;
       connections.delete(key);
-      const refused =
-        code === MACHINE_CLOSE.unauthorized.code ||
-        code === MACHINE_CLOSE.unknownSandbox.code;
-      if (refused) endMountSession(key);
-      else
-        connection.mounts.expiry = setTimeout(
-          (): void => endMountSession(key),
-          MOUNT_SESSION_GRACE_MS,
-        );
+      // A daemon only gone, a laptop asleep say, keeps its tokens: a revoke drops unsent writes.
+      if (REFUSED_CLOSES.has(code)) endMounts(connection.ref);
       mirrorConnection(() =>
         getStorage().machineConnections.disconnected(connection.ref),
       );
@@ -531,7 +515,15 @@ async function claimSandbox(
       host: hello.hostname,
     });
   }
-  if (!record || denied) {
+  const key = record && registryKey(accountId, record.sandboxId);
+  const ref: MachineDaemonRef | undefined = record && {
+    accountId: accountId,
+    connectionId: crypto.randomUUID(),
+    sandboxConfigId: record.sandboxId,
+    ...(hello.instance ? { instance: hello.instance } : {}),
+  };
+  if (!record || !key || !ref || denied) {
+    if (ref) endMounts(ref);
     socket.close(
       MACHINE_CLOSE.unknownSandbox.code,
       MACHINE_CLOSE.unknownSandbox.reason,
@@ -543,12 +535,12 @@ async function claimSandbox(
     const refusal = registered
       ? MACHINE_CLOSE.registered
       : MACHINE_CLOSE.unauthorized;
+    endMounts(ref);
     socket.close(refusal.code, refusal.reason);
 
     return;
   }
   if (current) socket.data.machine = current;
-  const key = registryKey(accountId, record.sandboxId);
   const previous = connections.get(key);
   // Only the same daemon instance reclaims silently; any other needs --force, which a machine
   // key never gets: a stolen one must not evict the real computer.
@@ -582,11 +574,6 @@ async function claimSandbox(
   }
   socket.data.key = key;
   socket.data.claim = claim;
-  const ref: MachineConnectionRef = {
-    accountId: accountId,
-    connectionId: crypto.randomUUID(),
-    sandboxConfigId: record.sandboxId,
-  };
   connections.set(key, {
     computer: hello.computer === true,
     // A CLI that lists no actions predates open_application and newer actions.
@@ -600,7 +587,7 @@ async function claimSandbox(
     ...(hello.hostname ? { hostname: hello.hostname } : {}),
     ...(hello.instance ? { instance: hello.instance } : {}),
     mcp: new Set(hello.mcp),
-    mounts: mountSession(key, hello.instance),
+    mounts: new Map(),
     name: record.name,
     pending: new Map(),
     ref: ref,
@@ -775,32 +762,28 @@ function machineServingMcp(
   return connection;
 }
 
-// The same daemon coming back keeps the session its live mounts run on; any other gets a new one.
-function mountSession(key: string, instance: string | undefined): MountSession {
-  const held = mountSessions.get(key);
-  if (held && instance !== undefined && held.instance === instance) {
-    clearTimeout(held.expiry);
-
-    return held;
-  }
-  endMountSession(key);
-  const session: MountSession = {
-    sub: crypto.randomUUID(),
-    namespaces: new Set(),
-    ...(instance ? { instance: instance } : {}),
-  };
-  mountSessions.set(key, session);
-
-  return session;
+function endMounts(daemon: MachineDaemonRef): void {
+  mirrorConnection(() => getStorage().machineConnections.endMounts(daemon));
 }
 
-function endMountSession(key: string): void {
-  const session = mountSessions.get(key);
-  if (!session) return;
-  clearTimeout(session.expiry);
-  mountSessions.delete(key);
-  for (const namespace of session.namespaces)
-    waitUntil(revokeSandboxTokens(namespace, session.sub));
+// Recorded before the token exists, so whatever ends the session revokes that token too.
+function mountSub(
+  connection: MachineConnection,
+  namespace: string,
+): Promise<string> {
+  const known = connection.mounts.get(namespace);
+  if (known) return known;
+  const sub = getStorage().machineConnections.openMount(
+    connection.ref,
+    namespace,
+  );
+  connection.mounts.set(namespace, sub);
+  // A failed write is not kept: the next command asks again.
+  sub.catch((): void => {
+    connection.mounts.delete(namespace);
+  });
+
+  return sub;
 }
 
 function mirrorConnection(write: () => Promise<void>): void {
