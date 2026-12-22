@@ -806,7 +806,10 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
         }
         if (input.action === "delete") {
           if (!input.paths) throw new Error("delete needs paths");
-          assertConfirmed(input.confirm, "Deleted files go to the trash.");
+          assertConfirmed(
+            input.confirm,
+            "Deleted files are gone for good, except what a checkpoint holds.",
+          );
 
           return await client.deleteWorkspaceFiles(workspaceId, input.paths);
         }
