@@ -744,14 +744,16 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     if (!microvmId) return;
     const target = await this.#running(microvmId);
     // Revoked last: the image's /terminate hook may still ship for longer than Byeol then allows.
-    if (target)
+    if (target && !request.discard) {
+      const unsaved = await this.#drain(target);
       await drainBeforeRelease(
         { ...request, mountSub: mountSub },
         PROVIDER,
         microvmId,
         this.#config.controlPlane?.accountId,
-        () => this.#drain(target),
+        async () => unsaved,
       );
+    }
     if (!(await this.#terminate(microvmId))) {
       throw new Error(`failed to terminate MicroVM ${microvmId}`);
     }
@@ -1753,16 +1755,20 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
 
   // Answers why the VM's mounts could not ship what they hold. They stay up: /terminate ends them.
   async #drain(target: MicrovmTarget): Promise<string | undefined> {
-    const drained = await this.#shell(
-      target.microvmId,
-      target.endpoint,
-      byeolDrainAllScript(),
-      { timeoutSeconds: DRAIN_TIMEOUT_SECONDS },
-    );
+    try {
+      const drained = await this.#shell(
+        target.microvmId,
+        target.endpoint,
+        byeolDrainAllScript(),
+        { timeoutSeconds: DRAIN_TIMEOUT_SECONDS },
+      );
 
-    return drained.exitCode === 0
-      ? undefined
-      : drained.stderr || drained.stdout || "the drain failed";
+      return drained.exitCode === 0
+        ? undefined
+        : drained.stderr || drained.stdout || "the drain failed";
+    } catch (error) {
+      return toErrorMessage(error);
+    }
   }
 
   // Null for a VM that is gone, or suspended: its /suspend hook shipped what the mount held.
@@ -1790,7 +1796,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     const unsaved = await this.#drain({
       microvmId: microvmId,
       endpoint: info.endpoint,
-    }).catch(toErrorMessage);
+    });
     if (unsaved !== undefined)
       logWarn("MicroVM on an old image kept: its workspace is not saved", {
         microvmId: microvmId,

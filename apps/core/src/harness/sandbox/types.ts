@@ -164,7 +164,7 @@ export interface SandboxReleaseRequest extends SandboxReservationRef {
   mountSub?: string;
   /** When its mounts first failed to save, when the row that kept it is already gone. */
   unsavedSince?: number;
-  /** The workspace's files go too, so nothing its mounts hold is saved first. */
+  /** Nothing is saved first: the workspace's files go too, or it has no live mount. */
   discard?: boolean;
   /** Who an audit event is for when the config names no account. */
   accountId?: string;

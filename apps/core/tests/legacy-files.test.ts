@@ -108,7 +108,14 @@ test("an account delete takes the old objects of its managed workspaces, the tra
     cursor: null,
     isDone: true,
   } as never);
-  spyOn(runtime, "mutate").mockResolvedValue({ totalDeleted: 0 } as never);
+  spyOn(runtime, "mutate").mockResolvedValue({
+    conversationsDeleted: 0,
+    processedEventsDeleted: 0,
+    asyncAgentResultDeleted: 0,
+    asyncToolResultDeleted: 0,
+    sandboxReservationDeleted: 0,
+    totalDeleted: 0,
+  } as never);
   const key = (accountId: string, workspaceId: string): string =>
     `${workspaceNamespace(accountId, workspaceId)}/file.txt`;
   const kept = [key("acct_1", "own"), key("acct_2", "live")];
