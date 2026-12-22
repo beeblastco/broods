@@ -5979,6 +5979,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           attempt?: number;
+          deletedAt?: number;
           purge?: boolean;
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -10855,6 +10856,16 @@ export declare const internal: {
           trashedDisks?: number;
           updatedAt: number;
         } | null
+      >;
+      isDeleted: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          deletedAt?: number;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        boolean
       >;
       list: FunctionReference<
         "query",

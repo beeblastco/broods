@@ -194,12 +194,13 @@ export const undelete = internalAction({
 });
 
 // For a workspace whose record is gone or in the trash. Every pass looks again, as a run admitted
-// before the delete may still make a disk; it ends early once the workspace is back. The daily
-// sweep catches a disk that outlasts every pass.
+// before the delete may still make a disk; it ends early once the workspace is back, which
+// `deletedAt` tells from a later delete. The daily sweep catches a disk that outlasts every pass.
 export const purgeDeleted = internalAction({
   args: {
     accountId: v.id("accounts"),
     workspaceId: v.id("workspaceConfigs"),
+    deletedAt: v.optional(v.number()),
     purge: v.optional(v.boolean()),
     attempt: v.optional(v.number()),
   },
@@ -208,7 +209,10 @@ export const purgeDeleted = internalAction({
     const attempt = args.attempt ?? 1;
     const ref = { accountId: args.accountId, workspaceId: args.workspaceId };
     const isDeleted = async (): Promise<boolean> =>
-      (await ctx.runQuery(internal.workspace.configs.getById, ref)) === null;
+      await ctx.runQuery(internal.workspace.configs.isDeleted, {
+        ...ref,
+        deletedAt: args.deletedAt,
+      });
     try {
       await purgeWorkspaceFilesystem(ref, {
         purge: args.purge,

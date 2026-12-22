@@ -329,6 +329,23 @@ export const forks = internalQuery({
   },
 });
 
+/** Whether the workspace is gone, or still in the trash since the delete at `deletedAt`. */
+export const isDeleted = internalQuery({
+  args: {
+    accountId: v.id("accounts"),
+    workspaceId: v.id("workspaceConfigs"),
+    deletedAt: v.optional(v.number()),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args): Promise<boolean> => {
+    const doc = await ctx.db.get(args.workspaceId);
+
+    return (
+      !doc || (doc.deletedAt !== undefined && doc.deletedAt === args.deletedAt)
+    );
+  },
+});
+
 // Into the trash for as long as Byeol keeps its disks; the row goes for good after that. Before
 // its disks: no run is admitted from here on, and later passes take the disks of those that were.
 export const trash = internalMutation({
@@ -355,6 +372,7 @@ export const trash = internalMutation({
       {
         accountId: args.accountId,
         workspaceId: args.workspaceId,
+        deletedAt: now,
         ...(args.purge ? { purge: true } : {}),
       },
     );

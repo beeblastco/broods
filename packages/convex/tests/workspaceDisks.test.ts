@@ -163,10 +163,17 @@ test("a delete hides the workspace before its disks go, and later passes take a 
     const seeded = await seed(t);
     const path = `/v1/workspaces/${seeded.workspaceId}`;
     const late = await byeolDiskId(`${seeded.disk}/${FOLDER}`);
-    const seenDuring: number[] = [];
+    const seenDuring: unknown[] = [];
+    // The API's lookup, and the one core admits a run with.
     byeol.before = async (method, url): Promise<undefined> => {
       if (method === "DELETE" && url === `/v1/disks/${seeded.disk}`)
-        seenDuring.push((await call(t, "GET", path)).status);
+        seenDuring.push(
+          (await call(t, "GET", path)).status,
+          await t.query(internal.runtimeLookups.workspaceConfigById, {
+            accountId: seeded.accountId,
+            workspaceId: seeded.workspaceId,
+          }),
+        );
     };
 
     expect((await call(t, "DELETE", path)).status).toBe(200);
@@ -176,7 +183,7 @@ test("a delete hides the workspace before its disks go, and later passes take a 
       vi.advanceTimersByTime(2 * 60 * 60 * 1000),
     );
 
-    expect(seenDuring).toEqual([404]);
+    expect(seenDuring).toEqual([404, null]);
     expect(byeol.disks.size).toBe(0);
     expect([...byeol.trash.keys()].sort()).toEqual([seeded.disk, late].sort());
   } finally {
@@ -198,9 +205,17 @@ test("a delete whose disks do not go puts the workspace back, and a restored one
       expect((await call(t, "GET", path)).status).toBe(200);
     }
 
+    vi.advanceTimersByTime(1);
     await call(t, "DELETE", path);
     expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+    vi.advanceTimersByTime(1);
+    await call(t, "DELETE", path);
+    // The failed purge's passes must not purge what this plain delete put in the trash.
     vi.advanceTimersByTime(60_000);
+    await t.finishInProgressScheduledFunctions();
+    expect(byeol.trash.has(seeded.disk)).toBe(true);
+    expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+    vi.advanceTimersByTime(120_000);
     await t.finishInProgressScheduledFunctions();
     expect(byeol.disks.has(seeded.disk)).toBe(true);
   } finally {
