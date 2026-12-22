@@ -3103,6 +3103,37 @@ describe("createSandboxExecutor", () => {
     }
   });
 
+  it("still runs in the workspace, and is saved, when its row is from before it kept the folder", async () => {
+    storedSandboxExternalId = "microvm-1";
+    storedMounts = { mountSub: "session-1" };
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const executor = createSandboxExecutor({
+      provider: "lambda",
+      persistent: true,
+      options: { workspaceRoot: "/data/ws" },
+    });
+    const namespace = microvmNamespace();
+    await executor.run({
+      code: "echo mine",
+      namespace: namespace,
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(
+      microvmPosts().find((post) => post.code === "echo mine"),
+    ).toMatchObject({ namespace: namespace, workspace_root: "/data/ws" });
+    expect(saveSandboxInstanceMock.mock.calls.at(-1)).toContain("/data/ws");
+
+    await executor.release({ namespace: namespace });
+    expect(
+      microvmFetchMock.mock.calls.some(([url]) =>
+        url.endsWith("/workspace/end"),
+      ),
+    ).toBe(true);
+  });
+
   it("replaces a reserved VM made without the workspace a run asks for, and says so", async () => {
     storedSandboxExternalId = "microvm-old";
     storedMounts = {};

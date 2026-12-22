@@ -877,6 +877,11 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     };
   }
 
+  // A row from before it kept the folder still names the session of a VM with a workspace.
+  #mountRoot({ mountRoot, mountSub }: ReservedMounts): string | undefined {
+    return mountRoot ?? (mountSub ? this.#workspaceRoot() : undefined);
+  }
+
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
     return `${mountRoot}/.fp-jobs/${key}`;
   }
@@ -943,6 +948,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
           existing,
           this.#config.controlPlane?.accountId,
           this.#config.controlPlane?.releaseAfterIdleSeconds,
+          reconnected.mountRoot,
         ).catch(() => {});
         void queueMirrorUpsert({
           controlPlane: this.#config.controlPlane,
@@ -1096,7 +1102,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return {
       microvmId: microvmId,
       endpoint: info.endpoint,
-      mountRoot: reserved.mountRoot,
+      mountRoot: this.#mountRoot(reserved),
       mountSub: reserved.mountSub,
     };
   }
@@ -1831,7 +1837,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         ? this.#sessions({
             microvmId: microvmId,
             endpoint: info.endpoint,
-            ...mounts,
+            mountRoot: this.#mountRoot(mounts),
           })
         : undefined;
     } catch (error) {
