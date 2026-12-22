@@ -194,7 +194,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const startedAt = Date.now();
     const persistent = this.#persistent(request);
     const { sandbox, mountRoot } = await this.#acquireWithState(request);
-    const sessions = this.#sessions(sandbox, mountRoot);
+    const sessions = workdirSessions(sandbox, this.#workspaceRoot(), mountRoot);
     const endMeter = persistent
       ? undefined
       : meterEphemeralSandbox(
@@ -290,7 +290,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
     return await inSandbox(sandbox.id, async () => {
       const mount = await mountWorkspace(
-        this.#sessions(sandbox, mountRoot),
+        workdirSessions(sandbox, this.#workspaceRoot(), mountRoot),
         this.#config,
         request,
         sandbox.id,
@@ -371,7 +371,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       const sandbox = await this.#client.sandboxes.get(reserved.externalId);
       if (mapWorkdirState(sandbox.state) === "running") {
         const flushed = await flushSessions(
-          this.#sessions(sandbox, reserved.mountRoot),
+          workdirSessions(sandbox, this.#workspaceRoot(), reserved.mountRoot),
         );
         if (flushed.exitCode !== 0 && flushed.exitCode !== WRITES_LOST_EXIT)
           throw new Error(flushed.output);
@@ -399,7 +399,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     const data = await closeSandbox(reserved.externalId, async () => {
       const sandbox = await this.#reconnect(reserved.externalId);
-      await clearSessions(this.#sessions(sandbox, reserved.mountRoot));
+      await clearSessions(
+        workdirSessions(sandbox, this.#workspaceRoot(), reserved.mountRoot),
+      );
 
       return (await sandbox.snapshot()) as Record<string, unknown>;
     });
@@ -453,7 +455,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           await sandbox.refresh();
 
           return mapWorkdirState(sandbox.state) === "running"
-            ? this.#sessions(sandbox, mountRoot)
+            ? workdirSessions(sandbox, this.#workspaceRoot(), mountRoot)
             : undefined;
         },
         async (): Promise<void> => {
@@ -511,22 +513,6 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
     return `${mountRoot}/.fp-jobs/${key}`;
-  }
-
-  #sessions(sandbox: Sandbox, mountRoot: string | undefined): SandboxSessions {
-    return {
-      shell: async (script, env) => {
-        const result = await sandbox.exec(script, env ? { env: env } : {});
-
-        return {
-          exitCode: result.exit_code,
-          stdout: result.stdout ?? "",
-          stderr: result.stderr ?? "",
-        };
-      },
-      root: mountRoot ?? this.#workspaceRoot(),
-      holdsWorkspace: mountRoot !== undefined,
-    };
   }
 
   #createOptions(
@@ -936,6 +922,27 @@ function resumeWithClock(sandbox: Sandbox): Promise<void> {
 
 function clockScript(): string {
   return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
+}
+
+// `mountRoot` is set for a sandbox made for a workspace, whatever root the config names now.
+function workdirSessions(
+  sandbox: Sandbox,
+  configRoot: string,
+  mountRoot: string | undefined,
+): SandboxSessions {
+  return {
+    shell: async (script, env) => {
+      const result = await sandbox.exec(script, env ? { env: env } : {});
+
+      return {
+        exitCode: result.exit_code,
+        stdout: result.stdout ?? "",
+        stderr: result.stderr ?? "",
+      };
+    },
+    root: mountRoot ?? configRoot,
+    holdsWorkspace: mountRoot !== undefined,
+  };
 }
 
 // The SDK types `data` private, and a failed sandbox's `error` in it has no getter.

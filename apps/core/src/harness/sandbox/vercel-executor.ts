@@ -104,7 +104,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     const startedAt = Date.now();
     const persistent = this.#persistent(request);
     const { sandbox, mountRoot } = await this.#acquire(request);
-    const sessions = this.#sessions(sandbox, mountRoot);
+    const sessions = vercelSessions(sandbox, this.#workspaceRoot(), mountRoot);
     const endMeter = persistent
       ? undefined
       : meterEphemeralSandbox(
@@ -180,7 +180,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       const workDir = this.#workDir(ns, mountRoot);
       await this.#keepAlive(sandbox, request.timeoutSeconds);
       const mount = await mountWorkspace(
-        this.#sessions(sandbox, mountRoot),
+        vercelSessions(sandbox, this.#workspaceRoot(), mountRoot),
         this.#config,
         request,
         sandbox.name,
@@ -282,7 +282,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           const now = await stored();
 
           return now.status === "running"
-            ? this.#sessions(now, mountRoot)
+            ? vercelSessions(now, this.#workspaceRoot(), mountRoot)
             : undefined;
         },
         async (): Promise<void> => {
@@ -307,7 +307,9 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     try {
       const { sandbox, mountRoot } = await this.#reserved(request);
       const snapshot = await closeSandbox(sandbox.name, async () => {
-        await clearSessions(this.#sessions(sandbox, mountRoot));
+        await clearSessions(
+          vercelSessions(sandbox, this.#workspaceRoot(), mountRoot),
+        );
 
         // Vercel expires a snapshot after 30 days by default; a pinned one must not.
         return await sandbox.snapshot({ expiration: 0 });
@@ -386,30 +388,6 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   // Off the workspace mount: a marker in it would skip a new sandbox's onCreate.
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
     return `${mountRoot}/.fp-jobs/${key}`;
-  }
-
-  #sessions(
-    sandbox: VercelSandbox,
-    mountRoot: string | undefined,
-  ): SandboxSessions {
-    return {
-      shell: async (script, env) => {
-        const result = await sandbox.runCommand({
-          cmd: "bash",
-          args: ["-lc", script],
-          cwd: "/",
-          ...(env ? { env: env } : {}),
-        });
-
-        return {
-          exitCode: result.exitCode,
-          stdout: await result.stdout(),
-          stderr: await result.stderr(),
-        };
-      },
-      root: mountRoot ?? this.#workspaceRoot(),
-      holdsWorkspace: mountRoot !== undefined,
-    };
   }
 
   async #acquire(request: SandboxRunRequest): Promise<VercelReservation> {
@@ -779,6 +757,32 @@ function vercelNetworkPolicy(
 
 function vercelSandboxName(reservationKey: string): string {
   return `${sandboxNamePrefix(reservationKey)}-${randomUUID().slice(0, GENERATION_LENGTH)}`;
+}
+
+// `mountRoot` is set for a sandbox made for a workspace, whatever root the config names now.
+function vercelSessions(
+  sandbox: VercelSandbox,
+  configRoot: string,
+  mountRoot: string | undefined,
+): SandboxSessions {
+  return {
+    shell: async (script, env) => {
+      const result = await sandbox.runCommand({
+        cmd: "bash",
+        args: ["-lc", script],
+        cwd: "/",
+        ...(env ? { env: env } : {}),
+      });
+
+      return {
+        exitCode: result.exitCode,
+        stdout: await result.stdout(),
+        stderr: await result.stderr(),
+      };
+    },
+    root: mountRoot ?? configRoot,
+    holdsWorkspace: mountRoot !== undefined,
+  };
 }
 
 function vercelSpecs(sandbox: VercelSandbox): SandboxSpecs | undefined {

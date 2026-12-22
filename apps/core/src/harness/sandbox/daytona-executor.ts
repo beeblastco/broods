@@ -110,7 +110,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     const startedAt = Date.now();
     const persistent = this.#persistent(request);
     const { sandbox, mountRoot } = await this.#acquire(request);
-    const sessions = this.#sessions(sandbox, mountRoot);
+    const sessions = daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot);
     const endMeter = persistent
       ? undefined
       : meterEphemeralSandbox(
@@ -197,7 +197,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
     return await inSandbox(sandbox.id, async () => {
       const mount = await mountWorkspace(
-        this.#sessions(sandbox, mountRoot),
+        daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot),
         this.#config,
         request,
         sandbox.id,
@@ -311,7 +311,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
             // Only a started one runs a mount.
             return sandbox.state === "started"
-              ? this.#sessions(sandbox, mountRoot)
+              ? daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot)
               : undefined;
           },
           async (): Promise<void> => {
@@ -339,7 +339,9 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     const name = `broods-${randomUUID()}`;
     const { sandbox, mountRoot } = await this.#reserved(request);
     await closeSandbox(sandbox.id, async (): Promise<void> => {
-      await clearSessions(this.#sessions(sandbox, mountRoot));
+      await clearSessions(
+        daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot),
+      );
       const image = await sandbox.captureImage({ name: name });
       // Waits here: a poller holds no account key, so it could not read an own-key account's image.
       const client = daytonaClient(this.#config);
@@ -404,15 +406,6 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   // Beside the workspace mount, not under it: the markers stay on the stop-persistent disk.
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
     return `${mountRoot}/.fp-jobs/${key}`;
-  }
-
-  #sessions(sandbox: Sandbox, mountRoot: string | undefined): SandboxSessions {
-    return {
-      shell: (script, env) =>
-        sandbox.process.run(script, env ? { env: env } : {}),
-      root: mountRoot ?? this.#workspaceRoot(),
-      holdsWorkspace: mountRoot !== undefined,
-    };
   }
 
   async #acquire(
@@ -779,6 +772,20 @@ async function daytonaNetworkPolicy(
   return {
     blockAll: true,
     ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
+  };
+}
+
+// `mountRoot` is set for a sandbox made for a workspace, whatever root the config names now.
+function daytonaSessions(
+  sandbox: Sandbox,
+  configRoot: string,
+  mountRoot: string | undefined,
+): SandboxSessions {
+  return {
+    shell: (script, env) =>
+      sandbox.process.run(script, env ? { env: env } : {}),
+    root: mountRoot ?? configRoot,
+    holdsWorkspace: mountRoot !== undefined,
   };
 }
 
