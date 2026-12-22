@@ -245,6 +245,8 @@ function fakeStorage(): Storage {
     machineConnections: {
       connected: async () => undefined,
       disconnected: async () => undefined,
+      endMounts: async () => undefined,
+      openMount: async () => "bench",
       seen: async () => undefined,
     },
     sandboxConfigs: { getById: none, list: empty, removeAllForAccount: zero },
