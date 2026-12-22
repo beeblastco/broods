@@ -1547,6 +1547,27 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     expect(info).toEqual({ externalId: "sbx_stored", state: "suspended" });
   });
 
+  it("takes no snapshot while a workspace mount cannot save what it holds", async () => {
+    storedSandboxExternalId = "sbx_stored";
+    execResult = {
+      exit_code: 1,
+      stdout: "",
+      stderr: "the workspace at /m could not be saved to its disk",
+    };
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await expect(executor.snapshot({ namespace: NS })).rejects.toThrow(
+      "could not be saved to its disk",
+    );
+    expect(fetchCalls.some((call) => call.path.endsWith("/snapshot"))).toBe(
+      false,
+    );
+  });
+
   it("releases a reserved sandbox and drops its instance record", async () => {
     storedSandboxExternalId = "sbx_stored";
     const executor = await newExecutor({

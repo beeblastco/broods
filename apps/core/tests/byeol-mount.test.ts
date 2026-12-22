@@ -475,14 +475,15 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
       expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
       expect(pid()).toBe(daemon);
 
-      // A fork carries its parent's token: another sandbox's sub gets its own at once.
+      // A fork carries its parent's running mount: that one stops and its own takes over.
       expect(run(1_797_000_000 + 43_201, "token-4", "sandbox-b").exitCode).toBe(
         0,
       );
       expect(readFileSync(tokenFile, "utf8")).toBe("token-4\n");
-      expect(pid()).toBe(daemon);
+      expect(Bun.spawnSync(["kill", "-0", daemon.trim()]).exitCode).not.toBe(0);
+      expect(pid()).not.toBe(daemon);
       // A mount that died starts again on a new token, however young the old one.
-      Bun.spawnSync(["kill", daemon.trim()]);
+      Bun.spawnSync(["kill", pid().trim()]);
       rmSync(mark);
       expect(run(1_797_000_000 + 43_202, "token-5", "sandbox-b").exitCode).toBe(
         0,

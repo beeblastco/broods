@@ -39,6 +39,7 @@ import {
 } from "./jobs.ts";
 import {
   byeolDrainAllScript,
+  byeolFlushAllScript,
   byeolMount,
   byeolMountCidrs,
   revokeSandboxTokens,
@@ -294,6 +295,9 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     // Names are unique per Daytona org; the account's own name for it stays in the snapshot row.
     const name = `broods-${randomUUID()}`;
     const { sandbox } = await this.#reserved(request);
+    const flushed = await sandbox.process.run(byeolFlushAllScript());
+    if (!exitedCleanly(flushed))
+      throw new Error(`Daytona snapshot stopped\n${flushed.output}`);
     const image = await sandbox.captureImage({ name: name });
     // Waits here: a poller holds no account key, so it could not read an own-key account's image.
     const client = daytonaClient(this.#config);
@@ -394,6 +398,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       } catch (error) {
         // Recreate only when really gone: a transient error would orphan the live sandbox.
         if (!isSandboxGoneError(error)) throw error;
+        await revokeSandboxTokens(request.namespace ?? ns, externalId);
         await deleteSandboxInstance(
           "daytona",
           ns,

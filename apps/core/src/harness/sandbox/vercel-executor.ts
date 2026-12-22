@@ -32,6 +32,7 @@ import {
 } from "./jobs.ts";
 import {
   byeolDrainAllScript,
+  byeolFlushAllScript,
   byeolMount,
   byeolMountHost,
   revokeSandboxTokens,
@@ -260,6 +261,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxSnapshotResult> {
     try {
       const { sandbox } = await this.#reserved(request);
+      await this.#shell(sandbox, byeolFlushAllScript(), { cwd: "/" });
       // Vercel expires a snapshot after 30 days by default; a pinned one must not.
       const snapshot = await sandbox.snapshot({ expiration: 0 });
 
@@ -419,24 +421,16 @@ export class VercelSandboxExecutor implements SandboxExecutor {
 
           return sandbox;
         }
-        // Retired at acquire, never on a timer, so it never cuts a running command.
-        await sandbox.delete();
-        await deleteSandboxInstance(
-          "vercel",
-          key,
-          this.#config.controlPlane?.accountId,
-          storedName,
-        ).catch(() => {});
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
-        await deleteSandboxInstance(
-          "vercel",
-          key,
-          this.#config.controlPlane?.accountId,
-          storedName,
-        ).catch(() => {});
       }
+      // Gone, or past its lifetime: retired at acquire, never on a timer, so no command is cut.
+      await this.release({
+        namespace: request.namespace,
+        reservationKey: key,
+        expectedExternalId: storedName,
+      });
     }
 
     // Fresh name: `getOrCreate` on a key-derived one could hand back a machine being swept.

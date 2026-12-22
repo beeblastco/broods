@@ -36,7 +36,10 @@ import { shellQuote } from "./utils.ts";
 export const MOUNT_TOKEN_REWRITE_SECONDS = 12 * 60 * 60;
 const TOKEN_TTL_SECONDS = 24 * 60 * 60;
 const MOUNT_WAIT_TENTHS = 150;
-const DRAIN_WAIT_TENTHS = 300;
+// Each of a drain's steps; a sync on a mount whose token died would wait for good.
+const DRAIN_STEP_SECONDS = 30;
+// Fits, with the new mount's own wait, in the 30 s a computer's mount command gets.
+const SWAP_STEP_SECONDS = 5;
 const TLS_SCHEME = "tls://";
 // Own-bucket keys last an hour; a disk used within a mount's life gets new ones this early.
 const KEYS_REFRESH_MARGIN_MS = 15 * 60 * 1000;
@@ -144,18 +147,23 @@ export async function byeolDiskToken(
 // `mountPath` is a shell word. A directory fsync is what makes the client ship and wait for the
 // server; syncfs first hands it the kernel's dirty pages. Without a pid file (a MicroVM, whose
 // image stops its own mount) it only flushes. The mount's exit ships the rest, or logs the loss.
-export function byeolDrainScript(mountPath: string): string {
+export function byeolDrainScript(
+  mountPath: string,
+  stepSeconds: number = DRAIN_STEP_SECONDS,
+): string {
+  const within = `timeout -k 1 ${stepSeconds}`;
+
   return [
     `m=${mountPath}`,
     `if mountpoint -q "$m"; then`,
-    `sync -f "$m" && sync "$m" || { echo "the workspace at $m could not be saved to its disk" >&2; exit 1; }`,
+    `${within} sync -f "$m" && ${within} sync "$m" || { echo "the workspace at $m could not be saved to its disk" >&2; exit 1; }`,
     `fi`,
     `pid=$(cat "$m.pid" 2>/dev/null)`,
     `[ -n "$pid" ] || exit 0`,
     `kill -TERM "$pid" 2>/dev/null`,
     `n=0`,
     `while kill -0 "$pid" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; do`,
-    `if [ $n -ge ${DRAIN_WAIT_TENTHS} ]; then echo "the workspace mount at $m did not stop in time" >&2; exit 1; fi`,
+    `if [ $n -ge ${stepSeconds * 10} ]; then echo "the workspace mount at $m did not stop in time" >&2; exit 1; fi`,
     `sleep 0.1; n=$((n + 1))`,
     `done`,
     `rm -f "$m.pid"`,
@@ -165,14 +173,14 @@ export function byeolDrainScript(mountPath: string): string {
 
 /** `byeolDrainScript` for every Byeol mount the sandbox holds, run before it is deleted. */
 export function byeolDrainAllScript(): string {
-  return [
-    `rc=0`,
-    // /proc/mounts writes a space in a path as \040, so a mount path is one word here.
-    `for p in $(awk '$3 == "fuse.byeol" { print $2 }' /proc/mounts 2>/dev/null); do`,
-    `( ${byeolDrainScript('"$p"')} ) || rc=1`,
-    `done`,
-    `exit $rc`,
-  ].join("\n");
+  return eachMountScript(byeolDrainScript('"$p"'));
+}
+
+/** Ships what every Byeol mount holds and leaves it mounted, run before the sandbox is copied. */
+export function byeolFlushAllScript(): string {
+  return eachMountScript(
+    `timeout -k 1 ${DRAIN_STEP_SECONDS} sync -f "$p" && timeout -k 1 ${DRAIN_STEP_SECONDS} sync "$p" || { echo "the workspace at $p could not be saved to its disk" >&2; exit 1; }`,
+  );
 }
 
 /**
@@ -264,7 +272,7 @@ export function byeolMountHost(): ByeolMountHost {
 // `mountPath` is a shell word. The lock keeps parallel calls from mounting twice; the mount runs
 // in its own session so a sandbox's kill of a finished command's group spares it. The token file
 // sits beside the mount, never in it, and is replaced whole so the mount never reads half of one.
-// A mount that is not up, or a token minted for another `sub` (a fork's copy), gets a new token.
+// A mount running for another `sub` (a fork's copy) is stopped first: Byeol refuses it this token.
 export function byeolMountScript(
   mountPath: string,
   address: string,
@@ -282,11 +290,17 @@ export function byeolMountScript(
     `exec 9>"$m.lock" && flock 9`,
     `up=0`,
     `mountpoint -q "$m" && kill -0 "$(cat "$m.pid" 2>/dev/null)" 2>/dev/null && up=1`,
+    `if [ $up = 1 ] && [ "$(cat "$m.token-sub" 2>/dev/null)" != ${owner} ]; then`,
+    `up=0; ( ${byeolDrainScript('"$m"', SWAP_STEP_SECONDS)} ); saved=$?`,
+    `pid=$(cat "$m.pid" 2>/dev/null); [ -z "$pid" ] || kill -9 "$pid" 2>/dev/null`,
+    `fusermount3 -uz "$m" 2>/dev/null; rm -f "$m.pid"`,
+    `[ $saved = 0 ] || exit 1`,
+    `fi`,
     // Agent-writable, so anything but a plain epoch is 0 (dash reads a leading 0 as octal).
     `stamp=$(cat "$m.token-at" 2>/dev/null || echo 0)`,
     `case "$stamp" in '' | *[!0-9]* | 0?* | ???????????*) stamp=0 ;; esac`,
     `age=$((${now} - stamp))`,
-    `if [ $up = 0 ] || [ "$(cat "$m.token-sub" 2>/dev/null)" != ${owner} ] || ! { [ -s "$m.token" ] && [ "$age" -ge 0 ] && [ "$age" -lt ${MOUNT_TOKEN_REWRITE_SECONDS} ]; }; then`,
+    `if [ $up = 0 ] || ! { [ -s "$m.token" ] && [ "$age" -ge 0 ] && [ "$age" -lt ${MOUNT_TOKEN_REWRITE_SECONDS} ]; }; then`,
     `rm -f "$m.token.new" && (umask 077 && printf '%s\\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && echo ${now} >"$m.token-at" && printf '%s\\n' ${owner} >"$m.token-sub" || exit 1`,
     `fi`,
     `if [ $up = 0 ]; then`,
@@ -497,6 +511,17 @@ async function attachKeys(
   const expiration = keys && "expiration" in keys ? keys.expiration : undefined;
 
   return expiration ? Date.parse(expiration) : Number.POSITIVE_INFINITY;
+}
+
+function eachMountScript(script: string): string {
+  return [
+    `rc=0`,
+    // /proc/mounts writes a space in a path as \040, so a mount path is one word here.
+    `for p in $(awk '$3 == "fuse.byeol" { print $2 }' /proc/mounts 2>/dev/null); do`,
+    `( ${script} ) || rc=1`,
+    `done`,
+    `exit $rc`,
+  ].join("\n");
 }
 
 function plainDiskKey(diskId: string, storage: WorkspaceStorageConfig): string {

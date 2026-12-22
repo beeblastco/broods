@@ -38,6 +38,7 @@ import {
 } from "./jobs.ts";
 import {
   byeolDrainAllScript,
+  byeolFlushAllScript,
   byeolMount,
   byeolMountHost,
   revokeSandboxTokens,
@@ -349,6 +350,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "no reserved workdir sandbox to snapshot for this workspace",
         "not_found",
       );
+    await this.#drain(sandbox, byeolFlushAllScript());
     const data = (await sandbox.snapshot()) as Record<string, unknown>;
     const snapshotId = configString(data.id) ?? configString(data.snapshot_id);
     if (!snapshotId) throw new Error("workdir snapshot did not return an id");
@@ -554,6 +556,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     if (expired) {
       // Not caught: a failed delete would leak the old sandbox once the new one claims the key.
       await this.release({
+        namespace: request.namespace,
         reservationKey: ns,
         expectedExternalId: reserved.externalId,
       });
@@ -582,6 +585,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
         await this.release({
+          namespace: request.namespace,
           reservationKey: ns,
           expectedExternalId: externalId,
         });

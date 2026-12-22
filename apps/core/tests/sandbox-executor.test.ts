@@ -758,7 +758,7 @@ describe("createSandboxExecutor", () => {
     expect(
       JSON.parse((calls.at(-1)![1] as { body: string }).body).code,
     ).toStartWith(
-      `m='/mnt/workspaces/${NS}'\nif mountpoint -q "$m"; then\nsync -f`,
+      `m='/mnt/workspaces/${NS}'\nif mountpoint -q "$m"; then\ntimeout -k 1 30 sync -f`,
     );
     // The boot token names a fresh session, revoked once the VM is gone.
     const sub = mountTargetSpy.mock.calls[0]?.[3];
@@ -3282,7 +3282,7 @@ describe("createSandboxExecutor", () => {
     const runDefault = daytonaRunMock.getMockImplementation()!;
     daytonaRunMock.mockImplementation(async (command: string) => {
       if (command === "echo boom") throw new Error("daytona exec lost");
-      const drain = command.includes("kill -TERM");
+      const drain = command.startsWith("m=") && !command.includes("setsid");
 
       return {
         reason: "exited",
@@ -3903,6 +3903,41 @@ describe("createSandboxExecutor", () => {
     expect(vercelSnapshotMock).toHaveBeenCalledWith({ expiration: 0 });
   });
 
+  it.each(["daytona", "vercel"] as const)(
+    "takes no %s snapshot while a workspace mount cannot save what it holds",
+    async (provider) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      storedSandboxExternalId = `${provider}-1`;
+      const unsaved = "the workspace at /m could not be saved to its disk";
+      if (provider === "daytona")
+        daytonaRunMock.mockImplementationOnce(async () => ({
+          reason: "exited",
+          exitCode: 1,
+          stdout: "",
+          stderr: unsaved,
+          output: unsaved,
+        }));
+      else
+        vercelRunCommandMock.mockImplementationOnce(async () => ({
+          exitCode: 1,
+          stdout: async () => "",
+          stderr: async () => unsaved,
+        }));
+
+      await expect(
+        createSandboxExecutor({
+          provider: provider,
+          persistent: true,
+          options: { token: "tok", teamId: "team_1", projectId: "prj_1" },
+        }).snapshot({ reservationKey: "reservation-1" }),
+      ).rejects.toThrow(unsaved);
+      expect(vercelSnapshotMock).not.toHaveBeenCalled();
+      expect(daytonaCaptureImageMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("refuses a Daytona capture that did not end ready", async () => {
     const {
       createSandboxExecutor,
@@ -3952,6 +3987,7 @@ describe("createSandboxExecutor", () => {
     });
 
     expect(daytonaCreateMock).toHaveBeenCalledTimes(1);
+    expect(revokeSpy.mock.calls).toEqual([["reservation-1", "daytona-dying"]]);
   });
 
   it("re-arms a Daytona sandbox's wall-clock stop once half of it is spent", async () => {
@@ -4249,10 +4285,26 @@ describe("createSandboxExecutor", () => {
       lifecycle: { maxLifetimeSeconds: 3600 },
     });
     storedSandboxExternalId = "fp-p-old-abc123";
-    vercelSession = { createdAt: new Date(Date.now() - 7_200_000) };
+    vercelSession = {
+      createdAt: new Date(Date.now() - 7_200_000),
+      status: "running",
+    };
+    const order: string[] = [];
+    vercelRunCommandMock.mockImplementationOnce(async (params) => {
+      order.push(JSON.stringify(params).includes("kill -TERM") ? "drain" : "?");
+
+      return { exitCode: 0, stdout: async () => "", stderr: async () => "" };
+    });
+    vercelDeleteMock.mockImplementationOnce(async () => {
+      order.push("delete");
+    });
+    revokeSpy.mockImplementationOnce(async (_namespace, sub) => {
+      order.push(`revoke ${sub}`);
+    });
 
     await executor.run(persistentVercelRun());
 
+    expect(order).toEqual(["drain", "delete", "revoke fp-p-old-abc123"]);
     expect(vercelDeleteMock).toHaveBeenCalledTimes(1);
     expect(vercelCreateMock).toHaveBeenCalledTimes(1);
     expect(String(vercelCreateMock.mock.calls[0]?.[0]?.name)).not.toBe(
