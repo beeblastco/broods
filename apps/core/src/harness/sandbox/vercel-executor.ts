@@ -1,6 +1,5 @@
 import { ClientError } from "@broods/convex/model/clientError";
 import { randomUUID } from "node:crypto";
-import { posix } from "node:path";
 import type {
   CommandFinished,
   NetworkPolicy,
@@ -31,14 +30,18 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
+  afterRemount,
   byeolDrainAllScript,
-  byeolFlushAllScript,
+  byeolHostCidr,
   byeolMount,
   byeolMountHost,
+  byeolMountPointScript,
+  byeolUnmountAllScript,
   revokeSandboxTokens,
   withDrain,
+  withoutMounts,
 } from "./byeol-mount.ts";
-import { drainBeforeRelease } from "./release-drain.ts";
+import { drainBeforeRelease, type DrainResult } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
@@ -108,11 +111,11 @@ export class VercelSandboxExecutor implements SandboxExecutor {
 
     try {
       return await withDrain(async (drainWith) => {
-        const drain = await this.#ensureMount(sandbox, request);
+        const mount = await this.#ensureMount(sandbox, request);
         // The sandbox stops next, so what the mount holds must reach Byeol first.
-        if (!persistent && drain)
+        if (!persistent && mount)
           drainWith(async (): Promise<void> => {
-            await this.#shell(sandbox, drain, { cwd: "/" });
+            await this.#shell(sandbox, mount.drain, { cwd: "/" });
           });
         if (cwd) {
           await this.#shell(sandbox, `mkdir -p ${shellQuote(cwd)}`, {
@@ -127,7 +130,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
         }
         const result = await sandbox.runCommand({
           cmd: "bash",
-          args: ["-lc", request.code],
+          args: ["-lc", afterRemount(mount?.stderr ?? "", request.code)],
           ...(cwd ? { cwd: cwd } : {}),
           env: mergeSandboxEnv(this.#config.envVars, {
             principal: request.principal,
@@ -153,7 +156,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     const ns = this.#requirePersistent(request);
     const sandbox = await this.#acquire(request);
     const workDir = this.#workDir(ns);
-    await this.#ensureMount(sandbox, request);
+    const mount = await this.#ensureMount(sandbox, request);
     await this.#shell(sandbox, `mkdir -p ${shellQuote(workDir)}`, { cwd: "/" });
     const jobId = request.jobId;
     await this.#keepAlive(sandbox, request.timeoutSeconds);
@@ -163,7 +166,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       this.#jobsDir(ns),
       jobId,
       workDir,
-      request.code,
+      afterRemount(mount?.stderr ?? "", request.code),
       {
         maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
         ...(request.callback ? { callback: request.callback } : {}),
@@ -241,16 +244,20 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           "vercel",
           name,
           this.#config.controlPlane?.accountId,
-          async (): Promise<string | undefined> => {
+          async (): Promise<DrainResult> => {
             const drained = await sandbox.runCommand({
               cmd: "bash",
-              args: ["-lc", byeolDrainAllScript()],
+              args: ["-lc", byeolDrainAllScript(this.#workspaceRoot())],
               cwd: "/",
             });
 
-            return drained.exitCode === 0
-              ? undefined
-              : await commandError(drained, "the drain failed");
+            return {
+              exitCode: drained.exitCode,
+              output:
+                drained.exitCode === 0
+                  ? ""
+                  : await commandError(drained, "the drain failed"),
+            };
           },
         );
       await sandbox.delete();
@@ -271,9 +278,16 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxSnapshotResult> {
     try {
       const { sandbox } = await this.#reserved(request);
-      await this.#shell(sandbox, byeolFlushAllScript(), { cwd: "/" });
-      // Vercel expires a snapshot after 30 days by default; a pinned one must not.
-      const snapshot = await sandbox.snapshot({ expiration: 0 });
+      const snapshot = await withoutMounts(sandbox.name, async () => {
+        await this.#shell(
+          sandbox,
+          byeolUnmountAllScript(this.#workspaceRoot()),
+          { cwd: "/" },
+        );
+
+        // Vercel expires a snapshot after 30 days by default; a pinned one must not.
+        return await sandbox.snapshot({ expiration: 0 });
+      });
 
       if (snapshot.status !== "created") {
         throw new Error(
@@ -288,11 +302,11 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   }
 
   // A resumed session loses its FUSE mount. The token rides only this setup command's env.
-  // Answers the drain script.
+  // Answers the drain script and what the mount said.
   async #ensureMount(
     sandbox: VercelSandbox,
     request: SandboxRunRequest,
-  ): Promise<string | undefined> {
+  ): Promise<{ drain: string; stderr: string } | undefined> {
     const namespace = request.namespace;
     if (!namespace) return undefined;
     const root = (request.workspaceRoot ?? this.#workspaceRoot()).replace(
@@ -300,25 +314,23 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       "",
     );
     const path = `${root}/${namespace}`;
-    const mountPath = shellQuote(path);
-    const parent = shellQuote(posix.dirname(path));
     const mount = await byeolMount(
       this.#config.storage,
       namespace,
-      (): string => mountPath,
+      (): string => shellQuote(path),
       mountAttribution(this.#config, request),
       sandbox.name,
     );
     if (this.#persistent(request)) {
       await this.#keepAlive(sandbox, request.timeoutSeconds);
     }
-    await this.#shell(
+    const result = await this.#setup(
       sandbox,
-      `mountpoint -q ${mountPath} || { fusermount3 -uz ${mountPath} 2>/dev/null; sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}; }\n${mount.script}`,
+      `${byeolMountPointScript(path)}\n${mount.script}`,
       { cwd: "/", env: mount.env },
     );
 
-    return mount.drain;
+    return { drain: mount.drain, stderr: await result.stderr() };
   }
 
   // Vercel's timeout is a hard cap, not an idle timer; past the plan's cap a refusal only logs.
@@ -521,8 +533,16 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   async #shell(
     sandbox: VercelSandbox,
     code: string,
-    opts: { cwd?: string; env?: Record<string, string> } = {},
+    opts: { cwd?: string } = {},
   ): Promise<string> {
+    return await (await this.#setup(sandbox, code, opts)).stdout();
+  }
+
+  async #setup(
+    sandbox: VercelSandbox,
+    code: string,
+    opts: { cwd?: string; env?: Record<string, string> },
+  ): Promise<CommandFinished> {
     const result = await sandbox.runCommand({
       cmd: "bash",
       args: ["-lc", code],
@@ -535,7 +555,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return await result.stdout();
+    return result;
   }
 
   async #runLifecycle(sandbox: VercelSandbox, key: string): Promise<void> {
@@ -707,7 +727,7 @@ function vercelNetworkPolicy(
   ];
   const subnets = [
     ...(listed.allowCidrs ?? []),
-    ...(byeol?.ip ? [`${byeol.host}/32`] : []),
+    ...(byeol?.ip ? [byeolHostCidr(byeol)] : []),
   ];
 
   return {

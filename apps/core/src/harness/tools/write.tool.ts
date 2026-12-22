@@ -10,7 +10,7 @@ import {
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { shellQuote } from "../sandbox/utils.ts";
+import { remountNotice, shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
 interface WriteInput {
@@ -63,7 +63,7 @@ Usage notes:
             );
           }
 
-          return result.stdout.trim();
+          return `${remountNotice(result.stderr)}${result.stdout.trim()}`;
         } catch (cause) {
           // toolError already threw; re-wrapping would prefix a setup error twice.
           throw cause instanceof Error ? cause : new Error(String(cause));

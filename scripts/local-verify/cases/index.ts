@@ -71,6 +71,7 @@ import { workToolWebhooks } from "./work-tool-webhooks.ts";
 import { workspaceFilesApi } from "./workspace-files-api.ts";
 import { workspaceStatus } from "./workspace-status.ts";
 import { workspaceDurability } from "./workspace-durability.ts";
+import { workspaceLostMount } from "./workspace-lost-mount.ts";
 import { workspaceMountToken } from "./workspace-mount-token.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
@@ -156,6 +157,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workspaceFilesApi,
   workspaceStatus,
   workspaceDurability,
+  workspaceLostMount,
   workspaceMountToken,
   workspaceRevoke,
   workspaceFull,

@@ -4,6 +4,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { posix } from "node:path";
 import {
   byeolDisk,
   isolatedFolder,
@@ -29,7 +30,7 @@ import {
   workspaceReadContext,
   type S3MountAttribution,
 } from "./s3-mount.ts";
-import { shellQuote } from "./utils.ts";
+import { REMOUNTED, remountNotice, shellQuote } from "./utils.ts";
 
 // A MicroVM's token is pushed again once it is 12 h old, so its mount has at least 12 h of token
 // past the last command. Every other mount's token file is written on each command.
@@ -40,6 +41,8 @@ const MOUNT_WAIT_TENTHS = 150;
 const DRAIN_STEP_SECONDS = 30;
 // Fits, with the new mount's own wait, in the 30 s a computer's mount command gets.
 const SWAP_STEP_SECONDS = 5;
+// A drain's exit code when writes are gone, so waiting or trying again saves nothing.
+export const WRITES_LOST_EXIT = 3;
 const TLS_SCHEME = "tls://";
 // Own-bucket keys last an hour; a disk used within a mount's life gets new ones this early.
 const KEYS_REFRESH_MARGIN_MS = 15 * 60 * 1000;
@@ -48,6 +51,8 @@ const STATIC_KEYS_REREAD_MS = 60 * 60 * 1000;
 // Byeol holds a plain disk's keys in memory only, so the sweep also finds a restarted server.
 const KEYS_SWEEP_MS = 60 * 1000;
 const plainDisks = new Map<string, PlainDisk>();
+// By `sub`. Core runs one replica, so it sees every command of the sandbox.
+const captures = new Map<string, Promise<void>>();
 let keysSweep: ReturnType<typeof setInterval> | undefined;
 
 export interface ByeolMount {
@@ -68,7 +73,7 @@ export interface ByeolDiskToken {
 export interface ByeolMountHost {
   host: string;
   port: number;
-  /** An IP literal, which a CIDR allow-list takes as `<ip>/32`. */
+  /** An IP literal, which a CIDR allow-list takes as `byeolHostCidr`. */
   ip: boolean;
 }
 
@@ -144,41 +149,84 @@ export async function byeolDiskToken(
 
 // `mountPath` is a shell word. A directory fsync is what makes the client ship and wait for the
 // server; syncfs first hands it the kernel's dirty pages. Without a pid file (a MicroVM, whose
-// image stops its own mount) it only flushes. The mount's exit ships the rest, or logs the loss.
+// image stops its own mount) it only flushes. Exits `WRITES_LOST_EXIT` when no retry can save them.
 export function byeolDrainScript(
   mountPath: string,
   stepSeconds: number = DRAIN_STEP_SECONDS,
 ): string {
-  const within = `timeout -k 1 ${stepSeconds}`;
-
   return [
     `m=${mountPath}`,
-    `if mountpoint -q "$m"; then`,
-    `${within} sync -f "$m" && ${within} sync "$m" || { echo "the workspace at $m could not be saved to its disk" >&2; exit 1; }`,
-    `fi`,
+    flushFunctions(stepSeconds),
     `pid=$(cat "$m.pid" 2>/dev/null)`,
-    `[ -n "$pid" ] || exit 0`,
-    `kill -TERM "$pid" 2>/dev/null`,
+    `flush; saved=$?`,
+    `[ $saved != 1 ] || { echo "the workspace at $m $why" >&2; exit 1; }`,
+    `if live "$pid"; then`,
+    `[ $saved = 0 ] && kill -TERM "$pid" || kill -KILL "$pid"`,
     `n=0`,
-    `while kill -0 "$pid" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; do`,
+    `while live "$pid"; do`,
     `if [ $n -ge ${stepSeconds * 10} ]; then echo "the workspace mount at $m did not stop in time" >&2; exit 1; fi`,
     `sleep 0.1; n=$((n + 1))`,
     `done`,
-    `rm -f "$m.pid"`,
-    `if grep -qE 'NOT SHIPPED|lease was lost' "$m.log" 2>/dev/null; then echo "workspace changes were not saved: $(tail -n 3 "$m.log")" >&2; exit 1; fi`,
+    // A restart ends every mount; only one cut off just before it held more than its last second.
+    `elif [ -n "$pid" ] && [ $saved = 0 ] && ! grep -q 'byeol: unmounted' "$m.log" 2>/dev/null && grep -q 'lost, retrying' "$m.log" 2>/dev/null; then`,
+    `saved=${WRITES_LOST_EXIT}; why="lost its connection before the sandbox restarted, so its last writes may be lost"`,
+    `fi`,
+    `[ $saved = 0 ] || fusermount3 -uz "$m" 2>/dev/null`,
+    `rm -f "$m.pid" "$m.killed"`,
+    `if [ -n "$pid" ] && [ $saved = 0 ] && line=$(grep -E 'NOT SHIPPED|lease was lost' "$m.log" 2>/dev/null); then`,
+    `saved=${WRITES_LOST_EXIT}; why="stopped with changes that were not saved: $(echo "$line" | tail -n 1)"`,
+    `fi`,
+    `[ $saved = 0 ] || { echo "the workspace at $m $why" >&2; exit $saved; }`,
   ].join("\n");
 }
 
-/** `byeolDrainScript` for every Byeol mount the sandbox holds, run before it is deleted. */
-export function byeolDrainAllScript(): string {
-  return eachMountScript(byeolDrainScript('"$p"'));
+/** `byeolDrainScript` for every mount the sandbox has, or had under `root`, before its delete. */
+export function byeolDrainAllScript(root?: string): string {
+  return eachMountScript(byeolDrainScript('"$p"'), root);
 }
 
-/** Ships what every Byeol mount holds and leaves it mounted, run before the sandbox is copied. */
+/** Ships what every Byeol mount holds and leaves it mounted, run before the sandbox is paused. */
 export function byeolFlushAllScript(): string {
   return eachMountScript(
-    `timeout -k 1 ${DRAIN_STEP_SECONDS} sync -f "$p" && timeout -k 1 ${DRAIN_STEP_SECONDS} sync "$p" || { echo "the workspace at $p could not be saved to its disk" >&2; exit 1; }`,
+    [
+      `m=$p`,
+      flushFunctions(DRAIN_STEP_SECONDS),
+      `flush; saved=$?`,
+      `[ $saved = 0 ] || { echo "the workspace at $m $why" >&2; exit $saved; }`,
+    ].join("\n"),
   );
+}
+
+/**
+ * Drains every mount and deletes its token, cache and log, run before the disk is copied: whoever
+ * boots the copy must not get them. Fails while a process uses a mount. The next command mounts.
+ */
+export function byeolUnmountAllScript(root: string): string {
+  return eachMountScript(
+    [
+      `exec 9>"$p.lock" && flock -w ${DRAIN_STEP_SECONDS} 9 || exit 1`,
+      `if find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 \\( -lname "$p" -o -lname "$p/*" \\) 2>/dev/null | grep -q .; then echo "a running command, job or terminal still uses the workspace at $p: stop it first" >&2; exit 1; fi`,
+      `( ${byeolDrainScript('"$p"')} ) || exit $?`,
+      `rm -rf "$p.token" "$p.token.new" "$p.token-sub" "$p.cache" "$p.log" && { [ ! -e "$p" ] || rmdir "$p"; } || { echo "the workspace at $p could not be cleared from the disk: it is still mounted, or files were written there while it was not" >&2; exit 1; }`,
+    ].join("\n"),
+    root,
+  );
+}
+
+/** Runs `capture` while no new command mounts in sandbox `sub`: its disk is being copied. */
+export async function withoutMounts<T>(
+  sub: string,
+  capture: () => Promise<T>,
+): Promise<T> {
+  while (captures.has(sub)) await captures.get(sub);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  captures.set(sub, promise);
+  try {
+    return await capture();
+  } finally {
+    captures.delete(sub);
+    resolve();
+  }
 }
 
 /**
@@ -218,6 +266,7 @@ export async function byeolMount(
   attribution?: S3MountAttribution,
   sub?: string,
 ): Promise<ByeolMount> {
+  if (sub) while (captures.has(sub)) await captures.get(sub);
   const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
   const secret = optionalEnv("BYEOL_TOKEN_SECRET");
   if (!address || !secret)
@@ -241,6 +290,13 @@ export async function byeolMount(
   };
 }
 
+/** `code`, first saying on its stderr what the mount script before it said was lost. */
+export function afterRemount(mountStderr: string, code: string): string {
+  const notice = remountNotice(mountStderr);
+
+  return notice ? `echo ${shellQuote(notice.trimEnd())} >&2\n${code}` : code;
+}
+
 /** The Byeol host's addresses as CIDRs, for an allow-list that takes no host names. */
 export async function byeolMountCidrs(): Promise<string[]> {
   const { host, ip } = byeolMountHost();
@@ -251,6 +307,19 @@ export async function byeolMountCidrs(): Promise<string[]> {
   return addresses.map(
     ({ address, family }): string => `${address}/${family === 6 ? 128 : 32}`,
   );
+}
+
+/** Shell for a sandbox whose user needs sudo to make the mount point, run before the mount. */
+export function byeolMountPointScript(path: string): string {
+  const mountPath = shellQuote(path);
+  const parent = shellQuote(posix.dirname(path));
+
+  return `mountpoint -q ${mountPath} || { fusermount3 -uz ${mountPath} 2>/dev/null && touch ${mountPath}.killed; sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}; }`;
+}
+
+/** The Byeol host as an allow-list entry, when its address is an IP. */
+export function byeolHostCidr({ host }: ByeolMountHost): string {
+  return `${host}/${isIP(host) === 6 ? 128 : 32}`;
 }
 
 /** The host a sandbox dials to mount, for its network allow-list. */
@@ -266,10 +335,10 @@ export function byeolMountHost(): ByeolMountHost {
   return { host: host, port: Number(url.port), ip: isIP(host) !== 0 };
 }
 
-// `mountPath` is a shell word. The mount runs in its own session, so a kill of a finished
-// command's group spares it. Its token file is replaced whole on every command, before anything
-// touches the mount: one whose token a delete revoked waits for a newer one. A mount running for
-// another `sub` (a fork's copy) is stopped first: Byeol refuses it this token.
+// In its own session, so a kill of a finished command's group spares the mount. The token file is
+// replaced first: a mount whose token was revoked answers nothing until it reads a newer one. A
+// mount of another `sub` (a fork's copy) is refused this token, and one that was cut off with
+// unsent writes stays read-only for good: both are replaced, and stderr says what was lost.
 export function byeolMountScript(
   mountPath: string,
   address: string,
@@ -287,25 +356,28 @@ export function byeolMountScript(
     `put() { rm -f "$m.token.new" && (umask 077 && printf '%s\\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && printf '%s\\n' ${owner} >"$m.token-sub"; }`,
     `same=0; [ "$(cat "$m.token-sub" 2>/dev/null)" = ${owner} ] && same=1`,
     `[ $same = 0 ] || put || exit 1`,
+    flushFunctions(SWAP_STEP_SECONDS),
+    `up=0; pid=$(cat "$m.pid" 2>/dev/null)`,
+    `mountpoint -q "$m" && live "$pid" && up=1`,
+    // Not up but alive: an earlier drain gave up on it, and it is still sending what it holds.
+    `if if [ $up = 1 ]; then [ $same = 0 ] || lost; else ! live "$pid"; fi; then`,
+    `said=$( ( ${byeolDrainScript('"$m"', SWAP_STEP_SECONDS)} ) 2>&1 ); saved=$?`,
+    `if [ $up = 1 ] && [ $saved = 1 ]; then kill -9 "$pid" 2>/dev/null; fusermount3 -uz "$m" 2>/dev/null; rm -f "$m.pid"; echo "$said" >&2; exit 1; fi`,
+    `[ $saved != ${WRITES_LOST_EXIT} ] || echo "${REMOUNTED} ($(echo "$said" | tail -n 1)): what an earlier command wrote just before that may be lost." >&2`,
     `up=0`,
-    `mountpoint -q "$m" && kill -0 "$(cat "$m.pid" 2>/dev/null)" 2>/dev/null && up=1`,
-    `if [ $up = 1 ] && [ $same = 0 ]; then`,
-    `up=0; ( ${byeolDrainScript('"$m"', SWAP_STEP_SECONDS)} ); saved=$?`,
-    `pid=$(cat "$m.pid" 2>/dev/null); [ -z "$pid" ] || kill -9 "$pid" 2>/dev/null`,
-    `fusermount3 -uz "$m" 2>/dev/null; rm -f "$m.pid"`,
-    `[ $saved = 0 ] || exit 1`,
     `fi`,
     `[ $same = 1 ] || put || exit 1`,
     `if [ $up = 0 ]; then`,
     `command -v byeol >/dev/null 2>&1 || { echo "this sandbox has no byeol binary on its PATH, so it cannot mount the workspace: install byeol and fusermount3" >&2; exit 127; }`,
     `fusermount3 -uz "$m" 2>/dev/null`,
+    `live "$pid" || rm -rf "$m.cache"`,
     `mkdir -p "$m" && rm -f "$m.pid"`,
     // The kernel's writeback cache turns an append into a write at an offset, over other mounts'.
     `setsid sh -c 'echo $$ > "$1.pid"; unset BYEOL_TOKEN; exec byeol mount --server "$2" $3 --no-writeback-cache --token-file "$1.token" --cache-dir "$1.cache" "$1"' sh "$m" ${server} ${tls ? "--tls" : "''"} </dev/null >"$m.log" 2>&1 9>&- &`,
     `n=0`,
     `until mountpoint -q "$m"; do`,
     `pid=$(cat "$m.pid" 2>/dev/null)`,
-    `if { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } || [ $n -ge ${MOUNT_WAIT_TENTHS} ]; then echo "byeol mount failed: $(tail -n 3 "$m.log")" >&2; exit 1; fi`,
+    `if { [ -n "$pid" ] && ! live "$pid"; } || [ $n -ge ${MOUNT_WAIT_TENTHS} ]; then live "$pid" || rm -f "$m.pid"; echo "byeol mount failed: $(tail -n 3 "$m.log")" >&2; exit 1; fi`,
     `sleep 0.1; n=$((n + 1))`,
     `done`,
     `fi`,
@@ -530,14 +602,46 @@ async function attachKeys(
     : Number.POSITIVE_INFINITY;
 }
 
-function eachMountScript(script: string): string {
+// Exits 1 when a retry could still save something, before `WRITES_LOST_EXIT`.
+function eachMountScript(script: string, root?: string): string {
+  const mounted = `awk '$3 == "fuse.byeol" { print $2 }' /proc/mounts 2>/dev/null`;
+  // Its state files outlive a mount whose sandbox restarted. `timeout`: a mount may not answer.
+  const known = root
+    ? `; timeout 5 find ${shellQuote(root)} -xdev -maxdepth 6 -name '*.token-sub' 2>/dev/null | sed 's/\\.token-sub$//'`
+    : "";
+
   return [
     `rc=0`,
     // /proc/mounts writes a space in a path as \040, so a mount path is one word here.
-    `for p in $(awk '$3 == "fuse.byeol" { print $2 }' /proc/mounts 2>/dev/null); do`,
-    `( ${script} ) || rc=1`,
+    `for p in $({ ${mounted}${known}; } | sort -u); do`,
+    `( ${script} ); c=$?`,
+    `[ $c = 0 ] || [ $rc = 1 ] || rc=$c`,
     `done`,
     `exit $rc`,
+  ].join("\n");
+}
+
+// Shell functions over `$m`. `flush` answers 0, 1 or WRITES_LOST_EXIT and says `$why`. A killed
+// mount answers "not connected" until `byeolMountPointScript` unmounts it and leaves `$m.killed`.
+function flushFunctions(stepSeconds: number): string {
+  const within = `timeout -k 1 ${stepSeconds}`;
+
+  return [
+    // Not `kill -0`: after a restart the pid may be another process, and a zombie is no mount.
+    `live() { [ -n "$1" ] && grep -qa byeol "/proc/$1/cmdline" 2>/dev/null; }`,
+    `lost() { timeout -k 1 5 byeol status "$m" 2>/dev/null | grep -q '"lost": true'; }`,
+    `dead() { [ -e "$m.killed" ] || LC_ALL=C timeout -k 1 5 stat -f "$m" 2>&1 | grep -q 'not connected'; }`,
+    `gone() {`,
+    `if lost; then why="was cut off from its disk, and what was not saved by then is lost"; return ${WRITES_LOST_EXIT}; fi`,
+    `if dead; then why="had its mount killed, so its last writes may be lost"; return ${WRITES_LOST_EXIT}; fi`,
+    `}`,
+    `flush() {`,
+    `gone || return $?`,
+    `mountpoint -q "$m" || return 0`,
+    `${within} sync -f "$m" && ${within} sync "$m" && return 0`,
+    `gone || return $?`,
+    `why="could not be saved to its disk"; return 1`,
+    `}`,
   ].join("\n");
 }
 

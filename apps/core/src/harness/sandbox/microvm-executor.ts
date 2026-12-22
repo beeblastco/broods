@@ -59,12 +59,13 @@ import {
   byeolDrainAllScript,
   byeolDrainScript,
   byeolMountTarget,
+  WRITES_LOST_EXIT,
   MOUNT_TOKEN_REWRITE_SECONDS,
   revokeSandboxTokens,
   type ByeolMountTarget,
 } from "./byeol-mount.ts";
 import { snapshotCapture } from "./microvm-snapshot.ts";
-import { drainBeforeRelease } from "./release-drain.ts";
+import { drainBeforeRelease, type DrainResult } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
@@ -745,13 +746,13 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     const target = await this.#running(microvmId);
     // Revoked last: the image's /terminate hook may still ship for longer than Byeol then allows.
     if (target && !request.discard) {
-      const unsaved = await this.#drain(target);
+      const drained = await this.#drain(target);
       await drainBeforeRelease(
         { ...request, mountSub: mountSub },
         PROVIDER,
         microvmId,
         this.#config.controlPlane?.accountId,
-        async () => unsaved,
+        async () => drained,
       );
     }
     if (!(await this.#terminate(microvmId))) {
@@ -1753,8 +1754,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  // Answers why the VM's mounts could not ship what they hold. They stay up: /terminate ends them.
-  async #drain(target: MicrovmTarget): Promise<string | undefined> {
+  // The mounts stay up: /terminate ends them.
+  async #drain(target: MicrovmTarget): Promise<DrainResult> {
     try {
       const drained = await this.#shell(
         target.microvmId,
@@ -1763,11 +1764,12 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         { timeoutSeconds: DRAIN_TIMEOUT_SECONDS },
       );
 
-      return drained.exitCode === 0
-        ? undefined
-        : drained.stderr || drained.stdout || "the drain failed";
+      return {
+        exitCode: drained.exitCode,
+        output: drained.stderr || drained.stdout,
+      };
     } catch (error) {
-      return toErrorMessage(error);
+      return { output: toErrorMessage(error) };
     }
   }
 
@@ -1793,17 +1795,20 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     microvmId: string,
   ): Promise<boolean> {
     if (info.state !== "RUNNING" || !info.endpoint) return true;
-    const unsaved = await this.#drain({
+    const { exitCode, output } = await this.#drain({
       microvmId: microvmId,
       endpoint: info.endpoint,
     });
-    if (unsaved !== undefined)
-      logWarn("MicroVM on an old image kept: its workspace is not saved", {
-        microvmId: microvmId,
-        error: unsaved,
-      });
+    const lost = exitCode === WRITES_LOST_EXIT;
+    if (exitCode !== 0)
+      logWarn(
+        lost
+          ? "MicroVM on an old image replaced: writes of its workspace were lost"
+          : "MicroVM on an old image kept: its workspace is not saved",
+        { microvmId: microvmId, error: output },
+      );
 
-    return unsaved === undefined;
+    return exitCode === 0 || lost;
   }
 
   async #terminate(microvmId: string): Promise<boolean> {

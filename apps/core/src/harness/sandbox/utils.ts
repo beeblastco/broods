@@ -95,6 +95,18 @@ export class WorkspaceUnsavedError extends ClientError {
 // The server answers `timed_out` itself; this only catches a server that never answers.
 export const EXEC_GRACE_MS = 15_000;
 
+/** How stderr starts when a workspace's mount was replaced: the agent's writes may be gone. */
+export const REMOUNTED = "The workspace was mounted again before this command";
+
+/** The lines of a command's stderr that say so, for a tool that answers its stdout alone. */
+export function remountNotice(stderr: string): string {
+  return stderr
+    .split("\n")
+    .filter((line): boolean => line.startsWith(REMOUNTED))
+    .map((line): string => `${line}\n`)
+    .join("");
+}
+
 export function execRunResult(
   request: SandboxRunRequest,
   response: SandboxExecResponse,
@@ -104,7 +116,7 @@ export function execRunResult(
   const stdout = truncateText(response.stdout, request.outputLimitBytes);
   const stderr = truncateText(
     response.remounted
-      ? `The workspace was mounted again before this command (${response.remounted}): what an earlier command wrote just before that may be lost.\n${response.stderr}`
+      ? `${REMOUNTED} (${response.remounted}): what an earlier command wrote just before that may be lost.\n${response.stderr}`
       : response.stderr,
     request.outputLimitBytes,
   );

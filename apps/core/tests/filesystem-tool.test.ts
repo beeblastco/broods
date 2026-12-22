@@ -1108,6 +1108,33 @@ describe("sandbox tool set", () => {
     expect(payload.code).toContain("fs.fsyncSync");
   });
 
+  it("write, edit and read say that the mount was replaced before them", async () => {
+    const said =
+      "The workspace was mounted again before this command (killed): lost.";
+    microvmFetchMock.mockImplementation(async () =>
+      Response.json({
+        ok: true,
+        runtime: "bash",
+        exit_code: 0,
+        timed_out: false,
+        duration_ms: 1,
+        stdout: "done",
+        stderr: `noise\n${said}\n`,
+      }),
+    );
+    try {
+      for (const [name, input] of [
+        ["write", { file_path: "a.txt", content: "x" }],
+        ["edit", { file_path: "a.txt", old_string: "x", new_string: "y" }],
+      ] as const)
+        expect(await (await tool(name, workspaceCtx())).execute(input)).toBe(
+          `${said}\ndone`,
+        );
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+    }
+  });
+
   it("write and edit replace a file whole, keep its mode and leave no temp file", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "write-whole-"));
     writeFileSync(join(workspace, "run.sh"), "echo old\n", { mode: 0o755 });

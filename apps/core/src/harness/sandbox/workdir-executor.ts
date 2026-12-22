@@ -37,14 +37,19 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
+  afterRemount,
   byeolDrainAllScript,
   byeolFlushAllScript,
+  byeolHostCidr,
   byeolMount,
   byeolMountHost,
+  byeolUnmountAllScript,
   revokeSandboxTokens,
   withDrain,
+  withoutMounts,
+  WRITES_LOST_EXIT,
 } from "./byeol-mount.ts";
-import { drainBeforeRelease } from "./release-drain.ts";
+import { drainBeforeRelease, type DrainResult } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
@@ -196,9 +201,10 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
     try {
       return await withDrain(async (drainWith) => {
-        const drain = await this.#ensureMount(sandbox, request);
+        const mount = await this.#ensureMount(sandbox, request);
         // The sandbox is deleted next, so what the mount holds must reach Byeol first.
-        if (!persistent && drain) drainWith(() => this.#drain(sandbox, drain));
+        if (!persistent && mount)
+          drainWith(() => this.#drain(sandbox, mount.drain));
         if (persistent)
           await this.#runLifecycle(
             sandbox,
@@ -210,7 +216,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         // The workdir API has no exec timeout, so the command carries its own.
         const execStartedAt = Date.now();
         const result = await sandbox.exec(
-          `timeout -k 5 ${request.timeoutSeconds} bash -c ${shellQuote(request.code)}`,
+          `timeout -k 5 ${request.timeoutSeconds} bash -c ${shellQuote(afterRemount(mount?.stderr ?? "", request.code))}`,
           {
             ...(cwd ? { cwd: cwd } : {}),
             env: mergeSandboxEnv(this.#config.envVars, {
@@ -270,14 +276,14 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
     const { sandbox } = await this.#acquireWithState(request);
-    await this.#ensureMount(sandbox, request);
+    const mount = await this.#ensureMount(sandbox, request);
     await this.#runLifecycle(sandbox, this.#workDir(ns));
     const jobId = request.jobId;
     const script = launchScript(
       this.#jobsDir(ns),
       jobId,
       this.#workDir(ns),
-      request.code,
+      afterRemount(mount?.stderr ?? "", request.code),
       {
         maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
         ...(request.callback ? { callback: request.callback } : {}),
@@ -334,7 +340,17 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
   async suspend(request: SandboxReservationRef): Promise<void> {
     const sandbox = await this.#reserved(request);
-    if (sandbox) await sandbox.pause();
+    if (!sandbox) return;
+    // Paused, a mount answers no other writer and loses its unsent writes. The next command says
+    // what is already lost, so only what could still be saved stops the pause.
+    if (mapWorkdirState(sandbox.state) === "running") {
+      const flushed = await sandbox.exec(byeolFlushAllScript());
+      if (flushed.exit_code !== 0 && flushed.exit_code !== WRITES_LOST_EXIT)
+        throw new Error(
+          flushed.stderr || flushed.stdout || "workdir workspace flush failed",
+        );
+    }
+    await sandbox.pause();
   }
 
   async resume(request: SandboxReservationRef): Promise<void> {
@@ -351,8 +367,11 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "no reserved workdir sandbox to snapshot for this workspace",
         "not_found",
       );
-    await this.#drain(sandbox, byeolFlushAllScript());
-    const data = (await sandbox.snapshot()) as Record<string, unknown>;
+    const data = await withoutMounts(sandbox.id, async () => {
+      await this.#drain(sandbox, byeolUnmountAllScript(this.#workspaceRoot()));
+
+      return (await sandbox.snapshot()) as Record<string, unknown>;
+    });
     const snapshotId = configString(data.id) ?? configString(data.snapshot_id);
     if (!snapshotId) throw new Error("workdir snapshot did not return an id");
     const externalImageId =
@@ -402,12 +421,15 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           "sandbox",
           externalId,
           this.#config.controlPlane?.accountId,
-          async (): Promise<string | undefined> => {
-            const drained = await sandbox.exec(byeolDrainAllScript());
+          async (): Promise<DrainResult> => {
+            const drained = await sandbox.exec(
+              byeolDrainAllScript(this.#workspaceRoot()),
+            );
 
-            return drained.exit_code === 0
-              ? undefined
-              : drained.stderr || drained.stdout || "the drain failed";
+            return {
+              exitCode: drained.exit_code,
+              output: drained.stderr || drained.stdout || "",
+            };
           },
         );
       // workdir keeps the record of a deleted sandbox and refuses a second delete.
@@ -731,14 +753,15 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
   }
 
-  // Its own exec, so the mount token never reaches the command's env. Answers the drain script.
+  // Its own exec, so the mount token never reaches the command's env. Answers the drain script and
+  // what the mount said.
   async #ensureMount(
     sandbox: Sandbox,
     request: Pick<
       SandboxRunRequest,
       "namespace" | "workspaceRoot" | "metadata"
     >,
-  ): Promise<string | undefined> {
+  ): Promise<{ drain: string; stderr: string } | undefined> {
     if (!request.namespace) return undefined;
     const mount = await byeolMount(
       this.#config.storage,
@@ -754,7 +777,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return mount.drain;
+    return { drain: mount.drain, stderr: result.stderr ?? "" };
   }
 }
 
@@ -846,7 +869,7 @@ function workdirNetwork(
   const allow = [
     ...domains.map((value) => ({ type: "domain", value: value })),
     ...(listed.allowCidrs ?? []),
-    ...(byeol?.ip ? [`${byeol.host}/32`] : []),
+    ...(byeol?.ip ? [byeolHostCidr(byeol)] : []),
   ];
   if (allow.length === 0) return { egress: "none" };
 

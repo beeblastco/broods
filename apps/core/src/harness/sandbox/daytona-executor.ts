@@ -1,7 +1,6 @@
 import { ClientError } from "@broods/convex/model/clientError";
 import { assertNoRetiredOptions } from "@broods/convex/model/sandboxRules";
 import { createHash, randomUUID } from "node:crypto";
-import { posix } from "node:path";
 import { Daytona, type DaytonaV2Client } from "@daytona/sdk";
 import {
   type CreateSandboxOptions,
@@ -38,14 +37,17 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
+  afterRemount,
   byeolDrainAllScript,
-  byeolFlushAllScript,
   byeolMount,
   byeolMountCidrs,
+  byeolMountPointScript,
+  byeolUnmountAllScript,
   revokeSandboxTokens,
   withDrain,
+  withoutMounts,
 } from "./byeol-mount.ts";
-import { drainBeforeRelease } from "./release-drain.ts";
+import { drainBeforeRelease, type DrainResult } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
@@ -123,11 +125,11 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
     try {
       return await withDrain(async (drainWith) => {
-        const drain = await mountWorkspace(sandbox, request, this.#config);
+        const mount = await mountWorkspace(sandbox, request, this.#config);
         // The sandbox is deleted next, so what the mount holds must reach Byeol first.
-        if (!persistent && drain)
+        if (!persistent && mount)
           drainWith(async (): Promise<void> => {
-            const drained = await sandbox.process.run(drain);
+            const drained = await sandbox.process.run(mount.drain);
             if (!exitedCleanly(drained))
               throw new Error(
                 `Daytona workspace drain failed\n${drained.output}`,
@@ -139,12 +141,15 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
             this.#workDir(sandboxReservationKey(request)!),
           );
         }
-        const response = await sandbox.process.run(request.code, {
-          cwd: workspacePath(request),
-          // Per exec too: create options never reach a reconnected sandbox or an edited env.
-          env: this.#execEnvVars(request),
-          executionTimeoutSeconds: request.timeoutSeconds,
-        });
+        const response = await sandbox.process.run(
+          afterRemount(mount?.stderr ?? "", request.code),
+          {
+            cwd: workspacePath(request),
+            // Per exec too: create options never reach a reconnected sandbox or an edited env.
+            env: this.#execEnvVars(request),
+            executionTimeoutSeconds: request.timeoutSeconds,
+          },
+        );
         const stdout = truncateText(response.stdout, request.outputLimitBytes);
         const stderr = truncateText(response.stderr, request.outputLimitBytes);
 
@@ -183,14 +188,14 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
     const sandbox = await this.#acquire(request);
-    await mountWorkspace(sandbox, request, this.#config);
+    const mount = await mountWorkspace(sandbox, request, this.#config);
     await this.#runLifecycle(sandbox, this.#workDir(ns));
     const jobId = request.jobId;
     const script = launchScript(
       this.#jobsDir(ns),
       jobId,
       this.#workDir(ns),
-      request.code,
+      afterRemount(mount?.stderr ?? "", request.code),
       {
         maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
         ...(request.callback ? { callback: request.callback } : {}),
@@ -283,10 +288,12 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
             "daytona",
             externalId,
             this.#config.controlPlane?.accountId,
-            async (): Promise<string | undefined> => {
-              const drained = await sandbox.process.run(byeolDrainAllScript());
+            async (): Promise<DrainResult> => {
+              const drained = await sandbox.process.run(
+                byeolDrainAllScript(this.#workspaceRoot()),
+              );
 
-              return exitedCleanly(drained) ? undefined : drained.output;
+              return { exitCode: drained.exitCode, output: drained.output };
             },
           );
         await client.delete(externalId);
@@ -310,31 +317,35 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     // Names are unique per Daytona org; the account's own name for it stays in the snapshot row.
     const name = `broods-${randomUUID()}`;
     const { sandbox } = await this.#reserved(request);
-    const flushed = await sandbox.process.run(byeolFlushAllScript());
-    if (!exitedCleanly(flushed))
-      throw new Error(`Daytona snapshot stopped\n${flushed.output}`);
-    const image = await sandbox.captureImage({ name: name });
-    // Waits here: a poller holds no account key, so it could not read an own-key account's image.
-    const client = daytonaClient(this.#config);
-    const failure = await client.images
-      .get(image.id, {
-        wait: "ready",
-        timeoutSeconds: SNAPSHOT_TIMEOUT_SECONDS,
-      })
-      .then(
-        (captured): Error | undefined =>
-          captured.status === "ready"
-            ? undefined
-            : new Error(
-                `Daytona image ${name} is ${captured.status}, not ready`,
-              ),
-        (error: unknown): unknown => error,
+    await withoutMounts(sandbox.id, async (): Promise<void> => {
+      const unmounted = await sandbox.process.run(
+        byeolUnmountAllScript(this.#workspaceRoot()),
       );
-    if (failure) {
-      // Nothing records an image that is not ready, so nothing else would delete it.
-      await client.images.delete(image.id).catch(() => {});
-      throw failure;
-    }
+      if (!exitedCleanly(unmounted))
+        throw new Error(`Daytona snapshot stopped\n${unmounted.output}`);
+      const image = await sandbox.captureImage({ name: name });
+      // Waits here: a poller holds no account key, so it could not read an own-key account's image.
+      const client = daytonaClient(this.#config);
+      const failure = await client.images
+        .get(image.id, {
+          wait: "ready",
+          timeoutSeconds: SNAPSHOT_TIMEOUT_SECONDS,
+        })
+        .then(
+          (captured): Error | undefined =>
+            captured.status === "ready"
+              ? undefined
+              : new Error(
+                  `Daytona image ${name} is ${captured.status}, not ready`,
+                ),
+          (error: unknown): unknown => error,
+        );
+      if (failure) {
+        // Nothing records an image that is not ready, so nothing else would delete it.
+        await client.images.delete(image.id).catch(() => {});
+        throw failure;
+      }
+    });
 
     return { snapshotId: name };
   }
@@ -764,38 +775,32 @@ function isV0Gone(error: unknown): boolean {
 }
 
 // Every call: a restarted sandbox keeps its disk but loses its FUSE mounts. The token rides
-// only this setup command's env, never the agent's. Answers the drain script.
+// only this setup command's env, never the agent's. Answers the drain script and what it said.
 async function mountWorkspace(
   sandbox: Sandbox,
   request: Pick<SandboxRunRequest, "namespace" | "workspaceRoot" | "metadata">,
   config: SandboxExecutorConfig,
-): Promise<string | undefined> {
+): Promise<{ drain: string; stderr: string } | undefined> {
   if (!request.namespace) return undefined;
   const workspaceRoot = (request.workspaceRoot ?? "/mnt/workspaces").replace(
     /\/+$/,
     "",
   );
-  const mountPath = shellQuote(`${workspaceRoot}/${request.namespace}`);
-  const parent = shellQuote(
-    posix.dirname(`${workspaceRoot}/${request.namespace}`),
-  );
+  const path = `${workspaceRoot}/${request.namespace}`;
   const mount = await byeolMount(
     config.storage,
     request.namespace,
-    (): string => mountPath,
+    (): string => shellQuote(path),
     mountAttribution(config, request),
     sandbox.id,
   );
-  await executeDaytonaSetupCommand(
-    sandbox,
-    `mountpoint -q ${mountPath} || { fusermount3 -uz ${mountPath} 2>/dev/null; sudo mkdir -p ${parent} ${mountPath} && sudo chown "$(id -u)":"$(id -g)" ${parent} ${mountPath}; }`,
-  );
+  await executeDaytonaSetupCommand(sandbox, byeolMountPointScript(path));
   const response = await sandbox.process.run(mount.script, { env: mount.env });
   if (!exitedCleanly(response)) {
     throw new Error(`Daytona workspace mount failed\n${response.output}`);
   }
 
-  return mount.drain;
+  return { drain: mount.drain, stderr: response.stderr };
 }
 
 // Pulling a ref under the name it already has returns that image, so every create can pull.

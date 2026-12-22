@@ -23,6 +23,8 @@ import {
   byeolMountCidrs,
   byeolMountHost,
   byeolMountScript,
+  WRITES_LOST_EXIT,
+  withoutMounts,
   byeolMountTarget,
   mintByeolToken,
   refreshPlainDisks,
@@ -30,7 +32,7 @@ import {
   verifyByeolToken,
   workspaceDisk,
 } from "../src/harness/sandbox/byeol-mount.ts";
-import { shellQuote } from "../src/harness/sandbox/utils.ts";
+import { REMOUNTED, shellQuote } from "../src/harness/sandbox/utils.ts";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
 
@@ -500,6 +502,24 @@ describe("plain disk keys Byeol lost", () => {
   });
 });
 
+test("a command waits to mount while its sandbox's disk is copied", async () => {
+  const order: string[] = [];
+  const mount = (): Promise<unknown> =>
+    byeolMount(undefined, "fs-held", () => "'/w'", undefined, "sbx-held").then(
+      () => order.push("mount"),
+    );
+  const failed = withoutMounts("sbx-held", async () => {
+    void mount();
+    await Bun.sleep(20);
+    order.push("captured");
+    throw new Error("the capture failed");
+  });
+  await expect(failed).rejects.toThrow("the capture failed");
+  await mount();
+
+  expect(order).toEqual(["captured", "mount", "mount"]);
+});
+
 // Runs the real script in sh, which is dash on CI as in most images.
 // skip: flock and setsid come from util-linux, so macOS has none; CI runs this on Linux.
 test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
@@ -510,7 +530,7 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
     const mountPath = join(root, "fs-a", "agents", "b");
     // The real binary refuses BYEOL_TOKEN next to --token-file, and a mountpoint that is no folder.
     const stubs = {
-      byeol: `for last; do :; done; [ -z "$BYEOL_TOKEN" ] && [ -d "$last" ] || exit 1; echo "$@" > '${root}/args'; touch '${mark}'; exec sleep 30`,
+      byeol: `[ "$1" = mount ] || exit 1; for last; do :; done; [ -z "$BYEOL_TOKEN" ] && [ -d "$last" ] || exit 1; echo "$@" > '${root}/args'; touch '${mark}'; while :; do sleep 0.05; done`,
       fusermount3: "exit 0",
       mountpoint: `cat '${mountPath}.token' >> '${root}/seen' 2>/dev/null; [ -e '${mark}' ]`,
     };
@@ -562,11 +582,24 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
       expect(readFileSync(tokenFile, "utf8")).toBe("token-4\n");
       expect(Bun.spawnSync(["kill", "-0", daemon.trim()]).exitCode).not.toBe(0);
       expect(pid()).not.toBe(daemon);
-      // A mount that died starts again on a new token.
-      Bun.spawnSync(["kill", pid().trim()]);
-      rmSync(mark);
-      expect(run("token-5", "sandbox-b").exitCode).toBe(0);
+      // A restart ends the mount: it starts again on a new token. Cut off before, it says so once.
+      const restart = (log: string): void => {
+        Bun.spawnSync(["kill", "-9", pid().trim()]);
+        rmSync(mark);
+        writeFileSync(`${mountPath}.log`, log);
+      };
+      restart("byeol: mounted fs-a\n");
+      const restarted = run("token-5", "sandbox-b");
+      expect([restarted.exitCode, restarted.stderr.toString()]).toEqual([
+        0,
+        "",
+      ]);
       expect(readFileSync(tokenFile, "utf8")).toBe("token-5\n");
+      restart("byeol: connection to byeol:7001 lost, retrying: refused\n");
+      expect(run("token-6", "sandbox-b").stderr.toString()).toStartWith(
+        REMOUNTED,
+      );
+      expect(run("token-7", "sandbox-b").stderr.toString()).toBe("");
     } finally {
       Bun.spawnSync([
         "sh",
@@ -587,7 +620,7 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
     const mountPath = join(root, "fs-a");
     const stubs = {
       // Ships on SIGTERM as the real client does, and says so in its log when it cannot.
-      byeol: `trap 'rm -f "${mark}"; [ -e "${root}/lose" ] && { echo "NOT SHIPPED: 5 bytes" >&2; exit 1; }; echo unmounted >&2; exit 0' TERM; touch '${mark}'; while :; do sleep 0.05; done`,
+      byeol: `[ "$1" = mount ] || exit 1; trap 'rm -f "${mark}"; [ -e "${root}/lose" ] && { echo "NOT SHIPPED: 5 bytes" >&2; exit 1; }; echo unmounted >&2; exit 0' TERM; touch '${mark}'; while :; do sleep 0.05; done`,
       fusermount3: "exit 0",
       mountpoint: `[ -e '${mark}' ]`,
       sync: `echo "$@" >> '${root}/synced'`,
@@ -620,9 +653,9 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
       writeFileSync(join(root, "lose"), "");
       expect(sh(mount).exitCode).toBe(0);
       const lost = sh(drain);
-      expect(lost.exitCode).toBe(1);
+      expect(lost.exitCode).toBe(WRITES_LOST_EXIT);
       expect(lost.stderr.toString()).toContain(
-        "workspace changes were not saved: NOT SHIPPED: 5 bytes",
+        "stopped with changes that were not saved: NOT SHIPPED: 5 bytes",
       );
     } finally {
       Bun.spawnSync([

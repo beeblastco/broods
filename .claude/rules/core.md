@@ -39,7 +39,8 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 ## Workspace mounts
 
 - Every workspace is a Byeol disk (`harness/sandbox/byeol-mount.ts`). A machine and the `sandbox`, `daytona` and `vercel` executors run the mount script as a setup exec of its own, so the token never reaches the agent's command or its `/proc` environ.
-- An ephemeral sandbox runs `byeolDrainScript` before it goes (`withDrain`, also after a failed command), and a persistent one's `release` drains every mount first, or the last writes can be lost.
+- An ephemeral sandbox runs `byeolDrainScript` before it goes (`withDrain`, also after a failed command), and a persistent one's `release` drains every mount first, or the last writes can be lost. A drain exits 0 when all is saved, 1 when a retry may save it, `WRITES_LOST_EXIT` when nothing can.
+- A snapshot copies the whole disk, so `byeolUnmountAllScript` first deletes each mount's token, cache and log beside it, and `withoutMounts` keeps new commands off until the copy is made. New mount state files go in that script too.
 - The mount reads its token from a 0600 file beside it, which a later command rewrites; it is never remounted for a token. A `lambda` MicroVM mounts from its image's `/run` hook (`byeolMountTarget`), and core's `/workspace/token` push only rewrites that file.
 - A `worker` sandbox has no FUSE: its Worker reads the disk over `/v1/byeol` (`src/byeol-files.ts`), core's pass-through to Byeol's file API, with a per-command `aud: "files"` token for that disk and account (a mount token is refused there). That route is read before the body is turned into text, because uploads are bytes.
 - Core reads workspace files over Byeol's admin API only, never a bucket.

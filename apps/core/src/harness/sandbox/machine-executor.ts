@@ -29,7 +29,7 @@ import {
   type MachineResultFrame,
 } from "../../shared/machine-socket.ts";
 import { getStorage, type MachineDaemonRef } from "../../shared/storage.ts";
-import { byeolMount } from "./byeol-mount.ts";
+import { afterRemount, byeolMount } from "./byeol-mount.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxExecutor,
@@ -150,6 +150,7 @@ export class MachineSandboxExecutor implements SandboxExecutor {
           await mountSub(connection, request.namespace),
         )
       : undefined;
+    let code = request.code;
     // Its own exec: a token in the command's env stays readable in /proc after `unset`.
     if (mount) {
       const mounted = await sendFrame(
@@ -168,13 +169,12 @@ export class MachineSandboxExecutor implements SandboxExecutor {
         throw new Error(
           `machine workspace mount failed\n${mounted.type === "result" ? mounted.stderr : mounted.type}`,
         );
+      code = `cd ${mount.path} || exit 1\n${afterRemount(mounted.stderr, code)}`;
     }
     const frame: MachineExecFrame = {
       type: "exec",
       id: crypto.randomUUID(),
-      code: mount
-        ? `cd ${mount.path} || exit 1\n${request.code}`
-        : request.code,
+      code: code,
       cwd: configString(this.#config.options?.cwd),
       env: mergeSandboxEnv(this.#config.envVars, {
         principal: request.principal,

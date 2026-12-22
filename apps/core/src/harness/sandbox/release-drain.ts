@@ -3,7 +3,7 @@
 import { recordSandboxAuditEvent } from "../../shared/convex/sandbox-audit-events.ts";
 import { runtime } from "../../shared/convex/runtime.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { mountCanShip } from "./byeol-mount.ts";
+import { mountCanShip, WRITES_LOST_EXIT } from "./byeol-mount.ts";
 import type { SandboxProvider, SandboxReleaseRequest } from "./types.ts";
 import {
   isSandboxGoneError,
@@ -14,27 +14,36 @@ import {
 // Past it a sandbox that cannot save is deleted, so nobody pays for one that never goes.
 const UNSAVED_GIVE_UP_MS = 60 * 60 * 1000;
 
+/** How `byeolDrainAllScript` ended; a command that was killed has no exit code. */
+export interface DrainResult {
+  exitCode?: number | null;
+  output: string;
+}
+
 /**
- * Drains a running sandbox before its delete; `drain` answers why the mounts could not ship. Throws
- * `WorkspaceUnsavedError`, which must stop that delete, while a retry could still save the writes.
+ * Drains a running sandbox before its delete. Throws `WorkspaceUnsavedError`, which must stop that
+ * delete, while a retry could still save the writes; lost ones only leave an audit event.
  */
 export async function drainBeforeRelease(
   request: SandboxReleaseRequest,
   provider: SandboxProvider,
   externalId: string,
   ownerId: string | undefined,
-  drain: () => Promise<string | undefined>,
+  drain: () => Promise<DrainResult>,
 ): Promise<void> {
   const key = sandboxReservationKey(request);
   if (request.discard || !key) return;
-  let reason: string | undefined;
+  let reason: string;
+  let lost = false;
   try {
-    reason = await drain();
+    const { exitCode, output } = await drain();
+    if (exitCode === 0) return;
+    lost = exitCode === WRITES_LOST_EXIT;
+    reason = output;
   } catch (error) {
     if (isSandboxGoneError(error)) throw error;
     reason = toErrorMessage(error);
   }
-  if (reason === undefined) return;
   const [canShip, since] = await Promise.all([
     mountCanShip(
       request.namespace ?? key,
@@ -43,7 +52,7 @@ export async function drainBeforeRelease(
     request.unsavedSince ?? markSandboxUnsaved(provider, key, externalId),
   ]);
   const kept =
-    canShip && Date.now() - since < UNSAVED_GIVE_UP_MS
+    !lost && canShip && Date.now() - since < UNSAVED_GIVE_UP_MS
       ? new WorkspaceUnsavedError(reason, since)
       : undefined;
   // A refused API call has its caller's own audit event.
@@ -58,7 +67,7 @@ export async function drainBeforeRelease(
       actor: { source: "service" },
       errorMessage:
         kept?.message ??
-        `Deleted with workspace writes that were not saved, which are lost (${canShip ? "saving them failed for an hour" : "the workspace's disk or the sandbox's access to it is gone"}): ${reason}`,
+        `Deleted with workspace writes that were not saved, which are lost (${lost ? "they were gone before the release" : canShip ? "saving them failed for an hour" : "the workspace's disk or the sandbox's access to it is gone"}): ${reason}`,
     });
   if (kept) throw kept;
 }

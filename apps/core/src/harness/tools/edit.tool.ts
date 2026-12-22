@@ -14,7 +14,7 @@ import {
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/media-types.ts";
 import { workspaceDisk } from "../sandbox/byeol-mount.ts";
-import { shellQuote } from "../sandbox/utils.ts";
+import { remountNotice, shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
 // How `byeol replace` says the file no longer has the version it was given.
@@ -82,7 +82,7 @@ Usage notes:
             );
           }
 
-          return result.stdout.trim();
+          return `${remountNotice(result.stderr)}${result.stdout.trim()}`;
         } catch (cause) {
           // toolError throws; rethrow as is so a fatal setup error is not prefixed twice.
           throw cause instanceof Error ? cause : new Error(String(cause));

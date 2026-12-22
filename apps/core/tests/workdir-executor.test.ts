@@ -12,6 +12,8 @@ import {
 } from "bun:test";
 import { requestBodyText } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
+import { WRITES_LOST_EXIT } from "../src/harness/sandbox/byeol-mount.ts";
+import { REMOUNTED } from "../src/harness/sandbox/utils.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
 import type { SandboxSnapshotRecord } from "../src/shared/convex/sandbox-snapshots.ts";
 import type { SandboxRunResult } from "../src/harness/sandbox/types.ts";
@@ -35,6 +37,7 @@ let execRefusal: number | null = null;
 // Refuses the agent's command only, after its mount came up.
 let commandRefusal: number | null = null;
 let mountExitCode = 0;
+let mountStderr = "";
 let drainResult = { exit_code: 0, stdout: "", stderr: "" };
 let pendingDelete: Promise<void> | null = null;
 let execElapsedMs = 0;
@@ -141,7 +144,11 @@ const fetchMock = mock(
         );
       }
       if (String(body?.cmd).includes("byeol mount"))
-        return jsonResponse({ exit_code: mountExitCode, stdout: "" });
+        return jsonResponse({
+          exit_code: mountExitCode,
+          stdout: "",
+          stderr: mountStderr,
+        });
       if (String(body?.cmd).includes("kill -TERM"))
         return jsonResponse(drainResult);
       if (commandRefusal !== null)
@@ -303,6 +310,7 @@ beforeEach(() => {
   commandRefusal = null;
   mountExitCode = 0;
   drainResult = { exit_code: 0, stdout: "", stderr: "" };
+  mountStderr = "";
   byeolCalls = [];
   process.env.BYEOL_URL = BYEOL_URL;
   process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
@@ -401,7 +409,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
     // The mount ships and stops before the sandbox is deleted.
     expect(String(drain!.body?.cmd)).toStartWith(
-      `m='/mnt/workspaces/${NS}'\nif mountpoint -q "$m"; then`,
+      `m='/mnt/workspaces/${NS}'\nlive() {`,
     );
     const deleted = fetchCalls.findIndex((c) => c.method === "DELETE");
     expect(deleted).toBeGreaterThan(fetchCalls.indexOf(drain!));
@@ -871,25 +879,32 @@ describe("WorkdirSandboxExecutor.run", () => {
       );
     }
 
-    process.env.BYEOL_MOUNT_ADDRESS = "tls://10.1.2.3:7001";
-    fetchCalls = [];
-    await (
-      await newExecutor({
-        provider: "sandbox",
-        network: { mode: "deny-all" },
-        options: { workdirUrl: BASE },
-      })
-    ).run({
-      code: "ls",
-      namespace: NS,
-      workspaceRoot: "/mnt/workspaces",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-    expect((createBody().startup as Record<string, unknown>).network).toEqual({
-      egress: "allowlist",
-      allow: ["10.1.2.3/32"],
-    });
+    for (const [address, cidr] of [
+      ["tls://10.1.2.3:7001", "10.1.2.3/32"],
+      ["[2001:db8::7]:7001", "2001:db8::7/128"],
+    ] as const) {
+      process.env.BYEOL_MOUNT_ADDRESS = address;
+      fetchCalls = [];
+      await (
+        await newExecutor({
+          provider: "sandbox",
+          network: { mode: "deny-all" },
+          options: { workdirUrl: BASE },
+        })
+      ).run({
+        code: "ls",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      expect((createBody().startup as Record<string, unknown>).network).toEqual(
+        {
+          egress: "allowlist",
+          allow: [cidr],
+        },
+      );
+    }
   });
 
   it("mounts the workspace's Byeol disk in its own exec, the token never in the command's env", async () => {
@@ -1578,9 +1593,54 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     expect(info).toEqual({ externalId: "sbx_stored", state: "suspended" });
   });
 
+  it.each([
+    [0, true],
+    [1, false],
+    [WRITES_LOST_EXIT, true],
+  ])(
+    "a pause after a flush that exits %i goes on: %p",
+    async (exitCode, paused) => {
+      storedSandboxExternalId = "sbx_stored";
+      execResult = { exit_code: exitCode, stdout: "", stderr: "not saved" };
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+
+      const suspend = executor.suspend({ namespace: NS });
+      if (paused) await suspend;
+      else await expect(suspend).rejects.toThrow("not saved");
+      expect(
+        fetchCalls
+          .map((call) => call.path.split("/").pop())
+          .filter((verb) => verb === "exec" || verb === "pause"),
+      ).toEqual(paused ? ["exec", "pause"] : ["exec"]);
+      expect(String(execCalls()[0]?.body?.cmd)).toContain('sync -f "$m"');
+    },
+  );
+
+  it("says before the command what its mount script said was lost", async () => {
+    const said = `${REMOUNTED} (killed): lost.`;
+    mountStderr = `${said}\n`;
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+
+    await executor.run({
+      code: "echo hi",
+      namespace: NS,
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    expect(String(execCalls()[1]?.body?.cmd)).toContain(said);
+  });
+
   it("takes no snapshot while a workspace mount cannot save what it holds", async () => {
     storedSandboxExternalId = "sbx_stored";
-    execResult = {
+    drainResult = {
       exit_code: 1,
       stdout: "",
       stderr: "the workspace at /m could not be saved to its disk",

@@ -24,6 +24,7 @@ import {
   createRuntimeToolApproval,
 } from "../src/harness/policy.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
+import { REMOUNTED } from "../src/harness/sandbox/utils.ts";
 import {
   MachineSandboxExecutor,
   isMachineUpgrade,
@@ -150,12 +151,16 @@ test("a run round-trips through the daemon socket that claimed the record", asyn
   });
 });
 
-test("a workspace mounts in an exec of its own, so the command's env never holds the token", async () => {
+test("a workspace mounts in an exec of its own, so the command's env never holds the token, and the command says what the mount lost", async () => {
   const byeol = startFakeByeol();
   const frames: MachineExecFrame[] = [];
+  const said = `${REMOUNTED} (killed): lost.`;
   await connectDaemon(core(), "my-mac", (frame, socket) => {
     frames.push(frame);
-    socket.send(JSON.stringify(result(frame.id, { stdout: "ok" })));
+    const stderr = frame.env?.BYEOL_TOKEN ? `${said}\n` : "";
+    socket.send(
+      JSON.stringify(result(frame.id, { stdout: "ok", stderr: stderr })),
+    );
   });
 
   try {
@@ -174,7 +179,7 @@ test("a workspace mounts in an exec of its own, so the command's env never holds
   expect(mount?.code).toContain("byeol mount --server");
   expect(Object.keys(mount?.env ?? {})).toEqual(["BYEOL_TOKEN"]);
   expect(command?.code).toBe(
-    'cd "$HOME/.broods/workspaces/fs-machine" || exit 1\necho hi',
+    `cd "$HOME/.broods/workspaces/fs-machine" || exit 1\necho '${said}' >&2\necho hi`,
   );
   expect(JSON.stringify(command?.env ?? {})).not.toContain("BYEOL_TOKEN");
 });

@@ -18,6 +18,8 @@ import { parseLogStream } from "../../lambda/sandbox-log-forwarder.mjs";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { SandboxExecResponse } from "../src/shared/domain/sandbox-config.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
+import { WRITES_LOST_EXIT } from "../src/harness/sandbox/byeol-mount.ts";
+import { REMOUNTED } from "../src/harness/sandbox/utils.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
 import * as sandboxAuditEvents from "../src/shared/convex/sandbox-audit-events.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
@@ -321,6 +323,7 @@ const microvmSendMock = mock(
 const originalFetch = globalThis.fetch;
 let byeol: FakeByeol & { url: string };
 let microvmMountLive = true;
+let microvmDrainExit = 1;
 // Mount checks that answer "not mounted" first, as from a VM still running its `/run` hook.
 let microvmMountPendingChecks = 0;
 const microvmFetchMock = mock(
@@ -341,7 +344,7 @@ const microvmFetchMock = mock(
           ? {
               ...microvmExecPayload,
               ok: live,
-              exit_code: live ? 0 : 1,
+              exit_code: live ? 0 : microvmDrainExit,
             }
           : microvmExecPayload,
       ),
@@ -598,6 +601,7 @@ beforeEach(() => {
   microvmImageState = {};
   microvmBootedImage = process.env.MICROVM_IMAGE_IDENTIFIER ?? "";
   microvmMountLive = true;
+  microvmDrainExit = 1;
   microvmMountPendingChecks = 0;
   microvmExecPayload = {
     ok: true,
@@ -758,9 +762,7 @@ describe("createSandboxExecutor", () => {
     // Before the VM is terminated, the mount's writes reach Byeol, or the run fails.
     expect(
       JSON.parse((calls.at(-1)![1] as { body: string }).body).code,
-    ).toStartWith(
-      `m='/mnt/workspaces/${NS}'\nif mountpoint -q "$m"; then\ntimeout -k 1 30 sync -f`,
-    );
+    ).toStartWith(`m='/mnt/workspaces/${NS}'\nlive() {`);
     // The boot token names a fresh session, revoked once the VM is gone.
     const sub = mountTargetSpy.mock.calls[0]?.[3];
     expect(sub).toMatch(/^[0-9a-f-]{36}$/);
@@ -3281,7 +3283,7 @@ describe("createSandboxExecutor", () => {
     });
     // The mount ships and stops after the command, before the sandbox is deleted.
     expect(String(daytonaRunMock.mock.calls.at(-1)?.[0])).toStartWith(
-      `m=${mountPath}\nif mountpoint -q "$m"; then`,
+      `m=${mountPath}\nlive() {`,
     );
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
     // The deleted sandbox's tokens are revoked off the call's clock.
@@ -3731,6 +3733,60 @@ describe("createSandboxExecutor", () => {
     expect(vercelCommandIncludes('kill -TERM "$pid"')).toBe(true);
     expect(vercelStopMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["daytona", "vercel"])(
+    "a %s command says first what its mount script said was lost",
+    async (provider) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const said = `${REMOUNTED} (killed): lost.`;
+      const answer = (script: string): string =>
+        script.includes("byeol mount --server")
+          ? `profile noise\n${said}\n`
+          : "";
+      const runVercel = vercelRunCommandMock.getMockImplementation()!;
+      const runDaytona = daytonaRunMock.getMockImplementation()!;
+      vercelRunCommandMock.mockImplementation(async (params) => ({
+        exitCode: 0,
+        stdout: async () => "",
+        stderr: async () => answer((params.args as string[])[1]!),
+      }));
+      daytonaRunMock.mockImplementation(async (code) => ({
+        reason: "exited",
+        exitCode: 0,
+        stdout: "",
+        stderr: answer(code),
+        output: "",
+      }));
+      await createSandboxExecutor({
+        provider: provider,
+        options:
+          provider === "vercel"
+            ? { token: "tok", teamId: "team_1", projectId: "prj_1" }
+            : {},
+      })
+        .run({
+          code: "echo hi",
+          namespace: NS,
+          workspaceRoot: "/mnt/workspaces",
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        })
+        .finally(() => {
+          vercelRunCommandMock.mockImplementation(runVercel);
+          daytonaRunMock.mockImplementation(runDaytona);
+        });
+
+      const sent = [
+        ...daytonaRunMock.mock.calls.map(([code]) => code),
+        ...vercelRunCommandMock.mock.calls.map(
+          ([params]) => (params.args as string[])[1],
+        ),
+      ];
+      expect(sent).toContain(`echo '${said}' >&2\necho hi`);
+    },
+  );
 
   it("drains every Byeol mount of a running Vercel sandbox before release deletes it", async () => {
     const {
@@ -4867,22 +4923,23 @@ describe("a release whose workspace cannot be saved", () => {
     controlPlane: { accountId: "acct_1" } as never,
     ...(provider === "vercel" ? {} : { options: {} }),
   });
-  const failDrain = (provider: string): void => {
+  const failDrain = (provider: string, exitCode = 1): void => {
     const reason = "sync: No such file or directory";
     microvmMountLive = false;
+    microvmDrainExit = exitCode;
     microvmExecPayload = { ...microvmExecPayload, stderr: reason };
     vercelSession = { ...vercelSession, status: "running" };
     if (provider === "daytona")
       daytonaRunMock.mockImplementationOnce(async () => ({
         reason: "exited",
-        exitCode: 1,
+        exitCode: exitCode,
         stdout: "",
         stderr: reason,
         output: reason,
       }));
     if (provider === "vercel")
       vercelRunCommandMock.mockImplementationOnce(async () => ({
-        exitCode: 1,
+        exitCode: exitCode,
         stdout: async () => "",
         stderr: async () => reason,
       }));
@@ -4953,6 +5010,20 @@ describe("a release whose workspace cannot be saved", () => {
         action: "terminate",
         result: "error",
         errorMessage: expect.stringContaining("were not saved, which are lost"),
+      });
+    },
+  );
+
+  it.each(["daytona", "vercel", "lambda"])(
+    "%s is deleted at once when the writes are already lost, and an audit event says so",
+    async (provider) => {
+      failDrain(provider, WRITES_LOST_EXIT);
+      await release(provider);
+
+      expect(deletes()).toBe(1);
+      expect(auditSpy.mock.calls[0]?.[0]).toMatchObject({
+        result: "error",
+        errorMessage: expect.stringContaining("gone before the release"),
       });
     },
   );

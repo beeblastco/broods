@@ -15,7 +15,7 @@ import { contentTypeForPath } from "../../shared/media-types.ts";
 import { acceptsNativeMedia } from "../channel-media.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
 import type { AgentConfig } from "../../shared/domain/agent-config.ts";
-import { shellQuote } from "../sandbox/utils.ts";
+import { remountNotice, shellQuote } from "../sandbox/utils.ts";
 import {
   transcribeAudio,
   TRANSCRIPTION_RETRIES,
@@ -78,7 +78,7 @@ Usage notes:
             );
           }
 
-          return result.stdout;
+          return `${remountNotice(result.stderr)}${result.stdout}`;
         } catch (cause) {
           // toolError already threw; re-wrapping would prefix a setup error twice.
           throw cause instanceof Error ? cause : new Error(String(cause));
