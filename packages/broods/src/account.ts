@@ -1613,6 +1613,7 @@ export class BroodsAccountClient {
     return result.renamed;
   }
 
+  /** Deletes a file, or a folder with all it holds. Answers how many files and folders went. */
   async deleteWorkspaceFile(
     workspaceId: string,
     path: string,

@@ -33,8 +33,8 @@ Only `provider` is required. Without a workspace every `bash` call gets a fresh 
 | `e2b`        | E2B template                 | no              | yes, pause on timeout | yes, no logs or stop    | `allow-all` only               |
 | `vercel`     | Vercel Sandbox               | yes             | yes, named sandbox    | yes, with logs and stop | all modes, domain + CIDR lists |
 | `cloudflare` | Cloudflare Container         | no              | yes, while warm       | no                      | `allow-all` or no internet     |
-| `worker`     | Fast Cloudflare V8 Worker    | no              | yes, files in storage | no                      | `allow-all` or no internet     |
-| `machine`    | Your own computer            | no              | no                    | no                      | `allow-all` only               |
+| `worker`     | Fast Cloudflare V8 Worker    | yes             | yes, files in storage | no                      | `allow-all` or no internet     |
+| `machine`    | Your own computer            | yes, on Linux   | no                    | no                      | `allow-all` only               |
 | `custom`     | Your own server over HTTP    | no              | no                    | no                      | `allow-all` only               |
 
 Pick by where the code should run, then by whether files must outlive a call:
@@ -49,23 +49,23 @@ flowchart TD
   V --> E[e2b]
   V --> VC[vercel]
   V --> CF[cloudflare]
-  B -->|Text tools only, fastest| I["isolate<br/>V8 isolate, just-bash"]
+  B -->|Text tools only, fastest| I["worker<br/>V8 isolate, just-bash"]
   B -->|Your laptop or screen| M["machine<br/>broods machine"]
   B -->|Your own server| C["custom<br/>POST /exec"]
   L --> W{Files must survive?}
   S --> W
   D --> W
   VC --> W
+  I --> W
+  M --> W
   W -->|yes| WS["attach a workspace<br/>mounted on every run"]
   W -->|no| NB[bash only, scratch disk]
   E -.->|no workspace| NB
   CF -.->|no workspace| NB
-  I -.->|no workspace| NB
-  M -.->|no workspace| NB
   C -.->|no workspace| NB
 ```
 
-`lambda` is the provider a sandbox gets when the API or the dashboard creates one without naming it. `sandbox` is not on the hosted service yet. Attaching a workspace to an `e2b`, `cloudflare`, `lambda` or `custom` sandbox is rejected rather than falling back to provider storage. Setup, options and quirks per provider are on [Providers](providers.md). `machine` and `custom` have their own pages, [Your computer](machine.md) and [Your own server](custom.md).
+`lambda` is the provider a sandbox gets when the API or the dashboard creates one without naming it. `sandbox` is not on the hosted service yet. Attaching a workspace to an `e2b`, `cloudflare` or `custom` sandbox is rejected rather than falling back to provider storage. Setup, options and quirks per provider are on [Providers](providers.md). `machine` and `custom` have their own pages, [Your computer](machine.md) and [Your own server](custom.md).
 
 ## Configuration
 

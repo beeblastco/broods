@@ -104,7 +104,7 @@ export const github = defineGitHubConnection({
 });
 ```
 
-- `by: "shared"` mounts the workspace root. That run sees root files and every child folder.
+- `by: "shared"` mounts the workspace root. That run sees the shared files only: every child folder is a disk of its own, which the root mount does not show.
 - `by: "conversation"` mounts only a private child folder under `alias/`. It cannot see the root or its siblings.
 - `alias` is the folder name under the root. It may contain letters, digits, dots, underscores and hyphens.
 
@@ -140,7 +140,7 @@ export const scratch = defineWorkspace({
 | GitHub issue or pull request                                                                                | closed                    | yes            |
 | Slack, Discord, Telegram, Pancake, Zalo, Linear, WhatsApp, Teams, Google Chat, Twilio, Messenger, Instagram | never, threads do not end | no             |
 
-Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The dashboard Files view and the files API show the workspace root, not the child folders.
+Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The folder is deleted for good, with its checkpoints, and a reopened conversation starts with an empty one. The dashboard Files view and the files API show the shared files and each child folder that exists, at the path it has under the root.
 
 ## Bring your own bucket
 
@@ -355,6 +355,8 @@ It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to th
 | `PUT`  | Replaces the file, up to 64 MiB a call. `mode`, `uid` and `gid` set what a mount's `stat` shows; `If-Match` refuses a stale write |
 | `POST` | Appends to the end, creating the file. Appends never overwrite each other                                                         |
 
+A file `PUT`, `POST` or an upload link makes is writable by every sandbox user (mode 0666) unless you send a `mode`, and a file that exists keeps its mode. A write into an isolated agent's or user's folder (`agent/fs-…`) that does not exist yet answers 404: its first run makes it.
+
 `GET /v1/workspaces/{id}/files` takes `prefix`, `delimiter=/` for one level, `limit` and `cursor` to page through a large workspace, and `DELETE` with `paths` deletes up to 2,000 in one call, one result per path.
 
 | Interface | Files                                                                                                                                                                                               |
@@ -423,7 +425,7 @@ export const docs = defineWorkspace({
 ```
 
 - `tool` gives the agent a `workspace_checkpoint` tool that checkpoints the files it writes now, under a name it picks or `agent-<UTC time>-<random>`. Restoring stays outside the run.
-- `eachTurn` checkpoints the files the agent writes before each turn, as `turn-<UTC time>-<random>`, so every turn can be undone with a restore. A checkpoint that fails is logged and the turn goes on. Each workspace keeps its newest 20 automatic checkpoints (`turn-` and `before-restore-`), and older ones are deleted. A checkpoint you or an agent named is kept until you delete it.
+- `eachTurn` checkpoints the files the agent writes before each turn, as `turn-<UTC time>-<random>`, so every turn can be undone with a restore. A checkpoint that fails is logged and the turn goes on. Each workspace keeps its newest 20 automatic checkpoints (`turn-` and `before-restore-`), and older ones are deleted. A checkpoint you or an agent named is kept until you delete it, and its name may not start with `turn-` or `before-restore-`. Only a workspace the run can write is checkpointed: one attached read-only (`sandbox: null`) gets neither.
 
 A workspace in your own bucket refuses both (400).
 
@@ -431,9 +433,10 @@ Gotchas:
 
 - A restore works while sandboxes have the workspace mounted: they send their writes first and see the restored files within about a second. The list shows how many write now (`writers`).
 - With `isolation` set, each agent's, user's or conversation's own folder is a disk with checkpoints of its own, and a run's `tool` and `eachTurn` checkpoints are of the folder it writes. Name the folder to list, compare, restore or delete them: `--folder agent/fs-…` in the CLI, `folder` in the SDK, MCP tool and HTTP query, as the files list shows it. Without it you get the shared files' checkpoints, which is also what the dashboard's History tab shows and what a fork copies.
+- A folder that does not exist answers 404: its first run makes it.
 - `changes` compares to now, or with `--to <name>` (`to` in the API) to another checkpoint.
 - A workspace in your own bucket has no checkpoints: its files are plain objects in that bucket, and every checkpoint call answers 409.
-- A fork shares the stored data of the workspace it came from, so that workspace's files stay stored until its forks are deleted too. A fork stays out of the project's canvas until you add it to an agent there.
+- A fork shares the stored data of the workspace it came from, so that workspace cannot be purged before its forks, forks in the trash included: the purge answers 409 and names them. A fork stays out of the project's canvas until you add it to an agent there.
 
 ## Deleted workspaces
 
@@ -450,7 +453,8 @@ Gotchas:
 
 - A restore answers 409 when a live workspace in the same stage took the name meanwhile: rename that one first.
 - Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
-- A restore answers 409 when the files are gone from the trash already, and the workspace stays there.
+- A restore answers 409 when any of the files are gone from the trash already, says how many disks are missing, and the workspace stays there.
+- A delete that fails puts the workspace back. A run that was already working on it may write a little longer; what it still makes is deleted within two hours.
 - A purge works on a workspace in the trash too. Files in your own bucket are never deleted: Broods forgets the disk, the objects stay yours.
 
 ## Freshness
