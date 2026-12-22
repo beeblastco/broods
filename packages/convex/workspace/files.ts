@@ -417,6 +417,8 @@ export const resolveByHash = internalQuery({
       .withIndex("by_tokenHash", (q) => q.eq("tokenHash", args.tokenHash))
       .unique();
     if (!record || record.expiresAt <= args.now) return null;
+    const account = await ctx.db.get(record.accountId);
+    if (account?.status !== "active") return null;
 
     return {
       accountId: record.accountId,
