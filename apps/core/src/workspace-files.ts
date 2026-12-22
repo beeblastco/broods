@@ -215,6 +215,7 @@ async function byeolFile(
 // The account key, a CLI login, or a role allowed `workspaces:*` on this workspace.
 export async function callerAuth(
   request: Request,
+  managesCredentials = false,
 ): Promise<Extract<AuthContext, { kind: "account" | "role" }> | Response> {
   const headers: Record<string, string> = {};
   request.headers.forEach((value, key) => {
@@ -222,7 +223,11 @@ export async function callerAuth(
   });
   const auth =
     (await resolveBearerAuth(headers)) ??
-    (await resolveCliLoginAuth(headers.authorization, request.method));
+    (await resolveCliLoginAuth(
+      headers.authorization,
+      request.method,
+      managesCredentials,
+    ));
   if (auth instanceof Response) return auth;
   if (!auth) return errorResponse(401, "Unauthorized");
   if (auth.kind !== "account" && auth.kind !== "role")

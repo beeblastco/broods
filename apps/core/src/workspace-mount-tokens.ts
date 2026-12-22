@@ -50,7 +50,7 @@ export async function handleMountTokensRequest(
   const methods = rawTokenId ? ["DELETE"] : ["GET", "POST"];
   if (!methods.includes(request.method)) return methodNotAllowed(methods);
   try {
-    const auth = await callerAuth(request);
+    const auth = await callerAuth(request, request.method !== "GET");
     if (auth instanceof Response) return auth;
     const workspaceId = decodeURIComponent(rawWorkspaceId);
     // Minting even a read-only token is a credential change: it needs write.
@@ -75,21 +75,7 @@ export async function handleMountTokensRequest(
         tokens: await adminQuery(internal.workspace.mountTokens.list, keys),
       });
     if (rawTokenId) {
-      const revoked = await adminMutation(
-        internal.workspace.mountTokens.revoke,
-        {
-          ...keys,
-          tokenId: decodeURIComponent(rawTokenId),
-          actor: actorOf(auth),
-        },
-      );
-      if (!revoked) return errorResponse(404, "Mount token not found");
-      // Idempotent: a revoke that failed here is finished by calling it again.
-      await (
-        await byeolDisk(workspaceNamespace(keys.accountId, keys.workspaceId))
-      ).revokeSub(revoked.sub);
-
-      return jsonResponse(200, revoked.token);
+      return await revoke(auth, decodeURIComponent(rawTokenId), keys);
     }
 
     return await mint(auth, workspace.config.storage, keys, request);
@@ -154,6 +140,39 @@ async function mint(
     server: tls ? address.slice(TLS_SCHEME.length) : address,
     tls: tls,
   });
+}
+
+// Byeol first: a token that still opens the disk must not be listed as revoked.
+async function revoke(
+  auth: TokenAuth,
+  tokenId: string,
+  keys: { accountId: string; workspaceId: string; now: number },
+): Promise<Response> {
+  const sub = await adminQuery(internal.workspace.mountTokens.session, {
+    accountId: keys.accountId,
+    workspaceId: keys.workspaceId,
+    tokenId: tokenId,
+  });
+  if (sub === null) return errorResponse(404, "Mount token not found");
+  try {
+    await (
+      await byeolDisk(workspaceNamespace(keys.accountId, keys.workspaceId))
+    ).revokeSub(sub);
+  } catch {
+    return errorResponse(
+      502,
+      "The mount token still works: the file server did not confirm the revoke. Try again",
+    );
+  }
+  const revoked = await adminMutation(internal.workspace.mountTokens.revoke, {
+    ...keys,
+    tokenId: tokenId,
+    actor: actorOf(auth),
+  });
+
+  return revoked
+    ? jsonResponse(200, revoked)
+    : errorResponse(404, "Mount token not found");
 }
 
 function actorOf(auth: TokenAuth): {

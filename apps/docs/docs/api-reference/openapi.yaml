@@ -3741,7 +3741,7 @@ paths:
     delete:
       tags: [Workspaces]
       summary: Revoke a mount token
-      description: Byeol refuses the token's session from now on and ends its live mounts within seconds. Calling it again finishes a revoke that failed half way. Needs `workspaces:write`.
+      description: Byeol refuses the token's session from now on and ends its live mounts within seconds. The token shows as revoked only once Byeol confirmed that; until then the answer is 502 and the token still works. Needs `workspaces:write`; a login lent to an agent is refused.
       security: [{ BearerAuth: [] }]
       responses:
         "200":
@@ -3758,7 +3758,15 @@ paths:
                   expiresAt: { type: number, description: "Unix ms" }
                   createdAt: { type: number }
                   revokedAt: { type: number }
+        "403":
+          {
+            description: "The caller may not write the workspace, or uses a login lent to an agent",
+          }
         "404": { description: Workspace or token not found }
+        "502":
+          {
+            description: Byeol did not confirm the revoke; the token still works,
+          }
 
   /v1/workspaces/{workspaceId}/file:
     parameters:

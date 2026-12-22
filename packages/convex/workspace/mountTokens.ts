@@ -94,7 +94,19 @@ export const list = internalQuery({
   },
 });
 
-// Answers the session Byeol must revoke; null when the token is not this workspace's.
+/** The session Byeol must revoke before `revoke`; null when the token is not this workspace's. */
+export const session = internalQuery({
+  args: {
+    accountId: v.id("accounts"),
+    workspaceId: v.id("workspaceConfigs"),
+    tokenId: v.string(),
+  },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, args): Promise<string | null> =>
+    (await ownToken(ctx, args))?.sub ?? null,
+});
+
+// Called once Byeol refuses the session: the list must not say so any earlier.
 export const revoke = internalMutation({
   args: {
     accountId: v.id("accounts"),
@@ -103,22 +115,10 @@ export const revoke = internalMutation({
     now: v.number(),
     actor: tokenActor,
   },
-  returns: v.union(
-    v.null(),
-    v.object({ sub: v.string(), token: mountTokenView }),
-  ),
-  handler: async (
-    ctx,
-    args,
-  ): Promise<{ sub: string; token: MountTokenView } | null> => {
-    const tokenId = ctx.db.normalizeId("workspaceMountTokens", args.tokenId);
-    const row = tokenId ? await ctx.db.get(tokenId) : null;
-    if (
-      !row ||
-      row.accountId !== args.accountId ||
-      row.workspaceId !== args.workspaceId
-    )
-      return null;
+  returns: v.union(v.null(), mountTokenView),
+  handler: async (ctx, args): Promise<MountTokenView | null> => {
+    const row = await ownToken(ctx, args);
+    if (!row) return null;
     if (row.revokedAt === undefined) {
       await ctx.db.patch(row._id, { revokedAt: args.now });
       await appendAuditEvent(ctx.db, {
@@ -131,12 +131,22 @@ export const revoke = internalMutation({
       });
     }
 
-    return {
-      sub: row.sub,
-      token: view({ ...row, revokedAt: row.revokedAt ?? args.now }, args.now),
-    };
+    return view({ ...row, revokedAt: row.revokedAt ?? args.now }, args.now);
   },
 });
+
+async function ownToken(
+  ctx: Pick<QueryCtx, "db">,
+  args: { accountId: string; workspaceId: string; tokenId: string },
+): Promise<Doc<"workspaceMountTokens"> | null> {
+  const tokenId = ctx.db.normalizeId("workspaceMountTokens", args.tokenId);
+  const row = tokenId ? await ctx.db.get(tokenId) : null;
+
+  return row?.accountId === args.accountId &&
+    row.workspaceId === args.workspaceId
+    ? row
+    : null;
+}
 
 async function tokenRows(
   ctx: Pick<QueryCtx, "db">,

@@ -71,6 +71,12 @@ test("mount tokens list as active, expired or revoked, and revoke is the workspa
       actor: ACTOR,
     }),
   ).toBeNull();
+  expect(
+    await t.query(internal.workspace.mountTokens.session, {
+      ...keys,
+      tokenId: writer.tokenId,
+    }),
+  ).toBe("mt-writer");
   const revoked = await t.mutation(internal.workspace.mountTokens.revoke, {
     ...keys,
     tokenId: writer.tokenId,
@@ -84,7 +90,7 @@ test("mount tokens list as active, expired or revoked, and revoke is the workspa
     actor: ACTOR,
   });
 
-  expect(revoked?.sub).toBe("mt-writer");
+  expect(revoked).toMatchObject({ name: "writer", status: "revoked" });
   const listed = await t.query(internal.workspace.mountTokens.list, {
     ...keys,
     now: 3_000,

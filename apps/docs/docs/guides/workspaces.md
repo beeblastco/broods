@@ -388,7 +388,7 @@ broods workspace token revoke notes <token-id>
 
 - A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
 - A read-only token mounts read-only: Byeol answers `EROFS` to a write.
-- Revoking ends its mounts within seconds and refuses it from then on. `broods workspace mount` revokes its own token when the mount stops.
+- Revoking ends its mounts within seconds and refuses it from then on; a token listed as revoked no longer works. A CLI login lent to an agent can list tokens but not make or revoke one. `broods workspace mount` revokes its own token when the mount stops.
 
 ## Checkpoints
 

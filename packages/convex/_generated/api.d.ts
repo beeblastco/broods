@@ -11097,17 +11097,24 @@ export declare const internal: {
           workspaceId: Id<"workspaceConfigs">;
         },
         null | {
-          sub: string;
-          token: {
-            createdAt: number;
-            expiresAt: number;
-            name: string;
-            readOnly: boolean;
-            revokedAt?: number;
-            status: "active" | "expired" | "revoked";
-            tokenId: Id<"workspaceMountTokens">;
-          };
+          createdAt: number;
+          expiresAt: number;
+          name: string;
+          readOnly: boolean;
+          revokedAt?: number;
+          status: "active" | "expired" | "revoked";
+          tokenId: Id<"workspaceMountTokens">;
         }
+      >;
+      session: FunctionReference<
+        "query",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          tokenId: string;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null | string
       >;
     };
   };

@@ -9,15 +9,19 @@ import { getStorage } from "./storage.ts";
 
 const ADMIN_ONLY_REFUSAL =
   "Only an org owner or admin can do this from the CLI. Ask one, or use the dashboard.";
+const LENT_REFUSAL =
+  "A login lent to the agent cannot mint or manage credentials; use the dashboard or an account key";
 
 /**
  * A `broods login` token as the account it administers, for the few core routes the CLI calls
  * (sandbox lifecycle, raw workspace files). A login that read logs may only read, as on the
- * config plane, and a member below admin is refused. Null when the bearer is no live login.
+ * config plane, one lent to the agent may not touch credentials (`managesCredentials`), and a
+ * member below admin is refused. Null when the bearer is no live login.
  */
 export async function resolveCliLoginAuth(
   authorization: string | undefined,
   method: string,
+  managesCredentials = false,
 ): Promise<AuthContext | Response | null> {
   const token = extractBearerToken(authorization);
   if (!token?.startsWith(CLI_TOKEN_PREFIX)) return null;
@@ -25,6 +29,8 @@ export async function resolveCliLoginAuth(
     tokenHash: await sha256Hex(token),
   });
   if (!login) return null;
+  if (login.lentToAgent && managesCredentials)
+    return errorResponse(403, LENT_REFUSAL);
   if (login.memberPolicies) return errorResponse(403, ADMIN_ONLY_REFUSAL);
   if (login.observed && method !== "GET" && method !== "HEAD")
     return errorResponse(
