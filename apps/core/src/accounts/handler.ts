@@ -9,7 +9,7 @@ import {
   BudgetExhaustedError,
   planRefusalResponse,
 } from "../harness/plan-limits.ts";
-import { tellNotice } from "../harness/sandbox/byeol-session.ts";
+import { tellNotice, withOwed } from "../harness/sandbox/byeol-session.ts";
 import { cloudflareConnection } from "../harness/sandbox/cloudflare-executor.ts";
 import { signTerminalToken } from "../../../cloudflare-sandbox/src/terminal-token.ts";
 import { createSandboxExecutor } from "../harness/sandbox/index.ts";
@@ -466,7 +466,7 @@ async function execSandbox(
     runtime: result.runtime,
     exitCode: result.exitCode,
     stdout: result.stdout,
-    stderr: `${tellNotice(result)}${result.stderr}`,
+    stderr: `${tellNotice(withOwed(context.reservationKey, result))}${result.stderr}`,
     durationMs: result.durationMs,
     truncated: result.truncated === true,
     provider: result.provider,

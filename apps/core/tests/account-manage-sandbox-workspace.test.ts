@@ -1,5 +1,6 @@
 import { sessionStdout } from "./helpers/byeol.ts";
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { oweNotice } from "../src/harness/sandbox/byeol-session.ts";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
 import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
@@ -518,6 +519,39 @@ describe("account-manage sandbox endpoints", () => {
       });
     }
     expect(fetchCalls).toEqual([]);
+  });
+
+  it("tells an exec what its workspace lost with a sandbox that was deleted, once", async () => {
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    process.env.WORKDIR_URL = "https://workdir.example.com";
+    process.env.WORKDIR_API_KEY = "tenant-key";
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const reservationKey = "fs-0123456789abcdef0123456789abcdef01234567";
+    const created = await seedSandbox({
+      provider: "sandbox",
+      persistent: true,
+      options: { reservationKey: reservationKey },
+    });
+    const exec = async (): Promise<unknown> =>
+      await responseJson(
+        await handler(
+          createEvent(
+            "POST",
+            `/v1/sandboxes/${created.sandboxId}/exec`,
+            {
+              authorization: "Bearer service-secret",
+              "x-account-id": ACCOUNT_ID,
+            },
+            { reservationKey: reservationKey, code: "exit 7" },
+          ),
+        ),
+      );
+    oweNotice(reservationKey, "a.txt is gone");
+
+    expect(await exec()).toMatchObject({
+      stderr: expect.stringContaining("a.txt is gone"),
+    });
+    expect(await exec()).toMatchObject({ stderr: "stderr text" });
   });
 
   it("runs exec on the account's own workdir whatever the budget", async () => {
