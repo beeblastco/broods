@@ -374,12 +374,12 @@ export function getConversationDispatchTarget(options: {
   return runtime.query("getConversationTarget", options);
 }
 
-/** The scoped key a public one names: a channel conversation first, else an API one with rows. */
+/** The scoped key a public one names, a channel conversation first; null when neither exists. */
 export async function getStoredConversationKey(options: {
   accountId: string;
   agentId: string;
   publicConversationKey: string;
-}): Promise<string> {
+}): Promise<string | null> {
   const { accountId, agentId, publicConversationKey } = options;
   const channelKey = accountAgentScopedKey(
     accountId,
@@ -391,22 +391,15 @@ export async function getStoredConversationKey(options: {
     agentId: agentId,
     conversationKey: channelKey,
   });
-  if (target) return channelKey;
+  // A channel the agent only listened to has rows but no target yet.
+  if (target || (await hasStoredEvents(channelKey))) return channelKey;
   const directKey = scopedDirectConversationKey(
     accountId,
     agentId,
     publicConversationKey,
   );
-  const { page } = await runtime.query("listConversationEvents", {
-    conversationKey: directKey,
-    fromSystemPrefix: "",
-    stopAtRole: "user",
-  });
-  if (page.length === 0) {
-    throw new Error(`Conversation not found: ${publicConversationKey}`);
-  }
 
-  return directKey;
+  return (await hasStoredEvents(directKey)) ? directKey : null;
 }
 
 export async function getIngressStatus(options: {
@@ -774,6 +767,16 @@ function forgetOwner(owner: LiveOwner, notifyIdle = true): void {
     if (notifyIdle) notifyConversationIdle(owner.conversationKey);
     else cancelIdleCompaction(owner.conversationKey);
   }
+}
+
+async function hasStoredEvents(conversationKey: string): Promise<boolean> {
+  const { page } = await runtime.query("listConversationEvents", {
+    conversationKey: conversationKey,
+    fromSystemPrefix: "",
+    stopAtRole: "assistant",
+  });
+
+  return page.length > 0;
 }
 
 // Every envelope result reaches Convex through settleIngress or takeNextIngress, so it is escaped

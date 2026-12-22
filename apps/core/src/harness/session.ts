@@ -345,7 +345,7 @@ export class Session {
   readonly stageSlug: string | undefined;
   readonly ownerGeneration: number | undefined;
   readonly channelActions: ChannelActions | undefined;
-  readonly historyFrom: string | undefined;
+  historyFrom: string | undefined;
   readonly trigger: RunTrigger | undefined;
   readonly schedule: RunSchedule | undefined;
   readonly principal: Principal | undefined;
@@ -1440,6 +1440,7 @@ export class Session {
   ): Promise<StoredConversationEntry[]> {
     const first = entries[0];
     if (!first?.event.historyFrom) return entries;
+    this.historyFrom = first.event.historyFrom;
     const inherited = await this.loadConversationEntries({
       conversationKey: first.event.historyFrom,
       beforeCreatedAt: first.createdAt,

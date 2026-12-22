@@ -1046,11 +1046,17 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   let jobKey := field job "conversationKey"
   let inherits := field job "context" == .str "inherited"
   if inherits && truthy (field (field agent "config") "harness") then
-    return ← Prog.throwError "Error" "context \"inherited\" does not work on a harness agent"
+    let rejected ← Prog.effect "new CronRejectedError"
+      [.str "context \"inherited\" does not work on a harness agent"]
+    return ← Prog.fail rejected
   let historyFrom ← if inherits then
       Prog.effect "getStoredConversationKey" [obj [("accountId", account), ("agentId", agentId),
         ("publicConversationKey", if undef jobKey then .str "" else jobKey)]]
     else pure Twin.undefinedJson
+  if historyFrom == .null then
+    let rejected ← Prog.effect "new CronRejectedError"
+      [.str ("Conversation not found: " ++ text jobKey)]
+    return ← Prog.fail rejected
   let ownKey := if truthy historyFrom then Twin.undefinedJson else jobKey
   let publicKey := if truthy ownKey || ownKey == .str "" then ownKey
     else .str ("cron:" ++ if truthy historyFrom then text publicEventId else text (field job "cronId"))
@@ -1082,7 +1088,7 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
     | .pending => Prog.unsupported "applyRunOverrides never finished"
     | .threw error _ => do
       let message := field (field error "$error") "message"
-      let rejected ← Prog.effect "new CronOverridesRejectedError"
+      let rejected ← Prog.effect "new CronRejectedError"
         [message]
       Prog.fail rejected
   let target := spread resolved [("agentConfig", applied),
@@ -1572,7 +1578,7 @@ private def handleCronHttpRequest (call : Json) : Prog Json := do
     | .threw error _ =>
       let cls := field (field error "$error") "$class"
       let message := field (field error "$error") "message"
-      if cls == .str "CronOverridesRejectedError" then
+      if cls == .str "CronRejectedError" then
         Prog.effect "errorResponse" [toJson (400 : Nat), message]
       else if cls == .str "CronInvocationDeniedError" then
         Prog.effect "errorResponse"

@@ -351,6 +351,31 @@ describe("handleScheduledCron", () => {
     );
   });
 
+  it("copies a channel the agent has only listened to", async (): Promise<void> => {
+    runtime.query = async function (
+      name: string,
+      args: { conversationKey: string },
+    ) {
+      return name === "listConversationEvents"
+        ? {
+            page: args.conversationKey.includes(":api:") ? [] : [{}],
+            isDone: true,
+            continueCursor: null,
+          }
+        : null;
+    } as never;
+    conversationKey = "slack:T1:C1";
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      context: "inherited",
+    });
+
+    await expect(invokeCron()).rejects.toThrow(
+      "Cron conversation is already processing another turn",
+    );
+    expect(admitted[0]?.conversationKey).toMatch(/:api:cron:cron_1-/);
+  });
+
   it.each([
     ["the chat does not exist", {}, "Conversation not found: slack:T1:C1"],
     [
@@ -382,8 +407,29 @@ describe("handleScheduledCron", () => {
         context: "inherited",
       });
 
-      await expect(invokeCron()).rejects.toThrow(message);
-      expect(admitted).toHaveLength(0);
+      process.env.SERVICE_AUTH_SECRET = "service-secret";
+      try {
+        const response = await handler({
+          method: "POST",
+          path: "/v1/cron-runs",
+          search: "",
+          query: new URLSearchParams(),
+          headers: { authorization: "Bearer service-secret" },
+          body: JSON.stringify({
+            kind: "cron",
+            accountId: "acct_1",
+            cronId: "cron_1",
+            manual: true,
+          }),
+          clientIp: "",
+        });
+
+        expect(response.status).toBe(400);
+        expect(await response.text()).toContain(message);
+        expect(admitted).toHaveLength(0);
+      } finally {
+        delete process.env.SERVICE_AUTH_SECRET;
+      }
     },
   );
 

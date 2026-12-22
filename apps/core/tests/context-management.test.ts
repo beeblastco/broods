@@ -1579,9 +1579,8 @@ describe("context prepare", () => {
         [],
         [{ role: "user", content: "the job" }],
       );
-      const resumed = await (
-        await newSession({ skills: { enabled: false } }, "job")
-      ).createTurnContext();
+      const later = await newSession({ skills: { enabled: false } }, "job");
+      const resumed = await later.createTurnContext();
 
       for (const turn of [first, resumed]) {
         expect(turn.messages.map((message) => message.content)).toEqual([
@@ -1590,6 +1589,7 @@ describe("context prepare", () => {
         ]);
       }
       expect(own).toHaveLength(1);
+      expect(later.historyFrom).toBe("chat");
       // A message that names a conversation itself never sets the pointer.
       expect(
         createStoredEventFromModelMessage(

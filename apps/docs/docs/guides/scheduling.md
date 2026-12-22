@@ -63,7 +63,7 @@ By default a job either runs inside a conversation or knows nothing about it. Wi
 export const morningCheck = defineCron({
   name: "morning-check",
   agent: maintainer,
-  conversationKey: "slack:T0123:C0456",
+  conversationKey: "tg:123456789",
   context: "inherited",
   input: "List what is still open. Use send-message if something is due today.",
   scheduleExpression: "cron(0 8 * * ? *)",
@@ -76,6 +76,7 @@ export const morningCheck = defineCron({
 | `"inherited"`     | What the chat's agent would see now: its latest summary and newer messages | To the run status API. The chat stays as it is unless the job calls `send-message`. |
 
 - Every run starts from a fresh copy in a conversation of its own, so it does not see the job's earlier runs, and two runs of one job can overlap.
+- The chat is read, not duplicated. A run that waits for an approval reads it again when it resumes, so if the chat was cleared or summarized meanwhile, the run sees that too.
 - Each run pays to read the chat again. A 65,000-token chat costs 65,000 input tokens per run, on the job's own `model`, before it does anything. Keep frequent jobs on `"new"`.
 - The job keeps its own `model` and `tools`, and the agent's own config. The chat's [channel record](../channels/channel-records.md) does not apply.
 - Everyone who can write in the chat can influence the job, so give it only the tools it needs.

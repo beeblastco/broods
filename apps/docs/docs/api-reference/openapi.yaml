@@ -4903,7 +4903,7 @@ paths:
         "200":
           description: Dispatch accepted. The timer and saved inputs remain unchanged.
         "400":
-          description: One-time job
+          description: One-time job, or a job that cannot start as saved. The body says why.
         "404":
           description: Job not found
     get:

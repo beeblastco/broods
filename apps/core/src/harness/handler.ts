@@ -262,7 +262,7 @@ const CONTINUATION_DEPENDENCIES: ContinuationDependencies = {
 };
 
 class CronInvocationDeniedError extends Error {}
-class CronOverridesRejectedError extends Error {}
+class CronRejectedError extends Error {}
 
 interface AsyncWorkerInvocation {
   kind: "direct-api-async-worker";
@@ -491,7 +491,7 @@ async function handleCronHttpRequest(request: CoreRequest): Promise<Response> {
   try {
     refusal = await handleScheduledCron(payload);
   } catch (err) {
-    if (err instanceof CronOverridesRejectedError)
+    if (err instanceof CronRejectedError)
       return errorResponse(400, err.message);
     if (!(err instanceof CronInvocationDeniedError)) throw err;
 
@@ -3045,7 +3045,9 @@ async function createCronDirectEvent(
     throw new Error(`Agent not found: ${job.agentId}`);
   }
   if (job.context === "inherited" && agent.config.harness) {
-    throw new Error('context "inherited" does not work on a harness agent');
+    throw new CronRejectedError(
+      'context "inherited" does not work on a harness agent',
+    );
   }
   const historyFrom =
     job.context === "inherited"
@@ -3055,6 +3057,11 @@ async function createCronDirectEvent(
           publicConversationKey: job.conversationKey ?? "",
         })
       : undefined;
+  if (historyFrom === null) {
+    throw new CronRejectedError(
+      `Conversation not found: ${job.conversationKey}`,
+    );
+  }
   const ownKey = historyFrom ? undefined : job.conversationKey;
   // An inherited job copies the conversation on every run, so each run gets its own.
   const publicConversationKey =
@@ -3064,7 +3071,7 @@ async function createCronDirectEvent(
     accountId: job.accountId,
     agentId: job.agentId,
     publicConversationKey: publicConversationKey,
-    // `send-message` only in a conversation no one but this job writes.
+    // `send-message` only in a conversation that no one else can post to.
     agentConfig: ownKey
       ? toRuntimeAgentConfig(agent.config)
       : conversationAgentConfig(agent.config, publicConversationKey),
@@ -3098,7 +3105,7 @@ async function createCronDirectEvent(
   try {
     target.agentConfig = applyRunOverrides(target.agentConfig, overrides);
   } catch (err) {
-    throw new CronOverridesRejectedError(
+    throw new CronRejectedError(
       err instanceof Error ? err.message : String(err),
     );
   }
