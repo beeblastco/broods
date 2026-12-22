@@ -181,24 +181,6 @@ export function assertSupportedWorkspaceSandboxMounts(
   }
 }
 
-export function assertSupportedWorkspaceStorage(resource: CliResource): void {
-  const config = plainRecord(resource.config);
-  const storage = plainRecord(config.storage);
-  const provider = storage.provider;
-  if (provider === undefined || provider === "s3") return;
-  if (provider === "vercel") {
-    throw new ClientError(
-      `Workspace "${resource.name}" uses storage.provider "vercel", but Vercel Drive workspace storage is not supported yet. ` +
-        `Use storage.provider "s3" or omit storage until Vercel Drive is wired.`,
-    );
-  }
-  throw new ClientError(
-    provider === "disk"
-      ? `Workspace "${resource.name}" uses storage.provider "disk", which was removed: every workspace is a Byeol disk now, so omit config.storage`
-      : `Workspace "${resource.name}" config.storage.provider must be "s3"`,
-  );
-}
-
 export async function authIdForAccount(
   ctx: MutationCtx,
   account: Doc<"accounts">,

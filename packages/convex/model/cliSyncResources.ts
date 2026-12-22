@@ -29,7 +29,6 @@ import {
   assertEnvRefsResolved,
   assertNoAccountScopedResourceConflict,
   assertSupportedWorkspaceSandboxMounts,
-  assertSupportedWorkspaceStorage,
   authIdForAccount,
   decryptSandboxConfig,
   placeholderIds,
@@ -304,7 +303,6 @@ export function assertManifestResources(
   for (const resource of resources) {
     resourceName(resource.name);
     if (resource.kind === "workspace") {
-      assertSupportedWorkspaceStorage(resource);
       normalizeWorkspaceConfig(rewriteEnvRefs(resource.config, new Set()));
     } else if (resource.kind === "policy") {
       normalizePolicyDocument(resource.config);
@@ -751,7 +749,6 @@ export async function syncWorkspaceResources(
   );
   const claimed = new Set<Id<"workspaceConfigs">>();
   for (const resource of workspaceResources) {
-    assertSupportedWorkspaceStorage(resource);
     // `env()` R2 keys stay `${NAME}` refs, resolved only when credentials are minted.
     const config = normalizeWorkspaceConfig(
       rewriteEnvRefs(resource.config, new Set()),
