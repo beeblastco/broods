@@ -101,16 +101,24 @@ export async function listWorkspaceFiles(
 ): Promise<WorkspaceFileEntry[]> {
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   const disk = await workspaceDisk(ref);
-  const [shared, labels] = await Promise.all([
-    disk.list(),
-    isolatedFolders(byeolServer(), namespace),
-  ]);
+  const labels = await isolatedFolders(byeolServer(), namespace);
   const folders = labels.map((label): string => label.replace(/\/$/, ""));
+  // The folder every wanted path is in: a prefix may end inside a name.
+  const inPrefix = (options.prefix ?? "").replace(/\/?[^/]*$/, "");
   const opened = folders.filter((folder) => opens(folder, options));
   const files = async (folder: string): Promise<WorkspaceFileEntry[]> =>
-    ((await (await isolatedDisk(ref, namespace, folder))?.list()) ?? []).map(
-      (file) => fileEntry({ ...file, path: `${folder}/${file.path}` }),
-    );
+    (
+      await listUnder(
+        await isolatedDisk(ref, namespace, folder),
+        inPrefix.startsWith(`${folder}/`)
+          ? inPrefix.slice(folder.length + 1)
+          : "",
+        options.shallow,
+      )
+    ).map((file) => fileEntry({ ...file, path: `${folder}/${file.path}` }));
+  const shared = folders.some((it) => `${inPrefix}/`.startsWith(`${it}/`))
+    ? []
+    : await listUnder(disk, inPrefix, options.shallow);
   const listed: WorkspaceFileEntry[][] = [];
   for (let next = 0; next < opened.length; next += LISTS_AT_ONCE)
     listed.push(
@@ -385,6 +393,16 @@ async function isolatedDisk(
   if (plain) return (await disk.attachPlain(plain, false)) ? disk : null;
 
   return (await disk.bytes()) === null ? null : disk;
+}
+
+async function listUnder(
+  disk: ByeolDisk | null,
+  folder: string,
+  shallow: boolean | undefined,
+): Promise<ByeolFile[]> {
+  if (!disk) return [];
+
+  return shallow ? await disk.entries(folder) : await disk.list(folder);
 }
 
 // A folder's disk is asked for its files only when the caller wants a path inside it.

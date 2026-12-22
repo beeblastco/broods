@@ -273,6 +273,60 @@ test("a listing opens only the isolated disks under its prefix, eight at a time"
   expect(await opened({ prefix: "docs/" })).toBe(0);
 });
 
+test("a listing asks Byeol for its prefix only, and for one level when shallow", async () => {
+  const base = await workspaceNamespace(REF.accountId, REF.workspaceId);
+  const folder = `agent/fs-${"a".repeat(40)}`;
+  const isolated = await byeolDiskId(`${base}/${folder}`);
+  const files = (paths: string[]): Map<string, Uint8Array<ArrayBuffer>> =>
+    new Map(paths.map((path) => [path, new Uint8Array(1)]));
+  byeol.disks.set(base, files(["docs/a.txt", "docs/old/b.txt", "top.txt"]));
+  byeol.disks.set(isolated, files(["mine/c.txt", "mine/deep/d.txt", "e.txt"]));
+  byeol.settings.set(isolated, {
+    label: `${folder}/`,
+    snapshots: new Map(),
+    revokedSubs: [],
+  });
+  const asked: string[] = [];
+  byeol.before = (_method, path): undefined => {
+    if (!path.includes("/files?")) return;
+    const url = new URL(path, "http://byeol.test");
+    asked.push(
+      `${url.pathname.includes(isolated) ? "isolated" : "shared"} ${url.searchParams.get("path")}${url.searchParams.has("recursive") ? " all" : ""}`,
+    );
+  };
+  const list = async (
+    prefix: string,
+    shallow = false,
+  ): Promise<[string[], string[]]> => {
+    asked.length = 0;
+    const listed = await listWorkspaceFiles(REF, {
+      prefix: prefix,
+      shallow: shallow,
+    });
+
+    return [
+      listed.map((entry) => entry.path).filter((it) => it.startsWith(prefix)),
+      [...asked],
+    ];
+  };
+
+  expect(await list("docs/")).toEqual([
+    ["docs/a.txt", "docs/old", "docs/old/b.txt"],
+    ["shared docs all"],
+  ]);
+  expect(await list("docs/", true)).toEqual([
+    ["docs/a.txt", "docs/old"],
+    ["shared docs"],
+  ]);
+  // A prefix may end inside a name.
+  expect(await list("to", true)).toEqual([["top.txt"], ["shared "]]);
+  expect(await list(`${folder}/mine/`, true)).toEqual([
+    [`${folder}/mine/c.txt`, `${folder}/mine/deep`],
+    ["isolated mine"],
+  ]);
+  expect((await list(`${folder}/`))[1]).toEqual(["isolated  all"]);
+});
+
 test("a folder of many files lists and deletes in one call each", async () => {
   const disk = await workspaceNamespace(REF.accountId, REF.workspaceId);
   byeol.disks.set(
