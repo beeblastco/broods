@@ -28,7 +28,11 @@ import {
 import type { SandboxStandIn } from "../src/harness/tools/sandbox-stand-in.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
-import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
+import {
+  sessionStdout,
+  startFakeByeol,
+  type FakeByeol,
+} from "./helpers/byeol.ts";
 import type { SandboxControlPlane } from "../src/shared/sandbox-sizes.ts";
 import type {
   ResolvedAgentSandbox,
@@ -156,6 +160,18 @@ await mock.module("../src/shared/s3.ts", () => ({
   headS3Object: mock(async () => null),
 }));
 
+function microvmExecResponse(stdout: string): Response {
+  return Response.json({
+    ok: true,
+    runtime: "bash",
+    exit_code: 0,
+    timed_out: false,
+    duration_ms: 1,
+    stdout: stdout,
+    stderr: "",
+  });
+}
+
 let byeol: FakeByeol;
 let revokeSpy: ReturnType<
   typeof spyOn<typeof byeolMounts, "revokeSandboxTokens">
@@ -171,11 +187,17 @@ beforeEach(() => {
     "arn:aws:lambda:us-east-1:123456789012:microvm-image:sandbox";
   process.env.MICROVM_EGRESS_NETWORK_CONNECTOR_ARN =
     "arn:aws:lambda:us-east-1:123456789012:network-connector:vpc-egress";
-  // Byeol calls go to the fake Byeol, so the mock's queued answers are the sandbox's alone.
-  globalThis.fetch = ((url: string, init: { body: string }) =>
-    url.startsWith(process.env.BYEOL_URL ?? "-")
-      ? ORIGINAL_FETCH(url, init)
-      : microvmFetchMock(url, init)) as unknown as typeof fetch;
+  // Byeol calls go to the fake Byeol, and the end of the VM's mounts is answered here, so the
+  // mock's queued answers are the commands' alone.
+  globalThis.fetch = (async (url: string, init: { body: string }) => {
+    if (url.startsWith(process.env.BYEOL_URL ?? "-"))
+      return await ORIGINAL_FETCH(url, init);
+    const ended = sessionStdout(init.body);
+
+    return ended
+      ? microvmExecResponse(ended)
+      : await microvmFetchMock(url, init);
+  }) as unknown as typeof fetch;
   // No reservation yet and the claim is won, so a persistent run reaches the VM.
   runtime.query = (async () => null) as typeof runtime.query;
   runtime.mutate = (async () => true) as typeof runtime.mutate;
@@ -383,7 +405,7 @@ function sandboxExecPayloads(): SandboxExecPayload[] {
     .filter(
       (payload) =>
         typeof payload.code !== "string" ||
-        !/mountpoint -q |byeol session down /.test(payload.code),
+        !payload.code.includes("mountpoint -q "),
     );
 }
 

@@ -9,7 +9,7 @@ import {
   BudgetExhaustedError,
   planRefusalResponse,
 } from "../harness/plan-limits.ts";
-import { inSandbox, tellNotice } from "../harness/sandbox/byeol-session.ts";
+import { tellNotice } from "../harness/sandbox/byeol-session.ts";
 import { cloudflareConnection } from "../harness/sandbox/cloudflare-executor.ts";
 import { signTerminalToken } from "../../../cloudflare-sandbox/src/terminal-token.ts";
 import { createSandboxExecutor } from "../harness/sandbox/index.ts";
@@ -564,9 +564,7 @@ async function openSandboxTerminal(
       );
     }
     target = await auditedSandboxCall(context, () =>
-      inSandbox(externalId, () =>
-        workdirTerminalTarget(context.config, externalId),
-      ),
+      workdirTerminalTarget(context.config, externalId),
     );
   }
   const expiresAt = bearerExpiresAt ?? Date.now() + TERMINAL_TICKET_TTL_MS;

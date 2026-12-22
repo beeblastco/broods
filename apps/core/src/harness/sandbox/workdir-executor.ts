@@ -208,7 +208,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             ? this.#workDir(sandboxReservationKey(request)!)
             : undefined;
           const mount = await mountWorkspace(
-            this.#sessions(sandbox),
+            workdirSessions(sandbox, this.#workspaceRoot()),
             this.#config,
             request,
             sandbox.id,
@@ -254,7 +254,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             ...(mount?.notice ? { notice: mount.notice } : {}),
           };
         },
-        !persistent && request.namespace ? this.#sessions(sandbox) : undefined,
+        !persistent && request.namespace
+          ? workdirSessions(sandbox, this.#workspaceRoot())
+          : undefined,
       );
     } finally {
       // Off the tool clock, but shutdown drains it: workdir has no TTL to reap a stranded VM.
@@ -283,7 +285,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
     return await inSandbox(sandbox.id, async () => {
       const mount = await mountWorkspace(
-        this.#sessions(sandbox),
+        workdirSessions(sandbox, this.#workspaceRoot()),
         this.#config,
         request,
         sandbox.id,
@@ -362,7 +364,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     // what is already lost, so only what could still be saved stops the pause.
     await closeSandbox(sandbox.id, async (): Promise<void> => {
       if (mapWorkdirState(sandbox.state) === "running") {
-        const flushed = await flushSessions(this.#sessions(sandbox));
+        const flushed = await flushSessions(
+          workdirSessions(sandbox, this.#workspaceRoot()),
+        );
         if (flushed.exitCode !== 0 && flushed.exitCode !== WRITES_LOST_EXIT)
           throw new Error(flushed.output);
       }
@@ -385,7 +389,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "not_found",
       );
     const data = await closeSandbox(sandbox.id, async () => {
-      await clearSessions(this.#sessions(sandbox));
+      await clearSessions(workdirSessions(sandbox, this.#workspaceRoot()));
 
       return (await sandbox.snapshot()) as Record<string, unknown>;
     });
@@ -437,7 +441,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "sandbox",
         externalId,
         this.#config.controlPlane?.accountId,
-        state === "running" ? this.#sessions(sandbox) : undefined,
+        state === "running"
+          ? workdirSessions(sandbox, this.#workspaceRoot())
+          : undefined,
         async (): Promise<void> => {
           // workdir keeps the record of a deleted sandbox and refuses a second delete.
           if (state !== "terminating") await sandbox.delete();
@@ -748,21 +754,6 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     }
   }
-
-  #sessions(sandbox: Sandbox): SandboxSessions {
-    return {
-      shell: async (script, env) => {
-        const result = await sandbox.exec(script, env ? { env: env } : {});
-
-        return {
-          exitCode: result.exit_code,
-          stdout: result.stdout ?? "",
-          stderr: result.stderr ?? "",
-        };
-      },
-      root: this.#workspaceRoot(),
-    };
-  }
 }
 
 function workdirConnection(config: SandboxExecutorConfig): {
@@ -800,11 +791,13 @@ export async function workdirTerminalTarget(
 ): Promise<{ url: string; authorization: string }> {
   const { baseUrl, apiKey } = workdirConnection(config);
   const sandboxUrl = `${stripTrailingSlashes(baseUrl)}/v1/sandboxes/${encodeURIComponent(externalId)}`;
-  const response = await fetch(`${sandboxUrl}/pty-token`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${apiKey}` },
-    redirect: "manual",
-  });
+  const response = await inSandbox(externalId, () =>
+    fetch(`${sandboxUrl}/pty-token`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}` },
+      redirect: "manual",
+    }),
+  );
   if (response.status >= 300 && response.status < 400) {
     throw new ClientError(
       "The workdir host answered the terminal token request with a redirect; set the workdir URL to its final address",
@@ -908,6 +901,21 @@ function resumeWithClock(sandbox: Sandbox): Promise<void> {
 
 function clockScript(): string {
   return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
+}
+
+function workdirSessions(sandbox: Sandbox, root: string): SandboxSessions {
+  return {
+    shell: async (script, env) => {
+      const result = await sandbox.exec(script, env ? { env: env } : {});
+
+      return {
+        exitCode: result.exit_code,
+        stdout: result.stdout ?? "",
+        stderr: result.stderr ?? "",
+      };
+    },
+    root: root,
+  };
 }
 
 // The SDK types `data` private, and a failed sandbox's `error` in it has no getter.

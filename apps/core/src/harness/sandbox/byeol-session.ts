@@ -273,7 +273,6 @@ async function session(
       mounts: "mounts" in answer ? answer.mounts : [answer],
     };
   }
-  if (exitCode === 0) return { exitCode: 0, mounts: [] };
   const why = stderr.trim();
   if (typeof exitCode !== "number")
     throw new Error(`the workspace did not answer in time: ${why}`);
@@ -290,7 +289,7 @@ async function sessionEnd(
 ): Promise<SessionEnd> {
   const { exitCode, mounts } = await session(
     shell,
-    `command -v byeol >/dev/null || exit 0; exec byeol session ${command} --json --all ${shellQuote(root)}`,
+    `command -v byeol >/dev/null || { echo '{"mounts":[]}'; exit 0; }; exec byeol session ${command} --json --all ${shellQuote(root)}`,
   );
 
   return { exitCode: exitCode, output: sessionText(mounts) };

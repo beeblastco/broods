@@ -71,7 +71,7 @@ describe("mounting", () => {
   test.each([
     ["no byeol", answered(127, "", "byeol: not found"), "put a current byeol"],
     ["an old byeol", answered(1, "", "usage: byeol"), 'knows "byeol session"'],
-    ["a byeol that says nothing", answered(0, "ok"), "could not be mounted"],
+    ["a byeol that says nothing", answered(0, "ok"), "put a current byeol"],
     ["a killed exec", answered(null), "did not answer in time"],
     ["a bad call", answered(7, "", "byeol: bad --ack"), "byeol: bad --ack"],
     [

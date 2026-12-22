@@ -1,3 +1,4 @@
+import { sessionStdout } from "./helpers/byeol.ts";
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
@@ -78,9 +79,11 @@ const fetchMock = mock(
       });
     }
     if (method === "POST" && path === "/v1/sandboxes/sbx_handler/exec") {
+      const ended = sessionStdout(String(body?.cmd));
+
       return fetchResponse({
-        exit_code: String(body?.cmd).includes("byeol session down") ? 0 : 7,
-        stdout: "stdout text",
+        exit_code: ended ? 0 : 7,
+        stdout: ended || "stdout text",
         stderr: "stderr text",
       });
     }

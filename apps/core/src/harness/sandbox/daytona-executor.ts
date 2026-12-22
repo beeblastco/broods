@@ -128,7 +128,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
             ? this.#workDir(sandboxReservationKey(request)!)
             : undefined;
           const mount = await mountWorkspace(
-            this.#sessions(sandbox),
+            daytonaSessions(sandbox, this.#workspaceRoot()),
             this.#config,
             request,
             sandbox.id,
@@ -166,7 +166,9 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
             ...(mount?.notice ? { notice: mount.notice } : {}),
           };
         },
-        !persistent && request.namespace ? this.#sessions(sandbox) : undefined,
+        !persistent && request.namespace
+          ? daytonaSessions(sandbox, this.#workspaceRoot())
+          : undefined,
       );
     } finally {
       if (!persistent) {
@@ -194,7 +196,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
     return await inSandbox(sandbox.id, async () => {
       const mount = await mountWorkspace(
-        this.#sessions(sandbox),
+        daytonaSessions(sandbox, this.#workspaceRoot()),
         this.#config,
         request,
         sandbox.id,
@@ -303,7 +305,9 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           externalId,
           this.#config.controlPlane?.accountId,
           // Only a started one runs a mount.
-          sandbox.state === "started" ? this.#sessions(sandbox) : undefined,
+          sandbox.state === "started"
+            ? daytonaSessions(sandbox, this.#workspaceRoot())
+            : undefined,
           async (): Promise<void> => {
             await client.delete(externalId);
           },
@@ -329,7 +333,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     const name = `broods-${randomUUID()}`;
     const { sandbox } = await this.#reserved(request);
     await closeSandbox(sandbox.id, async (): Promise<void> => {
-      await clearSessions(this.#sessions(sandbox));
+      await clearSessions(daytonaSessions(sandbox, this.#workspaceRoot()));
       const image = await sandbox.captureImage({ name: name });
       // Waits here: a poller holds no account key, so it could not read an own-key account's image.
       const client = daytonaClient(this.#config);
@@ -633,14 +637,6 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     return (await sandbox.process.run(code)).stdout;
   }
 
-  #sessions(sandbox: Sandbox): SandboxSessions {
-    return {
-      shell: (script, env) =>
-        sandbox.process.run(script, env ? { env: env } : {}),
-      root: this.#workspaceRoot(),
-    };
-  }
-
   async #runLifecycle(
     sandbox: Sandbox,
     workDir: string,
@@ -746,6 +742,14 @@ async function daytonaNetworkPolicy(
   return {
     blockAll: true,
     ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
+  };
+}
+
+function daytonaSessions(sandbox: Sandbox, root: string): SandboxSessions {
+  return {
+    shell: (script, env) =>
+      sandbox.process.run(script, env ? { env: env } : {}),
+    root: root,
   };
 }
 
