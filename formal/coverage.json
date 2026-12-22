@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 21191,
+    "statements": 21232,
     "excluded": 747,
-    "verifiable": 20444,
-    "verified": 10897,
-    "byTwin": 10195,
+    "verifiable": 20485,
+    "verified": 10875,
+    "byTwin": 10173,
     "byReplay": 702,
-    "arms": 15619,
-    "armsVerified": 7880
+    "arms": 15672,
+    "armsVerified": 7875
   },
-  "twins": 1950,
+  "twins": 1948,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -249,6 +249,7 @@
     "apps/core/src/harness/ingress-recovery.ts#startIngressRecovery",
     "apps/core/src/harness/ingress-recovery.ts#stopIngressRecovery",
     "apps/core/src/harness/ingress.ts#applySteering",
+    "apps/core/src/harness/ingress.ts#conversationAgentConfig",
     "apps/core/src/harness/ingress.ts#forgetOwner",
     "apps/core/src/harness/ingress.ts#getConversationDispatchTarget",
     "apps/core/src/harness/ingress.ts#getIngressStatus",
@@ -595,13 +596,10 @@
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineUpgrade",
     "apps/core/src/harness/sandbox/machine-executor.ts#machineServingMcp",
-    "apps/core/src/harness/sandbox/machine-executor.ts#recheckMachine",
     "apps/core/src/harness/sandbox/machine-executor.ts#refreshCredential",
     "apps/core/src/harness/sandbox/machine-executor.ts#registryKey",
     "apps/core/src/harness/sandbox/machine-executor.ts#rejectPending",
     "apps/core/src/harness/sandbox/machine-executor.ts#resolveMachineKey",
-    "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
-    "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats/arg0",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendReady",
     "apps/core/src/harness/sandbox/machine-executor.ts#signedBy",
@@ -1982,14 +1980,14 @@
       "branch arms"
     ],
     ["access", "2285", "145", "2140", "58.8%", "1240", "19", "937/1610"],
-    ["agent", "4740", "272", "4468", "43.9%", "1841", "119", "1448/3321"],
-    ["channels", "3823", "2", "3821", "67.5%", "2402", "176", "1923/3214"],
+    ["agent", "4751", "272", "4479", "43.8%", "1842", "119", "1450/3331"],
+    ["channels", "3829", "2", "3827", "67.4%", "2404", "176", "1929/3225"],
     ["config", "631", "0", "631", "85.6%", "484", "56", "374/523"],
     ["hosted", "2362", "320", "2042", "44.4%", "760", "147", "595/1382"],
-    ["runs", "1928", "8", "1920", "32.2%", "593", "26", "421/1386"],
-    ["sandbox", "5330", "0", "5330", "55.4%", "2820", "133", "2164/4151"],
+    ["runs", "1950", "8", "1942", "32.2%", "600", "26", "426/1414"],
+    ["sandbox", "5332", "0", "5332", "54.8%", "2788", "133", "2146/4155"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "21191", "747", "20444", "53.3%", "10195", "702", "7880/15619"]
+    ["all", "21232", "747", "20485", "53.1%", "10173", "702", "7875/15672"]
   ],
   "largestUnverified": [
     {
@@ -2002,7 +2000,7 @@
     },
     {
       "source": "packages/convex/agent/crons.ts#<unlisted>",
-      "count": 148
+      "count": 150
     },
     {
       "source": "apps/core/src/shared/slack-channel.ts#toSlackStream",
@@ -2149,6 +2147,10 @@
       "count": 33
     },
     {
+      "source": "apps/core/src/harness/session.ts#Session.createTurnContext",
+      "count": 32
+    },
+    {
       "source": "apps/core/src/harness/integrations.ts#receiveChannelWebhook",
       "count": 32
     },
@@ -2189,10 +2191,6 @@
       "count": 30
     },
     {
-      "source": "apps/core/src/harness/session.ts#Session.createTurnContext",
-      "count": 30
-    },
-    {
       "source": "apps/lambda/handler.mjs#<unlisted>",
       "count": 30
     },
@@ -2210,6 +2208,10 @@
     },
     {
       "source": "apps/cloudflare-worker/src/vfs-state.ts#packState",
+      "count": 29
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
       "count": 29
     },
     {
@@ -2393,6 +2395,10 @@
       "count": 23
     },
     {
+      "source": "apps/core/src/harness/session.ts#Session.constructor",
+      "count": 22
+    },
+    {
       "source": "apps/core/src/harness/mcp-tasks.ts#continueRun",
       "count": 22
     },
@@ -2405,16 +2411,16 @@
       "count": 22
     },
     {
+      "source": "apps/core/src/harness/handler.ts#createCronDirectEvent",
+      "count": 22
+    },
+    {
       "source": "apps/core/src/harness/ingress-recovery.ts#sweepQueuedIngress",
       "count": 22
     },
     {
       "source": "apps/core/src/harness/tools/write.tool.ts#writeTool",
       "count": 22
-    },
-    {
-      "source": "apps/core/src/harness/session.ts#Session.constructor",
-      "count": 21
     },
     {
       "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.resumeChild",
@@ -2657,6 +2663,10 @@
       "count": 16
     },
     {
+      "source": "apps/core/src/harness/session.ts#Session.loadConversationEntries",
+      "count": 16
+    },
+    {
       "source": "apps/core/src/harness/session.ts#Session.readMemoryIndex",
       "count": 16
     },
@@ -2690,10 +2700,6 @@
     },
     {
       "source": "apps/core/src/harness/handler.ts#resumeConversation",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/handler.ts#createCronDirectEvent",
       "count": 16
     },
     {
@@ -2734,10 +2740,6 @@
     },
     {
       "source": "apps/core/src/harness/policy.ts#allowedWorkspaces",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/session.ts#Session.loadConversationEntries",
       "count": 15
     },
     {
@@ -2786,10 +2788,6 @@
     },
     {
       "source": "apps/core/src/harness/mcp-tasks.ts#waitForRun",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/shared/convex/usage.ts#writeUsageItems",
       "count": 15
     }
   ]
