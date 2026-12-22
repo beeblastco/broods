@@ -2925,6 +2925,47 @@ describe("createSandboxExecutor", () => {
     },
   );
 
+  it("keeps a reserved MicroVM whose mount may still save its writes, and runs nothing", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const answer = microvmFetchMock.getMockImplementation()!;
+    let sent = 0;
+    microvmFetchMock.mockImplementation(async (url, init) => {
+      if (!init?.body?.includes("echo ok")) return await answer(url, init);
+      sent += 1;
+
+      return Response.json(
+        {
+          ok: false,
+          timed_out: false,
+          duration_ms: 0,
+          stdout: "",
+          stderr: "the mount does not answer",
+          error: "workspace_unavailable",
+        },
+        { status: 409 },
+      );
+    });
+    try {
+      await expect(
+        createSandboxExecutor({ provider: "lambda", persistent: true }).run({
+          code: "echo ok",
+          namespace: microvmNamespace(),
+          workspaceRoot: "/mnt/workspaces",
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        }),
+      ).rejects.toThrow("nothing was run: the mount does not answer");
+    } finally {
+      microvmFetchMock.mockImplementation(answer);
+    }
+
+    expect(sent).toBe(1);
+    const types = microvmSendMock.mock.calls.map(([command]) => command._type);
+    expect(types).not.toContain("TerminateMicrovm");
+  });
+
   it("carries what the guest says was lost, and acknowledges it once a reader got it", async () => {
     microvmExecPayload = {
       ...microvmExecPayload,
