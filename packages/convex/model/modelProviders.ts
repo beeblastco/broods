@@ -123,7 +123,7 @@ export const MODEL_PROVIDERS: Record<
   openai: { label: "OpenAI", modelPlaceholder: "gpt-4.1-mini" },
   openrouter: {
     label: "OpenRouter",
-    modelPlaceholder: "anthropic/claude-sonnet-5.6",
+    modelPlaceholder: "anthropic/claude-sonnet-5",
   },
   perplexity: { label: "Perplexity", modelPlaceholder: "low" },
   togetherai: {
