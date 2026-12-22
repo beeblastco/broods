@@ -1318,7 +1318,7 @@ async function reach(
   slow = false,
 ): Promise<Response> {
   const seconds = slow ? SLOW_SECONDS : ANSWER_SECONDS;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer!: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_resolve, reject): void => {
     timer = setTimeout(
       (): void =>
