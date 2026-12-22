@@ -3,7 +3,7 @@ import {
   fakeByeolServer,
   type FakeByeolServer,
 } from "../../../apps/core/tests/helpers/fake-byeol";
-import { ByeolDisk, orphanWorkspaceDisks } from "../model/byeol";
+import { ByeolDisk, byeolDiskId, orphanWorkspaceDisks } from "../model/byeol";
 
 const SERVER = { url: "http://byeol.test", bearer: "admin-secret" };
 
@@ -138,6 +138,84 @@ test("a base and an isolated own-bucket disk first made at once still leave the 
   ]);
 
   expect(hidden()).toEqual([FOLDER]);
+});
+
+const AGENT = `agent/fs-${"d".repeat(40)}/`;
+const USER = `users/fs-${"e".repeat(40)}/`;
+
+async function attachFolder(folder: string): Promise<ByeolDisk> {
+  const disk = new ByeolDisk(
+    SERVER,
+    await byeolDiskId(isolatedNamespace(folder)),
+  );
+  await disk.attachPlain(STORE, true, folder);
+
+  return disk;
+}
+
+const isolatedNamespace = (folder: string): string =>
+  `${BASE}/${folder.slice(0, -1)}`;
+
+test.each(["agent first", "user first"])(
+  "a user's own-bucket folder inside an agent's leaves the agent's disk too, and a purge gives it back to both: %s",
+  async (order) => {
+    await new ByeolDisk(SERVER, BASE).attachPlain(STORE);
+    const nested = `${AGENT}${USER}`;
+    if (order === "agent first") await attachFolder(AGENT);
+    const user = await attachFolder(nested);
+    const agent = await attachFolder(AGENT);
+    const agentHides = (): string[] | undefined =>
+      byeol.settings.get(agent.id)?.exclude;
+
+    expect(agentHides()).toEqual([USER]);
+    expect([...hidden()!].sort()).toEqual([AGENT, nested].sort());
+    expect(byeol.settings.get(user.id)?.exclude).toEqual([]);
+
+    await user.destroy({ purge: true });
+    expect(agentHides()).toEqual([]);
+    expect(hidden()).toEqual([AGENT]);
+  },
+);
+
+test("an agent's and its user's own-bucket disks first made at once still leave the folder to one", async () => {
+  let release = (): void => {};
+  const bothLooked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let creates = 0;
+  byeol.before = async (method, path): Promise<undefined> => {
+    if (method !== "PUT" || path.endsWith("/credentials")) return undefined;
+    if (++creates === 2) release();
+    await bothLooked;
+
+    return undefined;
+  };
+
+  const [agent] = await Promise.all([
+    attachFolder(AGENT),
+    attachFolder(`${AGENT}${USER}`),
+  ]);
+
+  expect(byeol.settings.get(agent.id)?.exclude).toEqual([USER]);
+});
+
+test("managed disks of one workspace share no prefix, so none is hidden from another", async () => {
+  for (const namespace of [
+    BASE,
+    isolatedNamespace(AGENT),
+    isolatedNamespace(`${AGENT}${USER}`),
+  ])
+    await new ByeolDisk(
+      SERVER,
+      await byeolDiskId(namespace),
+      undefined,
+      namespace,
+    ).write("own.txt", namespace);
+
+  expect(byeol.disks.size).toBe(4);
+  for (const [id, files] of byeol.disks)
+    if (id !== "fs-a") expect([...files.keys()]).toEqual(["own.txt"]);
+  expect(byeol.requests.some((call) => call.endsWith("/exclude"))).toBe(false);
 });
 
 function disk(): ByeolDisk {

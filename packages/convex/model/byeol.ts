@@ -317,13 +317,13 @@ export class ByeolDisk {
   // A failed revoke costs only that wait: the delete below still says if a mount holds the disk.
   /**
    * Moves the disk to Byeol's trash, undoable for 7 days; `purge` deletes it now. Only a purge
-   * gives an isolated own-bucket folder back to its base disk: it ends after the bucket has every
-   * change, while a disk in the trash may come back or still have deletes under way.
+   * gives an isolated own-bucket folder back to the disks around it: it ends after the bucket has
+   * every change, while a disk in the trash may come back or still have deletes under way.
    */
   async destroy(options: { purge?: boolean } = {}): Promise<void> {
     await this.revoke(Math.floor(Date.now() / 1000) + 1).catch((): void => {});
     const base = workspaceDiskBase(this.id);
-    // Without its status the base keeps hiding a folder nothing writes any more.
+    // Without its status those disks keep hiding a folder nothing writes any more.
     const status =
       options.purge && base && base !== this.id
         ? await this.#status().catch((): null => null)
@@ -337,9 +337,8 @@ export class ByeolDisk {
       if (response.status === 404) return;
       if (response.ok && status?.plain && status.label && base) {
         await response.body?.cancel();
-        await new ByeolDisk(this.#server, base).exclude({
-          remove: [status.label],
-        });
+        for (const [id, folder] of await disksAround(base, status.label))
+          await new ByeolDisk(this.#server, id).exclude({ remove: [folder] });
 
         return;
       }
@@ -622,7 +621,7 @@ export class ByeolDisk {
   /**
    * Hands a plain disk fresh keys, naming the store they are for so Byeol refuses keys for
    * another one. A missing disk is made only when `create`; otherwise this answers false.
-   * An isolated disk is made with its folder as `label`, and the base disk stops showing it.
+   * An isolated disk is made with its folder as `label`, and the disks around it stop showing it.
    */
   async attachPlain(
     store: ByeolPlainStore,
@@ -630,13 +629,20 @@ export class ByeolDisk {
     label?: string,
   ): Promise<boolean> {
     const base = workspaceDiskBase(this.id);
-    const hideFromBase = async (): Promise<void> => {
-      if (base && base !== this.id && label)
-        await new ByeolDisk(this.#server, base).#hide([label]);
+    const hideFromAround = async (): Promise<void> => {
+      if (base && label)
+        for (const [id, folder] of await disksAround(base, label))
+          await new ByeolDisk(this.#server, id).#hide([folder]);
     };
+    const inside = async (): Promise<string[]> =>
+      base
+        ? (await isolatedFolders(this.#server, base))
+            .filter((it) => it !== label && it.startsWith(label ?? ""))
+            .map((it): string => it.slice(label?.length ?? 0))
+        : [];
     // Before the folder's own disk is made, and on every attach, so a failure in between never
-    // leaves the base disk showing it.
-    await hideFromBase();
+    // leaves a disk around it showing it.
+    await hideFromAround();
     const location = plainLocation(store);
     const credentials = store.credentials;
     // A public bucket has no keys to refresh; a PUT on the disk there would reset its exclude.
@@ -657,9 +663,8 @@ export class ByeolDisk {
     }
     await refreshed.body?.cancel();
     if (!create) return false;
-    // A base disk made after its isolated disks starts out without their folders.
-    const exclude =
-      base === this.id ? await isolatedFolders(this.#server, base) : [];
+    // A disk made after the isolated disks inside its folder starts out without their folders.
+    const exclude = await inside();
     await settled(
       await this.#send("PUT", `?mode=${DISK_ROOT_MODE}`, {
         body: JSON.stringify({
@@ -676,10 +681,9 @@ export class ByeolDisk {
       }),
       "create plain disk",
     );
-    // The two may be made at once, each before it saw the other: the one that ends last does.
-    if (base === this.id)
-      await this.#hide(await isolatedFolders(this.#server, base));
-    else await hideFromBase();
+    // Two may be made at once, each before it saw the other: the one that ends last does.
+    await this.#hide(await inside());
+    await hideFromAround();
 
     return true;
   }
@@ -1180,6 +1184,23 @@ export function workspaceDiskIds(
   return diskIds.filter(
     (id) => id === baseNamespace || id.startsWith(`${baseNamespace}-`),
   );
+}
+
+// The disks whose folder holds the isolated folder `label`, each with that folder's path there:
+// the workspace's own, and for a user's folder inside an agent's the agent's.
+async function disksAround(
+  base: string,
+  label: string,
+): Promise<[id: string, folder: string][]> {
+  const parts = label.split("/");
+  const around: [string, string][] = [[base, label]];
+  for (let depth = 2; depth < parts.length - 1; depth += 2)
+    around.push([
+      await byeolDiskId(`${base}/${parts.slice(0, depth).join("/")}`),
+      parts.slice(depth).join("/"),
+    ]);
+
+  return around;
 }
 
 function diskSummary(status: ByeolDiskStatus): ByeolDiskSummary {
