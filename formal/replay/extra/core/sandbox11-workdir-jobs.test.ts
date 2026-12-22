@@ -108,8 +108,8 @@ function config(
 
 function stored(id: string | undefined): void {
   spies.push(
-    spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(
-      id as string,
+    spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+      id ? { externalId: id, claimedAt: 0, expiresAt: 0 } : null,
     ),
   );
 }
@@ -218,8 +218,11 @@ describe("workdir acquire race", () => {
     });
 
   test("connects to the winner, and logs when dropping its own sandbox fails", async (): Promise<void> => {
-    claim.mockResolvedValue(false);
-    stored("sbx_winner");
+    claim.mockImplementation(async (): Promise<boolean> => {
+      stored("sbx_winner");
+
+      return false;
+    });
     deleteStatus = 500;
 
     const handle = await launch(new WorkdirSandboxExecutor(config()));

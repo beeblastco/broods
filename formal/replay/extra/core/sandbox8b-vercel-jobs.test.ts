@@ -94,8 +94,8 @@ function jobRequest(): { jobId: string; reservationKey: string } {
 
 function useStoredName(name: string | undefined): void {
   spies.push(
-    spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(
-      name as string,
+    spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+      name ? { externalId: name, claimedAt: 0, expiresAt: 0 } : null,
     ),
   );
 }

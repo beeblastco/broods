@@ -10,7 +10,10 @@ import {
 } from "bun:test";
 
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
-import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
+import type {
+  SandboxExecutorConfig,
+  SandboxReservationRecord,
+} from "../../../../apps/core/src/harness/sandbox/types.ts";
 import { VercelSandboxExecutor } from "../../../../apps/core/src/harness/sandbox/vercel-executor.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
 
@@ -101,10 +104,12 @@ function config(lifecycle?: {
   } as SandboxExecutorConfig;
 }
 
-function stored(...names: Array<string | undefined>): void {
-  const spy = spyOn(instanceStore, "getSandboxExternalId");
-  for (const name of names) spy.mockResolvedValueOnce(name as string);
-  spy.mockResolvedValue(undefined as unknown as string);
+function stored(...ids: Array<string | undefined>): void {
+  const spy = spyOn(instanceStore, "getSandboxReservationRecord");
+  const row = (id: string | undefined): SandboxReservationRecord | null =>
+    id ? { externalId: id, claimedAt: 0, expiresAt: 0 } : null;
+  for (const id of ids) spy.mockResolvedValueOnce(row(id));
+  spy.mockResolvedValue(null);
   spies.push(spy);
 }
 
@@ -254,6 +259,7 @@ describe("vercel release", () => {
   });
 
   test("still drops the row when the sandbox is already gone", async (): Promise<void> => {
+    stored();
     getter = async (): Promise<FakeSandbox> => {
       throw gone();
     };
@@ -265,6 +271,7 @@ describe("vercel release", () => {
   });
 
   test("rethrows a release failure that is not a gone sandbox", async (): Promise<void> => {
+    stored();
     getter = async (): Promise<FakeSandbox> => {
       throw new Error("boom");
     };

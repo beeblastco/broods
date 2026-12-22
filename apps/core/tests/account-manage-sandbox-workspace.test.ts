@@ -100,8 +100,13 @@ const getSandboxReservationRecordMock = mock(
   async (
     _provider: string,
     _key: string,
-  ): Promise<{ externalId: string; claimedAt: number } | null> => ({
+  ): Promise<{
+    externalId: string;
+    mountRoot: string;
+    claimedAt: number;
+  } | null> => ({
     externalId: "sbx_handler",
+    mountRoot: "/mnt/workspaces",
     claimedAt: Date.now(),
   }),
 );

@@ -10,7 +10,10 @@ import {
 
 import type { DaytonaSandboxExecutor as Executor } from "../../../../apps/core/src/harness/sandbox/daytona-executor.ts";
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
-import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
+import type {
+  SandboxExecutorConfig,
+  SandboxReservationRecord,
+} from "../../../../apps/core/src/harness/sandbox/types.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
 import {
   sessionStdout,
@@ -176,9 +179,11 @@ async function launch(
 }
 
 function stored(...ids: Array<string | undefined>): void {
-  const spy = spyOn(instanceStore, "getSandboxExternalId");
-  for (const id of ids) spy.mockResolvedValueOnce(id as string);
-  spy.mockResolvedValue(undefined as unknown as string);
+  const spy = spyOn(instanceStore, "getSandboxReservationRecord");
+  const row = (id: string | undefined): SandboxReservationRecord | null =>
+    id ? { externalId: id, claimedAt: 0, expiresAt: 0 } : null;
+  for (const id of ids) spy.mockResolvedValueOnce(row(id));
+  spy.mockResolvedValue(null);
   spies.push(spy);
 }
 
@@ -578,6 +583,7 @@ describe("daytona release", () => {
   });
 
   test("still drops the row when the sandbox is already gone", async (): Promise<void> => {
+    stored();
     getImpl = async (): Promise<FakeDaytona> => {
       throw gone();
     };
@@ -588,6 +594,7 @@ describe("daytona release", () => {
   });
 
   test("rethrows a release failure that is not a gone sandbox", async (): Promise<void> => {
+    stored();
     getImpl = async (): Promise<FakeDaytona> => {
       throw new Error("boom");
     };

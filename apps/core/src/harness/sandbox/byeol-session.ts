@@ -49,7 +49,7 @@ export interface SandboxSessions {
   /** It was made for a workspace: without byeol the answer is an error, not "nothing to end". */
   holdsWorkspace?: boolean;
   /** Ends every mount in place of a command: a MicroVM runs one at a time. */
-  end?: () => Promise<ShellResult>;
+  end?: SandboxShell;
 }
 
 export interface ShellResult {
@@ -174,10 +174,10 @@ export async function mountWorkspace(
   const mount = `${sub} ${path}`;
   const up = (): Promise<{ exitCode: number; mounts: SessionAnswer[] }> =>
     session(
-      shell(
-        `exec byeol session up --json --server ${shellQuote(server)}${tls ? " --tls" : ""}${ackFlag(mount)} ${path}`,
-        { BYEOL_TOKEN: token },
-      ),
+      shell,
+      `exec byeol session up --json --server ${shellQuote(server)}${tls ? " --tls" : ""}${ackFlag(mount)} ${path}`,
+      1,
+      { BYEOL_TOKEN: token },
     );
   let answer = await up();
   const needsRoot = answer.mounts[0]?.needs_root ?? [];
@@ -216,7 +216,7 @@ export async function endSessions(
       sessions,
       `down --stop-users ${STOP_USERS_SECONDS}`,
     );
-  const { exitCode, mounts } = await session(sessions.end(), MOUNTS_MAX);
+  const { exitCode, mounts } = await session(sessions.end, "", MOUNTS_MAX);
 
   return { exitCode: exitCode, output: sessionText(mounts) };
 }
@@ -303,16 +303,21 @@ function gateOf(sandboxId: string): Gate {
 }
 
 async function session(
-  running: Promise<ShellResult>,
-  mounts = 1,
+  shell: SandboxShell,
+  script: string,
+  mountCount: number,
+  env?: Record<string, string>,
 ): Promise<{ exitCode: number; mounts: SessionAnswer[] }> {
-  const seconds = SESSION_WAIT_SECONDS * mounts + ANSWER_SLACK_SECONDS;
+  const seconds = SESSION_WAIT_SECONDS * mountCount + ANSWER_SLACK_SECONDS;
   const late = new Promise<ShellResult>((resolve): void => {
     const stderr = `no answer within ${seconds} s`;
     const answer = (): void => resolve({ stdout: "", stderr: stderr });
     setTimeout(answer, seconds * 1000).unref();
   });
-  const { exitCode, stdout, stderr } = await Promise.race([running, late]);
+  const { exitCode, stdout, stderr } = await Promise.race([
+    shell(script, env),
+    late,
+  ]);
   // A login shell may print around it.
   const json = stdout.split("\n").findLast((line) => line.startsWith('{"'));
   if (typeof exitCode === "number" && json) {
@@ -339,9 +344,8 @@ async function sessionEnd(
   command: string,
 ): Promise<SessionEnd> {
   const { exitCode, mounts } = await session(
-    shell(
-      `${holdsWorkspace ? "" : NOTHING_WITHOUT_BYEOL}exec byeol session ${command} --json --all ${shellQuote(root)}`,
-    ),
+    shell,
+    `${holdsWorkspace ? "" : NOTHING_WITHOUT_BYEOL}exec byeol session ${command} --json --all ${shellQuote(root)}`,
     MOUNTS_MAX,
   );
 
