@@ -13,6 +13,7 @@ import { shellQuote } from "../../../apps/core/src/harness/sandbox/utils.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
 import { signUserToken } from "../../../packages/broods/src/user-token.ts";
+import { ByeolDisk } from "../../../packages/convex/model/byeol.ts";
 import { WORKSPACE_SANDBOX_HINT } from "../../../packages/convex/model/sandboxProviders.ts";
 import { USER_TOKEN_HEADER } from "../../../packages/convex/model/userToken.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
@@ -163,6 +164,7 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
   const known = await admin.disks();
   const scratch = mkdtempSync(join(tmpdir(), "broods-share-"));
   const mounts: string[] = [];
+  let userDisk = "";
   const path = process.env.PATH;
   // The daemon runs in this process, so its shell finds `byeol` where the stack's binary is.
   process.env.PATH = `${dirname(byeol.bin)}:${path}`;
@@ -199,7 +201,7 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     const back = await context.measure("read through the machine", () =>
       files(),
     );
-    const userDisk =
+    userDisk =
       (await admin.disks()).find(
         (id) => !known.includes(id) && id.startsWith(`${disk}-`),
       ) ?? "";
@@ -330,6 +332,31 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     "no workspace mount is left behind",
     left.length === 0,
     left.join("\n"),
+  );
+  await sandboxDeleteRevokesMounts(
+    context,
+    userDisk,
+    deployed.ids.sandboxes[name] ?? "",
+  );
+}
+
+// No daemon is connected any more, so core holds nothing of the session: the record's delete alone
+// must end it, and the disconnect before it must not have.
+async function sandboxDeleteRevokesMounts(
+  context: VerifyContext,
+  disk: string,
+  sandboxId: string,
+): Promise<void> {
+  const server = { url: context.byeol.url, bearer: context.byeol.adminSecret };
+  const revoked = async (): Promise<number> =>
+    (await new ByeolDisk(server, disk).revocation())?.subs?.length ?? 0;
+  const afterDisconnect = await revoked();
+  await context.account.deleteSandbox(sandboxId);
+  const revokedMs = await seenIn(async () => (await revoked()) === 1);
+  assertStep(
+    `a computer that went away keeps its mount token, and deleting its sandbox revokes it (in ${revokedMs} ms)`,
+    afterDisconnect === 0 && revokedMs >= 0,
+    JSON.stringify({ afterDisconnect: afterDisconnect, disk: disk }),
   );
 }
 
@@ -647,7 +674,7 @@ async function uploadsShowOnMount(
   );
   assertStep(
     `an API rename and delete show on the live mount (${renameMs} ms, ${deleteMs} ms)`,
-    renamed === 1 && renameMs >= 0 && deleted === 1 && deleteMs >= 0,
+    renamed === 1 && renameMs >= 0 && deleted === 2 && deleteMs >= 0,
     JSON.stringify({ renamed: renamed, deleted: deleted }),
   );
 }

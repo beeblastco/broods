@@ -154,11 +154,11 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       await workspaceNamespace(accountId, workspaceId),
       mountPath,
     );
-    const owner = spawnSync(
-      "stat",
-      ["-c", "%a %u %g", join(mountPath, "owned.txt")],
-      { encoding: "utf8" },
-    ).stdout.trim();
+    const stat = (path: string): string =>
+      spawnSync("stat", ["-c", "%a %u %g", join(mountPath, path)], {
+        encoding: "utf8",
+      }).stdout.trim();
+    const owner = stat("owned.txt");
     const upload = await account.createWorkspaceUploadLink(
       workspaceId,
       "uploaded/by-link.txt",
@@ -179,6 +179,31 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
         put.status === 204 &&
         seenMs >= 0,
       JSON.stringify({ mount: mount.detail, owner: owner, put: put.status }),
+    );
+    await account.writeWorkspaceFile(workspaceId, "owned.txt", "mine again");
+    await account.writeWorkspaceFile(workspaceId, "plain.txt", "new");
+    const writtenMs = await seenIn(
+      async () => readText(join(mountPath, "plain.txt")) === "new",
+    );
+    const modes = ["plain.txt", "uploaded/by-link.txt", "owned.txt"].map(
+      (path) => stat(path).split(" ")[0],
+    );
+    assertStep(
+      "a file made by the raw API or a link is writable by every sandbox user, and a rewrite keeps the mode a file has",
+      writtenMs >= 0 && modes.join() === "666,666,640",
+      modes.join(),
+    );
+    const invented = `agent/fs-${"0".repeat(40)}/x.txt`;
+    const refused = await account
+      .writeWorkspaceFile(workspaceId, invented, "lost")
+      .then(
+        (): string => "written",
+        (error: unknown): string => String(error),
+      );
+    assertStep(
+      "a write into an isolated folder nobody has yet is refused, not put in the shared files",
+      refused.includes("does not exist yet"),
+      refused,
     );
   } finally {
     unmountWorkspace(mountPath);

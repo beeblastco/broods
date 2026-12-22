@@ -40,6 +40,11 @@ export async function workspaceTurnCheckpoints(
 
     return response?.ok ? await response.text() : null;
   };
+  // Only a workspace the run can write is checkpointed, which a sandbox makes it.
+  const { sandboxId } = await account.createSandbox({
+    name: key,
+    config: { provider: "worker", permissionMode: "bypass" },
+  });
   const { agentId } = await account.createAgent({
     name: key,
     config: {
@@ -47,7 +52,9 @@ export async function workspaceTurnCheckpoints(
       agent: {
         system: `When asked, call workspace_checkpoint with name ${TOOL_CHECKPOINT}, then reply OK.`,
       },
-      workspaces: [{ name: "notes", workspaceId: workspaceId, sandbox: null }],
+      workspaces: [
+        { name: "notes", workspaceId: workspaceId, sandbox: sandboxId },
+      ],
     },
   });
   const run = (index: number, text: string): Promise<AsyncStatus> =>
