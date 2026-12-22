@@ -17,6 +17,7 @@ import { authKit } from "../auth";
 import { actorsOf, actorValidator } from "../model/actor";
 import { accountIdForProject } from "../model/auditEvents";
 import {
+  assertCronContext,
   isOneTimeSchedule,
   normalizeCreateCronInput,
   normalizeUpdateCronInput,
@@ -106,6 +107,7 @@ export const create = internalMutation({
   returns: cronResponseValidator,
   handler: async (ctx, args): Promise<CronResponse> => {
     const normalized = normalizeCreateCronInput(args.input);
+    assertCronContext(normalized);
     const agent = await getOwnedAgent(ctx, args.accountId, normalized.agentId);
 
     const now = Date.now();
@@ -116,6 +118,7 @@ export const create = internalMutation({
       agentId: agent._id,
       events: normalized.events,
       conversationKey: normalized.conversationKey,
+      context: normalized.context,
       model: normalized.model,
       tools: normalized.tools,
       scheduleExpression: normalized.scheduleExpression,
@@ -623,6 +626,7 @@ export const update = internalMutation({
       ...defined,
       updatedAt: Date.now(),
     };
+    assertCronContext(updated);
 
     // Re-register only on a changed value: a `broods dev` sync resending the same ones
     // must keep a rate(...) job's phase.

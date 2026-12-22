@@ -436,10 +436,22 @@ def markSensitive (call : Json) : Prog Json := do
 def strictestSensitive (call : Json) : Prog Json :=
   pure (strictest (Twin.callArg call 0) (Twin.callArg call 1))
 
+/-- `Session.withInheritedEntries`: a first row that names a conversation puts its rows first. -/
+def withInheritedEntries (call : Json) : Prog Json := do
+  let entries := Twin.callArg call 0
+  let first := (items entries).headD undef
+  let source := field (field first "event") "historyFrom"
+  if !truthy source then return entries
+  Prog.setChanged "self.historyFrom" (thisField call "historyFrom") source
+  let inherited ← Prog.effect "this.loadConversationEntries"
+    [Json.mkObj [("conversationKey", source), ("beforeCreatedAt", field first "createdAt")]]
+  return arr (items inherited ++ items entries)
+
 /-- `Session.compactConversation` -/
 def compactConversation (call : Json) : Prog Json := do
   let _ ← Prog.effect "this.flushPendingStoredEvents"
-  let entries ← Prog.effect "this.loadConversationEntries"
+  let own ← Prog.effect "this.loadConversationEntries"
+  let entries ← Prog.effect "this.withInheritedEntries" [own]
   let summary ← Prog.effect "this.summarizeEntries" [entries, Twin.callArg call 0]
   if !truthy summary then return Json.null
   let _ ← Prog.effect "this.persistModelMessages" [arr [field summary "message"]]
@@ -830,6 +842,7 @@ def twins : List Spec.Twin :=
   , Twin.traced (stored "Session.noteSensitiveEntries") noteSensitiveEntries
   , Twin.traced (stored "Session.markSensitive") markSensitive
   , Twin.traced "apps/core/src/harness/trace-content.ts#strictestSensitive" strictestSensitive
+  , Twin.traced (stored "Session.withInheritedEntries") withInheritedEntries
   , Twin.traced (stored "Session.compactConversation") compactConversation
   , Twin.traced (stored "Session.stepBoundary") stepBoundary
   , Twin.traced (stored "ingestChannelAttachments") ingestChannelAttachments

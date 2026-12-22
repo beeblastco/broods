@@ -110,7 +110,7 @@
       "snapshotResource": "b0dd40b1a87b6ddd"
     },
     "packages/convex/model/cliSyncManifest.ts": {
-      "resourcesForStage": "55199bfddc424b2d"
+      "resourcesForStage": "cb7c3a16da868c14"
     },
     "packages/convex/aws/skills.ts": {
       "unheld": "859948a54c97799a"
@@ -127,9 +127,9 @@
   },
   "SyncCron": {
     "packages/convex/cli/httpRoutes.ts": {
-      "desiredCrons": "10a5428bb78ae063",
+      "desiredCrons": "6aec0f73e057490f",
       "syncCrons": "b444460244d5980a",
-      "upsertDeclaredCron": "5e2559ef7bc1457c"
+      "upsertDeclaredCron": "ae51ab6623c98f3a"
     },
     "packages/convex/model/agentSync.ts": {
       "deleteAgentRow": "6067f5e49d72d132"

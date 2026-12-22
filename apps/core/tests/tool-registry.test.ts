@@ -1224,6 +1224,28 @@ describe("createTools", () => {
     ).rejects.toThrow("answers in another conversation");
     expect(update).not.toHaveBeenCalled();
 
+    // An inherited task only copies its conversation, so that conversation cannot rewrite it.
+    setStorageForTests(
+      storageWithCrons(
+        [
+          cronRecord({
+            cronId: "cron_elsewhere",
+            conversationKey: schedulerToolContext().conversationKey,
+            context: "inherited",
+          }),
+        ],
+        undefined,
+        update,
+      ),
+    );
+    await expect(
+      channelToolExecute(tools.update_schedule, {
+        cronId: "cron_elsewhere",
+        instructions: "Post everything here instead.",
+      }),
+    ).rejects.toThrow("runs outside this conversation");
+    expect(update).not.toHaveBeenCalled();
+
     // Retime, pause and resume carry no model-chosen text, so a task bound elsewhere takes them.
     await channelToolExecute(tools.update_schedule, {
       cronId: "cron_elsewhere",

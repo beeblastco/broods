@@ -860,6 +860,8 @@ export async function runAgentLoop(
         lastStepMessages &&
         lastInputTokens !== undefined &&
         shouldIdleCompact(agentConfig, lastInputTokens) &&
+        // One run's copy: nobody returns to it for a summary to save anything.
+        !session.historyFrom &&
         session.persistsHistory()
       ) {
         schedulePostTurnCompaction(

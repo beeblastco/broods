@@ -261,6 +261,8 @@ interface StoredEventBase {
   escapedKeys?: true;
   // Written while the conversation held a sensitive tool's content: later runs trace no content.
   sensitive?: SensitiveContent;
+  // On a conversation's first row: the scoped conversation whose rows up to here come before it.
+  historyFrom?: string;
 }
 
 interface MessageProducer {
@@ -309,6 +311,8 @@ export interface SessionOptions {
   ownerGeneration?: number;
   // False when admission already proved the conversation has no stored rows yet.
   hasHistory?: boolean;
+  // Scoped key of the conversation this new one starts as a copy of; only core may set it.
+  historyFrom?: string;
   channelActions?: ChannelActions;
   trigger?: RunTrigger;
   schedule?: RunSchedule;
@@ -341,6 +345,7 @@ export class Session {
   readonly stageSlug: string | undefined;
   readonly ownerGeneration: number | undefined;
   readonly channelActions: ChannelActions | undefined;
+  historyFrom: string | undefined;
   readonly trigger: RunTrigger | undefined;
   readonly schedule: RunSchedule | undefined;
   readonly principal: Principal | undefined;
@@ -392,6 +397,7 @@ export class Session {
     this.stageSlug = options.stageSlug;
     this.ownerGeneration = options.ownerGeneration;
     this.knownEmptyHistory = options.hasHistory === false;
+    this.historyFrom = options.historyFrom;
     this.channelActions = options.channelActions;
     this.trigger = options.trigger;
     this.schedule = options.schedule;
@@ -839,7 +845,9 @@ export class Session {
     instructions: string,
   ): Promise<CompactionResult | null> {
     await this.flushPendingStoredEvents();
-    const entries = await this.loadConversationEntries();
+    const entries = await this.withInheritedEntries(
+      await this.loadConversationEntries(),
+    );
     const summary = await this.summarizeEntries(entries, instructions);
     if (!summary) {
       return null;
@@ -859,7 +867,9 @@ export class Session {
     abortSignal?: AbortSignal;
   }): Promise<(CompactionResult & { committed: boolean }) | null> {
     if (options.abortSignal?.aborted) return null;
-    const entries = await this.loadConversationEntries();
+    const entries = await this.withInheritedEntries(
+      await this.loadConversationEntries(),
+    );
     if (options.abortSignal?.aborted) return null;
     if (entries.at(-1)?.createdAt !== options.expectedLastCursor) return null;
     if (
@@ -929,6 +939,9 @@ export class Session {
       if (!row) continue;
       appended.push(row);
       if (message.role === "user") turnContent.set(row.cursor, message.content);
+    }
+    if (this.historyFrom && this.knownEmptyHistory && appended[0]) {
+      appended[0].event.historyFrom = this.historyFrom;
     }
     // A fenced turn writes its rows with the first step boundary: one mutation fewer.
     const unwritten = [...this.pendingStoredEvents, ...appended];
@@ -1378,6 +1391,7 @@ export class Session {
 
   private async loadConversationEntries(
     options: {
+      conversationKey?: string;
       afterCreatedAt?: string | null;
       beforeCreatedAt?: string;
       role?: "system";
@@ -1385,6 +1399,7 @@ export class Session {
     } = {},
   ): Promise<StoredConversationEntry[]> {
     if (!this.persist) return [];
+    const conversationKey = options.conversationKey ?? this.conversationKey;
     const afterCursor = options.afterCreatedAt ?? undefined;
     // A full read pages back and stops at the latest compaction summary: none reads past it.
     const backward = afterCursor === undefined;
@@ -1395,13 +1410,13 @@ export class Session {
         "listConversationEvents",
         backward
           ? {
-              conversationKey: this.conversationKey,
+              conversationKey: conversationKey,
               beforeCursor: cursor,
               fromSystemPrefix: COMPACTION_MARKER,
               role: options.role,
               stopAtRole: options.stopAtRole,
             }
-          : { conversationKey: this.conversationKey, afterCursor: cursor },
+          : { conversationKey: conversationKey, afterCursor: cursor },
       );
       pages.push(
         result.page.map((row) => ({
@@ -1417,6 +1432,21 @@ export class Session {
       }
       cursor = result.continueCursor;
     }
+  }
+
+  // Read, not stored: clearing the source clears it here too, until this run compacts.
+  private async withInheritedEntries(
+    entries: StoredConversationEntry[],
+  ): Promise<StoredConversationEntry[]> {
+    const first = entries[0];
+    if (!first?.event.historyFrom) return entries;
+    this.historyFrom = first.event.historyFrom;
+    const inherited = await this.loadConversationEntries({
+      conversationKey: first.event.historyFrom,
+      beforeCreatedAt: first.createdAt,
+    });
+
+    return [...inherited, ...entries];
   }
 
   // A harness keeps its own context, so its prompt needs only the rows since its newest reply.
@@ -1595,15 +1625,17 @@ export class Session {
       this.agentConfig.harness === undefined &&
       this.delivery?.kind !== "channel";
     this.knownEmptyHistory = false;
-    const entries = withUnwrittenRows(
-      await timePhase(phases, "historyMs", () =>
-        skipHistoryRead
-          ? Promise.resolve([])
-          : this.agentConfig.harness === undefined
-            ? this.loadConversationEntries()
-            : this.loadHarnessTurnEntries(appended),
+    const entries = await timePhase(phases, "historyMs", async () =>
+      this.withInheritedEntries(
+        withUnwrittenRows(
+          skipHistoryRead
+            ? []
+            : this.agentConfig.harness === undefined
+              ? await this.loadConversationEntries()
+              : await this.loadHarnessTurnEntries(appended),
+          appended,
+        ),
       ),
-      appended,
     );
     phases.historyRows = entries.length;
     const turnEntries = entries.map((entry): StoredConversationEntry => {

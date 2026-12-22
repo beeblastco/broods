@@ -113,7 +113,9 @@ private def loadConversationEntries (call : Json) : Prog Json := do
   let opts := Twin.callArg call 0
   let after := field opts "afterCreatedAt"
   let backward := undef after || after == Json.null
-  loadPages (Twin.field (Twin.self call) "conversationKey") opts backward 256
+  let key := field opts "conversationKey"
+  let key := if undef key then Twin.field (Twin.self call) "conversationKey" else key
+  loadPages key opts backward 256
     (if backward then field opts "beforeCreatedAt" else after) []
 
 private def readHarnessPages (call : Json) : Nat → Json → List Json → Prog Json

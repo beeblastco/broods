@@ -4903,7 +4903,7 @@ paths:
         "200":
           description: Dispatch accepted. The timer and saved inputs remain unchanged.
         "400":
-          description: One-time job
+          description: One-time job, or a job that cannot start as saved. The body says why.
         "404":
           description: Job not found
     get:
@@ -6002,6 +6002,10 @@ components:
         conversationKey:
           type: string
           description: Optional public conversation key. Defaults to `cron:{cronId}`.
+        context:
+          type: string
+          enum: [new, inherited]
+          description: '"inherited" runs apart from `conversationKey`, which it then needs, on a copy of that conversation made for each run. Defaults to "new".'
         model:
           $ref: "#/components/schemas/RunModelOverrides"
         tools:
@@ -6079,6 +6083,10 @@ components:
         conversationKey:
           type: string
           example: cron:daily-maintenance
+        context:
+          type: string
+          enum: [new, inherited]
+          description: '"inherited" runs apart from `conversationKey`, which it then needs, on a copy of that conversation made for each run. Defaults to "new".'
         model:
           $ref: "#/components/schemas/RunModelOverrides"
         tools:
@@ -6114,6 +6122,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        context:
+          oneOf:
+            - type: string
+              enum: [new, inherited]
+            - type: "null"
+          description: '"inherited" runs apart from `conversationKey`, which it then needs, on a copy of that conversation made for each run. Defaults to "new".'
         model:
           oneOf:
             - $ref: "#/components/schemas/RunModelOverrides"

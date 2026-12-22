@@ -28,7 +28,10 @@ import {
   normalizeMcpInput,
   type McpInput,
 } from "../model/mcp";
-import { normalizeCreateCronInput } from "../model/cronRules";
+import {
+  assertCronContext,
+  normalizeCreateCronInput,
+} from "../model/cronRules";
 import { putHookBundle, storeMcpBundle } from "../model/bundles";
 import { remapKeys, stableJson, stripUndefined } from "../model/objects";
 import type { ProjectStageScope } from "../model/projectScope";
@@ -104,6 +107,7 @@ type CronResponse = {
   agentId: string;
   events: unknown[];
   conversationKey?: string;
+  context?: unknown;
   model?: unknown;
   tools?: unknown;
   scheduleExpression: string;
@@ -608,6 +612,7 @@ function desiredCrons(
         agentId: agentId,
         events: cronEvents(config, `cron:${resource.name}`),
         conversationKey: optionalStringField(config.conversationKey),
+        context: config.context,
         model: config.model,
         tools: config.tools,
         scheduleExpression: stringField(
@@ -1212,7 +1217,7 @@ async function upsertDeclaredCron(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   job: DesiredCron,
-  existingJob: Pick<Doc<"crons">, "_id" | "agentId"> | null,
+  existingJob: Pick<Doc<"crons">, "_id" | "agentId" | "context"> | null,
 ): Promise<string> {
   if (existingJob) {
     // The previous agent's timezone and conversation do not follow the job to its new agent.
@@ -1222,10 +1227,15 @@ async function upsertDeclaredCron(
       cronId: existingJob._id,
       patch: {
         ...job,
+        context: job.context ?? null,
         model: job.model ?? null,
         tools: job.tools ?? null,
         ...(moved ? { timezone: job.timezone ?? null } : {}),
-        ...(moved || job.model || job.tools
+        ...(moved ||
+        job.model ||
+        job.tools ||
+        job.context ||
+        existingJob.context
           ? { conversationKey: job.conversationKey ?? null }
           : {}),
       },
@@ -1623,7 +1633,7 @@ async function validateManifest(
   });
   const agentNames = names("agent").map((name) => resourceName(name));
   for (const job of desiredCrons(manifest, placeholderIds(agentNames))) {
-    normalizeCreateCronInput(job);
+    assertCronContext(normalizeCreateCronInput(job));
   }
 }
 
