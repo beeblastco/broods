@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 22573,
+    "statements": 22605,
     "excluded": 747,
-    "verifiable": 21826,
-    "verified": 10709,
-    "byTwin": 9882,
-    "byReplay": 827,
-    "arms": 16598,
-    "armsVerified": 7767
+    "verifiable": 21858,
+    "verified": 10712,
+    "byTwin": 9894,
+    "byReplay": 818,
+    "arms": 16642,
+    "armsVerified": 7779
   },
-  "twins": 1963,
+  "twins": 1964,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -178,6 +178,7 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
+    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -1995,14 +1996,14 @@
       "branch arms"
     ],
     ["access", "2615", "145", "2470", "50.5%", "1226", "21", "930/1864"],
-    ["agent", "4743", "272", "4471", "44.0%", "1832", "136", "1443/3335"],
-    ["channels", "3831", "2", "3829", "67.8%", "2422", "175", "1943/3221"],
+    ["agent", "4754", "272", "4482", "43.9%", "1833", "136", "1445/3345"],
+    ["channels", "3835", "2", "3833", "67.8%", "2422", "175", "1945/3228"],
     ["config", "631", "0", "631", "85.6%", "484", "56", "374/523"],
-    ["hosted", "2362", "320", "2042", "44.4%", "751", "156", "593/1382"],
-    ["runs", "1940", "8", "1932", "35.7%", "627", "62", "478/1388"],
-    ["sandbox", "6359", "0", "6359", "42.1%", "2485", "195", "1988/4853"],
+    ["hosted", "2362", "320", "2042", "44.4%", "760", "147", "595/1382"],
+    ["runs", "1955", "8", "1947", "35.4%", "627", "62", "480/1411"],
+    ["sandbox", "6361", "0", "6361", "42.2%", "2487", "195", "1992/4857"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "22573", "747", "21826", "49.1%", "9882", "827", "7767/16598"]
+    ["all", "22605", "747", "21858", "49.0%", "9894", "818", "7779/16642"]
   ],
   "largestUnverified": [
     {
@@ -2011,7 +2012,7 @@
     },
     {
       "source": "packages/convex/agent/crons.ts#<unlisted>",
-      "count": 148
+      "count": 150
     },
     {
       "source": "apps/core/src/shared/convex/storage.ts#<unlisted>",
@@ -2178,6 +2179,10 @@
       "count": 33
     },
     {
+      "source": "apps/core/src/harness/session.ts#Session.createTurnContext",
+      "count": 32
+    },
+    {
       "source": "apps/core/src/harness/integrations.ts#receiveChannelWebhook",
       "count": 32
     },
@@ -2231,10 +2236,6 @@
     },
     {
       "source": "apps/gateway/src/observability.ts#startSandboxLogPoll",
-      "count": 30
-    },
-    {
-      "source": "apps/core/src/harness/session.ts#Session.createTurnContext",
       "count": 30
     },
     {
@@ -2454,6 +2455,10 @@
       "count": 23
     },
     {
+      "source": "apps/core/src/harness/session.ts#Session.constructor",
+      "count": 22
+    },
+    {
       "source": "apps/core/src/harness/mcp-tasks.ts#continueRun",
       "count": 22
     },
@@ -2463,6 +2468,10 @@
     },
     {
       "source": "apps/core/src/harness/handler.ts#dispatchSessionMessage",
+      "count": 22
+    },
+    {
+      "source": "apps/core/src/harness/handler.ts#createCronDirectEvent",
       "count": 22
     },
     {
@@ -2476,10 +2485,6 @@
     {
       "source": "apps/core/src/harness/tools/edit.tool.ts#editOnDisk",
       "count": 22
-    },
-    {
-      "source": "apps/core/src/harness/session.ts#Session.constructor",
-      "count": 21
     },
     {
       "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.resumeChild",
@@ -2758,6 +2763,10 @@
       "count": 16
     },
     {
+      "source": "apps/core/src/harness/session.ts#Session.loadConversationEntries",
+      "count": 16
+    },
+    {
       "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.noteFromChild",
       "count": 16
     },
@@ -2790,19 +2799,11 @@
       "count": 16
     },
     {
-      "source": "apps/core/src/harness/handler.ts#createCronDirectEvent",
-      "count": 16
-    },
-    {
       "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#HarnessShellProcess.#probeStatus",
       "count": 16
     },
     {
       "source": "apps/core/src/harness/sandbox/http-executor.ts#HttpSandboxExecutor.run",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/vercel-executor.ts#VercelSandboxExecutor.runBackground",
       "count": 16
     }
   ]
