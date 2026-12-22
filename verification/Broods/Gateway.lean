@@ -59,8 +59,9 @@ def rootOrItem (root : String) (p : Path) : Bool :=
   shape [.lit "v1", .lit root] p || shape [.lit "v1", .lit root, .any] p
 
 /-- `resolveRouter` on an already stripped path: the first router in `ROUTERS`
-with a matching rule wins: health, the sockets, downloads (core), the config
-rules (the config plane), then webhooks, media and core (all core). -/
+with a matching rule wins: health, the sockets, a Worker sandbox's file calls
+and downloads (core), the config rules (the config plane), then webhooks, media
+and core (all core). -/
 def dispatch (m : Method) (p : Path) : Dest :=
   if (p == [""] || p == ["healthz"] || p == ["readyz"]) && m == .get then .health
   else match socket p with
@@ -203,6 +204,9 @@ example : route .get [".well-known", "oauth-protected-resource", "x"] = .notFoun
 
 /-- In-cluster paths reach core, which refuses them without the service token. -/
 example : route .post ["v1", "cron-runs"] = .core := by decide
+
+/-- A Worker sandbox's file calls reach core, which checks their disk token. -/
+example : route .get ["v1", "byeol", "v1", "disks", "fs-a", "files"] = .core := by decide
 
 /-- The audit ledger is read-only: a write to it falls through to core. -/
 example : route .post ["v1", "audit"] = .core := by decide
