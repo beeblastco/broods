@@ -3,6 +3,7 @@
 import { recordSandboxAuditEvent } from "../../shared/convex/sandbox-audit-events.ts";
 import { runtime } from "../../shared/convex/runtime.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
+import { logWarn } from "../../shared/log.ts";
 import { mountCanShip } from "./byeol-mount.ts";
 import {
   closeSandbox,
@@ -90,6 +91,15 @@ async function drain(
     reason = output;
   } catch (error) {
     reason = toErrorMessage(error);
+    if (request.mountRoot === undefined && request.mountSub === undefined) {
+      logWarn("deleting a sandbox without a workspace that does not answer", {
+        provider: provider,
+        externalId: externalId,
+        error: reason,
+      });
+
+      return;
+    }
   }
   const [canShip, since] = await Promise.all([
     request.mountRoot === undefined ||

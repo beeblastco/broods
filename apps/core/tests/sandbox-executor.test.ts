@@ -5491,6 +5491,34 @@ describe("a release whose workspace cannot be saved", () => {
     );
   });
 
+  it.each([
+    ["ends its command", 200],
+    ["is of an image without that route", 404],
+  ])(
+    "deletes a MicroVM without a workspace at once when it %s",
+    async (_name, status) => {
+      const answer = microvmFetchMock.getMockImplementation()!;
+      const posts: string[] = [];
+      microvmFetchMock.mockImplementation(async (url, init) => {
+        if (!url.includes("microvm-1.")) return await answer(url, init);
+        posts.push(`${new URL(url).pathname} ${init?.body}`);
+
+        return status === 200
+          ? await answer(url, init)
+          : new Response("not found", { status: status });
+      });
+      try {
+        await release("lambda", { mountRoot: undefined, mountSub: undefined });
+      } finally {
+        microvmFetchMock.mockImplementation(answer);
+      }
+
+      expect(posts).toEqual(['/workspace/end {"root":"/mnt/workspaces"}']);
+      expect(deletes()).toBe(1);
+      expect(auditSpy).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps a MicroVM with a workspace whose image has no such route", async () => {
     const answer = microvmFetchMock.getMockImplementation()!;
     microvmFetchMock.mockImplementation(async (url, init) =>

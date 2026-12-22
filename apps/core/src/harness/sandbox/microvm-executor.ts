@@ -1787,19 +1787,23 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
 
   #sessions(target: MicrovmTarget): SandboxSessions {
     const { microvmId, endpoint, mountRoot } = target;
+    const root = mountRoot ?? this.#workspaceRoot();
 
     return {
       shell: (script) =>
         this.#shell(microvmId, endpoint, script, {
           timeoutSeconds: DRAIN_TIMEOUT_SECONDS,
         }),
-      root: mountRoot ?? this.#workspaceRoot(),
-      ...(mountRoot ? { end: () => this.#endWorkspace(target) } : {}),
+      root: root,
+      end: () => this.#endWorkspace(target, root),
     };
   }
 
   // Not an exec: that waits for the running command, which this one has to stop.
-  async #endWorkspace(target: MicrovmTarget): Promise<ShellResult> {
+  async #endWorkspace(
+    target: MicrovmTarget,
+    root: string,
+  ): Promise<ShellResult> {
     const answer = await this.#whileWarming(
       target.microvmId,
       WARMUP_BUDGET_MS,
@@ -1808,7 +1812,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
           target,
           {
             path: "/workspace/end",
-            body: {},
+            body: { root: root },
             timeoutMs: DRAIN_TIMEOUT_SECONDS * 1000,
           },
           EXEC_RETRY,
