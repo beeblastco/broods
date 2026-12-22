@@ -200,7 +200,7 @@ export async function renameWorkspacePath(
   ref: WorkspaceFsRef,
   rawPath: unknown,
   rawNewPath: unknown,
-): Promise<void> {
+): Promise<number> {
   const path = normalizeFilePath(rawPath);
   const newPath = normalizeFilePath(rawNewPath);
   if (newPath === path || newPath.startsWith(`${path}/`))
@@ -211,8 +211,10 @@ export async function renameWorkspacePath(
     throw new ClientError(
       "A file cannot move between an isolated agent's or user's folder and the shared files",
     );
-  if (!(await from.disk.rename(from.path, to.path)))
-    throw new ClientError("Workspace path not found");
+  const renamed = await from.disk.rename(from.path, to.path);
+  if (renamed === 0) throw new ClientError("Workspace path not found");
+
+  return renamed;
 }
 
 export async function uploadWorkspaceFile(

@@ -459,16 +459,17 @@ export class ByeolDisk {
     return true;
   }
 
-  /** Moves a file or a folder in one commit; false when there is none. */
-  async rename(path: string, newPath: string): Promise<boolean> {
+  /** Moves a file or a folder in one commit. Answers how many files went. */
+  async rename(path: string, newPath: string): Promise<number> {
+    const inside = await this.list(path);
     const response = await this.#call("POST", "/rename", {
       body: JSON.stringify({ from: path, to: newPath }),
       headers: JSON_HEADERS,
     });
-    if (response.status === 404) return false;
+    if (response.status === 404) return 0;
     await settled(response, "rename");
 
-    return true;
+    return inside.filter((file) => !file.isFolder).length || 1;
   }
 
   /** A file's size in bytes. Null for a folder or a path that is not there. */

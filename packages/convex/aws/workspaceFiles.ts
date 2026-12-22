@@ -312,14 +312,12 @@ export const attach = internalAction({
 
 export const renamePath = internalAction({
   args: { ...workspaceRef, path: v.string(), newPath: v.string() },
-  returns: v.null(),
-  handler: async (ctx, args): Promise<null> => {
-    await renameWorkspacePath(
+  returns: v.number(),
+  handler: async (ctx, args): Promise<number> => {
+    return await renameWorkspacePath(
       await withStorageAccess(ctx, args),
       args.path,
       args.newPath,
     );
-
-    return null;
   },
 });

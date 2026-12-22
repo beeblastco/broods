@@ -250,11 +250,14 @@ export async function handleWorkspaceFilesRoute(
     if (typeof body.path !== "string" || typeof body.newPath !== "string") {
       return jsonError(400, "path and newPath are required");
     }
-    await ctx.runAction(internal.aws.workspaceFiles.renamePath, {
-      ...target,
-      path: body.path,
-      newPath: body.newPath,
-    });
+    const renamed = await ctx.runAction(
+      internal.aws.workspaceFiles.renamePath,
+      {
+        ...target,
+        path: body.path,
+        newPath: body.newPath,
+      },
+    );
     await writeAudit(ctx, {
       accountId: accountId,
       projectId: workspace.projectId,
@@ -274,7 +277,7 @@ export async function handleWorkspaceFilesRoute(
       }),
     });
 
-    return json({ renamed: true });
+    return json({ renamed: renamed });
   }
   if (req.method === "DELETE") {
     const body = (await req.json()) as { path?: unknown; paths?: unknown };

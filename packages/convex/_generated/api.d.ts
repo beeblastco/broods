@@ -6143,7 +6143,7 @@ export declare const internal: {
           };
           workspaceId: Id<"workspaceConfigs">;
         },
-        null
+        number
       >;
       sweepOrphanDisks: FunctionReference<
         "action",
