@@ -462,7 +462,7 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
       expect(first.exitCode).toBe(0);
       expect(first.stdout.toString()).toBe(`${mountPath}\n[]\n`);
       expect(readFileSync(`${root}/args`, "utf8")).toBe(
-        `mount --server 127.0.0.1:7001 --token-file ${tokenFile} --cache-dir ${mountPath}.cache ${mountPath}\n`,
+        `mount --server 127.0.0.1:7001 --no-writeback-cache --token-file ${tokenFile} --cache-dir ${mountPath}.cache ${mountPath}\n`,
       );
       expect(readFileSync(tokenFile, "utf8")).toBe("token-1\n");
       expect(statSync(tokenFile).mode & 0o777).toBe(0o600);

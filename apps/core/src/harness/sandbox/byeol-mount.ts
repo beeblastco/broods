@@ -293,7 +293,8 @@ export function byeolMountScript(
     `command -v byeol >/dev/null 2>&1 || { echo "this sandbox has no byeol binary on its PATH, so it cannot mount the workspace: install byeol and fusermount3" >&2; exit 127; }`,
     `fusermount3 -uz "$m" 2>/dev/null`,
     `mkdir -p "$m" && rm -f "$m.pid"`,
-    `setsid sh -c 'echo $$ > "$1.pid"; unset BYEOL_TOKEN; exec byeol mount --server "$2" $3 --token-file "$1.token" --cache-dir "$1.cache" "$1"' sh "$m" ${server} ${tls ? "--tls" : "''"} </dev/null >"$m.log" 2>&1 9>&- &`,
+    // The kernel's writeback cache turns an append into a write at an offset, over other mounts'.
+    `setsid sh -c 'echo $$ > "$1.pid"; unset BYEOL_TOKEN; exec byeol mount --server "$2" $3 --no-writeback-cache --token-file "$1.token" --cache-dir "$1.cache" "$1"' sh "$m" ${server} ${tls ? "--tls" : "''"} </dev/null >"$m.log" 2>&1 9>&- &`,
     `n=0`,
     `until mountpoint -q "$m"; do`,
     `pid=$(cat "$m.pid" 2>/dev/null)`,

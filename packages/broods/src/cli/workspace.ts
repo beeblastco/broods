@@ -519,7 +519,7 @@ async function mountWorkspace(
           tokenFile,
           "--cache-dir",
           `${mountPath}.cache`,
-          ...(readOnly ? ["--read-only"] : []),
+          ...(readOnly ? ["--read-only"] : ["--no-writeback-cache"]),
           mountPath,
         ],
         { stdio: "inherit" },
@@ -594,7 +594,7 @@ async function tokenCommand(args: string[]): Promise<void> {
         created,
         [
           created.token,
-          `Shown once. Mount it with: BYEOL_TOKEN=<token> byeol mount --server ${created.server}${created.tls ? " --tls" : ""} --cache-dir <dir>.cache <dir>`,
+          `Shown once. Mount it with: BYEOL_TOKEN=<token> byeol mount --server ${created.server}${created.tls ? " --tls" : ""}${created.readOnly ? " --read-only" : " --no-writeback-cache"} --cache-dir <dir>.cache <dir>`,
         ].join("\n"),
       );
 
