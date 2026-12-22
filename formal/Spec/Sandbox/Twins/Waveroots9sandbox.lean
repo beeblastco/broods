@@ -124,8 +124,8 @@ private def sandboxSection (context agentConfig sandboxContext : Json) (hasBackg
       tools ← assignFrom tools "memoryTool"
         [obj (fsEntries ++ [("conversationKey", conversationKey)])]
       tools ← assignFrom tools "memoryDeleteTool" [fsContext]
-  if ← someEffect "workspaceCheckpointTool" (get · "config") (items workspaces) then
-    tools ← assignFrom tools "workspaceCheckpointToolSet" [workspaces]
+    if ← someEffect "workspaceCheckpointTool" (get · "config") sandboxWorkspaces then
+      tools ← assignFrom tools "workspaceCheckpointToolSet" [.arr sandboxWorkspaces.toArray]
   return (tools, machines)
 
 private def channelSection (context agentConfig start : Json) : Prog Json := do

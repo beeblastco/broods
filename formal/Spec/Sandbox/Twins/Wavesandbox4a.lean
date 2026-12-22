@@ -161,6 +161,24 @@ def assertStorageEndpoint (call : Json) : Prog Json := do
   let _ ← Prog.effect "assertPublicHttpsUrl" [value, Twin.callArg call 1]
   return undef
 
+private def lowerAlnum (c : Char) : Bool := c.isDigit || ('a' ≤ c && c ≤ 'z')
+
+/-- `BUCKET_PATTERNS`: a bucket or container name as its provider allows it, never URL syntax. -/
+def bucketNamed (provider bucket : String) : Bool :=
+  let chars := bucket.toList
+  let ends := (chars.head?.any lowerAlnum) && (chars.getLast?.any lowerAlnum)
+  let between (extra : String) (most : Nat) : Bool :=
+    3 ≤ chars.length && chars.length ≤ most && ends &&
+      chars.all fun c => lowerAlnum c || extra.toList.contains c
+  match provider with
+  | "gcs" => between "._-" 222
+  | "azure" => between "-" 63 && (bucket.splitOn "-").all (!·.isEmpty)
+  | _ => between ".-" 63
+
+/-- `REGION_PATTERN`. -/
+def regionNamed (region : String) : Bool :=
+  1 ≤ region.length && region.length ≤ 32 && region.toList.all fun c => lowerAlnum c || c == '-'
+
 /-- `workspaceStorageOwnAuth`. -/
 def workspaceStorageOwnAuth (call : Json) : Prog Json := do
   let storage := Twin.callArg call 0
@@ -168,6 +186,10 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
   let bucket := field storage "bucket"
   let auth := field storage "auth"
   let authType := field auth "type"
+  let region := field storage "region"
+  if !isUndef region && !regionNamed (str region) then
+    return ← clientError
+      "config.storage.region must be 1 to 32 lowercase letters, digits and hyphens"
   if truthy endpoint then
     if !truthy bucket then
       return ← clientError
@@ -188,6 +210,10 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
       !isUndef value && (str value).toLower == lowered) then
     return ← clientError
       "config.storage.bucket must be a bucket you own; omit it to use the managed bucket"
+  if !bucketNamed (str provider) (str bucket) then
+    let kind := if provider == toJson "azure" then "container" else "bucket"
+    return ← clientError
+      s!"config.storage.bucket must be a {kind} name as provider \"{str provider}\" allows it: lowercase letters, digits and hyphens, at least 3"
   let allowed ← match str provider with
     | "s3" => pure ["assumeRole", "r2", "keys", "anonymous"]
     | "gcs" => pure ["gcs", "anonymous"]
@@ -207,7 +233,6 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
     if !hasAccount then
       return ← clientError
         "config.storage.auth.type \"r2\" requires config.storage.endpoint to be your account R2 endpoint, https://<account id>.r2.cloudflarestorage.com"
-    let region := field storage "region"
     if !isUndef region && region != toJson "auto" then
       return ← clientError "config.storage.region must be \"auto\" or omitted for R2"
     return auth

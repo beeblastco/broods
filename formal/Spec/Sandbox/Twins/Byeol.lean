@@ -210,7 +210,8 @@ def destroy (call : Json) : Prog Json := do
     if status response == 404 then return undef
     let label := field diskState "label"
     if responseOk response && truthy (field diskState "plain") && truthy label && truthy base then
-      let _ ← Prog.effect "response.body?.cancel"
+      -- A 204 has no body to cancel.
+      if status response != 204 then let _ ← Prog.effect "response.body?.cancel"
       let _ ← Prog.effect "new ByeolDisk" [Twin.field (Twin.self call) "#server", base]
       let _ ← Prog.effect "new ByeolDisk(this.#server, base).exclude"
         [Json.mkObj [("remove", Json.arr #[label])]]
@@ -345,18 +346,16 @@ def unlink (call : Json) : Prog Json := do
   settledEffect response "delete"
   return .bool true
 
-/-- `ByeolDisk.remove`: the path with everything in it, in one call. Answers how many files it
-held, 0 when the path was not there. -/
+/-- `ByeolDisk.remove`: the path with everything in it, in one call. Answers Byeol's own count of
+the files and folders that went, 0 when the path was not there. -/
 def remove (call : Json) : Prog Json := do
-  let path := Twin.callArg call 0
-  let inside := items (← Prog.effect "this.list" [path])
-  let encoded ← encode path
+  let encoded ← encode (Twin.callArg call 0)
   let response ← callDisk (Twin.self call) "DELETE" s!"/file?path={encoded}&recursive=1"
   if status response == 404 then
     let _ ← Prog.effect "response.body?.cancel"
     return toJson (0 : Nat)
   settledEffect response "delete"
-  return toJson (max (inside.filter fun entry => !same (field entry "isFolder") (.bool true)).length 1)
+  return field (← Prog.effect "response.json") "deleted"
 
 /-- `ByeolDisk.append`: the bytes go to the file's end in one Byeol commit; answers the new size. -/
 def append (call : Json) : Prog Json := do
@@ -512,19 +511,22 @@ def isolatedFolders (call : Json) : Prog Json := do
       | _ => none)
 
 /-- `destroyByeolWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
-`purge` those already in the trash too. -/
+`purge` those already in the trash too, unless `onlyIf` says no once they are listed. Answers how
+many are deleted now, the ones in the trash before included. -/
 def destroyByeolWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "byeolServer"
   let ids ← Prog.effect "listByeolDisks" [server, Twin.callArg call 0]
   let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
-  let candidates := if truthy (field options "purge")
-    then Json.arr ((items (field ids "disks")) ++ objectKeys (field ids "trash")).toArray
-    else field ids "disks"
-  let owned ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, candidates]
-  for id in items owned do
+  if truthy (field options "onlyIf") then
+    if !truthy (← Prog.effect "options.onlyIf") then return toJson (0 : Nat)
+  let live ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, field ids "disks"]
+  let trashed ← Prog.effect "workspaceDiskIds"
+    [Twin.callArg call 0, .arr (objectKeys (field ids "trash")).toArray]
+  for id in items live ++ (if truthy (field options "purge") then items trashed else []) do
     let _ ← Prog.effect "new ByeolDisk" [server, id]
-    let _ ← Prog.effect "new ByeolDisk(server, id).destroy" [options]
-  return toJson (items owned).length
+    let _ ← Prog.effect "new ByeolDisk(server, id).destroy"
+      [Json.mkObj (if isUndef (field options "purge") then [] else [("purge", field options "purge")])]
+  return toJson ((items live).length + (items trashed).length)
 
 /-- `ByeolDisk.plainKeys`: whether Byeol holds live keys for a plain disk. -/
 def plainKeys (call : Json) : Prog Json := do
@@ -723,6 +725,9 @@ def mintedClaims (call : Json) : Prog Json := do
       if truthy claims then return claims
   return .null
 
+/-- `BODY_TOO_LARGE`, what a body cut off by `byteCap` rejects its fetch with. -/
+def bodyTooLarge : String := "A file write takes up to 64 MiB per call"
+
 /-- `handleByeolFilesRequest`: a worker's file call reaches Byeol only with a live files token for
 that disk whose account is active, and a write only with a write token. -/
 def handleByeolFilesRequest (call : Json) : Prog Json := do
@@ -765,7 +770,7 @@ def handleByeolFilesRequest (call : Json) : Prog Json := do
     return ← Prog.effect "errorResponse" [toJson (401 : Nat), .str "the disk token was revoked"]
   if ((headerValue "content-length").bind String.toNat?).any (· > maxBodyBytes) then
     return ← Prog.effect "errorResponse"
-      [toJson (413 : Nat), .str "Byeol takes files up to 64 MiB through its API"]
+      [toJson (413 : Nat), .str bodyTooLarge]
   let some path := queryParam query "path" | Prog.unsupported "a path URLSearchParams decodes leniently"
   let some mode := queryParam query "mode" | Prog.unsupported "a mode URLSearchParams decodes leniently"
   let some append := queryParam query "append" | Prog.unsupported "a flag URLSearchParams decodes leniently"
@@ -797,9 +802,15 @@ def handleByeolFilesRequest (call : Json) : Prog Json := do
   let body := match capped with
     | some stream => [("body", stream)]
     | none => []
-  let upstream ← Prog.effect "fetch"
-    [.str s!"{str (field server "url")}/v1/disks/{disk}/{leaf}?{"&".intercalate pairs}",
-     Json.mkObj ([("method", Json.str method), ("headers", Json.mkObj passed)] ++ body)]
+  let upstream ← match ← Prog.attempt "fetch"
+      [.str s!"{str (field server "url")}/v1/disks/{disk}/{leaf}?{"&".intercalate pairs}",
+       Json.mkObj ([("method", Json.str method), ("headers", Json.mkObj passed)] ++ body)] with
+    | .ok response => pure response
+    | .threw error _ =>
+      if str (field (field error "$error") "message") == bodyTooLarge then
+        Prog.effect "errorResponse" [toJson (413 : Nat), .str bodyTooLarge]
+      else Prog.fail error
+    | .pending => Prog.unsupported "a fetch the recording never saw settle"
   let copied := passedHeaders.filterMap fun name =>
     (header upstream name).map fun value => Json.arr #[.str name, .str value]
   return Json.mkObj [("$response", Json.mkObj

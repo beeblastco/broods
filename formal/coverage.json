@@ -1,13 +1,13 @@
 {
   "totals": {
-    "statements": 22303,
+    "statements": 22319,
     "excluded": 747,
-    "verifiable": 21556,
-    "verified": 10822,
-    "byTwin": 9997,
-    "byReplay": 825,
-    "arms": 16394,
-    "armsVerified": 7826
+    "verifiable": 21572,
+    "verified": 10794,
+    "byTwin": 9978,
+    "byReplay": 816,
+    "arms": 16422,
+    "armsVerified": 7814
   },
   "twins": 1970,
   "creditedTwins": [
@@ -179,6 +179,7 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
+    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -603,16 +604,14 @@
     "apps/core/src/harness/sandbox/live-status.ts#sandboxNeighbours",
     "apps/core/src/harness/sandbox/machine-executor.ts#assertAgentAllowed",
     "apps/core/src/harness/sandbox/machine-executor.ts#connectedMachine",
+    "apps/core/src/harness/sandbox/machine-executor.ts#endMounts",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineUpgrade",
     "apps/core/src/harness/sandbox/machine-executor.ts#machineServingMcp",
-    "apps/core/src/harness/sandbox/machine-executor.ts#recheckMachine",
     "apps/core/src/harness/sandbox/machine-executor.ts#refreshCredential",
     "apps/core/src/harness/sandbox/machine-executor.ts#registryKey",
     "apps/core/src/harness/sandbox/machine-executor.ts#rejectPending",
     "apps/core/src/harness/sandbox/machine-executor.ts#resolveMachineKey",
-    "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
-    "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats/arg0",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendReady",
     "apps/core/src/harness/sandbox/machine-executor.ts#signedBy",
@@ -1779,6 +1778,7 @@
     "packages/convex/model/apiAuthorization.ts#withinPin",
     "packages/convex/model/apiError.ts#apiErrorBody",
     "packages/convex/model/apiError.ts#byStatus",
+    "packages/convex/model/byeol.ts#ByeolDisk.exclude",
     "packages/convex/model/byeol.ts#byeolDisk",
     "packages/convex/model/byeol.ts#byeolDiskId",
     "packages/convex/model/byeol.ts#byeolServer",
@@ -2001,15 +2001,15 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "2561", "145", "2416", "52.4%", "1246", "20", "941/1820"],
+    ["access", "2571", "145", "2426", "52.2%", "1246", "21", "941/1831"],
     ["agent", "4743", "272", "4471", "44.0%", "1832", "136", "1443/3335"],
-    ["channels", "3828", "2", "3826", "67.9%", "2422", "175", "1943/3217"],
+    ["channels", "3829", "2", "3827", "67.9%", "2422", "175", "1943/3219"],
     ["config", "631", "0", "631", "85.6%", "484", "56", "374/523"],
-    ["hosted", "2362", "320", "2042", "44.4%", "751", "156", "593/1382"],
-    ["runs", "1938", "8", "1930", "35.6%", "627", "61", "478/1388"],
-    ["sandbox", "6148", "0", "6148", "45.1%", "2580", "195", "2036/4697"],
+    ["hosted", "2362", "320", "2042", "44.4%", "760", "147", "595/1382"],
+    ["runs", "1940", "8", "1932", "35.7%", "627", "62", "478/1388"],
+    ["sandbox", "6151", "0", "6151", "44.6%", "2552", "193", "2022/4712"],
     ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "22303", "747", "21556", "50.2%", "9997", "825", "7826/16394"]
+    ["all", "22319", "747", "21572", "50.0%", "9978", "816", "7814/16422"]
   ],
   "largestUnverified": [
     {
@@ -2022,7 +2022,7 @@
     },
     {
       "source": "apps/core/src/shared/convex/storage.ts#<unlisted>",
-      "count": 123
+      "count": 124
     },
     {
       "source": "apps/core/src/shared/slack-channel.ts#toSlackStream",
@@ -2073,6 +2073,14 @@
       "count": 52
     },
     {
+      "source": "apps/core/src/byeol-files.ts#handleByeolFilesRequest",
+      "count": 49
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#claimSandbox",
+      "count": 49
+    },
+    {
       "source": "apps/gateway/src/agent.ts#attachCoreStream",
       "count": 47
     },
@@ -2089,15 +2097,7 @@
       "count": 47
     },
     {
-      "source": "apps/core/src/byeol-files.ts#handleByeolFilesRequest",
-      "count": 46
-    },
-    {
       "source": "apps/core/src/harness/handler.ts#directTurnResponse",
-      "count": 46
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/machine-executor.ts#claimSandbox",
       "count": 46
     },
     {
@@ -2150,6 +2150,10 @@
     },
     {
       "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#processFileStream",
+      "count": 34
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
       "count": 34
     },
     {
@@ -2509,6 +2513,10 @@
       "count": 21
     },
     {
+      "source": "apps/core/src/workspace-files.ts#byeolFile",
+      "count": 20
+    },
+    {
       "source": "apps/core/src/harness/harness.ts#runCompactionTask",
       "count": 20
     },
@@ -2609,10 +2617,6 @@
       "count": 18
     },
     {
-      "source": "apps/core/src/workspace-files.ts#byeolFile",
-      "count": 18
-    },
-    {
       "source": "apps/core/src/harness/ai-sdk-harness/session.ts#startHarnessLeaseMonitor",
       "count": 18
     },
@@ -2622,6 +2626,10 @@
     },
     {
       "source": "packages/convex/model/accountHooks.ts#normalizeAccountHookUpload",
+      "count": 18
+    },
+    {
+      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
       "count": 18
     },
     {
@@ -2678,10 +2686,6 @@
     },
     {
       "source": "apps/core/src/harness/integrations.ts#acceptChannelTurn",
-      "count": 17
-    },
-    {
-      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
       "count": 17
     },
     {
@@ -2782,10 +2786,6 @@
     },
     {
       "source": "apps/core/src/harness/sandbox/http-executor.ts#HttpSandboxExecutor.run",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/machine-executor.ts#MachineSandboxExecutor.run",
       "count": 16
     },
     {

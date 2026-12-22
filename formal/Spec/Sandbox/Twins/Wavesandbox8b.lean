@@ -196,7 +196,9 @@ private def vercelEnsureMount (self config sandbox request : Json) : Prog (Optio
     vercelKeepAlive self sandbox (intOf (field request "timeoutSeconds"))
   let quoted := string mountPath
   let _ ← vercelShell config sandbox
-    s!"sudo mkdir -p {string parent} {quoted} && sudo chown \"$(id -u)\":\"$(id -g)\" {string parent} {quoted}\n{string (field mount "script")}"
+    (s!"mountpoint -q {quoted} || \{ fusermount3 -uz {quoted} 2>/dev/null; " ++
+      s!"sudo mkdir -p {string parent} {quoted} && sudo chown \"$(id -u)\":\"$(id -g)\" {string parent} {quoted}; }\n" ++
+      string (field mount "script"))
     (some "/") (spread (field mount "env"))
   return some (field mount "drain")
 

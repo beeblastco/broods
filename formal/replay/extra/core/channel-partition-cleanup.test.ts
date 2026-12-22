@@ -107,7 +107,7 @@ function agentConfig(partition: unknown): Record<string, unknown> {
   };
 }
 
-function install(lookups: string[]): void {
+function install(lookups: string[], storage?: Record<string, unknown>): void {
   setStorageForTests({
     sandboxConfigs: { list: async (): Promise<unknown[]> => [] },
     workspaceConfigs: {
@@ -120,6 +120,7 @@ function install(lookups: string[]): void {
           config: {
             isolation:
               workspaceId === "ws_conversation" ? "conversation" : "agent",
+            ...(storage ? { storage: storage } : {}),
           },
         };
       },
@@ -193,7 +194,34 @@ async function closeIssue(
 }
 
 describe("channel partition cleanup", (): void => {
-  test("a closed issue empties and drops the conversation workspace's disk only", async (): Promise<void> => {
+  test("a closed issue deletes the files of a disk in the customer's bucket before the disk", async (): Promise<void> => {
+    install([], {
+      provider: "s3",
+      bucket: "customer-files",
+      prefix: "agents/",
+      auth: { type: "anonymous" },
+    });
+    const byeol = startFakeByeol();
+    byeol.before = (_method, path): undefined => {
+      const files = byeol.disks.get(path.split("/")[3]?.split("?")[0] ?? "");
+      if (path.includes("/files?"))
+        files?.set("notes/a.txt", new Uint8Array(1));
+    };
+    try {
+      await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
+
+      const calls = byeol.requests.map((request) =>
+        request.replace(/fs-[0-9a-f]+(-[0-9a-f]+)?/, "disk"),
+      );
+      const file = calls.indexOf("DELETE /v1/disks/disk/file");
+      expect(file).toBeGreaterThan(calls.indexOf("GET /v1/disks/disk/files"));
+      expect(calls.indexOf("DELETE /v1/disks/disk")).toBeGreaterThan(file);
+    } finally {
+      byeol.stop();
+    }
+  });
+
+  test("a closed issue drops the conversation workspace's disk only", async (): Promise<void> => {
     const lookups: string[] = [];
     install(lookups);
     const byeol = startFakeByeol();
@@ -201,9 +229,9 @@ describe("channel partition cleanup", (): void => {
     byeol.before = (method, path): undefined => {
       const id = path.split("/")[3]?.split("?")[0];
       if (
-        method === "GET" &&
+        method === "POST" &&
         id &&
-        path.includes("/files?") &&
+        path.endsWith("/revoke") &&
         !byeol.disks.has(id)
       )
         byeol.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
@@ -223,9 +251,6 @@ describe("channel partition cleanup", (): void => {
       const [disk = ""] = disks;
       expect(disk.startsWith(`${base}-`)).toBe(true);
       expect(byeol.requests).toEqual([
-        `GET /v1/disks/${disk}/files`,
-        `GET /v1/disks/${disk}/files`,
-        `DELETE /v1/disks/${disk}/file`,
         `POST /v1/disks/${disk}/revoke`,
         `GET /v1/disks/${disk}`,
         `DELETE /v1/disks/${disk}`,

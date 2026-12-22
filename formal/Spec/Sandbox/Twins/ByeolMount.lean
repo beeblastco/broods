@@ -29,8 +29,7 @@ private def truthy (value : Json) : Bool :=
   | .num n => n.mantissa != 0
   | other => !isUndef other
 
-/-- `MOUNT_TOKEN_REWRITE_SECONDS`, `TOKEN_TTL_SECONDS` and `MOUNT_WAIT_TENTHS`. -/
-def tokenRewriteAgeSeconds : Nat := 12 * 60 * 60
+/-- `TOKEN_TTL_SECONDS` and `MOUNT_WAIT_TENTHS`. -/
 def tokenTtlSeconds : Nat := 24 * 60 * 60
 def mountWaitTenths : Nat := 150
 /-- `DRAIN_STEP_SECONDS` and `SWAP_STEP_SECONDS`. -/
@@ -96,31 +95,29 @@ def byeolMountCidrs (_call : Json) : Prog Json := do
   return toJson (addresses.map fun entry =>
     Json.str s!"{str (field entry "address")}/{if same (field entry "family") (toJson (6 : Nat)) then 128 else 32}")
 
-/-- `byeolMountScript`: the shell that stops a live mount running for another `sub` than `owner`
-(quoted) with `drain`, rewrites the mount's token file when the mount is down or the file is
-`TOKEN_REWRITE_AGE_SECONDS` old, mounts the disk at `mountPath` with `--token-file` unless a live mount is there, and leaves the shell standing in
+/-- `byeolMountScript`: the shell that writes the mount's token file before it touches the mount,
+or, when a live mount runs for another `sub` than `owner` (quoted), after it stops that one with
+`drain`, mounts the disk at `mountPath` with `--token-file` unless a live mount is there, and leaves the shell standing in
 it with the token unset. -/
-def mountScript (mountPath server : String) (tls : Bool) (now owner drain : String) : String :=
+def mountScript (mountPath server : String) (tls : Bool) (owner drain : String) : String :=
   "\n".intercalate
     ["m=" ++ mountPath,
      r#"mkdir -p "$(dirname "$m")" || exit 1"#,
      "(",
      r#"exec 9>"$m.lock" && flock 9"#,
+     r#"put() { rm -f "$m.token.new" && (umask 077 && printf '%s\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && printf '%s\n' "# ++
+       owner ++ r#" >"$m.token-sub"; }"#,
+     r#"same=0; [ "$(cat "$m.token-sub" 2>/dev/null)" = "# ++ owner ++ " ] && same=1",
+     "[ $same = 0 ] || put || exit 1",
      "up=0",
      r#"mountpoint -q "$m" && kill -0 "$(cat "$m.pid" 2>/dev/null)" 2>/dev/null && up=1"#,
-     r#"if [ $up = 1 ] && [ "$(cat "$m.token-sub" 2>/dev/null)" != "# ++ owner ++ " ]; then",
+     "if [ $up = 1 ] && [ $same = 0 ]; then",
      "up=0; ( " ++ drain ++ " ); saved=$?",
      r#"pid=$(cat "$m.pid" 2>/dev/null); [ -z "$pid" ] || kill -9 "$pid" 2>/dev/null"#,
      r#"fusermount3 -uz "$m" 2>/dev/null; rm -f "$m.pid""#,
      "[ $saved = 0 ] || exit 1",
      "fi",
-     r#"stamp=$(cat "$m.token-at" 2>/dev/null || echo 0)"#,
-     r#"case "$stamp" in '' | *[!0-9]* | 0?* | ???????????*) stamp=0 ;; esac"#,
-     "age=$((" ++ now ++ " - stamp))",
-     r#"if [ $up = 0 ] || ! { [ -s "$m.token" ] && [ "$age" -ge 0 ] && [ "$age" -lt "# ++ toString tokenRewriteAgeSeconds ++ " ]; }; then",
-     r#"rm -f "$m.token.new" && (umask 077 && printf '%s\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && echo "# ++
-       now ++ r#" >"$m.token-at" && printf '%s\n' "# ++ owner ++ r#" >"$m.token-sub" || exit 1"#,
-     "fi",
+     "[ $same = 1 ] || put || exit 1",
      "if [ $up = 0 ]; then",
      r#"command -v byeol >/dev/null 2>&1 || { echo "this sandbox has no byeol binary on its PATH, so it cannot mount the workspace: install byeol and fusermount3" >&2; exit 127; }"#,
      r#"fusermount3 -uz "$m" 2>/dev/null"#,
@@ -190,10 +187,9 @@ def byeolMountScript (call : Json) : Prog Json := do
   let tls := address.startsWith tlsScheme
   let server ← Prog.effect "shellQuote"
     [.str (if tls then String.ofList (address.toList.drop tlsScheme.length) else address)]
-  let owner ← Prog.effect "shellQuote" [.str (str (Twin.callArg call 3))]
+  let owner ← Prog.effect "shellQuote" [.str (str (Twin.callArg call 2))]
   let drain ← Prog.effect "byeolDrainScript" [.str "\"$m\"", toJson swapStepSeconds]
-  return .str (mountScript (str (Twin.callArg call 0)) (str server) tls (Twin.callArg call 2).compress
-    (str owner) (str drain))
+  return .str (mountScript (str (Twin.callArg call 0)) (str server) tls (str owner) (str drain))
 
 /-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, account? })` of a token's claims, Byeol's
 own order, when the twin can spell it: each optional claim only when set. -/
@@ -315,15 +311,13 @@ def byeolMount (call : Json) : Prog Json := do
   if !truthy address || !truthy secret then
     return ← Prog.throwError "Error"
       "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET"
-  let now ← Prog.effect "Date.now"
-  let some ms := now.getInt?.toOption | Prog.unsupported "a clock that is not an integer"
   let minted ← Prog.effect "byeolDiskToken"
     [Twin.callArg call 0, Twin.callArg call 1, toJson tokenTtlSeconds,
      Json.mkObj ([("aud", .str "mount")] ++
        (if truthy (Twin.callArg call 4) then [("sub", Twin.callArg call 4)] else [])),
      Twin.callArg call 3]
   let path ← Prog.effect "mountPath" [field minted "disk"]
-  let script ← Prog.effect "byeolMountScript" [path, address, toJson (ms / 1000), Twin.callArg call 4]
+  let script ← Prog.effect "byeolMountScript" [path, address, Twin.callArg call 4]
   let drain ← Prog.effect "byeolDrainScript" [path]
   return Json.mkObj [("env", Json.mkObj [("BYEOL_TOKEN", field minted "token")]), ("script", script),
     ("path", path), ("drain", drain)]

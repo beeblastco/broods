@@ -1567,7 +1567,8 @@ private def mountWorkspace (call : Json) : Prog Json := do
   let mount ← Prog.effect "byeolMount"
     [get config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, get sandbox "id"]
   let _ ← Prog.effect "executeDaytonaSetupCommand"
-    [sandbox, toJson s!"sudo mkdir -p {parent} {mountPath} && sudo chown \"$(id -u)\":\"$(id -g)\" {parent} {mountPath}"]
+    [sandbox, toJson (s!"mountpoint -q {mountPath} || \{ fusermount3 -uz {mountPath} 2>/dev/null; " ++
+      s!"sudo mkdir -p {parent} {mountPath} && sudo chown \"$(id -u)\":\"$(id -g)\" {parent} {mountPath}; }")]
   let response ← Prog.effect "sandbox.process.run"
     [get mount "script", Json.mkObj [("env", get mount "env")]]
   if !truthy (← Prog.effect "exitedCleanly" [response]) then

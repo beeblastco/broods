@@ -331,6 +331,38 @@ private def workerRelease (call : Json) : Prog Json := do
 
 private def fnRef : Json := Json.mkObj [("$fn", jsStr "")]
 
+private def promiseOf (value : Json) : Json :=
+  obj [("$opaque", jsStr "Promise"), ("$fields", obj [("$resolved", value)])]
+
+private def mountEntries (mounts : Json) : List Json :=
+  ((field mounts "$map").getArr?.toOption.getD #[]).toList
+
+private def mountOf (mounts ns : Json) : Option Json :=
+  (mountEntries mounts).find? fun entry => (entry.getArrVal? 0).toOption == some ns
+
+/-- A connection's `mounts` with the promise of `sub` under `ns`, which one asked before keeps. -/
+private def withMount (mounts ns sub : Json) : Json :=
+  if (mountOf mounts ns).isSome then mounts
+  else obj [("$map", .arr (mountEntries mounts ++ [Json.arr #[ns, promiseOf sub]]).toArray)]
+
+/-- `mountSub`: the session a workspace's token names on this computer, recorded once a connection. -/
+private def mountSub (call : Json) : Prog Json := do
+  let connection := Twin.callArg call 0
+  let ns := Twin.callArg call 1
+  if let some entry := mountOf (field connection "mounts") ns then
+    return Twin.resolved ((entry.getArrVal? 1).toOption.getD .null)
+  let _ ← Prog.effect "getStorage"
+  let sub ← Prog.effect "getStorage().machineConnections.openMount" [field connection "ref", ns]
+  -- The promise itself is the effect's own, which the recording leaves to that effect.
+  let kept := Json.arr #[ns, obj [("$handed", toJson true)]]
+  Prog.setState "args.0.mounts.$map" (.arr (mountEntries (field connection "mounts") ++ [kept]).toArray)
+  return sub
+
+/-- `endMounts`: the write that ends a refused daemon's session goes out as a mirror write does. -/
+private def endMounts (_call : Json) : Prog Json := do
+  Prog.spawn "mirrorConnection" [fnRef]
+  return Twin.undefinedJson
+
 /-- A whole number of the recorded JSON, or nothing when it has a fraction. -/
 private def wholeNumber (j : Json) : Option Nat := j.getNat?.toOption
 
@@ -342,22 +374,17 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
   let found ← Prog.effect "connectedMachine" [cfg]
-  let session := field found "mounts"
-  -- The session remembers the workspace before the token exists, so its end revokes this one too.
-  let connection := if !truthy (field request "namespace") then found else
-    let held := ((field (field session "namespaces") "$set").getArr?.toOption.getD #[]).toList
-    let ns := field request "namespace"
-    let namespaces := if held.any (· == ns) then held else held ++ [ns]
-    found.setObjVal! "mounts"
-      (session.setObjVal! "namespaces" (Json.mkObj [("$set", .arr namespaces.toArray)]))
   -- Its own exec: a token in the command's env stays readable in /proc after `unset`.
-  let mount : Option Json ← if truthy (field request "namespace") then do
+  let (mount, connection) : Option Json × Json ← if truthy (field request "namespace") then do
       let attribution ← Prog.effect "mountAttribution" [cfg, request]
+      let sub ← Prog.effect "mountSub" [found, field request "namespace"]
       Prog.drain (fun label _ =>
         if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
+      -- `mountSub` remembers it on the connection, which every later frame is sent over.
+      let connection := found.setObjVal! "mounts"
+        (withMount (field found "mounts") (field request "namespace") sub)
       let mount ← Prog.effect "byeolMount"
-        [field cfg "storage", field request "namespace", fnRef, attribution,
-         field session "sub"]
+        [field cfg "storage", field request "namespace", fnRef, attribution, sub]
       let setupId ← Prog.effect "crypto.randomUUID"
       let mounted ← Prog.effect "sendFrame"
         [connection, obj [("type", jsStr "exec"), ("id", setupId), ("code", field mount "script"),
@@ -368,8 +395,8 @@ private def machineExecutorRun (call : Json) : Prog Json := do
         let detail := if field mounted "type" == jsStr "result" then str (field mounted "stderr")
           else str (field mounted "type")
         Prog.throwError "Error" s!"machine workspace mount failed\n{detail}"
-      pure (some mount)
-    else pure none
+      pure (some mount, connection)
+    else pure (none, found)
   let id ← Prog.effect "crypto.randomUUID"
   let cwd ← Prog.effect "configString" [field (field cfg "options") "cwd"]
   let env ← Prog.effect "mergeSandboxEnv"
@@ -727,6 +754,8 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxSource "worker-executor" "WorkerSandboxExecutor.release") workerRelease,
    Twin.traced (sandboxSource "worker-executor" "WorkerSandboxExecutor.run") workerRun,
    Twin.traced (sandboxSource "machine-executor" "MachineSandboxExecutor.run") machineExecutorRun,
+   Twin.traced (sandboxSource "machine-executor" "mountSub") mountSub,
+   Twin.traced (sandboxSource "machine-executor" "endMounts") endMounts,
    Twin.traced (sandboxSource "machine-executor" "runMachineComputerAction") machineComputerAction,
    Twin.traced (sandboxSource "machine-executor" "runMachineMcpCall") machineMcpCall,
    Twin.traced (sandboxSource "machine-executor" "runMachineMcpList") machineMcpList,
