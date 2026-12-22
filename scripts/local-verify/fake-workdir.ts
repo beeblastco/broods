@@ -14,6 +14,8 @@ export interface FakeWorkdir {
   ran: { cmd: string; exit_code: number; stdout: string; stderr: string }[];
   /** The folder sandboxes keep their workspaces under. */
   root: string;
+  /** Set while the image of every sandbox has no byeol. */
+  withoutByeol: boolean;
   stop: () => void;
 }
 
@@ -23,10 +25,17 @@ export function startFakeWorkdir(
   mounts: () => string[],
 ): FakeWorkdir {
   const root = mkdtempSync(join(tmpdir(), "broods-workdir-"));
-  const fake: Omit<FakeWorkdir, "stop"> = {
+  const fake: FakeWorkdir = {
     sandboxes: new Map(),
     ran: [],
     root: root,
+    withoutByeol: false,
+    stop: (): void => {
+      void server.stop(true);
+      for (const mount of mounts().filter((path) => path.startsWith(root)))
+        unmountWorkspace(mount);
+      rmSync(root, { recursive: true, force: true });
+    },
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -41,7 +50,13 @@ export function startFakeWorkdir(
         if (sandbox.state !== "running") return refusal(409, "not_running");
         if (verb === "snapshot") return Response.json({ id: `snap-${id}` });
         const body = (await request.json()) as ExecBody;
-        const result = await exec(sandbox.dir, byeolBin, body);
+        const result = await exec(
+          sandbox.dir,
+          fake.withoutByeol
+            ? { PATH: "/usr/bin:/bin" }
+            : sandboxByeolEnv(byeolBin),
+          body,
+        );
         fake.ran.push({ cmd: body.cmd, ...result });
 
         return Response.json(result);
@@ -54,15 +69,7 @@ export function startFakeWorkdir(
     },
   });
 
-  return {
-    ...fake,
-    stop: (): void => {
-      void server.stop(true);
-      for (const mount of mounts().filter((path) => path.startsWith(root)))
-        unmountWorkspace(mount);
-      rmSync(root, { recursive: true, force: true });
-    },
-  };
+  return fake;
 }
 
 interface ExecBody {
@@ -70,7 +77,7 @@ interface ExecBody {
   env?: Record<string, string>;
 }
 
-function create(fake: Omit<FakeWorkdir, "stop">): {
+function create(fake: FakeWorkdir): {
   id: string;
   state: string;
 } {
@@ -84,12 +91,12 @@ function create(fake: Omit<FakeWorkdir, "stop">): {
 
 async function exec(
   dir: string,
-  byeolBin: string,
+  machineEnv: Record<string, string>,
   { cmd, env }: ExecBody,
 ): Promise<{ exit_code: number; stdout: string; stderr: string }> {
   const child = Bun.spawn(["bash", "-c", cmd], {
     cwd: dir,
-    env: { ...env, HOME: dir, ...sandboxByeolEnv(byeolBin) },
+    env: { ...env, HOME: dir, ...machineEnv },
     stdout: "pipe",
     stderr: "pipe",
   });

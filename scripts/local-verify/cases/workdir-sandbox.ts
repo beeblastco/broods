@@ -29,6 +29,7 @@ export async function workdirSandbox(context: VerifyContext): Promise<void> {
   try {
     await withoutWorkspace(context, host);
     await withWorkspace(context, host);
+    await withoutByeol(context, host);
   } finally {
     host.stop();
   }
@@ -146,6 +147,55 @@ async function withWorkspace(
       unmounted: unmounted,
       mount: mount,
       ended: ended,
+    }),
+  );
+}
+
+// The mount fails, so nothing of the workspace is in the sandbox: a release deletes it.
+async function withoutByeol(
+  context: VerifyContext,
+  host: FakeWorkdir,
+): Promise<void> {
+  const name = `workdir-bare-${context.runId}`;
+  const sandbox = await context.account.createSandbox({
+    name: name,
+    config: sandboxConfig(join(host.root, "bare")),
+  });
+  const { workspaceId } = await context.account.createWorkspace({ name: name });
+  const { agentId } = await context.account.createAgent({
+    name: name,
+    config: {
+      ...context.fakeModel,
+      sandboxes: [sandbox.sandboxId],
+      workspaces: [{ name: "shared", workspaceId: workspaceId }],
+    },
+  });
+  const { accountId } = await context.account.getAccount();
+  const act = action(
+    context,
+    sandbox.sandboxId,
+    isolatedWorkspaceNamespace(
+      await workspaceNamespace(accountId, workspaceId),
+      undefined,
+    ),
+  );
+  host.withoutByeol = true;
+  await bash(context, agentId, { command: "echo never > never.txt" });
+  const before = states(host).at(-1);
+  const captured = await act("snapshot", { name: `${name}-snap` });
+  const ended = await act("terminate");
+  host.withoutByeol = false;
+  assertStep(
+    "a workspace's sandbox whose image has no byeol is captured and really deleted, not forgotten",
+    before === "running" &&
+      captured.startsWith("200") &&
+      ended.startsWith("200") &&
+      states(host).at(-1) === "deleted",
+    JSON.stringify({
+      captured: captured,
+      ended: ended,
+      states: states(host),
+      ran: host.ran.slice(-6),
     }),
   );
 }
