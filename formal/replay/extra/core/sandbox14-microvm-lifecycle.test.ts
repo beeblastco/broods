@@ -146,6 +146,9 @@ afterEach((): void => {
 
 function reserved(id: string | null): void {
   spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(id);
+  spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+    id === null ? null : { externalId: id, claimedAt: 0, expiresAt: 0 },
+  );
   spyOn(instanceStore, "deleteSandboxInstance").mockResolvedValue(true);
 }
 

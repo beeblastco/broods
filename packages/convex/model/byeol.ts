@@ -518,7 +518,8 @@ export class ByeolDisk {
    */
   async create(): Promise<void> {
     const label = this.#namespace && isolatedFolder(this.#namespace);
-    const limits = await this.#limits?.();
+    const askLimits = this.#limits;
+    const limits = askLimits ? await askLimits() : undefined;
     const legacy = await this.#legacyImport();
     const body = {
       ...(label ? { label: label } : {}),

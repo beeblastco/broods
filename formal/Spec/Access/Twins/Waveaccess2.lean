@@ -717,6 +717,7 @@ private def routers : List Json :=
     [rule "/v1/sandboxes/terminal/ws", rule "/v1/machines/ws",
      rule s!"/v1/projects/{segment}/stages/{segment}/observability/ws",
      rule s!"/v1/(?:projects/{segment}/stages/{segment}/)?agents/{segment}/ws"],
+   router "byeol-files" "core" "none" [rule "/v1/byeol/.*[^/]"],
    router "downloads" "core" "http"
     [rule s!"/v1/downloads/{segment}" ["GET", "HEAD"], rule s!"/v1/uploads/{segment}" ["PUT"]] true,
    router "config" "config" "http"
@@ -845,7 +846,7 @@ private def renderFileConfig (call : Json) : Prog Json := do
   for (index, r) in indexed routers do
     let ruleText ← Prog.effect "routerRule" [r]
     let order ← Prog.effect "priority" [toJson index]
-    let names ← Prog.effect "routerMiddlewares" [r, .bool false]
+    let names ← Prog.effect "routerMiddlewares" [r, .bool (truth (Twin.callArg call 2))]
     let extra ← Prog.effect "observability" [r]
     rendered := rendered ++ [(edgeName (text (field r "name")), obj
       ([("rule", ruleText), ("priority", order), ("entryPoints", toJson ["web"]),

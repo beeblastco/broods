@@ -401,6 +401,14 @@ def vercelSnapshot (call : Json) : Prog Json := do
     if !isUndef (field sandbox "expiresAt") then
       return ← Prog.unsupported "keep-alive path has no recording"
     let _ ← Prog.effect "configString" [field (field config "options") "workspaceRoot"]
+    let flush ← Prog.effect "byeolFlushAllScript"
+    let base ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
+    let flushed ← Prog.effect "sandbox.runCommand" [Json.mkObj
+      [("cmd", toJson "bash"), ("args", toJson [toJson "-lc", flush]), ("cwd", toJson "/"), ("env", base)]]
+    if field flushed "exitCode" != toJson (0 : Nat) then
+      let message ← Prog.effect "commandError" [flushed, toJson "vercel sandbox setup command failed"]
+      return ← Prog.throwError "Error" (str message)
+    let _ ← Prog.effect "result.stdout"
     let snapshot ← Prog.effect "sandbox.snapshot" [Json.mkObj [("expiration", toJson (0 : Nat))]]
     if field snapshot "status" != toJson "created" then
       return ← Prog.throwError "Error"
@@ -514,6 +522,8 @@ private def stateDropped (call : Json) (name : String) (drop : String → Bool) 
   if (items (field next "$map")).length != (items (field cache "$map")).length then
     Prog.setState s!"module.{name}" next
 
+private def same_ (a b : Json) : Bool := a.compress == b.compress
+
 /-- `MicrovmSandboxExecutor.release`, with its private `#terminate` inlined. -/
 def microvmRelease (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
@@ -521,9 +531,11 @@ def microvmRelease (call : Json) : Prog Json := do
   let key ← Prog.effect "sandboxReservationKey" [request]
   if !truthy key then return undef
   let expected := field request "expectedExternalId"
-  let microvmId ←
-    if isNullish expected then Prog.effect "getSandboxExternalId" [toJson "lambda", key]
-    else pure expected
+  let reserved ← Prog.effect "getSandboxReservationRecord" [toJson "lambda", key]
+  let microvmId := if isNullish expected then field reserved "externalId" else expected
+  let given := field request "mountSub"
+  let mountSub := if !isNullish given then given
+    else if same_ (field reserved "externalId") microvmId then field reserved "mountSub" else undef
   stateDropped call "reservedEndpoints" (· == str key)
   stateDropped call "mountTokenRefreshes" (· == str key)
   if !truthy microvmId then return undef
@@ -541,7 +553,8 @@ def microvmRelease (call : Json) : Prog Json := do
   if !terminated then
     return ← Prog.throwError "Error" s!"failed to terminate MicroVM {str microvmId}"
   let ns := field request "namespace"
-  let _ ← Prog.effect "revokeSandboxTokens" [if isNullish ns then key else ns, microvmId]
+  if truthy mountSub then
+    let _ ← Prog.effect "revokeSandboxTokens" [if isNullish ns then key else ns, mountSub]
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "lambda", key, field (field config "controlPlane") "accountId", microvmId]
   return undef
@@ -1122,26 +1135,30 @@ def releaseExpiredSandboxes (call : Json) : Prog Json := do
         pure false
       | .pending => Prog.unsupported "take never settled"
     if taken then
-      let outcome ← Prog.effect "releaseOnProvider" [accountId, provider, configs, key, externalId]
+      let outcome ← Prog.effect "releaseOnProvider" [accountId, provider, configs, key, externalId,
+        field reservation "mountSub"]
       if truthy (field outcome "released") then
         released := released ++ [reservation]
         let _ ← Prog.effect "queueMirrorRemove" [accountId, key, externalId]
       else
         let handedBack ← Prog.attempt "claimSandboxInstance"
-          [provider, key, externalId, accountId, field reservation "ttlSeconds"]
+          [provider, key, externalId, accountId, field reservation "ttlSeconds",
+           field reservation "mountSub"]
         let kept ← match handedBack with
           | .ok value => pure (truthy value)
           | .threw _ _ => pure false
           | .pending => Prog.unsupported "hand-back never settled"
         if !kept then
-          let _ ← Prog.effect "keepForSweep" [accountId, provider, key, externalId]
+          let _ ← Prog.effect "keepForSweep" [accountId, provider, key, externalId,
+            field reservation "mountSub"]
   return .arr released.toArray
 
 /-- `TEARDOWN_RETRY_SECONDS` (`sandbox-cleanup.ts:33`). -/
 def teardownRetrySeconds : Nat := 60
 
 /-- `keepForSweep`: re-reserves a machine whose teardown failed under `teardown:<externalId>`,
-unless the original key already names it again. -/
+unless the original key already names it again, and revokes its mount session, which that new key
+cannot name. -/
 def keepForSweep (call : Json) : Prog Json := do
   let provider := Twin.callArg call 1
   let key := Twin.callArg call 2
@@ -1152,6 +1169,8 @@ def keepForSweep (call : Json) : Prog Json := do
     let _ ← Prog.effect "claimSandboxInstance"
       [provider, toJson ("teardown:" ++ str externalId), externalId, Twin.callArg call 0,
        toJson teardownRetrySeconds]
+    let mountSub := Twin.callArg call 4
+    let _ ← Prog.effect "revokeSandboxTokens" [key, if isNullish mountSub then externalId else mountSub]
     return Twin.undefinedJson)
     (fun error => do
       let _ ← Prog.effect "toErrorMessage" [error]
@@ -1186,7 +1205,8 @@ def releaseReservedSandboxes (call : Json) : Prog Json := do
         | .threw _ _ => pure false
         | .pending => Prog.unsupported "reservation delete never settled"
       if dropped && truthy outcome && !released_ then
-        let _ ← Prog.effect "keepForSweep" [accountId, toJson provider, ns, field outcome "externalId"]
+        let _ ← Prog.effect "keepForSweep" [accountId, toJson provider, ns, field outcome "externalId",
+          field outcome "mountSub"]
     released := released + machines.length
     let fences := if !machines.isEmpty || unreleased then machines else [undef]
     let _ ← Prog.all (fences.map fun machine => ("queueMirrorRemove", [accountId, ns, machine]))

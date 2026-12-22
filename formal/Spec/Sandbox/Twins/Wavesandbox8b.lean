@@ -210,7 +210,8 @@ private def vercelForget (config key name : Json) : Prog Unit :=
   ignoring "deleteSandboxInstance"
     [provider, key, field (field config "controlPlane") "accountId", name]
 
-/-- Reattaches to a stored sandbox, or says the caller must create a new one. -/
+/-- Reattaches to a stored sandbox, or says the caller must create a new one: it is gone, or past
+its lifetime. -/
 private def vercelReattach (self config request key storedName : Json) : Prog (Option Json) :=
   catching (do
     let auth ← Prog.effect "vercelAuthOptions" [config]
@@ -226,11 +227,8 @@ private def vercelReattach (self config request key storedName : Json) : Prog (O
         [provider, key, storedName, field (field config "controlPlane") "accountId"]
       vercelUpsert config sandbox request key storedName
       return some sandbox
-    let _ ← Prog.effect "sandbox.delete"
-    vercelForget config key storedName
     return none) fun error => do
     if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
-    vercelForget config key storedName
     return none
 
 /-- Creates a fresh named sandbox and settles the claim race for its reservation. -/
@@ -267,6 +265,9 @@ private def vercelAcquire (self config request : Json) : Prog Json :=
     if truthy storedName then
       if let some sandbox ← vercelReattach self config request key storedName then
         return sandbox
+      let _ ← Prog.effect "this.release" [Json.mkObj
+        ((if isUndef (field request "namespace") then [] else [("namespace", field request "namespace")]) ++
+          [("reservationKey", key), ("expectedExternalId", storedName)])]
     vercelCreateClaimed config request key) fun error => do
     Prog.fail (← Prog.effect "classifyVercelError" [error])
 

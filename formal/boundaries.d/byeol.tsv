@@ -18,3 +18,5 @@ external	^agents\.listForStage$	The storage rows are the outside answer, read by
 external	^consumer\.info$	The NATS server's consumer state; the twin only hands its delivered stream sequence back as the cursor.
 external	^TRANSCRIPTION_FACTORIES\[providerName\]$	The AI SDK builds the transcription provider from the checked settings; the twin passes it on unread.
 external	^createHash\("sha256"\) \.update(\("byeol-kid:"\) \.update(\(secret\) \.digest)?)?$	Node crypto hashes the checked prefix and secret; the twin cuts Byeol's kid from the recorded hex digest.
+external	^askLimits$	A port: the disk's maker passes it (workspaceDiskLimits in core), and the twin only sends its answer as the disk's limits.
+external	^new WorkspaceUnmountedError$	An empty Error subclass: the constructor returns an Error holding the message, which the twin checks.

@@ -154,7 +154,7 @@ def byeolDisk (call : Json) : Prog Json := do
   let reattach := Twin.callArg call 1
   -- A managed disk carries its namespace, for the cutover import at its first create.
   Prog.effect "new ByeolDisk"
-    [server, id, reattach, if truthy reattach then undef else Twin.callArg call 0]
+    [server, id, reattach, if truthy reattach then undef else Twin.callArg call 0, Twin.callArg call 2]
 
 /-- `settled`: a 2xx passes; a conflict with a message, a busy disk and a file over the API's cap
 are client errors; anything else names the action and status. -/
@@ -191,14 +191,14 @@ def settled (call : Json) : Prog Json := do
   Prog.throwError "Error" s!"Byeol {action} failed ({code}): {reason}"
 
 /-- `ByeolDisk.destroy`: its tokens are revoked first, best effort; a disk already gone is not an
-error. -/
+error. Only a purge gives an isolated plain disk's folder back to its base disk. -/
 def destroy (call : Json) : Prog Json := do
   let some now := (← Prog.effect "Date.now").getInt?.toOption
     | Prog.unsupported "a clock that is not an integer"
   let _ ← Prog.attempt "this.revoke" [toJson (now / 1000 + 1)]
   let id := Twin.field (Twin.self call) "id"
   let base ← Prog.effect "workspaceDiskBase" [id]
-  let diskState ← if truthy base && base != id then
+  let diskState ← if truthy (field (Twin.callArg call 0) "purge") && truthy base && base != id then
       Prog.catchFail (diskStatus (Twin.self call)) fun _ => pure .null
     else pure .null
   let some started := (← Prog.effect "Date.now").getInt?.toOption
@@ -242,27 +242,50 @@ def entries (call : Json) : Prog Json := do
   let listing ← Prog.effect "response.json"
   let mut found : Array Json := #[]
   for entry in items (field listing "files") do
-    let some updatedAt := isoOfNanos (field entry "mtime_ns")
-      | return ← Prog.unsupported "an mtime that is not a whole number of nanoseconds"
-    let mode := (field entry "mode").getNat?.toOption.getD 0
     let name := str (field entry "name")
-    found := found.push (Json.mkObj
-      [("path", .str (if path.isEmpty then name else s!"{path}/{name}")),
-       ("isFolder", .bool (same (field entry "kind") (.str "dir"))),
-       ("executable", .bool (mode &&& 0o111 != 0)),
-       ("size", field entry "size"),
-       ("updatedAt", .str updatedAt)])
+    found := found.push (← Prog.effect "listedFile"
+      [entry, .str (if path.isEmpty then name else s!"{path}/{name}")])
   return .arr found
 
-/-- `ByeolDisk.list`: every file and folder under `path`, each folder followed by what it holds. -/
+/-- `listedFile`: one listed entry at `path`. -/
+def listedFile (call : Json) : Prog Json := do
+  let entry := Twin.callArg call 0
+  let some updatedAt := isoOfNanos (field entry "mtime_ns")
+    | Prog.unsupported "an mtime that is not a whole number of nanoseconds"
+  let mode := (field entry "mode").getNat?.toOption.getD 0
+  return Json.mkObj
+    [("path", Twin.callArg call 1),
+     ("isFolder", .bool (same (field entry "kind") (.str "dir"))),
+     ("executable", .bool (mode &&& 0o111 != 0)),
+     ("size", field entry "size"),
+     ("updatedAt", .str updatedAt)]
+
+/-- `LIST_PAGE`: the most entries one page of a recursive listing takes. -/
+def listPage : Nat := 10000
+
+/-- `ByeolDisk.list`: every file and folder under `path`, page after page of one recursive listing. -/
 def list (call : Json) : Prog Json := do
-  let path := Twin.callArg call 0
+  let path := if isUndef (Twin.callArg call 0) then Json.str "" else Twin.callArg call 0
   let mut found : Array Json := #[]
-  for entry in items (← Prog.effect "this.entries" [if isUndef path then .str "" else path]) do
-    found := found.push entry
-    if same (field entry "isFolder") (.bool true) then
-      found := found ++ (items (← Prog.effect "this.list" [field entry "path"])).toArray
-  return .arr found
+  let mut cursor : Json := undef
+  -- The recordings hold no disk of a million entries, so this bound is loose.
+  for _ in List.range 100 do
+    let encoded ← encode path
+    let after ← if truthy cursor then do pure s!"&cursor={← encode cursor}" else pure ""
+    let response ← callDisk (Twin.self call) "GET"
+      s!"/files?path={encoded}&recursive=1&limit={listPage}{after}"
+    if status response == 404 || status response == 400 then
+      let _ ← Prog.effect "response.body?.cancel"
+      return .arr found
+    settledEffect response "list"
+    let page ← Prog.effect "response.json"
+    for entry in items (field page "files") do
+      let at_ := (str (field entry "path")).toList
+      found := found.push (← Prog.effect "listedFile"
+        [entry, .str (String.ofList (if at_.head? == some '/' then at_.drop 1 else at_))])
+    cursor := field page "next_cursor"
+    if !truthy cursor then return .arr found
+  Prog.unsupported "a listing of more pages than this bound allows"
 
 /-- `ByeolDisk.open`: the file's response, a range of its first bytes, or null when it is not there. -/
 def openFile (call : Json) : Prog Json := do
@@ -322,19 +345,18 @@ def unlink (call : Json) : Prog Json := do
   settledEffect response "delete"
   return .bool true
 
-/-- `ByeolDisk.remove`: deepest entries first, then the path itself; an entry another writer
-removed first counts as gone. Answers how many files this call removed, 0 when the path was not
-there. -/
+/-- `ByeolDisk.remove`: the path with everything in it, in one call. Answers how many files it
+held, 0 when the path was not there. -/
 def remove (call : Json) : Prog Json := do
   let path := Twin.callArg call 0
   let inside := items (← Prog.effect "this.list" [path])
-  let mut files : Nat := 0
-  for entry in inside.reverse do
-    let gone ← Prog.effect "this.unlink" [field entry "path"]
-    if same gone (.bool true) && !same (field entry "isFolder") (.bool true) then
-      files := files + 1
-  let root ← Prog.effect "this.unlink" [path]
-  return toJson (if same root (.bool true) || !inside.isEmpty then max files 1 else 0)
+  let encoded ← encode path
+  let response ← callDisk (Twin.self call) "DELETE" s!"/file?path={encoded}&recursive=1"
+  if status response == 404 then
+    let _ ← Prog.effect "response.body?.cancel"
+    return toJson (0 : Nat)
+  settledEffect response "delete"
+  return toJson (max (inside.filter fun entry => !same (field entry "isFolder") (.bool true)).length 1)
 
 /-- `ByeolDisk.append`: the bytes go to the file's end in one Byeol commit; answers the new size. -/
 def append (call : Json) : Prog Json := do
@@ -425,10 +447,15 @@ def write (call : Json) : Prog Json := do
   settledEffect response "write"
   return undef
 
-/-- `ByeolDisk.create`: makes the disk with its root open to every sandbox user. -/
+/-- `ByeolDisk.create`: makes the disk with its root open to every sandbox user, the folder of its
+namespace as label and the limits its maker answers. -/
 def create (call : Json) : Prog Json := do
-  let label := Twin.callArg call 0
-  let limits := Twin.callArg call 1
+  let ns := Twin.field (Twin.self call) "#namespace"
+  let label ← if truthy ns then Prog.effect "isolatedFolder" [ns] else pure undef
+  -- A recorded disk has the field only when its maker gave no limits.
+  let limits ← if (field (Twin.self call) "$fields").getObjVal? "#limits" |>.toOption |>.isSome
+    then pure undef
+    else Prog.effect "askLimits"
   let body := (if truthy label then [("label", label)] else []) ++
     (if truthy limits then [("limits", limits)] else [])
   let payload : Option Json := if body.isEmpty then none else some (Json.str (stringifyIn body))
@@ -437,20 +464,26 @@ def create (call : Json) : Prog Json := do
   settledEffect response "create disk"
   return undef
 
-/-- `listByeolDisks`: every disk id on the server. -/
+/-- `listByeolDisks`: the disks on the server whose id starts with `prefix`, or all. -/
 def listByeolDisks (call : Json) : Prog Json := do
   let server := Twin.callArg call 0
+  let prefix_ := Twin.callArg call 1
+  let byPrefix ← if truthy prefix_ then do pure [s!"prefix={← encode prefix_}"] else pure []
+  let query := "&".intercalate
+    (byPrefix ++ if truthy (Twin.callArg call 2) then ["usage=1"] else [])
   let response ← Prog.effect "fetch"
-    [.str s!"{str (field server "url")}/v1/disks",
+    [.str s!"{str (field server "url")}/v1/disks{if query.isEmpty then "" else "?" ++ query}",
      Json.mkObj [("headers", Json.mkObj [("Authorization", .str s!"Bearer {str (field server "bearer")}")])]]
   settledEffect response "list disks"
   let listing ← Prog.effect "response.json"
   let disks := field listing "disks"
   let labels := field listing "labels"
   let trash := field listing "trash"
+  let usage := field listing "usage"
   return Json.mkObj [("disks", if isUndef disks || disks == .null then Json.arr #[] else disks),
     ("labels", if isUndef labels || labels == .null then Json.mkObj [] else labels),
-    ("trash", if isUndef trash || trash == .null then Json.mkObj [] else trash)]
+    ("trash", if isUndef trash || trash == .null then Json.mkObj [] else trash),
+    ("usage", if isUndef usage || usage == .null then Json.mkObj [] else usage)]
 
 /-- `Object.keys` of a recorded object, in the order `$keys` keeps when sorting would lose it. -/
 private def objectKeys (value : Json) : List Json :=
@@ -469,7 +502,7 @@ def isolatedFolder (call : Json) : Prog Json :=
 /-- `isolatedFolders`: the labels of the workspace's isolated disks that have one. -/
 def isolatedFolders (call : Json) : Prog Json := do
   let base := Twin.callArg call 1
-  let listing ← Prog.effect "listByeolDisks" [Twin.callArg call 0]
+  let listing ← Prog.effect "listByeolDisks" [Twin.callArg call 0, base]
   let labels := field listing "labels"
   let owned ← Prog.effect "workspaceDiskIds" [base, field listing "disks"]
   return toJson ((items owned).filterMap fun id =>
@@ -482,7 +515,7 @@ def isolatedFolders (call : Json) : Prog Json := do
 `purge` those already in the trash too. -/
 def destroyByeolWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "byeolServer"
-  let ids ← Prog.effect "listByeolDisks" [server]
+  let ids ← Prog.effect "listByeolDisks" [server, Twin.callArg call 0]
   let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
   let candidates := if truthy (field options "purge")
     then Json.arr ((items (field ids "disks")) ++ objectKeys (field ids "trash")).toArray
@@ -544,9 +577,19 @@ private def orderedPairs (value : Json) : List (String × Json) :=
     | .ok v => some (key, v)
     | .error _ => none
 
+/-- `#hide`: adds the folders the plain disk `disk` still shows to its exclude list. -/
+private def hide (disk : Json) (folders : List Json) : Prog Unit := do
+  if folders.isEmpty then return
+  let plain := field (← diskStatus disk) "plain"
+  if !truthy plain then return
+  let shown := folders.filter fun folder => !(items (field plain "exclude")).any (same · folder)
+  if !shown.isEmpty then
+    let _ ← Prog.effect "this.exclude" [Json.mkObj [("add", Json.arr shown.toArray)]]
+
 /-- `ByeolDisk.attachPlain`: fresh keys for a plain disk, named with the store they are for; a
 missing disk is made with its store only when `create` is not false, and answers false otherwise.
-An isolated disk's folder leaves its base disk first, on every attach. -/
+An isolated disk's folder leaves its base disk first, on every attach, and a disk just made looks
+at the other once more, as both may be made at once. -/
 def attachPlain (call : Json) : Prog Json := do
   let self := Twin.self call
   let store := Twin.callArg call 0
@@ -555,11 +598,10 @@ def attachPlain (call : Json) : Prog Json := do
   let id := Twin.field self "id"
   let server := Twin.field self "#server"
   let base ← Prog.effect "workspaceDiskBase" [id]
-  if truthy base && base != id && truthy label then
-    let baseDisk ← Prog.effect "new ByeolDisk" [server, base]
-    let state ← diskStatus baseDisk
-    if !(items (field (field state "plain") "exclude")).any (same · label) then
-      let _ ← Prog.effect "baseDisk.exclude" [Json.mkObj [("add", Json.arr #[label])]]
+  let hideFromBase : Prog Unit := do
+    if truthy base && base != id && truthy label then
+      hide (← Prog.effect "new ByeolDisk" [server, base]) [label]
+  hideFromBase
   let location ← Prog.effect "plainLocation" [store]
   let credentials := field store "credentials"
   -- A public bucket has no keys: its status is read instead, so its exclude list stays.
@@ -586,6 +628,8 @@ def attachPlain (call : Json) : Prog Json := do
     (if truthy label then s!",\"label\":{label.compress}" else "") ++ "}"
   let created ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
   settledEffect created "create plain disk"
+  if base == id then hide self (items (← Prog.effect "isolatedFolders" [server, base]))
+  else hideFromBase
   return .bool true
 
 /-- `ByeolDisk.exclude`: a plain disk's excluded prefixes change; false for a missing or managed
@@ -670,6 +714,15 @@ private def formEncode (text : String) : String :=
     else if c == ' ' then "+"
     else "%" ++ Access.Js.upperHexByte byte.toNat
 
+/-- `mintedClaims`: a files token signed with the secret now, or the previous one while it rotates. -/
+def mintedClaims (call : Json) : Prog Json := do
+  for name in ["BYEOL_TOKEN_SECRET", "BYEOL_TOKEN_SECRET_PREVIOUS"] do
+    let secret ← Prog.effect "optionalEnv" [.str name]
+    if truthy secret then
+      let claims ← Prog.effect "verifyByeolToken" [secret, Twin.callArg call 0]
+      if truthy claims then return claims
+  return .null
+
 /-- `handleByeolFilesRequest`: a worker's file call reaches Byeol only with a live files token for
 that disk whose account is active, and a write only with a write token. -/
 def handleByeolFilesRequest (call : Json) : Prog Json := do
@@ -684,7 +737,6 @@ def handleByeolFilesRequest (call : Json) : Prog Json := do
     | Prog.effect "errorResponse" [toJson (404 : Nat), .str "Not found"]
   if !methods.contains method then
     return ← Prog.effect "methodNotAllowed" [toJson methods]
-  let secret ← Prog.effect "optionalEnv" [.str "BYEOL_TOKEN_SECRET"]
   let headers := items (field request "headers")
   let headerValue (name : String) : Option String := headers.findSome? fun pair =>
     match items pair with
@@ -693,7 +745,7 @@ def handleByeolFilesRequest (call : Json) : Prog Json := do
   let bearer := (headerValue "authorization").map fun value =>
     if value.startsWith "Bearer " then String.ofList (value.toList.drop 7) else value
   let token := bearer.getD ""
-  let claims ← if truthy secret && !token.isEmpty then Prog.effect "verifyByeolToken" [secret, .str token]
+  let claims ← if !token.isEmpty then Prog.effect "mintedClaims" [.str token]
     else pure .null
   let reads := method == "GET" || method == "HEAD"
   if !same (field claims "disk") (.str disk) || !same (field claims "aud") (.str "files") ||
@@ -718,6 +770,11 @@ def handleByeolFilesRequest (call : Json) : Prog Json := do
   let some mode := queryParam query "mode" | Prog.unsupported "a mode URLSearchParams decodes leniently"
   let some append := queryParam query "append" | Prog.unsupported "a flag URLSearchParams decodes leniently"
   let some create := queryParam query "create" | Prog.unsupported "a flag URLSearchParams decodes leniently"
+  let some recursive := queryParam query "recursive"
+    | Prog.unsupported "a flag URLSearchParams decodes leniently"
+  let some limit := queryParam query "limit" | Prog.unsupported "a limit URLSearchParams decodes leniently"
+  let some cursor := queryParam query "cursor"
+    | Prog.unsupported "a cursor URLSearchParams decodes leniently"
   let some ifVersion := queryParam query "if_version"
     | Prog.unsupported "a version URLSearchParams decodes leniently"
   let flag (name : String) (value : Option String) : List String :=
@@ -725,7 +782,9 @@ def handleByeolFilesRequest (call : Json) : Prog Json := do
   let pairs := (match path with | some p => [s!"path={formEncode p}"] | none => []) ++
     (match mode with | some m => if fileModes.contains m then [s!"mode={formEncode m}"] else [] | none => []) ++
     (match ifVersion with | some v => [s!"if_version={formEncode v}"] | none => []) ++
-    flag "append" append ++ flag "create" create
+    flag "append" append ++ flag "create" create ++ flag "recursive" recursive ++
+    (match limit with | some v => [s!"limit={formEncode v}"] | none => []) ++
+    (match cursor with | some v => [s!"cursor={formEncode v}"] | none => [])
   let server ← Prog.effect "byeolServer"
   if method == "HEAD" then return ← Prog.unsupported "a HEAD answer's body"
   let passed := [("Authorization", Json.str s!"Bearer {str (field server "bearer")}")] ++
@@ -758,6 +817,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "ByeolDisk.destroy") destroy,
    Twin.traced (model "ByeolDisk.entries") entries,
    Twin.traced (model "ByeolDisk.list") list,
+   Twin.traced (model "listedFile") listedFile,
    Twin.traced (model "ByeolDisk.open") openFile,
    Twin.traced (model "ByeolDisk.read") read,
    Twin.traced (model "ByeolDisk.readVersioned") readVersioned,
@@ -781,6 +841,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "ByeolDisk.exclude") exclude,
    Twin.traced (model "isolatedFolder") isolatedFolder,
    Twin.traced (model "isolatedFolders") isolatedFolders,
+   Twin.traced "apps/core/src/byeol-files.ts#mintedClaims" mintedClaims,
    Twin.traced "apps/core/src/byeol-files.ts#handleByeolFilesRequest" handleByeolFilesRequest]
 
 end Spec.Sandbox.Byeol

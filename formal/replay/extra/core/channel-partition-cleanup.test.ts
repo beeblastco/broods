@@ -197,6 +197,17 @@ describe("channel partition cleanup", (): void => {
     const lookups: string[] = [];
     install(lookups);
     const byeol = startFakeByeol();
+    // The conversation wrote a file before its issue closed.
+    byeol.before = (method, path): undefined => {
+      const id = path.split("/")[3]?.split("?")[0];
+      if (
+        method === "GET" &&
+        id &&
+        path.includes("/files?") &&
+        !byeol.disks.has(id)
+      )
+        byeol.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
+    };
     try {
       const result = await closeIssue(
         agentConfig({ by: "conversation", alias: "issue" }),
@@ -213,10 +224,14 @@ describe("channel partition cleanup", (): void => {
       expect(disk.startsWith(`${base}-`)).toBe(true);
       expect(byeol.requests).toEqual([
         `GET /v1/disks/${disk}/files`,
+        `GET /v1/disks/${disk}/files`,
+        `DELETE /v1/disks/${disk}/file`,
         `POST /v1/disks/${disk}/revoke`,
         `GET /v1/disks/${disk}`,
         `DELETE /v1/disks/${disk}`,
       ]);
+      // Purged, not in the trash: an issue that opens again gets an empty disk, not a 409.
+      expect(byeol.disks.has(disk) || byeol.trash.has(disk)).toBe(false);
       expect(sent).toEqual([]);
       expect(adminMutation).toHaveBeenCalledTimes(1);
       expect(mutate).toHaveBeenCalled();

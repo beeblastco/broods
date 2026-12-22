@@ -5,11 +5,12 @@ import Spec.Assumptions
 namespace Spec.Access
 
 inductive Route where
-  | health | sockets | downloads | config | secretWebhooks | webhooks | media | core
+  | health | sockets | byeolFiles | downloads | config | secretWebhooks | webhooks | media | core
   deriving DecidableEq, Repr
 
 def routeName : Route → String
-  | .health => "health" | .sockets => "sockets" | .downloads => "downloads"
+  | .health => "health" | .sockets => "sockets" | .byeolFiles => "byeol-files"
+  | .downloads => "downloads"
   | .config => "config" | .secretWebhooks => "secret-webhooks"
   | .webhooks => "webhooks" | .media => "media" | .core => "core"
 
@@ -63,6 +64,7 @@ def routeMatches (m path : String) (r : Route) : Bool :=
   match r with
   | .health => m == "GET" && (["/", "/healthz", "/readyz"].contains (normalized path))
   | .sockets => socketPath p
+  | .byeolFiles => match p with | "" :: "v1" :: "byeol" :: xs => xs != [] | _ => false
   | .downloads => match p with
     | ["", "v1", "downloads", a] => segment a && ["GET", "HEAD"].contains m
     | ["", "v1", "uploads", a] => segment a && m == "PUT"
@@ -83,7 +85,7 @@ def routeMatches (m path : String) (r : Route) : Bool :=
   | .core => (normalized path) == "/mcp" || (normalized path) == "/.well-known/oauth-protected-resource" ||
       (normalized path) == "/.well-known/oauth-protected-resource/mcp" || (match p with | "" :: "v1" :: _ => true | _ => false)
 
-def routeOrder : List Route := [.health, .sockets, .downloads, .config, .secretWebhooks, .webhooks, .media, .core]
+def routeOrder : List Route := [.health, .sockets, .byeolFiles, .downloads, .config, .secretWebhooks, .webhooks, .media, .core]
 
 def resolveRoute (method path : String) : Option Route :=
   routeOrder.find? (routeMatches method.toUpper path)

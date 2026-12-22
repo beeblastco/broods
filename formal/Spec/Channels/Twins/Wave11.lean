@@ -27,7 +27,7 @@ private def number (value : Json) : Nat :=
   | _ => 0
 
 /-- `cleanupChannelPartitions`: a conversation-partitioned channel drops each conversation-isolated
-workspace's reserved sandboxes, its top-level files on the disk, then the disk itself. -/
+workspace's reserved sandboxes, its files on the disk, then the disk itself for good. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let accountId := member options "accountId"
@@ -53,12 +53,10 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
          ("conversationKey", scopedKey), ("partition", partition)]]
     let _ ← Prog.effect "releaseReservedSandboxes" [accountId, .arr #[isolated]]
     let _ ← Prog.effect "workspaceDisk" [member config "storage", isolated]
-    for file in items (← Prog.effect "disk.list" []) do
-      let path := member file "path"
-      if !(path.getStr?.toOption.getD "").contains '/' then
-        let removed ← Prog.effect "disk.remove" [path]
-        deleted := deleted + number removed
-    let _ ← Prog.effect "disk.destroy" []
+    for entry in items (← Prog.effect "disk.entries" []) do
+      let removed ← Prog.effect "disk.remove" [member entry "path"]
+      deleted := deleted + number removed
+    let _ ← Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true)]]
   return Twin.undefinedJson
 
 /-- `setLogService`: later log lines carry this service name. -/

@@ -236,7 +236,8 @@ private def isExecResponse (args : Json) : Json :=
   let fields := [("ok", "boolean", true), ("runtime", "string", false),
     ("exit_code", "number", false), ("timed_out", "boolean", true),
     ("duration_ms", "number", true), ("stdout", "string", true),
-    ("stderr", "string", true), ("truncated", "boolean", false), ("cpu_usec", "number", false)]
+    ("stderr", "string", true), ("truncated", "boolean", false), ("cpu_usec", "number", false),
+    ("remounted", "string", false)]
   toJson (fields.all fun (key, ty, required) =>
     let value := get obj key
     (!required && nullish value) || match value, ty with
@@ -501,7 +502,11 @@ private def execRunResult (call : Json) : Prog Json := do
   let req := Twin.callArg call 0
   let response := Twin.callArg call 1
   let stdout ← Prog.effect "truncateText" [get response "stdout", get req "outputLimitBytes"]
-  let stderr ← Prog.effect "truncateText" [get response "stderr", get req "outputLimitBytes"]
+  let remounted := get response "remounted"
+  let said := if truthy remounted then
+      toJson s!"The workspace was mounted again before this command ({text remounted}): what an earlier command wrote just before that may be lost.\n{text (get response "stderr")}"
+    else get response "stderr"
+  let stderr ← Prog.effect "truncateText" [said, get req "outputLimitBytes"]
   let duration ← if truthy (get response "duration_ms") then pure (get response "duration_ms")
     else do
       let now ← Prog.effect "Date.now"

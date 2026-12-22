@@ -341,7 +341,15 @@ private def checkReply (reply : Json) (wanted what : String) : Prog Unit := do
 private def machineExecutorRun (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let connection ← Prog.effect "connectedMachine" [cfg]
+  let found ← Prog.effect "connectedMachine" [cfg]
+  let session := field found "mounts"
+  -- The session remembers the workspace before the token exists, so its end revokes this one too.
+  let connection := if !truthy (field request "namespace") then found else
+    let held := ((field (field session "namespaces") "$set").getArr?.toOption.getD #[]).toList
+    let ns := field request "namespace"
+    let namespaces := if held.any (· == ns) then held else held ++ [ns]
+    found.setObjVal! "mounts"
+      (session.setObjVal! "namespaces" (Json.mkObj [("$set", .arr namespaces.toArray)]))
   -- Its own exec: a token in the command's env stays readable in /proc after `unset`.
   let mount : Option Json ← if truthy (field request "namespace") then do
       let attribution ← Prog.effect "mountAttribution" [cfg, request]
@@ -349,7 +357,7 @@ private def machineExecutorRun (call : Json) : Prog Json := do
         if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
       let mount ← Prog.effect "byeolMount"
         [field cfg "storage", field request "namespace", fnRef, attribution,
-         field (field cfg "controlPlane") "sandboxConfigId"]
+         field session "sub"]
       let setupId ← Prog.effect "crypto.randomUUID"
       let mounted ← Prog.effect "sendFrame"
         [connection, obj [("type", jsStr "exec"), ("id", setupId), ("code", field mount "script"),

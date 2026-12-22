@@ -309,6 +309,7 @@ private def acquire (cfg request : Json) : Prog Json := do
         fun error => do
           let gone ← Prog.effect "isSandboxGoneError" [error]
           if !truthy gone then return ← Prog.fail error
+          let _ ← Prog.effect "revokeSandboxTokens" [orElse (field request "namespace") ns, externalId]
           ignoring "deleteSandboxInstance" [daytona, ns, account, externalId]
           pure none
     else pure none
@@ -515,6 +516,10 @@ private def snapshot (call : Json) : Prog Json := do
   let uuid ← Prog.effect "randomUUID"
   let name := jsStr ("broods-" ++ str uuid)
   let _ ← reserved cfg (Twin.callArg call 0)
+  let flush ← Prog.effect "byeolFlushAllScript"
+  let flushed ← Prog.effect "sandbox.process.run" [flush]
+  if !truthy (← Prog.effect "exitedCleanly" [flushed]) then
+    return ← fail s!"Daytona snapshot stopped\n{str (field flushed "output")}"
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
   let _ ← Prog.effect "daytonaClient" [cfg]
   let read ← Prog.attempt "client.images .get"

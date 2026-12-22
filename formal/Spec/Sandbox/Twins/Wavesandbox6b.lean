@@ -94,6 +94,9 @@ def armExpiry (call : Json) : Prog Json := do
     return undef
   | _, _ => Prog.unsupported "a clock that is not an integer"
 
+private def closeUnknown : List Json :=
+  [toJson (4404 : Nat), toJson "No machine sandbox with that name in this account"]
+
 private def closeRegistered : List Json :=
   [toJson (4401 : Nat), toJson "sandbox is registered to a computer, only its key connects"]
 
@@ -102,9 +105,10 @@ private structure Lookup where
   auth : Json := Json.null
   machine : Json := undef
   registered : Bool := false
+  deleted : Bool := false
 
 /-- The lookups of `revalidate`: a computer's key re-reads its row, a login re-resolves and asks
-whether its record was registered to a computer since. -/
+whether its record was registered to a computer since, and is still there. -/
 private def lookUp (data authorization : Json) : Prog Lookup := do
   if !isUndef (field data "machine") then
     let machine ← Prog.effect "resolveMachineKey" [authorization, toJson false]
@@ -114,7 +118,11 @@ private def lookUp (data authorization : Json) : Prog Lookup := do
   if isUndef held then return { auth := auth }
   let _ ← Prog.effect "getStorage" []
   let registered ← Prog.effect "getStorage().machineKeys.registered" [held]
-  return { auth := auth, registered := truthy registered }
+  let account := field data "accountId"
+  if isUndef account then return { auth := auth, registered := truthy registered }
+  let _ ← Prog.effect "getStorage" []
+  let record ← Prog.effect "getStorage().sandboxConfigs.getById" [account, held]
+  return { auth := auth, registered := truthy registered, deleted := !truthy record }
 
 /-- `revalidate`. `closed` is read as the code read it, after the lookup. The other `socket.data`
 fields are as they stood at entry, so a credential refreshed during the lookup is not modelled. -/
@@ -138,6 +146,9 @@ def revalidate (call : Json) : Prog Json := do
     if !isUndef pinned &&
         same (field found.machine "sandboxConfigId") (field pinned "sandboxConfigId") then
       Prog.setChanged "args.0.data.machine" pinned found.machine
+      return undef
+    if found.deleted then
+      let _ ← Prog.effect "socket.close" closeUnknown
       return undef
     if found.registered then
       let _ ← Prog.effect "socket.close" closeRegistered

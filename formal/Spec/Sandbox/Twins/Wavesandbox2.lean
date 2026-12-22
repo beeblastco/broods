@@ -631,61 +631,61 @@ private def standInShape (names : List String) : Json :=
   obj [("replaces", toJson names), ("runsAs", toJson names),
     ("toSandboxCall", fn "toSandboxCall"), ("execute", fn "execute")]
 
-/-- `editScript`: the file lock, then the node rewrite, which resolves a symlink, writes a temp file
-beside the file it points to, checks its length, checks the file did not change since it was read,
-renames the temp over it and syncs the folder. -/
+/-- `editScript`: the file lock, then the node rewrite, which resolves a symlink, takes the version of
+the file it points to before reading it, writes a temp file beside it, checks its length, and has
+`byeol replace` put it over the file only while that still has the version. -/
 private def editScript (call : Json) : Prog Json := do
   let tempName := str (← Prog.effect "crypto.randomUUID")
   let pathB64 := str (← Prog.effect "toBase64" [Twin.callArg call 0])
   let oldB64 := str (← Prog.effect "toBase64" [Twin.callArg call 1])
   let newB64 := str (← Prog.effect "toBase64" [Twin.callArg call 2])
   let b64 := fun (i : Nat) => match i with | 0 => pathB64 | 1 => oldB64 | _ => newB64
+  let named ← Prog.effect "shellQuote" [Twin.callArg call 0]
   let quoted ← Prog.effect "shellQuote" [Twin.callArg call 0]
   let lock := str (← Prog.effect "fileLockScript" [quoted])
   let changed := str (← Prog.effect "changedMessage" [toJson "${path}"])
   return toJson (String.intercalate "\n" [
+    "command -v byeol >/dev/null 2>&1 || { printf 'Error: this sandbox has no byeol command, so %s cannot be checked for changes by other writers: install byeol in its image\\n' " ++ str named ++ " >&2; exit 1; }",
     lock,
     "node <<'NODEEOF'",
     "const fs = require('node:fs');",
-    "const { createHash } = require('node:crypto');",
+    "const { spawnSync } = require('node:child_process');",
     "const path = Buffer.from(\"" ++ b64 0 ++ "\", \"base64\").toString(\"utf8\");",
     "const oldString = Buffer.from(\"" ++ b64 1 ++ "\", \"base64\").toString(\"utf8\");",
     "const newString = Buffer.from(\"" ++ b64 2 ++ "\", \"base64\").toString(\"utf8\");",
     "const replaceAll = " ++ (if truthy (Twin.callArg call 3) then "true" else "false") ++ ";",
     "function fail(message) { process.stderr.write(message + '\\n'); process.exit(1); }",
-    "function digest(bytes) { return createHash('sha256').update(bytes).digest('hex'); }",
+    "function byeol(...args) { return spawnSync('byeol', args, { encoding: 'utf8' }); }",
+    "function reason(run) { return (run.error ? run.error.message : run.stderr).trim(); }",
     "if (oldString.length === 0) fail('Error: old_string must not be empty');",
     "if (oldString === newString) fail('Error: old_string and new_string are identical');",
-    "let real, bytes;",
+    "let real, bytes, version;",
     "try {",
     "  real = fs.realpathSync(path);",
+    "  version = byeol('file-version', real);",
     "  bytes = fs.readFileSync(real);",
     "} catch (error) {",
     "  if (error && error.code === 'ENOENT') fail(`Error: file not found: ${path}`);",
     "  throw error;",
     "}",
-    "const before = fs.statSync(real);",
-    "const hash = digest(bytes);",
+    "if (version.status !== 0) fail(`Error: cannot tell the version of ${path}: ${reason(version)}`);",
     "const data = bytes.toString('utf8');",
     "const count = data.split(oldString).length - 1;",
     "if (count === 0) fail(`Error: old_string not found in ${path}`);",
     "if (!replaceAll && count > 1) fail(`Error: old_string is not unique (${count} matches); add context or set replace_all`);",
     "const updated = replaceAll ? data.split(oldString).join(newString) : data.replace(oldString, () => newString);",
-    "const dir = require('node:path').dirname(real);",
-    "const temp = dir + '/." ++ tempName ++ ".broods-edit';",
+    "const temp = require('node:path').dirname(real) + '/." ++ tempName ++ ".broods-edit';",
     "try {",
     "  const fd = fs.openSync(temp, 'w');",
-    "  try { fs.fchmodSync(fd, before.mode & 0o7777); fs.writeFileSync(fd, updated, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }",
+    "  try { fs.fchmodSync(fd, fs.statSync(real).mode & 0o7777); fs.writeFileSync(fd, updated, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }",
     "  if (fs.statSync(temp).size !== Buffer.byteLength(updated)) throw new Error(`Error: short write to ${path}`);",
-    "  const now = fs.statSync(real);",
-    "  if (now.size !== before.size || now.mtimeMs !== before.mtimeMs || digest(fs.readFileSync(real)) !== hash) throw new Error(`" ++ changed ++ "`);",
-    "  fs.renameSync(temp, real);",
+    "  const replaced = byeol('replace', '--if-version', version.stdout.trim(), temp, real);",
+    "  if (replaced.status === 3) throw new Error(`" ++ changed ++ "`);",
+    "  if (replaced.status !== 0) throw new Error(`Error: cannot replace ${path}: ${reason(replaced)}`);",
     "} catch (error) {",
     "  fs.rmSync(temp, { force: true });",
     "  fail(error instanceof Error ? error.message : String(error));",
     "}",
-    "const dirFd = fs.openSync(dir, 'r');",
-    "try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }",
     "const replacements = replaceAll ? count : 1;",
     "process.stdout.write(`Edited ${path} (${replacements} replacement${replacements === 1 ? '' : 's'})\\n`);",
     "NODEEOF"])
@@ -1305,17 +1305,21 @@ private def releaseOnProvider (call : Json) : Prog Json := do
   if !truthy target then return Json.null
   if !truthy (field target "externalId") then return Twin.undefinedJson
   let configs ← Prog.effect "releaseCandidates" [provider, Twin.callArg call 2, field target "instance"]
+  let given := Twin.callArg call 5
+  let mountSub := if undef given || given == Json.null then field target "mountSub" else given
+  let session := if truthy mountSub then [("mountSub", mountSub)] else []
   for config in items configs do
     let done ← Prog.catchFail (do
       let executor ← Prog.effect "providerExecutor" [config]
       let _ := executor
-      let _ ← Prog.effect "executor.release" [obj [("namespace", namespace_), ("expectedExternalId", field target "externalId")]]
+      let _ ← Prog.effect "executor.release" [obj ([("namespace", namespace_),
+        ("expectedExternalId", field target "externalId")] ++ session)]
       pure true)
       (fun error => do
         let _ ← Prog.effect "toErrorMessage" [error]
         pure false)
     if done then return obj [("externalId", field target "externalId"), ("released", toJson true)]
-  return obj [("externalId", field target "externalId"), ("released", toJson false)]
+  return obj ([("externalId", field target "externalId"), ("released", toJson false)] ++ session)
 
 private def obscuraCommand (call : Json) : Prog Json := do
   let request := Twin.callArg call 1

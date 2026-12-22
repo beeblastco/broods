@@ -106,7 +106,7 @@ describe("accounts and crons", (): void => {
       createdAt: CREATED,
       updatedAt: UPDATED,
     };
-    answer("account/accounts:getById", row);
+    answer("runtimeLookups:accountById", row);
     expect(await convexStorage.accounts.getById(ACCOUNT)).toEqual({
       accountId: ACCOUNT,
       username: "ada",
@@ -124,7 +124,7 @@ describe("accounts and crons", (): void => {
       description: "builder",
       status: "disabled",
     });
-    answer("account/accounts:getById", null);
+    answer("runtimeLookups:accountById", null);
     expect(await convexStorage.accounts.getById("gone")).toBeNull();
   });
 
@@ -290,7 +290,7 @@ describe("workspace and channel rows", (): void => {
     updatedAt: UPDATED,
   };
 
-  test("only r2 and assumeRole storage learn their owner", async (): Promise<void> => {
+  test("every storage learns its owner", async (): Promise<void> => {
     const owner = { accountId: ACCOUNT, workspaceId: "ws_1" };
     answer("workspace/configs:list", [
       { ...workspace, config: undefined },
@@ -307,19 +307,19 @@ describe("workspace and channel rows", (): void => {
     ]);
     const records = await convexStorage.workspaceConfigs.list(ACCOUNT);
     expect(records.map((record): unknown => record.config)).toEqual([
-      { storage: { provider: "s3" } },
-      { storage: { provider: "s3" } },
+      { storage: { provider: "s3", owner: owner } },
+      { storage: { provider: "s3", owner: owner } },
       { storage: { provider: "s3", auth: { type: "r2" }, owner: owner } },
       {
         storage: { provider: "s3", auth: { type: "assumeRole" }, owner: owner },
       },
     ]);
     expect(records[2]?.description).toBe("d");
-    answer("workspace/configs:getById", { ...workspace, config: {} });
+    answer("runtimeLookups:workspaceConfigById", { ...workspace, config: {} });
     expect(
       (await convexStorage.workspaceConfigs.getById(ACCOUNT, "ws_1"))?.config,
-    ).toEqual({});
-    answer("workspace/configs:getById", null);
+    ).toEqual({ storage: { provider: "s3", owner: owner } });
+    answer("runtimeLookups:workspaceConfigById", null);
     expect(
       await convexStorage.workspaceConfigs.getById(ACCOUNT, "none"),
     ).toBeNull();
@@ -337,7 +337,7 @@ describe("workspace and channel rows", (): void => {
       createdAt: CREATED,
       updatedAt: UPDATED,
     };
-    answer("channel/records:getById", row);
+    answer("runtimeLookups:channelRecordById", row);
     expect(
       await convexStorage.channelRecords.getById(ACCOUNT, "chan_1"),
     ).toEqual({
@@ -351,7 +351,7 @@ describe("workspace and channel rows", (): void => {
       createdAt: CREATED_ISO,
       updatedAt: UPDATED_ISO,
     });
-    answer("channel/records:getById", {
+    answer("runtimeLookups:channelRecordById", {
       ...row,
       workspaceRef: "ref",
       description: "d",
@@ -366,7 +366,7 @@ describe("workspace and channel rows", (): void => {
         config: { agentBindings: [{ agentId: "a" }] },
       }),
     );
-    answer("channel/records:getById", null);
+    answer("runtimeLookups:channelRecordById", null);
     expect(
       await convexStorage.channelRecords.getById(ACCOUNT, "none"),
     ).toBeNull();
@@ -386,7 +386,7 @@ describe("mcp, policy and hook rows", (): void => {
       createdAt: CREATED,
       updatedAt: UPDATED,
     };
-    answer("account/mcp:getById", row);
+    answer("runtimeLookups:mcpById", row);
     expect(await convexStorage.mcp.getById(ACCOUNT, "mcp_1")).toEqual({
       accountId: ACCOUNT,
       serverId: "mcp_1",
@@ -398,7 +398,7 @@ describe("mcp, policy and hook rows", (): void => {
       createdAt: CREATED_ISO,
       updatedAt: UPDATED_ISO,
     });
-    answer("account/mcp:getById", {
+    answer("runtimeLookups:mcpById", {
       ...row,
       description: "",
       workersCompatible: false,
@@ -429,7 +429,7 @@ describe("mcp, policy and hook rows", (): void => {
       disabled: false,
       deletedAt: UPDATED_ISO,
     });
-    answer("account/mcp:getById", null);
+    answer("runtimeLookups:mcpById", null);
     expect(await convexStorage.mcp.getById(ACCOUNT, "none")).toBeNull();
   });
 
@@ -474,7 +474,7 @@ describe("mcp, policy and hook rows", (): void => {
       createdAt: CREATED,
       updatedAt: UPDATED,
     };
-    answer("account/hooks:getById", hook);
+    answer("runtimeLookups:accountHookById", hook);
     expect(await convexStorage.accountHooks.getById(ACCOUNT, "hook_1")).toEqual(
       {
         accountId: ACCOUNT,
@@ -488,7 +488,7 @@ describe("mcp, policy and hook rows", (): void => {
         updatedAt: UPDATED_ISO,
       },
     );
-    answer("account/hooks:getById", {
+    answer("runtimeLookups:accountHookById", {
       ...hook,
       description: "",
       deletedAt: UPDATED,
@@ -496,7 +496,7 @@ describe("mcp, policy and hook rows", (): void => {
     expect(
       await convexStorage.accountHooks.getById(ACCOUNT, "hook_1"),
     ).toMatchObject({ description: "", deletedAt: UPDATED_ISO });
-    answer("account/hooks:getById", null);
+    answer("runtimeLookups:accountHookById", null);
     expect(await convexStorage.accountHooks.getById(ACCOUNT, "x")).toBeNull();
   });
 });

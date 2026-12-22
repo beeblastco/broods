@@ -563,8 +563,8 @@ private def overlapRest (step0 : String × List Json)
     (rest : List ((String × List Json) × (String × List Json))) : Prog (List Json) := do
   allOk (evens (← Prog.all (step0 :: rest.flatMap fun (sync, step) => [sync, step])))
 
-/-- `stageSkillBundleForSandbox`: reads every source file, then replaces each staged folder whole on
-the workspace's disk. -/
+/-- `stageSkillBundleForSandbox`: reads every source file, then writes them over each staged folder
+on the workspace's disk, stale entries going after, or before when they stand in a new file's way. -/
 def stageSkillBundleForSandbox (call : Json) : Prog Json := do
   let skillPath := Twin.callArg call 0
   let workspace := Twin.callArg call 1
@@ -591,7 +591,14 @@ def stageSkillBundleForSandbox (call : Json) : Prog Json := do
   let dirs := ".claude/skills" :: (items (Twin.moduleValue call "SKILL_MIRROR_DIRS")).map text
   for dir in dirs do
     let folder := s!"{dir}/{skillName}"
-    let _ ← Prog.effect "disk.remove" [str folder]
+    let wantedPaths := paths.map fun path => s!"{folder}/{path}"
+    let wanted (path : String) : Bool :=
+      wantedPaths.any fun file => file == path || file.startsWith (path ++ "/")
+    let entries := (items (← Prog.effect "disk.list" [str folder])).map fun entry =>
+      (text (field entry "path"), truthy (field entry "isFolder"))
+    for (path, isFolder) in entries do
+      if wanted path && isFolder == wantedPaths.contains path then
+        let _ ← Prog.effect "disk.remove" [str path]
     let write (path : String) (data : Json) (executable : Bool) : String × List Json :=
       ("disk.write", [str s!"{folder}/{path}", data,
         Json.mkObj [("mode", toJson (if executable then "executable" else "file"))]])
@@ -601,6 +608,9 @@ def stageSkillBundleForSandbox (call : Json) : Prog Json := do
       let executable ← Prog.effect "isExecutableSkillPath" [str path]
       let _ ← overlapRest (write path data (truthy executable)) (rest.map fun (path, data) =>
         (("isExecutableSkillPath", [str path]), write path data (executableSkillPath path)))
+    for (path, _) in entries do
+      if !wanted path then
+        let _ ← Prog.effect "disk.remove" [str path]
   let stagedPath ← Prog.effect "canonicalStagedPath" [str skillName]
   let mirrorPaths ← Prog.effect "mirrorStagedPaths" [str skillName]
   return Json.mkObj

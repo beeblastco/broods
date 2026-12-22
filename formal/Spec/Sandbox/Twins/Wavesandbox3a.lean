@@ -251,6 +251,11 @@ private def workdirSnapshot (call : Json) : Prog Json := do
   let some _ ← reserved (Twin.callArg call 0)
     | Prog.fail (← Prog.effect "new ClientError"
         [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
+  let flush ← Prog.effect "byeolFlushAllScript"
+  let flushed ← Prog.effect "sandbox.exec" [flush]
+  if field flushed "exit_code" != toJson (0 : Nat) then
+    let said := if truthy (field flushed "stderr") then field flushed "stderr" else field flushed "stdout"
+    return ← Prog.throwError "Error" (if truthy said then str said else "workdir workspace drain failed")
   let data ← Prog.effect "sandbox.snapshot"
   let configString (key : String) : Prog Json := Prog.effect "configString" [field data key]
   let first ← configString "id"
@@ -710,7 +715,9 @@ private def reservationRow (call : Json) : Json :=
 /-- `claimSandboxInstance`. -/
 private def claimSandboxInstance (call : Json) : Prog Json := do
   if !truthy (Twin.callArg call 3) then return toJson false
-  Prog.effect "runtime.mutate" [toJson "claimSandboxReservation", reservationRow call]
+  Prog.effect "runtime.mutate" [toJson "claimSandboxReservation",
+    if isUndef (Twin.callArg call 5) then reservationRow call
+    else (reservationRow call).setObjVal! "mountSub" (Twin.callArg call 5)]
 
 /-- `saveSandboxInstance`. -/
 private def saveSandboxInstance (call : Json) : Prog Json := do

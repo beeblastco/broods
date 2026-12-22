@@ -386,25 +386,26 @@ private def imageName (cfg : Json) : M Json := do
   effect "microvmImageName" [imageIdentifier (← image cfg)]
 
 /-- `#cachedTarget`. -/
-private def cachedTarget (cfg request : Json) : M (Option (Json × Json)) := do
+private def cachedTarget (cfg request : Json) : M (Option (Json × Json × Json)) := do
   let key ← effect "sandboxReservationKey" [request]
   let cached ← if truthy key then cacheGet .reserved (str key) else pure none
   let some entry := cached | return none
   let now ← nowMs
   if intOf (field entry "expiresAt") ≤ now then return none
   if field entry "image" != (← imageName cfg) then return none
-  return some (field entry "microvmId", field entry "endpoint")
+  return some (field entry "microvmId", field entry "endpoint", field entry "mountSub")
 
 /-- `#cacheTarget`. -/
-private def cacheTarget (cfg : Json) (key : String) (id endpoint : Json) : M Unit := do
+private def cacheTarget (cfg : Json) (key : String) (id endpoint mountSub : Json) : M Unit := do
   let now ← nowMs
   let state ← getMod
   if state.reserved.length ≥ 512 then return ← unsupported "reserved endpoint cache at its cap"
   let _ ← effect "evictToCap" [mapJson state.reserved, toJson now]
   let name ← imageName cfg
   cacheSet .reserved key
-    (Json.mkObj [("microvmId", id), ("endpoint", endpoint), ("image", name),
-      ("expiresAt", toJson (now + endpointTtlMs))])
+    (Json.mkObj ([("microvmId", id), ("endpoint", endpoint), ("image", name),
+      ("expiresAt", toJson (now + endpointTtlMs))] ++
+      (if truthy mountSub then [("mountSub", mountSub)] else [])))
 
 /-! ## Auth token, terminate, reconnect -/
 
@@ -515,6 +516,11 @@ private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs :
     let status := intOf (field (field response "$response") "status")
     if warming && (status == 502 || status == 503) then return .retry (toJson status)
     let text ← effect "boundedText" [response, toJson path]
+    if status == 409 && (str text).contains "\"workspace_unmounted\"" then
+      let answer ← effect "parseExecResponse" [text, toJson "MicroVM exec"]
+      let error ← effect "new WorkspaceUnmountedError"
+        [toJson s!"the MicroVM's workspace is not mounted: {str (field answer "stderr")}"]
+      return ← raise error
     if status < 200 || status > 299 then
       if str text == "" then return ← unsupported "an error answer with an empty body"
       return ← fail s!"MicroVM {path} failed ({status}): {str text}"
@@ -573,15 +579,24 @@ private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudge
   reportBurst cfg id (field response "burst")
   return response
 
-/-- `#shell`: a bash script on the VM, as stdout, stderr and the exit code. -/
+/-- `workspacePayload`'s answer as it is spread: the namespace, then the root. -/
+private def payloadOrder (payload : Json) : List (String × Json) :=
+  ["namespace", "workspace_root"].filterMap fun key =>
+    let value := field payload key
+    if isUndef value then none else some (key, value)
+
+/-- `#shell`: a bash script on the VM, in the workspace of `workspace` when one is given, as stdout,
+stderr and the exit code. -/
 private def shell (cfg id endpoint : Json) (script : String) (timeoutSeconds : Int := 60)
-    (budgetMs : Int := warmupBudgetMs) (extraEnv : Json := undef) (home : Json := undef) :
-    M (Json × Json × Json) := do
+    (budgetMs : Int := warmupBudgetMs) (extraEnv : Json := undef) (home : Json := undef)
+    (workspace : Json := undef) : M (Json × Json × Json) := do
+  let inWorkspace ← effect "workspacePayload" [workspace]
   let merged ← sandboxEnv cfg undef
   let homeVars ← effect "homeEnv" [home]
   let payload := ordered
-    [("runtime", toJson "bash"), ("code", toJson script), ("timeout_ms", toJson (timeoutSeconds * 1000)),
-     ("env", ordered (spreadAll [merged, extraEnv, homeVars]))]
+    ([("runtime", toJson "bash"), ("code", toJson script)] ++ payloadOrder inWorkspace ++
+     [("timeout_ms", toJson (timeoutSeconds * 1000)),
+      ("env", ordered (spreadAll [merged, extraEnv, homeVars]))])
   let response ← exec cfg id endpoint payload budgetMs
   let code := field response "exit_code"
   return (field response "stdout", field response "stderr", if isUndef code then Json.null else code)
@@ -606,11 +621,12 @@ private def mountTarget (cfg request sub : Json) : M Json := do
   let attribution ← effect "mountAttribution" [cfg, request]
   effect "byeolMountTarget" [field cfg "storage", field request "namespace", attribution, sub]
 
-/-- `#pushMountToken`: hands the VM's mount a token naming the VM; whether the VM took it. -/
-private def pushMountToken (cfg request id endpoint : Json) : M Bool := do
-  if !truthy (field request "namespace") then return false
+/-- `#pushMountToken`: hands the VM's mount its next token, of the session it began with; whether the
+VM took it. -/
+private def pushMountToken (cfg request id endpoint mountSub : Json) : M Bool := do
+  if !truthy (field request "namespace") || !truthy mountSub then return false
   let attempted ← attemptM (do
-    let mount ← mountTarget cfg request id
+    let mount ← mountTarget cfg request mountSub
     let token ← authToken id proxyPort
     let signal ← effect "AbortSignal.timeout" [toJson execGraceMs]
     let options := Json.mkObj
@@ -630,7 +646,7 @@ private def pushMountToken (cfg request id endpoint : Json) : M Bool := do
     if (error.getObjVal? "$unsupported").toOption.isSome then raise error else pure false
 
 /-- `#refreshMountToken`: best effort, a failed push never fails the caller. -/
-private def refreshMountToken (cfg request id endpoint : Json) : M Unit := do
+private def refreshMountToken (cfg request id endpoint mountSub : Json) : M Unit := do
   if !truthy (field request "namespace") then return
   let key ← effect "sandboxReservationKey" [request]
   if !truthy key then return
@@ -638,18 +654,28 @@ private def refreshMountToken (cfg request id endpoint : Json) : M Unit := do
   match refreshed with
   | some entry => if intOf (field entry "expiresAt") > (← nowMs) then return
   | none => pure ()
-  if ← pushMountToken cfg request id endpoint then
+  if ← pushMountToken cfg request id endpoint mountSub then
     let _ ← effect "markMountTokenFresh" [key]
+
+/-- `#remounting`: a guest call whose workspace is not mounted gets a fresh token and one more try. -/
+private def remounting {α : Type} (cfg request id endpoint mountSub : Json) (run : M α) : M α := do
+  match ← attemptM run with
+  | .ok value => return value
+  | .error error =>
+    if errorClass error != "WorkspaceUnmountedError" then return ← raise error
+    if !(← pushMountToken cfg request id endpoint mountSub) then return ← raise error
+    run
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg id endpoint : Json) (workDir : String)
-    (budgetMs : Int := warmupBudgetMs) : M Unit := do
+    (budgetMs : Int := warmupBudgetMs) (workspace : Json := undef) : M Unit := do
   let script ← effect "lifecycleScript" [toJson workDir, field cfg "onCreate", field cfg "onResume"]
   if isUndef script then return
   let seconds := match field cfg "timeout" with
     | .num _ => intOf (field cfg "timeout")
     | _ => 120
   let (stdout, stderr, code) ← shell cfg id endpoint (str script) seconds budgetMs undef (toJson workDir)
+    workspace
   if code != Json.null && code != toJson (0 : Nat) then
     let message := if truthy stderr then stderr else if truthy stdout then stdout
       else toJson "MicroVM lifecycle hook failed"
@@ -660,8 +686,8 @@ structure Acquired where
   id : Json
   endpoint : Json
   first : Bool
-  /-- The `sub` the boot token of a VM this call created named, when it mounts a workspace. -/
-  creationSub : Json := undef
+  /-- The one `sub` of the VM's mount tokens, when it mounts a workspace. -/
+  mountSub : Json := undef
 
 /-- `release(request)` on the VM this call created, which the store names: it drops the key's
 cached entries and the VM's auth tokens. -/
@@ -677,26 +703,17 @@ private def releaseCreated (request id : Json) : M Unit := do
 private def prepareWorkspaceMount (cfg request : Json) (acquired : Acquired) (workDir : String) :
     M Unit := do
   if !acquired.first || !truthy (field request "namespace") then
-    refreshMountToken cfg request acquired.id acquired.endpoint
+    refreshMountToken cfg request acquired.id acquired.endpoint acquired.mountSub
     return
-  let mounted : M Unit := do
-    assertWorkspaceMounted cfg acquired.id acquired.endpoint workDir
-    if truthy acquired.creationSub then
-      if !(← pushMountToken cfg request acquired.id acquired.endpoint) then
-        fail "MicroVM workspace mount did not take its own token"
-  match ← attemptM mounted with
+  match ← attemptM (assertWorkspaceMounted cfg acquired.id acquired.endpoint workDir) with
   | .ok _ => pure ()
   | .error error =>
     if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
     releaseCreated request acquired.id
-    if truthy acquired.creationSub then
-      let _ ← effect "revokeSandboxTokens" [field request "namespace", acquired.creationSub]
     raise error
   let key ← effect "sandboxReservationKey" [request]
   if truthy key then
     let _ ← effect "markMountTokenFresh" [key]
-  if truthy acquired.creationSub then
-    let _ ← effect "revokeSandboxTokens" [field request "namespace", acquired.creationSub]
 
 /-! ## Creating VMs -/
 
@@ -720,7 +737,7 @@ private def networkConnectors (cfg : Json) (persistent : Bool) : M (List (String
 
 /-- `#runHookPayload`: the Byeol mount the VM sets up itself, as the JSON string the hook reads. -/
 private def runHookPayload (cfg request sub : Json) : M Json := do
-  if !truthy (field request "namespace") then return undef
+  if !truthy (field request "namespace") || !truthy sub then return undef
   let root := toJson (trimSlashes (str (orElse (field request "workspaceRoot") (toJson defaultWorkspaceRoot))))
   let localNs ← effect "microvmLocalNamespace" [field request "namespace"]
   let target ← mountTarget cfg request sub
@@ -777,10 +794,11 @@ private def runInput (cfg request stream sub : Json) : M Json := do
      [("maximumDurationInSeconds", toJson duration)] ++ connectors ++
      (if truthy hook then [("runHookPayload", hook)] else []))
 
-/-- `#runMicrovm`: the new VM's id, endpoint and log stream. -/
+/-- `#runMicrovm`: the new VM's id, endpoint, log stream and, when it mounts a workspace, the session
+of its mount tokens. -/
 private def runMicrovm (call cfg request : Json) : M (Json × Json × Json × Json) := do
   let stream ← logStream call cfg
-  let sub ← effect "crypto.randomUUID" []
+  let sub ← if truthy (field request "namespace") then effect "crypto.randomUUID" [] else pure undef
   let input ← runInput cfg request stream sub
   let command ← effect "new RunMicrovmCommand" [input]
   let result ←
@@ -805,11 +823,13 @@ private def acquire (call cfg request : Json) : M Acquired := do
     let (id, endpoint, stream, sub) ← runMicrovm call cfg request
     queueUpsert cfg id id (field request "metadata") [("ephemeral", toJson true), ("logStream", stream)]
     return { id := id, endpoint := endpoint, first := true,
-             creationSub := if truthy (field request "namespace") then sub else undef }
+             mountSub := sub }
   let keyJson ← effect "sandboxReservationKey" [request]
   let key := str keyJson
-  let existing ← effect "getSandboxExternalId" [provider, keyJson]
-  if truthy existing then
+  let reserved ← effect "getSandboxReservationRecord" [provider, keyJson]
+  let reservedSub := field reserved "mountSub"
+  let existing := field reserved "externalId"
+  if truthy reserved then
     let reconnected ← attemptM (do
       let target ← reconnect cfg existing
       -- The save is not awaited, so the sizes are read while it is still running.
@@ -820,30 +840,34 @@ private def acquire (call cfg request : Json) : M Acquired := do
            ("configuredSandboxSpecs", [cfg])]) with
       | [_, .ok specs] => queueUpsertWith cfg keyJson existing (field request "metadata") specs []
       | _ => unsupported "the sizes could not be read"
-      cacheTarget cfg key target.1 target.2
+      cacheTarget cfg key target.1 target.2 reservedSub
       return target)
     match reconnected with
-    | .ok target => return { id := target.1, endpoint := target.2, first := false }
+    | .ok target => return { id := target.1, endpoint := target.2, first := false, mountSub := reservedSub }
     | .error error =>
       if !truthy (← effect "isMicrovmGone" [error]) then return ← raise error
       let _ ← outcomeOf "deleteSandboxInstance" [provider, keyJson, accountOf cfg, existing]
+      if truthy reservedSub then
+        rawSpawn "revokeSandboxTokens" [orElse (field request "namespace") keyJson, reservedSub]
+        drain 4
+        let _ ← effect "waitUntil" [promiseRef]
   let (id, endpoint, stream, sub) ← runMicrovm call cfg request
   let claimed ← attemptM (effect "claimSandboxInstance"
-    [provider, keyJson, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"])
+    [provider, keyJson, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds", sub])
   match claimed with
   | .error _ => return ← unsupported "the claim was rejected and both sides are undone together"
   | .ok won =>
     if truthy won then
       queueUpsert cfg keyJson id (field request "metadata") [("logStream", stream)]
-      cacheTarget cfg key id endpoint
-      return { id := id, endpoint := endpoint, first := true,
-               creationSub := if truthy (field request "namespace") then sub else undef }
-  let winner ← effect "getSandboxExternalId" [provider, keyJson]
+      cacheTarget cfg key id endpoint sub
+      return { id := id, endpoint := endpoint, first := true, mountSub := sub }
+  let winner ← effect "getSandboxReservationRecord" [provider, keyJson]
   let _ ← terminate id
-  let _ ← effect "revokeSandboxTokens" [field request "namespace", sub]
+  if truthy sub then
+    let _ ← effect "revokeSandboxTokens" [field request "namespace", sub]
   let reconnected ←
     if truthy winner then
-      match ← attemptM (reconnect cfg winner) with
+      match ← attemptM (reconnect cfg (field winner "externalId")) with
       | .ok target => pure (some target)
       | .error error =>
         if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
@@ -852,8 +876,9 @@ private def acquire (call cfg request : Json) : M Acquired := do
   match reconnected with
   | none => fail "failed to reserve MicroVM (lost create race)"
   | some target =>
-    cacheTarget cfg key target.1 target.2
-    return { id := target.1, endpoint := target.2, first := false }
+    let winnerSub := field winner "mountSub"
+    cacheTarget cfg key target.1 target.2 winnerSub
+    return { id := target.1, endpoint := target.2, first := false, mountSub := winnerSub }
 
 /-! ## run -/
 
@@ -863,28 +888,27 @@ private def execPayload (cfg request : Json) : M Json := do
     if (← isPersistent cfg request) && !truthy (field request "namespace") then
       pure (toJson (← workDirOf cfg (← workspaceKey cfg request)))
     else pure undef
-  let localNs ←
-    if truthy (field request "namespace") then
-      pure [("namespace", ← effect "microvmLocalNamespace" [field request "namespace"])]
-    else pure []
+  let inWorkspace ← effect "workspacePayload" [request]
   let merged ← sandboxEnv cfg (envLayer "principal" (field request "principal"))
   let homeVars ← effect "homeEnv" [home]
   return ordered
     ([("runtime", toJson "bash"), ("code", field request "code")] ++
-     localNs ++
-     (if truthy (field request "workspaceRoot") then [("workspace_root", field request "workspaceRoot")] else []) ++
+     payloadOrder inWorkspace ++
      [("timeout_ms", toJson (intOf (field request "timeoutSeconds") * 1000))] ++
      [("env", ordered (spreadAll [merged, homeVars]))])
 
 /-- `#execReserved`: a run on a cached VM, or nothing when the cache was stale. -/
-private def execReserved (cfg request : Json) (target : Json × Json) (payload : Json) :
+private def execReserved (cfg request : Json) (target : Json × Json × Json) (payload : Json) :
     M (Option Json) := do
   let reserved ← rawEffect "sandboxReservationKey" [request]
   queueUpsert cfg (orElse reserved target.1) target.1 (field request "metadata") []
   let attempted ← attemptM (do
     let workDir ← workDirOf cfg (← workspaceKey cfg request)
-    runLifecycle cfg target.1 target.2 workDir cachedWarmupBudgetMs
-    exec cfg target.1 target.2 payload cachedWarmupBudgetMs)
+    let (id, endpoint, mountSub) := target
+    remounting cfg request id endpoint mountSub
+      (runLifecycle cfg id endpoint workDir cachedWarmupBudgetMs request)
+    remounting cfg request id endpoint mountSub
+      (exec cfg id endpoint payload cachedWarmupBudgetMs))
   match attempted with
   | .ok response => return some response
   | .error error =>
@@ -893,9 +917,23 @@ private def execReserved (cfg request : Json) (target : Json × Json) (payload :
     if truthy key then cacheDelete .reserved (· != str key)
     return none
 
+/-- `#onLiveWorkspace`: a VM whose workspace cannot mount again is released, and a new one takes the
+call, once. -/
+private def onLiveWorkspace (cfg request : Json) (run : M Json) : M Json := do
+  drain 4
+  match ← attemptM run with
+  | .ok value => return value
+  | .error error =>
+    if errorClass error != "WorkspaceUnmountedError" then return ← raise error
+    if ← isPersistent cfg request then
+      match ← cacheGet .reserved (str (orElse (field request "reservationKey") (field request "namespace"))) with
+      | some entry => releaseCreated request (field entry "microvmId")
+      | none => return ← unsupported "a released VM the cache does not name"
+    run
+
 /-- `run`. -/
 def run (call : Json) : Prog Json :=
-  execute call (do
+  execute call (onLiveWorkspace (cfgOf call) (Twin.callArg call 0) (do
     let cfg := cfgOf call
     let request := Twin.callArg call 0
     let startedAt ← effect "Date.now"
@@ -904,7 +942,7 @@ def run (call : Json) : Prog Json :=
     let cached ← if persistent then cachedTarget cfg request else pure none
     match cached with
     | some target =>
-      refreshMountToken cfg request target.1 target.2
+      refreshMountToken cfg request target.1 target.2.1 target.2.2
       match ← execReserved cfg request target payload with
       | some response => return ← effect "execRunResult" [request, response, provider, startedAt]
       | none => pure ()
@@ -914,11 +952,13 @@ def run (call : Json) : Prog Json :=
       if persistent then
         let workDir ← workDirOf cfg (← workspaceKey cfg request)
         prepareWorkspaceMount cfg request acquired workDir
-        runLifecycle cfg acquired.id acquired.endpoint workDir
+        remounting cfg request acquired.id acquired.endpoint acquired.mountSub
+          (runLifecycle cfg acquired.id acquired.endpoint workDir warmupBudgetMs request)
       else if truthy (field request "namespace") then
         let local_ ← effect "microvmLocalNamespace" [field request "namespace"]
         assertWorkspaceMounted cfg acquired.id acquired.endpoint (← workDirOf cfg (str local_))
-      let response ← exec cfg acquired.id acquired.endpoint payload
+      let response ← remounting cfg request acquired.id acquired.endpoint acquired.mountSub
+        (exec cfg acquired.id acquired.endpoint payload)
       -- The image's terminate hook stops the mount but cannot fail the run; this flush can.
       if !persistent && truthy (field request "namespace") then
         let local_ ← effect "microvmLocalNamespace" [field request "namespace"]
@@ -929,10 +969,14 @@ def run (call : Json) : Prog Json :=
         if code != toJson (0 : Nat) then
           return ← fail (if truthy stderr then str stderr else "MicroVM workspace changes were not saved")
       effect "execRunResult" [request, response, provider, startedAt])
-    if !persistent then terminateDetached acquired.id
+    if !persistent then
+      terminateDetached acquired.id
+      -- The billing row goes once the VM is gone, which the recordings reach before `run` answers.
+      if truthy (accountOf cfg) then
+        rawSpawn "queueMirrorRemove" [accountOf cfg, acquired.id, acquired.id]
     match outcome with
     | .ok result => pure result
-    | .error error => raise error)
+    | .error error => raise error))
 
 /-! ## Harness reservations and commands -/
 
@@ -941,9 +985,10 @@ private def abortCheck (request : Json) : M Unit := do
   if truthy (field request "abortSignal") then
     let _ ← effect "request.abortSignal?.throwIfAborted"
 
-private def reservationJson (id endpoint : Json) (first : Option Bool) : Json :=
+private def reservationJson (id endpoint : Json) (first : Option Bool) (mountSub : Json := undef) : Json :=
   Json.mkObj
     ([("microvmId", id), ("endpoint", endpoint)] ++
+     (if truthy mountSub then [("mountSub", mountSub)] else []) ++
      (match first with | some value => [("isFirstCreate", toJson value)] | none => []))
 
 /-- `#harnessRequest`: the request a harness reservation acquires with. -/
@@ -970,7 +1015,7 @@ def acquireHarnessReservation (call : Json) : Prog Json :=
       let workDir ← workDirOf cfg (str key)
       runLifecycle cfg reservation.id reservation.endpoint workDir
       abortCheck request
-      return reservationJson reservation.id reservation.endpoint (some reservation.first))
+      return reservationJson reservation.id reservation.endpoint (some reservation.first) reservation.mountSub)
     match outcome with
     | .ok value => pure value
     | .error error =>
@@ -1082,11 +1127,11 @@ def postReserved (call : Json) : Prog Json :=
     let cached ← cachedTarget cfg request
     match cached with
     | some target =>
-      refreshMountToken cfg reach target.1 target.2
+      refreshMountToken cfg reach target.1 target.2.1 target.2.2
       let attempted ← attemptM (do
         let workDir ← workDirOf cfg (← workspaceKey cfg reach)
-        runLifecycle cfg target.1 target.2 workDir cachedWarmupBudgetMs
-        postRoute cfg request target.1 target.2 cachedWarmupBudgetMs)
+        runLifecycle cfg target.1 target.2.1 workDir cachedWarmupBudgetMs
+        postRoute cfg request target.1 target.2.1 cachedWarmupBudgetMs)
       match attempted with
       | .ok value => return value
       | .error error =>
@@ -1328,7 +1373,7 @@ private def jobShell (cfg id endpoint script : Json) : M Json := do
 
 /-- `runBackground`. -/
 def runBackground (call : Json) : Prog Json :=
-  execute call (do
+  execute call (onLiveWorkspace (cfgOf call) (Twin.callArg call 0) (do
     let cfg := cfgOf call
     let request := Twin.callArg call 0
     let key ← effect "sandboxReservationKey" [request]
@@ -1337,20 +1382,23 @@ def runBackground (call : Json) : Prog Json :=
     let acquired ← acquire call cfg request
     let workDir ← workDirOf cfg (← workspaceKey cfg request)
     prepareWorkspaceMount cfg request acquired workDir
-    runLifecycle cfg acquired.id acquired.endpoint workDir
+    let remounted {α : Type} (run : M α) : M α :=
+      remounting cfg request acquired.id acquired.endpoint acquired.mountSub run
+    remounted (runLifecycle cfg acquired.id acquired.endpoint workDir warmupBudgetMs request)
     let jobId := field request "jobId"
     let callback := field request "callback"
     let script ← effect "launchScript"
       [toJson (← jobsDirOf cfg (str key)), jobId, toJson workDir, field request "code",
        Json.mkObj ([("maxConcurrentJobs", toJson (10 : Nat))] ++
          (if truthy callback then [("callback", callback)] else []))]
-    let callbackVars ← effect "callbackEnv" [callback]
-    let (stdout, stderr, code) ← shell cfg acquired.id acquired.endpoint (str script) 30
-      warmupBudgetMs callbackVars (toJson workDir)
+    let (stdout, stderr, code) ← remounted (do
+      let callbackVars ← effect "callbackEnv" [callback]
+      shell cfg acquired.id acquired.endpoint (str script) 30 warmupBudgetMs callbackVars
+        (toJson workDir) request)
     if code != Json.null && code != toJson (0 : Nat) then
       return ← fail (str (if truthy stderr then stderr else if truthy stdout then stdout
         else toJson "failed to launch background job"))
-    return Json.mkObj [("jobId", jobId), ("externalId", acquired.id)])
+    return Json.mkObj [("jobId", jobId), ("externalId", acquired.id)]))
 
 /-- `jobStatus`. -/
 def jobStatus (call : Json) : Prog Json :=
@@ -1388,12 +1436,23 @@ def stopJob (call : Json) : Prog Json :=
     let stdout ← jobShell cfg id endpoint script
     effect "parseJobStatus" [field request "jobId", stdout])
 
+/-- `workspacePayload`: the guest's name for a request's workspace and where it is mounted. -/
+def workspacePayload (call : Json) : Prog Json := do
+  let workspace := Twin.callArg call 0
+  let ns := field workspace "namespace"
+  let root := field workspace "workspaceRoot"
+  let localNs ← if truthy ns then do
+      pure [("namespace", ← Prog.effect "microvmLocalNamespace" [ns])]
+    else pure []
+  return Json.mkObj (localNs ++ (if truthy root then [("workspace_root", root)] else []))
+
 private def microvm (name : String) : String :=
   "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor." ++ name
 
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
-  [Twin.traced (microvm "run") run,
+  [Twin.traced "apps/core/src/harness/sandbox/microvm-executor.ts#workspacePayload" workspacePayload,
+   Twin.traced (microvm "run") run,
    Twin.traced (microvm "acquireHarnessReservation") acquireHarnessReservation,
    Twin.traced (microvm "resumeHarnessReservation") resumeHarnessReservation,
    Twin.traced (microvm "runHarnessCommand") runHarnessCommand,

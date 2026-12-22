@@ -112,6 +112,11 @@ function fakeFetch(): typeof fetch {
 
 function stores(external: string | null): void {
   spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(external);
+  spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+    external === null
+      ? null
+      : { externalId: external, claimedAt: 0, expiresAt: 0 },
+  );
   spyOn(instanceStore, "claimSandboxInstance").mockResolvedValue(true);
   spyOn(instanceStore, "saveSandboxInstance").mockResolvedValue(
     undefined as never,
@@ -168,9 +173,13 @@ describe("MicroVM harness reservations", () => {
   test("a failing lifecycle hook releases a VM this call created", async (): Promise<void> => {
     stores(null);
     // The store knows the VM once it is claimed, as in production.
-    spyOn(instanceStore, "getSandboxExternalId")
+    spyOn(instanceStore, "getSandboxReservationRecord")
       .mockResolvedValueOnce(null)
-      .mockResolvedValue("microvm-1");
+      .mockResolvedValue({
+        externalId: "microvm-1",
+        claimedAt: 0,
+        expiresAt: 0,
+      });
     execExit = 1;
     await expect(
       executor({ onCreate: ["false"] }).acquireHarnessReservation({

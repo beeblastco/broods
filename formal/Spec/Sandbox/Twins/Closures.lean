@@ -581,7 +581,7 @@ private def writeExecute (call : Json) : Prog Json := do
     pure (toJson (trimText (textOr (get result "stdout")))))
 
 /-- `writeScript`: the content lands in a temp file beside the target, is checked whole and synced,
-takes the target's file lock, keeps an existing file's mode, and is renamed over the target, or
+keeps an existing file's mode, and is renamed over the target, or
 linked to it when `createOnly`, before the folder is synced. -/
 private def writeScript (call : Json) : Prog Json := do
   let content := textOr (Twin.callArg call 1)
@@ -591,14 +591,12 @@ private def writeScript (call : Json) : Prog Json := do
   let temp := render (← Prog.effect "shellQuote" [toJson s!".{uuid}.broods-write"])
   let data := render (← Prog.effect "shellQuote" [← Prog.effect "toBase64" [toJson content]])
   let bytes := content.utf8ByteSize
-  let lock := render (← Prog.effect "fileLockScript" [toJson q])
   return toJson ("\n".intercalate
     [s!"[ ! -d {q} ] || \{ printf 'Error: %s is a directory\\n' {q} >&2; exit 1; }",
      s!"d=$(dirname -- {q}) && mkdir -p \"$d\" && t=\"$d/\"{temp} || exit 1",
      "trap 'rm -f \"$t\"' EXIT",
      s!"printf '%s' {data} | base64 -d > \"$t\" || exit 1",
      s!"[ \"$(wc -c < \"$t\")\" -eq {bytes} ] || \{ printf 'Error: short write to %s\\n' {q} >&2; exit 1; }",
-     lock,
      s!"if [ -e {q} ]; then chmod \"$(stat -c %a {q} 2>/dev/null || stat -f %Lp {q})\" \"$t\" || exit 1; fi",
      if createOnly then s!"sync \"$t\" && ln \"$t\" {q} && sync \"$d\" || exit 1"
      else s!"sync \"$t\" && mv -f \"$t\" {q} && sync \"$d\" || exit 1",
